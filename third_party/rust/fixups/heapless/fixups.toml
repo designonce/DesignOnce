@@ -1,0 +1,2 @@
+# The build script only sets cfgs for embedded ARM targets.
+buildscript.run = false

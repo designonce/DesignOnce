@@ -1,0 +1,86 @@
+# Build, inspect and analyse a model
+
+Start a new project with `golf init`. Keep the builder, analyses and page source in the project. For
+a STEP input, use `golf init part.step` to create the asset and its builder.
+
+## Build and inspect
+
+A builder is an ordinary Python function. Import Golf explicitly and return the value that
+downstream code needs. This standalone example builds a part and supplies its material to an
+analysis.
+
+```python
+# stand.py
+from dataclasses import dataclass
+import golf_py as golf
+
+@dataclass
+class Stand:
+    base: golf.Part
+    material: str
+
+def build(height=4):
+    return Stand(golf.Part.cuboid(10, 10, height), "aluminium")
+```
+
+```sh
+golf build stand.py:build --param height=6 --out build/stand
+golf inspect base --summary --model build/stand
+golf validate base --model build/stand
+```
+
+Inside an initialized project, `golf build` uses the default entry and output from `pyproject.toml`.
+Read the fingerprint from the build reply. Use `golf context` to find the available saved models.
+
+## Modifiers and analyses
+
+An analysis receives the saved Python value. Edit its source and run it again as often as needed.
+This analysis measures the part and reads its material.
+
+```python
+# visibility.py
+def analyse(stand):
+    return {"volume": stand.base.volume(), "material": stand.material}
+```
+
+```sh
+golf analyse visibility.py:analyse --model build/stand
+```
+
+The reply includes the input fingerprint, the result and the report path. Write a modifier when you
+want to show an alternative while keeping the original model available.
+
+```python
+# finish.py
+def change(stand, material="steel"):
+    stand.material = material
+    return stand
+```
+
+```sh
+golf build finish.py:change --model build/stand --out build/steel
+```
+
+For a comparison function with parameters `before` and `after`, pass
+`--model before=build/stand --model after=build/steel`. Use the published fingerprints to identify
+both inputs in a finding.
+
+## Show the inside with a section view
+
+Run `golf features base --model build/stand` to find a hole or thin wall. Copy its ID into the
+render command. For example, if the result contains `Hole(1v3)`, use
+`golf render --model build/stand --show-feature 'base:Hole(1v3)'`. Golf sets the plane and
+highlight.
+
+For an explicit plane, use `golf render --model build/stand --section 0,0,1,2`. This keeps geometry
+where the plane normal dotted with the point is at least 2. Add `--section-ghost` to show clipped
+geometry faintly. A section changes the drawing. To change the part, edit its builder or modifier.
+
+## Deliver an export
+
+When the user requests a STEP deliverable, run
+`golf export step --model build/stand --out build/exports/stand.step`. The reply identifies the
+output file and the saved model used to write it.
+
+Add `--part` to select parts for a STEP or transfer export. The export keeps their positions, shared
+definitions, and inherited colors.

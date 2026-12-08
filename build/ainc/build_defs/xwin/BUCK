@@ -1,0 +1,72 @@
+# Copyright (C) 2025 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# The MSVC CRT and Windows SDK for x86_64-pc-windows-msvc cross builds,
+# downloaded from Microsoft by xwin (https://github.com/Jake-Shadle/xwin).
+# Every downloaded byte has a fixed sha256: buck2 checks xwin and both VS
+# manifests, and xwin checks each CRT and SDK payload against the package
+# manifest.
+#
+# To move to a newer VS release, take the download.visualstudio.microsoft.com
+# URL that https://aka.ms/vs/17/release/channel redirects to, and the
+# Microsoft.VisualStudio.Manifests.VisualStudio payload in it
+# (`jq '.channelItems[] | select(.type=="Manifest")'`).
+
+load(":defs.bzl", "xwin_splat")
+
+XWIN_VERSION = "0.10.0"
+
+XWIN_BUILD = "xwin-{}-x86_64-unknown-linux-musl".format(XWIN_VERSION)
+
+http_archive(
+    name = "xwin_archive",
+    urls = ["https://github.com/Jake-Shadle/xwin/releases/download/{}/{}.tar.gz".format(XWIN_VERSION, XWIN_BUILD)],
+    sha256 = "d870eb4b2f390878af6da1ccd3cf321d22fcb72720984853b4be732ae597fc88",
+    type = "tar.gz",
+    strip_prefix = XWIN_BUILD,
+    sub_targets = ["xwin"],
+)
+
+alias(
+    name = "xwin_bin",
+    actual = ":xwin_archive[xwin]",
+)
+
+# VS 17.14.41, September 2026.
+http_file(
+    name = "channel_manifest",
+    urls = ["https://download.visualstudio.microsoft.com/download/pr/bc92e2cb-33de-4a0c-995d-efa817f16b16/0dbdfd40c17757e64fc9f72cd9954ec8471c04fd8461a77806e5291e23239ac0/VisualStudio.17.Release.chman"],
+    sha256 = "fca418ba94ffbcfb7a2b25f10f16f39dd09660568d21eef4bd3f274cb0b27b8c",
+)
+
+# The sha256 that channel_manifest lists for this file. It never matches the
+# file, and xwin uses it only as a cache file name.
+PACKAGE_MANIFEST_LISTED_SHA256 = "6e470016e4324c84c255ffd0beb3767d17ec89cc8561e9409ee3e1f6d29400f5"
+
+http_file(
+    name = "package_manifest",
+    urls = ["https://download.visualstudio.microsoft.com/download/pr/bc92e2cb-33de-4a0c-995d-efa817f16b16/{}/VisualStudio.vsman".format(PACKAGE_MANIFEST_LISTED_SHA256)],
+    sha256 = "f0a50ea157222c29abd5ea6ff01bfc3c33b04e011c5e45ee2ca38ef0778e5643",
+)
+
+python_bootstrap_binary(
+    name = "splat",
+    main = "splat.py",
+)
+
+python_test(
+    name = "splat_test",
+    base_module = "",
+    srcs = ["splat.py", "splat_test.py"],
+)
+
+xwin_splat(
+    name = "sdk",
+    xwin = ":xwin_bin",
+    channel_manifest = ":channel_manifest",
+    package_manifest = ":package_manifest",
+    package_manifest_listed_sha256 = PACKAGE_MANIFEST_LISTED_SHA256,
+    crt_version = "14.44.17.14",
+    sdk_version = "10.0.26100",
+    visibility = ["toolchains//..."],
+)

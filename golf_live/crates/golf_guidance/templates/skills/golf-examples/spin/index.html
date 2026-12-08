@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<!-- Copyright (C) 2026 Admix Pty. Ltd. -->
+<!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CAD spin</title>
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="layout.css">
+</head><body>
+<main id="app"></main>
+<script type="module">
+  const app = document.querySelector('#app');
+  try {
+    // A prepared bundle is still an offline page. Without one, use the live feed.
+    if (new URL(location.href).searchParams.has('live')) {
+      const { openPostedPage } = await import('./page.js');
+      await openPostedPage(app, 'spin');
+    } else {
+      const response = await fetch('./spin.json');
+      if (response.status === 404) {
+        const { openPostedPage } = await import('./page.js');
+        await openPostedPage(app, 'spin');
+      } else {
+        if (!response.ok) throw new Error(`Page data: ${response.status}`);
+        const { createSpin } = await import('./spin.js');
+        await createSpin(app, await response.json());
+      }
+    }
+  } catch (error) {
+    app.append(Object.assign(document.createElement('p'), { textContent: error.message, className: 'error' }));
+  }
+</script>
+</body></html>

@@ -1,0 +1,65 @@
+# Copyright (C) 2023 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+load("@oss//build/ainc/toolchains:config.bzl", "read_toolchain")
+
+python_bootstrap_binary(
+    name = "toml",
+    main = "toml.py",
+    visibility = ["PUBLIC"],
+)
+
+python_test(
+    name = "toml_test",
+    srcs = [
+        "toml.py",
+        "toml_test.py",
+    ],
+    base_module = "gen_cargo",
+    env = {
+        "TAPLO": read_toolchain("kmart_toml", "taplo"),
+        "TAPLO_CONFIG": "$(location oss//:.taplo.toml)",
+    },
+    remote_execution = "disabled",
+)
+
+python_library(
+    name = "workspace_versions_lib",
+    srcs = ["workspace_versions.py"],
+    base_module = "gen_cargo",
+)
+
+# Registered in [ainc_lints], so `bargo lint` and `bargo chores` run it.
+python_binary(
+    name = "workspace_versions",
+    main_module = "gen_cargo.workspace_versions",
+    deps = [":workspace_versions_lib"],
+)
+
+python_library(
+    name = "published_docs_lib",
+    srcs = ["published_docs.py"],
+    base_module = "gen_cargo",
+    deps = [":workspace_versions_lib"],
+)
+
+# Registered in [ainc_lints], so `bargo lint` and `bargo chores` run it.
+python_binary(
+    name = "published_docs",
+    main_module = "gen_cargo.published_docs",
+    deps = [":published_docs_lib"],
+)
+
+python_test(
+    name = "published_docs_test",
+    srcs = ["published_docs_test.py"],
+    base_module = "gen_cargo",
+    deps = [":published_docs_lib"],
+)
+
+python_test(
+    name = "workspace_versions_test",
+    srcs = ["workspace_versions_test.py"],
+    base_module = "gen_cargo",
+    deps = [":workspace_versions_lib"],
+)

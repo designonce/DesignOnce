@@ -1,0 +1,44 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+load("@oss//build/ainc/build_defs:rust_library.bzl", "rust_library")
+
+rust_library(
+    name = "golf_transfer",
+    description = "The golf CAD kernel's transfer files: parts and assemblies with exact geometry and a mesh of each face, in a versioned MessagePack format.",
+    cargo_publish = True,
+    cargo_keywords = ["cad", "messagepack", "brep", "serialization"],
+    cargo_categories = ["encoding", "rendering::data-formats"],
+    clippy_configuration = "oss//golf:clippy",
+    srcs = glob(["src/**/*.rs"]),
+    edition = "2024",
+    rustc_flags = ["-Funsafe_code"],
+    doctests = True,
+    doc_link_style = "static",
+    deps = [
+        "oss//golf/crates/golf_core:golf_core",
+        "oss//golf/crates/golf_facets:golf_facets",
+        "oss//golf/crates/golf_spaces:golf_spaces",
+        "third_party//rust:itertools",
+        "third_party//rust:nalgebra",
+        "third_party//rust:rmp-serde",
+        "third_party//rust:serde",
+        "third_party//rust:thiserror",
+    ],
+    test_data = glob(["tests/contract/occurrences/*.golf"]),
+    bin_deps = [
+        "oss//golf/crates/golf_modelling_api:golf_modelling_api",
+        "third_party//rust:bitcode",
+    ],
+    unittest = False,
+    tests = [
+        "contract",
+    ],
+    visibility = ["PUBLIC"],
+)
+
+filegroup(
+    name = "occurrence_fixtures",
+    srcs = glob(["tests/contract/occurrences/*.golf"]),
+    visibility = ["oss//cinema_js:"],
+)

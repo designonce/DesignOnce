@@ -1,0 +1,453 @@
+/* Copyright (C) 2026 Admix Pty. Ltd.
+SPDX-License-Identifier: MIT OR Apache-2.0 */
+
+//! Sheets and wireframes of a part, and the result an operation gives back where it would have
+//! left a body open.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use golf_core::part::Owner;
+use golf_core::part::PartKey;
+use golf_core::part::SheetKey;
+use golf_core::part::WireframeKey;
+
+use crate::EntityId;
+use crate::Location;
+use crate::ModelError;
+use crate::Part;
+use crate::Result;
+use crate::owner::OwnerHandle;
+use crate::part::BoundingBox;
+use crate::part::wire_or_point_bounds;
+use crate::topology::ModellingEdge;
+use crate::topology::ModellingFace;
+use crate::topology::ModellingVertex;
+use crate::topology::ShapeList;
+use crate::topology::failed;
+
+fn owner_records<'a>(
+    part: &'a Part,
+    owner: Owner,
+    operation: &'static str,
+) -> Result<Vec<&'a golf_core::part::Shell>> {
+    part.part()
+        .owner_shells(owner)
+        .map_err(|e| failed(operation, e))?
+        .into_iter()
+        .map(|shell| {
+            part.part()
+                .shell_record(shell)
+                .map_err(|e| failed(operation, e))
+        })
+        .collect()
+}
+
+macro_rules! owner_handle {
+    ($(#[$doc:meta])* $name:ident, $key:ty) => {
+        $(#[$doc])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        pub struct $name(OwnerHandle<$key>);
+
+        impl $name {
+            pub(crate) fn new(read_at: PartKey, key: $key) -> Self {
+                Self(OwnerHandle::new(read_at, key))
+            }
+
+            /// Its id, the same on every run of the same script.
+            pub fn id(&self) -> EntityId {
+                self.0.id()
+            }
+
+            /// Its own colour, if it has one, which its faces without their own show in place of
+            /// the part's.
+            pub fn colour(&self, part: &Part) -> Result<Option<crate::Colour>> {
+                self.0.colour(part)
+            }
+
+            /// Where it is placed in its part.
+            pub fn placement(&self, part: &Part) -> Result<Location> {
+                let owner = self.0.checked(part, "placement")?;
+                let placement = part
+                    .part()
+                    .owner_placement(owner)
+                    .map_err(|e| failed("placement", e))?;
+                Location::from_pose(*placement.raw()).map_err(|e| e.during("placement"))
+            }
+
+            /// Its edges, each once, in key order.
+            pub fn edges(&self, part: &Part) -> Result<ShapeList<ModellingEdge>> {
+                let owner = self.0.checked(part, "edges")?;
+                Ok(owner_records(part, owner, "edges")?
+                    .into_iter()
+                    .flat_map(|shell| shell.edge_keys())
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .map(|key| ModellingEdge::new(part.part().key(), key))
+                    .collect())
+            }
+
+            /// Its vertices, each once, in key order.
+            pub fn vertices(&self, part: &Part) -> Result<ShapeList<ModellingVertex>> {
+                let owner = self.0.checked(part, "vertices")?;
+                Ok(owner_records(part, owner, "vertices")?
+                    .into_iter()
+                    .flat_map(|shell| shell.vertex_keys())
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .map(|key| ModellingVertex::new(part.part().key(), key))
+                    .collect())
+            }
+
+            /// Moves it in its part and returns its revised handle.
+            pub fn move_by(&self, part: &mut Part, location: &Location) -> Result<Self> {
+                self.0.move_by(part, location).map(Self)
+            }
+        }
+    };
+}
+
+owner_handle!(
+    /// A sheet of a part: one connected face shell, open or closed, with no inside. Two handles are
+    /// equal when they name the same sheet of the same part.
+    ModellingSheet,
+    SheetKey
+);
+
+owner_handle!(
+    /// A wireframe of a part: one wire of edges, or one lone point. Two handles are equal when they
+    /// name the same wireframe of the same part.
+    ModellingWireframe,
+    WireframeKey
+);
+
+impl ModellingSheet {
+    /// Its faces, in the order of its shell.
+    pub fn faces(&self, part: &Part) -> Result<ShapeList<ModellingFace>> {
+        self.faces_for(part, "faces")
+    }
+
+    fn faces_for(&self, part: &Part, operation: &'static str) -> Result<ShapeList<ModellingFace>> {
+        let owner = self.0.checked(part, operation)?;
+        Ok(owner_records(part, owner, operation)?
+            .into_iter()
+            .flat_map(|shell| shell.face_keys())
+            .map(|key| ModellingFace::new(part.part().key(), key))
+            .collect())
+    }
+
+    /// The sum of its faces' areas, in square millimetres.
+    pub fn area(&self, part: &Part) -> Result<f64> {
+        self.faces_for(part, "area")?
+            .iter()
+            .try_fold(0., |sum, face| Ok(sum + face.area(part)?))
+    }
+
+    /// The box round its faces, each side moved in to the furthest point found on a face.
+    pub fn bounding_box(&self, part: &Part) -> Result<BoundingBox> {
+        self.faces_for(part, "bounding_box")?
+            .iter()
+            .map(|face| face.bounding_box(part))
+            .reduce(|a, b| Ok(a?.union(&b?)))
+            .unwrap_or_else(|| Err(failed("bounding_box", "the sheet has no faces")))
+    }
+
+    /// Whether every edge of its faces is used twice, so that it has no free edges.
+    pub fn is_closed(&self, part: &Part) -> Result<bool> {
+        let owner = self.0.checked(part, "is_closed")?;
+        Ok(owner_records(part, owner, "is_closed")?
+            .into_iter()
+            .all(golf_core::part::Shell::closed_by_face_uses))
+    }
+
+    /// Replaces this sheet in its part with a solid, and returns the solid.
+    ///
+    /// Its free edges are first sewn within `tolerance`, as [`Part::sew`] sews them;
+    /// [`into_solid`](golf_ops::into_solid) makes the solid. `tolerance` is a
+    /// [`Tolerance`](golf_spaces::Tolerance) or a number of millimetres;
+    /// [`Tolerance::Default`](golf_spaces::Tolerance::Default) lets golf pick it from its base
+    /// tolerance and the part's size.
+    ///
+    /// # Errors
+    ///
+    /// - [`Opened`](crate::ErrorKind::Opened) where the sheet does not close. The error's part is
+    ///   the part as it was, with this sheet; `part` does not change.
+    /// - [`InvalidArgument`](crate::ErrorKind::InvalidArgument) where the tolerance is not positive
+    ///   and finite, or an edge would have more than two faces.
+    pub fn into_solid(
+        &self,
+        part: &mut Part,
+        tolerance: impl golf_spaces::IntoTolerance,
+    ) -> Result<crate::ModellingBody> {
+        self.0.checked(part, "into_solid")?;
+        let tolerance = tolerance
+            .into_tolerance()
+            .map_err(|e| crate::ModelError::invalid("into_solid", e.to_string()))?;
+        let mut body = None;
+        part.edit_session("into_solid", &[self.id()], |op| {
+            body = Some(golf_ops::apply_into_solid(op, self.0.key, tolerance)?);
+            Ok(())
+        })?;
+        let body = body.ok_or_else(|| failed("into_solid", "no solid was made"))?;
+        Ok(crate::ModellingBody::new(part.part().key(), body))
+    }
+
+    /// Trims this sheet along the placed sketch's curves, where they land first on its faces,
+    /// projected along the normal of the sketch's plane either way. Returns the one sheet kept:
+    /// this one, revised.
+    ///
+    /// The sheet keeps the side joined, other than across the curves, to the face nearest `keep`,
+    /// as [`trim_sheet`](golf_ops::trim_sheet) with
+    /// [`TrimKeep::Containing`](golf_ops::TrimKeep::Containing) keeps it.
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidArgument`](crate::ErrorKind::InvalidArgument) where the projection lands on no
+    /// face, or leaves the sheet in one piece.
+    pub fn trim(
+        &self,
+        part: &mut Part,
+        sketch: &crate::Sketch,
+        keep: golf_spaces::Point3,
+    ) -> Result<Vec<ModellingSheet>> {
+        let operation = "trim";
+        let faces = self
+            .faces_for(part, operation)?
+            .iter()
+            .copied()
+            .collect::<Vec<_>>();
+        let (keys, _) = part.face_keys(operation, &faces)?;
+        let projection = part.projection_of(operation, sketch)?;
+        let curves = sketch.free_curves()?;
+        let mut sheets = Vec::new();
+        part.edit_session(operation, &[self.id()], |op| {
+            let cuts = crate::part::projected_cuts(op.part()?, &keys, &curves, projection)?;
+            sheets = golf_ops::apply_trim_sheet(
+                op,
+                self.0.key,
+                &cuts,
+                golf_ops::TrimKeep::Containing(keep),
+            )?;
+            Ok(())
+        })?;
+        let read_at = part.part().key();
+        Ok(sheets
+            .into_iter()
+            .map(|key| ModellingSheet::new(read_at, key))
+            .collect())
+    }
+
+    /// A new part holding copies of `faces`, all of `part`, as sheets. `part` does not change.
+    ///
+    /// Each sheet is one set of one owner's faces that join through edges or vertices, with that
+    /// owner's placement and colour. The copies keep their ids and the part's name.
+    ///
+    /// # Errors
+    ///
+    /// - [`InvalidArgument`](crate::ErrorKind::InvalidArgument) where `faces` is empty.
+    /// - [`WrongPart`](crate::ErrorKind::WrongPart) or [`NotFound`](crate::ErrorKind::NotFound)
+    ///   where a face is not of `part`.
+    pub fn from_faces(part: &Part, faces: &[ModellingFace]) -> Result<Part> {
+        let operation = "from_faces";
+        if faces.is_empty() {
+            return Err(ModelError::invalid(operation, "no faces given"));
+        }
+        let (keys, ids) = part.face_keys(operation, faces)?;
+        part.edit_fork(|copy| {
+            copy.edit_session(operation, &ids, |op| {
+                golf_ops::apply_sheets_from_faces(op, &keys).map(|_| ())
+            })
+        })
+    }
+}
+
+impl Part {
+    /// A new part holding, as sheets, the fillet of `radius` between face `a` of `first` and face
+    /// `b` of `second`: the face a ball makes while it is on `sides` of the faces and touches both
+    /// inside their bounds, as [`fillet_between`](golf_ops::fillet_between) makes it. `arc` picks
+    /// the arc of a circular section: the ball's shorter arc, or that arc mirrored about the line
+    /// between the contacts, or the longer arc of either circle. The faces are not changed.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "each option of the fillet is its own argument, as in the bindings"
+    )]
+    /// A new part holding, as sheets, the fillet of `radius` millimetres between face `a` of
+    /// `first` and face `b` of `second`. Neither part changes.
+    ///
+    /// The fillet is the face a ball makes while it is on `sides` of the faces and touches both
+    /// inside their bounds, as [`fillet_between`](golf_ops::fillet_between) makes it. Each face is
+    /// where its part places it. `arc` picks the arc of a circular section: the ball's shorter arc,
+    /// that arc mirrored about the line between the contacts, or the longer arc of either circle.
+    ///
+    /// # Errors
+    ///
+    /// Each error names both faces.
+    ///
+    /// - [`InvalidArgument`](crate::ErrorKind::InvalidArgument) where `radius` is not positive, or
+    ///   a [`Flat`](crate::FilletSection::Flat) section has an arc other than
+    ///   [`Short`](crate::FilletArc::Short).
+    /// - [`WrongPart`](crate::ErrorKind::WrongPart) or [`NotFound`](crate::ErrorKind::NotFound)
+    ///   where a face is not of its part.
+    pub fn fillet_between(
+        first: &Part,
+        a: &ModellingFace,
+        second: &Part,
+        b: &ModellingFace,
+        radius: f64,
+        sides: [crate::FilletSide; 2],
+        section: crate::FilletSection,
+        arc: crate::FilletArc,
+    ) -> Result<Part> {
+        let operation = "fillet_between";
+        first.check_selection(operation, std::slice::from_ref(a))?;
+        second.check_selection(operation, std::slice::from_ref(b))?;
+        let ids = [a.id(), b.id()];
+        let options = golf_ops::FilletBetween {
+            radius,
+            sides,
+            section,
+            arc,
+        };
+        golf_ops::fillet_between(first.part(), a.key(), second.part(), b.key(), &options)
+            .map_err(|error| ModelError::kernel(operation, error, &ids))
+            .and_then(|(part, record)| Part::of(part, Some(record)))
+    }
+}
+
+impl ModellingWireframe {
+    /// The box round its edges, or its point.
+    pub fn bounding_box(&self, part: &Part) -> Result<BoundingBox> {
+        let owner = self.0.checked(part, "bounding_box")?;
+        owner_records(part, owner, "bounding_box")?
+            .into_iter()
+            .filter_map(|shell| wire_or_point_bounds(part.part(), shell))
+            .reduce(|a, b| Ok(a?.union(&b?)))
+            .unwrap_or_else(|| {
+                Err(ModelError::new(
+                    crate::ErrorKind::Failed,
+                    "bounding_box",
+                    "the wireframe is empty",
+                ))
+            })
+    }
+}
+
+/// The result an operation would have given where it would have left a body open. Each such
+/// body is turned into sheets, in an independent part; the part operated on is unchanged.
+#[derive(Debug)]
+pub struct Opened {
+    /// The whole result, as an independent part.
+    pub part: Part,
+    /// The sheets that the open bodies were turned into, as sheets of [`part`](Self::part).
+    pub sheets: Vec<ModellingSheet>,
+}
+
+impl Opened {
+    pub(crate) fn of(opened: golf_ops::Opened) -> Result<Self> {
+        let failed =
+            |e: golf_core::part::OperationError| ModelError::kernel("opened", e.into(), &[]);
+        let part = match Arc::try_unwrap(opened.part) {
+            Ok(part) => part,
+            Err(shared) => shared.detach().map_err(failed)?.0,
+        };
+        let part = Part::of(part, Some(opened.record))?;
+        let read_at = part.part().key();
+        Ok(Self {
+            sheets: opened
+                .sheets
+                .into_iter()
+                .map(|key| ModellingSheet::new(read_at, key))
+                .collect(),
+            part,
+        })
+    }
+
+    /// The part and sheets: taken where nothing else holds `opened`, and otherwise a snapshot of
+    /// the part, which its sheet handles still read.
+    pub fn take(opened: Arc<Self>) -> (Part, Vec<ModellingSheet>) {
+        match Arc::try_unwrap(opened) {
+            Ok(opened) => (opened.part, opened.sheets),
+            Err(shared) => (shared.part.snapshot(), shared.sheets.clone()),
+        }
+    }
+}
+
+impl PartialEq for Opened {
+    fn eq(&self, other: &Self) -> bool {
+        self.part.part().key() == other.part.part().key() && self.sheets == other.sheets
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ErrorKind;
+
+    /// A box turned into a sheet, as the `Opened` error of an operation on its body.
+    fn opened_box() -> (golf_ops::OpError, EntityId, Vec<SheetKey>, PartKey) {
+        let mut result = golf_ops::cuboid(1., 1., 1.).expect("a box").0;
+        let body = result.bodies().next().expect("the box's body").0;
+        let (sheets, record) = golf_ops::into_sheet(&mut result, body).expect("a box as a sheet");
+        let key = result.key();
+        let opened = golf_ops::OpError::Opened(Box::new(golf_ops::Opened {
+            part: Arc::new(result),
+            record,
+            sheets: sheets.clone(),
+        }));
+        (
+            opened,
+            golf_core::part::Entity::Body(body).into(),
+            sheets,
+            key,
+        )
+    }
+
+    #[test]
+    fn an_opened_error_holds_the_result_and_its_sheets() {
+        let (opened, input, sheets, _) = opened_box();
+        let error = ModelError::kernel("remove_faces", opened, &[input]);
+        assert_eq!(
+            (error.kind, error.operation, error.entities.clone()),
+            (ErrorKind::Opened, "remove_faces", vec![input])
+        );
+        let opened = error.opened.expect("the result it would have given");
+        let ids = opened
+            .sheets
+            .iter()
+            .map(ModellingSheet::id)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            ids,
+            sheets.into_iter().map(EntityId::from).collect::<Vec<_>>()
+        );
+        let part = &opened.part;
+        assert_eq!((part.num_solids(), part.num_sheets()), (0, 1));
+        assert_eq!(opened.sheets[0].faces(part).map(|f| f.len()), Ok(6));
+        let made = part.record().expect("the operation's record").made;
+        assert!(made.contains(&ids[0]), "{made:?}");
+    }
+
+    #[test]
+    fn an_opened_error_under_a_context_is_still_opened() {
+        let (opened, input, sheets, key) = opened_box();
+        let wrapped = golf_ops::OpError::Context {
+            part: key,
+            source: Box::new(opened),
+        };
+        let error = ModelError::kernel("remove_faces", wrapped, &[input]);
+        assert_eq!(
+            (error.kind, error.entities.clone()),
+            (ErrorKind::Opened, vec![input])
+        );
+        let opened = error.opened.expect("the result under the context");
+        assert_eq!(opened.part.part().key(), key);
+        assert_eq!(
+            opened
+                .sheets
+                .iter()
+                .map(ModellingSheet::id)
+                .collect::<Vec<_>>(),
+            sheets.into_iter().map(EntityId::from).collect::<Vec<_>>()
+        );
+    }
+}

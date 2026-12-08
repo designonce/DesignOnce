@@ -1,0 +1,27 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+load("@oss//build/ainc/build_defs:rust_library.bzl", "rust_library")
+
+rust_library(
+    name = "golf_spaces",
+    description = "Points, vectors, rotations and isometries, typed by the space they are in, for the golf CAD kernel.",
+    cargo_publish = True,
+    cargo_keywords = ["geometry", "vector", "coordinates", "math"],
+    cargo_categories = ["mathematics"],
+    clippy_configuration = "oss//golf:clippy",
+    srcs = glob(["src/**/*.rs"]),
+    edition = "2024",
+    rustc_flags = ["-Funsafe_code"],
+    deps = [
+        "third_party//rust:glam",
+        "third_party//rust:glamx",
+        "third_party//rust:libm",
+        "third_party//rust:serde",
+        "third_party//rust:thiserror",
+    ],
+    tests = [
+        "contract",
+    ],
+    visibility = ["oss//golf/..."],
+)

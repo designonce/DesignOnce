@@ -1,0 +1,22 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+load("@oss//build/ainc/build_defs:rust_library.bzl", "rust_library")
+
+rust_library(
+    name = "golf_simulation_internal",
+    description = "The code behind the golf_simulation crate; depend on golf_simulation instead.",
+    cargo_publish = True,
+    cargo_keywords = ["cad", "simulation"],
+    cargo_categories = ["simulation"],
+    # golf_simulation's crates have their own version, not golf's.
+    cargo_version = "0.1.0",
+    unittest = False,  # bargo: no unit tests
+    srcs = glob(["src/**/*.rs"]),
+    edition = "2024",
+    deps = [
+        "oss//golf_simulation/crates/golf_simulation_physics:golf_simulation_physics",
+        "oss//golf_simulation/crates/golf_simulation_system:golf_simulation_system",
+    ],
+    visibility = ["oss//golf_simulation:"],
+)

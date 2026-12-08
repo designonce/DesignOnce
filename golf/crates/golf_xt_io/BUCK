@@ -1,0 +1,45 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+load("@oss//build/ainc/build_defs:rust_library.bzl", "rust_library", "rust_test")
+
+rust_library(
+    name = "golf_xt_io",
+    description = "Reads Parasolid files, and the other formats golf_xt_step accepts, into golf CAD kernel assemblies.",
+    cargo_publish = True,
+    cargo_keywords = ["parasolid", "xt", "cad", "brep"],
+    cargo_categories = ["parser-implementations"],
+    unittest = False,  # bargo: no unit tests
+    doctests = True,
+    doc_link_style = "static",
+    clippy_configuration = "oss//golf:clippy",
+    srcs = glob(["src/**/*.rs"]),
+    edition = "2024",
+    rustc_flags = ["-Funsafe_code"],
+    deps = [
+        "oss//golf/crates/golf_step_io:golf_step_io",
+        "oss//golf/crates/golf_xt_step:golf_xt_step",
+        "third_party//rust:thiserror",
+    ],
+    bin_deps = [
+        "oss//golf/crates/golf_core:golf_core",
+        "oss//golf/crates/golf_test_data:golf_test_data",
+    ],
+    visibility = ["oss//golf/..."],
+)
+
+rust_test(
+    name = "test-contract",
+    clippy_configuration = "oss//golf:clippy",
+    srcs = ["tests/contract.rs"],
+    crate_root = "tests/contract.rs",
+    edition = "2024",
+    rustc_flags = ["-Funsafe_code"],
+    deps = [
+        ":golf_xt_io",
+        "oss//golf/crates/golf_core:golf_core",
+        "oss//golf/crates/golf_test_data:golf_test_data",
+        "oss//golf/crates/golf_xt_step:golf_xt_step",
+    ],
+    run_env = {"GOLF_TEST_DATA_DIR": "$(location oss//golf/crates/golf_test_data:data)"},
+)

@@ -1,0 +1,25 @@
+# Copyright (C) 2023 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+constraint_setting(
+    name = "mode",
+    visibility = ["PUBLIC"],
+)
+
+constraint_value(
+    name = "debug",
+    constraint_setting = ":mode",
+    visibility = ["PUBLIC"],
+)
+
+constraint_value(
+    name = "release",
+    constraint_setting = ":mode",
+    visibility = ["PUBLIC"],
+)
+
+constraint_value(
+    name = "test",
+    constraint_setting = ":mode",
+    visibility = ["PUBLIC"],
+)

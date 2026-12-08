@@ -1,0 +1,9 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+group_imports = "StdExternalCrate"
+style_edition = "2024"
+# one import per line. helps avoid merge conflicts.
+imports_granularity = "Item"
+required_version = "1.9.0"
+use_field_init_shorthand = true

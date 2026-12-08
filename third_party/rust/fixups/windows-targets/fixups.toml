@@ -1,0 +1,4 @@
+# windows-sys 0.52 and 0.59 link Windows functions through windows-targets 0.52. Without this cfg,
+# it needs the import library from windows_x86_64_msvc or windows_x86_64_gnu, and the Buck link
+# does not pass it. With this cfg, it links them with raw-dylib, as windows-sys 0.61 does.
+cfgs = ["windows_raw_dylib"]

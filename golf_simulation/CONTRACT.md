@@ -1,0 +1,37 @@
+# golf_simulation contract
+
+- Public lengths use millimetres, angles use degrees, mass uses kilograms, and time uses seconds.
+- Gravity defaults to zero. `Settings::gravity_mm_s2` sets it explicitly for load-dependent motion.
+- `add_part` meshes a closed CAD part. Fixed fixtures use its surface mesh for physics. Dynamic
+  parts use convex decomposition. The supplied location transforms the original CAD coordinates.
+  Invalid geometry or inputs return errors.
+- Dynamic decomposition can lose small holes or gaps. `add_part_with_shape` also offers a convex
+  hull, which fills all concavities. Motion checks describe these collision approximations. Meshing
+  tolerance does not bound decomposition error.
+- Assembly checks always use the CAD surface meshes, independently of the physics collision
+  approximation. They also detect initial solid containment, including parts whose surfaces do not
+  intersect.
+- Assembly checks sweep the full straight translation against every other part, including the start
+  and endpoint. They stop at the first obstruction. Unsupported or inconclusive queries return
+  errors. Rotation, joint constraints, insertion forces, friction, and automatic path planning are
+  outside this check.
+- Dynamic bodies stay awake so slow motors can settle to their targets.
+- Motion advances with a configured timestep and a shorter final step when necessary. Reports
+  include the initial frame and every completed step, with named part poses and joint positions.
+- `MotionReport::append` combines consecutive segments without duplicate boundary samples. Nonempty
+  segments must meet at the same time. Python reports provide the same `append` method.
+- Motion collisions include overlaps at recorded frames and solver contacts that exert an impulse.
+  `allow_contact` exempts a named pair from reports without disabling physical contact response. It
+  does not exempt the pair from assembly checks. Motion collision reports do not certify every
+  intermediate rotational pose.
+- Failed assertions return structured errors with the part or joint name and measured result. Joint
+  targets outside their limits return errors before simulation.
+
+Run the workflow tests:
+
+```sh
+buck2 test oss//golf_simulation:test-physics
+```
+
+The tests cover blocked paths with clear endpoints, assembly order, clearance, hinge targets, a
+slider blocked by a stop, explicit contact permissions, and invalid inputs.

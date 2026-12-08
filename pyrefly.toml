@@ -1,0 +1,17 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Pyrefly asks Buck which target owns each file and resolves imports from that target's srcs and deps,
+# via prelude//python/sourcedb/pyrefly.bxl, run by tools/pyrefly-sourcedb.sh.
+# See https://pyrefly.org/en/docs/configuration/#custom
+
+# The settings `pyrefly buck-check` (the `[typecheck]` sub-target) uses, which it does not read from
+# this file.
+check-unannotated-defs = false
+ignore-errors-in-generated-code = true
+infer-return-types = "annotated"
+permissive-ignores = true
+
+[build-system]
+command = ["tools/pyrefly-sourcedb.sh"]
+type = "custom"

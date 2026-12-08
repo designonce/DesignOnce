@@ -1,0 +1,13 @@
+# Copyright (C) 2023 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+constraint_setting(
+    name = "rust_channel",
+    visibility = ["PUBLIC"],
+)
+
+constraint_value(
+    name = "nightly",
+    constraint_setting = ":rust_channel",
+    visibility = ["PUBLIC"],
+)

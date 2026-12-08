@@ -1,0 +1,44 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+name: CI
+
+# Runs on pull requests, on pushes to main and by hand (Actions tab, "Run workflow"). Workflows here
+# run on GitHub-hosted runners, with read-only permissions, no secrets, actions pinned by commit SHA
+# and container images pinned by digest, and never on pull_request_target. Changes are checked for
+# this before they are published here. A pull request from a first-time contributor waits for a
+# maintainer to approve its run (the repository's Actions settings).
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: "${{ github.ref }}:ci"
+  # A new push to a pull request replaces its older run. Runs on main are never cancelled.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  # Everything in tools/ci.sh, in the dev shell, building on the runner. There is no Nix binary cache
+  # yet, so each run builds buck2 and the other tools that cache.nixos.org does not have.
+  ci:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Free disk space
+        # Building the dev shell needs more space than the runner has free. These are preinstalled
+        # SDKs that nothing here uses.
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086  # v31.11.5
+      - name: Build the dev shell
+        run: nix develop --command true
+      - name: Use inotify instead of watchman, and accept the MSVC licence
+        # The project accepts Microsoft's terms for the MSVC CRT and Windows SDK in CI, so the Windows
+        # builds, the golf-live wheels and their tests run (build/windows/README.md).
+        run: printf '[buck2]\nfile_watcher = notify\n\n[licenses]\naccept_msvc_license = true\n' > .buckconfig.local
+      - run: nix develop --command tools/ci.sh

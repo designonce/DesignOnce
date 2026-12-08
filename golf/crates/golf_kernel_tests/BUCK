@@ -1,0 +1,156 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+load("@oss//build/ainc/build_defs:rust_library.bzl", "rust_binary", "rust_library", "rust_test")
+
+rust_library(
+    name = "golf_kernel_tests",
+    unittest = False,  # bargo: no unit tests
+    clippy_configuration = "oss//golf:clippy",
+    srcs = glob(["src/**/*.rs"]),
+    edition = "2024",
+    rustc_flags = ["-Funsafe_code"],
+    deps = [
+        "oss//golf/crates/golf_core:golf_core",
+        "oss//golf/crates/golf_spaces:golf_spaces",
+        "oss//golf/crates/golf_step_io:golf_step_io",
+        "third_party//rust:rayon",
+    ],
+    bin_deps = [
+        "oss//golf/crates/golf_facets:golf_facets",
+        "oss//golf/crates/golf_modelling_api:golf_modelling_api",
+        "oss//golf/crates/golf_test_data:golf_test_data",
+        "third_party//rust:serde_json",
+    ],
+    visibility = ["oss//golf/..."],
+)
+
+rust_test(
+    name = "test-kernel",
+    clippy_configuration = "oss//golf:clippy",
+    srcs = ["tests/kernel.rs"],
+    crate_root = "tests/kernel.rs",
+    edition = "2024",
+    rustc_flags = ["-Funsafe_code"],
+    deps = [
+        ":golf_kernel_tests",
+        "oss//golf/crates/golf_test_data:golf_test_data",
+    ],
+    run_env = {"GOLF_TEST_DATA_DIR": "$(location oss//golf/crates/golf_test_data:data)"},
+)
+
+rust_test(
+    name = "test-fixtures",
+    srcs = ["tests/fixtures.rs"],
+    crate_root = "tests/fixtures.rs",
+    edition = "2024",
+    rustc_flags = ["-Funsafe_code"],
+    deps = [
+        "oss//golf/crates/golf_modelling_api:golf_modelling_api",
+        "third_party//rust:serde_json",
+    ],
+    run_env = {"GOLF_REFERENCE": "$(location oss//golf/comparisons:reference.json)"},
+)
+
+rust_test(
+    name = "test-rebuilt",
+    srcs = ["tests/rebuilt.rs"],
+    crate_root = "tests/rebuilt.rs",
+    edition = "2024",
+    rustc_flags = ["-Funsafe_code"],
+    deps = [
+        "oss//golf/crates/golf_modelling_api:golf_modelling_api",
+        "oss//golf/crates/golf_test_data:golf_test_data",
+    ],
+    run_env = {"GOLF_TEST_DATA_DIR": "$(location oss//golf/crates/golf_test_data:data)"},
+)
+
+rust_test(
+    name = "test-models",
+    srcs = glob(["tests/models/*.rs"]),
+    crate_root = "tests/models/main.rs",
+    edition = "2024",
+    rustc_flags = ["-Funsafe_code"],
+    deps = ["oss//golf/crates/golf_modelling_api:golf_modelling_api"],
+)
+
+rust_test(
+    name = "test-workflows",
+    srcs = ["tests/workflows.rs"],
+    crate_root = "tests/workflows.rs",
+    edition = "2024",
+    rustc_flags = ["-Funsafe_code"],
+    deps = [
+        "oss//golf/crates/golf_core:golf_core",
+        "oss//golf/crates/golf_modelling_api:golf_modelling_api",
+    ],
+)
+
+rust_binary(
+    name = "example-facet_booleans-bin",
+    clippy_configuration = "oss//golf:clippy",
+    srcs = ["examples/facet_booleans.rs"],
+    crate_root = "examples/facet_booleans.rs",
+    edition = "2024",
+    rustc_flags = ["-Funsafe_code"],
+    deps = [
+        ":golf_kernel_tests",
+        "oss//golf/crates/golf_core:golf_core",
+        "oss//golf/crates/golf_facets:golf_facets",
+        "oss//golf/crates/golf_spaces:golf_spaces",
+        "oss//golf/crates/golf_step_io:golf_step_io",
+        "oss//golf/crates/golf_test_data:golf_test_data",
+    ],
+    gen_cargo = False,
+    unittest = False,
+)
+
+command_alias(
+    name = "example-facet_booleans",
+    exe = ":example-facet_booleans-bin",
+    env = {"GOLF_TEST_DATA_DIR": "$(location oss//golf/crates/golf_test_data:data)"},
+)
+
+rust_binary(
+    name = "example-sweep-bin",
+    clippy_configuration = "oss//golf:clippy",
+    srcs = ["examples/sweep.rs"],
+    crate_root = "examples/sweep.rs",
+    edition = "2024",
+    rustc_flags = ["-Funsafe_code"],
+    deps = [
+        ":golf_kernel_tests",
+        "oss//golf/crates/golf_test_data:golf_test_data",
+    ],
+    gen_cargo = False,
+    unittest = False,
+)
+
+command_alias(
+    name = "example-sweep",
+    exe = ":example-sweep-bin",
+    env = {"GOLF_TEST_DATA_DIR": "$(location oss//golf/crates/golf_test_data:data)"},
+)
+
+rust_binary(
+    name = "example-pcurve_fits-bin",
+    clippy_configuration = "oss//golf:clippy",
+    srcs = ["examples/pcurve_fits.rs"],
+    crate_root = "examples/pcurve_fits.rs",
+    edition = "2024",
+    rustc_flags = ["-Funsafe_code"],
+    deps = [
+        "oss//golf/crates/golf_core:golf_core",
+        "oss//golf/crates/golf_spaces:golf_spaces",
+        "oss//golf/crates/golf_step_io:golf_step_io",
+        "oss//golf/crates/golf_test_data:golf_test_data",
+    ],
+    gen_cargo = False,
+    unittest = False,
+)
+
+command_alias(
+    name = "example-pcurve_fits",
+    exe = ":example-pcurve_fits-bin",
+    env = {"GOLF_TEST_DATA_DIR": "$(location oss//golf/crates/golf_test_data:data)"},
+)

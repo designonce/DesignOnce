@@ -1,0 +1,811 @@
+{
+	"bladed_disc": {
+		"differences": [],
+		"edges": {
+			"CIRCLE": 2,
+			"LINE": 24,
+			"OTHER": 12
+		},
+		"faces": {
+			"BSPLINE": 6,
+			"CYLINDER": 1,
+			"PLANE": 11
+		},
+		"seams": 0,
+		"status": "matches"
+	},
+	"boss_on_box": {
+		"differences": [],
+		"edges": {
+			"LINE": 24
+		},
+		"faces": {
+			"PLANE": 11
+		},
+		"seams": 0,
+		"status": "matches"
+	},
+	"box": {
+		"differences": [],
+		"edges": {
+			"LINE": 12
+		},
+		"faces": {
+			"PLANE": 6
+		},
+		"seams": 0,
+		"status": "matches"
+	},
+	"box_minus_cylinder": {
+		"differences": [],
+		"edges": {
+			"CIRCLE": 2,
+			"LINE": 12
+		},
+		"faces": {
+			"CYLINDER": 1,
+			"PLANE": 6
+		},
+		"seams": 0,
+		"status": "matches"
+	},
+	"box_with_void": {
+		"differences": [],
+		"edges": {
+			"LINE": 24
+		},
+		"faces": {
+			"PLANE": 12
+		},
+		"seams": 0,
+		"status": "matches"
+	},
+	"chamfered_box": {
+		"differences": [],
+		"edges": {
+			"LINE": 20
+		},
+		"faces": {
+			"PLANE": 10
+		},
+		"seams": 0,
+		"status": "matches"
+	},
+	"chamfered_cylinder_rims": {
+		"differences": [],
+		"edges": {
+			"CIRCLE": 4
+		},
+		"faces": {
+			"CONE": 2,
+			"CYLINDER": 1,
+			"PLANE": 2
+		},
+		"seams": 0,
+		"status": "matches"
+	},
+	"chamfered_slot_top": {
+		"differences": [],
+		"edges": {
+			"CIRCLE": 6,
+			"LINE": 14
+		},
+		"faces": {
+			"CONE": 2,
+			"CYLINDER": 2,
+			"PLANE": 6
+		},
+		"seams": 0,
+		"status": "matches"
+	},
+	"clip_arm": {
+		"differences": [],
+		"edges": {
+			"BSPLINE": 4,
+			"CIRCLE": 7,
+			"LINE": 9,
+			"OTHER": 4
+		},
+		"faces": {
+			"BSPLINE": 2,
+			"CYLINDER": 3,
+			"PLANE": 6
+		},
+		"seams": 0,
+		"status": "matches"
+	},
+	"cone": {
+		"differences": [],
+		"edges": {
+			"CIRCLE": 2
+		},
+		"faces": {
+			"CONE": 1,
+			"PLANE": 2
+		},
+		"seams": 0,
+		"status": "matches"
+	},
+	"crossed_cylinders": {
+		"differences": [
+			"edges {'CIRCLE': 4, 'ELLIPSE': 4} against {'CIRCLE': 4, 'ELLIPSE': 6}",
+			"STEP volume off by 1.2e-07 relative",
+			"STEP area off by 1.6e-07 relative",
+			"STEP edges {'CIRCLE': 4, 'ELLIPSE': 4} against {'CIRCLE': 4, 'ELLIPSE': 6}"
+		],
+		"edges": {
+			"CIRCLE": 4,
+			"ELLIPSE": 4
+		},
+		"faces": {
+			"CYLINDER": 4,
+			"PLANE": 4
+		},
+		"seams": 0,
+		"status": "differs"
+	},
+	"cylinder": {
+		"differences": [],
+		"edges": {
+			"CIRCLE": 2
+		},
+		"faces": {
+			"CYLINDER": 1,
+			"PLANE": 2
+		},
+		"seams": 0,
+		"status": "matches"
+	},
+	"drafted_box": {
+		"differences": [],
+		"edges": {
+			"LINE": 12
+		},
+		"faces": {
+			"PLANE": 6
+		},
+		"seams": 0,
+		"status": "matches"
+	},
+	"drafted_rounded_box": {
+		"differences": [],
+		"edges": {
+			"CIRCLE": 8,
+			"LINE": 16
+		},
+		"faces": {
+			"CONE": 4,
+			"PLANE": 6
+		},
+		"seams": 0,
+		"status": "matches"
+	},
+	"extruded_arc_with_hole": {
+		"differences": [],
+		"edges": {
+			"CIRCLE": 4,
+			"LINE": 7
+		},
+		"faces": {
+			"CYLINDER": 2,
+			"PLANE": 4
+		},
+		"seams": 0,
+		"status": "matches"
+	},
+	"extruded_circle": {
+		"differences": [],
+		"edges": {
+			"CIRCLE": 2
+		},
+		"faces": {
+			"CYLINDER": 1,
+			"PLANE": 2
+		},
+		"seams": 0,
+		"status": "matches"
+	},
+	"extruded_downwards": {
+		"differences": [],
+		"edges": {
+			"CIRCLE": 2
+		},
+		"faces": {
+			"CYLINDER": 1,
+			"PLANE": 2
+		},
+		"seams": 0,
+		"status": "matches"
+	},
+	"extruded_full_arc_both_ways": {
+		"differences": [],
+		"edges": {
+			"CIRCLE": 2
+		},
+		"faces": {
+			"CYLINDER": 1,
+			"PLANE": 2
+		},
+		"seams": 0,
+		"status": "matches"
+	},
+	"extruded_hexagon": {
+		"differences": [],
+		"edges": {
+			"LINE": 18
+		},
+		"faces": {
+			"PLANE": 8
+		},
+		"seams": 0,
+		"status": "matches"
+	},
+	"extruded_rectangle": {
+		"differences": [],
+		"edges": {
+			"LINE": 12
+		},
+		"faces": {
+			"PLANE": 6
+		},
+		"seams": 0,
+		"status": "matches"
+	},
+	"fillet_beside_arc": {
+		"differences": [],
+		"edges": {
+			"CIRCLE": 4,
+			"LINE": 11
+		},
+		"faces": {
+			"CYLINDER": 2,
+			"PLANE": 5
+		},
+		"seams": 0,
+		"status": "matches"
+	},
+	"filleted_boss_foot": {
+		"differences": [],
+		"edges": {
+			"CIRCLE": 3,
+			"LINE": 12
+		},
+		"faces": {
+			"CYLINDER": 1,
+			"PLANE": 7,
+			"TORUS": 1
+		},
+		"seams": 0,
+		"status": "matches"
+	},
+	"filleted_box": {
+		"differences": [],
+		"edges": {
+			"CIRCLE": 24,
+			"LINE": 24
+		},
+		"faces": {
+			"CYLINDER": 12,
+			"PLANE": 6,
+			"SPHERE": 8
+		},
+		"seams": 0,
+		"status": "matches"
+	},
+	"filleted_cone_rim": {
+		"differences": [],
+		"edges": {
+			"CIRCLE": 3
+		},
+		"faces": {
+			"CONE": 1,
+			"PLANE": 2,
+			"TORUS": 1
+		},
+		"seams": 0,
+		"status": "matches"
+	},
+	"filleted_cylinder_rim": {
+		"differences": [
+			"faces {'CYLINDER': 1, 'PLANE': 2, 'REVOLUTION': 1} against {'CYLINDER': 1, 'PLANE': 2, 'TORUS': 1}",
+			"STEP faces {'CYLINDER': 1, 'PLANE': 2, 'REVOLUTION': 1} against {'CYLINDER': 1, 'PLANE': 2, 'TORUS': 1}"
+		],
+		"edges": {
+			"CIRCLE": 3
+		},
+		"faces": {
+			"CYLINDER": 1,
+			"PLANE": 2,
+			"REVOLUTION": 1
+		},
+		"seams": 0,
+		"status": "differs"
+	},
+	"filleted_hole_rims": {
+		"differences": [],
+		"edges": {
+			"CIRCLE": 4,
+			"LINE": 12
+		},
+		"faces": {
+			"CYLINDER": 1,
+			"PLANE": 6,
+			"TORUS": 2
+		},
+		"seams": 0,
+		"status": "matches"
+	},
+	"filleted_rounded_box_top": {
+		"differences": [],
+		"edges": {
+			"CIRCLE": 20,
+			"LINE": 20
+		},
+		"faces": {
+			"CYLINDER": 8,
+			"PLANE": 6,
+			"TORUS": 4
+		},
+		"seams": 0,
+		"status": "matches"
+	},
+	"filleted_thin_cylinder_rim": {
+		"differences": [
+			"faces {'CYLINDER': 1, 'PLANE': 2, 'REVOLUTION': 1} against {'CYLINDER': 1, 'PLANE': 2, 'TORUS': 1}",
+			"STEP faces {'CYLINDER': 1, 'PLANE': 2, 'REVOLUTION': 1} against {'CYLINDER': 1, 'PLANE': 2, 'TORUS': 1}"
+		],
+		"edges": {
+			"CIRCLE": 3
+		},
+		"faces": {
+			"CYLINDER": 1,
+			"PLANE": 2,
+			"REVOLUTION": 1
+		},
+		"seams": 0,
+		"status": "differs"
+	},
+	"filleted_vertical_edges": {
+		"differences": [],
+		"edges": {
+			"CIRCLE": 8,
+			"LINE": 16
+		},
+		"faces": {
+			"CYLINDER": 4,
+			"PLANE": 6
+		},
+		"seams": 0,
+		"status": "matches"
+	},
+	"helical_spring": {
+		"differences": [],
+		"edges": {
+			"CIRCLE": 2
+		},
+		"faces": {
+			"BSPLINE": 1,
+			"PLANE": 2
+		},
+		"seams": 0,
+		"status": "matches"
+	},
+	"helical_vane": {
+		"differences": [],
+		"edges": {
+			"BSPLINE": 4,
+			"LINE": 8
+		},
+		"faces": {
+			"BSPLINE": 4,
+			"PLANE": 2
+		},
+		"seams": 0,
+		"status": "matches"
+	},
+	"joined_and_intersected_extrusions": {
+		"differences": [],
+		"edges": {
+			"BSPLINE": 1,
+			"CIRCLE": 5,
+			"LINE": 12
+		},
+		"faces": {
+			"CYLINDER": 2,
+			"PLANE": 8,
+			"SPHERE": 1
+		},
+		"seams": 0,
+		"status": "matches"
+	},
+	"lofted_circle_to_square": {
+		"differences": [],
+		"edges": {
+			"BSPLINE": 5,
+			"CIRCLE": 5,
+			"LINE": 5
+		},
+		"faces": {
+			"BSPLINE": 5,
+			"PLANE": 2
+		},
+		"seams": 0,
+		"status": "matches"
+	},
+	"mirrored_drafted_box": {
+		"differences": [],
+		"edges": {
+			"CIRCLE": 8,
+			"LINE": 16
+		},
+		"faces": {
+			"CONE": 4,
+			"PLANE": 6
+		},
+		"seams": 0,
+		"status": "matches"
+	},
+	"mirrored_loft": {
+		"differences": [],
+		"edges": {
+			"BSPLINE": 5,
+			"CIRCLE": 5,
+			"LINE": 5
+		},
+		"faces": {
+			"BSPLINE": 5,
+			"PLANE": 2
+		},
+		"seams": 0,
+		"status": "matches"
+	},
+	"mirrored_rounded_box": {
+		"differences": [],
+		"edges": {
+			"CIRCLE": 20,
+			"LINE": 20
+		},
+		"faces": {
+			"CYLINDER": 8,
+			"PLANE": 6,
+			"TORUS": 4
+		},
+		"seams": 0,
+		"status": "matches"
+	},
+	"mirrored_spring": {
+		"differences": [],
+		"edges": {
+			"CIRCLE": 2
+		},
+		"faces": {
+			"BSPLINE": 1,
+			"PLANE": 2
+		},
+		"seams": 0,
+		"status": "matches"
+	},
+	"offset_box": {
+		"differences": [],
+		"edges": {
+			"CIRCLE": 24,
+			"LINE": 24
+		},
+		"faces": {
+			"CYLINDER": 12,
+			"PLANE": 6,
+			"SPHERE": 8
+		},
+		"seams": 0,
+		"status": "matches"
+	},
+	"offset_rounded_cylinder": {
+		"differences": [],
+		"edges": {
+			"CIRCLE": 4
+		},
+		"faces": {
+			"CYLINDER": 1,
+			"PLANE": 2,
+			"TORUS": 2
+		},
+		"seams": 0,
+		"status": "matches"
+	},
+	"placed_box": {
+		"differences": [],
+		"edges": {
+			"LINE": 12
+		},
+		"faces": {
+			"PLANE": 6
+		},
+		"seams": 0,
+		"status": "matches"
+	},
+	"plate_with_holes": {
+		"differences": [],
+		"edges": {
+			"CIRCLE": 12,
+			"LINE": 12
+		},
+		"faces": {
+			"CYLINDER": 6,
+			"PLANE": 6
+		},
+		"seams": 0,
+		"status": "matches"
+	},
+	"pocketed_box": {
+		"differences": [],
+		"edges": {
+			"LINE": 24
+		},
+		"faces": {
+			"PLANE": 11
+		},
+		"seams": 0,
+		"status": "matches"
+	},
+	"revolved_profile": {
+		"differences": [],
+		"edges": {
+			"CIRCLE": 4
+		},
+		"faces": {
+			"CYLINDER": 2,
+			"PLANE": 2
+		},
+		"seams": 0,
+		"status": "matches"
+	},
+	"revolved_quarter": {
+		"differences": [],
+		"edges": {
+			"CIRCLE": 4,
+			"LINE": 8
+		},
+		"faces": {
+			"CYLINDER": 2,
+			"PLANE": 4
+		},
+		"seams": 0,
+		"status": "matches"
+	},
+	"rounded_ring_ends": {
+		"differences": [],
+		"edges": {
+			"CIRCLE": 8,
+			"LINE": 10
+		},
+		"faces": {
+			"CYLINDER": 4,
+			"PLANE": 4
+		},
+		"seams": 0,
+		"status": "matches"
+	},
+	"rounded_split_ring_top": {
+		"differences": [],
+		"edges": {
+			"BSPLINE": 4,
+			"CIRCLE": 6,
+			"LINE": 10
+		},
+		"faces": {
+			"CYLINDER": 4,
+			"PLANE": 4,
+			"TORUS": 2
+		},
+		"seams": 0,
+		"status": "matches"
+	},
+	"shelled_box": {
+		"differences": [],
+		"edges": {
+			"LINE": 24
+		},
+		"faces": {
+			"PLANE": 11
+		},
+		"seams": 0,
+		"status": "matches"
+	},
+	"shelled_drafted_box_rounded_top": {
+		"differences": [],
+		"edges": {
+			"CIRCLE": 28,
+			"LINE": 36
+		},
+		"faces": {
+			"CONE": 8,
+			"CYLINDER": 4,
+			"PLANE": 11,
+			"TORUS": 4
+		},
+		"seams": 0,
+		"status": "matches"
+	},
+	"shelled_rounded_slot": {
+		"differences": [],
+		"edges": {
+			"CIRCLE": 20,
+			"LINE": 20
+		},
+		"faces": {
+			"CYLINDER": 8,
+			"PLANE": 7,
+			"TORUS": 4
+		},
+		"seams": 0,
+		"status": "matches"
+	},
+	"slotted_box": {
+		"differences": [],
+		"edges": {
+			"LINE": 24
+		},
+		"faces": {
+			"PLANE": 10
+		},
+		"seams": 0,
+		"status": "matches"
+	},
+	"sphere": {
+		"differences": [],
+		"edges": {},
+		"faces": {
+			"SPHERE": 1
+		},
+		"seams": 0,
+		"status": "matches"
+	},
+	"sphere_and_box": {
+		"differences": [],
+		"edges": {
+			"CIRCLE": 24,
+			"LINE": 12
+		},
+		"faces": {
+			"PLANE": 6,
+			"SPHERE": 8
+		},
+		"seams": 0,
+		"status": "matches"
+	},
+	"spline_arm": {
+		"differences": [],
+		"edges": {
+			"LINE": 8,
+			"OTHER": 4
+		},
+		"faces": {
+			"BSPLINE": 2,
+			"PLANE": 4
+		},
+		"seams": 0,
+		"status": "matches"
+	},
+	"spline_blade": {
+		"differences": [],
+		"edges": {
+			"LINE": 8,
+			"OTHER": 4
+		},
+		"faces": {
+			"BSPLINE": 2,
+			"PLANE": 4
+		},
+		"seams": 0,
+		"status": "matches"
+	},
+	"stepped_shell": {
+		"differences": [],
+		"edges": {
+			"CIRCLE": 2,
+			"LINE": 37
+		},
+		"faces": {
+			"CYLINDER": 1,
+			"PLANE": 15
+		},
+		"seams": 0,
+		"status": "matches"
+	},
+	"sweep_off_path_start": {
+		"differences": [],
+		"edges": {
+			"CIRCLE": 2
+		},
+		"faces": {
+			"PLANE": 2,
+			"TORUS": 1
+		},
+		"seams": 0,
+		"status": "matches"
+	},
+	"swept_circle": {
+		"differences": [],
+		"edges": {
+			"CIRCLE": 2
+		},
+		"faces": {
+			"PLANE": 2,
+			"TORUS": 1
+		},
+		"seams": 0,
+		"status": "matches"
+	},
+	"three_section_loft": {
+		"differences": [
+			"volume off by 3.9e-03 relative",
+			"area off by 6.1e-05 relative",
+			"centre off by 6.7e-02 mm",
+			"edges {'CIRCLE': 2} against {'BSPLINE': 2}",
+			"STEP volume off by 3.9e-03 relative",
+			"STEP area off by 6.1e-05 relative",
+			"STEP centre off by 6.7e-02 mm",
+			"STEP edges {'CIRCLE': 2} against {'BSPLINE': 2}",
+			"STEP 5.07 of volume outside the other shape"
+		],
+		"edges": {
+			"CIRCLE": 2
+		},
+		"faces": {
+			"BSPLINE": 1,
+			"PLANE": 2
+		},
+		"seams": 0,
+		"status": "differs"
+	},
+	"tilted_arc_with_hole_cut_from_box": {
+		"differences": [
+			"faces {'CYLINDER': 3, 'PLANE': 12} against {'CYLINDER': 2, 'PLANE': 12}",
+			"edges {'CIRCLE': 6, 'ELLIPSE': 4, 'LINE': 29} against {'CIRCLE': 5, 'ELLIPSE': 3, 'LINE': 28}",
+			"STEP faces {'CYLINDER': 3, 'PLANE': 12} against {'CYLINDER': 2, 'PLANE': 12}",
+			"STEP edges {'CIRCLE': 6, 'ELLIPSE': 4, 'LINE': 29} against {'CIRCLE': 5, 'ELLIPSE': 3, 'LINE': 28}"
+		],
+		"edges": {
+			"CIRCLE": 6,
+			"ELLIPSE": 4,
+			"LINE": 29
+		},
+		"faces": {
+			"CYLINDER": 3,
+			"PLANE": 12
+		},
+		"seams": 0,
+		"status": "differs"
+	},
+	"torus": {
+		"differences": [],
+		"edges": {},
+		"faces": {
+			"TORUS": 1
+		},
+		"seams": 0,
+		"status": "matches"
+	},
+	"touching_boxes": {
+		"differences": [],
+		"edges": {
+			"LINE": 12
+		},
+		"faces": {
+			"PLANE": 6
+		},
+		"seams": 0,
+		"status": "matches"
+	},
+	"union_of_boxes": {
+		"differences": [],
+		"edges": {
+			"LINE": 30
+		},
+		"faces": {
+			"PLANE": 12
+		},
+		"seams": 0,
+		"status": "matches"
+	}
+}

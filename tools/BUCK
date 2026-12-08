@@ -1,0 +1,106 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Typed, so `buck2 run check` type-checks them. The scripts themselves run directly, so they import
+# each other as top-level modules.
+python_library(
+    name = "add_copyright_header",
+    srcs = ["add_copyright_header.py"],
+    base_module = "",
+    typing = True,
+)
+
+python_library(
+    name = "unless_vendored",
+    srcs = ["unless_vendored.py"],
+    base_module = "",
+    typing = True,
+    deps = [":add_copyright_header"],
+)
+
+python_test(
+    name = "add_copyright_header_test",
+    srcs = ["add_copyright_header_test.py"],
+    base_module = "",
+    deps = [":add_copyright_header"],
+)
+
+python_library(
+    name = "ci_tests",
+    srcs = ["ci_tests.py"],
+    base_module = "",
+    deps = [":test_targets_lib", ":test_costs_lib"],
+)
+
+python_library(
+    name = "test_costs_lib",
+    srcs = ["test_costs.py"],
+    base_module = "",
+)
+
+python_test(
+    name = "test_costs_test",
+    srcs = ["test_costs_test.py"],
+    base_module = "",
+    deps = [":test_costs_lib"],
+)
+
+python_library(
+    name = "test_targets_lib",
+    srcs = ["test_targets.py"],
+    base_module = "",
+    typing = True,
+)
+
+python_binary(
+    name = "test_targets",
+    main_module = "test_targets",
+    deps = [":test_targets_lib"],
+)
+
+python_test(
+    name = "test_targets_test",
+    srcs = ["test_targets_test.py"],
+    base_module = "",
+    deps = [":ci_tests", ":test_targets_lib"],
+)
+
+python_test(
+    name = "ci_tests_test",
+    srcs = ["ci_tests_test.py"],
+    base_module = "",
+    deps = [":ci_tests"],
+)
+
+export_file(
+    name = "ci.sh",
+    src = "ci.sh",
+)
+
+python_test(
+    name = "ci_script_test",
+    srcs = ["ci_script_test.py"],
+    env = {"CI_SCRIPT": "$(location :ci.sh)"},
+)
+
+python_library(
+    name = "third_party_licenses_lib",
+    srcs = ["third_party_licenses.py"],
+    base_module = "",
+    typing = True,
+)
+
+# Writes golf_live/THIRD_PARTY_LICENSES.txt and cinema_js/THIRD_PARTY_LICENSES.txt; `-- --check`
+# fails if a crate linked into one of them is missing. `bargo chores` runs it.
+python_binary(
+    name = "third_party_licenses",
+    main_module = "third_party_licenses",
+    deps = [":third_party_licenses_lib"],
+)
+
+python_test(
+    name = "third_party_licenses_test",
+    srcs = ["third_party_licenses_test.py"],
+    base_module = "",
+    deps = [":third_party_licenses_lib"],
+)

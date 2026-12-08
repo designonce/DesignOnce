@@ -1,0 +1,131 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+load("@oss//build/ainc/config.bzl", "rust_config")
+
+# The description of each class the bindings offer, from which golf_bind_macro writes the Python
+# wrappers (feature `python`, module `golf_bind::py`) and the JavaScript ones (feature `js`, module
+# `golf_bind::js`). The two are separate types, so a build with both features on compiles too. Its
+# Cargo.toml is written by hand, as prelude rules make none.
+
+_SRCS = glob(["src/**/*.rs"])
+
+# What the stubs alone need: the descriptions' types.
+_STUB_DEPS = [
+    "oss//bindings/golf_bind_macro:golf_bind_macro",
+    "oss//golf:golf",
+    "oss//golf_live/crates/golf_session:golf_session",
+]
+
+_DEPS = _STUB_DEPS + [
+    "oss//golf_live/crates/golf_live_protocol:golf_live_protocol",
+    "third_party//rust:serde_json",
+]
+
+_PY_DEPS = [
+    "oss//golf_simulation:golf_simulation",
+    "oss//golf/crates/golf_matching:golf_matching",
+    "oss//golf/crates/golf_matching_step:golf_matching_step",
+    "third_party//rust:pyo3",
+    "oss//golf_live/crates/golf_pickle:golf_pickle",
+]
+
+_CADMPEG = read_root_config("golf", "cadmpeg", "false") == "true"
+_PY_FEATURES = ["python"] + (["cadmpeg"] if _CADMPEG else [])
+_PY_OPTIONAL_DEPS = ["oss//golf/crates/golf_cadmpeg_io:golf_cadmpeg_io"] if _CADMPEG else []
+
+_JS_DEPS = [
+    "third_party//rust:js-sys",
+    "third_party//rust:wasm-bindgen",
+]
+
+# The wasm_bindgen macros read the Cargo package variables.
+_ENV = {
+    "CARGO_MANIFEST_DIR": ".",
+    "CARGO_PKG_NAME": "golf_bind",
+    "CARGO_PKG_VERSION": "0.1.0",
+}
+
+rust_library(
+    name = "golf_bind_py",
+    crate = "golf_bind",
+    srcs = _SRCS,
+    crate_root = "src/lib.rs",
+    edition = "2024",
+    features = _PY_FEATURES,
+    rustc_flags = ["--cfg=buck_build", "-Funsafe_code"] + rust_config.opt_level_args,
+    deps = _DEPS + _PY_DEPS + _PY_OPTIONAL_DEPS,
+    visibility = ["oss//bindings/..."],
+)
+
+rust_library(
+    name = "golf_bind_js",
+    crate = "golf_bind",
+    srcs = _SRCS,
+    crate_root = "src/lib.rs",
+    edition = "2024",
+    features = ["js"],
+    rustc_flags = ["--cfg=buck_build", "-Funsafe_code"] + rust_config.opt_level_args,
+    deps = _DEPS + _JS_DEPS,
+    env = _ENV,
+    visibility = ["oss//bindings/..."],
+)
+
+# Always check the optional Python reader's build, regardless of the default configuration.
+rust_library(
+    name = "golf_bind_py_cadmpeg_check",
+    crate = "golf_bind",
+    srcs = _SRCS,
+    crate_root = "src/lib.rs",
+    edition = "2024",
+    features = ["python", "cadmpeg"],
+    rustc_flags = ["--cfg=buck_build", "-Funsafe_code"] + rust_config.opt_level_args,
+    deps = _DEPS + _PY_DEPS + ["oss//golf/crates/golf_cadmpeg_io:golf_cadmpeg_io"],
+)
+
+# Both features at once, natively, as `cargo build --workspace` builds it: checks the Python and
+# JavaScript wrappers compile side by side.
+rust_library(
+    name = "golf_bind_both",
+    crate = "golf_bind",
+    srcs = _SRCS,
+    crate_root = "src/lib.rs",
+    edition = "2024",
+    features = ["js"] + _PY_FEATURES,
+    rustc_flags = ["--cfg=buck_build", "-Funsafe_code"] + rust_config.opt_level_args,
+    deps = _DEPS + _PY_DEPS + _PY_OPTIONAL_DEPS + _JS_DEPS,
+    env = _ENV,
+)
+
+# Neither feature: only the stubs, for :stub.
+rust_library(
+    name = "golf_bind_stubs",
+    crate = "golf_bind",
+    srcs = _SRCS,
+    crate_root = "src/lib.rs",
+    edition = "2024",
+    rustc_flags = ["--cfg=buck_build", "-Funsafe_code"] + rust_config.opt_level_args,
+    deps = _STUB_DEPS,
+)
+
+# The unit tests, of the code that does not need either binding.
+rust_test(
+    name = "golf_bind-unittest",
+    crate = "golf_bind",
+    srcs = _SRCS,
+    crate_root = "src/lib.rs",
+    edition = "2024",
+    rustc_flags = ["--cfg=buck_build", "-Funsafe_code"] + rust_config.opt_level_args,
+    deps = _STUB_DEPS,
+)
+
+# Prints golf_py.pyi: `buck2 run oss//bindings/golf_bind:stub > oss/bindings/python/golf_py.pyi`.
+rust_binary(
+    name = "stub",
+    visibility = ["oss//bindings/parity:"],
+    srcs = ["stub/main.rs"],
+    mapped_srcs = {"oss//bindings/python/golf_py:display.pyi": "python/golf_py/display.pyi"},
+    crate_root = "stub/main.rs",
+    edition = "2024",
+    deps = [":golf_bind_stubs"],
+)

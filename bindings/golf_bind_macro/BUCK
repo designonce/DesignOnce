@@ -1,0 +1,32 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+load("@oss//build/ainc/build_defs:rust_library.bzl", "rust_library")
+
+rust_library(
+    name = "golf_bind_macro",
+    srcs = glob(["src/**/*.rs"]),
+    edition = "2024",
+    proc_macro = True,
+    deps = [
+        "third_party//rust:proc-macro2",
+        "third_party//rust:quote",
+        "third_party//rust:syn",
+    ],
+    visibility = ["oss//bindings/..."],
+)
+
+# rust_library makes no unit-test target for a proc-macro crate.
+rust_test(
+    name = "golf_bind_macro-unittest",
+    srcs = glob(["src/**/*.rs"]),
+    crate = "golf_bind_macro",
+    crate_root = "src/lib.rs",
+    edition = "2024",
+    rustc_flags = ["--extern=proc_macro"],
+    deps = [
+        "third_party//rust:proc-macro2",
+        "third_party//rust:quote",
+        "third_party//rust:syn",
+    ],
+)

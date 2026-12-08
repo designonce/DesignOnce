@@ -1,0 +1,112 @@
+# Copyright (C) 2023 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+"""
+Prints out all warnings in the repo.
+
+    buck2 bxl oss//build/ainc/tools/warn.bxl:warn -- --target root//... | xargs cat
+
+You can point it at a smaller set of targets like `--target root//hello/...`
+And you can have it run clippy instead via `--use-clippy true`
+    (beware this stack overflows on crates that depend on incremental)
+"""
+
+def check_targets_impl(ctx):
+    if ctx.cli_args.use_clippy:
+        # clippy implies no-deps
+        filtered = ctx.uquery().eval(
+            'nattrfilter("labels", "clippy_exclude_incremental", nattrfilter("labels", "clippy_exclude", %s))',
+            [ctx.cli_args.target],
+        )[ctx.cli_args.target]
+
+        # configure based on only the rust. so if we have a wasm_bindgen target that
+        # demands a different config, we don't see that, and don't configure for wasm as well as host.
+        only_rust = ctx.uquery().kind("^(rust_binary|rust_library|rust_test)$", filtered)
+        univ = ctx.target_universe(only_rust)
+
+        # turn into cquery so we can build
+        nodes = ctx.cquery().kind("^(rust_binary|rust_library|rust_test)$", univ.lookup(only_rust))
+
+        # dedupe nodes by unconfigured target label, so we don't clippy the same crate in 2 different configurations
+        seen = set()
+        deduped_nodes = []
+        for node in nodes:
+            if node.label.raw_target() not in seen:
+                seen.add(node.label.raw_target())
+                deduped_nodes.append(node)
+        nodes = deduped_nodes
+
+    elif ctx.cli_args.no_deps:
+        eval = ctx.uquery().eval(ctx.cli_args.target)
+        univ = ctx.target_universe(ctx.cli_args.target)
+        nodes = ctx.cquery().kind("^(rust_binary|rust_library)$", univ.lookup(eval))
+
+        # dedupe nodes by unconfigured target label, so we don't clippy the same crate in 2 different configurations
+        seen = set()
+        deduped_nodes = []
+        for node in nodes:
+            if node.label.raw_target() not in seen:
+                seen.add(node.label.raw_target())
+                deduped_nodes.append(node)
+        nodes = deduped_nodes
+    else:
+        eval = ctx.uquery().eval(ctx.cli_args.target)
+        univ = ctx.target_universe(eval)
+
+        # our own crates and their direct dependencies in our cells, not third-party crates
+        nodes = utarget_set()
+        for cell in ["root", "oss"]:
+            nodes += ctx.uquery().deps(
+                eval,
+                depth = 1,
+                filter = cell + "//...",
+            )
+        nodes = ctx.cquery().kind("^(rust_binary|rust_library|rust_test)$", univ.lookup(nodes))
+
+    if len(nodes) == 0:
+        return
+
+    if ctx.cli_args.json:
+        diag_kind = "clippy.json" if ctx.cli_args.use_clippy else "diag.json"
+    else:
+        diag_kind = "clippy.txt" if ctx.cli_args.use_clippy else "diag.txt"
+    build_result = ctx.build([
+        node.label.with_sub_target(diag_kind)
+        for node in nodes
+    ])
+
+    dict_output = ctx.output.ensure_multiple(build_result)
+
+    out = {
+        k: artifacts[0].abs_path()
+        for (k, artifacts) in dict_output.items()
+        if len(artifacts) == 1
+    }
+
+    missing = [
+        k
+        for k in build_result.keys()
+        if k not in dict_output or
+           len(dict_output[k]) == 0
+    ]
+
+    print("checking {} crates".format(len(out)))
+    for k, path in out.items():
+        ctx.output.print(path)
+
+    for label in missing:
+        ctx.output.print("fail:{}".format(label))
+
+    if ctx.cli_args.status_code and len(missing) > 0:
+        fail("some builds failed")
+
+warn = bxl_main(
+    impl = check_targets_impl,
+    cli_args = {
+        "target": cli_args.string(),
+        "no-deps": cli_args.bool(),
+        "status-code": cli_args.bool(),
+        "use-clippy": cli_args.bool(),
+        "json": cli_args.bool(),
+    },
+)

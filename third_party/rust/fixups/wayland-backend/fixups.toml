@@ -1,0 +1,6 @@
+# With the "log" feature the build script compiles the C shims that pass libwayland's log messages
+# to Rust. cc reads OPT_LEVEL, which Buck sets only when the Rust flags give an opt-level.
+[buildscript.run]
+env = { OPT_LEVEL = "3", DEBUG = "false" }
+rustc_link_lib = true
+rustc_link_search = true

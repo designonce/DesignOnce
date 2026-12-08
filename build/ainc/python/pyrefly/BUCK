@@ -1,0 +1,25 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# The pyrefly CLI, e.g. `buck2 run oss//build/ainc/python/pyrefly:pyrefly -- check <files>`.
+python_binary(
+    name = "pyrefly",
+    main = "pyrefly_main.py",
+    deps = [
+        "oss//build/ainc/python:pyrefly",
+        "oss//build/ainc/python:wheel_scripts",
+    ],
+    visibility = ["PUBLIC"],
+)
+
+# `pyrefly buck-check` implements the python toolchain's type_checker interface:
+#     <type_checker> <config.json> --output <result.json>
+python_binary(
+    name = "buck-check",
+    main = "pyrefly_buck_check.py",
+    deps = [
+        "oss//build/ainc/python:pyrefly",
+        "oss//build/ainc/python:wheel_scripts",
+    ],
+    visibility = ["PUBLIC"],
+)

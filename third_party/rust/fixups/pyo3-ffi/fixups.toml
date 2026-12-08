@@ -1,0 +1,4 @@
+cargo_env = true
+
+[buildscript.run]
+env = { PYO3_PYTHON = "$(exe_target toolchains//:cpython)" }

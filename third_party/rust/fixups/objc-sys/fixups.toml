@@ -1,0 +1,3 @@
+# The build script picks the Objective-C runtime from the target and features, and sets cfgs.
+cargo_env = true
+buildscript.run = true

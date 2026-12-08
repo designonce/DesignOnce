@@ -1,0 +1,3 @@
+cargo_env = true
+omit_features = ["auto_register", "auto_register_inventory", "auto_register_static"]
+features = ["debug"]

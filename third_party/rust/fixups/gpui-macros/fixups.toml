@@ -1,0 +1,6 @@
+cargo_env = true
+
+# gpui uses derive_inspector_reflection when it has debug assertions, and gpui-macros has it with
+# debug assertions or this feature. Buck builds proc macros for the exec platform, which can differ
+# from gpui's, so the feature is always on.
+features = ["inspector"]

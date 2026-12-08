@@ -1,0 +1,26 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+constraint_setting(
+    name = "type_checker",
+    visibility = ["PUBLIC"],
+)
+
+constraint_value(
+    name = "pyrefly",
+    constraint_setting = ":type_checker",
+    visibility = ["PUBLIC"],
+)
+
+constraint_value(
+    name = "ty",
+    constraint_setting = ":type_checker",
+    visibility = ["PUBLIC"],
+)
+
+# Set on the execution platforms, so build tools (including the type checkers) get no type checker.
+constraint_value(
+    name = "none",
+    constraint_setting = ":type_checker",
+    visibility = ["PUBLIC"],
+)

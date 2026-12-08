@@ -1,0 +1,82 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# The Cinema JS benchmark: what each feature of the Three.js viewer costs, and how a change moves
+# it. Run by hand on a machine with a GPU; there are no test targets here, so CI never runs it.
+# README.md says how to use it.
+
+NODE = read_root_config("cinema", "node", "node")
+
+WASM = {
+    "default_target_platform": "oss//build/platforms:wasm32",
+    "modifiers": ["prelude//cpu:wasm32", "prelude//os:none"],
+}
+
+# The scenes: golf's test models and repeated blocks, as transfer files, with scenes.json.
+genrule(
+    name = "scenes",
+    srcs = ["make-scenes.cjs"],
+    out = "scenes",
+    cmd = "{} $SRCDIR/make-scenes.cjs $(location oss//bindings/wasm/golf_js:golf_js-node) $(location oss//golf/crates/golf_test_data:data) $OUT".format(NODE),
+    **WASM
+)
+
+# Cinema JS's dist, with the benchmark page and scripts beside it.
+genrule(
+    name = "dist",
+    srcs = ["page.html", "page.mjs", "features.mjs", "lib.mjs", "run.mjs", "compare.mjs"],
+    out = "dist",
+    cmd = "mkdir -p $OUT && cp -R $(location oss//cinema_js:dist)/. $OUT/ && cp $SRCS $OUT/",
+    **WASM
+)
+
+sh_binary(
+    name = "node",
+    main = "node.sh",
+)
+
+MESA_LIB = read_root_config("cinema", "mesa_lib", "")
+
+# Mesa's folder, from its `lib` folder.
+MESA = MESA_LIB[:-len("/lib")] if MESA_LIB.endswith("/lib") else MESA_LIB
+
+_ENV = {
+    "CINEMA_NODE": NODE,
+    # Chromium's ANGLE draws through libglvnd's EGL, which these point at Mesa's driver for the
+    # machine's GPU.
+    "CINEMA_MESA": MESA,
+    "GBM_BACKENDS_PATH": MESA + "/lib/gbm",
+    "LD_LIBRARY_PATH": ":".join([
+        read_root_config("cinema", "glvnd_lib", ""),
+        MESA_LIB,
+        read_root_config("cinema", "vulkan_loader_lib", ""),
+    ]),
+    "LIBGL_DRIVERS_PATH": MESA + "/lib/dri",
+    "__EGL_VENDOR_LIBRARY_FILENAMES": MESA + "/share/glvnd/egl_vendor.d/50_mesa.json",
+    "PLAYWRIGHT_BROWSERS_PATH": read_root_config("cinema", "playwright_browsers", ""),
+    "PLAYWRIGHT_MODULE": read_root_config("cinema", "playwright_module", ""),
+}
+
+# `buck2 run oss//cinema_js/bench:run -- --scene blocks-100 --feature hiddenEdges`
+command_alias(
+    name = "run",
+    exe = ":node",
+    args = [
+        "$(location :dist)/run.mjs",
+        "--dist",
+        "$(location :dist)",
+        "--scenes",
+        "$(location :scenes)",
+    ],
+    env = _ENV,
+    **WASM
+)
+
+# `buck2 run oss//cinema_js/bench:compare -- BEFORE AFTER`
+command_alias(
+    name = "compare",
+    exe = ":node",
+    args = ["$(location :dist)/compare.mjs"],
+    env = _ENV,
+    **WASM
+)

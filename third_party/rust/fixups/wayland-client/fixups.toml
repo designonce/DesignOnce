@@ -1,0 +1,5 @@
+buildscript.run = false
+
+# wayland-scanner reads the protocol XML files from CARGO_MANIFEST_DIR while it compiles.
+cargo_env = true
+extra_srcs = ["wayland.xml"]

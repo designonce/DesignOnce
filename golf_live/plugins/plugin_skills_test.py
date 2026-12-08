@@ -1,0 +1,171 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+"""Check the real plugin's skill files, links and manifests."""
+
+import json
+import os
+from pathlib import Path
+import re
+import string
+import unittest
+from urllib.parse import unquote, urlsplit
+
+
+def check_skill(text: str) -> None:
+    parts = text.split("---\n", 2)
+    if len(parts) != 3 or parts[0]:
+        raise ValueError("missing YAML frontmatter")
+    fields = {}
+    for line in parts[1].splitlines():
+        if ":" in line:
+            key, _, value = line.partition(":")
+            fields[key.strip()] = value.strip().strip("\"'")
+    if not fields.get("name") or not fields.get("description"):
+        raise ValueError("frontmatter needs name and description")
+    if "when_to_use" in fields:
+        raise ValueError("frontmatter must not have when_to_use")
+    if "paths" in fields:
+        raise ValueError("frontmatter must not have paths")
+    if len(fields["description"]) > 1024:
+        raise ValueError("description exceeds 1024 characters")
+
+
+def heading_slugs(text: str) -> set[str]:
+    """GitHub-style heading IDs, including duplicate-heading suffixes."""
+    slugs = set()
+    counts = {}
+    for line in text.splitlines():
+        match = re.match(r"^ {0,3}#{1,6}\s+(.+?)\s*#*\s*$", line)
+        if not match:
+            continue
+        heading = re.sub(r"<[^>]+>", "", match[1])
+        heading = re.sub(r"!?\[([^]]+)\]\([^)]+\)", r"\1", heading)
+        heading = re.sub(r"[`*_~]", "", heading).lower()
+        slug = "".join(c for c in heading if c not in string.punctuation or c in "-_ ").replace(" ", "-")
+        count = counts.get(slug, 0)
+        counts[slug] = count + 1
+        slugs.add(f"{slug}-{count}" if count else slug)
+    return slugs
+
+
+class PluginSkillsTest(unittest.TestCase):
+    def test_shipped_skills(self):
+        root = Path(os.environ["PLUGIN_SKILLS"])
+        skills = root / "plugins/design-once/skills"
+        if not skills.is_dir():
+            skills = root
+        files = sorted(skills.rglob("SKILL.md"))
+        self.assertTrue(files, f"no SKILL.md files under {skills}")
+        for path in files:
+            with self.subTest(path=path):
+                check_skill(path.read_text())
+
+    def test_links_and_manifests_in_shipped_plugin(self):
+        root = Path(os.environ["PLUGIN_SKILLS"]) / "plugins/design-once"
+        skills = root / "skills"
+        expected = {"golf", "design-once", "golf-cad", "golf-review", "golf-pages"}
+        self.assertEqual({path.name for path in skills.iterdir() if path.is_dir()}, expected)
+        self.assertEqual({path.parent.name for path in skills.rglob("SKILL.md")}, expected)
+        for source in skills.rglob("*.md"):
+            for destination in re.findall(r"!?\[[^\]\n]*\]\(([^)\s]+)(?:\s+[^)]*)?\)", source.read_text()):
+                parsed = urlsplit(destination)
+                if parsed.scheme or parsed.netloc or parsed.path.startswith("/"):
+                    continue
+                if not parsed.path and not parsed.fragment:
+                    continue
+                target = source.parent / unquote(parsed.path) if parsed.path else source
+                with self.subTest(source=source.relative_to(root), destination=destination):
+                    self.assertTrue(target.is_file(), f"missing link target: {target}")
+                    self.assertTrue(target.resolve().is_relative_to(skills.resolve()), f"link leaves skills: {target}")
+                    if parsed.fragment:
+                        self.assertIn(
+                            unquote(parsed.fragment),
+                            heading_slugs(target.read_text()),
+                            f"missing heading fragment in {target}: {parsed.fragment}",
+                        )
+        claude = json.loads((root / ".claude-plugin/plugin.json").read_text())
+        codex = json.loads((root / ".codex-plugin/plugin.json").read_text())
+        self.assertEqual(claude["version"], codex["version"])
+        self.assertEqual(claude["description"], codex["description"])
+        self.assertIn("golf", claude["description"])
+        self.assertEqual(codex["skills"], "./skills/")
+        self.assertNotIn("hooks", codex)
+        for name in expected:
+            self.assertTrue((root / codex["skills"] / name / "SKILL.md").is_file())
+
+    def test_cad_guidance_matches_default_import(self):
+        skills = Path(os.environ["PLUGIN_SKILLS"]) / "plugins/design-once/skills"
+        api = (skills / "golf-cad/reference/api.md").read_text()
+        for suffix in (".x_t", ".x_b", ".xmt_txt", ".xmt_bin", ".sldprt", ".par", ".psm", ".prt", ".sldasm"):
+            self.assertIn(suffix, api)
+        for relative in (
+            "golf/SKILL.md",
+            "golf-cad/SKILL.md",
+            "golf-cad/reference/api.md",
+            "golf-cad/reference/workflow.md",
+        ):
+            text = (skills / relative).read_text()
+            with self.subTest(path=relative):
+                self.assertNotIn("parasolid_importer", text)
+                self.assertNotIn("cadmpeg", text)
+
+    def test_install_guidance_limits_fallback_to_pages_reachability(self):
+        skill = Path(os.environ["PLUGIN_SKILLS"]) / "plugins/design-once/skills/design-once/SKILL.md"
+        guidance = " ".join(skill.read_text().split())
+        self.assertIn("scripts/wheel_cache.py", guidance)
+        self.assertIn("fallback_release", guidance)
+        self.assertIn("DNS, a connection failure or a host block", guidance)
+        self.assertIn("designonce.github.io", guidance)
+        self.assertIn("Report when this fallback runs", guidance)
+        self.assertIn(
+            "A reachable 404, missing version, incompatible wheel, bad hash or invalid metadata stops installation",
+            guidance,
+        )
+
+    def test_only_the_render_reference_mentions_cpu_fallback(self):
+        # Agents run plain `golf render`; they learn of --cpu-fallback from the error that offers it.
+        skills = Path(os.environ["PLUGIN_SKILLS"]) / "plugins/design-once/skills"
+        mentions = sorted(
+            str(path.relative_to(skills))
+            for path in skills.rglob("*")
+            if path.is_file() and "--cpu-fallback" in path.read_text(errors="replace")
+        )
+        self.assertEqual(mentions, ["golf-cad/reference/live-commands.md"])
+        reference = (skills / "golf-cad/reference/live-commands.md").read_text()
+        self.assertEqual(reference.count("--cpu-fallback"), 1)
+
+    def test_other_docs_leave_cpu_fallback_to_the_render_reference(self):
+        # The CLI's help names the flag; the docs agents and developers read link the reference.
+        for variable in ["AGENT_GUIDE", "CINEMA_DOCS", "GOLF_LIVE_README", "GUIDANCE_TEMPLATES"]:
+            folder = Path(os.environ[variable])
+            files = [path for path in folder.rglob("*") if path.is_file()] if folder.is_dir() else [folder]
+            mentions = [str(path) for path in files if "--cpu-fallback" in path.read_text(errors="replace")]
+            self.assertEqual(mentions, [], variable)
+
+    def test_heading_slugs(self):
+        self.assertEqual(
+            heading_slugs("# First frame\n## A `model` & view!\n## First frame\n"),
+            {"first-frame", "a-model--view", "first-frame-1"},
+        )
+
+    def test_frontmatter_limits(self):
+        valid = "name: golf\ndescription: ok"
+        for head in [
+            "description: ok",
+            "name: golf",
+            "name: golf\ndescription: ",
+            valid + "\npaths: *.step",
+            valid + "\npaths:",
+            valid + "\nwhen_to_use: CAD work",
+            valid + "\nwhen_to_use:",
+            "name: golf\ndescription: " + "x" * 1025,
+        ]:
+            with self.subTest(head=head[:40]), self.assertRaises(ValueError):
+                check_skill(f"---\n{head}\n---\nBody\n")
+        check_skill(f"---\n{valid}\n---\nBody\n")
+        check_skill("---\nname: golf\ndescription: " + "x" * 1024 + "\n---\nBody\n")
+
+
+if __name__ == "__main__":
+    unittest.main()

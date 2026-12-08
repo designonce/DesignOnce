@@ -1,0 +1,28 @@
+<!doctype html>
+<!-- Copyright (C) 2026 Admix Pty. Ltd. -->
+<!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Cinema JS beside experiment-JS</title>
+    <link rel="stylesheet" href="./experiment/style.css" />
+    <script type="importmap">
+      { "imports": { "three": "./experiment/vendor/three.module.js" } }
+    </script>
+    <style>
+      .pair {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 16px;
+        margin: 16px;
+      }
+      .pair .viewport {
+        height: 420px;
+      }
+    </style>
+  </head>
+  <body>
+    <main id="runs"></main>
+    <script type="module" src="./compare.mjs"></script>
+  </body>
+</html>

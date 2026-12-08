@@ -1,0 +1,30 @@
+<!doctype html>
+<!-- Copyright (C) 2026 Admix Pty. Ltd. -->
+<!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Robot arm simulation · Golf</title>
+<style>
+* { box-sizing: border-box; }
+body { margin: 0; background: #101720; color: #e7edf4; font: 14px system-ui; }
+main { height: 100dvh; display: flex; flex-direction: column; }
+header { display: flex; align-items: center; gap: 20px; padding: 12px 20px; border-bottom: 1px solid #314151; }
+h1 { font-size: 17px; margin: 0 0 3px; } p { color: #a9bdcf; margin: 0; font-size: 12px; }
+header label { margin-left: auto; padding: 8px 12px; border: 1px solid #52687e; border-radius: 6px; cursor: pointer; white-space: nowrap; }
+header input { max-width: 180px; }
+.workspace { position: relative; flex: 1; min-height: 0; }
+#view, #inspector { position: absolute; inset: 0; width: 100%; height: 100%; }
+#inspector { pointer-events: none; }
+#error { position: absolute; left: 20px; bottom: 90px; color: #ff9595; }
+@media (max-width: 650px) { header p { display: none; } header input { width: 100px; } }
+</style></head>
+<body><main>
+<header><div><h1>Tabletop robot arm</h1>
+<p>330 mm SCARA · 5 joints · 12 s unloaded cycle under gravity</p></div>
+<label>Open recording <input id="file" type="file" accept=".json,application/json" aria-label="Open simulation recording"></label></header>
+<div class="workspace">
+<div id="view" aria-label="Robot arm CAD viewer"></div>
+<div id="inspector" aria-label="Simulation inspector"></div>
+<p id="error" role="alert"></p>
+</div>
+</main><script type="module" src="./simulation.js"></script></body></html>

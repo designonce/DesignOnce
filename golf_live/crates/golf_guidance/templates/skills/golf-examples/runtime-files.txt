@@ -1,0 +1,13 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Local runtime and licences, in copy order. Hosted output filters this inventory separately.
+# Bundle and prepare may omit one local WASM copy.
+cinema.js
+golf-feed.js
+worker.js
+golf_js.js
+golf_js_bg.wasm
+golf_js_wasm.js
+LICENSE-three.txt
+LICENSE-golf-MIT.txt
+LICENSE-golf-APACHE.txt

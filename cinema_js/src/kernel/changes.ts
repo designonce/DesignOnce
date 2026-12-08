@@ -1,0 +1,139 @@
+// Copyright (C) 2026 Admix Pty. Ltd.
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Live edits retain unchanged versioned record keys within one accepted body stream.
+// A fork has a different stream slot even when its raw record keys match.
+
+import { type BodyScope, edgesOf, facesOf, type GolfPart, verticesOf } from './golf-types.ts';
+import { type BodyChanges, meshByFace, sampleEdges } from './mesh.ts';
+
+/** What changed between the part shown before and the part shown now. */
+export type FaceChanges =
+  | { whole: true }
+  | { whole: false; faces: Set<string>; edges: Set<string>; removed: Set<string> };
+
+/**
+ * The faces and edges to send again. The same part shown again changes nothing. A part made from
+ * the previous one in the same stream keeps unchanged versioned face keys; the others, and the
+ * faces next to them, change. A rigid move keeps local mesh records. A fork needs a new mesh.
+ */
+export function changedFaces(
+  previous: GolfPart | undefined,
+  next: GolfPart,
+  sharedStream = false,
+  beforeScope?: BodyScope,
+  nextScope?: BodyScope,
+): FaceChanges {
+  if (previous && previous.part_key() === next.part_key() && previous.name() === next.name()) {
+    return { whole: false, faces: new Set(), edges: new Set(), removed: new Set() };
+  }
+  if (!previous) {
+    return { whole: true };
+  }
+  const stream = (part: GolfPart) => part.part_key().split('v')[0];
+  if (
+    (!sharedStream && stream(previous) !== stream(next)) ||
+    previous.name() !== next.name() ||
+    JSON.stringify(previous.colour()) !== JSON.stringify(next.colour())
+  ) {
+    return { whole: true };
+  }
+  const before = new Map(facesOf(previous, beforeScope).map((f) => [f.id(), f]));
+  const after = facesOf(next, nextScope);
+  const changed = after.filter((f) => !before.has(f.id()));
+  if (after.length > 0 && changed.length === after.length) {
+    return { whole: true };
+  }
+  const ids = new Set(after.map((f) => f.id()));
+  const faces = new Set(
+    after
+      .filter((face) => {
+        const old = before.get(face.id());
+        return old && JSON.stringify(old.colour(previous)) !== JSON.stringify(face.colour(next));
+      })
+      .map((face) => face.id()),
+  );
+  const edges = new Set<string>();
+  for (const face of changed) {
+    faces.add(face.id());
+    for (const edge of face.edges(next).to_array()) {
+      edges.add(edge.id());
+      for (const neighbour of edge.faces(next).to_array()) {
+        faces.add(neighbour.id());
+      }
+    }
+  }
+  const removed = new Set([...before.keys()].filter((id) => !ids.has(id)));
+  return { whole: false, faces, edges, removed };
+}
+
+/** The change message of one body, or `null` when nothing changed. */
+export function bodyChanges(
+  model: string,
+  body: string,
+  previous: GolfPart | undefined,
+  next: GolfPart,
+  chord: number,
+  angle: number,
+  sharedStream = false,
+  beforeScope?: BodyScope,
+  nextScope?: BodyScope,
+): BodyChanges | null {
+  const change = changedFaces(previous, next, sharedStream, beforeScope, nextScope);
+  if (previous?.part_key() === next.part_key() && previous.name() === next.name()) return null;
+  const isolated = (part: GolfPart, scope?: BodyScope) =>
+    verticesOf(part, scope)
+      .filter((v) => v.edges(part).to_array().length === 0)
+      .map((v) => ({ id: v.id(), position: new Float32Array(v.point(part)) }));
+  const points = isolated(next, nextScope);
+  const only = change.whole ? undefined : change.faces;
+  const nextEdges = new Set(edgesOf(next, nextScope).map((e) => e.id()));
+  const removedEdges =
+    previous && !change.whole
+      ? edgesOf(previous, beforeScope)
+          .map((e) => e.id())
+          .filter((id) => !nextEdges.has(id))
+      : [];
+  const free = edgesOf(next, nextScope).filter((e) => !e.faces(next).to_array().length);
+  if (!change.whole && previous) {
+    const old = new Set(edgesOf(previous, beforeScope).map((e) => e.id()));
+    for (const e of free) if (!old.has(e.id())) change.edges.add(e.id());
+    if (
+      !change.faces.size &&
+      !change.edges.size &&
+      !change.removed.size &&
+      !removedEdges.length &&
+      JSON.stringify(points) === JSON.stringify(isolated(previous, beforeScope))
+    )
+      return null;
+  }
+  const mesh = meshByFace(next, chord, angle, only, nextScope);
+  const edges = sampleEdges(next, chord, change.whole ? undefined : change.edges, angle, nextScope);
+  // Include retained wires, too, when a change sends only a subset of the edges.
+  const freeIds = new Set(free.map((e) => e.id()));
+  for (const edge of edges) if (freeIds.has(edge.id)) edge.free = true;
+  const lines = change.whole ? edges : sampleEdges(next, chord, freeIds, angle, nextScope);
+  for (const coords of [
+    ...points.map((p) => p.position),
+    ...lines.filter((e) => freeIds.has(e.id)).map((e) => e.points),
+  ]) {
+    for (let i = 0; i < coords.length; i++) {
+      const axis = i % 3;
+      mesh.bounds.min[axis] = Math.min(mesh.bounds.min[axis], coords[i]);
+      mesh.bounds.max[axis] = Math.max(mesh.bounds.max[axis], coords[i]);
+    }
+  }
+  return {
+    model,
+    body,
+    whole: change.whole,
+    faces: mesh.faces,
+    removedFaces: change.whole ? [] : [...change.removed],
+    edges,
+    removedEdges,
+    bounds: mesh.bounds,
+    points,
+    closed: (nextScope?.faces.length ?? next.num_faces()) > 0 && mesh.closed,
+    warnings: mesh.warnings,
+  };
+}

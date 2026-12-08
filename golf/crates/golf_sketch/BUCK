@@ -1,0 +1,31 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+load("@oss//build/ainc/build_defs:rust_library.bzl", "rust_library")
+
+rust_library(
+    name = "golf_sketch",
+    description = "2D sketches for the golf CAD kernel: curves on a plane or a surface, joined into wires and regions.",
+    cargo_publish = True,
+    cargo_keywords = ["cad", "sketch", "geometry", "curves"],
+    cargo_categories = ["graphics", "mathematics"],
+    clippy_configuration = "oss//golf:clippy",
+    srcs = glob(["src/**/*.rs"]),
+    edition = "2024",
+    rustc_flags = ["-Funsafe_code"],
+    deps = [
+        "oss//golf/crates/golf_core:golf_core",
+        "oss//golf/crates/golf_spaces:golf_spaces",
+        "third_party//rust:nalgebra",
+        "third_party//rust:thiserror",
+    ],
+    tests = [
+        "combine",
+        "constraints",
+        "contract",
+        "fillet",
+        "offset",
+        "solve",
+    ],
+    visibility = ["oss//golf/..."],
+)

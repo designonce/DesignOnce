@@ -1,0 +1,228 @@
+// Copyright (C) 2026 Admix Pty. Ltd.
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import * as THREE from 'three';
+import { Line2 } from 'three/examples/jsm/lines/Line2.js';
+import { LineGeometry } from 'three/examples/jsm/lines/LineGeometry.js';
+import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
+import type { CameraState } from '../core/camera.ts';
+import { pixelWorldSize, type Viewport } from '../core/projection.ts';
+import {
+  boxTriangles,
+  type Point3,
+  polygonTriangles,
+  type Shape,
+  type Triangles,
+  tubeTriangles,
+} from '../core/shapes.ts';
+
+/** An arrowhead's length and width on screen, in CSS pixels, however far the camera is. */
+const ARROW_LENGTH = 22;
+const ARROW_WIDTH = 16;
+
+/** What an object of the overlay does to keep its size in pixels for a view. */
+type Fit = (viewport: Viewport, camera: THREE.Camera, state: CameraState) => void;
+
+function pixelSize(
+  viewport: Viewport,
+  camera: THREE.Camera,
+  state: CameraState,
+  at: THREE.Vector3,
+): number {
+  const depth =
+    state.projection === 'perspective' ? -at.clone().applyMatrix4(camera.matrixWorldInverse).z : 0;
+  return pixelWorldSize(state, viewport, depth);
+}
+
+/**
+ * Sizes every arrowhead under `root` to its pixels for `camera` drawing `viewport` CSS pixels,
+ * and ends each arrowed line at its heads' bases. Called before each draw, as a head's size in
+ * millimetres changes with the zoom.
+ */
+export function fitToPixels(
+  root: THREE.Object3D,
+  viewport: Viewport,
+  camera: THREE.Camera,
+  state: CameraState,
+): void {
+  camera.updateMatrixWorld();
+  root.updateMatrixWorld();
+  root.traverse((object) => (object.userData.fit as Fit | undefined)?.(viewport, camera, state));
+}
+
+/**
+ * Ends `line` at the base of each arrowhead rather than its tip, so the line's rounded end never
+ * shows past a tip. A line shorter than its heads ends at its middle.
+ */
+function stopAtHeads(line: Line2, points: Point3[], arrows: 'start' | 'end' | 'both'): void {
+  const ends = [arrows !== 'end', arrows !== 'start'];
+  const geometry = line.geometry as LineGeometry;
+  const fit: Fit = (viewport, camera, state) => {
+    const original = points.map((p) => new THREE.Vector3(...p));
+    const trimmed = original.map((p) => p.clone());
+    for (const [i, on] of ends.entries()) {
+      if (!on) continue;
+      // From the original points, so the second end's cut does not see the first's.
+      const [tip, next] = i === 0 ? [0, 1] : [original.length - 1, original.length - 2];
+      const at = original[tip].clone().applyMatrix4(line.matrixWorld);
+      const along = new THREE.Vector3().subVectors(original[next], original[tip]);
+      const length = along.length();
+      const room = ends[0] && ends[1] && original.length === 2 ? length / 2 : length;
+      const cut = Math.min(room, ARROW_LENGTH * pixelSize(viewport, camera, state, at));
+      if (length > 0) trimmed[tip].addScaledVector(along, cut / length);
+    }
+    geometry.setPositions(trimmed.flatMap((p) => [p.x, p.y, p.z]));
+  };
+  line.userData.fit = fit;
+}
+
+/** Draws a group of overlay shapes. */
+export function drawShapes(shapes: readonly Shape[], previous?: THREE.Group): THREE.Group {
+  const group = new THREE.Group();
+  const old = previous?.userData.materials as Map<string, THREE.Material> | undefined;
+  const materials = new Map<string, THREE.Material>();
+  group.userData.materials = materials;
+  const material = <T extends THREE.Material>(key: string, create: () => T): T => {
+    const value = (materials.get(key) ?? old?.get(key) ?? create()) as T;
+    materials.set(key, value);
+    return value;
+  };
+  const mesh = (data: Triangles, shape: Shape) => {
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
+    geometry.setIndex(new THREE.BufferAttribute(data.triangles, 1));
+    geometry.computeVertexNormals();
+    const style = shape.style;
+    const surface = material(`mesh:${JSON.stringify(style)}`, () =>
+      style.lit === false
+        ? new THREE.MeshBasicMaterial({
+            color: style.color,
+            side: THREE.DoubleSide,
+            transparent: (style.opacity ?? 1) < 1,
+            opacity: style.opacity ?? 1,
+            depthTest: style.depth !== 'front',
+            depthWrite: (style.opacity ?? 1) >= 1,
+          })
+        : new THREE.MeshStandardMaterial({
+            color: style.color,
+            side: THREE.DoubleSide,
+            roughness: 0.5,
+            transparent: (style.opacity ?? 1) < 1,
+            opacity: style.opacity ?? 1,
+            depthTest: style.depth !== 'front',
+            depthWrite: (style.opacity ?? 1) >= 1,
+          }),
+    );
+    group.add(new THREE.Mesh(geometry, surface));
+  };
+  const line = (points: Point3[], shape: Shape) => {
+    const s = shape.style;
+    const draw = (color: string, width: number, dashed: boolean) => {
+      const geometry = new LineGeometry();
+      geometry.setPositions(points.flat());
+      const stroke = material(
+        `line:${JSON.stringify([s, color, width, dashed])}`,
+        () =>
+          new LineMaterial({
+            color,
+            linewidth: width,
+            opacity: s.opacity ?? 1,
+            transparent: (s.opacity ?? 1) < 1,
+            depthTest: s.depth !== 'front',
+            depthWrite: false,
+            dashed,
+            dashSize: s.dash?.[0] ?? 1,
+            gapSize: s.dash?.[1] ?? 1,
+          }),
+      );
+      const object = new Line2(geometry, stroke);
+      if (dashed) object.computeLineDistances();
+      if (shape.type === 'line' && shape.arrows && points.length > 1)
+        stopAtHeads(object, points, shape.arrows);
+      group.add(object);
+    };
+    if (s.halo) draw(s.halo.color, (s.width ?? 1) + 2 * s.halo.width, false);
+    draw(s.color, s.width ?? 1, !!s.dash);
+    if (shape.type === 'line' && shape.arrows) {
+      for (const end of ['start', 'end'] as const) {
+        if (shape.arrows !== end && shape.arrows !== 'both') continue;
+        const tip = end === 'start' ? points[0] : points[points.length - 1];
+        const neighbor = end === 'start' ? points[1] : points[points.length - 2];
+        if (!tip || !neighbor) continue;
+        const direction = new THREE.Vector3(...tip).sub(new THREE.Vector3(...neighbor)).normalize();
+        // A unit cone with its tip at the origin, pointing along +y, scaled by `fitToPixels`.
+        const geometry = new THREE.ConeGeometry(ARROW_WIDTH / 2 / ARROW_LENGTH, 1, 12);
+        geometry.translate(0, -0.5, 0);
+        const cone = new THREE.Mesh(
+          geometry,
+          material(
+            `arrow:${JSON.stringify([s.color, s.depth])}`,
+            () => new THREE.MeshBasicMaterial({ color: s.color, depthTest: s.depth !== 'front' }),
+          ),
+        );
+        cone.position.set(...tip);
+        cone.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), direction);
+        cone.renderOrder = 1;
+        const fit: Fit = (viewport, camera, state) => {
+          const at = new THREE.Vector3().setFromMatrixPosition(cone.matrixWorld);
+          cone.scale.setScalar(ARROW_LENGTH * pixelSize(viewport, camera, state, at));
+          cone.updateMatrixWorld();
+        };
+        cone.userData.fit = fit;
+        group.add(cone);
+      }
+    }
+  };
+  for (const shape of shapes) {
+    switch (shape.type) {
+      case 'box':
+        mesh(boxTriangles(shape.min, shape.max), shape);
+        break;
+      case 'tube':
+        mesh(tubeTriangles(shape.points, shape.radius), shape);
+        break;
+      case 'polygon':
+        mesh(polygonTriangles(shape.points), shape);
+        break;
+      case 'line':
+        if (shape.points.length > 1) line(shape.points, shape);
+        break;
+      case 'dimension':
+        line([shape.a, shape.b], shape);
+        for (const p of [shape.a, shape.b])
+          line(
+            [
+              [p[0] - 6, p[1], p[2]],
+              [p[0] + 6, p[1], p[2]],
+            ],
+            shape,
+          );
+        break;
+      case 'point': {
+        const geometry = new THREE.BufferGeometry().setFromPoints([
+          new THREE.Vector3(...shape.position),
+        ]);
+        group.add(
+          new THREE.Points(
+            geometry,
+            material(
+              `point:${JSON.stringify([shape.style, shape.diameter])}`,
+              () =>
+                new THREE.PointsMaterial({
+                  color: shape.style.color,
+                  size: shape.diameter,
+                  depthTest: shape.style.depth !== 'front',
+                  opacity: shape.style.opacity ?? 1,
+                  transparent: (shape.style.opacity ?? 1) < 1,
+                }),
+            ),
+          ),
+        );
+        break;
+      }
+      case 'label':
+        break;
+    }
+  }
+  return group;
+}

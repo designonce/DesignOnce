@@ -1,0 +1,49 @@
+<!doctype html>
+<!-- Copyright (C) 2026 Admix Pty. Ltd. -->
+<!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Cinema JS whole-body replace</title>
+  </head>
+  <body>
+    <canvas id="view" style="width: 400px; height: 300px"></canvas>
+    <script type="module">
+      // Times a whole-body replace (meshByFace, then BodyBuffers.apply and one draw) of two STEP
+      // files: the median of five runs each.
+      import { loadGolf, meshByFace, Scene } from '/dist/internals.js';
+
+      const median = (xs) => xs.sort((a, b) => a - b)[xs.length >> 1];
+      try {
+        const golf = await loadGolf();
+        const scene = new Scene(document.getElementById('view'));
+        const result = { ok: true };
+        for (const file of ['multifeature2.step', '12-24 UNC - 2B.step']) {
+          const bytes = new Uint8Array(await (await fetch(`/dist/data/${encodeURIComponent(file)}`)).arrayBuffer());
+          const parts = golf.import_step(bytes).fork_parts();
+          const times = [];
+          let triangles = 0;
+          for (let run = 0; run < 5; run += 1) {
+            const start = performance.now();
+            triangles = 0;
+            parts.forEach((part, i) => {
+              const mesh = meshByFace(part, 0.12, 15);
+              triangles += mesh.faces.reduce((n, f) => n + f.triangles.length / 3, 0);
+              scene.applyChanges({ model: 'm', body: `${file}${i}`, whole: true, faces: mesh.faces,
+                removedFaces: [], edges: [], removedEdges: [], bounds: mesh.bounds,
+                closed: mesh.closed, warnings: mesh.warnings });
+            });
+            scene.draw();
+            scene.renderer.getContext().finish();
+            times.push(performance.now() - start);
+          }
+          result[file] = { ms: median(times), parts: parts.length, triangles };
+        }
+        console.log(`MEASURE ${JSON.stringify(result)}`);
+        window.__result = result;
+      } catch (error) {
+        window.__result = { ok: false, error: String(error?.stack ?? error) };
+      }
+    </script>
+  </body>
+</html>

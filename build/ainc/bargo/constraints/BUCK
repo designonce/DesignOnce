@@ -1,0 +1,13 @@
+# Copyright (C) 2023 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+constraint_setting(
+    name = "bargo",
+    visibility = ["PUBLIC"],
+)
+
+constraint_value(
+    name = "generating",
+    constraint_setting = ":bargo",
+    visibility = ["PUBLIC"],
+)

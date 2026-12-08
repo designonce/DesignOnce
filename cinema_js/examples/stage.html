@@ -1,0 +1,29 @@
+<!doctype html>
+<!-- Copyright (C) 2026 Admix Pty. Ltd. -->
+<!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Golf stage</title>
+    <style>
+      html, body, #stage { width: 100%; height: 100%; margin: 0; overflow: hidden; }
+      body { background: #f2f4f6; }
+      #stage { position: relative; }
+      #axis { position: absolute; left: 22px; bottom: 22px; width: 44px; height: 44px; pointer-events: none; }
+      #axis::before, #axis::after { content: ''; position: absolute; left: 18px; bottom: 12px; width: 2px; height: 28px; border-radius: 2px; transform-origin: bottom; }
+      #axis::before { background: #d85b62; transform: rotate(65deg); }
+      #axis::after { background: #5f9b70; transform: rotate(-30deg); }
+      #axis span { position: absolute; left: 18px; bottom: 12px; width: 2px; height: 19px; border-radius: 2px; background: #648bb9; transform: rotate(160deg); transform-origin: bottom; }
+      #stage:has(canvas) #axis { display: none; }
+      #full-page { position: absolute; top: 12px; right: 12px; padding: 5px 8px; border-radius: 4px; color: #526171; background: #ffffffbb; font: 12px system-ui, sans-serif; text-decoration: none; }
+      .golf-reports { position: absolute; bottom: 1rem; right: 1rem; max-height: 45%; max-width: 50%; overflow: auto; padding: .5rem; background: white; color: #354354; font: 14px system-ui, sans-serif; }
+      #selection-button { position: absolute; bottom: 12px; left: 80px; }
+      #full-page:hover { background: white; }
+    </style>
+  </head>
+  <body>
+    <div id="stage" aria-label="3D model"><div id="axis" aria-hidden="true"><span></span></div></div>
+    <script type="module" src="./stage.js"></script>
+  </body>
+</html>

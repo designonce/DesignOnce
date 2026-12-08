@@ -1,0 +1,2 @@
+# num-bigint-dig (for gpui's oo7) asks for spin_no_std, which makes every lazy_static a spin lock.
+omit_features = ["spin", "spin_no_std"]

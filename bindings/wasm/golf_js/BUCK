@@ -1,0 +1,119 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+load("@oss//build/ainc/config.bzl", "rust_config")
+
+# Each target is built for wasm32: its `modifiers` override the host cpu and os that the root PACKAGE
+# sets, which would otherwise win over `default_target_platform`.
+
+# The bindings as a Rust library for wasm32. Its `[cdylib]` sub-target is the WebAssembly module
+# that wasm-bindgen wraps below. Its Cargo.toml is written by hand.
+rust_library(
+    name = "golf_js",
+    srcs = glob(["src/**/*.rs"]),
+    crate_root = "src/lib.rs",
+    edition = "2024",
+    rustc_flags = ["--cfg=buck_build", "-Funsafe_code"] + rust_config.opt_level_args,
+    deps = [
+        "oss//bindings/golf_bind:golf_bind_js",
+        "third_party//rust:wasm-bindgen",
+    ],
+    # The wasm_bindgen macros read the Cargo package variables.
+    env = {
+        "CARGO_MANIFEST_DIR": ".",
+        "CARGO_PKG_NAME": "golf_js",
+        "CARGO_PKG_VERSION": "0.1.0",
+    },
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+    visibility = ["PUBLIC"],
+)
+
+# The package for Node: golf_js.js, its WebAssembly module and its TypeScript types. It uses the
+# wasm-bindgen command built from the same version as the `wasm-bindgen` crate, which the command
+# needs.
+genrule(
+    name = "golf_js-node",
+    out = "golf_js",
+    cmd = "mkdir -p $OUT && $(exe third_party//rust:wasm-bindgen-cli-bin) --target nodejs --out-dir $OUT --out-name golf_js $(location :golf_js[cdylib])",
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+    visibility = ["PUBLIC"],
+)
+
+# The package for browsers, as an ES module.
+genrule(
+    name = "golf_js-web",
+    out = "golf_js",
+    cmd = "mkdir -p $OUT && $(exe third_party//rust:wasm-bindgen-cli-bin) --target web --out-dir $OUT --out-name golf_js $(location :golf_js[cdylib])",
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+    visibility = ["PUBLIC"],
+)
+
+# Exercise optional Location arguments before the part constructors take them.
+rust_library(
+    name = "borrow_fixture",
+    srcs = ["test/borrow.rs"],
+    crate_root = "test/borrow.rs",
+    edition = "2024",
+    features = ["js"],
+    rustc_flags = ["-Funsafe_code"],
+    deps = [
+        "oss//bindings/golf_bind_macro:golf_bind_macro",
+        "oss//golf:golf",
+        "third_party//rust:js-sys",
+        "third_party//rust:wasm-bindgen",
+    ],
+    env = {
+        "CARGO_MANIFEST_DIR": ".",
+        "CARGO_PKG_NAME": "borrow_fixture",
+        "CARGO_PKG_VERSION": "0.1.0",
+    },
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+# golf_js's panic hook, with a function that panics.
+rust_library(
+    name = "panic_fixture",
+    srcs = ["test/panic.rs", "src/panic.rs"],
+    crate_root = "test/panic.rs",
+    edition = "2024",
+    rustc_flags = ["-Funsafe_code"],
+    deps = ["third_party//rust:wasm-bindgen"],
+    env = {
+        "CARGO_MANIFEST_DIR": ".",
+        "CARGO_PKG_NAME": "panic_fixture",
+        "CARGO_PKG_VERSION": "0.1.0",
+    },
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+genrule(
+    name = "panic_fixture-node",
+    out = "panic_fixture",
+    cmd = "mkdir -p $OUT && $(exe third_party//rust:wasm-bindgen-cli-bin) --target nodejs --out-dir $OUT --out-name panic_fixture $(location :panic_fixture[cdylib])",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+genrule(
+    name = "borrow_fixture-node",
+    out = "borrow_fixture",
+    cmd = "mkdir -p $OUT && $(exe third_party//rust:wasm-bindgen-cli-bin) --target nodejs --out-dir $OUT --out-name borrow_fixture $(location :borrow_fixture[cdylib])",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+# The fixtures of the OCCT comparisons through golf_js in Node, against build123d's results.
+sh_test(
+    name = "test-fixtures",
+    test = "test/fixtures.sh",
+    args = [
+        "$(location :golf_js-node)",
+        "$(location oss//golf/comparisons:reference.json)",
+        "$(location :borrow_fixture-node)",
+        "$(location :panic_fixture-node)",
+    ],
+    resources = ["test/fixtures.mjs"],
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)

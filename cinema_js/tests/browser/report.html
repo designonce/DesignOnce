@@ -1,0 +1,29 @@
+<!doctype html>
+<!-- Copyright (C) 2026 Admix Pty. Ltd. -->
+<!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A report page's walkthrough and pair</title>
+    <style>
+      .stage { position: relative; width: 400px; height: 300px; }
+      .pin { position: absolute; }
+    </style>
+  </head>
+  <body>
+    <div class="tour">
+      <div class="stage" id="tour-stage"><span class="status" id="tour-status">Loading models…</span></div>
+      <ol id="tour-steps"></ol>
+      <div id="tour-caption"></div>
+      <button type="button" id="tour-prev">Back</button><button type="button" id="tour-next">Next</button>
+    </div>
+    <button type="button" id="t-ghost" aria-pressed="true">Ghost</button>
+    <button type="button" id="t-context" aria-pressed="true">Mating parts</button>
+    <button type="button" id="t-labels" aria-pressed="true">Labels</button>
+    <input type="range" id="t-explode" min="0" max="1" step="0.01" value="0" />
+    <div class="stage" id="viewer-1"></div>
+    <div class="stage" id="viewer-2"></div>
+    <button type="button" data-pair-view="side">Side</button>
+    <script type="module" src="/report.mjs"></script>
+  </body>
+</html>

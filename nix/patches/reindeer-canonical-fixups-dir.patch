@@ -1,0 +1,18 @@
+diff --git a/src/config.rs b/src/config.rs
+index 77f89210..52b1a596 100644
+--- a/src/config.rs
++++ b/src/config.rs
+@@ -568,7 +568,12 @@ impl Config {
+     pub(crate) fn resolved_fixups_dir(&self, third_party_dir: &Path) -> PathBuf {
+         self.fixups_dir
+             .as_ref()
+-            .map(|path| self.config_dir.join(path))
++            // Canonical like `third_party_dir`, as paths in the BUCK file are relative to that.
++            // `config_dir` is empty when reindeer.toml is in the current folder.
++            .map(|path| {
++                let dir = self.config_dir.join(path);
++                dunce::canonicalize(&dir).unwrap_or(dir)
++            })
+             .unwrap_or_else(|| third_party_dir.join("fixups"))
+     }
+ 

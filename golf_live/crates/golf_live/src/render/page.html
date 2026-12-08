@@ -1,0 +1,57 @@
+<!doctype html>
+<!-- Copyright (C) 2026 Admix Pty. Ltd. -->
+<!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+<!-- The page `golf render` opens in a one-off headless browser where no golf live open runs. It
+draws one render of a saved model with Cinema JS's `drawRender`, as the live page and the stage do,
+and posts the PNGs to golf. It closes itself once it has posted them, or once golf no longer answers, so the browser
+exits even where golf could not end it. -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>golf render</title>
+    <style>
+      html, body { margin: 0; background: #ffffff; }
+    </style>
+  </head>
+  <body>
+    <!-- A plain script, so the page closes if golf ends before the module's imports load. -->
+    <script>
+      const alive = setInterval(
+        () =>
+          fetch('./alive', { cache: 'no-store' })
+            .then((response) => response.ok || window.close())
+            .catch(() => window.close()),
+        2000,
+      );
+    </script>
+    <script type="module">
+      import { createViewer, drawRender } from './cinema.js';
+      import { dataUrl, gpu } from './render-capture.js';
+
+      const post = (body) =>
+        fetch('./result', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+      try {
+        const args = await (await fetch('./request.json')).json();
+        const [width, height] = args.size || [800, 600];
+        const stage = document.createElement('div');
+        stage.style.cssText = `width:${width}px;height:${height}px`;
+        document.body.append(stage);
+        const viewer = createViewer(stage, { kernel: 'worker', preloadKernel: false });
+        const response = await fetch('./model.golf-transfer');
+        if (!response.ok) throw new Error(`the saved model returned HTTP ${response.status}`);
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        const images = await drawRender(viewer, bytes, args, { theme: 'light' });
+        await post({ images: await Promise.all(images.map(dataUrl)), gpu: gpu() });
+      } catch (error) {
+        await post({ error: String(error?.message ?? error) }).catch(() => {});
+      } finally {
+        clearInterval(alive);
+        window.close();
+      }
+    </script>
+  </body>
+</html>

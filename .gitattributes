@@ -1,0 +1,10 @@
+# Paths here are relative to this folder, which is the root of the public repo.
+
+*.sh text eol=lf
+
+# generated or vendored: collapsed in GitHub diffs and not counted in repo stats
+build/prelude/** linguist-generated
+third_party/rust/BUCK linguist-generated
+# Cargo.toml files are generated from BUCK files, except the workspace root
+**/Cargo.toml linguist-generated
+/Cargo.toml -linguist-generated

@@ -1,0 +1,2 @@
+# The build script only links libinotify on NetBSD and OpenBSD.
+buildscript.run = false

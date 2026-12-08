@@ -1,0 +1,54 @@
+# Copyright (C) 2023 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+python_binary(
+    name = "bargo",
+    main_module = "buck2.ainc.bargo.cli",
+    # The resources sit beside the library's modules, where `fix.py` finds them.
+    base_module = "buck2.ainc.bargo",
+    deps = [":bargo_lib"],
+    runtime_env = {
+        # disable the ResourceWarning spam, we just don't care that much
+        "PYTHONWARNINGS": "ignore::ResourceWarning",
+    },
+    resources = {
+        "bargo_fix": "oss//build/ainc/bargo_fix:bargo_fix",
+    },
+)
+python_library(
+    name = "bargo_lib",
+    visibility = ["PUBLIC"],
+    typing = True,
+    srcs = glob(
+        ["*.py"],
+        exclude = ["*_test.py"],
+    ),
+    # this helps pyright.
+    base_module = "buck2.ainc.bargo",
+)
+
+python_test(
+    name = "chores_test",
+    srcs = ["chores_test.py"],
+    base_module = "buck2.ainc.bargo",
+    deps = [":bargo_lib"],
+)
+
+python_test(
+    name = "lint_test",
+    srcs = ["lint_test.py"],
+    base_module = "buck2.ainc.bargo",
+    deps = [":bargo_lib"],
+)
+# python_library(
+#     name = "fix_deps",
+#     srcs = ["fix_deps.py"],
+# )
+
+config_setting(
+    name = "generating",
+    constraint_values = [
+        "oss//build/ainc/bargo/constraints:generating",
+    ],
+    visibility = ["PUBLIC"],
+)

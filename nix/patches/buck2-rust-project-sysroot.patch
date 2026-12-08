@@ -1,0 +1,348 @@
+diff --git a/integrations/rust-project/src/cli/develop.rs b/integrations/rust-project/src/cli/develop.rs
+index def14a9d4d..49b0fc5641 100644
+--- a/integrations/rust-project/src/cli/develop.rs
++++ b/integrations/rust-project/src/cli/develop.rs
+@@ -10,7 +10,6 @@
+ 
+ use std::io::BufWriter;
+ use std::io::Write;
+-use std::path::Path;
+ use std::path::PathBuf;
+ 
+ use rustc_hash::FxHashMap;
+@@ -29,6 +28,7 @@ use crate::project_json::ProjectJson;
+ use crate::project_json::Sysroot;
+ use crate::sysroot::SysrootConfig;
+ use crate::sysroot::resolve_buckconfig_sysroot;
++use crate::sysroot::resolve_provided_sysroot;
+ use crate::sysroot::resolve_rustup_sysroot;
+ use crate::target::Target;
+ 
+@@ -66,6 +66,7 @@ impl Develop {
+             stdout,
+             prefer_rustup_managed_toolchain,
+             sysroot,
++            sysroot_src,
+             pretty,
+             mode,
+             check_cycles,
+@@ -83,10 +84,18 @@ impl Develop {
+             };
+ 
+             let sysroot = if prefer_rustup_managed_toolchain {
+-                SysrootConfig::Rustup
++                SysrootConfig::Rustup { sysroot_src }
+             } else if let Some(sysroot) = sysroot {
+-                SysrootConfig::Sysroot(sysroot)
++                SysrootConfig::Sysroot {
++                    sysroot,
++                    sysroot_src,
++                }
+             } else {
++                if sysroot_src.is_some() {
++                    tracing::warn!(
++                        "Ignoring --sysroot-src, must use with --sysroot or --prefer-rustup-managed-toolchain. Using value from buckconfig."
++                    )
++                }
+                 SysrootConfig::BuckConfig
+             };
+ 
+@@ -132,14 +141,20 @@ impl Develop {
+ 
+             let sysroot = match sysroot_mode {
+                 crate::SysrootMode::BuckConfig => SysrootConfig::BuckConfig,
+-                crate::SysrootMode::Rustc => SysrootConfig::Rustup,
+-                crate::SysrootMode::FullPath(path) => SysrootConfig::Sysroot(path),
++                crate::SysrootMode::Rustc => SysrootConfig::Rustup { sysroot_src: None },
++                crate::SysrootMode::FullPath(sysroot) => SysrootConfig::Sysroot {
++                    sysroot,
++                    sysroot_src: None,
++                },
+                 crate::SysrootMode::Command(cmd_args) => {
+                     let cmd = cmd_args[0].clone();
+                     let args = cmd_args[1..].to_vec();
+                     let output = std::process::Command::new(cmd).args(args).output().unwrap();
+                     let path = String::from_utf8(output.stdout).unwrap();
+-                    SysrootConfig::Sysroot(PathBuf::from(path.trim()))
++                    SysrootConfig::Sysroot {
++                        sysroot: PathBuf::from(path.trim()),
++                        sysroot_src: None,
++                    }
+                 }
+             };
+ 
+@@ -291,16 +306,15 @@ impl Develop {
+ 
+         info!(kind = "progress", "finding std source code");
+         let sysroot = match &sysroot {
+-            SysrootConfig::Sysroot(path) => Sysroot {
+-                sysroot: safe_canonicalize(&expand_tilde(path)?),
+-                sysroot_src: None,
+-                sysroot_project: None,
+-            },
++            SysrootConfig::Sysroot {
++                sysroot,
++                sysroot_src,
++            } => resolve_provided_sysroot(sysroot, sysroot_src.as_deref())?,
+             SysrootConfig::BuckConfig => {
+                 let project_root = buck.resolve_project_root()?;
+                 resolve_buckconfig_sysroot(buck, &project_root, &targets)?
+             }
+-            SysrootConfig::Rustup => resolve_rustup_sysroot()?,
++            SysrootConfig::Rustup { sysroot_src } => resolve_rustup_sysroot(sysroot_src.clone())?,
+         };
+ 
+         let exclude_workspaces =
+@@ -347,17 +361,6 @@ impl Develop {
+     }
+ }
+ 
+-fn expand_tilde(path: &Path) -> Result<PathBuf, anyhow::Error> {
+-    if path.starts_with("~") {
+-        let path = path.strip_prefix("~")?;
+-        let home = std::env::var("HOME")?;
+-        let home = PathBuf::from(home);
+-        Ok(home.join(path))
+-    } else {
+-        Ok(path.to_path_buf())
+-    }
+-}
+-
+ pub(crate) fn develop_with_sysroot(
+     buck: &Buck,
+     targets: Vec<Target>,
+diff --git a/integrations/rust-project/src/main.rs b/integrations/rust-project/src/main.rs
+index b894bed012..ff4b45a283 100644
+--- a/integrations/rust-project/src/main.rs
++++ b/integrations/rust-project/src/main.rs
+@@ -87,6 +87,8 @@ enum Command {
+         ///
+         /// This option requires the presence of `rustc` in the `$PATH`, as rust-project
+         /// will run `rustc --print sysroot` and ignore any other `sysroot` configuration.
++        ///
++        /// The sysroot_src is set to `${sysroot}/lib/rustlib/src/rust/library`
+         #[clap(long, conflicts_with = "sysroot")]
+         prefer_rustup_managed_toolchain: bool,
+ 
+@@ -95,6 +97,11 @@ enum Command {
+         #[clap(short = 's', long)]
+         sysroot: Option<PathBuf>,
+ 
++        /// Default is `${sysroot}/lib/rustlib/src/rust/library`. Not used when using
++        /// `.buckconfig`-managed sysroot.
++        #[clap(long)]
++        sysroot_src: Option<PathBuf>,
++
+         /// Pretty-print generated `rust-project.json` file.
+         #[clap(short, long)]
+         pretty: bool,
+diff --git a/integrations/rust-project/src/project_json.rs b/integrations/rust-project/src/project_json.rs
+index abdc01ac65..290e60721f 100644
+--- a/integrations/rust-project/src/project_json.rs
++++ b/integrations/rust-project/src/project_json.rs
+@@ -16,6 +16,7 @@
+ //!
+ //! [documentation]: https://rust-analyzer.github.io/book/non_cargo_based_projects.html
+ 
++use std::path::Path;
+ use std::path::PathBuf;
+ 
+ use rustc_hash::FxHashMap;
+@@ -228,7 +229,7 @@ pub(crate) struct Dep {
+ ///
+ /// <https://rust-analyzer.github.io/book/non_cargo_based_projects.html>
+ ///
+-/// rust-analyzer treats both paths as optional, but we always provide sysroot.
++/// rust-analyzer treats both paths as optional, but we always provide both.
+ #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+ pub(crate) struct Sysroot {
+     /// Path to the directory of the sysroot; this is a superset of `sysroot_src`.
+@@ -248,9 +249,14 @@ pub(crate) struct Sysroot {
+     /// as `std` and core`.
+     ///
+     /// Inside Meta, this is necessary on non-Linux platforms since the sources
+-    /// are packaged separately from binaries such as `rust-analyzer-proc-macro-srv`.
+-    #[serde(skip_serializing_if = "Option::is_none")]
+-    pub(crate) sysroot_src: Option<PathBuf>,
++    /// are packaged seperately from binaries such as `rust-analyzer-proc-macro-srv`.
++    //
++    /// rust-analyzer's documentation says it will only auto-add a dependency on
++    /// std/core to crates if sysroot_src is supplied.
++    /// It also claims that `${sysroot}/lib/rustlib/src/rust/library` is the
++    /// default value. But it fails to add `std` and `core` as dependencies
++    /// if you do not provide a value. So we will always provide one.
++    pub(crate) sysroot_src: PathBuf,
+     /// A nested rust-project for the sysroot itself. If not provided, rust-analyzer
+     /// will attempt to compute the sysroot layout with Cargo.
+     ///
+@@ -259,3 +265,9 @@ pub(crate) struct Sysroot {
+     #[serde(skip_serializing_if = "Option::is_none")]
+     pub(crate) sysroot_project: Option<ProjectJson>,
+ }
++
++impl Sysroot {
++    pub(crate) fn sysroot_src_for_sysroot(sysroot: &Path) -> PathBuf {
++        sysroot.join("lib/rustlib/src/rust/library")
++    }
++}
+diff --git a/integrations/rust-project/src/sysroot.rs b/integrations/rust-project/src/sysroot.rs
+index cd00166592..e93fd3c975 100644
+--- a/integrations/rust-project/src/sysroot.rs
++++ b/integrations/rust-project/src/sysroot.rs
+@@ -13,8 +13,8 @@ use std::path::PathBuf;
+ use std::process::Command;
+ use std::process::Stdio;
+ 
+-#[cfg(not(fbcode_build))]
+ use anyhow::Context;
++use anyhow::anyhow;
+ use tracing::instrument;
+ 
+ use crate::buck::Buck;
+@@ -26,9 +26,14 @@ use crate::target::Target;
+ 
+ #[derive(Debug)]
+ pub(crate) enum SysrootConfig {
+-    Sysroot(PathBuf),
++    Sysroot {
++        sysroot: PathBuf,
++        sysroot_src: Option<PathBuf>,
++    },
+     BuckConfig,
+-    Rustup,
++    Rustup {
++        sysroot_src: Option<PathBuf>,
++    },
+ }
+ 
+ /// Choose sysroot and sysroot_src based on platform.
+@@ -79,7 +84,7 @@ pub(crate) fn resolve_buckconfig_sysroot(
+                 sysroot_targets,
+                 Sysroot {
+                     sysroot: sysroot.clone(),
+-                    sysroot_src: Some(sysroot_src.clone()),
++                    sysroot_src: sysroot_src.clone(),
+                     sysroot_project: None,
+                 },
+                 true,
+@@ -98,9 +103,18 @@ pub(crate) fn resolve_buckconfig_sysroot(
+                 }
+             }
+ 
+-            (Some(sysroot_src), Some(sysroot_project))
++            (sysroot_src, Some(sysroot_project))
++        }
++        // Without `rust.sysroot_src_path`, use the sysroot's own copy of the standard library
++        // source. rust-analyzer does not add `std` and `core` as dependencies of crates unless
++        // `sysroot_src` is written, even though it claims this is its default.
++        None => {
++            let sysroot_src = Sysroot::sysroot_src_for_sysroot(&sysroot);
++            validate(&sysroot_src).context(
++                "No rust.sysroot_src_path in .buckconfig, and the rustc sysroot has no rust-src component",
++            )?;
++            (sysroot_src, None)
+         }
+-        None => (None, None),
+     };
+ 
+     Ok(Sysroot {
+@@ -111,7 +125,9 @@ pub(crate) fn resolve_buckconfig_sysroot(
+ }
+ 
+ #[instrument(ret)]
+-pub(crate) fn resolve_rustup_sysroot() -> Result<Sysroot, anyhow::Error> {
++pub(crate) fn resolve_rustup_sysroot(
++    sysroot_src_override: Option<PathBuf>,
++) -> Result<Sysroot, anyhow::Error> {
+     let mut cmd = Command::new("rustc");
+     cmd.arg("--print=sysroot")
+         .stdin(Stdio::null())
+@@ -121,17 +137,77 @@ pub(crate) fn resolve_rustup_sysroot() -> Result<Sysroot, anyhow::Error> {
+     let mut output = utf8_output(cmd.output(), &cmd)?;
+     truncate_line_ending(&mut output);
+     let sysroot = PathBuf::from(output);
+-    let sysroot_src = sysroot
+-        .join("lib")
+-        .join("rustlib")
+-        .join("src")
+-        .join("rust")
+-        .join("library");
+ 
+-    let sysroot = Sysroot {
+-        sysroot,
+-        sysroot_src: Some(sysroot_src),
+-        sysroot_project: None, // rustup sysroot is not buckified
++    let sysroot_src = match sysroot_src_override {
++        Some(sysroot_src) => {
++            validate(&sysroot_src).context(
++                "Invalid --sysroot-src, did not contain the standard library source code",
++            )?;
++            sysroot_src
++        }
++        None => {
++            let sysroot_src = Sysroot::sysroot_src_for_sysroot(&sysroot);
++            validate(&sysroot_src)
++                .context("Rustup toolchain did not have rust-src component installed")?;
++            sysroot_src
++        }
+     };
+-    Ok(sysroot)
++    Ok(Sysroot {
++        sysroot,
++        sysroot_src,
++        sysroot_project: None, // rustup sysroot is not buckified
++    })
++}
++
++pub(crate) fn resolve_provided_sysroot(
++    sysroot: &Path,
++    sysroot_src_override: Option<&Path>,
++) -> Result<Sysroot, anyhow::Error> {
++    let sysroot = expand_tilde(sysroot)?.canonicalize().context(format!(
++        "--sysroot path could not be canonicalized: {}",
++        sysroot.display()
++    ))?;
++    let sysroot_src = if let Some(path) = sysroot_src_override {
++        let path = expand_tilde(path)?.canonicalize().context(format!(
++            "--sysroot-src path could not be canonicalized: {}",
++            path.display()
++        ))?;
++        validate(&path).context(
++            "Invalid --sysroot-src, did not contain the standard library source code",
++        )?;
++        path
++    } else {
++        let path = Sysroot::sysroot_src_for_sysroot(&sysroot);
++        validate(&path)
++            .context("Provided --sysroot did not contain the standard library source code")?;
++        path
++    };
++    Ok(Sysroot {
++        sysroot,
++        sysroot_src,
++        sysroot_project: None,
++    })
++}
++
++fn validate(sysroot_src: &Path) -> Result<(), anyhow::Error> {
++    if !sysroot_src.exists() {
++        return Err(anyhow!("No such directory {}", sysroot_src.display()));
++    }
++    if !sysroot_src.join("core").exists() {
++        return Err(anyhow!(
++            "No `core` directory in {}. Are you sure this is a sysroot src directory?",
++            sysroot_src.display()
++        ));
++    }
++    Ok(())
++}
++
++fn expand_tilde(path: &Path) -> Result<PathBuf, anyhow::Error> {
++    if path.starts_with("~") {
++        let path = path.strip_prefix("~")?;
++        let home = std::env::var("HOME").context("HOME environment variable not set")?;
++        Ok(PathBuf::from(home).join(path))
++    } else {
++        Ok(path.to_path_buf())
++    }
+ }

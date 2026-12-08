@@ -1,0 +1,2 @@
+# The build script only names a library for the windows-gnu targets, which nothing here builds.
+buildscript.run = false

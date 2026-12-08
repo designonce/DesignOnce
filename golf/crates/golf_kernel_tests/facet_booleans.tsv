@@ -1,0 +1,36 @@
+file	parts	closed	booleans	failed	open_results	volumes_off	least_exact	untraced	inside_out	inside_out_refused	crossing	crossing_refused	first_failure	first_refusal
+Boiler 4.0	40	40	360	0	0	4	0.9976	0	40	40	40	39		a Boolean of a body inside out
+cone	1	1	9	0	0	0	1.0000	0	1	1	1	1		a Boolean of a body inside out
+crystal_ball	1	1	9	0	0	0	1.0000	0	1	1	1	1		a Boolean of a body inside out
+csink_thru	1	1	9	0	0	0	1.0000	0	1	1	1	1		a Boolean of a body inside out
+cube_block	1	1	9	0	0	0	1.0000	0	1	1	1	1		a Boolean of a body inside out
+double_floor_fillet_pocket	1	1	9	0	0	0	1.0000	0	1	1	1	1		a Boolean of a body inside out
+FeatDiff-Base	1	1	9	0	0	0	1.0000	0	1	1	1	1		a Boolean of a body inside out
+FeatDiff-Mod	1	1	9	0	0	0	1.0000	0	1	1	1	1		a Boolean of a body inside out
+FeatDiff-Swap	1	1	9	0	0	0	1.0000	0	1	1	1	1		a Boolean of a body inside out
+FeatDiff-Transform	1	1	9	0	0	0	1.0000	0	1	1	1	1		a Boolean of a body inside out
+fillet-pocket	1	1	9	0	0	0	1.0000	0	1	1	1	1		a Boolean of a body inside out
+Harness 2.3 - Harness 2.3	10	10	90	0	0	2	0.9912	0	10	10	10	6		a Boolean of a body inside out
+IM01	1	1	9	0	0	0	1.0000	0	1	1	1	1		a Boolean of a body inside out
+IM01_ROT	1	1	9	0	0	0	1.0000	0	1	1	1	1		a Boolean of a body inside out
+multifeature	1	1	9	0	0	0	1.0000	0	1	1	1	1		a Boolean of a body inside out
+multifeature2	1	1	9	0	0	0	1.0000	0	1	1	1	1		a Boolean of a body inside out
+nurbs_chamfer	1	0	0	0	0	0	1.0000	0	0	0	0	0		
+project-v0	4	4	36	0	0	0	1.0000	0	4	4	4	4		a Boolean of a body inside out
+project-v3	4	4	36	0	0	0	1.0000	0	4	4	4	4		a Boolean of a body inside out
+rectangle-v2.0	1	1	9	0	0	0	1.0000	0	1	1	1	1		a Boolean of a body inside out
+semicircle_pocket	1	1	9	0	0	0	1.0000	0	1	1	1	1		a Boolean of a body inside out
+side_pockets_closed	1	1	9	0	0	0	1.0000	0	1	1	1	1		a Boolean of a body inside out
+side_pockets_open	1	1	9	0	0	0	1.0000	0	1	1	1	1		a Boolean of a body inside out
+12-24 UNC - 2B	1	1	9	0	0	0	1.0000	0	1	1	1	1		a Boolean of a body inside out
+thru_chamfered	1	1	9	0	0	0	1.0000	0	1	1	1	1		a Boolean of a body inside out
+thru_rounded	1	1	9	0	0	0	1.0000	0	1	1	1	1		a Boolean of a body inside out
+torus_holes	1	1	9	0	0	0	1.0000	0	1	1	1	1		a Boolean of a body inside out
+torus_outer	1	1	9	0	0	0	1.0000	0	1	1	1	1		a Boolean of a body inside out
+torus_pocket	1	1	9	0	0	0	1.0000	0	1	1	1	1		a Boolean of a body inside out
+Upper_Control_Arm	1	1	9	0	0	0	1.0000	0	1	1	1	1		a Boolean of a body inside out
+wet3	2	2	18	0	0	0	1.0000	0	2	2	2	2		a Boolean of a body inside out
+# skipped from Boiler 4.0: 12 parts, beyond the first 40 parts
+# skipped from nurbs_chamfer: 1 parts, open mesh: 125 edges
+# an open input: Some("a Boolean of a body with 3 open edges")
+# a pinched input: Ok(Some(2.7499999999999996))

@@ -1,0 +1,14 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Adapts `ty check` to the python toolchain's type_checker interface:
+#     <type_checker> <config.json> --output <result.json>
+python_binary(
+    name = "ty",
+    main = "ty_buck_check.py",
+    deps = [
+        "oss//build/ainc/python:ty",
+        "oss//build/ainc/python:wheel_scripts",
+    ],
+    visibility = ["PUBLIC"],
+)

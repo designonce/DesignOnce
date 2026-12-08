@@ -1,0 +1,39 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# buck2 run check: compiler and rustdoc warnings and errors for every Rust crate (see check.sh)
+sh_binary(
+    name = "check",
+    main = "check.sh",
+    visibility = ["PUBLIC"],
+)
+
+# buck2 run fmt: format the repo (see fmt.sh)
+sh_binary(
+    name = "fmt",
+    main = "fmt.sh",
+    visibility = ["PUBLIC"],
+)
+
+export_file(
+    name = "check.sh",
+    src = "check.sh",
+)
+
+# Runs check.sh against a fake buck2, to test how it turns buck2's output into an exit status.
+python_test(
+    name = "check_test",
+    srcs = ["check_test.py"],
+    env = {"CHECK_SH": "$(location :check.sh)"},
+)
+
+export_file(
+    name = "fmt.sh",
+    src = "fmt.sh",
+)
+
+python_test(
+    name = "fmt_test",
+    srcs = ["fmt_test.py"],
+    env = {"FMT_SH": "$(location :fmt.sh)"},
+)

@@ -1,0 +1,2 @@
+# The build script only asks Cargo to rerun when locale files change.
+buildscript.run = false

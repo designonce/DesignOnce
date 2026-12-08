@@ -1,0 +1,960 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Cinema JS: a JavaScript viewer for golf models in web pages. DESIGN.md has the design.
+#
+# Tools come from the [cinema] section of the Buck config, which the dev shell writes
+# (oss/nix/cinema-tools.nix): node, tsc and esbuild.
+
+load("@oss//build/ainc/build_defs:browser_test.bzl", "wasm_browser_page")
+load("@oss//build/ainc/build_defs:local_gpu_test.bzl", "local_gpu_test")
+load("@oss//build/ainc/build_defs:wasm_bindgen_web.bzl", "wasm_bindgen_web_release")
+
+NODE = read_root_config("cinema", "node", "node")
+
+TSC = read_root_config("cinema", "tsc", "tsc")
+
+ESBUILD = read_root_config("cinema", "esbuild", "esbuild")
+
+THREE_VERSION = "0.180.0"
+
+http_archive(
+    name = "three",
+    urls = ["https://registry.npmjs.org/three/-/three-{}.tgz".format(THREE_VERSION)],
+    sha256 = "ad66d724565ee29a2467277fa84daa5ed0211d6b8d446e9ef29f6bae0cd14144",
+    type = "tar.gz",
+    strip_prefix = "package",
+)
+
+http_archive(
+    name = "three_types",
+    urls = ["https://registry.npmjs.org/@types/three/-/three-{}.tgz".format(THREE_VERSION)],
+    sha256 = "3cf5efbae2977db0b26cbe8a7c0dd80bde07ac45cd2503c39f83dc397dd20401",
+    type = "tar.gz",
+    strip_prefix = "three",
+)
+
+SOURCES = glob(["src/**/*.ts"])
+
+# Ship the same components in the live page and in agent-built pages.
+genrule(
+    name = "live_diff",
+    srcs = ["oss//golf_live/crates/golf_guidance:example-components"],
+    out = "diff.js",
+    cmd = "cp $(location oss//golf_live/crates/golf_guidance:example-components)/diff.js $OUT",
+)
+
+genrule(
+    name = "live_system_playback",
+    srcs = ["oss//golf_live/crates/golf_guidance:example-components"],
+    out = "system-playback.js",
+    cmd = "cp $(location oss//golf_live/crates/golf_guidance:example-components)/system-playback.js $OUT",
+)
+
+genrule(
+    name = "live_selection",
+    srcs = ["oss//golf_live/crates/golf_guidance:example-components"],
+    out = "selection.js",
+    cmd = "cp $(location oss//golf_live/crates/golf_guidance:example-components)/selection.js $OUT",
+)
+
+genrule(
+    name = "live_version_list",
+    srcs = ["oss//golf_live/crates/golf_guidance:example-components"],
+    out = "version-list.js",
+    cmd = "cp $(location oss//golf_live/crates/golf_guidance:example-components)/version-list.js $OUT",
+)
+
+genrule(
+    name = "live_viewer",
+    srcs = ["oss//golf_live/crates/golf_guidance:example-components"],
+    out = "viewer.js",
+    cmd = "cp $(location oss//golf_live/crates/golf_guidance:example-components)/viewer.js $OUT",
+)
+
+# src/core/look.ts, made from golf_render's look (oss/golf_render/src/look.json), which golf's images
+# are drawn with too.
+# Each build below copies it into the sources, so no copy of its values is checked in.
+genrule(
+    name = "look_ts",
+    out = "look.ts",
+    cmd = "(echo '/* @generated from oss/golf_render/src/look.json by oss//cinema_js:look_ts */'; " +
+          "sed -e '1s/^/export const look = /' -e '$s/$/ as const;/' $(location oss//golf_render:look.json)) > $OUT",
+)
+
+# Built for wasm32, as golf_js:test-fixtures is, so golf_js-node is a WASM module.
+# The sources, the tests, golf_js for Node, and three as node_modules, in one tree that Node and
+# tsc read as they are.
+genrule(
+    name = "tree",
+    srcs = SOURCES + glob(["tests/unit/**/*.ts", "tests/unit/**/*.json", "tests/fixtures/*.json"]) + ["tsconfig.json", "examples/live.js", "examples/render-capture.js", "examples/stage.js", "examples/golf-feed.js", ":live_diff", ":live_version_list", ":live_system_playback", ":live_selection"],
+    out = "tree",
+    cmd = " && ".join([
+        "mkdir -p $OUT/node_modules/@types",
+        "cp -RL $SRCDIR/. $OUT/",
+        "cp $(location :live_diff) $(location :live_version_list) $(location :live_system_playback) $(location :live_selection) $OUT/examples/",
+        "cp $(location :look_ts) $OUT/src/core/look.ts",
+        "cp -R $(location oss//bindings/wasm/golf_js:golf_js-node) $OUT/golf_js",
+        "cp -R $(location :three) $OUT/node_modules/three",
+        "cp -R $(location :three_types) $OUT/node_modules/@types/three",
+        "mkdir -p $OUT/tests/data",
+        "cp -R $(location oss//golf/crates/golf_transfer:occurrence_fixtures)/tests/contract/occurrences $OUT/tests/data/",
+        "cp $(location oss//golf/crates/golf_test_data:data)/admix/torus_holes.step $OUT/tests/data/",
+        "cp $(location oss//golf/crates/golf_test_data:data)/admix/cube.stl $OUT/tests/data/",
+    ]),
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+# The recorded cases, for the Rust crates that replay them (Cinema's viewer_navigation and fog_view).
+export_file(name = "navigation_cases", src = "tests/unit/navigation-cases.json", visibility = ["PUBLIC"])
+
+export_file(name = "controls_cases", src = "tests/unit/controls-cases.json", visibility = ["PUBLIC"])
+export_file(name = "perspective_controls_cases", src = "tests/unit/perspective-controls-cases.json", visibility = ["PUBLIC"])
+export_file(name = "live_controls_cases", src = "tests/unit/live-controls-cases.json", visibility = ["PUBLIC"])
+
+sh_test(
+    name = "unit_test",
+    test = "tests/run-unit.sh",
+    args = [NODE, "$(location :tree)"],
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+# TypeScript runs as a build action on kmart, where the configured compiler is available.
+# The test only reads the successful result, so CI runners do not need a TypeScript installation.
+genrule(
+    name = "typecheck_result",
+    out = "typecheck.txt",
+    cmd = "{} -p $(location :tree)/tsconfig.json && echo 'TypeScript check passed' > $OUT".format(TSC),
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+sh_test(
+    name = "typecheck",
+    test = "tests/typecheck.sh",
+    args = ["$(location :typecheck_result)"],
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+# golf_js for the shipped Cinema JS: release mode, size-optimised, without debug sections.
+wasm_bindgen_web_release(
+    name = "golf_shipping",
+    visibility = ["PUBLIC"],
+    src = "oss//bindings/wasm/golf_js:golf_js",
+    out_name = "golf_js",
+    opt_level = "z",
+    strip_debug = True,
+)
+
+python_test(
+    name = "shipping_test",
+    srcs = ["tests/shipping_test.py"],
+    base_module = "",
+    deps = ["oss//build/ainc/build_defs:wasm_sections"],
+    env = {
+        "SHIPPING_DIST": "$(location :shipping_dist)",
+        "LIVE_ASSETS": "$(location :live_assets)",
+        "EXAMPLE_COMPONENTS": "$(location oss//golf_live/crates/golf_guidance:example-components)",
+        "UNOPT_WASM": "$(location :golf_shipping[unopt.wasm])",
+    },
+)
+
+# The licences of the third-party crates in golf_js_bg.wasm, written by oss//tools:third_party_licenses.
+export_file(name = "third_party_licenses", src = "THIRD_PARTY_LICENSES.txt")
+
+filegroup(
+    name = "docs",
+    srcs = glob(["*.md"]),
+    visibility = ["oss//golf_live/..."],
+)
+
+# Golf's WASM as base64 ES modules, for pages that cannot fetch a `.wasm` file.
+[
+    genrule(
+        name = "{}_wasm".format(name),
+        out = "{}_wasm.js".format(name),
+        cmd = "(printf 'export default \"'; base64 -w0 $(location {})/golf_js_bg.wasm; printf '\";\\n') > $OUT".format(package),
+        default_target_platform = "oss//build/platforms:wasm32",
+        modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+    )
+    for name, package in [
+        ("golf_js", "oss//bindings/wasm/golf_js:golf_js-web"),
+        ("golf_shipping", ":golf_shipping"),
+    ]
+]
+
+# The library as one ES module, with three included, so a page imports one file; the kernel's worker
+# and golf for the page sit beside it.
+[
+    genrule(
+        name = name,
+        srcs = SOURCES,
+        out = "dist",
+        cmd = " && ".join([
+            "mkdir -p $OUT/_src",
+            "cp -RL $SRCDIR/. $OUT/_src/",
+            "cp $(location :look_ts) $OUT/_src/src/core/look.ts",
+            "{} $OUT/_src/src/index.ts {} --outfile=$OUT/cinema.js".format(ESBUILD, flags),
+            "{} $OUT/_src/src/kernel/worker.ts {} --outfile=$OUT/worker.js".format(ESBUILD, flags),
+            "rm -rf $OUT/_src",
+            "cp $(location {})/golf_js.js $OUT/".format(kernel),
+            "cp $(location {})/golf_js_bg.wasm $OUT/".format(kernel),
+            "cp $(location {}) $OUT/golf_js_wasm.js".format(wasm),
+            "cp $(location :three)/LICENSE $OUT/LICENSE-three.txt",
+            "cp $(location oss//:LICENSE-MIT) $OUT/LICENSE-golf-MIT.txt",
+            "cp $(location oss//:LICENSE-APACHE) $OUT/LICENSE-golf-APACHE.txt",
+            "cp $(location :third_party_licenses) $OUT/THIRD_PARTY_LICENSES.txt",
+        ]),
+        default_target_platform = "oss//build/platforms:wasm32",
+        modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+        visibility = ["PUBLIC"],
+    )
+    for name, flags, kernel, wasm in [
+        (
+            "dist",
+            "--bundle --format=esm --target=es2022 --alias:three/examples=$(location :three)/examples --alias:three=$(location :three)/build/three.module.js",
+            "oss//bindings/wasm/golf_js:golf_js-web",
+            ":golf_js_wasm",
+        ),
+        (
+            "shipping_dist",
+            "--bundle --format=esm --target=es2022 --minify --alias:three/examples=$(location :three)/examples --alias:three=$(location :three)/build/three.module.js",
+            ":golf_shipping",
+            ":golf_shipping_wasm",
+        ),
+    ]
+]
+
+# The browser tests: `dist`, the inner classes as `internals.js`, and test files under `data/`.
+genrule(
+    name = "browser_dist",
+    srcs = SOURCES + glob(["tests/browser/*.ts"]),
+    out = "dist",
+    cmd = " && ".join([
+        "mkdir -p $OUT/data $OUT/_src",
+        "cp -RL $SRCDIR/. $OUT/_src/",
+        "cp $(location :look_ts) $OUT/_src/src/core/look.ts",
+        "cp -R $(location :dist)/. $OUT/",
+        "{} $OUT/_src/tests/browser/internals.ts --bundle --format=esm --target=es2022 --alias:three/examples=$(location :three)/examples --alias:three=$(location :three)/build/three.module.js --outfile=$OUT/internals.js".format(ESBUILD),
+        "rm -rf $OUT/_src",
+        "cp $(location oss//golf/crates/golf_test_data:data)/admix/multifeature2.step $OUT/data/",
+        "cp \"$(location oss//golf/crates/golf_test_data:data)/admix/12-24 UNC - 2B.step\" $OUT/data/",
+    ]),
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+wasm_browser_page(
+    name = "scene_page",
+    dist = ":browser_dist",
+    page = "tests/browser/scene.html",
+    files = ["tests/browser/scene.mjs"],
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+local_gpu_test(
+    name = "browser_scene",
+    test = ":scene_page",
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+wasm_browser_page(
+    name = "perspective_page",
+    dist = ":browser_dist",
+    page = "tests/browser/perspective.html",
+    files = ["tests/browser/perspective.mjs"],
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+local_gpu_test(
+    name = "browser_perspective",
+    test = ":perspective_page",
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+# Measurements, run by hand: `buck2 test oss//cinema_js:measure_wasm_load`, then read MEASURE lines.
+wasm_browser_page(
+    name = "wasm_load_page",
+    dist = ":browser_dist",
+    page = "tests/browser/wasm-load.html",
+    timeout_ms = 600000,
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+local_gpu_test(
+    name = "measure_wasm_load",
+    test = ":wasm_load_page",
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+wasm_browser_page(
+    name = "replace_page",
+    dist = ":browser_dist",
+    page = "tests/browser/replace.html",
+    timeout_ms = 600000,
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+local_gpu_test(
+    name = "measure_replace",
+    test = ":replace_page",
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+wasm_browser_page(
+    name = "edges_styles_page",
+    dist = ":browser_dist",
+    page = "tests/browser/edges-styles.html",
+    files = ["tests/browser/edges-styles.mjs"],
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+local_gpu_test(
+    name = "browser_edges_styles",
+    test = ":edges_styles_page",
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+wasm_browser_page(
+    name = "render_modes_page",
+    dist = ":browser_dist",
+    page = "tests/browser/render-modes.html",
+    files = ["tests/browser/render-modes.mjs"],
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+local_gpu_test(
+    name = "browser_render_modes",
+    test = ":render_modes_page",
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+wasm_browser_page(
+    name = "sections_page",
+    dist = ":browser_dist",
+    page = "tests/browser/sections.html",
+    files = ["tests/browser/sections.mjs"],
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+local_gpu_test(
+    name = "browser_sections",
+    test = ":sections_page",
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+wasm_browser_page(
+    name = "cube_capture_page",
+    dist = ":browser_dist",
+    page = "tests/browser/cube-capture.html",
+    files = ["tests/browser/cube-capture.mjs"],
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+local_gpu_test(
+    name = "browser_cube_capture",
+    test = ":cube_capture_page",
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+wasm_browser_page(
+    name = "grid_page",
+    dist = ":browser_dist",
+    page = "tests/browser/grid.html",
+    files = ["tests/browser/grid.mjs"],
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+local_gpu_test(
+    name = "browser_grid",
+    test = ":grid_page",
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+# A transfer file of a block with a pin through it, written by golf_js for Node.
+genrule(
+    name = "transfer_fixture",
+    srcs = ["tests/browser/make-transfer.cjs"],
+    out = "assembly.golf-transfer",
+    cmd = "{} $SRCDIR/tests/browser/make-transfer.cjs $(location oss//bindings/wasm/golf_js:golf_js-node) $OUT".format(NODE),
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+wasm_browser_page(
+    name = "transfer_page",
+    dist = ":browser_dist",
+    page = "tests/browser/transfer.html",
+    files = [
+        "tests/browser/transfer.mjs",
+        ":transfer_fixture",
+    ],
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+local_gpu_test(
+    name = "browser_transfer",
+    test = ":transfer_page",
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+wasm_browser_page(
+    name = "live_page",
+    dist = ":browser_dist",
+    page = "tests/browser/live-page.html",
+    files = [
+        "tests/browser/live-page.mjs",
+        "examples/live.html",
+        "oss//golf_live/crates/golf_guidance:report_style",
+        "examples/live.js",
+        "examples/render-capture.js",
+        "examples/golf-feed.js",
+        ":live_diff",
+        ":live_version_list",
+        ":live_system_playback",
+        ":live_selection",
+        "examples/live.css",
+        ":transfer_fixture",
+    ],
+    timeout_ms = 120000,
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+wasm_browser_page(
+    name = "stage_page",
+    dist = ":browser_dist",
+    page = "examples/stage.html",
+    files = ["examples/stage.js", "examples/render-capture.js", "examples/golf-feed.js", ":live_selection", ":live_viewer", ":transfer_fixture"],
+    scenario = "tests/browser/stage.mjs",
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+local_gpu_test(
+    name = "browser_stage",
+    test = ":stage_page",
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+# Mirrors site.rs's public/ layout with the shipping runtime and a real transfer snapshot.
+# The browser driver serves dist at /dist/; the scenario maps Site root paths to it.
+genrule(
+    name = "site_stage_index",
+    srcs = ["examples/stage.html", "tests/browser/site-stage-fixture.py"],
+    out = "index.html",
+    cmd = "python3 $SRCDIR/tests/browser/site-stage-fixture.py stage $SRCDIR/examples/stage.html $OUT",
+)
+
+genrule(
+    name = "site_stage_fixture",
+    srcs = ["tests/fixtures/site-stage-state.json", "tests/browser/site-stage-fixture.py"],
+    out = "site",
+    cmd = " && ".join([
+        "mkdir -p $OUT/viewer $OUT/models",
+        "cp -R $(location :live_assets)/. $OUT/viewer/",
+        "cp $(location :transfer_fixture) $OUT/models/1.golf-transfer",
+        "cp $SRCDIR/tests/fixtures/site-stage-state.json $OUT/state.json",
+        "python3 $SRCDIR/tests/browser/site-stage-fixture.py live $(location :live_assets)/live.html $OUT/live.html",
+    ]),
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+wasm_browser_page(
+    name = "site_stage_page",
+    dist = ":site_stage_fixture",
+    page = ":site_stage_index",
+    scenario = "tests/browser/site-stage.mjs",
+    timeout_ms = 120000,
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+local_gpu_test(
+    name = "browser_site_stage",
+    test = ":site_stage_page",
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+local_gpu_test(
+    name = "browser_live_page",
+    test = ":live_page",
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+# The live page captures renders styled by the script's display record and its parts' styles.
+wasm_browser_page(
+    name = "live_page_styles",
+    dist = ":browser_dist",
+    page = "tests/browser/live-page-styles.html",
+    files = [
+        "tests/browser/live-page-styles.mjs",
+        "examples/live.html",
+        "oss//golf_live/crates/golf_guidance:report_style",
+        "examples/live.js",
+        "examples/render-capture.js",
+        "examples/golf-feed.js",
+        ":live_diff",
+        ":live_version_list",
+        ":live_system_playback",
+        ":live_selection",
+        "examples/live.css",
+        ":transfer_fixture",
+    ],
+    timeout_ms = 120000,
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+local_gpu_test(
+    name = "browser_live_page_styles",
+    test = ":live_page_styles",
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+# The live page captures a render of a saved model it does not show, and keeps its own view.
+wasm_browser_page(
+    name = "live_page_saved_model",
+    dist = ":browser_dist",
+    page = "tests/browser/live-page-saved-model.html",
+    files = [
+        "tests/browser/live-page-saved-model.mjs",
+        "examples/live.html",
+        "oss//golf_live/crates/golf_guidance:report_style",
+        "examples/live.js",
+        "examples/render-capture.js",
+        "examples/golf-feed.js",
+        ":live_diff",
+        ":live_version_list",
+        ":live_system_playback",
+        ":live_selection",
+        "examples/live.css",
+        ":transfer_fixture",
+    ],
+    timeout_ms = 120000,
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+local_gpu_test(
+    name = "browser_live_page_saved_model",
+    test = ":live_page_saved_model",
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+wasm_browser_page(
+    name = "live_page_artifact",
+    dist = ":browser_dist",
+    page = "tests/browser/live-page-artifact.html",
+    files = [
+        "tests/browser/live-page-artifact.mjs",
+        "examples/live.html",
+        "oss//golf_live/crates/golf_guidance:report_style",
+        "examples/live.js",
+        "examples/render-capture.js",
+        "examples/golf-feed.js",
+        ":live_diff",
+        ":live_version_list",
+        ":live_system_playback",
+        ":live_selection",
+        ":live_viewer",
+        "examples/live.css",
+        ":transfer_fixture",
+    ],
+    timeout_ms = 120000,
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+wasm_browser_page(
+    name = "live_page_site",
+    dist = ":browser_dist",
+    page = "tests/browser/live-page-site.html",
+    files = [
+        "tests/browser/live-page-site.mjs",
+        "examples/live.html",
+        "oss//golf_live/crates/golf_guidance:report_style",
+        "examples/live.js",
+        "examples/render-capture.js",
+        "examples/golf-feed.js",
+        ":live_diff",
+        ":live_version_list",
+        ":live_system_playback",
+        ":live_selection",
+        "examples/live.css",
+        ":transfer_fixture",
+    ],
+    timeout_ms = 120000,
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+local_gpu_test(
+    name = "browser_live_page_site",
+    test = ":live_page_site",
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+wasm_browser_page(
+    name = "live_system_page",
+    dist = ":browser_dist",
+    page = "tests/browser/live-system.html",
+    files = [
+        "tests/browser/live-system.mjs",
+        "examples/live.html",
+        "oss//golf_live/crates/golf_guidance:report_style",
+        "examples/live.js",
+        "examples/render-capture.js",
+        "examples/golf-feed.js",
+        ":live_diff",
+        ":live_version_list",
+        ":live_system_playback",
+        ":live_selection",
+        ":live_viewer",
+        "examples/live.css",
+        ":transfer_fixture",
+        "tests/fixtures/system_recording_v1.json",
+    ],
+    timeout_ms = 120000,
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+local_gpu_test(
+    name = "browser_live_system",
+    test = ":live_system_page",
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+local_gpu_test(
+    name = "browser_live_page_artifact",
+    test = ":live_page_artifact",
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+wasm_browser_page(
+    name = "feed_subfolder_page",
+    dist = ":browser_dist",
+    page = "tests/browser/feed-subfolder.html",
+    files = ["tests/browser/feed-subfolder.mjs", "examples/golf-feed.js"],
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+local_gpu_test(
+    name = "browser_feed_subfolder",
+    test = ":feed_subfolder_page",
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+# The transfer fixture as base64 text, as a report page gets it.
+genrule(
+    name = "transfer_fixture_b64",
+    out = "assembly.golf-transfer.b64.txt",
+    cmd = "base64 -w76 $(location :transfer_fixture) > $OUT",
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+wasm_browser_page(
+    name = "report_page",
+    dist = ":browser_dist",
+    page = "tests/browser/report.html",
+    files = [
+        "tests/browser/report.mjs",
+        ":transfer_fixture",
+        ":transfer_fixture_b64",
+    ],
+    timeout_ms = 120000,
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+local_gpu_test(
+    name = "browser_report",
+    test = ":report_page",
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+# torus_holes.step as base64 text, as an agent's page gets a STEP file.
+genrule(
+    name = "torus_b64",
+    out = "torus_holes.step.b64.txt",
+    cmd = "base64 -w76 $(location oss//golf/crates/golf_test_data:data)/admix/torus_holes.step > $OUT",
+)
+
+[
+    wasm_browser_page(
+        name = "end_to_end_{}_page".format(mode),
+        dist = ":browser_dist",
+        page = "tests/browser/end-to-end-{}.html".format(mode),
+        files = [
+            "tests/browser/end-to-end.mjs",
+            "examples/model.js",
+            ":torus_b64",
+        ],
+        default_target_platform = "oss//build/platforms:wasm32",
+        modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+    )
+    for mode in ["worker", "page"]
+]
+
+[
+    local_gpu_test(
+        name = "browser_end_to_end_{}".format(mode),
+        test = ":end_to_end_{}_page".format(mode),
+        default_target_platform = "oss//build/platforms:wasm32",
+        modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+    )
+    for mode in ["worker", "page"]
+]
+
+# The examples with the library beside them: `buck2 run oss//cinema_js:serve`, then open
+# http://127.0.0.1:8080/basic.html.
+genrule(
+    name = "examples_site",
+    srcs = glob(["examples/*"]),
+    out = "site",
+    cmd = " && ".join([
+        "mkdir -p $OUT",
+        "cp -R $(location :dist)/. $OUT/",
+        "cp $SRCDIR/examples/*.html $SRCDIR/examples/*.js $OUT/",
+        "cp $(location :torus_b64) $OUT/",
+        "cp $(location oss//golf_simulation:robot_recording) $OUT/robot-arm.json",
+        "cp $(location :system_recording_fixture) $OUT/system-recording.json",
+        "cp $(location :live_diff) $(location :live_version_list) $(location :live_system_playback) $(location :live_selection) $OUT/",
+        "mkdir -p $OUT/components && cp $(location :live_viewer) $OUT/components/viewer.js && cp $(location :live_selection) $OUT/components/selection.js",
+    ]),
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+export_file(name = "system_recording_fixture", src = "tests/fixtures/system_recording_v1.json")
+
+# Assets for the live page and the renderer-only stage, including their runtime.
+genrule(
+    name = "live_assets",
+    srcs = ["examples/live.html", "examples/live.js", "examples/render-capture.js", "examples/stage.html", "examples/stage.js", "examples/golf-feed.js", "examples/live.css", ":live_diff", ":live_version_list", ":live_system_playback", ":live_selection", ":live_viewer"],
+    out = "live",
+    cmd = " && ".join([
+        "mkdir -p $OUT",
+        "cp -R $(location :shipping_dist)/. $OUT/",
+        "cp $SRCDIR/examples/live.html $SRCDIR/examples/live.js $SRCDIR/examples/render-capture.js $SRCDIR/examples/stage.html $SRCDIR/examples/stage.js $SRCDIR/examples/golf-feed.js $SRCDIR/examples/live.css $OUT/",
+        "mkdir -p $OUT/components && cp $(location :live_viewer) $OUT/components/viewer.js && cp $(location :live_selection) $OUT/components/selection.js",
+        "cp $(location :live_diff) $(location :live_version_list) $(location :live_system_playback) $(location :live_selection) $OUT/",
+        "cp $(location oss//golf_live/crates/golf_guidance:report_style) $OUT/report-style.css",
+    ]),
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+    visibility = ["PUBLIC"],
+)
+
+sh_binary(
+    name = "serve_script",
+    main = "examples/serve.sh",
+)
+
+export_file(
+    name = "serve_mjs",
+    src = "examples/serve.mjs",
+)
+
+command_alias(
+    name = "serve",
+    exe = ":serve_script",
+    args = [
+        NODE,
+        "$(location :serve_mjs)",
+        "$(location :examples_site)",
+    ],
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+# Exercise the minified runtime and the exact page script installed by golf init.
+genrule(
+    name = "examples_dist",
+    out = "dist",
+    cmd = " && ".join([
+        "mkdir -p $OUT",
+        "cp -R $(location :shipping_dist)/. $OUT/",
+        "cp $(location oss//golf_live/crates/golf_guidance:example-shared-page.js) $OUT/page.js",
+        "cp $(location oss//golf_live/crates/golf_guidance:example-review-review.js) $OUT/review.js",
+        "cp $(location oss//golf_live/crates/golf_guidance:example-spin-spin.js) $OUT/spin.js",
+        "cp $(location oss//golf_live/crates/golf_guidance:example-shared-layout.css) $OUT/layout.css",
+        "cp $(location oss//golf_live/crates/golf_guidance:report_style) $OUT/style.css",
+        "mkdir -p $OUT/installed",
+        "cp -R $(location oss//golf_live/tests:installed-wheel-pages)/review $(location oss//golf_live/tests:installed-wheel-pages)/spin $OUT/installed/",
+    ]),
+    default_target_platform = "oss//build/platforms:wasm32-release",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none", "oss//build/ainc/mode:release"],
+)
+
+wasm_browser_page(
+    name = "examples_page",
+    dist = ":examples_dist",
+    page = "tests/browser/examples.html",
+    files = ["tests/browser/examples.mjs", ":example_transfer_fixture", ":group_fixture"],
+    timeout_ms = 120000,
+    default_target_platform = "oss//build/platforms:wasm32-release",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none", "oss//build/ainc/mode:release"],
+)
+
+# The review and CAD spin pages in a browser. It is `cinema_local`, so CI does not run it: run it
+# after changing the pages, `shared/page.js` or what they call in Cinema JS.
+local_gpu_test(
+    name = "browser_examples",
+    test = ":examples_page",
+    default_target_platform = "oss//build/platforms:wasm32-release",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none", "oss//build/ainc/mode:release"],
+)
+
+genrule(
+    name = "group_fixture",
+    srcs = ["tests/browser/make-groups.cjs"],
+    out = "groups.golf-transfer",
+    cmd = "{} $SRCDIR/tests/browser/make-groups.cjs $(location oss//bindings/wasm/golf_js:golf_js-node) $OUT".format(NODE),
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+genrule(
+    name = "example_transfer_fixture",
+    srcs = ["tests/browser/make-example-transfer.cjs"],
+    out = "assembly.golf-transfer",
+    cmd = "{} $SRCDIR/tests/browser/make-example-transfer.cjs $(location oss//bindings/wasm/golf_js:golf_js-node) $OUT".format(NODE),
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+# Runtime and workflow scripts all come from an installation of the actual release wheel.
+genrule(
+    name = "installed_examples_dist",
+    out = "dist",
+    cmd = " && ".join([
+        "mkdir -p $OUT",
+        "cp -R $(location oss//golf_live/tests:installed-wheel-pages)/review/. $OUT/",
+        "cp $(location oss//golf_live/tests:installed-wheel-pages)/spin/spin.js $OUT/",
+        "cp $(location oss//golf_live/tests:installed-wheel-pages)/wheel-provenance.json $OUT/",
+        "cp -R $(location oss//golf_live/tests:installed-wheel-pages) $OUT/installed",
+    ]),
+)
+
+wasm_browser_page(
+    name = "installed_examples_page",
+    dist = ":installed_examples_dist",
+    page = "tests/browser/examples.html",
+    files = ["tests/browser/examples.mjs", "tests/browser/installed-lazy.html", ":example_transfer_fixture", ":group_fixture"],
+    scenario = "tests/browser/installed-wheel-scenario.mjs",
+    timeout_ms = 180000,
+    default_target_platform = "oss//build/platforms:wasm32-release",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none", "oss//build/ainc/mode:release"],
+)
+
+local_gpu_test(
+    name = "browser_installed_wheel",
+    test = ":installed_examples_page",
+    default_target_platform = "oss//build/platforms:wasm32-release",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none", "oss//build/ainc/mode:release"],
+)
+
+wasm_browser_page(
+    name = "simulation_page",
+    dist = ":simulation_dist",
+    page = "tests/browser/simulation.html",
+    files = ["tests/browser/simulation.mjs", "oss//golf_simulation:robot_recording"],
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+local_gpu_test(
+    name = "browser_simulation",
+    test = ":simulation_page",
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+genrule(
+    name = "simulation_dist",
+    srcs = ["examples/simulation.html", "examples/simulation.js"],
+    out = "dist",
+    cmd = " && ".join([
+        "mkdir -p $OUT",
+        "cp -R $(location :browser_dist)/. $OUT/",
+        "cp $SRCDIR/examples/simulation.html $SRCDIR/examples/simulation.js $OUT/",
+        "cp $(location oss//golf_simulation:robot_recording) $OUT/robot-arm.json",
+    ]),
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+wasm_browser_page(
+    name = "system_page",
+    dist = ":system_dist",
+    page = "tests/browser/system.html",
+    files = [
+        "tests/browser/system.mjs",
+        "tests/fixtures/system_recording_v1.json",
+        "tests/fixtures/system_recording_handmade.json",
+    ],
+    timeout_ms = 120000,
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+# System recordings: parts moved by recorded variables, the diagram, scopes, events and measures,
+# and the example page at phone and desktop widths.
+local_gpu_test(
+    name = "browser_system",
+    test = ":system_page",
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+genrule(
+    name = "system_dist",
+    srcs = ["examples/system.html", "examples/system.js", "tests/fixtures/system_recording_v1.json"],
+    out = "dist",
+    cmd = " && ".join([
+        "mkdir -p $OUT",
+        "cp -R $(location :browser_dist)/. $OUT/",
+        "cp $SRCDIR/examples/system.html $SRCDIR/examples/system.js $OUT/",
+        "cp $SRCDIR/tests/fixtures/system_recording_v1.json $OUT/system-recording.json",
+    ]),
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)

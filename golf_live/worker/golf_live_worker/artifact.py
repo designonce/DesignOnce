@@ -1,0 +1,457 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+"""Persist trusted Python model values and their native geometry in an ordinary pickle."""
+
+import errno
+import hashlib
+import io
+import json
+import os
+import pickle
+import re
+import sys
+import uuid
+from contextlib import contextmanager
+from dataclasses import fields, is_dataclass
+from pathlib import Path
+from types import FunctionType, GetSetDescriptorType, MemberDescriptorType, MethodType, ModuleType
+
+import golf_py
+
+from .__main__ import read_build_id
+
+SCHEMA = 3
+PICKLE_PROTOCOL = 5
+GOLF_PROTOCOL = Path(__file__).with_name("protocol_version.txt").read_text().strip()
+
+# The native reader uses the same envelope. Both arguments use BINBYTES8 so the geometry
+# starts at a fixed offset and neither reader needs to run the pickle to find it.
+_MODEL_PREFIX = (
+    pickle.PROTO
+    + bytes([PICKLE_PROTOCOL])
+    + pickle.GLOBAL
+    + b"golf_live_worker.artifact\n_restore_model\n"
+    + pickle.BINBYTES8
+)
+_MODEL_SUFFIX = pickle.TUPLE2 + pickle.REDUCE + pickle.STOP
+_GEOMETRY_OFFSET = len(_MODEL_PREFIX) + 8
+
+
+def file_module_name(relative):
+    return "_golf_file_" + hashlib.sha256(relative.encode()).hexdigest()
+
+
+def _geometry_names(value):
+    names = {}
+    seen = set()
+
+    def visit(obj, path):
+        if id(obj) in seen:
+            return
+        seen.add(id(obj))
+        if isinstance(obj, golf_py.Part):
+            names[id(obj)] = path or "part"
+        elif isinstance(obj, dict):
+            for key, child in obj.items():
+                if isinstance(key, (str, int)):
+                    visit(child, f"{path}.{key}" if path else str(key))
+        elif isinstance(obj, (tuple, list)):
+            for index, child in enumerate(obj):
+                visit(child, f"{path}[{index}]")
+        elif is_dataclass(obj) and not isinstance(obj, type):
+            for field in fields(obj):
+                visit(getattr(obj, field.name), f"{path}.{field.name}" if path else field.name)
+
+        elif type(obj).__module__ != "builtins" and not isinstance(
+            obj, (type, FunctionType, MethodType, ModuleType, golf_py.Assembly)
+        ):
+            # Read stored attributes only. Properties may perform arbitrary work.
+            for cls in type(obj).__mro__:
+                namespace = vars(cls).get("__dict__")
+                if isinstance(namespace, GetSetDescriptorType):
+                    for key, child in namespace.__get__(obj).items():
+                        if isinstance(key, str):
+                            visit(child, f"{path}.{key}" if path else key)
+                for key, descriptor in vars(cls).items():
+                    if isinstance(descriptor, MemberDescriptorType):
+                        try:
+                            child = descriptor.__get__(obj)
+                        except AttributeError:
+                            continue
+                        visit(child, f"{path}.{key}" if path else key)
+
+    visit(value, "")
+    return names
+
+
+class _ModelPickler(pickle.Pickler):
+    def __init__(self, stream, value):
+        super().__init__(stream, protocol=PICKLE_PROTOCOL)
+        self.names = _geometry_names(value)
+        self.parts = []
+        self.assemblies = []
+        self.placements = []
+        self.references = {}
+        self.root_counts = (0, 0)
+
+    def persistent_id(self, obj):
+        if isinstance(obj, golf_py.Part):
+            kind, collection = "part", self.parts
+        elif isinstance(obj, golf_py.Assembly):
+            kind, collection = "assembly", self.assemblies
+        elif isinstance(obj, golf_py.Placement):
+            kind, collection = "placement", self.placements
+        else:
+            return None
+        key = id(obj)
+        if key not in self.references:
+            self.references[key] = (kind, len(collection))
+            collection.append(obj)
+        return self.references[key]
+
+    def metadata(self, value_bytes):
+        self.root_counts = len(self.parts), len(self.assemblies)
+        if not self.placements:
+            return value_bytes
+        # Metadata can reference a placement before it references the assembly that owns it.
+        # Resolve these aliases once the enclosing pickler has discovered all direct references.
+        for placement in self.placements:
+            self.persistent_id(placement.target)
+        wanted = {id(placement) for placement in self.placements}
+        owners = {}
+        pending = list(self.assemblies)
+        seen = set()
+        while pending:
+            assembly = pending.pop()
+            if id(assembly) in seen:
+                continue
+            seen.add(id(assembly))
+            for index, placement in enumerate(assembly.placements):
+                if id(placement) in wanted:
+                    owners[id(placement)] = (self.persistent_id(assembly), index)
+                if isinstance(placement.target, golf_py.Assembly):
+                    pending.append(placement.target)
+        rows = []
+        for placement in self.placements:
+            owner = owners.get(id(placement))
+            if owner is not None:
+                rows.append(owner)
+            else:
+                _, (target, *state) = placement.__reduce__()
+                rows.append((self.persistent_id(target), *state))
+        return b"P" + pickle.dumps(rows, protocol=PICKLE_PROTOCOL) + value_bytes
+
+    def geometry(self):
+        part_roots, assembly_roots = self.root_counts
+        parts = [
+            (part, None if part.name() is not None else self.names.get(id(part), f"part{index}"))
+            for index, part in enumerate(self.parts[:part_roots])
+        ]
+        return golf_py._pickle_assembly(
+            parts + [(assembly, None) for assembly in self.assemblies[:assembly_roots]],
+            self.parts[part_roots:] + self.assemblies[assembly_roots:],
+        )
+
+
+class _ModelReader(pickle.Unpickler):
+    def __init__(self, serialized, geometry, file_modules=None, load_file_module=None):
+        stream = io.BytesIO(serialized)
+        has_placements = serialized.startswith(b"P")
+        if has_placements:
+            stream.read(1)
+            placement_rows = pickle.load(stream)
+        super().__init__(stream)
+        parts, assemblies, _ = geometry.restore()
+        self.geometry = {"part": parts, "assembly": assemblies}
+        if has_placements:
+            placements = []
+            for reference, *state in placement_rows:
+                target = self.persistent_load(reference)
+                if len(state) == 1:
+                    placements.append(target.placements[state[0]])
+                else:
+                    placements.append(golf_py._restore_placement(target, *state))
+            self.geometry["placement"] = placements
+        self.file_modules = file_modules
+        self.load_file_module = load_file_module
+
+    def find_class(self, module, name):
+        if self.load_file_module is not None and module in self.file_modules:
+            self.load_file_module(self.file_modules[module])
+        return super().find_class(module, name)
+
+    def persistent_load(self, reference):
+        kind, index = reference
+        if type(index) is not int or index < 0 or kind not in self.geometry:
+            raise pickle.UnpicklingError(f"invalid Golf geometry reference {reference!r}")
+        try:
+            return self.geometry[kind][index]
+        except IndexError as error:
+            raise pickle.UnpicklingError(f"invalid Golf geometry reference {reference!r}") from error
+
+
+def _restore_model(geometry, metadata):
+    """Restore the build function's return value when Python loads the pickle directly."""
+    return _ModelReader(metadata, golf_py._decode_assembly(geometry)).load()
+
+
+def _model_slices(serialized):
+    if not serialized.startswith(_MODEL_PREFIX) or len(serialized) < _GEOMETRY_OFFSET:
+        raise ValueError("Invalid model pickle header")
+    geometry_end = _GEOMETRY_OFFSET + int.from_bytes(serialized[len(_MODEL_PREFIX) : _GEOMETRY_OFFSET], "little")
+    metadata_start = geometry_end + 9
+    if geometry_end <= _GEOMETRY_OFFSET or serialized[geometry_end : geometry_end + 1] != pickle.BINBYTES8:
+        raise ValueError("Invalid geometry length in model pickle")
+    metadata_length = int.from_bytes(serialized[geometry_end + 1 : metadata_start], "little")
+    metadata_end = metadata_start + metadata_length
+    if (
+        not metadata_length
+        or metadata_end + len(_MODEL_SUFFIX) != len(serialized)
+        or not serialized.endswith(_MODEL_SUFFIX)
+    ):
+        raise ValueError("Invalid metadata length in model pickle")
+    return slice(_GEOMETRY_OFFSET, geometry_end), slice(metadata_start, metadata_end)
+
+
+def _encode_model(geometry, metadata):
+    serialized = b"".join(
+        (
+            _MODEL_PREFIX,
+            len(geometry).to_bytes(8, "little"),
+            geometry,
+            pickle.BINBYTES8,
+            len(metadata).to_bytes(8, "little"),
+            metadata,
+            _MODEL_SUFFIX,
+        )
+    )
+    geometry_slice, _ = _model_slices(serialized)
+    return serialized, {"offset": geometry_slice.start, "length": geometry_slice.stop - geometry_slice.start}
+
+
+@contextmanager
+def _locked(folder, *, shared=False, name=".lock", blocking=True):
+    with (folder / name).open("a+b") as lock:
+        if os.name == "nt":
+            import ctypes
+            import msvcrt
+            from ctypes import wintypes
+
+            class Overlapped(ctypes.Structure):
+                _fields_ = [
+                    ("internal", ctypes.c_size_t),
+                    ("internal_high", ctypes.c_size_t),
+                    ("offset", wintypes.DWORD),
+                    ("offset_high", wintypes.DWORD),
+                    ("event", wintypes.HANDLE),
+                ]
+
+            kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+            acquire = kernel.LockFileEx
+            acquire.argtypes = [
+                wintypes.HANDLE,
+                wintypes.DWORD,
+                wintypes.DWORD,
+                wintypes.DWORD,
+                wintypes.DWORD,
+                ctypes.POINTER(Overlapped),
+            ]
+            acquire.restype = wintypes.BOOL
+            handle = msvcrt.get_osfhandle(lock.fileno())
+            flags = (0 if shared else 2) | (0 if blocking else 1)
+            offset = Overlapped()
+            if not acquire(handle, flags, 0, 1, 0, ctypes.byref(offset)):
+                error = ctypes.get_last_error()
+                if error == 33 and not blocking:  # ERROR_LOCK_VIOLATION
+                    raise BlockingIOError(errno.EAGAIN, "File lock is held")
+                raise ctypes.WinError(error)
+        else:
+            import fcntl
+
+            mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
+            fcntl.flock(lock, mode if blocking else mode | fcntl.LOCK_NB)
+        yield
+
+
+def _replace(path, data, *, mode=0o600):
+    staged = path.with_name(f".golf-write-{uuid.uuid4().hex}")
+    descriptor = os.open(staged, os.O_WRONLY | os.O_EXCL | os.O_CREAT, mode)
+    try:
+        with os.fdopen(descriptor, "wb") as stream:
+            if path.exists():
+                os.chmod(staged, path.stat().st_mode & 0o777)
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(staged, path)
+    finally:
+        staged.unlink(missing_ok=True)
+
+
+def _build_id():
+    return read_build_id(Path(__file__).resolve().parent)
+
+
+def _digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def _reclaim_payloads(folder, active):
+    try:
+        for old in folder.iterdir():
+            if old != active and re.fullmatch(
+                r"(?:[a-f0-9]{64}\.(?:golf-transfer|pickle)|\.golf-write-[a-f0-9]{32})", old.name
+            ):
+                try:
+                    old.unlink()
+                except OSError as error:
+                    print(f"warning: could not remove old model payload {old}: {error}", file=sys.stderr)
+    except OSError as error:
+        print(f"warning: could not list old model payloads in {folder}: {error}", file=sys.stderr)
+
+
+def save_model(folder, value, provenance):
+    """Publish one pickle containing the return value and its geometry."""
+    stream = io.BytesIO()
+    writer = _ModelPickler(stream, value)
+    try:
+        writer.dump(value)
+    except (pickle.PicklingError, AttributeError, TypeError) as error:
+        error.add_note(f"Cannot pickle the model for {folder}.")
+        raise
+    metadata = writer.metadata(stream.getvalue())
+    serialized, snapshot = _encode_model(writer.geometry(), metadata)
+    fingerprint = _digest(serialized)
+    manifest = {
+        "schema": SCHEMA,
+        "build_id": _build_id(),
+        "golf_protocol": GOLF_PROTOCOL,
+        "pickle_protocol": PICKLE_PROTOCOL,
+        "python_version": list(sys.version_info[:2]),
+        "fingerprint": fingerprint,
+        "payloads": {"python": fingerprint},
+        "snapshot": snapshot,
+        "provenance": provenance,
+    }
+    encoded = json.dumps(manifest, indent=2, allow_nan=False).encode() + b"\n"
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    with _locked(folder):
+        current = folder / "manifest.json"
+        for temp in folder.glob(".golf-write-*"):
+            if re.fullmatch(r"\.golf-write-[a-f0-9]{32}", temp.name) and temp.is_file():
+                temp.unlink()
+        if current.exists():
+            prior = json.loads(current.read_bytes())
+            prior_payloads = prior.get("payloads") if isinstance(prior, dict) else None
+            # Recognize old model directories so a rebuild can replace them without reading either old payload.
+            owned = isinstance(prior_payloads, dict) and (
+                (prior.get("schema") in (2, SCHEMA) and set(prior_payloads) == {"python"})
+                or (prior.get("schema") == 1 and set(prior_payloads) == {"geometry", "python"})
+            )
+            if not owned:
+                raise ValueError(f"Refusing to replace a foreign manifest at {current}")
+        elif any(child.name not in {".lock", "payloads"} for child in folder.iterdir()):
+            raise ValueError(f"Output directory already contains unrelated files: {folder}")
+        payloads = folder / "payloads"
+        if payloads.is_symlink():
+            raise ValueError(f"Cannot publish to a linked payload directory: {payloads}")
+        payloads.mkdir(exist_ok=True)
+        path = payloads / (fingerprint + ".pickle")
+        if path.is_symlink() or not path.is_file() or _digest(path.read_bytes()) != fingerprint:
+            _replace(path, serialized)
+        _replace(folder / "manifest.json", encoded)
+        _reclaim_payloads(payloads, path)
+    return manifest
+
+
+def _payload(folder, manifest):
+    digest = manifest["fingerprint"]
+    rebuild = manifest.get("provenance", {}).get("command", "golf build")
+    try:
+        path = (folder / "payloads" / (digest + ".pickle")).resolve(strict=True)
+        if not path.is_relative_to(folder.resolve()):
+            raise ValueError(f"The python payload leaves {folder}. Rebuild with {rebuild}")
+        data = path.read_bytes()
+    except OSError as error:
+        raise ValueError(f"Cannot read the python payload at {folder}. Rebuild with {rebuild}") from error
+    if _digest(data) != digest:
+        raise ValueError(f"Corrupt python payload. Rebuild with {rebuild}")
+    try:
+        geometry, metadata = _model_slices(data)
+    except ValueError as error:
+        raise ValueError(f"Invalid model pickle at {folder}. Rebuild with {rebuild}") from error
+    snapshot = manifest.get("snapshot")
+    if (
+        not isinstance(snapshot, dict)
+        or type(snapshot.get("offset")) is not int
+        or type(snapshot.get("length")) is not int
+        or snapshot != {"offset": geometry.start, "length": geometry.stop - geometry.start}
+    ):
+        raise ValueError(f"Invalid model snapshot range in {folder}. Rebuild with {rebuild}")
+    return data, geometry, metadata
+
+
+@contextmanager
+def _snapshot(folder):
+    if not (folder / "manifest.json").is_file():
+        raise FileNotFoundError(f"No model at {folder}. Run golf build first.")
+    with _locked(folder, shared=True):
+        manifest = json.loads((folder / "manifest.json").read_bytes())
+        rebuild = manifest.get("provenance", {}).get("command", "golf build")
+        if (
+            manifest.get("schema") != SCHEMA
+            or manifest.get("golf_protocol") != GOLF_PROTOCOL
+            or manifest.get("build_id") != _build_id()
+        ):
+            raise ValueError(f"Incompatible model at {folder}. Rebuild with {rebuild}")
+        fingerprint = manifest.get("fingerprint")
+        if (
+            not isinstance(fingerprint, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", fingerprint)
+            or manifest.get("payloads") != {"python": fingerprint}
+        ):
+            raise ValueError(f"Invalid model fingerprint in {folder}. Rebuild with {rebuild}")
+        yield manifest
+
+
+def read_geometry_frame(folder):
+    folder = Path(folder)
+    with _snapshot(folder) as manifest:
+        data, geometry, _ = _payload(folder, manifest)
+        fingerprint = manifest["fingerprint"]
+    return data[geometry], fingerprint
+
+
+def read_geometry(folder):
+    frame, fingerprint = read_geometry_frame(folder)
+    return golf_py._restore_assembly(frame)[2], fingerprint
+
+
+class ModelArtifact:
+    """The immutable model snapshot read by one analysis or pytest session."""
+
+    def __init__(self, folder, *, load_file_module=None):
+        folder = Path(folder)
+        with _snapshot(folder) as manifest:
+            self.manifest = manifest
+            if manifest.get("pickle_protocol") != PICKLE_PROTOCOL or manifest.get("python_version") != list(
+                sys.version_info[:2]
+            ):
+                rebuild = manifest.get("provenance", {}).get("command", "golf build")
+                raise ValueError(f"Incompatible model at {folder}. Rebuild with {rebuild}")
+            data, geometry, metadata = _payload(folder, manifest)
+        try:
+            self.geometry = golf_py._decode_assembly(data[geometry])
+        except (OSError, golf_py.GolfError) as error:
+            rebuild = manifest.get("provenance", {}).get("command", "golf build")
+            raise ValueError(f"Cannot decode model geometry at {folder}. Rebuild with {rebuild}") from error
+        self.metadata = data[metadata]
+        self.load_file_module = load_file_module
+        self.file_modules = {
+            file_module_name(source): source for source in manifest["provenance"].get("file_modules", [])
+        }
+
+    def load(self):
+        return _ModelReader(self.metadata, self.geometry, self.file_modules, self.load_file_module).load()

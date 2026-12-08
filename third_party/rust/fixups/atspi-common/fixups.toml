@@ -1,0 +1,4 @@
+# zbus-lockstep checks the signals against the D-Bus XML files in CARGO_MANIFEST_DIR, and the zbus
+# and zvariant derives find the crate path from its Cargo.toml, while it compiles.
+cargo_env = true
+extra_srcs = ["Cargo.toml", "xml/**/*.xml"]

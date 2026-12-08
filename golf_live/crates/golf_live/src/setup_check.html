@@ -1,0 +1,29 @@
+<!doctype html>
+<!-- Copyright (C) 2026 Admix Pty. Ltd. -->
+<!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>golf setup check</title>
+<style>
+:root { --text: #1d2125; --muted: #5b6570; --bad: #b3261e; --bg: #ffffff; }
+@media (prefers-color-scheme: dark) { :root { --text: #e6e8ea; --muted: #a3acb5; --bad: #f2867e; --bg: #16191c; } }
+body { font: 16px/1.5 system-ui, sans-serif; margin: 0 auto; padding: 2rem 1rem; max-width: 40rem; color: var(--text); background: var(--bg); }
+#token { font: 600 1.5rem/1.2 ui-monospace, monospace; overflow-wrap: anywhere; }
+.failed { color: var(--bad); }
+.muted { color: var(--muted); }
+</style>
+</head><body>
+<h1>golf setup check</h1>
+<p class="muted">golf checks that this host publishes a page with a separate script file. The agent
+checks it without you; the token below shows the script loaded.</p>
+<p id="token" class="failed">{{script}} did not load</p>
+<script src="{{script}}"></script>
+<script>
+const token = window.GOLF_SETUP_CHECK?.token;
+if (token) {
+  const shown = document.getElementById('token');
+  shown.textContent = token;
+  shown.className = '';
+}
+</script>
+</body></html>

@@ -1,0 +1,3 @@
+# dashu-int's build.rs only prints `rustc-check-cfg` for its `force_bits` cfg, which silences the
+# `unexpected_cfgs` lint in its own source. Skipping it changes no code.
+buildscript.run = false

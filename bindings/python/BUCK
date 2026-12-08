@@ -1,0 +1,27 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# The stub of golf_py, written by oss//bindings/golf_bind:stub.
+# bargo lint binding_declarations checks that it is current.
+export_file(
+    name = "golf_py.pyi",
+    src = "golf_py.pyi",
+    visibility = ["oss//bindings/...", "oss//golf_live/..."],
+)
+
+# golf_py's stub as a module, for type checking code that imports golf_py.
+python_library(
+    name = "golf_py_stub",
+    srcs = ["golf_py.pyi"],
+    base_module = "",
+    visibility = ["PUBLIC"],
+)
+
+# Fails `[typecheck]` where the stub rejects common calls.
+python_library(
+    name = "typing_check",
+    srcs = ["tests/typing_check.py"],
+    base_module = "golf_py_typing",
+    typing = True,
+    deps = [":golf_py_stub"],
+)

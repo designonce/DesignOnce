@@ -1,0 +1,2 @@
+# The build script only probes pkg-config for the "static" feature.
+buildscript.run = false

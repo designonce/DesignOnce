@@ -1,0 +1,1460 @@
+/* Copyright (C) 2026 Admix Pty. Ltd.
+SPDX-License-Identifier: MIT OR Apache-2.0 */
+
+//! `golf-live`, installed as `golf`, builds CAD models, analyses saved geometry and serves project pages.
+
+mod assembly_compare;
+mod build_id;
+mod bundle;
+mod folder;
+mod guidance;
+mod live;
+mod model_artifacts;
+mod page;
+mod project;
+mod render;
+mod runtime;
+mod server;
+mod settings;
+mod setup;
+mod site;
+mod worker;
+
+#[cfg(test)]
+mod skill_commands_test;
+
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::atomic::AtomicBool;
+
+use clap::Args;
+use clap::CommandFactory;
+use clap::FromArgMatches;
+use clap::Parser;
+use clap::Subcommand;
+use golf_live_protocol::IMAGE_SIZES;
+use golf_live_protocol::Phase;
+use serde_json::Value;
+use serde_json::json;
+
+use crate::project::Project;
+use crate::server::Server;
+use crate::settings::Given;
+use crate::settings::Settings;
+
+#[derive(Parser)]
+#[command(
+    name = "golf",
+    bin_name = "golf",
+    version,
+    about = "Runs golf CAD scripts for an agent",
+    after_help = "Run CAD commands directly; `golf setup --check` checks what the \
+        session can show the user. \
+        `golf docs` lists plugin skills and references. `golf docs <skill>` returns its SKILL.md; \
+        `golf docs <skill>/<path>` returns a reference or session file. The short topics \
+        `api`, `workflow`, `compare`, `ids`, `errors`, `saved-models` and `live` \
+        return plugin references without requiring setup."
+)]
+struct Cli {
+    #[command(flatten)]
+    options: Options,
+    #[command(subcommand)]
+    command: Command,
+}
+
+/// Settings for this command; each also has an environment variable and a key in
+/// the `[tool.golf.settings]` table in `pyproject.toml`.
+#[derive(Args)]
+#[command(next_help_heading = "Settings")]
+struct Options {
+    /// The project folder.
+    #[arg(long, global = true, default_value = ".")]
+    project: PathBuf,
+    /// The worker's memory limit, such as 8GiB, or off. Default: half of physical memory.
+    #[arg(long, global = true)]
+    memory_limit: Option<String>,
+    /// Seconds for parsing a script and checking its imports.
+    #[arg(long, global = true)]
+    timeout_prepare: Option<String>,
+    /// Seconds for the script to run.
+    #[arg(long, global = true)]
+    timeout_script: Option<String>,
+    /// Seconds for each part's validation report.
+    #[arg(long, global = true)]
+    timeout_validate: Option<String>,
+    /// Seconds for each part's metrics.
+    #[arg(long, global = true)]
+    timeout_measure: Option<String>,
+    /// Seconds for meshing each part.
+    #[arg(long, global = true)]
+    timeout_mesh: Option<String>,
+    /// Seconds for writing STEP.
+    #[arg(long, global = true)]
+    timeout_step: Option<String>,
+    /// Seconds for drawing images.
+    #[arg(long, global = true)]
+    timeout_render: Option<String>,
+    /// Seconds for writing and checking exported files.
+    #[arg(long, global = true)]
+    timeout_export: Option<String>,
+    /// Seconds for the entire STEP assembly comparison, including reads and report serialization.
+    #[arg(long, global = true)]
+    timeout_compare: Option<String>,
+    /// The CPU renderer: cpu (golf_render), or none. `golf render --cpu-fallback` uses golf_render
+    /// last, and scripts' `render()` use it.
+    #[arg(long, global = true)]
+    renderer: Option<String>,
+    /// Runs the command in a new worker, where the live page's process would run it on the worker
+    /// it holds. Each other command starts its own worker anyway.
+    #[arg(long, global = true)]
+    fresh_worker: bool,
+}
+
+#[derive(Args)]
+struct ModelFunction {
+    /// Python module:function or file.py:function.
+    entry: Option<String>,
+    /// Input artifact, or argument=artifact for named inputs.
+    #[arg(long = "model")]
+    models: Vec<String>,
+    /// Override a function argument with name=value.
+    #[arg(long = "param")]
+    params: Vec<String>,
+    /// Output artifact or report directory.
+    #[arg(long)]
+    out: Option<PathBuf>,
+}
+
+impl ModelFunction {
+    fn run(
+        &self,
+        operation: &str,
+        root: &std::path::Path,
+        settings: &Settings,
+    ) -> anyhow::Result<Value> {
+        use std::io::Seek;
+        use std::time::Duration;
+        use std::time::Instant;
+        let mut child = project_python("golf_live_worker.project");
+        let Some(build) = build_id::own() else {
+            anyhow::bail!(
+                "The native executable has no build ID. Use the installed golf or tools/golf-live."
+            );
+        };
+        child
+            .arg("--runtime-build")
+            .arg(build)
+            .arg("--runtime-protocol")
+            .arg(golf_live_protocol::PROTOCOL_VERSION);
+        if let Some(version) = source_version() {
+            child.arg("--source-version").arg(version);
+        }
+        child.arg("--project").arg(root).arg(operation);
+        child.args(&self.entry);
+        for model in &self.models {
+            child.arg("--model").arg(model);
+        }
+        for param in &self.params {
+            child.arg("--param").arg(param);
+        }
+        if let Some(out) = &self.out {
+            child.arg("--out").arg(out);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            child.process_group(0);
+        }
+        let mut reply = tempfile::tempfile()?;
+        let mut process = child
+            .env("GOLF_PROJECT_PARENT_PID", std::process::id().to_string())
+            .stderr(std::process::Stdio::inherit())
+            .stdin(std::process::Stdio::null())
+            .stdout(reply.try_clone()?)
+            .spawn()?;
+        let start = Instant::now();
+        let limit = settings.limit(Phase::Script);
+        loop {
+            if let Some(status) = process.try_wait()? {
+                anyhow::ensure!(status.success(), "Project interpreter exited with {status}");
+                break;
+            }
+            let exceeded = if start.elapsed() >= limit {
+                Some("timeout")
+            } else if settings.memory_limit.value.is_some_and(|limit| {
+                worker::memory_of(process.id()).is_some_and(|bytes| bytes > limit)
+            }) {
+                Some("out_of_memory")
+            } else {
+                None
+            };
+            if let Some(reason) = exceeded {
+                #[cfg(unix)]
+                {
+                    use rustix::process::Pid;
+                    use rustix::process::Signal;
+                    use rustix::process::kill_process_group;
+                    if let Some(group) = Pid::from_raw(process.id() as i32) {
+                        kill_process_group(group, Signal::KILL)?;
+                    }
+                }
+                #[cfg(not(unix))]
+                process.kill()?;
+                process.wait()?;
+                if reason == "timeout" {
+                    anyhow::bail!(
+                        "{operation}: timeout after {} seconds. Set --timeout-script to change the limit.",
+                        limit.as_secs()
+                    );
+                }
+                anyhow::bail!(
+                    "{operation}: out_of_memory. Set --memory-limit to change the limit."
+                );
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        reply.rewind()?;
+        Ok(serde_json::from_reader(reply)?)
+    }
+
+    fn execute(&self, operation: &str, root: &std::path::Path, settings: &Settings) -> ExitCode {
+        project_activity(
+            operation,
+            root,
+            settings,
+            &json!({}),
+            || self.run(operation, root, settings),
+            |_, _| Ok(()),
+        )
+    }
+}
+
+fn project_activity(
+    operation: &str,
+    root: &std::path::Path,
+    settings: &Settings,
+    arguments: &Value,
+    run: impl FnOnce() -> anyhow::Result<Value>,
+    finish: impl FnOnce(&mut Value, &server::Outcome) -> anyhow::Result<()>,
+) -> ExitCode {
+    let mut result = Value::Null;
+    // The report body and local paths belong to the caller. Activity shared
+    // with a viewer only identifies the geometry produced or read.
+    let outcome = live::client::report(
+        root,
+        live::client::session(),
+        operation,
+        arguments,
+        settings,
+        false,
+        || match run() {
+            Ok(reply) => {
+                let mut activity = json!({});
+                for field in [
+                    "artifact",
+                    "fingerprint",
+                    "model_fingerprint",
+                    "inputs",
+                    "resolved_render",
+                ] {
+                    if let Some(value) = reply.get(field) {
+                        activity[field] = value.clone();
+                    }
+                }
+                if operation == "inspect" {
+                    for (kind, field) in [("faces", "id"), ("edges", "faces")] {
+                        if let Some(entities) = reply["entities"][kind].as_array() {
+                            activity["entities"][kind] = entities
+                                .iter()
+                                .map(|entity| json!({(field): entity[field]}))
+                                .collect();
+                        }
+                    }
+                }
+                result = reply;
+                server::Outcome::ok(activity)
+            }
+            Err(error) => {
+                eprintln!("golf {operation}: {error:#}");
+                golf_live_protocol::ErrorReply::new(
+                    golf_live_protocol::ErrorKind::Script,
+                    format!("{operation} failed"),
+                )
+                .into()
+            }
+        },
+    );
+    if outcome.error {
+        if let Some(message) = outcome.value["error"]["message"].as_str() {
+            eprintln!("golf {operation}: {message}");
+        }
+        return ExitCode::FAILURE;
+    }
+    if let Err(error) = finish(&mut result, &outcome) {
+        eprintln!("golf {operation}: {error:#}");
+        return ExitCode::FAILURE;
+    }
+    for field in [
+        "live",
+        "live_warning",
+        "route_used",
+        "route_failures",
+        "build_warning",
+    ] {
+        if let Some(value) = outcome.value.get(field) {
+            result[field] = value.clone();
+        }
+    }
+    println!("{result:#}");
+    ExitCode::SUCCESS
+}
+
+fn source_version() -> Option<String> {
+    let executable = std::env::current_exe().ok()?;
+    let version =
+        std::fs::read_to_string(executable.parent()?.parent()?.join("source-version")).ok()?;
+    Some(version.trim().to_owned())
+}
+
+fn project_interpreter() -> std::process::Command {
+    let python = std::env::var_os("GOLF_LAUNCHER_PYTHON")
+        .unwrap_or_else(|| if cfg!(windows) { "python" } else { "python3" }.into());
+    std::process::Command::new(python)
+}
+
+fn project_python(module: &str) -> std::process::Command {
+    let mut command = project_interpreter();
+    command.args([
+        if source_version().is_some() {
+            "-P"
+        } else {
+            "-I"
+        },
+        "-m",
+        module,
+    ]);
+    command
+}
+
+fn project_status(mut child: std::process::Command) -> ExitCode {
+    match child.status() {
+        Ok(status) if status.success() => ExitCode::SUCCESS,
+        Ok(_) => ExitCode::FAILURE,
+        Err(error) => {
+            eprintln!("golf: starting the project interpreter: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[derive(Subcommand)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "parsed once from the command line, so its size does not matter"
+)]
+enum Command {
+    /// The live page for the project, served on 127.0.0.1: the agent's threads,
+    /// the CAD commands it runs, and the user's answers and messages, which start the
+    /// agent's next turn where it can be woken. With no subcommand, the same as `golf live open`.
+    Live {
+        /// Serves page sources from this folder and reloads the browser after edits.
+        #[arg(long, global = true)]
+        dev_assets: Option<PathBuf>,
+        #[command(subcommand)]
+        command: Option<live::client::LiveCommand>,
+    },
+    /// Optionally checks session capabilities and prepares page helpers for page work.
+    Setup(setup::Args),
+    /// The project's private ChatGPT Site, where Codex publishes golf's pages: prints the one
+    /// recorded, or the name to create one with and the question to ask the user first; records
+    /// the one create_site made.
+    Site(site::Args),
+    /// Publishes the live page on a Claude artifact and records its updates.
+    Page {
+        #[command(subcommand)]
+        command: page::Command,
+    },
+    /// Initialize a Python CAD project from scratch or from one or two STEP inputs.
+    Init {
+        /// A destination directory alone, or up to two STEP files.
+        #[arg(num_args = 0..=2)]
+        inputs: Vec<PathBuf>,
+        /// Destination when importing STEP files.
+        #[arg(long)]
+        directory: Option<PathBuf>,
+        /// Dedicated project environment to reuse.
+        #[arg(long)]
+        venv: Option<PathBuf>,
+    },
+    /// Call a Python build function and publish its model artifact.
+    Build(ModelFunction),
+    /// Call a Python analysis function on previously built model artifacts.
+    Analyse(ModelFunction),
+    /// Compares two STEP assembly revisions inside the project.
+    CompareAssemblies(assembly_compare::Args),
+    /// Lists a part's faces, edges and vertices.
+    Inspect {
+        /// Model artifact directory. Defaults to the configured model.
+        #[arg(long)]
+        model: Option<PathBuf>,
+        /// The part's name, as shown.
+        part: String,
+        /// Only this entity, such as Face(3v1); repeat for several.
+        #[arg(long = "id")]
+        ids: Vec<String>,
+        /// Counts by kind in place of the listing.
+        #[arg(long)]
+        summary: bool,
+    },
+    /// Lists a part's holes and thin walls.
+    Features {
+        /// Model artifact directory. Defaults to the configured model.
+        #[arg(long)]
+        model: Option<PathBuf>,
+        /// The part's name, as shown.
+        part: String,
+    },
+    /// Gives a part's validation report.
+    Validate {
+        /// Model artifact directory. Defaults to the configured model.
+        #[arg(long)]
+        model: Option<PathBuf>,
+        /// The part's name, as shown.
+        part: String,
+        /// The mesh's chord tolerance in millimetres.
+        #[arg(long)]
+        chord: Option<f64>,
+    },
+    /// Which parts touch, overlap or are near each other, and how.
+    Contacts {
+        /// Model artifact directory. Defaults to the configured model.
+        #[arg(long)]
+        model: Option<PathBuf>,
+        /// A part to check against the others given; repeat for several. Default: every part.
+        #[arg(long = "part")]
+        parts: Vec<String>,
+        /// A part, or a part and some of its faces as PART:Face(3v1),Face(4v1), to measure
+        /// between; give it twice, in place of --part.
+        #[arg(long, num_args = 1, value_parser = selection)]
+        between: Vec<Value>,
+        /// Also list parts and faces this many millimetres apart or nearer.
+        #[arg(long)]
+        within: Option<f64>,
+        /// List every pair of faces of each pair of parts, in place of at most eight.
+        #[arg(long)]
+        all: bool,
+    },
+    /// Draws parts with Cinema JS: on a page the user has open and in front, else on the headless
+    /// page `golf live open` keeps, else in a one-off headless Chrome, Chromium or Edge that this
+    /// command starts and stops. A headless browser uses the GPU where it can and SwiftShader on the
+    /// CPU where it cannot. The result's `renderer.source` says which drew the images (`live page`,
+    /// `headless live page`, `headless browser` or golf_render), and `renderer.skipped` why each
+    /// one before it did not. GOLF_RENDER_BROWSER chooses the browser, or none for no browser.
+    Render {
+        /// A part to draw; repeat for several. Default: every part.
+        #[arg(long = "part")]
+        parts: Vec<String>,
+        /// front, back, left, right, top, bottom, iso, or x,y,z: the direction the camera looks
+        /// along, not where it stands. 0,0,-1 looks down from above, 0,0,1 looks up from below, and
+        /// iso is -1,1,-1. Repeat for several views. Default: iso, or top, front, right and iso with
+        /// --sheet.
+        #[arg(long = "view", allow_hyphen_values = true)]
+        views: Vec<String>,
+        /// A face or edge id to draw in the highlight colour; repeat for several. An id more than
+        /// one drawn part has is refused, so draw one of them with --part.
+        #[arg(long)]
+        highlight: Vec<String>,
+        /// A part to draw see-through, so that the parts behind it show; repeat for several.
+        #[arg(long)]
+        faint: Vec<String>,
+        /// A part not to draw; repeat for several.
+        #[arg(long)]
+        hidden: Vec<String>,
+        /// A part with highlighted faces to draw solid; repeat for several. Without it, a part
+        /// with highlighted faces is drawn see-through, with those faces solid.
+        #[arg(long)]
+        opaque: Vec<String>,
+        /// A part to fill the image with, as a close-up; repeat for several. The other drawn parts
+        /// are still drawn, and may fall outside the image. Default: every part not hidden.
+        #[arg(long)]
+        frame: Vec<String>,
+        /// A box to fill the image with, as x_min,y_min,z_min,x_max,y_max,z_max in millimetres, in
+        /// place of --frame.
+        #[arg(long, value_parser = frame_box, allow_hyphen_values = true, conflicts_with = "frame")]
+        frame_box: Option<[f64; 6]>,
+        /// A section view plane nx,ny,nz,d, which keeps n·p >= d; repeat for up to three planes.
+        /// It changes the picture only, not the model.
+        #[arg(long = "section", value_parser = section_plane, allow_hyphen_values = true)]
+        section: Vec<[f64; 4]>,
+        /// Show a hole or wall from features as PART:Hole(1v3) or PART:Wall(1v3); repeat.
+        #[arg(long = "show-feature", value_parser = feature_selection)]
+        show_features: Vec<golf_live_protocol::FeatureSelection>,
+        /// Draw what the section view clips away faintly.
+        #[arg(long)]
+        section_ghost: bool,
+        /// Also draws the edges behind faces, dashed and lighter.
+        #[arg(long)]
+        show_hidden_edges: bool,
+        /// Width and height, such as 800x600.
+        #[arg(long, value_parser = image_size)]
+        size: Option<[u32; 2]>,
+        /// All views tiled in one image.
+        #[arg(long)]
+        sheet: bool,
+        /// Model artifact directory. Defaults to the configured model.
+        #[arg(long)]
+        model: Option<PathBuf>,
+        /// Destination directory. Defaults to `build/renders/<model>`.
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Use only where no browser can run Cinema JS (none installed, blocked or crashing): then
+        /// golf_render draws the images on the CPU. Its images lack anti-aliasing, material
+        /// lighting, a perspective camera, lit section caps and faint parts' back faces, and are
+        /// framed tighter, so they differ from the page's.
+        /// Without it, a render no browser can draw is an error that says why.
+        #[arg(long)]
+        cpu_fallback: bool,
+    },
+    /// Writes parts as STEP, STL, GLB or Golf Transfer.
+    Export {
+        /// Model artifact directory. Defaults to the configured model.
+        #[arg(long)]
+        model: Option<PathBuf>,
+        /// Destination file. Defaults to `build/exports/<model>.<format>`.
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// step, stl, glb or transfer.
+        format: Option<String>,
+        /// The same as the format given first.
+        #[arg(long = "format", conflicts_with = "format")]
+        format_option: Option<String>,
+        /// A part to export; repeat for several. Default: every part.
+        #[arg(long = "part")]
+        parts: Vec<String>,
+    },
+    /// Writes saved model geometry and the Cinema JS runtime to a new folder.
+    Bundle {
+        /// A new folder to write, relative to the project folder or absolute.
+        #[arg(long)]
+        out: String,
+        /// Saved model folder. Defaults to the configured project model.
+        #[arg(long)]
+        model: Option<PathBuf>,
+        /// Local WASM copies: both, binary or base64. Does not change npm runtime loading.
+        #[arg(long, default_value = "both", value_parser = ["both", "binary", "base64"])]
+        wasm: String,
+        /// Include the runtime for an offline HTTP-served handoff (downloads on first use).
+        #[arg(long, value_parser = ["bundled"])]
+        runtime: Option<String>,
+    },
+    /// The project, its versions and settings, with the detected harness and its completed
+    /// session profile (null if unknown or not set up).
+    Context,
+    /// Returns a plugin skill's SKILL.md, a reference or session file, or a short topic alias.
+    Docs {
+        /// A plugin skill, a skill-relative file path, or a short topic; lists them when omitted.
+        section: Option<String>,
+        /// The same as the section given first.
+        #[arg(long = "section", conflicts_with = "section")]
+        section_option: Option<String>,
+        /// The reply as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "{0:?} is not a width and height such as 800x600, each from {min} to {max}",
+    min = IMAGE_SIZES.start(),
+    max = IMAGE_SIZES.end()
+)]
+struct SizeError(String);
+
+#[derive(Debug, thiserror::Error)]
+#[error("{0:?} is not six numbers, x_min,y_min,z_min,x_max,y_max,z_max")]
+struct BoxError(String);
+
+fn frame_box(text: &str) -> Result<[f64; 6], BoxError> {
+    text.split(',')
+        .map(|n| n.trim().parse::<f64>())
+        .collect::<Result<Vec<_>, _>>()
+        .ok()
+        .and_then(|v| v.try_into().ok())
+        .ok_or_else(|| BoxError(text.to_owned()))
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("{0:?} is not four numbers, nx,ny,nz,d")]
+struct PlaneError(String);
+
+fn section_plane(text: &str) -> Result<[f64; 4], PlaneError> {
+    text.split(',')
+        .map(|n| n.trim().parse::<f64>())
+        .collect::<Result<Vec<_>, _>>()
+        .ok()
+        .and_then(|v| v.try_into().ok())
+        .ok_or_else(|| PlaneError(text.to_owned()))
+}
+
+fn image_size(text: &str) -> Result<[u32; 2], SizeError> {
+    let (w, h) = text
+        .split_once('x')
+        .ok_or_else(|| SizeError(text.to_owned()))?;
+    match [w, h].map(|n| n.parse::<u32>().ok().filter(|n| IMAGE_SIZES.contains(n))) {
+        [Some(w), Some(h)] => Ok([w, h]),
+        _ => Err(SizeError(text.to_owned())),
+    }
+}
+
+fn given(options: &Options) -> Given {
+    let timeouts = [
+        (Phase::Prepare, &options.timeout_prepare),
+        (Phase::Script, &options.timeout_script),
+        (Phase::Validate, &options.timeout_validate),
+        (Phase::Measure, &options.timeout_measure),
+        (Phase::Mesh, &options.timeout_mesh),
+        (Phase::Step, &options.timeout_step),
+        (Phase::Render, &options.timeout_render),
+        (Phase::Export, &options.timeout_export),
+        (Phase::Compare, &options.timeout_compare),
+    ];
+    [
+        ("memory-limit".to_owned(), &options.memory_limit),
+        ("renderer".to_owned(), &options.renderer),
+    ]
+    .into_iter()
+    .chain(timeouts.map(|(phase, value)| (phase.setting(), value)))
+    .filter_map(|(key, value)| Some((key, value.clone()?)))
+    .collect()
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("{0:?} names no part")]
+struct SelectionError(String);
+
+/// A part, or a part and some of its faces after the last `:` followed by `Face(`.
+#[derive(Debug, thiserror::Error)]
+#[error("give PART:Hole(1v3) or PART:Wall(1v3)")]
+struct FeatureSelectionError;
+
+fn feature_selection(
+    text: &str,
+) -> Result<golf_live_protocol::FeatureSelection, FeatureSelectionError> {
+    let (part, id) = text.split_once(':').ok_or(FeatureSelectionError)?;
+    if part.is_empty()
+        || !(id.starts_with("Hole(") || id.starts_with("Wall("))
+        || !id.ends_with(')')
+    {
+        return Err(FeatureSelectionError);
+    }
+    Ok(golf_live_protocol::FeatureSelection {
+        part: part.into(),
+        id: id.into(),
+    })
+}
+
+fn selection(text: &str) -> Result<Value, SelectionError> {
+    let (part, faces) = match text.rfind(":Face(") {
+        Some(at) => (
+            &text[..at],
+            Some(text[at + 1..].split(',').map(str::trim).collect::<Vec<_>>()),
+        ),
+        None => (text, None),
+    };
+    match part.is_empty() {
+        true => Err(SelectionError(text.to_owned())),
+        false => Ok(json!({"part": part, "faces": faces})),
+    }
+}
+
+/// A view given on the command line: a name, or x,y,z.
+fn view(text: &str) -> Value {
+    let numbers = text
+        .split(',')
+        .map(|n| n.trim().parse::<f64>())
+        .collect::<Result<Vec<_>, _>>();
+    match numbers {
+        Ok(v) if v.len() == 3 => json!(v),
+        _ => json!(text),
+    }
+}
+
+fn tool(
+    command: Command,
+    root: &std::path::Path,
+) -> Result<(&'static str, Value), golf_live_protocol::ErrorReply> {
+    let names = |v: Vec<String>| (!v.is_empty()).then_some(v);
+    Ok(match command {
+        Command::CompareAssemblies(args) => ("compare_assemblies", json!(args.request(root)?)),
+        Command::Inspect {
+            part, ids, summary, ..
+        } => (
+            "inspect",
+            json!({"part": part, "ids": names(ids), "summary": summary}),
+        ),
+        Command::Features { part, .. } => ("features", json!({"part": part})),
+        Command::Validate { part, chord, .. } => {
+            ("validate", json!({"part": part, "chord": chord}))
+        }
+        Command::Contacts {
+            parts,
+            between,
+            within,
+            all,
+            ..
+        } => (
+            "contacts",
+            json!({
+                "parts": names(parts),
+                "between": (!between.is_empty()).then(|| between.into_iter().map(without_nulls).collect::<Vec<_>>()),
+                "within": within,
+                "all": all,
+            }),
+        ),
+        Command::Render {
+            parts,
+            views,
+            highlight,
+            faint,
+            hidden,
+            opaque,
+            frame,
+            frame_box,
+            show_hidden_edges,
+            section,
+            show_features,
+            section_ghost,
+            size,
+            sheet,
+            ..
+        } => {
+            let mut args = json!({
+                "parts": names(parts),
+                "highlight": highlight,
+                "faint": faint,
+                "hidden": hidden,
+                "opaque": opaque,
+                "frame": frame,
+                "frame_box": frame_box,
+                "show_hidden_edges": show_hidden_edges,
+                "section": section,
+                "show_features": show_features,
+                "section_ghost": section_ghost,
+                "sheet": sheet,
+            });
+            if !views.is_empty() {
+                args["views"] = views.iter().map(|v| view(v)).collect();
+            }
+            if let Some(size) = size {
+                args["size"] = json!(size);
+            }
+            ("render", args)
+        }
+        Command::Export { .. } => unreachable!("handled before"),
+        Command::Bundle {
+            out, model, wasm, ..
+        } => ("bundle", json!({"out": out, "model": model, "wasm": wasm})),
+        Command::Context => ("context", json!({})),
+        Command::Docs {
+            section,
+            section_option,
+            json: _,
+        } => ("docs", json!({"section": section.or(section_option)})),
+        Command::Init { .. }
+        | Command::Build(_)
+        | Command::Analyse(_)
+        | Command::Setup(_)
+        | Command::Site(_)
+        | Command::Page { .. }
+        | Command::Live { .. } => {
+            unreachable!("handled before")
+        }
+    })
+}
+
+/// `null` arguments are left out, so each tool's defaults apply.
+fn without_nulls(value: Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            Value::Object(map.into_iter().filter(|(_, v)| !v.is_null()).collect())
+        }
+        other => other,
+    }
+}
+
+/// The exit code for a command line golf does not take. It is not 2, which Claude Code reads from
+/// golf's hook as a request to wake the agent.
+const USAGE_ERROR: u8 = 64;
+
+fn main() -> ExitCode {
+    // Read before anything else, so a rebuild of the distribution while golf runs cannot give
+    // this process the new build's id.
+    let _ = build_id::own();
+    let parsed = Cli::command()
+        .version(build_id::version_line())
+        .try_get_matches()
+        .and_then(|matches| Cli::from_arg_matches(&matches));
+    let cli = match parsed {
+        Ok(cli) => cli,
+        Err(e) => {
+            let _ = e.print();
+            return match e.use_stderr() {
+                true => ExitCode::from(USAGE_ERROR),
+                false => ExitCode::SUCCESS,
+            };
+        }
+    };
+    if let Command::Init {
+        inputs,
+        directory,
+        venv,
+    } = &cli.command
+    {
+        let mut cmd = project_python("golf_live_worker.scaffold");
+        cmd.arg("--project").arg(&cli.options.project);
+        if let Some(dir) = directory {
+            cmd.arg("--directory").arg(dir);
+        }
+        if let Some(env) = venv {
+            cmd.arg("--venv").arg(env);
+        }
+        cmd.args(inputs);
+        return project_status(cmd);
+    }
+    if let Command::Live {
+        command:
+            Some(live::client::LiveCommand::Hook {
+                install: false,
+                remove: false,
+            }),
+        ..
+    } = cli.command
+    {
+        return live::client::hook(&cli.options.project);
+    }
+    if let Command::Docs {
+        section,
+        section_option,
+        json: false,
+    } = &cli.command
+    {
+        let section = section.as_deref().or(section_option.as_deref());
+        return match guidance::docs_text(section) {
+            Ok(text) => {
+                print!("{text}");
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("golf: {}", e.message);
+                ExitCode::FAILURE
+            }
+        };
+    }
+    let root = match model_artifacts::project_root(&cli.options.project) {
+        Ok(root) => live::client::plain(root),
+        Err(e) => {
+            eprintln!("golf: the project folder {:?}: {e}", cli.options.project);
+            return ExitCode::FAILURE;
+        }
+    };
+    let project = Project::new(root);
+    if let Command::Bundle { runtime, .. } = &cli.command {
+        let bundled = runtime.is_some();
+        let write = || -> anyhow::Result<Value> {
+            let (_, args) = tool(cli.command, &project.root)
+                .map_err(|error| anyhow::anyhow!("{}", error.message))?;
+            Ok(json!(bundle::write_bundle(
+                &project,
+                serde_json::from_value(args)?,
+                bundled,
+            )?))
+        };
+        return match write() {
+            Ok(reply) => {
+                println!("{reply:#}");
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("golf: {error:#}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    let local_only = matches!(&cli.command, Command::Docs { .. });
+    let read_only = matches!(
+        &cli.command,
+        Command::Context
+            | Command::Docs { .. }
+            | Command::Inspect { .. }
+            | Command::Features { .. }
+            | Command::Validate { .. }
+            | Command::Contacts { .. }
+            | Command::Page {
+                command: page::Command::Status
+            }
+            | Command::Live {
+                command: Some(live::client::LiveCommand::Status),
+                ..
+            }
+    ) || matches!(&cli.command, Command::Site(args) if args.is_read_only());
+    if let Command::Site(args) = &cli.command {
+        return site::run(&project, args);
+    }
+    if let Command::Page { command } = &cli.command {
+        let result = match command {
+            page::Command::Prepare {
+                out,
+                full_ui,
+                entry,
+                bundled,
+            } => page::prepare(
+                &project,
+                &project.root.join(out),
+                *full_ui,
+                entry.as_deref(),
+                *bundled,
+            ),
+            page::Command::Record {
+                url,
+                audience,
+                confirmed_by_user,
+                replace_other_session,
+            } => page::record_guarded(
+                &project,
+                url,
+                audience.clone().into(),
+                *confirmed_by_user,
+                *replace_other_session,
+            ),
+            page::Command::Status => page::status(&project),
+            page::Command::Send {
+                full,
+                replace_other_session,
+            } => {
+                let send = if *replace_other_session {
+                    page::send_guarded(&project.root, *full, true)
+                } else if *full {
+                    page::send_full(&project.root)
+                } else {
+                    page::send(&project.root)
+                };
+                send.map(|send| send.unwrap_or(Value::Null))
+            }
+        };
+        return match result {
+            Ok(reply) => {
+                println!("{reply:#}");
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("golf: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if let Command::Setup(args) = &cli.command
+        && let Some(url) = &args.page
+    {
+        return match page::record_guarded(
+            &project,
+            url,
+            args.audience
+                .clone()
+                .unwrap_or(page::AudienceArg::Private)
+                .into(),
+            args.confirmed_by_user,
+            args.replace_other_session,
+        ) {
+            Ok(reply) => {
+                println!("{reply:#}");
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("golf: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    let file = match project.read() {
+        Ok(file) => file,
+        Err(e) => {
+            eprintln!("golf: reading {}: {e}", project.file().display());
+            return ExitCode::FAILURE;
+        }
+    };
+    let warnings = RefCell::new(Vec::new());
+    let environment = |name: &str| {
+        let (value, warning) = settings::environment_value(name, &|name| std::env::var(name).ok());
+        if let Some(warning) = warning {
+            warnings.borrow_mut().push(warning);
+        }
+        value
+    };
+    let settings = match Settings::resolve(&given(&cli.options), &environment, &file.settings) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("golf: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if let Command::Export {
+        format,
+        format_option,
+        model,
+        out,
+        parts,
+    } = &cli.command
+    {
+        let format = format
+            .as_deref()
+            .or(format_option.as_deref())
+            .unwrap_or("step");
+        let arguments = json!({"format":format,"parts":parts});
+        return project_activity(
+            "export",
+            &project.root,
+            &settings,
+            &arguments,
+            || {
+                model_artifacts::export::write(
+                    &project.root,
+                    model.as_deref(),
+                    out.as_deref(),
+                    format,
+                    parts,
+                )
+            },
+            |_, _| Ok(()),
+        );
+    }
+    if let Command::Inspect { model, .. }
+    | Command::Features { model, .. }
+    | Command::Validate { model, .. }
+    | Command::Contacts { model, .. } = &cli.command
+    {
+        let model = model.clone();
+        let root = &project.root;
+        let (name, arguments) = match tool(cli.command, root) {
+            Ok(request) => request,
+            Err(error) => {
+                eprintln!("golf: {}", error.message);
+                return ExitCode::FAILURE;
+            }
+        };
+        let arguments = without_nulls(arguments);
+        return project_activity(
+            name,
+            root,
+            &settings,
+            &arguments,
+            || {
+                let artifact = model_artifacts::SavedModel::read(root, model.as_deref())?;
+                let mut reply = artifact.query(name, arguments.clone())?;
+                reply["artifact"] = json!(model_artifacts::logical_name(root, &artifact.folder)?);
+                Ok(reply)
+            },
+            |_, _| Ok(()),
+        );
+    }
+    if let Command::Render {
+        model,
+        out,
+        cpu_fallback,
+        ..
+    } = &cli.command
+    {
+        let model = model.clone();
+        let out = out.clone();
+        let cpu_fallback = *cpu_fallback;
+        let root = &project.root;
+        let (_, arguments) = match tool(cli.command, root) {
+            Ok(request) => request,
+            Err(error) => {
+                eprintln!("golf render: {}", error.message);
+                return ExitCode::FAILURE;
+            }
+        };
+        let arguments = without_nulls(arguments);
+        let render = model_artifacts::model_folder(root, model.as_deref()).map(|model| {
+            let folder = out.map_or_else(
+                || {
+                    root.join("build/renders")
+                        .join(model.file_name().unwrap_or_default())
+                },
+                |path| root.join(path),
+            );
+            render::Render {
+                root,
+                settings: &settings,
+                model,
+                folder,
+                arguments: arguments.clone(),
+                cpu_fallback,
+                browser: std::env::var_os(render::browser::BROWSER_VARIABLE),
+            }
+        });
+        return project_activity(
+            "render",
+            root,
+            &settings,
+            &arguments,
+            || {
+                render
+                    .as_ref()
+                    .map_err(|error| anyhow::anyhow!("{error:#}"))?
+                    .plan()
+            },
+            |result, outcome| match &render {
+                Ok(render) => render.finish(result, outcome),
+                Err(_) => Ok(()),
+            },
+        );
+    }
+    match &cli.command {
+        Command::Build(args) => return args.execute("build", &project.root, &settings),
+        Command::Analyse(args) => return args.execute("analyse", &project.root, &settings),
+        _ => {}
+    }
+    let _ = environment("GOLF_LIVE_WORKER");
+    if let Command::Live {
+        command,
+        dev_assets,
+    } = cli.command
+    {
+        let command = command.unwrap_or(live::client::LiveCommand::Open {
+            full: false,
+            stage: false,
+            no_browser: false,
+        });
+        return live::client::run(command, project, settings, dev_assets);
+    }
+    if let Command::Setup(args) = &cli.command {
+        return run_setup(project, args);
+    }
+    let mut server = Server::new(project, settings);
+    let (name, arguments) = match tool(cli.command, &server.project.root) {
+        Ok(request) => request,
+        Err(error) => {
+            eprintln!("golf: {}", error.message);
+            return ExitCode::FAILURE;
+        }
+    };
+    let never = AtomicBool::new(false);
+    let mut progress = |phase: Phase| eprintln!("golf: {}", phase.name());
+    let arguments = without_nulls(arguments);
+    let root = server.project.root.clone();
+    let settings = server.settings.clone();
+    let outcome = if local_only {
+        let mut result = server.call(name, arguments.clone(), &mut progress, &never);
+        result.value["worker"] = json!("local");
+        result
+    } else {
+        live::client::report(
+            &root,
+            live::client::session(),
+            name,
+            &arguments,
+            &settings,
+            cli.options.fresh_worker,
+            || server.call(name, arguments.clone(), &mut progress, &never),
+        )
+    };
+    server.stop();
+    let mut outcome = outcome;
+    if !read_only {
+        match page::send(&root) {
+            Ok(Some(send)) => outcome.value["page"] = send,
+            Err(error) => outcome.value["page_warning"] = json!(error.to_string()),
+            Ok(None) => {}
+        }
+    }
+    if name == "context" && !outcome.error {
+        outcome.value["channel"] = json!(build_id::channel());
+        let runtime = json!({
+            "id": build_id::own(),
+            "protocol": golf_live_protocol::PROTOCOL_VERSION,
+            "channel": build_id::channel(),
+            "version": std::env::var("GOLF_PROJECT_RELEASE").unwrap_or_else(|_| env!("CARGO_PKG_VERSION").to_owned()),
+            "python": std::env::var_os("GOLF_LAUNCHER_PYTHON").map(PathBuf::from),
+        });
+        outcome.value["invoker"] = std::env::var("GOLF_INVOKING_RUNTIME")
+            .ok()
+            .and_then(|value| serde_json::from_str(&value).ok())
+            .unwrap_or_else(|| runtime.clone());
+        outcome.value["runtime"] = runtime;
+        let said = setup::context(&root, &|name| std::env::var(name).ok());
+        if let Value::Object(mut said) = said {
+            for field in ["harness", "profile"] {
+                if let Some(value) = said.remove(field) {
+                    outcome.value[field] = value;
+                }
+            }
+            if !said.is_empty() {
+                outcome.value["setup"] = Value::Object(said);
+            }
+        }
+    }
+    if !warnings.borrow().is_empty() {
+        let warnings = warnings.into_inner();
+        match outcome.value["warnings"].as_array_mut() {
+            Some(existing) => existing.extend(warnings.into_iter().map(Value::from)),
+            None => outcome.value["warnings"] = json!(warnings),
+        }
+    }
+    println!("{:#}", outcome.value);
+    // A failed check fails `analyse` and `test`, though the result is not an error.
+    let checks_failed = ["analyse", "test"].contains(&name) && outcome.value["passed"] == false;
+    match outcome.error || checks_failed {
+        true => ExitCode::FAILURE,
+        false => ExitCode::SUCCESS,
+    }
+}
+
+/// Run the requested diagnostics with the project interpreter.
+fn run_setup(project: Project, args: &setup::Args) -> ExitCode {
+    let env = |name: &str| std::env::var(name).ok();
+    let Some(cache) = setup::cache_folder(&env) else {
+        eprintln!(
+            "golf: setup keeps its results in the user's cache folder; set HOME or LOCALAPPDATA"
+        );
+        return ExitCode::FAILURE;
+    };
+    let exe = match std::env::current_exe() {
+        Ok(exe) => live::client::plain(exe.canonicalize().unwrap_or(exe)),
+        Err(e) => {
+            eprintln!("golf: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let mut run_probe = |folder: &std::path::Path| -> Result<Vec<u8>, setup::RunCheckError> {
+        let failed = setup::RunCheckError::Failed;
+        let output = project_interpreter()
+            .arg("check.py")
+            .current_dir(folder)
+            .output()
+            .map_err(|error| failed(format!("starting the diagnostic model: {error}")))?;
+        if !output.status.success() {
+            return Err(failed(format!(
+                "diagnostic model failed ({}): {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr).trim()
+            )));
+        }
+        Ok(output.stdout)
+    };
+    let root = project.root.clone();
+    let mut context = setup::Setup {
+        root: &root,
+        exe: &exe,
+        env: &env,
+        cache,
+        platform: (std::env::consts::OS, std::env::consts::ARCH),
+        run_probe: &mut run_probe,
+        runtime: None,
+        live_probe: None,
+    };
+    let reply = setup::run(&mut context, args);
+    println!("{reply:#}");
+    match reply.get("error").is_some() || reply["stop"] == true {
+        true => ExitCode::FAILURE,
+        false => ExitCode::SUCCESS,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+
+    #[test]
+    fn setup_takes_diagnose_alone() {
+        let cli = Cli::try_parse_from(["golf", "setup", "diagnose"]);
+        assert!(matches!(cli.map(|c| c.command), Ok(Command::Setup(_))));
+        assert!(Cli::try_parse_from(["golf", "setup", "--check", "artifact=x"]).is_ok());
+        assert!(Cli::try_parse_from(["golf", "setup", "--check", "--no-page"]).is_ok());
+        assert!(Cli::try_parse_from(["golf", "setup", "--no-page"]).is_err());
+        assert!(
+            Cli::try_parse_from(["golf", "setup", "--check", "--no-page", "--page", "url"])
+                .is_err()
+        );
+        assert!(Cli::try_parse_from(["golf", "setup", "--redo", "diagnose"]).is_err());
+        let setup = Cli::try_parse_from([
+            "golf",
+            "setup",
+            "--page",
+            "https://claude.ai/artifact/x",
+            "--audience",
+            "org",
+            "--confirmed-by-user",
+            "--replace-other-session",
+        ])
+        .expect("setup accepts page record flags");
+        let Command::Setup(args) = setup.command else {
+            panic!("expected setup");
+        };
+        assert!(args.confirmed_by_user);
+        assert!(args.replace_other_session);
+        assert!(matches!(args.audience, Some(page::AudienceArg::Org)));
+        assert!(Cli::try_parse_from(["golf", "setup", "--confirmed-by-user"]).is_err());
+    }
+
+    #[test]
+    fn page_commands_take_audience_and_folder() {
+        assert!(matches!(
+            Cli::try_parse_from(["golf", "page", "prepare", "--out", "page"])
+                .expect("prepare options")
+                .command,
+            Command::Page {
+                command: page::Command::Prepare { .. }
+            }
+        ));
+        assert!(matches!(
+            Cli::try_parse_from([
+                "golf",
+                "page",
+                "record",
+                "--url",
+                "https://claude.ai/artifact/x",
+                "--audience",
+                "private"
+            ])
+            .expect("record options")
+            .command,
+            Command::Page {
+                command: page::Command::Record { .. }
+            }
+        ));
+        assert!(
+            Cli::try_parse_from([
+                "golf",
+                "page",
+                "record",
+                "--url",
+                "x",
+                "--audience",
+                "other"
+            ])
+            .is_err()
+        );
+        assert!(matches!(
+            Cli::try_parse_from(["golf", "page", "send", "--full"])
+                .expect("full send options")
+                .command,
+            Command::Page {
+                command: page::Command::Send { full: true, .. }
+            }
+        ));
+        assert!(
+            Cli::try_parse_from(["golf", "live", "post", "findings", "--version", "2"]).is_err()
+        );
+        assert!(matches!(
+            Cli::try_parse_from(["golf", "live", "post", "simulation", "--file", "run.json"])
+                .expect("file post options")
+                .command,
+            Command::Live {
+                command: Some(live::client::LiveCommand::Post { file: Some(_), .. }),
+                ..
+            }
+        ));
+        assert!(
+            Cli::try_parse_from([
+                "golf",
+                "live",
+                "post",
+                "simulation",
+                "--file",
+                "run.json",
+                "--clear"
+            ])
+            .is_err()
+        );
+        assert!(matches!(
+            Cli::try_parse_from(["golf", "page", "status"])
+                .expect("status options")
+                .command,
+            Command::Page {
+                command: page::Command::Status
+            }
+        ));
+    }
+
+    #[test]
+    fn site_records_a_project_id_only_with_its_name() {
+        let parse = |args: &[&str]| Cli::try_parse_from(["golf", "site"].iter().chain(args));
+        assert!(matches!(
+            parse(&[]).map(|c| c.command),
+            Ok(Command::Site(_))
+        ));
+        assert!(parse(&["--record", "appgprj_1", "--name", "golf-a"]).is_ok());
+        assert!(parse(&["--record", "appgprj_1", "--name", "golf-a", "--replace"]).is_ok());
+        assert!(parse(&["--record", "appgprj_1"]).is_err());
+        assert!(parse(&["--replace"]).is_err());
+        assert!(parse(&["--forget"]).is_ok());
+        assert!(parse(&["--forget", "--record", "appgprj_1", "--name", "golf-a"]).is_err());
+    }
+
+    #[test]
+    fn features_accepts_a_part_and_optional_artifact() {
+        let cli = Cli::try_parse_from(["golf", "features", "plate", "--model", "build/stand"])
+            .expect("features options parse");
+        assert_eq!(
+            tool(cli.command, Path::new(".")).expect("features tool arguments"),
+            ("features", json!({"part": "plate"}))
+        );
+        let cli = Cli::try_parse_from(["golf", "features", "plate"])
+            .expect("features default version parses");
+        assert_eq!(
+            without_nulls(
+                tool(cli.command, Path::new("."))
+                    .expect("features tool arguments")
+                    .1
+            ),
+            json!({"part": "plate"})
+        );
+    }
+
+    #[test]
+    fn render_accepts_repeated_feature_references() {
+        let cli = Cli::try_parse_from([
+            "golf",
+            "render",
+            "--show-feature",
+            "brian:Wall(10v12)",
+            "--show-feature",
+            "brian:Hole(2v12)",
+        ])
+        .expect("feature options parse");
+        assert_eq!(
+            tool(cli.command, Path::new("."))
+                .expect("render tool arguments")
+                .1["show_features"],
+            json!([{"part": "brian", "id": "Wall(10v12)"}, {"part": "brian", "id": "Hole(2v12)"}])
+        );
+        assert!(Cli::try_parse_from(["golf", "render", "--show-feature", "Wall(10v12)"]).is_err());
+    }
+
+    #[test]
+    fn render_accepts_repeated_section_planes_and_a_ghost() {
+        let cli = Cli::try_parse_from([
+            "golf",
+            "render",
+            "--section",
+            "-1,0,0,-2",
+            "--section",
+            "0,1,0,0",
+            "--section-ghost",
+        ])
+        .expect("section options parse");
+        let (name, args) =
+            tool(cli.command, std::path::Path::new(".")).expect("render arguments convert");
+        assert_eq!(name, "render");
+        assert_eq!(
+            args["section"],
+            json!([[-1., 0., 0., -2.], [0., 1., 0., 0.]])
+        );
+        assert_eq!(args["section_ghost"], true);
+    }
+}

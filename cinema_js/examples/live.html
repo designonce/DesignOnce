@@ -1,0 +1,71 @@
+<!doctype html>
+<!-- Copyright (C) 2026 Admix Pty. Ltd. -->
+<!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Design Once · Live CAD</title>
+    <link rel="stylesheet" href="report-style.css" />
+    <link rel="stylesheet" href="live.css" />
+  </head>
+  <body>
+    <header>
+      <strong>Design Once</strong>
+      <span id="connection" role="status">Connecting…</span>
+    </header>
+    <nav id="site-pages" aria-label="Project pages" hidden>
+      <span class="site-pages-label">Project pages</span>
+      <div id="site-pages-links" class="site-pages-links"></div>
+      <div id="site-pages-menu" class="site-pages-menu" hidden>
+        <button type="button" id="site-pages-toggle" aria-expanded="false" aria-controls="site-pages-list">Pages</button>
+        <ul id="site-pages-list" hidden></ul>
+      </div>
+    </nav>
+    <main>
+      <section class="model-panel" aria-label="Model inspection">
+        <div id="viewport"><div id="model-status" role="status">Waiting for a model</div></div>
+        <div id="selection-controls" hidden>
+          <span id="selection-status" role="status" aria-live="polite"></span>
+          <button type="button" id="selection-button" hidden>Copy selection</button>
+        </div>
+        <div id="diff-controls" role="group" aria-label="Model view" hidden>
+          <button type="button" data-mode="changes" aria-pressed="true">Changes</button>
+          <button type="button" data-mode="after" aria-pressed="false">Part</button>
+          <span id="diff-legend"></span>
+        </div>
+        <div id="view-caption" aria-live="polite" hidden><output id="measurement-result" hidden></output></div>
+      </section>
+      <div id="live-cards" tabindex="0" role="region" aria-label="Inspection activity">
+        <section id="conversation-stack" aria-label="Conversation history">
+          <div class="history-heading">
+            <h2>Activity</h2>
+            <button type="button" id="latest" hidden>Latest activity</button>
+          </div>
+          <section id="versions" aria-label="Model versions">
+            <div class="history-heading"><h2>Versions</h2><button type="button" id="follow-versions" hidden>Follow newest</button></div>
+            <div id="version-list" aria-label="Choose a version" hidden></div>
+          </section>
+          <section id="simulation" aria-label="Simulation" hidden>
+            <h2>Simulation</h2>
+            <div id="simulation-list" aria-label="Choose a simulation"></div>
+            <p id="simulation-status" role="status"></p>
+            <div id="simulation-controls"></div>
+          </section>
+          <div class="replay-controls" role="group" aria-label="Inspection replay">
+            <button type="button" id="render-previous" aria-label="Previous view ([)" disabled>Previous</button>
+            <span id="render-position" aria-live="polite"></span>
+            <button type="button" id="render-next" aria-label="Next view (])" disabled>Next</button>
+          </div>
+          <div id="replay-steps" aria-label="Inspection views"></div>
+          <div id="history">
+            <div id="threads"></div>
+            <p id="empty">The viewer is ready. The agent’s updates and CAD activity will appear here.</p>
+          </div>
+          <div id="active-card"></div>
+        </section>
+      </div>
+    </main>
+    <script type="module" src="live.js"></script>
+  </body>
+</html>

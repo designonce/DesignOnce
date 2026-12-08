@@ -1,0 +1,30 @@
+# Copyright (C) 2023 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Files and tools that the toolchains defined in toolchains.bzl refer to.
+
+load(":rust.bzl", "kmart_rust_lld")
+
+export_file("rustdoc.before-content.html", src = "rustdoc.before-content.html", visibility = ["PUBLIC"])
+export_file("rustdoc.after-content.html", src = "rustdoc.after-content.html", visibility = ["PUBLIC"])
+export_file("ainc-dark.css", src = "ainc-dark.css", visibility = ["PUBLIC"])
+export_file("ainc-light.css", src = "ainc-light.css", visibility = ["PUBLIC"])
+
+export_file("fake-ainc-dark", src = "fake.css", out = "ainc-dark.css", visibility = ["PUBLIC"])
+export_file("fake-ainc-light", src = "fake.css", out = "ainc-light.css", visibility = ["PUBLIC"])
+
+# we could use this from cxx as the linker for wasm, if we had our own cxx toolchain rule that could depend on it.
+# however, if we got that far, we wouldn't need rust-lld, we could just use lld.
+kmart_rust_lld(name = "rust-lld")
+
+python_bootstrap_binary(
+    name = "dwo_paths_linker",
+    main = "dwo_paths_linker.py",
+    visibility = ["PUBLIC"],
+)
+
+python_bootstrap_binary(
+    name = "make_py_package_standalone",
+    main = "make_py_package_standalone.py",
+    visibility = ["PUBLIC"],
+)

@@ -1,0 +1,20 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# A Windows CPython, for python3.lib: the stable ABI import library that abi3 pyo3 extensions link
+# against. Same archive as CPYTHON_ARCHIVE in @prelude//toolchains:python.bzl.
+http_archive(
+    name = "cpython-windows-x86_64",
+    sha256 = "0de6eb2cb66211967874b0fb47cfc0299102e8a805f5319e108121e314083066",
+    strip_prefix = "python",
+    sub_targets = ["libs/python3.lib"],
+    urls = ["https://github.com/astral-sh/python-build-standalone/releases/download/20250807/cpython-3.13.6+20250807-x86_64-pc-windows-msvc-install_only_stripped.tar.gz"],
+    visibility = ["PUBLIC"],
+)
+
+prebuilt_cxx_library(
+    name = "python-windows-x86_64-import-lib",
+    static_lib = ":cpython-windows-x86_64[libs/python3.lib]",
+    preferred_linkage = "static",
+    visibility = ["PUBLIC"],
+)

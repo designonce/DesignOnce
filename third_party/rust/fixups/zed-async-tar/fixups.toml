@@ -1,0 +1,3 @@
+# Its default feature xattr needs xattr 0.2, which reads libc::ENOATTR, a constant libc 0.2.191 no
+# longer has on Linux. Nothing here unpacks archives with extended attributes.
+omit_features = ["xattr"]

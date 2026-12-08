@@ -1,0 +1,204 @@
+/* @vendored
+ * Derived from the ayu theme in rustdoc's `ayu.css` in https://github.com/rust-lang/rust
+ * Copyright (c) The Rust Project Developers
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ * Changes by Admix Pty. Ltd.: the colours and the theme name, which is ainc-dark. */
+
+
+/* Begin theme: ainc-dark */
+/*
+Based off of the ayu theme
+Original by Dempfi (https://github.com/dempfi/ayu)
+*/
+:root[data-theme="ainc-dark"] {
+	--main-background-color: #082429;
+	--main-color: rgb(193, 201, 210);
+	--settings-input-color: #2a9f44;
+	--settings-input-border-color: #334c42;
+	--settings-button-color: #fff;
+	--settings-button-border-focus: #e0e0e0;
+	/* --sidebar-background-color: #082429; */
+	--sidebar-background-color: #072025;
+	--sidebar-background-color-hover: rgba(70, 70, 70, 0.33);
+	--code-block-background-color: #0c3733;
+	--scrollbar-track-background-color: transparent;
+	--scrollbar-thumb-background-color: #5c6773;
+	--scrollbar-color: #5c7365 #24292f;
+	--headings-border-bottom-color: #5c6773;
+	--border-color: #2e454a;
+	--button-background-color: #141920;
+	--right-side-color: grey;
+	--code-attribute-color: #999;
+	--toggles-color: #999;
+	--toggle-filter: invert(100%);
+	--mobile-sidebar-menu-filter: invert(100%);
+	--search-input-focused-border-color: #5c6773;
+	--copy-path-button-color: #fff;
+	--copy-path-img-filter: invert(70%);
+	--copy-path-img-hover-filter: invert(100%);
+	--codeblock-error-hover-color: rgb(255, 0, 0);
+	--codeblock-error-color: rgba(255, 0, 0, 0.5);
+	--codeblock-ignore-hover-color: rgb(255, 142, 0);
+	--codeblock-ignore-color: rgba(255, 142, 0, 0.6);
+	--warning-border-color: #ff8e00;
+	--type-link-color: #ec5e65;
+	--trait-link-color: #1da672;
+	--assoc-item-link-color: #1da672;
+	--function-link-color: #ce8f10;
+	--macro-link-color: #bb67b7;
+	--keyword-link-color: #1da672;
+	--mod-link-color: #1da672;
+	--link-color: #1da672;
+	--sidebar-link-color: #1da672;
+	--sidebar-current-link-background-color: #0c3733;
+	--search-result-link-focus-background-color: #0b6246;
+	--search-result-border-color: #aaa3;
+	--search-color: #fff;
+	--search-error-code-background-color: #4f4c4c;
+	--search-results-alias-color: #c5c5c5;
+	--search-results-grey-color: #999;
+	--search-tab-title-count-color: #888;
+	--search-tab-button-not-selected-border-top-color: none;
+	--search-tab-button-not-selected-background: transparent !important;
+	--search-tab-button-selected-border-top-color: none;
+	--search-tab-button-selected-background: #071e22 !important;
+	--settings-menu-filter: invert(100%);
+	--stab-background-color: #314559;
+	--stab-code-color: #e6e1cf;
+	--code-highlight-kw-color: #1da672;
+	--code-highlight-kw-2-color: #1da672;
+	--code-highlight-lifetime-color: #2a8056;
+	--code-highlight-prelude-color: #af4f4f;
+	--code-highlight-prelude-val-color: #af504f;
+	--code-highlight-number-color: #5293cc;
+	--code-highlight-string-color: #5293cc;
+	--code-highlight-literal-color: #ff7733;
+	--code-highlight-attribute-color: #788797;
+	--code-highlight-self-color: #3873ad;
+	--code-highlight-macro-color: var(--macro-link-color);
+	--code-highlight-question-mark-color: #ff9011;
+	--code-highlight-comment-color: #8eb5a7;
+	--code-highlight-doc-comment-color: #4b7666;
+	--src-line-numbers-span-color: #afd6c7;
+	--src-line-number-highlighted-background-color: rgba(255, 236, 164, 0.06);
+
+	--test-arrow-color: #788797;
+	--test-arrow-background-color: rgba(57, 175, 215, 0.09);
+	--test-arrow-hover-color: #c5c5c5;
+	--test-arrow-hover-background-color: rgba(57, 175, 215, 0.368);
+	--target-background-color: rgba(255, 236, 164, 0.06);
+	--target-border-color: rgba(255, 180, 76, 0.85);
+	--kbd-color: #c5c5c5;
+	--kbd-background: #314559;
+	--kbd-box-shadow-color: #5c6773;
+	--rust-logo-filter: drop-shadow(1px 0 0px #fff) drop-shadow(0 1px 0 #fff)
+		drop-shadow(-1px 0 0 #fff) drop-shadow(0 -1px 0 #fff);
+	--crate-search-div-filter: invert(41%) sepia(12%) saturate(487%)
+		hue-rotate(171deg) brightness(94%) contrast(94%);
+	--crate-search-div-hover-filter: invert(98%) sepia(12%) saturate(81%)
+		hue-rotate(343deg) brightness(113%) contrast(76%);
+	--crate-search-hover-border: #e0e0e0;
+	--src-sidebar-background-selected: #14191f;
+	--src-sidebar-background-hover: #14191f;
+	--table-alt-row-background-color: #191f26;
+	--codeblock-link-background: #333;
+	--scrape-example-toggle-line-background: #999;
+	--scrape-example-toggle-line-hover-background: #c5c5c5;
+	--scrape-example-code-line-highlight: #5b3b01;
+	--scrape-example-code-line-highlight-focus: #7c4b0f;
+	--scrape-example-help-border-color: #aaa;
+	--scrape-example-help-color: #eee;
+	--scrape-example-help-hover-border-color: #fff;
+	--scrape-example-help-hover-color: #fff;
+	--scrape-example-code-wrapper-background-start: rgba(15, 20, 25, 1);
+	--scrape-example-code-wrapper-background-end: rgba(15, 20, 25, 0);
+	--sidebar-resizer-hover: hsl(34, 50%, 33%);
+	--sidebar-resizer-active: hsl(34, 100%, 66%);
+}
+
+:root[data-theme="ainc-dark"] h1,
+:root[data-theme="ainc-dark"] h2,
+:root[data-theme="ainc-dark"] h3,
+:root[data-theme="ainc-dark"] h4,
+:where(:root[data-theme="ainc-dark"]) h1 a,
+:root[data-theme="ainc-dark"] .sidebar h2 a,
+:root[data-theme="ainc-dark"] .sidebar h3 a {
+	color: #fff;
+}
+
+/* :root[data-theme="ainc-dark"] .docblock code, */
+/* :root[data-theme="ainc-dark"] .docblock-short code { */
+/*   color: rgb(247, 250, 252); */
+/* } */
+
+/* :root[data-theme="ainc-dark"] .docblock a > code, */
+/* :root[data-theme="ainc-dark"] .docblock-short a > code { */
+/*   color: #f7fafc !important; */
+/* } */
+
+:root[data-theme="ainc-dark"] .code-header,
+:root[data-theme="ainc-dark"] .docblock pre > code,
+:root[data-theme="ainc-dark"] pre,
+:root[data-theme="ainc-dark"] pre > code,
+:root[data-theme="ainc-dark"] .item-info code,
+:root[data-theme="ainc-dark"] .rustdoc.source .example-wrap {
+	color: #e6e1cf;
+}
+
+:root[data-theme="ainc-dark"] .sidebar .current,
+:root[data-theme="ainc-dark"] .sidebar .current a,
+:root[data-theme="ainc-dark"] .sidebar a:hover,
+:root[data-theme="ainc-dark"] #src-sidebar div.files > a:hover,
+:root[data-theme="ainc-dark"] details.dir-entry summary:hover,
+:root[data-theme="ainc-dark"] #src-sidebar div.files > a:focus,
+:root[data-theme="ainc-dark"] details.dir-entry summary:focus,
+:root[data-theme="ainc-dark"] #src-sidebar div.files > a.selected {
+	color: #ffb44c;
+}
+
+:root[data-theme="ainc-dark"] .sidebar-elems .location {
+	color: #ff7733;
+}
+
+:root[data-theme="ainc-dark"] .src-line-numbers .line-highlighted {
+	color: #708090;
+	padding-right: 7px;
+	border-right: 1px solid #ffb44c;
+}
+
+:root[data-theme="ainc-dark"] .search-results a:hover,
+:root[data-theme="ainc-dark"] .search-results a:focus {
+	color: #fff !important;
+	background-color: #0d6346;
+}
+
+:root[data-theme="ainc-dark"] .search-results a {
+	color: #1da672;
+}
+
+:root[data-theme="ainc-dark"] .search-results a div.desc {
+	color: #647c73;
+}
+
+:root[data-theme="ainc-dark"] .result-name .primitive > i,
+:root[data-theme="ainc-dark"] .result-name .keyword > i {
+	color: #788797;
+}
+
+:root[data-theme="ainc-dark"] #search-tabs > button.selected {
+	border-bottom: 1px solid #ffb44c !important;
+	border-top: none;
+}
+:root[data-theme="ainc-dark"] #search-tabs > button:not(.selected) {
+	border: none;
+	background-color: transparent !important;
+}
+:root[data-theme="ainc-dark"] #search-tabs > button:hover {
+	border-bottom: 1px solid rgba(242, 151, 24, 0.3);
+}
+
+:root[data-theme="ainc-dark"] #settings-menu > a img,
+:root[data-theme="ainc-dark"] #sidebar-button > a:before {
+	filter: invert(100);
+}
+/* End theme: ainc-dark */

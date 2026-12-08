@@ -1,0 +1,36 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+load(":defs.bzl", "wasi_platform")
+
+# The WASI version of a wasm32 WASI build, which the toolchains select on.
+constraint_setting(
+    name = "version",
+    visibility = ["PUBLIC"],
+)
+
+constraint_value(
+    name = "p1",
+    constraint_setting = ":version",
+    visibility = ["PUBLIC"],
+)
+
+constraint_value(
+    name = "p2",
+    constraint_setting = ":version",
+    visibility = ["PUBLIC"],
+)
+
+# The configurations that `wasi_test` builds its test in.
+[
+    wasi_platform(
+        name = "wasm32-wasi" + version,
+        values = [
+            "config//cpu/constraints:cpu[wasm32]",
+            "config//os/constraints:os[wasi]",
+            ":" + version,
+        ],
+        visibility = ["PUBLIC"],
+    )
+    for version in ["p1", "p2"]
+]

@@ -1,0 +1,22 @@
+# Copyright (C) 2023 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+"""
+This enables nightly-only features on incremental to sanititize usage of observers in our code.
+Requires nightly channel, via oss//build/ainc/rust_channel:nightly
+
+Example:
+
+buck2 build -m incrsan -m nightly oss//golf:golf[check]
+
+"""
+
+config_setting(
+    name = "enabled",
+    constraint_values = [
+        "oss//build/ainc/incrsan/constraints:enabled",
+        # can't add more than one and also use as a modifier, but it does require nightly
+        # "oss//build/ainc/rust_channel/constraints:nightly",
+    ],
+    visibility = ["PUBLIC"],
+)

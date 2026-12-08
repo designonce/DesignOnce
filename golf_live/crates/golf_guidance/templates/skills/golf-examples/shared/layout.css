@@ -1,0 +1,223 @@
+/* Copyright (C) 2026 Admix Pty. Ltd.
+SPDX-License-Identifier: MIT OR Apache-2.0 */
+
+/* ── The review and CAD spin pages' layout, on the report sheet's tokens. Every rule names the
+   page's own panels, so none reaches the viewer's own controls and messages in the stage. */
+[hidden] { display: none !important; }   /* the sheet's flex and grid rules would show hidden rows */
+html, body { height: 100%; }
+body { padding-block: 0; }
+/* Feed-backed examples can grow as posts arrive without shrinking the viewer. */
+#app.posted-page { height: auto; min-height: 100%; }
+#app.posted-page > .stage { flex: none; width: 100%; }
+#app.posted-page > .selection-controls { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-sm); font: 500 var(--text-xs)/1.4 var(--font-mono); color: var(--text-muted); }
+#app.posted-page > .selection-controls p { margin: 0; }
+#app.posted-page > .selection-controls button { font: inherit; padding: var(--space-xs) var(--space-sm); border: var(--border-width) solid var(--border-control); background: var(--surface); color: var(--text); cursor: pointer; }
+#app.posted-page > section { padding: var(--space-md); background: var(--surface); border: var(--border-width) solid var(--ink); }
+#app.posted-page > section h2 { text-transform: capitalize; }
+#app.posted-page > section li { white-space: pre-wrap; overflow-wrap: anywhere; }
+#app.posted-page .component-version-list { display: flex; flex-wrap: wrap; gap: var(--space-sm); }
+#app.posted-page .component-version-list button { display: grid; text-align: left; }
+#app.posted-page .component-version-list button[aria-current="true"] { border-color: var(--primary); }
+#app.posted-page .component-modes { display: flex; gap: var(--space-sm); }
+#app.posted-page .component-modes button[aria-pressed="true"] { background: var(--selection); }
+#app.posted-page .component-legend { display: flex; gap: var(--space-sm); }
+#app.posted-page .component-swatch { display: inline-block; width: 0.8em; height: 0.8em; margin-right: 0.3em; }
+#app { height: 100%; display: flex; flex-direction: column; gap: var(--space-sm); padding-block: var(--space-md); }
+#app > header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: var(--space-md); padding-bottom: var(--space-sm); border-bottom: var(--border-divider) solid var(--ink); }
+#app > header h1 { font-size: var(--text-2xl); }
+#status { font-family: var(--font-mono); font-size: var(--text-xs); color: var(--text-muted); }
+#status.error, #app > .error { color: var(--flag); }
+#workspace { flex: 1 1 0; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) clamp(20rem, 28vw, 28rem); gap: var(--space-md); }
+#stage { position: relative; height: 100%; min-height: 320px; min-width: 0; background: var(--viewer); border: var(--border-width) solid var(--ink); box-shadow: var(--shadow); overflow: hidden; }
+#workspace > aside { display: flex; flex-direction: column; gap: var(--space-md); min-width: 0; min-height: 0; overflow: auto; }
+#record { flex: none; }
+#workspace > aside > .panel { display: grid; gap: var(--space-sm); min-width: 0; padding: var(--space-lg); background: var(--surface); border: var(--border-width) solid var(--ink); }
+#item-panel:has(> #turn:empty), #findings-panel:has(> #findings:empty) { display: none; }
+#turn, #findings, .card { display: grid; gap: var(--space-sm); min-width: 0; }
+.card .statement { font-weight: 600; font-size: var(--text-base); line-height: 1.35; }
+.card .question { font-weight: 600; font-size: var(--text-base); line-height: 1.35; padding-top: var(--space-xs); border-top: var(--border-hair) solid var(--border-row); }
+.card .response { padding-left: var(--space-sm); border-left: var(--border-selected) solid var(--signal); font-size: var(--text-sm); }
+.card .note, #history .note { font-size: var(--text-sm); color: var(--text-muted); }
+.row { display: flex; flex-wrap: wrap; gap: var(--space-sm); }
+
+/* Page buttons and fields only: the side panels, the bottom bar and the item card
+   (which can sit in a pin on the stage). Cinema's own buttons carry .golf-ui-button or
+   .golf-thread-send, and its thread's composer is inside .golf-thread. */
+:is(#workspace > aside > .panel, #app > nav, .card) button:not(.golf-ui-button, .golf-thread-send) {
+  font: inherit; font-size: var(--text-sm); font-weight: 600; min-height: 2rem; padding: 0.3rem 0.8rem;
+  border: var(--border-width) solid var(--border-control); border-radius: 0; background: var(--surface); color: var(--text);
+  cursor: pointer; transition: background-color var(--motion) var(--ease);
+}
+:is(#workspace > aside > .panel, #app > nav, .card) button:not(.golf-ui-button, .golf-thread-send):hover { background: var(--surface-hover); }
+:is(#workspace > aside > .panel, #app > nav, .card) button:not(.golf-ui-button, .golf-thread-send)[aria-pressed="true"] { background: var(--selection); border-color: var(--primary); color: var(--primary); }
+:is(#workspace > aside > .panel, #app > nav, .card) button.primary { background: var(--primary); border-color: var(--primary); color: var(--on-primary); box-shadow: var(--shadow-sm); }
+:is(#workspace > aside > .panel, #app > nav, .card) button:not(.golf-ui-button, .golf-thread-send):disabled { opacity: 0.45; cursor: default; }
+:is(#turn, .card) :is(textarea, input):not(.golf-thread *) { width: 100%; font: inherit; font-size: var(--text-sm); padding: var(--space-sm); border: var(--border-width) solid var(--border-control); border-radius: 0; background: var(--surface); color: var(--text); }
+:is(#turn, .card) textarea:not(.golf-thread *) { min-height: 4.5rem; resize: vertical; }
+
+/* Each finding is one row that opens it. */
+#workspace > aside > .panel button.finding { display: grid; grid-template-columns: auto 1fr; gap: 0.15rem var(--space-sm); align-items: baseline; width: 100%; min-height: 0; padding: var(--space-sm) var(--space-xs); border: 0; border-top: var(--border-hair) solid var(--border-row); background: none; font-weight: 400; text-align: left; }
+#workspace > aside > .panel button.finding:hover { background: var(--surface-hover); }
+#workspace > aside > .panel button.finding .note { grid-column: 2; }
+#workspace > aside > .panel button.finding .pill { min-width: 4.5rem; }
+#history summary { cursor: pointer; }
+#history details[open] summary { margin-bottom: var(--space-sm); }
+#history summary::before { display: none; }   /* the disclosure triangle marks it instead of the signal square */
+#history ol { margin: 0; padding-left: 1.4rem; display: grid; gap: var(--space-xs); font-size: var(--text-sm); }
+#history li { display: flex; flex-wrap: wrap; gap: 0 var(--space-sm); align-items: baseline; }
+#workspace > aside > .panel#history button.link { min-height: 0; padding: 0; border: 0; background: none; color: var(--primary); font-weight: 500; text-align: left; text-decoration: underline; text-underline-offset: 2px; }
+#workspace > aside > .panel#history button.link[aria-current="step"] { color: var(--text); font-weight: 700; text-decoration: none; }
+#app > nav { display: flex; flex-wrap: wrap; gap: var(--space-sm); align-items: center; }
+#downloads { display: contents; }
+#record { margin: 0; max-height: 24rem; overflow: auto; padding: var(--space-md); font-family: var(--font-mono); font-size: var(--text-xs); white-space: pre-wrap; background: var(--surface); border: var(--border-width) solid var(--border-control); }
+@media (max-width: 860px) { #app { height: auto; } #workspace { flex: none; grid-template-columns: 1fr; } #stage { height: 60vh; } #workspace > aside { overflow: visible; } }
+
+#app .pin-nav { flex: none; margin-left: auto; display: inline-flex; align-items: stretch; text-transform: none; letter-spacing: 0; }
+#app .pin-nav button { font: 600 var(--text-xs)/1 var(--font-display); padding: 0.25rem 0.5rem; border: var(--border-width) solid var(--border-control); border-radius: 0; background: var(--surface); color: var(--text); cursor: pointer; }
+#app .pin-nav button:hover:not(:disabled) { background: var(--surface-hover); }
+#app .pin-nav button:disabled { opacity: 0.4; cursor: default; }
+#app .pin-nav .pin-count { display: grid; place-items: center; padding: 0 0.5rem; border-block: var(--border-width) solid var(--border-control); font: 500 var(--text-xs)/1 var(--font-mono); color: var(--text); font-variant-numeric: tabular-nums; }
+
+.card .card-status { font-size: var(--text-sm); }
+#finding-nav .nav-row { display: flex; align-items: center; gap: var(--space-sm); }
+#finding-nav .nav-row .eyebrow { margin: 0; }
+#app .cinema-annotation .golf-thread { margin-top: var(--space-xs); }
+.card .card-status.error { color: var(--flag); }
+#app .cinema-annotation .measure { font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-size: var(--text-lg); }
+#app .cinema-annotation .measure small { font-size: var(--text-xs); color: var(--text-muted); }
+.card pre { white-space: pre-wrap; max-height: 12rem; overflow: auto; }
+
+/* The thread list sits at the top of the side column, under a prominent New thread button. */
+#threads #new-thread { width: 100%; min-height: 2.5rem; font-size: var(--text-base); }
+#threads ol { margin: 0; padding: 0; list-style: none; display: grid; }
+#threads button.thread-row { display: grid; gap: 0.1rem; width: 100%; min-height: 0; padding: var(--space-sm) var(--space-xs); border: 0; border-top: var(--border-hair) solid var(--border-row); background: none; font-weight: 400; text-align: left; }
+#threads button.thread-row:hover { background: var(--surface-hover); }
+#threads button.thread-row[aria-current="true"] { background: var(--selection); }
+#threads button.thread-row[data-agent="true"] .thread-title::after { content: " · agent"; font-family: var(--font-mono); font-size: var(--text-xs); color: var(--text-muted); }
+#threads .thread-title { font-weight: 600; }
+#threads button.thread-row .pill { justify-self: start; }
+#threads #resolved summary { cursor: pointer; }
+#app[data-picking="true"] #stage { cursor: crosshair; outline: var(--border-selected) solid var(--primary); }
+.card .title-edit { width: 100%; font: 600 var(--text-base)/1.3 var(--font-display); padding: 0.2rem 0.3rem; border: var(--border-hair) solid transparent; background: transparent; color: var(--text); }
+.card .title-edit:hover, .card .title-edit:focus { border-color: var(--border-control); background: var(--surface); }
+.hint { margin: 0; font: 500 var(--text-micro, 0.594rem)/1.3 var(--font-mono); letter-spacing: var(--tracking-micro); text-transform: uppercase; color: var(--text-muted); }
+:is(#opening, #closing) :is(textarea, input) { width: 100%; font: inherit; font-size: var(--text-sm); padding: var(--space-sm); border: var(--border-width) solid var(--border-control); border-radius: 0; background: var(--surface); color: var(--text); }
+:is(#opening, #closing) textarea { min-height: 4.5rem; resize: vertical; }
+
+/* The Rev A to Rev B slider, over the model. */
+#revbar { position: absolute; top: var(--space-md); left: 50%; transform: translateX(-50%); z-index: 2; display: flex; gap: var(--space-sm); align-items: center; padding: var(--space-xs) var(--space-md); background: var(--surface); border: var(--border-hair) solid var(--ink); font: 500 var(--text-xs)/1 var(--font-mono); text-transform: uppercase; }
+#app > header .eyebrow { margin: 0; }
+
+/* The review's own threads at the end of its findings list. */
+#findings button.new-thread { width: 100%; min-height: 2.5rem; margin-top: var(--space-sm); font-size: var(--text-base); }
+#findings details.resolved { padding-top: var(--space-sm); border-top: var(--border-hair) solid var(--border-row); }
+#findings details.resolved summary { cursor: pointer; }
+
+/* ── The CAD spin: the stage alone. The model fills it; the window (bottom centre), the slider (top
+   centre), the view cube and ruler (top right) and the Threads and Record menus (bottom left, opening
+   upward) sit over it. The top left is kept for the assembly tree. */
+#app[data-layout="stage"] #workspace { display: block; flex: 1 1 0; min-height: 0; }
+#app[data-layout="stage"] #stage { height: 100%; min-height: 520px; }
+#app .stage-button { font: 600 var(--text-xs)/1 var(--font-mono); text-transform: uppercase; letter-spacing: var(--tracking-micro); min-height: 2rem; padding: 0.3rem 0.7rem; border: var(--border-hair) solid var(--ink); border-radius: 0; background: var(--surface); color: var(--text); cursor: pointer; box-shadow: var(--shadow-sm); }
+#app .stage-button:hover { background: var(--surface-hover); }
+#app .stage-button[aria-pressed="true"] { background: var(--selection); border-color: var(--primary); color: var(--primary); }
+#app .stage-buttons { position: absolute; z-index: 3; bottom: var(--space-md); left: var(--space-md); display: flex; gap: var(--space-xs); }
+/* Threads is the panel the user comes back to: a filled button that also counts new replies. */
+#app .threads-button { background: var(--primary); border-color: var(--primary); color: var(--on-primary); }
+#app .threads-button:hover { background: var(--primary-hover); }
+#app .threads-button[aria-pressed="true"] { background: var(--primary-hover); border-color: var(--primary-hover); color: var(--on-primary); box-shadow: inset 0 0 0 2px var(--on-primary); }
+/* Each thread is a card that opens it. */
+#app .stage-panel ol.thread-list { margin: 0; padding: 0; list-style: none; display: grid; gap: var(--space-xs); }
+#app .stage-panel ol.thread-list > li.note { padding: var(--space-xs) 0; }
+#app .stage-panel button.thread-open { display: grid; gap: 0.15rem; width: 100%; min-height: 0; padding: var(--space-sm) var(--space-md); text-align: left; font-weight: 400; background: var(--surface); border: var(--border-hair) solid var(--border-panel); border-left: var(--border-selected) solid var(--border-control); }
+#app .stage-panel button.thread-open:hover { background: var(--surface-hover); border-left-color: var(--primary); }
+#app .stage-panel button.thread-open[aria-current="true"] { background: var(--selection); border-left-color: var(--primary); }
+#app .stage-panel .thread-top { display: flex; gap: var(--space-sm); align-items: baseline; justify-content: space-between; }
+#app .stage-panel .thread-title { font-weight: 600; }
+#app .stage-panel .thread-about { font: 500 var(--text-micro)/1.4 var(--font-mono); letter-spacing: var(--tracking-micro); text-transform: uppercase; color: var(--text-muted); }
+#app .stage-panel .thread-last { font-size: var(--text-sm); color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Turns set aside and resolved threads, collapsed at the end of the panel. */
+#app .stage-panel details.closed-threads { display: grid; gap: var(--space-xs); padding-top: var(--space-xs); border-top: var(--border-hair) solid var(--border-row); }
+#app .stage-panel details.closed-threads summary { cursor: pointer; margin: var(--space-xs) 0; }
+#app .stage-panel details.closed-threads button.thread-open { opacity: 0.65; }
+#app .stage-panel .thread-top .pill { flex: none; font-size: var(--text-micro); }
+#app .stage-panel { z-index: 6; display: grid; gap: var(--space-sm); align-content: start; padding: var(--space-md); background: var(--surface); border: var(--border-hair) solid var(--ink); box-shadow: var(--shadow); overflow: auto; font-size: var(--text-sm); }
+#app .record-panel { position: absolute; bottom: calc(var(--space-md) + 2.4rem); left: var(--space-md); width: min(26rem, calc(100% - 2 * var(--space-md))); max-height: min(calc(100% - 7rem - var(--space-md)), 55%); }
+/* The assembly tree, top left: rows nest by group, each with its eye and isolate buttons. */
+#app .parts-tree { position: absolute; z-index: 3; top: var(--space-md); left: var(--space-md); width: min(17rem, calc(100% - 2 * var(--space-md))); max-height: 38%; display: flex; flex-direction: column; background: var(--surface); border: var(--border-hair) solid var(--ink); box-shadow: var(--shadow-sm); font: 500 var(--text-xs)/1.3 var(--font-mono); }
+#app .parts-tree-head { display: flex; align-items: center; gap: var(--space-xs); padding: var(--space-xs) var(--space-sm); border: 0; border-bottom: var(--border-hair) solid var(--border-row); background: var(--surface-raised); color: var(--text); font: 600 var(--text-micro)/1.2 var(--font-mono); letter-spacing: var(--tracking-micro); text-transform: uppercase; text-align: left; cursor: pointer; }
+#app .parts-tree-head::before { content: "▾"; }
+#app .parts-tree-head[aria-expanded="false"]::before { content: "▸"; }
+#app .parts-tree-head[aria-expanded="false"] { border-bottom: 0; }
+#app .parts-tree ul { margin: 0; padding: 0; list-style: none; }
+#app .parts-tree > ul { overflow: auto; padding: 2px 0; }
+#app .parts-tree ul[role="group"] { padding-left: 0.9rem; }
+#app .parts-tree-row { display: grid; grid-template-columns: 1rem 1rem minmax(0, 1fr) auto auto; align-items: center; gap: 0.25rem; padding: 1px var(--space-xs); border-left: var(--border-selected) solid transparent; }
+#app .parts-tree-row:hover { background: var(--surface-hover); }
+#app .parts-tree-row[aria-current="true"] { background: var(--selection); border-left-color: var(--primary); }
+#app .parts-tree-row[data-hidden="true"] .parts-tree-name { color: var(--text-muted); text-decoration: line-through; }
+#app .parts-tree button { min-height: 0; padding: 0; border: 0; background: none; color: var(--text); font: inherit; cursor: pointer; box-shadow: none; }
+#app .parts-tree-toggle { width: 1rem; color: var(--text-muted); }
+#app .parts-tree-toggle:disabled { visibility: hidden; }
+#app .parts-tree-icon, #app .parts-tree-tool { display: inline-flex; width: 1rem; height: 1rem; color: var(--text-muted); }
+#app .parts-tree svg { width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: 1.3; }
+#app .parts-tree-tool { width: 1.3rem; height: 1.3rem; padding: 0.15rem; }
+#app .parts-tree-tool:hover { color: var(--text); background: var(--surface-hover); }
+#app .parts-tree-tool[aria-pressed="true"] { color: var(--primary); }
+#app .parts-tree-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+#app .parts-tree-count { margin-left: var(--space-xs); color: var(--text-muted); }
+#app .parts-tree-all { align-self: start; margin: var(--space-xs) var(--space-sm); color: var(--primary) !important; text-decoration: underline; text-underline-offset: 2px; }
+#app .record-head { justify-content: space-between; align-items: center; }
+#app .stage-panel .eyebrow { margin: var(--space-xs) 0 0; }
+#app .stage-panel ol.history { margin: 0; padding-left: 1.2rem; display: grid; gap: var(--space-xs); }
+#app .stage-panel ol.history li { display: flex; flex-wrap: wrap; gap: 0 var(--space-sm); align-items: baseline; }
+#app .stage-panel ol.history .pill { font-size: var(--text-micro); }
+#app .stage-panel button { font: inherit; font-size: var(--text-sm); font-weight: 600; min-height: 1.8rem; padding: 0.2rem 0.6rem; border: var(--border-width) solid var(--border-control); border-radius: 0; background: var(--surface); color: var(--text); cursor: pointer; }
+#app .stage-panel button:hover { background: var(--surface-hover); }
+#app .stage-panel button.link { min-height: 0; padding: 0; border: 0; background: none; color: var(--primary); font-weight: 500; text-align: left; text-decoration: underline; text-underline-offset: 2px; }
+#app .stage-panel button.link[aria-current="step"] { color: var(--text); font-weight: 700; text-decoration: none; }
+
+/* The window: an annotation over the model, dragged by its header. */
+#app .spin-window { width: min(26rem, calc(100% - 2rem)); z-index: 4; }
+#app .spin-window header { min-height: 1.9rem; }
+#app .spin-window header strong { font: 600 var(--text-xs)/1.2 var(--font-mono); text-transform: uppercase; letter-spacing: var(--tracking-micro); color: var(--text-muted); }
+#app .spin-window .spin-card { overflow: auto; gap: var(--space-sm); }
+#app .spin-window .pin-nav { gap: var(--space-xs); }
+#app .spin-window .spin-head-button { font: 600 var(--text-xs)/1 var(--font-display); padding: 0.25rem 0.55rem; border: var(--border-width) solid var(--border-control); border-radius: 0; background: var(--surface); color: var(--text); cursor: pointer; }
+#app .spin-window .spin-head-button:hover { background: var(--surface-hover); }
+.spin-card .question { border-top: 0; padding-top: 0; }
+.spin-card .key { display: flex; flex-wrap: wrap; gap: var(--space-xs) var(--space-md); font: 500 var(--text-xs)/1.3 var(--font-mono); color: var(--text-muted); }
+.spin-card .key .sw, #app .revkey-item i { display: inline-block; flex: none; width: 0.7rem; height: 0.7rem; margin-right: 0.35rem; vertical-align: -0.05rem; border: var(--border-hair) solid var(--ink); }
+#app .revkey-item { display: inline-flex; align-items: center; text-transform: none; line-height: 1; color: var(--text-muted); }
+#revbar { flex-wrap: wrap; justify-content: center; max-width: calc(100% - 2rem); }
+#revbar .revrange { display: flex; align-items: center; gap: var(--space-sm); }
+#revbar .revboth { padding-left: var(--space-md); border-left: var(--border-width) solid var(--border-control); }
+#revbar .revboth input { width: 6rem; }
+#revbar .revname { max-width: 14ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A narrow stage: the revision slider across the top row, between its keys and stretching to the
+   bar's width, and the opacity of what both have on a row of its own. */
+#stage { container-type: inline-size; }
+@container (max-width: 640px) {
+  #revbar { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; width: calc(100% - 2rem); max-width: none; gap: var(--space-xs) var(--space-sm); }
+  #revbar > .revrange:first-child { grid-column: 1 / -1; }
+  #revbar .revrange { min-width: 0; }
+  #revbar .revrange input { flex: 1; min-width: 3rem; width: auto; }
+  #revbar .revname { max-width: 9ch; }
+  #revbar .revboth { grid-column: 1 / -1; padding: var(--space-xs) 0 0; border-left: 0; border-top: var(--border-hair) solid var(--border-control); }
+}
+.spin-card .thread { display: grid; gap: var(--space-xs); }
+.spin-card .thread .entry { display: grid; padding: var(--space-xs) var(--space-sm); border-left: var(--border-selected) solid var(--border-row); background: var(--surface-raised); font-size: var(--text-sm); white-space: pre-wrap; }
+.spin-card .thread .entry.claude { border-left-color: var(--primary); }
+.spin-card .thread .who { font: 500 var(--text-micro, 0.594rem)/1.3 var(--font-mono); text-transform: uppercase; letter-spacing: var(--tracking-micro); color: var(--text-muted); }
+.spin-card .measure-target:empty { display: none; }
+.spin-card .measure { font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-size: var(--text-lg); }
+.spin-card .measure small { font-size: var(--text-xs); color: var(--text-muted); }
+:is(.spin-card, .stage-panel) .coverage { display: grid; gap: var(--space-xs); padding-top: var(--space-sm); border-top: var(--border-hair) solid var(--border-row); }
+:is(.spin-card, .stage-panel) .coverage-row { display: grid; grid-template-columns: 9.5rem 1fr; gap: var(--space-sm); font-size: var(--text-sm); }
+:is(.spin-card, .stage-panel) .coverage-title { font-weight: 600; }
+.spin-card .signoff { display: grid; gap: var(--space-xs); padding-top: var(--space-sm); border-top: var(--border-hair) solid var(--border-row); }
+.spin-card .signoff .row { flex-wrap: nowrap; }
+.spin-card .signoff input { flex: 1; }
+.spin-card .agent-line, .stage-panel .agent-line { color: var(--flag); }
+#app .spin-label { font: 600 var(--text-xs)/1.2 var(--font-mono); padding: 0.1rem 0.35rem; background: var(--surface); border: var(--border-hair) solid currentColor; transform: translate(8px, -50%); }
+@media (max-width: 860px) { #app[data-layout="stage"] #stage { height: 72vh; } }

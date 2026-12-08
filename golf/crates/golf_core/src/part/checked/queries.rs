@@ -1,0 +1,358 @@
+/* Copyright (C) 2026 Admix Pty. Ltd.
+SPDX-License-Identifier: MIT OR Apache-2.0 */
+
+use itertools::Itertools;
+
+use super::*;
+
+impl Part {
+    /// `faces` in sets that join through edges or vertices they share, each set in the order
+    /// `faces` gives, the sets in the order of their first faces.
+    ///
+    /// # Errors
+    ///
+    /// [`OperationError::Access`] where the part has no such face, or an edge a face uses.
+    pub fn joined_faces(&self, faces: &[FaceKey]) -> Result<Vec<Vec<FaceKey>>, OperationError> {
+        fn root(parent: &mut [usize], mut i: usize) -> usize {
+            while parent[i] != i {
+                parent[i] = parent[parent[i]];
+                i = parent[i];
+            }
+            i
+        }
+        let mut parent = (0..faces.len()).collect::<Vec<_>>();
+        let mut first = BTreeMap::new();
+        for (i, &face) in faces.iter().enumerate() {
+            for coedge in self.face_record(face)?.loops().iter().flatten() {
+                let edge = coedge.edge_key();
+                let [start, end] = self.edge_record(edge)?.ends();
+                for entity in [
+                    Entity::Edge(edge),
+                    Entity::Vertex(start),
+                    Entity::Vertex(end),
+                ] {
+                    let j = *first.entry(entity).or_insert(i);
+                    let (a, b) = (root(&mut parent, i), root(&mut parent, j));
+                    parent[a.max(b)] = a.min(b);
+                }
+            }
+        }
+        let mut sets = BTreeMap::<usize, Vec<FaceKey>>::new();
+        for (i, &face) in faces.iter().enumerate() {
+            sets.entry(root(&mut parent, i)).or_default().push(face);
+        }
+        Ok(sets.into_values().collect())
+    }
+
+    /// Checks that the part is complete: each shell has exactly one owner and is not empty, each
+    /// face is in exactly one shell, each edge and vertex is in exactly one shell, and no working
+    /// frame is open. A version must be complete to leave an edit.
+    ///
+    /// # Errors
+    ///
+    /// [`OperationError::IncompleteOwnership`] where the part is not complete, and
+    /// [`OperationError::Context`] where it comes from an aborted operation.
+    pub fn check_ownership(&self) -> Result<(), OperationError> {
+        if !self.context().is_valid() {
+            return Err(ContextError::Aborted.into());
+        }
+        if !self.working_frames.is_empty() {
+            return Err(OperationError::IncompleteOwnership {
+                part: self.key(),
+                empty_shell: None,
+            });
+        }
+        if self.complete.get().is_none() {
+            let indexes = &self.derived()?.indexes;
+            let complete = self.shell_owners.len() == self.geometry.shells.len()
+                && self.each_face_in_one_shell()
+                && self.shells().all(|(key, shell)| {
+                    self.shell_owners.contains_key(&key)
+                        && match shell.contents() {
+                            ShellContents::Faces(faces) => !faces.is_empty(),
+                            ShellContents::Wire(edges) => !edges.is_empty(),
+                            ShellContents::Point(_) => true,
+                        }
+                })
+                && self
+                    .vertices()
+                    .all(|(key, _)| indexes.vertex_shells.parents(key).len() == 1)
+                && self
+                    .edges()
+                    .all(|(key, _)| indexes.edge_shells.parents(key).len() == 1);
+            self.complete.get_or_init(|| complete);
+        }
+        if self.complete.get() == Some(&true) {
+            Ok(())
+        } else {
+            let empty_shell = self
+                .shells()
+                .find_map(|(key, shell)| match shell.contents() {
+                    ShellContents::Faces(faces) if faces.is_empty() => Some(key),
+                    ShellContents::Wire(edges) if edges.is_empty() => Some(key),
+                    _ => None,
+                });
+            Err(OperationError::IncompleteOwnership {
+                part: self.key(),
+                empty_shell,
+            })
+        }
+    }
+
+    /// Every body with its key, in key order.
+    pub fn bodies(&self) -> impl Iterator<Item = (BodyKey, &Body)> {
+        self.owners
+            .bodies
+            .iter()
+            .map(|(key, body)| (key, body.as_ref()))
+    }
+
+    /// For each body whose bounding shell is closed, its bounding shell followed by its void shells
+    /// in key order; the lists in the order of their bounding shells' keys.
+    ///
+    /// # Errors
+    ///
+    /// [`AccessError::Context`] where the part comes from an aborted operation.
+    pub fn solid_shells(&self) -> Result<Vec<Vec<ShellKey>>, AccessError> {
+        self.validate_read()?;
+        let mut groups = Vec::new();
+        for (_, body) in self.bodies() {
+            if self.shell_record(body.bounding)?.closed_by_face_uses() {
+                let mut voids = body.voids.to_vec();
+                voids.sort_unstable();
+                groups.push(
+                    std::iter::once(body.bounding)
+                        .chain(voids)
+                        .collect::<Vec<_>>(),
+                );
+            }
+        }
+        groups.sort_unstable_by_key(|group| group[0]);
+        Ok(groups)
+    }
+
+    /// The body `key`.
+    ///
+    /// # Errors
+    ///
+    /// [`AccessError::Missing`] where the part has no such body.
+    pub fn body(&self, key: BodyKey) -> Result<&Body, AccessError> {
+        self.owners
+            .bodies
+            .get(key)
+            .map(Arc::as_ref)
+            .ok_or(self.missing(Entity::Body(key)))
+    }
+
+    /// Whether the shell is an outer or a void shell: [`ShellKind::Outer`] for a body's bounding
+    /// shell and for the shell of a sheet or wireframe, [`ShellKind::Void`] for a body's other
+    /// shells. `None` where the shell has no owner.
+    ///
+    /// # Errors
+    ///
+    /// [`AccessError::Missing`] where the part has no such shell.
+    pub fn shell_kind(&self, key: ShellKey) -> Result<Option<ShellKind>, AccessError> {
+        self.shell_owner(key)?
+            .map(|owner| {
+                self.owner_shells(owner).map(|shells| {
+                    if shells.first() == Some(&key) {
+                        ShellKind::Outer
+                    } else {
+                        ShellKind::Void
+                    }
+                })
+            })
+            .transpose()
+    }
+
+    /// The body that has the shell; `None` where its owner is a sheet or wireframe, or it has none.
+    ///
+    /// # Errors
+    ///
+    /// [`AccessError::Missing`] where the part has no such shell.
+    pub fn shell_body(&self, key: ShellKey) -> Result<Option<BodyKey>, AccessError> {
+        Ok(self.shell_owner(key)?.and_then(Owner::body))
+    }
+
+    /// The shells that hold the edge, in key order.
+    ///
+    /// # Errors
+    ///
+    /// [`AccessError::Missing`] where the part has no such edge.
+    pub fn edge_shells(&self, key: EdgeKey) -> Result<&BTreeSet<ShellKey>, AccessError> {
+        self.edge_record(key)?;
+        Ok(self.derived()?.indexes.edge_shells.parents(key))
+    }
+
+    /// The shells that hold the vertex, in key order.
+    ///
+    /// # Errors
+    ///
+    /// [`AccessError::Missing`] where the part has no such vertex.
+    pub fn vertex_shells(&self, key: VertexKey) -> Result<&BTreeSet<ShellKey>, AccessError> {
+        self.vertex(key)?;
+        Ok(self.derived()?.indexes.vertex_shells.parents(key))
+    }
+
+    /// Every curve record with its key, in key order.
+    pub fn curves(&self) -> impl Iterator<Item = (CurveKey, &StoredCurve)> {
+        self.geometry
+            .curves
+            .iter()
+            .map(|(key, value)| (key, value.as_ref()))
+    }
+
+    /// Every surface record with its key, in key order.
+    pub fn surfaces(&self) -> impl Iterator<Item = (SurfaceKey, &Surface)> {
+        self.geometry
+            .surfaces
+            .iter()
+            .map(|(key, value)| (key, value.as_ref()))
+    }
+
+    /// A [`VertexHandle`](crate::geometry::VertexHandle): the vertex `key` with its record, which
+    /// stays readable whatever later happens to the part.
+    ///
+    /// # Errors
+    ///
+    /// [`AccessError::Missing`] where the part has no such vertex.
+    pub fn vertex_handle(
+        &self,
+        key: VertexKey,
+    ) -> Result<crate::geometry::VertexHandle, AccessError> {
+        super::read::handle(self, key)
+    }
+
+    /// A [`EdgeHandle`](crate::geometry::EdgeHandle): the edge `key` with its record, which stays
+    /// readable whatever later happens to the part.
+    ///
+    /// # Errors
+    ///
+    /// [`AccessError::Missing`] where the part has no such edge.
+    pub fn edge_handle(&self, key: EdgeKey) -> Result<crate::geometry::EdgeHandle, AccessError> {
+        super::read::handle(self, key)
+    }
+
+    /// A [`FaceHandle`](crate::geometry::FaceHandle): the face `key` with its record, which stays
+    /// readable whatever later happens to the part.
+    ///
+    /// # Errors
+    ///
+    /// [`AccessError::Missing`] where the part has no such face.
+    pub fn face_handle(&self, key: FaceKey) -> Result<crate::geometry::FaceHandle, AccessError> {
+        super::read::handle(self, key)
+    }
+
+    /// A [`SurfaceHandle`](crate::geometry::SurfaceHandle): the surface `key` with its record,
+    /// which stays readable whatever later happens to the part.
+    ///
+    /// # Errors
+    ///
+    /// [`AccessError::Missing`] where the part has no such surface.
+    pub fn surface_handle(
+        &self,
+        key: SurfaceKey,
+    ) -> Result<crate::geometry::SurfaceHandle, AccessError> {
+        self.geometry
+            .surfaces
+            .get(key)
+            .map(|record| Handle::new(key, record.clone()))
+            .ok_or_else(|| self.missing(Entity::Surface(key)))
+    }
+
+    /// The [`MeshCache`](crate::part::MeshCache) where the part keeps a mesh of the face.
+    ///
+    /// # Errors
+    ///
+    /// [`AccessError::Missing`] where the part has no such face, and [`AccessError::Context`] where
+    /// the part comes from an aborted operation.
+    pub fn face_mesh(&self, key: FaceKey) -> Result<crate::part::MeshCache<'_>, AccessError> {
+        self.validate_read()?;
+        self.face_record(key)?;
+        self.mesh_cache(crate::part::cache::MeshSlot::Face(key))
+    }
+
+    /// The [`MeshCache`](crate::part::MeshCache) where the part keeps the edge's mesh points, such
+    /// as their curve parameters.
+    ///
+    /// # Errors
+    ///
+    /// [`AccessError::Missing`] where the part has no such edge, and [`AccessError::Context`] where
+    /// the part comes from an aborted operation.
+    pub fn edge_parameters(&self, key: EdgeKey) -> Result<crate::part::MeshCache<'_>, AccessError> {
+        self.validate_read()?;
+        self.edge_record(key)?;
+        self.mesh_cache(crate::part::cache::MeshSlot::Edge(key))
+    }
+
+    fn mesh_cache(
+        &self,
+        slot: crate::part::cache::MeshSlot,
+    ) -> Result<crate::part::MeshCache<'_>, AccessError> {
+        let cache = self.cache().mesh_cache(self.context(), slot);
+        self.validate_read()?;
+        Ok(cache)
+    }
+
+    /// The surface the curve lies on; `None` for a curve on no surface.
+    ///
+    /// # Errors
+    ///
+    /// [`AccessError::Missing`] where the part has no such curve.
+    pub fn supporting_surface(&self, key: CurveKey) -> Result<Option<SurfaceKey>, AccessError> {
+        self.curve(key).map(StoredCurve::supporting_surface)
+    }
+
+    /// The face's colour: its own, else its owner's, else the part's; `None` where none has one or
+    /// the part has no such face.
+    pub fn face_colour(&self, key: FaceKey) -> Option<Colour> {
+        self.own_face_colour(key)
+            .or_else(|| {
+                let [shell] = self
+                    .face_shells(key)
+                    .ok()?
+                    .iter()
+                    .copied()
+                    .collect_array()?;
+                let owner = self.owner_of(shell)?;
+                self.owner_tables().colour(owner)
+            })
+            .or(self.colour())
+    }
+
+    /// The face's marks: curves on it that bound nothing; none for an unknown key.
+    pub fn face_marks(&self, key: FaceKey) -> &[crate::geometry::Mark] {
+        self.metadata
+            .face_marks
+            .get(&key)
+            .map_or(&[], |marks| marks)
+    }
+
+    /// Each face that has marks, in key order, with its marks.
+    pub fn marks(&self) -> impl Iterator<Item = (FaceKey, &[crate::geometry::Mark])> {
+        self.metadata
+            .face_marks
+            .iter()
+            .map(|(&face, marks)| (face, &marks[..]))
+    }
+
+    /// The face's own colour; `None` where it has none or the part has no such face.
+    pub fn own_face_colour(&self, key: FaceKey) -> Option<Colour> {
+        self.metadata.face_colours.get(&key).copied()
+    }
+
+    /// Whether each face of the part is in exactly one shell, and each shell's faces are faces of
+    /// the part.
+    pub fn each_face_in_one_shell(&self) -> bool {
+        let mut listed = self
+            .shells()
+            .flat_map(|(_, shell)| shell.face_keys())
+            .collect::<Vec<_>>();
+        listed.sort_unstable();
+        listed.len() == self.geometry.faces.len()
+            && listed.windows(2).all(|pair| pair[0] != pair[1])
+            && listed
+                .iter()
+                .all(|key| self.geometry.faces.contains_key(*key))
+    }
+}

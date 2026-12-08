@@ -1,0 +1,10 @@
+# SCH_12006 (Parasolid 12.0) differs from SCH_13006 in ATTRIB_DEF, which has no field_names.
+# The XT Format Reference's own example (SCH_1200000_12006) shows this, and files written with
+# 12006 read to their terminator only with it.
+80 ATTRIB_DEF; attribute definition; 1 6 1
+next; p; 1 80 0
+identifier; p; 1 79 0
+type_id; d; 1 0 0
+actions; u; 1 0 8
+legal_owners; l; 1 0 14
+fields; u; 1 0 1

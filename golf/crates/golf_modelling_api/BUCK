@@ -1,0 +1,80 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+load("@oss//build/ainc/build_defs:rust_library.bzl", "rust_library", "rust_test")
+
+rust_library(
+    name = "golf_modelling_api",
+    description = "The modelling API of the golf CAD kernel: parts built from sketches and primitives, with face and edge ids that last from run to run.",
+    cargo_publish = True,
+    cargo_keywords = ["cad", "modelling", "geometry", "brep"],
+    cargo_categories = ["graphics", "mathematics"],
+    srcs = glob(["src/**/*.rs"]),
+    edition = "2024",
+    clippy_configuration = "oss//golf:clippy",
+    rustc_flags = ["-Funsafe_code"],
+    doctests = True,
+    doc_link_style = "static",
+    deps = [
+        "oss//golf/crates/golf_core:golf_core",
+        "oss//golf/crates/golf_bvh:golf_bvh",
+        "oss//golf/crates/golf_clearance:golf_clearance",
+        "oss//golf/crates/golf_facets:golf_facets",
+        "oss//golf/crates/golf_features:golf_features",
+        "oss//golf/crates/golf_inspect:golf_inspect",
+        "oss//golf/crates/golf_ops:golf_ops",
+        "oss//golf/crates/golf_sketch:golf_sketch",
+        "oss//golf/crates/golf_spaces:golf_spaces",
+        "oss//golf/crates/golf_step_io:golf_step_io",
+        "oss//golf/crates/golf_surfacing:golf_surfacing",
+        "oss//golf/crates/golf_transfer:golf_transfer",
+        "oss//golf/crates/golf_visibility:golf_visibility",
+        "oss//golf/crates/golf_xt_io:golf_xt_io",
+        "third_party//rust:bitcode",
+        "third_party//rust:serde",
+        "third_party//rust:thiserror",
+    ],
+    test_deps = [
+        "third_party//rust:rayon",
+    ],
+    bin_deps = [
+        "oss//golf/crates/golf_test_data:golf_test_data",
+    ],
+    tests = [
+        "clearance",
+        "construction",
+        "diff",
+        "features",
+        "holes",
+        "inspect",
+        "marks",
+        "matching",
+        "part",
+        "placement",
+        "sheets",
+        "sketch",
+        "spline",
+        "topology",
+    ],
+    visibility = [
+        "oss//bindings/...",
+        "oss//golf/...",
+    ],
+)
+
+rust_test(
+    name = "test-files",
+    srcs = ["tests/files.rs"],
+    crate_root = "tests/files.rs",
+    edition = "2024",
+    clippy_configuration = "oss//golf:clippy",
+    rustc_flags = ["-Funsafe_code"],
+    deps = [
+        ":golf_modelling_api",
+        "oss//golf/crates/golf_core:golf_core",
+        "oss//golf/crates/golf_spaces:golf_spaces",
+        "oss//golf/crates/golf_step_io:golf_step_io",
+        "oss//golf/crates/golf_test_data:golf_test_data",
+    ],
+    run_env = {"GOLF_TEST_DATA_DIR": "$(location oss//golf/crates/golf_test_data:data)"},
+)

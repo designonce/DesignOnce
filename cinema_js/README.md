@@ -1,0 +1,402 @@
+<!-- Copyright (C) 2026 Admix Pty. Ltd.
+SPDX-License-Identifier: MIT OR Apache-2.0 -->
+
+# Cinema JS
+
+A JavaScript library that draws golf CAD models in web pages. [DESIGN.md](DESIGN.md) has the design,
+and [THREE-COMPARISON.md](THREE-COMPARISON.md) compares its API with Three.js.
+
+## What it does
+
+`createViewer(element, options)` gives a viewer of golf models in a web page. It can:
+
+- load transfer files (`.golf-transfer`, version 14 only; an older file asks for its script to run
+  again) and draw their meshes without waiting for golf WASM, each body, sheet and wireframe as an
+  instance of its own; by default the kernel reads them in the background, and requests wait for
+  that read. Set `preloadKernel: false` to defer it until the first kernel request.
+  `model.applyChange` updates both the drawing and the saved file state. File-backed models survive
+  worker loss; native tree edits supersede the file snapshot. A face painted in a transfer file uses
+  its own colour; other faces use the occurrence colour, then the body's, the part's and the nearest
+  coloured ancestor's. `style()` overrides them and `style(null)` restores them. Set
+  `modelColours: false` in `createViewer(element, options)` to draw model files in grey instead. On
+  the dark theme, edges remain light enough to see against dark parts. Colour alpha is not used.
+- show golf parts (`viewer.show`), load STEP and STL files and `.b64.txt` base64 text
+  (`viewer.load`), and run golf scripts in its kernel (`viewer.run`), whose exports the page calls;
+- show a part again under its name as a live edit: only the faces that golf says changed are sent
+  again, and styles on the other faces stay;
+- style models, nodes, instances and faces (`style()` or properties): colour, opacity, visibility,
+  surface (`shaded`, `edges`, `wireframe`), edge width, and a move from where the model places it;
+- turn, pan and zoom with the mouse, touch and the keyboard, with Cinema's controls written out in
+  TypeScript (`src/core/navigation.ts`) and 27 named views, and experiment-JS's view cube, dark
+  mode, hidden-edge and measure tools;
+- pick faces, edges, marks and vertices with golf ids, measure with golf's inspection
+  (`viewer.inspect`), capture PNGs, show one model in two viewers and link their cameras;
+- cut models with section planes (`viewer.addSection`), with caps on closed bodies, outlines round
+  the cut, a drawn plane and a drag handle;
+- draw with a blend mode, depth mode (x-ray, overlay) and side, outline instances, and colour by
+  normals, depth or wall thickness (`computedMaterial`); ease colour and opacity changes
+  (`duration`) and run keyframes (`viewer.animate`);
+- select models, nodes, instances and faces (`viewer.select`); by default a click selects the face
+  under the cursor, Shift and click adds or removes a face, and a left drag selects every face fully
+  inside its box, hidden faces included (`selectOnClick`); draw datum points, lines, arcs, planes
+  and meshes (`viewer.addPoint` and the rest), and walk through a tour of views (`viewer.addTour`);
+- show golf's exact difference and intersection of two instances (`viewer.difference`,
+  `viewer.intersection`), load OBJ files, capture WebP, several views at once and a transparent
+  background, use the `select` mouse scheme (the default: left selects, right orbits, Shift and
+  right rolls, middle pans) or Cinema's seven schemes (`scheme`) and show a scale ruler (`ruler`)
+  and a ground grid (`grid`).
+
+Difference and intersection leave both input parts and their editing streams unchanged.
+
+DESIGN.md section 5 lists each call and option. The viewer fits the camera as shown bounds arrive or
+change. If the aspect is unknown, it fits after the first layout. The first camera move by the page
+or controls, including `camera.fit()`, `setView()`, `setState()`, `home()` or a link, ends automatic
+fitting for that viewer. Later model edits do not move it.
+
+Link two views with `const unlink = viewer.link(other)`. For a group, use
+`const unlink = link([viewer, other, third])`. Call `unlink()` to stop sharing changes. All three
+channels are on by default. A full link copies world orientation, target, visible height and the
+fitted zoom baseline. Projection, fov, film gauge, lens shift and crop stay local.
+
+For two views that start at front and top, use
+`viewer.link(other, { rotate: true, pan: false, zoom: false })`. A partial `rotate` link passes the
+source rotation change to the other view. It keeps their initial relative orientation, targets and
+heights. `pan` shares the target in model coordinates. `zoom` shares the visible height in mm.
+Disposing a viewer removes its links. A group needs two distinct live viewers and an enabled
+channel.
+
+To use the default orbit rule explicitly, set `viewer.orbitPivot = 'auto'`. It uses the box centre
+when the full bounding sphere fits. Otherwise it uses the centre hit. The choice stays through
+orbits until pan, zoom, a camera change or a bounds change. For a fixed box-centre rule, set
+`viewer.orbitPivot = 'modelCenter'` and leave `modelClickPivot` off.
+
+## Camera projection
+
+`viewer.camera.projection` is `'orthographic'` by default; `'perspective'` keeps the direction,
+target, up and visible height at the target plane when switching. `camera.fov` is the vertical field
+of view in degrees (default 50); `camera.filmGauge` is the larger film dimension in mm (default 35).
+`camera.setFocalLength(mm, aspect?)` and `camera.getFocalLength(aspect?)` use that gauge and the
+full image aspect. Pass the photo aspect for a detached camera. `camera.filmOffset` is a horizontal
+lens shift in film-gauge mm. Positive values shift the image left. Use
+`camera.setViewOffset(fullWidth, fullHeight, x, y, width, height)` for a pixel crop of a full image.
+Call `camera.clearViewOffset()` to remove the crop. These two controls have different units and
+purposes. Both follow Three.js. In perspective `camera.position` is the eye and setting
+`camera.height` moves the eye, not the lens. `camera.zoom` remains fitted target-plane height
+divided by current target-plane height; Three.js perspective zoom instead changes the field of view.
+`fit()` keeps the field of view fixed. There are no public near/far settings. Orthographic JSON is
+unchanged; perspective JSON includes lens and distance. The viewer renders and picks perspective
+views. The ruler is hidden in perspective: no single mm-per-pixel scale applies at every depth. The
+view cube remains orthographic but follows the view orientation. Programmatic camera changes,
+including projection switches, update the image. In perspective, wheel and pinch dolly the eye at
+fixed fov (step factor `1 + 0.05 × deltaY / 100` for the wheel). With `zoomToCursor`, they follow
+the cursor ray towards the picked surface, stopping at least 0.01 mm or 0.1% of the model diagonal
+before it. Without a hit they dolly towards the target. At the minimum eye–target distance (the
+larger of `minHeight` converted to distance, 0.0001 mm and 0.001% of the model diagonal), the target
+advances with the eye instead of stopping (infinity dolly). Pan uses the depth of the pivot; two
+fingers can pan and roll while pinching. Height and zoom limits use the target-plane height.
+Orthographic controls are unchanged.
+
+`viewer.capture({ camera, width: 1600, height: 1200 })` renders a PNG at exactly that pixel size
+(default `dpr: 1`) using the supplied camera's eye, lens and view offset without moving the live
+view. `views: [camera, 'front']` creates a contact sheet; named views inherit the live projection
+and lens, and fit to the model at the requested aspect. Clipping planes are derived from the placed
+model bounds for both the live view and captures; the perspective near plane is positive and stays
+at most one percent of the eye-to-target distance (or half the distance to the nearest bounds
+corner), while far extends ten percent past the most distant corner.
+
+To match a 1600 × 1200 photo, set the eye, target, lens and crop on a detached camera:
+
+```js
+const photo = new Camera({ projection: 'perspective', target: [0, 0, 0], position: eye });
+photo.setFocalLength(50, 1600 / 1200); // mm, full photo aspect
+photo.filmOffset = 1; // optional lens shift in mm, moves the image left
+photo.setViewOffset(1600, 1200, 0, 0, 1600, 1200); // optional pixel crop
+const png = await viewer.capture({ camera: photo, width: 1600, height: 1200 });
+```
+
+For a fitted named view instead, use `new Camera({ view: 'front', fit: model })` in `capture`.
+Cinema applies the view and fit at the capture aspect without changing the detached camera.
+
+## Overlay shapes
+
+`viewer.setOverlay(name, shapes)` replaces one named group of boxes, lines, tubes, filled polygons,
+points, labels or dimensions in model millimetres. Use `null` to remove the group. Each shape has a
+`style` with a CSS colour, optional opacity, width in CSS pixels, dash, depth, halo and lighting.
+Labels follow the camera. The report walkthrough uses this API rather than access to a Three.js
+group.
+
+## Navigation
+
+Each option is also a property, as in Three.js's controls: `viewer.motionSmoothing = 'full'`.
+
+| Option or call           | What                                                                                                                                                                                                                                                             |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `orbitPivot`             | `'auto'` (default): box centre if its bounding sphere fits on screen, otherwise the centre hit; keeps that choice across orbits until a pan, zoom, code-set view or bounds change. `'viewCenter'`: centre ray hit, kept until a pan; `'modelCenter'`: box centre |
+| `modelClickPivot`        | `true`: a press on the model uses that point instead of `orbitPivot`, including `modelCenter`; the Onshape scheme also uses the pressed point                                                                                                                    |
+| `motionGizmo`            | Cinema's orbit rings at the pivot (default on)                                                                                                                                                                                                                   |
+| `motionSmoothing`        | `'none'`, `'light'` (default) or `'full'` (as experiment-JS)                                                                                                                                                                                                     |
+| `zoomOutLimit`           | the least share of the view the model covers zoomed out (default 0.01)                                                                                                                                                                                           |
+| `panLimit`               | the viewport sizes the model can be panned within (default 4)                                                                                                                                                                                                    |
+| `minHeight`, `maxHeight` | the view's height range in mm, inside the precision limit                                                                                                                                                                                                        |
+| `viewer.home()`          | the home button's next step: orientation, then position, then zoom                                                                                                                                                                                               |
+| `viewer.heightLimits`    | the heights the controls zoom within                                                                                                                                                                                                                             |
+
+DESIGN.md section 8.1 has the details.
+
+golf runs in a worker by default (`kernel: 'worker'`), or on the page (`kernel: 'page'`), where the
+page can also use golf's own API through `golf`.
+
+## Kernel files
+
+The bundled route keeps `worker.js` and golf's files beside `cinema.js`. When `cinema.js` comes from
+an exact semver `@design-once/cinema-js@<version>/` URL (such as jsDelivr or unpkg), the viewer
+loads golf's files from the matching `@design-once/golf-js@<version>/` URL instead. A range or tag
+URL (such as `@latest` or `@1`) is rejected: use an exact version or set `assets.kernelBaseUrl`. For
+another layout, pass
+`createViewer(element, { assets: { kernelBaseUrl: 'https://example.org/kernel/' } })`. The URL is a
+directory containing `golf_js.js`, `golf_js_bg.wasm` and `golf_js_wasm.js`; `worker.js` remains
+beside `cinema.js`. Relative directory URLs resolve against `cinema.js`, not the page. The option is
+set only at creation. The viewer tries binary WASM first, then the base64 JavaScript module if fetch
+or compilation fails. This lets an artifact with blocked CDN fetches load the kernel as a script,
+while a Site that allows CDN fetches uses binary WASM. Parts passed to `viewer.add` or returned by
+`viewer.toPage` must use the same kernel directory as the viewer; a worker-mode viewer does not
+change the page-wide `golf` proxy.
+
+## Examples
+
+`buck2 run oss//cinema_js:serve` serves the examples with the library beside them. Open
+`http://127.0.0.1:8080/basic.html` (a STEP file: click a face) or `/scripts.html` (a golf script
+with a slider).
+
+An instance's `groups` are its ancestor labels; `groupRefs` identify their separate occurrences
+within that model. `body` is the shared body index in its transfer file. Node `hidden` and `shown`
+override ordinary visibility styles; hidden takes precedence. `rulerUnit` selects mm, cm, m or in.
+
+`model.hidden` hides a whole model and keeps it loaded, so a page that switches between models, such
+as versions of a part, loads each once. A hidden model has no box, so fitting and the spin leave it
+out. `model.remove()` frees a model. It drops the model from golf's kernel too, which needs golf's
+WASM, unless the kernel never read the model. `createPresenter` keeps the last 3 versions it showed
+(`keep` sets the number) and hides the others.
+
+`grid: true` draws a grid on the ground plane through world zero: XY when `upAxis` is `z`, XZ when
+it is `y`. It is off by default. The lines are 1, 2 or 5 times a power of ten apart, at least 40 CSS
+px on the target plane, with a darker line every ten and the axes in red (X), green (Y) and blue
+(Z). It fades out between one and two view heights from the target, and as the view turns edge on to
+the plane. Models in front hide it; see-through parts show it. Captures, picks and fitting leave it
+out.
+
+## Simulation playback
+
+`loadSimulation(viewer, recording)` loads a version 1 recording from `golf_simulation` or Python's
+`golf_py.Simulation`. It returns play, pause, seek, speed, and disposal controls, plus named models,
+current poses, joint readings, and collision markers. Geometry loads once; playback updates its
+poses.
+
+Open `/simulation.html` with the example server for a robot-arm demo and recording file picker. See
+[the simulation guide](../golf_simulation/README.md#cinemajs-playback) for Rust and Python exports.
+
+## System recordings
+
+`golf_simulation`'s system models (`SystemRun.export`, Python's `Run.export`) write a system
+recording: a JSON file with format `golf-system-recording`, version 1 or 2. It holds the model's
+metadata (components, variables, nodes, elements, events, monitors, groups), the recorded variables,
+the run's events and monitor results, and optionally parts with bodies that say which variables move
+them, plus suggested scopes, measures, point traces and exaggeration. The page only shows the run;
+it does not run the model.
+
+Version 2 supports lossless constant and decimal-delta blocks, with raw arrays where they need less
+space. `readSystemRecording` decodes these blocks into the same numeric columns as version 1.
+Compression preserves plot samples, interval extrema and event times. See the
+[recording format](../golf_simulation/README.md#system-recordings).
+
+Playback derives simulation time from elapsed wall time. At speed 1, ten simulated seconds take ten
+seconds of playback. Delayed refreshes skip intermediate states; sample density does not set
+playback duration. The complete recording loads before playback. Plot detail remains independent of
+animation refresh rate.
+
+A decimated series has one entry per recording interval (`recording.interval` s) in which it has
+samples, in `segments`: `{start, min, max, last, min_step, max_step}`. Entry `k` of a segment is
+interval `start + k`; a new segment starts only after intervals without samples. The minimum's time
+is `(start + k) * interval + min_step[k] * recording.timestep`, and the maximum's likewise. `last`
+is the value at the interval's last sample; the reader shows it at the interval's end, or at
+`recording.end_time` (the run's time at export, required) for the run's final interval. Full-rate
+series are a value per entry of `full_rate_times`.
+
+- `readSystemRecording(input)` checks and copies a recording; segment columns become
+  `Float64Array`s. Older series layouts, without `segments`, are refused. An error names the first
+  wrong field, for example `bodies[0].motions[1].variable is not a recorded variable`.
+
+- `fetchSystemRecording(url)` fetches JSON or gzipped JSON (`.json.gz` served as is) and reads it.
+
+- `sampleSystem(recording, variable, t)` gives a variable's value at `t` in its unit. Full-rate
+  samples count inside `recording.full_rate_windows` (none listed: the whole run); outside them a
+  variable with a decimated series uses each interval's `last` value at the interval's end, after
+  the earliest extreme of each segment's first interval, and one without holds its last value.
+  `traceSystem` gives min, max and middle values over equal spans of time, which scopes draw; spans
+  inside full-rate sample spans use those samples, without the coarse interval extremes. Spans
+  between full-rate windows with no series are left empty.
+
+- `sampleSystemBodies(recording, t, scales?)` gives each body's placement. A body's motions apply in
+  order, each in its parent's frame, after the parent's placement; each moves by
+  `(value - offset) * scale` mm or rad. With `scales`, the value is exaggerated first:
+  `systemMotionScales(recording, factors)` gives, for the `views.exaggeration` entries, each
+  motion's `{ factor, shift }`, and the motion uses `value * factor + shift`. One entry at factor k
+  gives `about + (value - about) * k`, where `about` (0 by default) is in the motion's variable
+  unit, such as a spring's rest position; entries that share a motion apply in order.
+
+- `systemTracePath(recording, trace)` gives where a point fixed in a body is over the run, and
+  `systemTraceShapes(path, t)` the overlay shapes up to `t`.
+
+- `loadSystemRecording(viewer, input, options)` loads the parts and returns a `SystemPlayback`.
+  `input` is a recording or its URL. A part is base64 transfer text (`transfer`) or a URL
+  (`transfer_url`) resolved against the recording's URL (`options.url`, else the URL fetched, else
+  the page); `partSource(part, url)` loads parts some other way. The playback has play, pause, seek,
+  `onChange`, `value(variable)`, `poses`, the models, the traces (drawn as a viewer overlay,
+  `traces` to hide them; `traceColour` takes any CSS colour) and `setExaggeration(entry, factor)`.
+
+- Who owns the part models: without options, the playback owns the models it loads, and `dispose()`
+  removes them with its overlay. A transfer model the kernel never read is removed without starting
+  the kernel, so pages without the kernel can dispose. Models the caller passes belong to the
+  caller, and no playback removes them:
+
+  - `models`: a map from part name to models the caller loaded. They are used and moved as they are.
+  - `sharedModels`: a map the caller keeps to share parts between recordings. A part found in it is
+    used; a missing one is loaded once, also when several recordings load at the same time, and
+    added to it. Parts with the same name must have the same geometry. When no playback uses the
+    models, call `model.remove()` on each and clear the map.
+
+  ```js
+  const parts = new Map(); // the page owns these models
+  let playback = await loadSystemRecording(viewer, 'jobs/rapids.json.gz', { sharedModels: parts });
+  // Changing jobs: the new recording reuses the parts; disposing leaves them in the viewer.
+  await playback.dispose();
+  playback = await loadSystemRecording(viewer, 'jobs/profile.json.gz', { sharedModels: parts });
+  // Leaving the page section: remove them.
+  await playback.dispose();
+  await Promise.all([...parts.values()].map((model) => model.remove()));
+  parts.clear();
+  ```
+
+Components take a container and a `SystemPlayback`, or a recording to show without a clock. Each
+returns `{ element, dispose }` and more, and follows the playback time:
+
+| Function                | What it shows                                                                                                                                                            |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `createSystemScopes`    | variables against time on canvases: min/max band, value line, cursor, labels, dashed series and limit lines; wheel or pinch zooms in time, drag pans, click seeks; probe |
+| `createSystemDiagram`   | an SVG block diagram, one component level at a time, with a breadcrumb; signal wires from `readers`, physical nodes from element `terms`, constraint groups; values      |
+| `createSystemEvents`    | the event log with actions; click seeks; past and current events marked                                                                                                  |
+| `createSystemMeasures`  | monitor results with limits, margins and pass or fail, from `views.measures`                                                                                             |
+| `createSystemInspector` | playback controls, a Traces button and exaggeration sliders over all four; with a viewer, picking a part plots the variables that move it                                |
+
+Scopes convert values between units of one kind (m, mm, µm; rad, deg, rev; rad/s, rpm; `1` and `%`;
+and compound SI units) and draw a scope's `limits` in its unit. A scope rejects incompatible axis
+units. Separate unit kinds include angular rates and cyclic frequencies, angles and ratios, and
+torque and energy. The probe scope has one row per kind of unit. Point at a chart or tap it to
+inspect the time and values. The readout overlays the plot; playback does not change the legend or
+the inspected values.
+
+In the diagram, click a block to plot its outputs, double-click it (or Open, or Enter) to see
+inside, and click a wire to add it to the probe scope. The layout is layered by signal flow: each
+column ordered to cross fewer wires and level with what it connects to; node lanes that do not
+overlap share a row; a transformer or lock group is a dotted outline around its node lanes. Fit
+shows a level across the width but never with text below `minTextSize` (10 px by default): a wider
+level scrolls, and Ctrl or ⌘ with the wheel, a pinch, or − and + zoom. `height` is the most height
+it takes before it scrolls. `systemDiagramModel(recording, path)` gives the blocks, wires, node
+junctions and groups of a level without drawing them.
+
+The components have a light and a dark theme (`theme: 'light' | 'dark' | 'auto'`, changed later with
+`setTheme`). `auto`, the default, follows the page: its `color-scheme` if it is `light` or `dark`,
+else whether the nearest background is dark, else the system's colour scheme. It checks again when
+the system's scheme changes, and when the `class`, `style`, `data-theme` or `data-color-scheme`
+attribute of an element above the component changes. The theme sets the component's `color-scheme`,
+and every theme colour is `light-dark(light, dark)`.
+
+Every colour is a `--system-<name>` custom property a page can set on the container (`--system-bg`,
+`--system-fg`, `--system-accent`, `--system-limit`, `--system-series-1` to `-6`, ...;
+`SYSTEM_THEMES` lists them). One value can cover both themes:
+`--system-bg: light-dark(white, #111)`. Colours in a recording (`views.scopes[].series[].colour`)
+and in options take any CSS colour, `light-dark(a, b)` and `var(--x)` included; `var(--series-2)`
+names a theme colour. The scopes resolve them inside the component for the canvas, so `light-dark()`
+follows the component's theme, and resolve them again when the theme changes. After a page changes a
+`--system-*` value without a theme change, `setTheme` with the same theme resolves the colours
+again. Below 820 px the inspector stacks into one column.
+
+Open `/system.html` with the example server for the turntable arm of
+`golf_simulation/examples/system/arm_slider.py` and a recording file picker.
+
+## Targets
+
+| Target                                     | What                                                     |
+| ------------------------------------------ | -------------------------------------------------------- |
+| `oss//cinema_js:dist`                      | `cinema.js`, `worker.js` and golf's WASM files, to serve |
+| `oss//cinema_js:shipping_dist`             | the same, minified                                       |
+| `oss//cinema_js:serve`                     | the examples on `http://127.0.0.1:8080/`                 |
+| `oss//cinema_js:unit_test`                 | the Node unit tests, run in CI                           |
+| `oss//cinema_js:typecheck`                 | `tsc` over `src/`                                        |
+| `oss//cinema_js:browser_simulation`        | recorded physics playback and capture in Chromium        |
+| `oss//cinema_js:browser_system`            | system recordings: parts, diagram, scopes, example page  |
+| `oss//cinema_js:browser_scene`             | the scene and its buffers in Chromium                    |
+| `oss//cinema_js:browser_report`            | report walkthrough                                       |
+| `oss//cinema_js:browser_edges_styles`      | CAD edges and styles in Chromium                         |
+| `oss//cinema_js:browser_cube_capture`      | the view cube and capture in Chromium                    |
+| `oss//cinema_js:browser_grid`              | the ground grid in both projections and up axes          |
+| `oss//cinema_js:browser_perspective`       | off-centre photo-size capture and face picking           |
+| `oss//cinema_js:browser_end_to_end_worker` | the public API end to end, kernel in a worker            |
+| `oss//cinema_js:browser_end_to_end_page`   | the public API end to end, kernel on the page            |
+| `oss//cinema_js:measure_wasm_load`         | the WASM load times below                                |
+| `oss//cinema_js:measure_replace`           | the whole-body replace times below                       |
+
+The `browser_*` and `measure_*` targets are `cinema_local`: they need a browser and a GPU driver on
+this machine, and CI does not run them. Run the `browser_*` targets after a change to `render/`,
+`api/`, the kernel's worker or the test pages.
+
+`buck2 run fmt` formats and lints this folder with Biome (`biome.json`).
+
+## Publishing
+
+Cinema JS is published on npm as `@design-once/cinema-js`, and golf's kernel as
+`@design-once/golf-js`. Both are staged from `oss//cinema_js:shipping_dist`, the build golf-live's
+wheel also carries. A full release has the wheel's version and the `latest` dist-tag; each merge to
+main publishes an `x.y.z-dev.<UTC time>` version with the `nightly` dist-tag. "npm packages" in
+`golf_live/README.md` tells how they are staged, checked and published. The `designonce/cinema-web`
+Pages site and the `@design-once/cinema-web` package hold the releases of the earlier Bevy viewer,
+the last of which is 0.2.6; they are not this library.
+
+## Measurements
+
+Chromium 147, headless, on the development machine (2026-11-05), the median of five runs.
+`buck2 test oss//cinema_js:measure_wasm_load oss//cinema_js:measure_replace` runs them again and
+prints `MEASURE` lines.
+
+| What                                                                     | Time               |
+| ------------------------------------------------------------------------ | ------------------ |
+| golf's WASM (53 MB): fetch `golf_js_bg.wasm` and compile                 | 67 ms              |
+| golf's WASM: import `golf_js_wasm.js` (71 MB of base64), decode, compile | 731 ms             |
+| Whole-body replace, `multifeature2.step` (1 part, 12,454 triangles)      | 239 ms, 2026-12-07 |
+| Whole-body replace, `12-24 UNC - 2B.step` (1 part, 6,276 triangles)      | 113 ms, 2026-12-07 |
+
+A whole-body replace is `meshByFace` at chord 0.12 mm and 15°, `BodyBuffers.apply` and one draw, on
+the page's thread.
+
+The reusable `createSimulationInspector(container, playback)` UI provides playback controls, frame
+stepping, joint and part inspection, load history plots, and event navigation. Joint selection
+highlights connected parts. Part controls hide or isolate geometry. Call `inspector.dispose()`
+before disposing the playback. The inspector displays recorded data; it does not rerun physics.
+
+Place the inspector container over the viewer with the same size and pass `{ viewer }` as its third
+argument. The viewport remains interactive. A collapsible side panel holds details and plots; the
+bottom bar controls playback. Click a model or joint marker to inspect it. Joint axes and motor load
+gizmos follow the simulation in 3D. Orange arrows with one cone show motor force. Blue arrows with
+two cones show motor torque. Nonzero torque also has a curved direction arrow around its axis. Exact
+values stay in the inspector. Use the Joints and Motor loads buttons to toggle the overlays.
+`gizmoSizeMm` sets the joint gizmo size.
+
+`forceFullScaleN` and `torqueFullScaleNm` set the loads at maximum arrow length; both default to 10.
+`maxLoadLengthMm` defaults to 60. The settings panel also controls these values. Below 0.1% of full
+scale, arrows stay below 1% of maximum length. They grow rapidly to 25% length at 1% of full scale,
+then grow linearly to maximum length. Loads beyond full scale use maximum length. Arrow direction
+preserves the load sign.
+
+`simulationGizmoShapes(frame, options)` also returns world-space shapes for `viewer.setOverlay`. The
+shapes show signed motor effort on the child, sampled from the final solver substep. They do not
+show constraint reaction loads or unrecorded contact forces.

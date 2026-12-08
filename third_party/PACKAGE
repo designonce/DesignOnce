@@ -1,0 +1,3 @@
+load("@prelude//rust:with_workspace.bzl", "with_rust_workspace")
+
+with_rust_workspace(["third_party//:workspace"])

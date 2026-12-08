@@ -1,0 +1,110 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+load("@oss//build/ainc/build_defs:rust_library.bzl", "rust_binary", "rust_library", "rust_test")
+
+# Page assets remain in templates/; docs compile the plugin's own markdown.
+# Put the crate and plugin at their common golf_live/ layout, so include_str! paths work
+# exactly as they do in the Cargo workspace.
+_plugin_sources = {"oss//golf_live:plugin-skill-markdown": "golf_live/plugins/design-once/skills"}
+_crate_sources = {path: "golf_live/crates/golf_guidance/" + path for path in glob(["src/**/*.rs", "templates/**/*", "assets/**/*", "Cargo.toml"])}
+
+rust_library(
+    name = "golf_guidance",
+    srcs = [],
+    mapped_srcs = _crate_sources | _plugin_sources,
+    crate_root = "golf_live/crates/golf_guidance/src/lib.rs",
+    env = {"GOLF_PLUGIN_SKILLS": "$(location oss//golf_live:plugin-skill-markdown)"},
+    edition = "2024",
+    rustc_flags = ["-Funsafe_code"],
+    deps = ["third_party//rust:thiserror"],
+    visibility = ["oss//golf_live/..."],
+)
+
+filegroup(
+    name = "templates",
+    srcs = glob(["templates/**"]),
+    visibility = ["oss//golf_live/..."],
+)
+
+rust_binary(
+    name = "lint-api-docs-bin",
+    gen_cargo = False,
+    unittest = False,
+    srcs = [],
+    mapped_srcs = {"checks/api_docs.rs": "golf_live/crates/golf_guidance/checks/api_docs.rs"} | _plugin_sources,
+    crate_root = "golf_live/crates/golf_guidance/checks/api_docs.rs",
+    edition = "2024",
+    rustc_flags = ["-Funsafe_code"],
+)
+
+command_alias(
+    name = "lint-api-docs",
+    exe = ":lint-api-docs-bin",
+    env = {"GOLF_PY_STUB": "$(location oss//bindings/python:golf_py.pyi)"},
+)
+
+rust_test(
+    name = "api-docs-test",
+    srcs = [],
+    mapped_srcs = {"checks/api_docs.rs": "golf_live/crates/golf_guidance/checks/api_docs.rs"} | _plugin_sources,
+    crate_root = "golf_live/crates/golf_guidance/checks/api_docs.rs",
+    edition = "2024",
+    rustc_flags = ["-Funsafe_code"],
+)
+
+# Small modules for a locally served review page.
+genrule(
+    name = "example-components",
+    srcs = glob(["templates/skills/golf-examples/components/*"]),
+    out = "components",
+    cmd = "mkdir -p $OUT && cp $SRCDIR/templates/skills/golf-examples/components/* $OUT/",
+    visibility = ["PUBLIC"],
+)
+
+# The report's style, which the live page also uses.
+export_file(
+    name = "report_style",
+    out = "report-style.css",
+    src = "templates/skills/golf-examples/style.css",
+    visibility = ["PUBLIC"],
+)
+
+genrule(
+    name = "example-preparer",
+    out = "example-preparer",
+    cmd = "mkdir -p $OUT && cp $(location :example-prepare.py) $OUT/prepare.py && cp $(location :example-bundle.py) $OUT/bundle.py && cp $(location :example-runtime-files.txt) $OUT/runtime-files.txt",
+    visibility = ["PUBLIC"],
+)
+
+[
+    export_file(
+        name = "example-" + name.replace("/", "-"),
+        src = "templates/skills/golf-examples/" + name,
+        visibility = ["PUBLIC"],
+    )
+    for name in [
+        "prepare.py",
+        "bundle.py",
+        "runtime-files.txt",
+        "site.py",
+        "verify_feed.py",
+        "shared/page.js",
+        "shared/layout.css",
+        "components/viewer.js",
+        "components/diff.js",
+        "components/findings.js",
+        "components/version-list.js",
+        "components/system-playback.js",
+        "components/selection.js",
+        "components/components.css",
+        "components/example.html",
+        "components/example.js",
+        "review/review.js",
+        "review/review.py",
+        "review/index.html",
+        "spin/spin.js",
+        "spin/spin.py",
+        "spin/index.html",
+    ]
+]

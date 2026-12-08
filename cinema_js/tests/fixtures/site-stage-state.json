@@ -1,0 +1,8 @@
+{
+  "generation": "site-stage-fixture",
+  "threads": [],
+  "versions": [{ "version": 1 }],
+  "current_version": 1,
+  "progress_id": 1,
+  "blobs": { "models": {} }
+}

@@ -1,0 +1,189 @@
+<!doctype html>
+<!-- Copyright (C) 2026 Admix Pty. Ltd.
+SPDX-License-Identifier: MIT OR Apache-2.0 -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="What golf_live and Cinema JS can do, and how agents use them through design-once nightly.">
+  <title>Design once · CAD for agents</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <a class="skip" href="#overview">Skip to content</a>
+  <header class="topbar"><a class="brand" href="#overview">design<span>once</span><span class="divider">/</span><span class="label">Agent guide</span></a><span class="edition" data-publication="edition">Local preview</span></header>
+  <div class="layout">
+    <aside>
+      <nav aria-label="Guide sections">
+        <p class="nav-label">GET ORIENTED</p>
+        <a href="#overview">Overview</a>
+        <a href="#capabilities">What you can do</a>
+        <a href="#start">Start with nightly</a>
+        <p class="nav-label">DO THE WORK</p>
+        <a href="#workflow">The modelling loop</a>
+        <a href="#sessions">Choose the right session</a>
+        <a href="#live">Work with the user</a>
+        <a href="#point">Point at the model</a>
+        <a href="#cinema">Compose a page</a>
+        <p class="nav-label">GO DEEPER</p>
+        <a href="#limits">Evidence and limits</a>
+        <a href="#reference">Reference</a>
+      </nav>
+      <div class="sidebar-note">Start with the plugin's golf skill.<br>It opens the model in the renderer first. Setup is optional; read the other plugin skills for the task.</div>
+    </aside>
+    <main id="overview">
+      <div class="eyebrow">GOLF_LIVE + CINEMA_JS</div>
+      <h1>Design, check, and<br>explain a CAD model.</h1>
+      <p class="intro">Give an agent a design task. It writes a model, checks the geometry, and shows the result in a page you can inspect.</p>
+      <div class="start-line"><a class="primary" href="#start">Start with /design-once nightly</a><a href="#capabilities">Explore the capabilities</a></div>
+      <div class="roles">
+        <article><span class="kicker">THE AGENT'S WORKSPACE</span><h2>golf_live</h2><p>The <code>golf</code> command runs Python CAD scripts, records versions, checks parts, and exports models. Its live page connects the work to the user.</p></article>
+        <article><span class="kicker">THE USER'S VIEW</span><h2>cinema_js</h2><p>The browser viewer shows parts, faces, measurements, sections, and changes. It powers the live page and custom review pages.</p></article>
+      </div>
+      <div class="flow" aria-label="Workflow"><span>Model or brief</span><span aria-hidden="true">→</span><span>Renderer stage</span><span aria-hidden="true">→</span><span>Checked version</span><span aria-hidden="true">→</span><span>Visual review</span></div>
+
+      <section id="capabilities">
+        <div class="eyebrow">WHAT YOU CAN DO</div><h2>From a part to a reviewable decision.</h2>
+        <p>The same workflow supports new designs and existing STEP, Parasolid and native CAD files. Each task combines geometry, numerical evidence, and a view of the result. The design-once plugin installs an exact golf build from full, nightly or a developer branch, with a platform build ID to verify it.</p>
+        <div class="capabilities">
+          <article><span class="number">01</span><h3>Build and change parts</h3><p>Write a Python definition, import STEP with <code>import_step_file</code>, or read Parasolid, SolidWorks, Solid Edge and NX files with <code>import_cad_file</code>. Give a modifier the saved model and write its result to a named output. Keep the Python source in Git. Mark faces with lines or circles that bound nothing, such as layout lines; later edits keep them on their faces.</p><p class="example">“Adapt this bracket to the new mounting pattern.”</p><code>golf build bracket.model:build --param width=36</code></article>
+          <article><span class="number">02</span><h3>Check fit and clearances</h3><p>Inspect faces, holes, and thin walls. Measure gaps and find touching or overlapping parts. Save repeatable checks as analyses.</p><p class="example">“Find where the cover interferes with this assembly.”</p><code>golf contacts --within 0.5</code></article>
+          <article><span class="number">03</span><h3>Compare revisions</h3><p>Match parts across STEP assemblies. Show added and removed material, then investigate movement, fit, and feature changes.</p><p class="example">“Explain what changed between these supplier revisions.”</p><code>golf compare-assemblies old.step new.step</code></article>
+          <article><span class="number">04</span><h3>Explain the result</h3><p>Point to a face, expose an internal feature, or show a measured gap. Deliver a live page with the review, or CAD files.</p><p class="example">“Show the problem, then ask which change to make.”</p><code>golf bundle --out review-bundle</code></article>
+        </div>
+      </section>
+
+      <section id="start">
+        <div class="eyebrow">START WITH NIGHTLY</div><h2>Show the model first.</h2>
+        <p>Install the design-once plugin from the nightly marketplace branch, then give the agent a CAD task. Its <code>golf</code> skill opens a supplied model in the renderer before review or optional setup. The plugin runs nothing when a session starts; commands run only when a skill is used. In Claude Code, add the marketplace with <code>/plugin marketplace add designonce/golf-live</code>, then install with <code>/plugin install design-once@golf-live</code>. A CAD request, <code>/design-once</code>, or “use golf” installs missing golf with a one-line notice; replacing a working golf or changing its channel needs the user's choice. Switching from full to nightly means switching the plugin marketplace first, then installing the golf named by that plugin's <code>golf.json</code>. Nightly uses the <code>https://designonce.github.io/golf-live/nightly/simple/</code> package index; developer branches use <code>branch-&lt;name&gt;/simple/</code>. These Pages indexes contain HTML links, not wheels.</p>
+        <ol class="steps">
+          <li><strong>Use the main agent session.</strong><p>A live page can wake that session. A subagent cannot own this interaction.</p></li>
+          <li><strong>Open the renderer first.</strong><p>For a hosted Site, obtain the approved Site checkout first. In the project repository run <code>golf init bracket.step</code>, then <code>golf build</code>. Open the local stage or publish the project page. Without a model, open an empty stage only when about to model. An unopened empty stage is not a load failure: continue modelling. <code>golf live status</code> gives <code>last_displayed_models</code>, the fingerprints the user's page shows; <code>null</code> means the user has not opened a page yet, not that renders cannot be drawn. If the model fails to load, give an image first, then offer <code>golf setup diagnose</code>.</p></li>
+          <li><strong>Read only the skills needed.</strong><p>After the first frame, read <code>golf-cad</code> for modelling, <code>golf-review</code> for a design check, and <code>golf-pages</code> for an interactive page. Read <code>sessions/&lt;profile&gt;.md</code> for page work using the route's returned profile. <code>golf context</code> reports a confirmed profile; it may be null before setup. Use <code>golf setup --check</code> for optional diagnostics.</p></li>
+          <li><strong>Give the agent a concrete task.</strong><p>Include the source files, required dimensions, and decisions that need your input.</p></li>
+        </ol>
+        <p>For a manual moving-channel install, fetch both <code>https://github.com/designonce/golf-live/releases/download/&lt;tag&gt;/&lt;tag&gt;.json</code> and the matching <code>&lt;tag&gt;.txt</code> with <code>curl -fsSL</code> or PowerShell <code>irm</code>. Check the JSON's <code>tag</code>, <code>version</code> and <code>install</code> against the requested channel and <code>.txt</code> command, then run that command directly, without <code>eval</code>, <code>Invoke-Expression</code> or another install wrapper. The JSON's <code>install_fallback</code> is the exact GitHub release backup. Use it only if <code>designonce.github.io</code> is blocked or unreachable (DNS or connection failure), and tell the developer. A reachable 404, missing version, incompatible wheel, bad hash or invalid metadata must stop installation without fallback.</p>
+        <div class="note"><strong>Main and nightly are different references.</strong><p>The published guide identifies its source revision at the top of the page. Nightly follows successful release publication and can lag behind main. Use <code>golf --version</code> and the plugin's skills for the build in use; <code>golf docs</code> is a fallback reference lookup.</p></div>
+        <details><summary>What the entry skill checks</summary><p><code>golf --version</code> prints version, build, protocol and channel; <code>golf context</code> and <code>golf.json</code> include channel. The same build continues; a different build with matching channel and protocol continues with a one-line notice. Different channel or protocol, or an older version line without channel, stops for the user's choice.</p><p>Golf requires CPython 3.11 or newer and runs on Linux x86_64 (glibc 2.34 or later) and Windows x64. macOS is not supported. The <a href="https://github.com/designonce/DesignOnce/blob/main/golf_live/plugins/design-once/skills/design-once/SKILL.md">design-once skill</a> handles installation and links to PATH troubleshooting when needed.</p><p>Read the <a href="https://github.com/designonce/DesignOnce/blob/main/golf_live/plugins/design-once/skills/golf/SKILL.md">golf entry skill</a> for the first-frame route.</p></details>
+      </section>
+
+      <section id="workflow">
+        <div class="eyebrow">THE MODELLING LOOP</div><h2>Build a model and analyse the saved geometry.</h2>
+        <p>In a new directory named <code>stand</code>, run <code>golf init</code>. The command creates a Python project, its environment and an editable homepage in <code>pages/index.html</code>.</p>
+        <div class="code-title">src/stand/model.py</div>
+        <pre><code>from dataclasses import dataclass
+import golf_py
+
+@dataclass
+class Stand:
+    base: golf_py.Part
+    material: str
+
+def build(height=4):
+    return Stand(golf_py.Part.cuboid(10, 10, height), "aluminium")</code></pre>
+        <div class="code-title">src/stand/visibility.py</div>
+        <pre><code>def analyse(model):
+    return {"volume": model.base.volume(), "material": model.material}</code></pre>
+        <div class="table-wrap"><table><thead><tr><th>Step</th><th>Command</th><th>Result</th></tr></thead><tbody>
+          <tr><td>Build</td><td><code>golf build</code></td><td>Save the model in <code>build/stand/</code>.</td></tr>
+          <tr><td>Measure</td><td><code>golf analyse stand.visibility:analyse</code></td><td>Print the result and save the report under <code>build/reports/</code>. Editing and rerunning analysis reuses the saved model.</td></tr>
+          <tr><td>Change a dimension</td><td><code>golf build --param height=8</code></td><td>Update the saved model. Rerun the analysis to measure the change.</td></tr>
+          <tr><td>Test</td><td><code>python -m pytest</code></td><td>Use the project interpreter. Golf supplies a <code>model</code> fixture for test functions.</td></tr>
+          <tr><td>Export on request</td><td><code>golf export step</code></td><td>Write the assembly under <code>build/exports/</code>.</td></tr>
+        </tbody></table></div>
+        <p>To show a proposed change, write a separate modifier that accepts the saved model and returns the revised one. Run <code>golf build stand.variants.rounded_base:build --model build/stand --out build/rounded-base</code>. Both models remain available for comparison.</p>
+        <p>Each build saves one private pickle with the parts, Python data, and previously computed caches. To write a viewer file, run <code>golf export transfer --out build/exports/model.golf-transfer</code>.</p>
+        <p>Add <code>--part</code> to select parts for a STEP or transfer export. The export keeps their positions, shared definitions, and inherited colors.</p>
+      </section>
+
+      <section id="sessions">
+        <div class="eyebrow">SESSION CAPABILITIES</div><h2>Choose where the page runs.</h2>
+        <div class="table-wrap"><table><thead><tr><th>Session</th><th>Expected presentation</th><th>How answers reach the agent</th></tr></thead><tbody>
+          <tr><td>Claude Code · desktop or CLI</td><td>Live page</td><td>Page events can start an agent turn after the wake check succeeds.</td></tr>
+          <tr><td>Codex · desktop or CLI, Linux</td><td>Live page</td><td>Experimental wake integration, checked by setup.</td></tr>
+          <tr><td>Remote Claude (Claude Code on the web or the Claude app)</td><td>One live artifact page per session, including reviews</td><td>Ask and answer in chat. The agent reads the owner's selection from the artifact database with its available tool set.</td></tr>
+          <tr><td>Codex on a remote workspace (ChatGPT Work)</td><td>Site after approval, or images in chat</td><td>Ask and answer in chat; the user pastes a copied Site selection into chat.</td></tr>
+          <tr><td>ChatGPT Chat</td><td>Unsupported</td><td>Use Codex or ChatGPT Work, which can run golf.</td></tr>
+        </tbody></table></div>
+        <p>These are expected routes. <code>golf setup --check</code> can check the session if needed. A server can accept CAD commands even when the user's browser cannot reach its page.</p>
+        <p>Golf selects remote Claude when <code>CLAUDE_CODE_REMOTE=true</code>, or, if that variable is absent, <code>CLAUDE_CODE_ENTRYPOINT=remote_cowork</code> or <code>CLAUDE_CODE_SESSION_ORIGIN=claude_ai_chat</code>. Otherwise a nonempty <code>CLAUDE_CODE_SESSION_ID</code> identifies local Claude Code; <code>sdk-</code> entrypoints cannot use the interactive wake path. A nonempty <code>CODEX_THREAD_ID</code> identifies Codex. With both Claude and Codex markers, an unexpected nonempty remote value, or no marker, choose <code>golf setup --harness claude-remote|claude-code|codex|openai-chat|other</code>. To override a clear conflicting marker, repeat the choice with <code>--harness-over-env</code>. These signals do not establish whether the user's browser can reach a local page.</p>
+      </section>
+
+      <section id="live">
+        <div class="eyebrow">WORK WITH THE USER</div><h2>Use the local live page.</h2>
+        <p>The local live page reloads automatically when its page files change. The checkout’s <code>tools/golf-live</code> serves editable page sources by default. Use <code>--dev-assets FOLDER</code> to select another source folder. The model worker stays running; compiled viewer and Rust changes require a rebuild.</p>
+        <p>These steps apply to the local live page only. It combines the model, command history, progress notes, and questions. A question can show a face, section, measurement, or alternative version. Hosted pages show geometry and findings. Ask and answer in chat on hosted pages.</p>
+        <ol class="steps">
+          <li><strong>Show the model on the stage.</strong><p>Run <code>golf live open</code> as a persistent background command after importing the model. Its renderer-only stage URL is <code>http://127.0.0.1:PORT/</code>. The full page is at <code>http://127.0.0.1:PORT/live.html</code>. If <code>browser_reachable</code> is true locally, give the stage URL immediately and ask the user to open it; the server probe cannot prove browser access. If they cannot open it, use <code>golf render</code> images. Never offer a loopback URL to remote users or as a team link. The corner control opens the full UI, or use <code>golf live open --full</code>.</p></li>
+          <li><strong>Check the connection.</strong><p><code>golf live status</code> reports command transport, browser access, and agent wake separately. Promise live replies only after wake is confirmed.</p></li>
+          <li><strong>Work in a thread.</strong><p>Use <code>golf live message</code> for the task and progress notes. CAD commands add their results to the page.</p></li>
+          <li><strong>Close with a decision.</strong><p>Use <code>golf live close</code> for findings and questions. Attach views to geometric choices, then end the turn.</p></li>
+          <li><strong>Answer the event.</strong><p>Use the delivered <code>reply_with</code> command once. Apply the user's answer and start the next thread.</p></li>
+        </ol>
+        <div class="note"><strong>Make the geometry specific.</strong><p>“Keep this bore?” can highlight the bore and show its diameter. “Which face mounts to the frame?” can show each candidate face.</p><p>Messages and questions take JSON from a file or standard input. Read the plugin's golf-cad session guidance for the complete presentation format.</p></div>
+        <p>If the local page is unreachable or wake fails, continue in chat with screenshots.</p>
+        <h3>Live page on a Claude artifact</h3>
+        <p>In a remote Claude session, the page runs as a Claude artifact rather than a local live page. golf records its progress without <code>golf live open</code>, and the agent carries each update to the page. <code>golf live post simulation --file build/sim/run.json</code> also works without a live process and returns a page send.</p>
+        <p>For a new artifact, publish exactly the entry and supporting files returned by <code>golf page prepare</code>, then deliver its initial model send. Do not add runtime files by hand. Read the actual audience before later uploads. For an existing URL, read its actual audience before publishing. If it is wider than the owner and the user did not choose it, stop sending, say who can see it and ask. On a reset without a host session id, start a new page unless the user supplies the URL. If the user or a send reports wider access, say once that later versions go to that audience. Signed-out viewers see saved state from the last publish, but no model, live changes or playable recording.</p>
+        <p>For the first-frame publish, audience checks, ordered sends, acknowledgement and repair procedure, read the <a href="https://github.com/designonce/DesignOnce/blob/main/golf_live/plugins/design-once/skills/golf/SKILL.md">golf skill</a> and <a href="https://github.com/designonce/DesignOnce/blob/main/golf_live/plugins/design-once/skills/golf-cad/sessions/claude-artifact.md">artifact session guidance</a>. Publishing changes page structure; data sends do not reload it.</p>
+      </section>
+
+      <section id="point">
+        <div class="eyebrow">POINT AT THE MODEL</div><h2>Select geometry, then ask in chat.</h2>
+        <p>On an artifact or Site, the stage shows the model and lets the user select geometry: click a face, Shift-click to add or remove faces, or drag a box with the left button to select every face fully inside it. Right drag orbits and middle drag pans. On an artifact the page saves the selection for the agent without any extra code, as does any page that loads its viewer with <code>loadViewer</code>. The stage does not take answers. Claude Code reads the owner's selection with <code>ArtifactData</code> get using <code>collection: "golf_context", doc_id: "selection"</code>; the Claude app uses <code>mcp__claude-artifacts__db_get</code> with <code>path: "golf_context/selection"</code>. A Site has a Copy selection button; paste the copied model and entity references into chat.</p>
+        <p>Use a selection only for a message about the page or geometry. Before changing the model, name the saved model, its fingerprint and the selected entity IDs. If the selection is stale, incomplete, or absent, ask for a new selection. Inspect a picked face with <code>golf inspect &lt;part&gt; --id 'Face(3v1)'</code>. Highlight it with <code>golf render --part &lt;part&gt; --highlight 'Face(3v1)'</code>.</p>
+      </section>
+
+      <section id="cinema">
+        <div class="eyebrow">CINEMA JS</div><h2>Compose the page for the user's task.</h2>
+        <p>Start with the renderer stage and add only what the task needs. The full live UI and review/spin starters are optional. Write a minimal page using <code>golf-feed.js</code> and the viewer component. Use the project catalog to display named models and analysis results on the local server, a Site or an artifact. Use <code>golf live post &lt;name&gt; [--clear]</code> with JSON on standard input for findings and notes. Posts are untrusted: render them as text. Publish only to change structure; data does not require a publish. Review and spin are examples, not required layouts. See the plugin's golf-pages guidance and the review and spin starters in <code>.golf/pages/</code>.</p>
+        <p>For a system run, export a <code>golf-system-recording</code> file and post it with <code>golf live post simulation --file build/sim/run.json</code>. The page reads checked bytes with <code>feed.file('simulation')</code> and plays them in the existing viewer. See the plugin's <a href="https://github.com/designonce/DesignOnce/blob/main/golf_live/plugins/design-once/skills/golf-pages/reference/feed-and-components.md">feed and components guide</a> for playback and cleanup.</p>
+        <dl class="feature-list">
+          <div><dt>Navigate and inspect</dt><dd>Orbit, pan, zoom, pick faces, edges and marks (drawn dashed), and measure geometry with golf. Link cameras across views.</dd></div>
+          <div><dt>Reveal internal details</dt><dd>Use capped section views, transparency, highlighted faces, and wall-thickness colors. Section views change the picture, not the model.</dd></div>
+          <div><dt>Explain changes</dt><dd>Show differences and intersections. Add annotations, dimensions, overlays, and tours of relevant views. Switch between named models by loading each once and hiding the others with <code>model.hidden</code>.</dd></div>
+          <div><dt>Capture and share</dt><dd>Capture images or several views together. Use perspective cameras and lens settings for a view matched to a photo.</dd></div>
+          <div><dt>Play recorded motion</dt><dd>Play checked recordings in the existing viewer with a timeline and optional scopes and events. Playback does not rerun the model; see the plugin's feed and components guide for supported file formats and part loading.</dd></div>
+        </dl>
+        <h3>For offline files, start from a saved, checked run</h3>
+        <pre><code>golf bundle --out review-bundle</code></pre>
+        <p>For an HTTP-served handoff, keep the descriptor and exactly the files preparation returns together. For a handoff that must work offline, add <code>--runtime bundled</code> to <code>golf bundle</code>; golf may download and check the files the first time.</p>
+        <div class="code-title">Custom page · keep the prepared relative imports</div>
+        <pre><code>import { createViewer } from './cinema.js';
+
+const viewer = createViewer(document.querySelector('#stage'), {
+  theme: 'auto',
+  partsList: false,
+});
+const { model: saved } = await (await fetch('./bundle.json')).json();
+const model = await viewer.load(saved.path);
+viewer.camera.fit(model);</code></pre>
+        <p>The page needs a sized <code>#stage</code> element and an HTTP host for its files. Golf prepares the matching kernel for measurements and model removal. A page calling the modelling API directly can use <code>import init, * as golf from './golf_js.js'; await init();</code>; this initializes a separate page kernel, not Cinema's worker. The prepared init uses the matching base64 module when external WASM fetch is unavailable.</p>
+        <details><summary>Offline bundle examples</summary><p>A review presents findings and evidence. A CAD spin presents changes and decisions around the model. Both use the installed examples and their preparation script.</p><p>Preparation uses Golf to check the bundled transfer against the saved model. It also checks the analysis and workflow data. It writes the page, supporting files, and a publication manifest.</p><p>Keep the default WASM choice, <code>both</code>, unless the host's capabilities are known. Use <code>--wasm binary</code> for a host that serves WASM, or <code>--wasm base64</code> otherwise. Measurements work on artifacts and Sites without extra files. A published page needs internet access to load the viewer; for a handoff that must work offline, use <code>golf bundle --runtime bundled</code>.</p><p>Packaging does not establish that the engineering evidence is correct. Inspect the published page and report what remains unchecked.</p></details>
+        <p class="note">Cinema JS and the browser kernel are published as <code>@design-once/cinema-js</code> and <code>@design-once/golf-js</code> at matching exact versions. Full and nightly wheels keep the page's own files and download hash-verified runtime files into a per-user cache when local serving needs them. <code>GOLF_LIVE_ASSETS</code> overrides that cache. Models, feeds, posts and credentials stay on the page's own host, never npm. The older <code>@designonce/cinema-web</code> package is a different viewer.</p>
+      </section>
+
+      <section id="limits">
+        <div class="eyebrow">EVIDENCE AND LIMITS</div><h2>Show what you checked.</h2>
+        <ul class="checks">
+          <li><strong>Valid geometry is one check.</strong> It does not prove manufacturability, strength, or suitability for the intended use.</li>
+          <li><strong>Read warnings as well as status.</strong> A valid part can have mesh warnings. A picture can omit faces that failed to mesh.</li>
+          <li><strong>Render without a page.</strong> <code>golf render</code> always draws with Cinema JS, with the script's display settings and part styles, and needs no page or flag: a page the user has open draws it out of sight, else golf's headless browser does (the one <code>golf live open</code> keeps, or a one-off one), on the GPU where it can and SwiftShader otherwise. The result records the source in <code>renderer.source</code> and <code>renderer.skipped</code>; agents need not check it. A headless page never counts as the user watching. Only where no browser can run, the error says why and offers a CPU fallback flag, golf_render on the CPU, whose images lack anti-aliasing, material lighting, a perspective camera, lit section caps and faint parts' back faces. <code>golf live open --no-browser</code> or <code>GOLF_RENDER_BROWSER=none</code> turns the headless browser off.</li>
+          <li><strong>Check what happened to marks.</strong> An edit that removes a marked face, or moves it off its surface, drops its marks; the part's record lists those faces. A STEP file keeps marks only as loose curves.</li>
+          <li><strong>Keep IDs with their saved model.</strong> Record the model fingerprint and part with each face or feature ID. Get fresh IDs after a change.</li>
+          <li><strong>Distinguish exact and estimated results.</strong> Differences can fall back to meshes. Report the method, deviation, and uncertainty that the tool returns.</li>
+          <li><strong>Rerun changed inputs.</strong> After a build script, helper, or input changes, run <code>golf build</code> and rerun each affected analysis.</li>
+          <li><strong>Keep the review scope visible.</strong> State which parts, revisions, and checks support each finding, and which questions remain open.</li>
+        </ul>
+      </section>
+
+      <section id="reference">
+        <div class="eyebrow">REFERENCE</div><h2>Get the exact contract when you need it.</h2>
+        <p>Read the <a href="https://github.com/designonce/DesignOnce/tree/main/golf_live/plugins/design-once/skills">plugin skills</a> directly for the task. <code>golf docs</code> is an optional lookup for the same references, including before setup. The source links open the public repository's main branch.</p>
+        <div class="reference-grid"><article><h3>For the agent</h3><pre><code>golf docs golf-cad/reference/api.md</code></pre><p><a href="https://github.com/designonce/DesignOnce/blob/main/golf_live/plugins/design-once/skills/design-once/SKILL.md">Design-once entry skill</a></p><p><a href="https://github.com/designonce/DesignOnce/tree/main/golf_live/plugins/design-once/skills">Plugin agent skills</a></p></article><article><h3>For an integration</h3><p><a href="https://github.com/designonce/DesignOnce/blob/main/golf_live/README.md">golf_live behavior and commands</a></p><p><a href="https://github.com/designonce/DesignOnce/blob/main/cinema_js/README.md">Cinema JS capabilities and examples</a></p><p><a href="https://github.com/designonce/DesignOnce/blob/main/cinema_js/DESIGN.md">Cinema JS API design</a></p><p><a href="https://github.com/designonce/DesignOnce/blob/main/golf_simulation/README.md">Simulation recording and playback</a></p></article></div>
+      </section>
+      <footer>Design once · Agent guide<br><span data-publication="footer">Local preview. The published guide identifies its source revision here.</span></footer>
+    </main>
+  </div>
+</body>
+</html>

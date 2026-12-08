@@ -1,0 +1,12 @@
+# Copyright (C) 2023 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+"""Configuration for whether Rust should behave as the nightly channel."""
+
+config_setting(
+    name = "nightly",
+    constraint_values = [
+        "oss//build/ainc/rust_channel/constraints:nightly",
+    ],
+    visibility = ["PUBLIC"],
+)

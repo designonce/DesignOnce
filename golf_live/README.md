@@ -1,0 +1,488 @@
+# golf_live
+
+Golf builds CAD models from Python functions and runs analyses on saved models. Its wheels install
+the `golf` command. Buck builds the source executable as `golf-live`.
+
+Agents start with the plugin's [golf entry skill](plugins/design-once/skills/golf/SKILL.md). Its
+five skills cover installation, CAD, reviews and pages. With the plugin installed, a CAD request,
+`/design-once`, or “use golf” installs missing golf after a one-line notice through
+[design-once](plugins/design-once/skills/design-once/SKILL.md). Replacing a working golf or changing
+its channel (full, nightly or a developer branch) needs the user's choice. When given a model, the
+agent shows it in the renderer before reviewing it. `golf setup --check` is optional session
+diagnostics. The plugin supplies the skills. Run `golf init` in the project repository.
+
+| Session                                          | What golf gives                                            |
+| ------------------------------------------------ | ---------------------------------------------------------- |
+| Local Claude Code (desktop or CLI)               | Local live page; opens on the renderer stage               |
+| Remote Claude (Claude app or remote Claude Code) | Artifact page; chat and Cowork use the same route          |
+| Codex on the user's computer (app or CLI)        | Local live page on Linux                                   |
+| Codex on a remote workspace                      | A Site after user approval, or rendered images in chat     |
+| ChatGPT Chat                                     | Unsupported: it cannot run golf; use Codex or ChatGPT Work |
+
+| Path                         | What                                                                                                |
+| ---------------------------- | --------------------------------------------------------------------------------------------------- |
+| `crates/golf_live_protocol/` | Requests and replies as Rust types, the phases and their time limits, error kinds                   |
+| `crates/golf_session/`       | Sessions, runs, metrics, validation reports, topology listings, STL and GLB files, the renderer     |
+| `crates/golf_live/`          | The `golf-live` binary: the command line, the worker's supervision, the project folder              |
+| `crates/golf_guidance/`      | The plugin skills and references served by `docs`, and the page assets and `AGENTS.md` section      |
+| `plugins/design-once/`       | Five plugin skills: `golf` routes tasks and `design-once` manages installation and channels         |
+| `worker/golf_live_worker/`   | The worker, in Python: runs scripts with `golf_py` and answers requests with its `Session`          |
+| `tests/`                     | The end-to-end tests (`:test-server`) and the scripts they run, including ones that fail on purpose |
+
+## Build a project
+
+Run `golf init` in the repository that will hold the project. To start from a STEP assembly, run
+`golf init path/to/assembly.step`. A second STEP argument creates a second build entry. For a hosted
+ChatGPT project, obtain the Site checkout first.
+
+| Path               | Contents                                                      |
+| ------------------ | ------------------------------------------------------------- |
+| `pyproject.toml`   | Python dependency pin, default builder and model output paths |
+| `src/`             | Python build, modifier and analysis functions                 |
+| `assets/`          | Project inputs, including supplied STEP files                 |
+| `tests/`           | Pytest assertions                                             |
+| `pages/index.html` | Authored homepage, served at the local live URL               |
+| `build/`           | Generated models, analysis reports and explicit exports       |
+| `.golf/`           | Local environment, diagnostics and publication state          |
+
+A build function imports `golf_py` and returns parts, groups and other pickleable Python data. Run
+`golf build` after changing it. The CLI writes one private pickle and records its SHA-256 in the
+manifest. The pickle contains the Python value, the geometry, and any mesh or query results already
+computed. A build can save a part before it has a mesh. A failed build preserves the last published
+manifest. Only open Python model data from trusted sources. Use the installed CLI or
+`tools/golf-live` to read a project cache. Both provide the build ID that the native reader checks.
+Rebuild a model after you change Golf builds.
+
+To use `pickle.load` directly, make the matching `golf_live_worker` and `golf_py` modules
+importable. The model's Python classes must also be importable under their saved module names. If
+Golf loads a class by file path under a private module name, use `golf analyse` or the pytest
+`model` fixture.
+
+`golf analyse <module>:<function>` passes the saved value to the function. It prints the result,
+report path and input fingerprints. The pytest `model` fixture loads the disk snapshot once per
+session and gives each test an independent value. Neither operation runs the builder.
+
+Use `--out build/<name>` to retain a build variant and `--model build/<name>` to read it. Use a
+modifier function with both options to show a proposed change. Keep the source history in Git. For
+multiple inputs, name the function arguments, such as
+`--model before=build/a --model after=build/b`.
+
+## Inspect and export
+
+- `golf context` identifies the invoking and selected Golf runtimes and lists published models and
+  reports.
+
+- `golf inspect`, `features`, `validate`, `contacts` and `render` open the saved geometry. Feature
+  IDs refer to a specific model. Inspect again after changing its fingerprint.
+
+- `golf render --part <name> --view iso` writes PNGs. Use `--out <directory>` to choose their
+  destination.
+
+- `golf export transfer --out build/exports/model.golf-transfer` creates a viewer file on request.
+  Viewing or publishing a model also generates its transfer from the saved geometry.
+
+- `golf export step` writes one assembly with its hierarchy and placements. Use `--part <name>` to
+  export a selected part. Other formats include transfer, GLB and STL. Build and analysis do not
+  generate STEP.
+
+- The generated STEP builder preserves the imported assembly. The manifest records import details
+  and warnings. A skipped face currently fails the build before publication.
+
+- `golf_py.import_cad_file(path)` reads Parasolid, SolidWorks, Solid Edge and NX inputs. Review
+  import warnings before making claims about the source geometry.
+
+- `contacts` lists each pair of parts whose meshes come within its `within` of each other, grown by
+  the meshes' deviations, and whose faces are then that near, or that overlap, as
+  `golf_modelling_api::contacts_within` finds them: at most eight pairs of faces each, leaving out
+  those that meet only at an edge, which `edge_contacts` counts, and the nearest points of pairs
+  that touch or overlap. With `all`, or with `between`, which gives two parts, or some of their
+  faces, however far apart, every pair of faces and the nearest points are listed. Where the parts'
+  intersection failed, the overlap is the meshes' volume and box, with `estimated` and the
+  `uncertainty`, and the error. Lengths and points are rounded to six decimals.
+
+- Every error has a kind and the commands to try next (`golf_live_protocol::ErrorKind`).
+
+- Settings come from a command-line option, an environment variable (`GOLF_LIVE_MEMORY_LIMIT`,
+  `GOLF_LIVE_TIMEOUT_SCRIPT`, ...), `[tool.golf.settings]` in `pyproject.toml`, or the default, in
+  that order.
+
+- Memory is read from `/proc` on Linux only; elsewhere there is no memory limit yet.
+
+- `render` draws with Cinema JS, with the script's display record and part styles. The worker only
+  resolves the request and names the images (the renderer `none`, which gives `resolved_render` and
+  no PNG). Where the images come from, in order (`renderer.source`):
+
+  1. `live page`: a page the user has open and in front, the stage (`pages/index.html`, which runs
+     `stage.js`) or the full page (`live.html`). It reads the render's model from the server
+     (`render-models/<thread>-<activity>.golf-transfer`) while the render waits, `--model` included,
+     and draws it in a second viewer out of sight; the user's view does not change. A page counts as
+     open while it says so every 2 seconds. It must say it draws the render within 3 seconds and
+     send the images within 25; if it does not, closes, is hidden or fails, the render goes on to
+     the next source with no error.
+  2. `headless live page`: a page in a headless or automated browser (`navigator.webdriver`, or
+     `HeadlessChrome` in its user agent). `golf live open` starts one in the background on its own
+     page (`golf-headless.html`), unless `--no-browser` is given, and starts it once more if it
+     exits. Headless pages draw only renders no user page drew (`headless_capture` on the activity).
+     They never count as the user watching: `viewer_connected` stays false, and they neither open
+     nor confirm the agent's wake.
+  3. `headless browser`: where `golf live open` is not running, `golf render` starts a one-off
+     headless browser on a page golf serves on 127.0.0.1 for that render.
+  4. golf_render on the CPU (`renderer` `{"name": "golf_render"}`, with a `note` on what its images
+     lack), only with the CPU fallback flag, and unless the `renderer` setting is `none`. Without
+     the flag, a render no browser drew is an error that says why, how to install a browser, and
+     which flag gives golf_render's images. Agents learn of the flag only from that error; see
+     [live-commands.md](plugins/design-once/skills/golf-cad/reference/live-commands.md).
+
+  `renderer.skipped` lists each source not used and why; `renderer.gpu` says whether a headless
+  browser's WebGL ran on the GPU (`hardware`) or on the CPU (`swiftshader`). Headless browsers are
+  Chrome, Chromium or Edge, found on `PATH` or in their usual install folder, or named by
+  `GOLF_RENDER_BROWSER` (`none` for no browser). Chrome chooses the GPU where it can, else
+  SwiftShader. The browser runs as root with `--no-sandbox`. On Linux and macOS it exits when golf
+  does, however golf ends; on Windows its page closes it once golf stops answering. The `renderer`
+  setting (`cpu`, the default, or `none`) is also what scripts' `render()` draw with.
+
+## Comparing STEP assemblies
+
+```sh
+golf compare-assemblies old.step new.step
+golf compare-assemblies old.step new.step --corrections corrections.json --pair-options pair.json
+golf compare-assemblies old.step new.step --max-part-pairs 0 --max-candidate-details 0
+```
+
+`golf compare-assemblies` takes two STEP paths and optional JSON files for corrections and pair
+options. It returns the entire `golf_matching` report unchanged: manifests, definitions,
+occurrences, automatic and effective decisions, alternatives, work, omissions and warnings. Each
+request reads both STEP files and returns its report on stdout.
+
+STEP paths and the CLI's corrections/pair-options JSON files resolve from `--project`. Absolute
+paths and symlinks are accepted only when their resolved inputs remain inside the canonical project
+root. The worker checks STEP paths again against its launch project, even after a script changes
+CWD. Missing files and invalid JSON are errors. The project's output folder remains unrestricted.
+These checks are not an OS sandbox against concurrent filesystem replacement.
+
+Options use the source `golf-compare` command's names, with hyphens on the CLI. Omitted values use
+the matching library's defaults; explicit zero budgets are preserved:
+
+- `default_tolerance`: reader tolerance; changing it invalidates prior snapshot references.
+- `pair_options`: complete `MatchOptions` object, not a partial merge. On the CLI, pass a JSON file
+  to `--pair-options` (start from the report's `configuration.pair`).
+- `exhaustive_pair_limit`, `max_posting_visits`, `max_candidates`, `max_part_pairs`,
+  `max_reuse_checks`, `max_geometry_groups`, `max_group_members`, `max_group_details`,
+  `max_group_checks`, `max_classifications`, `max_context_checks`, `max_occurrence_checks`:
+  nonnegative geometry work limits.
+- `position_tolerance`: millimetres; `angle_tolerance`: **radians**.
+- `max_candidate_details`, `max_alternatives`, `max_group_diagnostics`, `max_parent_entity_details`:
+  nonnegative report detail limits.
+
+Supplied corrections are validated against both imported snapshots before matching. Omission means a
+fresh empty set; supplying a complete empty set clears all choices. Stale, malformed or conflicting
+corrections fail rather than becoming empty results.
+
+One `compare` phase covers file reads, both imports, matching and report serialization, with a
+**120-second default**. Set `--timeout-compare`, `GOLF_LIVE_TIMEOUT_COMPARE`, or project setting
+`timeout-compare`, in that precedence order. Existing worker memory supervision and cancellation
+apply. The saved model remains available after the worker stops. Validation failures are
+`bad_request`, import/matching failures are `golf`, and file failures are `io`.
+
+Comparison runs in the Python worker through `golf_py`, not an installed `golf-compare` binary. The
+live page records its activity without adding live metadata to the report.
+
+## The live page
+
+The local live page reloads automatically when its HTML, page JS, or CSS files change. The browser
+checks every second. The server and model worker stay running; temporary viewer state resets. The
+checkout's `tools/golf-live` serves page sources directly, with the compiled runtime from its build.
+Installed `golf` watches its installed page files. To select another source folder, use
+`golf live --dev-assets <checkout>/cinema_js/examples` or set `GOLF_LIVE_DEV_ASSETS`. Stop an
+existing server before selecting a different folder. Missing page files come from the bundled
+assets. Rust and compiled viewer changes still require a rebuild.
+
+After `golf build`, start `golf live open` (or bare `golf live`) in the project as a background
+command. It serves `pages/index.html` at the URL it prints. Use `golf live open --full` for the full
+UI. It starts Unix, TCP and file-queue command routes where available, then offers the page if TCP
+and its assets work. It prints `command_routes`, `page_access`, `wake`, `worker`, and `url`
+(possibly null); a second open attaches to the same process. Commands choose an available route. The
+homepage opens at `http://127.0.0.1:PORT/`. The full UI opens at `http://127.0.0.1:PORT/live.html`.
+Old token URLs still work. The server accepts only its own Host and Origin. The private token in
+`.golf/live/live-call-token` authorizes TCP agent commands. Unix socket and file-queue commands use
+private folders instead. The file queue needs write access to `.golf/live/`. If golf reports a live
+process from a different golf, stop that process outside golf: `golf live stop --force` cannot stop
+it. Then start `golf live open` again. If the token file is missing and only TCP is available, stop
+the process outside golf and open again. A container or private network may serve a page the user's
+browser cannot reach: check `browser_reachable` and have the user confirm access before giving a
+local URL. Use `golf live status` to read command route, page and wake separately, and show rendered
+images in chat if the page does not load. A local-only URL can work on the same computer. If the
+background process stops between turns, restart it.
+
+The stage starts with only the viewer; use the full live UI for progress and visual discussion when
+requested. Send a message with `ask_in_chat: true` and a `presentation` to show the geometry for one
+decision. Ask the question in the main chat. After the user replies there, continue in the same
+thread. Publish requested in-depth analyses on named project pages linked from the root.
+
+- `golf live message` and `golf live close` take JSON arguments from a file or standard input. CAD
+  commands are shown on the page in the open thread, or in a new one titled "Commands"; they are not
+  held while the viewer is closed or questions wait.
+- On a locally connected page, answers to saved question cards and the viewer opening (until the
+  wake is confirmed) are events with ids. They start the agent's next turn: in Claude Code through a
+  Stop hook with `asyncRewake` that runs `golf live hook` (installed after `golf live open`, or by
+  `golf live hook --install`, to `.claude/settings.local.json` of the folder Claude Code started in,
+  in exec form); in Codex on Linux through `turn/start` to the app server daemon, or to the thread's
+  owner over Codex's IPC socket (experimental: it uses Codex's internal protocols). A Codex version
+  the route was not tested with is used where its probe passes; `golf setup` and `golf live check`
+  say that it was not tested. The agent answers each with `golf live reply ID TEXT`, which the page
+  shows.
+- One agent session per page; `golf live status` shows `route_used`, `command_routes`, `page_access`
+  and `wake` independently, as well as the session and whether a delivered event was answered
+  (`confirmed`). `golf live check` reports command transport, page access and wake separately. A
+  missing page does not disable command reporting. Cloud wake stays disabled.
+- One page server runs per project: it holds `.golf/live/.live.lock` while it runs. A second
+  `golf live open` finds it there. `golf live stop` stops it; it also stops when the Claude Code
+  process that started it has gone (Linux). A later session of that Claude Code process (after
+  `/clear`) takes the page over.
+- The wake counts as confirmed only when an event delivered through the route is answered with the
+  code the delivery carried, within five minutes, after the user's browser opened the page (page
+  events need the page's `Origin`), on this run of the page server.
+- Exit status 2 means "wake the agent" to Claude Code's hook, so golf exits 64, not 2, on a command
+  line it does not take.
+- golf reads Claude Code's version from the binary in `CLAUDE_CODE_EXECPATH`. Where that is not set,
+  as in the Claude desktop app, it uses the executable of the `CLAUDE_PID` process.
+  `golf live check` and `golf setup` (`checks.live.found`) name which one was used. Only an entry
+  point that starts with `sdk-` (print or SDK mode) has no session to wake; the desktop app's
+  `claude-desktop` has one.
+- golf reads the `CLAUDE_PID` process's executable and current folder with the `sysinfo` crate, on
+  Linux and Windows alike. It takes the current folder for the folder Claude Code started in, puts
+  the hook there, and gives it as `claude_code_started_in`. Where it cannot read the folder, it uses
+  the project folder and says so. If that folder belongs to another project, it does not advise
+  installing a Stop hook there; use commands without wake or start the main session in this project.
+  It does not run an executable whose path Windows may have cut (260 characters or more).
+- On Windows, golf cannot tell whether a sandbox is on. The page and the wake through the hook were
+  tested by hand once, in the Claude desktop app on Windows 11, with `CLAUDE_CODE_EXECPATH` set by
+  hand and the hook in the project folder; reading the process there has only run under Wine.
+- On Linux, golf takes a Codex session with no Codex folder on the machine (`CODEX_HOME`, else
+  `~/.codex`) to run on a remote workspace, as ChatGPT Cowork does: Codex runs elsewhere and only
+  its commands run there. Both routes to a thread are sockets in that folder, so no route can be
+  there. The live check fails with that reason (`checks.live.found.remote_workspace`), the agent can
+  ask permission for a Site or show images in chat. Where a workspace has the folder, golf cannot
+  tell: after a failed live check in Codex, setup asks the agent to report it with
+  `golf setup --check live=remote`.
+
+## `golf setup`: optional session checks
+
+CAD commands do not require setup. `golf setup --check` prints optional diagnostics.
+`golf setup --check --no-page` returns non-interactive JSON without publishing a page or installing
+hooks. For a page route that requires it, `golf setup` detects the harness from the environment, or
+accepts `--harness claude-remote` when detection is unavailable. Its optional checks can test a
+script and page capabilities. A supplied model should already be visible before those checks. On
+remote Claude, run `golf page prepare`. The command writes `.golf/publish/publish.json` and
+`state.json`. The manifest maps served names to the tracked HTML, nested page files and runtime
+dependencies. Use the host artifact tools to publish the entry and its file map. Check the actual
+audience before uploading model bytes. After a build or analysis, use `golf page send` to update the
+displayed models and reports. Check the owner's acknowledgement against the generation and catalog
+ID.
+
+- Run installation and any optional setup in the sandbox first. Installing golf needs network access
+  to PyPI or GitHub. Leave the sandbox only after an install or setup write or network failure, or
+  when setup tells you to. Results are kept per project and harness in the user's cache folder
+  (`GOLF_SETUP_CACHE`, else `~/.cache/golf/setup/` or `%LOCALAPPDATA%\golf\setup\`). If that folder
+  cannot be written, setup uses `.golf/setup/` in the project instead; this keeps setup data with
+  golf's other project output, outside script scans. Setup reads saved results from either place.
+  The local session record includes its profile and build.
+- On completion, setup reports a confirmed profile; a new session or golf build may need fresh
+  checks. `--redo` repeats them; `--check live=failed` moves on from a live page that did not work,
+  and in Codex `--check live=remote` from a session whose commands run on a remote workspace.
+- `golf setup --check` gives `summary`, a Markdown table of session capabilities on request or after
+  a failure: running scripts, the live page, artifact or Site pages and the sandbox, each `yes`,
+  `no` or `not checked`. A row the session lacks says why and which kind of session has it; those
+  words are kept for each harness in `setup/table.rs`.
+- Every remote Claude session uses an artifact page when publication and readback succeed. Choose
+  the tools available in the host: Claude Code uses `Artifact` and `ArtifactData`; the Claude app
+  uses `publish_files`, `declare_capabilities`, `upload_asset`, `db_write` and `get_artifact`. The
+  same audience approval, selection and reset rules apply. ChatGPT Chat remains unsupported.
+- A live check golf could not finish, as when it cannot read Claude Code's version or write the
+  settings file, is `unchecked`, not `failed`: the session may be able to have the live page. Setup
+  gives the words for the user with the next step, and again when it completes.
+- Earlier golf-owned skill sets in `.agents/skills/` and `.claude/skills/` are retired once per
+  project. Edited files are archived under `.agents/retired-golf-skills/`; unrelated skills stay.
+- The installed plugin supplies the agent skills and their references.
+- `golf setup diagnose` writes a page for when a page does not load or the host is one golf does not
+  know: the real runtime, the worker, the WebAssembly, the model as a binary file and as base64
+  text, and a database write, one row each with its error. Setup never runs it on its own.
+- Keep the Site checkout and Golf project together. Edit `pages/index.html` and its supporting
+  files. Run `golf site init .` to assemble the deployment. Record the Site with
+  `golf site --record <project_id> --name <slug>`. Commit the resulting `golf-site.json` with the
+  page sources. The live connection sends verified geometry and report summaries to the Site Worker.
+  Use `golf site snapshot .` to refresh a static deployment. Store the write key in private user
+  state outside the checkout. `golf site --forget` clears a deleted Site's identity.
+- An earlier golf kept one Site for its checks on each computer, `golf-setup-check`, recorded in
+  `sites-check.json` in setup's cache folder. golf no longer uses it: setup removes the record and
+  tells the user once that the Site still exists in their account.
+- Read the plugin skills directly. `golf docs` looks up those same skills and references without
+  profile prefixes; `golf context` and the `golf live` commands say when the session differs from
+  the one set up, and `golf context` when a newer golf is out on the channel. To find out,
+  `golf context` sends one GET request a day to PyPI or to the `designonce/golf-live` GitHub
+  releases. Set `GOLF_NO_UPDATE_CHECK=1` to turn this check off.
+
+## Using it
+
+```sh
+golf init --directory stand
+cd stand
+golf build --param height=6
+golf analyse stand.visibility:analyse
+golf live open                              # open the authored homepage
+golf setup --check                          # optional session diagnostics
+golf docs workflow                          # reference lookup; --json for JSON
+```
+
+The worker needs `golf_py` and `golf_live_worker` importable by `python3`. `oss//golf_live:dist`
+puts `bin/golf-live` and, for `PYTHONPATH`, `python/` with both:
+
+```sh
+dist=$(buck2 build oss//golf_live:dist --show-full-output | awk '{print $2}')
+PYTHONPATH="$dist/python" "$dist/bin/golf-live" --help
+```
+
+Everything under `golf_live/` builds in release mode (`PACKAGE`): a debug `golf_py` is too slow to
+model with. `golf-live` and `dist` refuse `-m debug`.
+
+## Tests
+
+| Target or command                     | What                                                                                                  |
+| ------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `crates/golf_live_protocol:`          | Each message reads back what it writes                                                                |
+| `crates/golf_session:`                | Runs, reports by layer, listings, exports read back, the CPU renderer's pixels, and session snapshots |
+| `crates/golf_live:golf-live-unittest` | Settings, the project file and its lock, the guidance                                                 |
+| `bargo lint api_documentation`        | `golf docs api` mentions each class, method and function of `golf_py.pyi` scripts use                 |
+| `worker:test-worker`                  | Model and report publication, and worker requests through pipes                                       |
+| `tests:test-server`                   | The command line end to end, build and analysis failures, and saved-model queries                     |
+| `oss//bindings/parity:test-parity`    | The same session through `golf_py` and `golf_js` gives the same replies                               |
+
+## Example workflows
+
+The plugin provides `golf-cad` for modelling, `golf-review` for engineering judgement, and
+`golf-pages` for interactive pages. `golf page prepare` writes page helpers in `.golf/pages/` when
+needed. The optional starters include shared styles, a preparation script, a structured review
+(`review/`) and a CAD spin (`spin/`), whose items are persistent threads with the reviewing agent.
+Back and Next move through the items; `sample` replies where the reviewing agent cannot be reached.
+Both workflows require the user's brief and selected read from the chat before preparation. The
+plugin's `golf-pages` skill gives the page guidance; `golf docs golf-pages` is a reference lookup.
+
+Earlier `golf-discuss`, `golf-review` and `golf-report` folders are archived under
+`.agents/retired-golf-skills/` on the first project command, preserving local edits. Managed Claude
+links to those archived folders are removed; unrelated skills and external links are kept.
+
+The page uses the Cinema JS shipped by that installation; it never fetches an older renderer from a
+CDN. Use user-supplied STEP revisions for the review.
+
+When used, the review starter uses golf's native B-rep diff with automatic mesh fallback and carries
+all regions and approximation metadata into the page. Its preparation writes a static entry point,
+an artifact fragment, report styles, an `agent-context.json` manifest and numbered context documents
+of at most 7 KiB each. Artifact pages keep their evidence, answers and threads in the database; the
+review's opening answers send one batched notice, and other messages one notice each, through a
+shared comment thread. The publishing agent must read the database and write panel replies itself.
+
+## The design-once plugin
+
+`plugins/design-once/` provides five skills for Claude and Codex, including the `golf` entry skill.
+Anyone can install it from the public `designonce/golf-live` marketplace. Each channel has its own
+branch there: the default branch for full (PyPI), `nightly` for development, and
+`plugin/branch-<name>` for a developer branch. Each published plugin has a `golf.json` naming its
+golf build. The marketplace also has a Codex manifest at `.agents/plugins/marketplace.json`. To
+switch channels, remove the old plugin, select the new marketplace branch, install its plugin, then
+choose whether to install the golf named in its `golf.json`. Auto-update is off by default; update
+the marketplace manually to get a newer build. See the
+[published README](release/golf-live-README.md) for installation steps.
+
+Each change to the plugin raises its version: `bargo chores` raises the patch number in
+`plugin.json` whenever the plugin's files change (`plugins/plugin_version.py`, with the hash it
+recorded in `plugins/design-once.lock.json`), and `bargo chores --check` in CI fails if it was not
+run.
+
+`bargo chores`, CI, and the marketplace publisher check the generated files with pinned Codex and
+Claude CLI versions. The check renders full, nightly, and branch releases from the source plugin.
+Codex must discover the plugin and its release version. Claude checks the marketplace and plugin
+manifests. Both clients must reject deliberately malformed marketplace fields.
+
+To run this check alone:
+
+```sh
+buck2 run oss//golf_live/release:check-marketplaces
+```
+
+The check needs Node.js and npm, which the dev shell supplies. npm downloads the pinned clients into
+its cache on first use. The clients use temporary configuration directories and need no account
+login. `release/check_marketplaces.py` holds the version pins. Update these pins to check
+compatibility with newer clients. The check covers the
+[Codex marketplace format](https://developers.openai.com/plugins/build/plugins#marketplace-metadata)
+and uses [Claude's manifest validator](https://code.claude.com/docs/en/plugins/create-marketplace).
+
+## Release wheels
+
+`oss//golf_live:wheels` produces a launcher and two platform wheels for GitHub releases, and two
+self-contained `design-once` wheels for PyPI: Linux x86_64 with glibc 2.34 or later, and Windows
+x64. Both layouts require Python 3.11 or later. The self-contained wheels include their own
+launcher, executable and Python worker; the GitHub launcher selects a platform wheel through
+dependency markers. The live viewer ships matching optimized WASM, JS glue, worker, base64 fallback
+and licences.
+
+Build the release artifacts, then validate their layout and installation:
+
+```sh
+buck2 build -m release oss//golf_live:wheels
+buck2 test oss//golf_live/tests:test-wheel-layout oss//golf_live/tests:test-installed-wheel
+buck2 test oss//build/windows:golf-live-installed-wheel-wine oss//build/windows:golf-live-installed-wheel-current-python-wine
+buck2 test oss//cinema_js:browser_installed_wheel
+```
+
+The installation gates run the exact wheel bytes on minimum and current Python, then test normal
+platform dependency selection using the local launcher. Native checks exercise the CLI, restoration,
+overlaps and installed review/spin preparation outside the checkout, including paths with spaces.
+The browser gate uses only those installed files and verifies their hashes, forced base64 fallback
+and lazy loading. It is `cinema_local` and must be run locally. The Windows gate requires Wine and
+carries the `wine` label; its CI job runs it separately.
+
+PyPI releases go to one project, `design-once`, with two wheels per version:
+`design_once-<version>-cp311-abi3-manylinux_2_34_x86_64.whl` and
+`design_once-<version>-cp311-abi3-win_amd64.whl`. GitHub releases keep the launcher and two platform
+wheels alongside the self-contained pair. GitHub releases in `designonce/golf-live`:
+
+| Release                | What                                                                                             |
+| ---------------------- | ------------------------------------------------------------------------------------------------ |
+| `v<version>.dev<time>` | One for each merge to main whose checks pass; retained unchanged. Five wheels and `release.json` |
+| `nightly`              | `nightly.txt` and `nightly.json`, naming the newest of those releases                            |
+| `branch-<name>`        | A developer's build of one branch: its wheels (and the build before), `<tag>.txt`, `<tag>.json`  |
+
+A build's version is `golf_live.version` with `.dev` and the UTC publish time, such as
+`0.2.0.dev20261127031500`, so every publish has new wheel names. `release.json` and the `.json`
+indexes give the version, the build id for each platform and the commit it was built from; the
+release title names them too. The moving `.json` pointers include `install`, an exact-version
+command using the channel's simple index, and `install_fallback`, the exact backup launcher command.
+The matching `.txt` contains the complete `install` command and one newline, not a wheel URL. For
+example, read `https://github.com/designonce/golf-live/releases/download/nightly/nightly.txt` and
+run that command. GitHub Pages hosts each channel's simple index, as HTML only, at
+`https://designonce.github.io/golf-live/nightly/simple/` and
+`https://designonce.github.io/golf-live/branch-<name>/simple/`. Its project pages link to the wheels
+in the GitHub releases, with their hashes.
+
+For a manual moving-channel install, fetch the requested `<tag>.json` and `<tag>.txt` from
+`https://github.com/designonce/golf-live/releases/download/<tag>/` with `curl -fsSL` or PowerShell
+`irm`. Check that the JSON's `tag` matches the requested channel, and that the `.txt` command
+matches its `install` and exact `version`. Run that command directly, not through `eval`,
+`Invoke-Expression` or another install wrapper. The JSON's `install_fallback` names the exact GitHub
+launcher backup. Use it only when the Pages index is unreachable because of DNS, a connection
+failure or an explicit block; stop without fallback on a reachable 404, missing version,
+incompatible wheel, bad hash or invalid metadata. Full has no fallback.
+
+### npm packages
+
+The same optimized `oss//cinema_js:shipping_dist` build stages two public packages:
+`@design-once/golf-js` contains `golf_js.js`, `golf_js_bg.wasm` and the base64 fallback
+`golf_js_wasm.js`; `@design-once/cinema-js` contains `cinema.js`, `worker.js` and the bundled
+Three.js licence, **not** the kernel. Both include the Golf licences, and golf-js the licences of
+the third-party crates in its WebAssembly, `THIRD_PARTY_LICENSES.txt`. Full releases use the same
+final version as the PyPI wheels and the `latest` npm dist-tag. Merges to main use the wheel's
+`x.y.z.dev<UTC time>` version as npm `x.y.z-dev.<UTC time>`, with the `nightly` dist-tag. Branch
+releases are not published to npm. Exact-version jsDelivr URLs include
+`https://cdn.jsdelivr.net/npm/@design-once/cinema-js@0.2.0/cinema.js` and
+`https://cdn.jsdelivr.net/npm/@design-once/golf-js@0.2.0/golf_js.js`; replace `0.2.0` with the
+published version. The viewer loads the matching kernel package at the same version.

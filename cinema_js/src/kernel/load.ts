@@ -1,0 +1,97 @@
+// Copyright (C) 2026 Admix Pty. Ltd.
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Loading STEP and STL files into a model (DESIGN.md §7.2).
+
+import { invalid } from '../core/errors.ts';
+import { instanceName, isTransfer } from '../transfer/read.ts';
+import type { GolfPart } from './golf-types.ts';
+import type { KernelHost } from './host.ts';
+
+const STEP_MAGIC = 'ISO-10303-21';
+
+/** The kind of a model file: STEP by its first bytes, STL by its name. */
+export function fileKind(name: string, bytes: Uint8Array): 'step' | 'stl' | 'transfer' {
+  if (isTransfer(bytes)) {
+    return 'transfer';
+  }
+  const head = new TextDecoder().decode(bytes.subarray(0, 64)).trimStart();
+  if (head.startsWith(STEP_MAGIC)) {
+    // golf reads what it can of a cut-off file, so a file without its last line is refused here.
+    const tail = new TextDecoder().decode(bytes.subarray(Math.max(0, bytes.length - 256)));
+    if (!tail.includes(`END-${STEP_MAGIC}`)) {
+      throw invalid('source', `${name} is cut off: it has no END-${STEP_MAGIC} line`);
+    }
+    return 'step';
+  }
+  if (name.toLowerCase().endsWith('.stl') && bytes.length > 0) {
+    return 'stl';
+  }
+  throw invalid('source', `${name} is not a STEP, STL or transfer file`);
+}
+
+/** The payload of a `load` request. */
+export type LoadPayload = {
+  model: string;
+  name: string;
+  bytes: Uint8Array;
+  /** Transfer change files to apply to a transfer file first, in order. */
+  changes?: Uint8Array[];
+};
+
+/** The visible part names and import warnings. */
+export type LoadResult = { parts: string[]; warnings: string[] };
+
+/** Adds the `load` request to a kernel host. */
+export function registerLoad(host: KernelHost): void {
+  host.register('load', (p) => load(host, p as LoadPayload));
+}
+
+function load(
+  host: KernelHost,
+  { model, name, bytes: given, changes = [] }: LoadPayload,
+): LoadResult {
+  const bytes = changes.reduce(
+    (file, change) => host.golf.apply_transfer_change(file, change),
+    given,
+  );
+  const base = name.replace(/^.*\//, '').replace(/\.[^.]*$/, '');
+  let parts: Array<[string | undefined, GolfPart]>;
+  let warnings: string[] = [];
+  let ids: Array<{ files: string[]; kernel: string[] }> = [];
+  const kind = fileKind(name, bytes);
+  if (kind === 'transfer') {
+    const imported = host.golf.import_transfer(bytes);
+    parts = imported.fork_parts().map((part: GolfPart) => [part.name(), part]);
+    ids = parts.map((_, i) => ({
+      files: imported.file_ids(i),
+      kernel: imported.entity_ids(i).map(String),
+    }));
+    warnings = imported.warnings();
+  } else if (kind === 'step') {
+    const imported = host.golf.import_step(bytes);
+    parts = imported.fork_parts().map((part: GolfPart) => [part.name(), part]);
+    warnings = imported.warnings();
+  } else {
+    parts = [[base, host.golf.import_stl(bytes)]];
+  }
+  if (parts.length === 0) {
+    throw invalid('source', `${name} holds no part`);
+  }
+  // Every part is read before any is shown, so a bad file leaves the model as it was.
+  const names: string[] = [];
+  for (const [own] of parts) {
+    const unique = instanceName(own, names, kind === 'transfer' ? 'part' : base);
+    names.push(unique);
+  }
+  if (kind === 'transfer') host.prepareTransfer(model, names, changes.length > 0);
+  for (const [index, [, part]] of parts.entries()) {
+    const unique = names[index];
+    const fileIds = ids[index];
+    if (fileIds) {
+      host.setFileIds(model, unique, fileIds.files, fileIds.kernel);
+    }
+    host.showPart(model, unique, part, {}, kind !== 'transfer');
+  }
+  return { parts: names, warnings };
+}

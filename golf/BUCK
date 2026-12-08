@@ -1,0 +1,41 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+load("@oss//build/ainc/build_defs:rust_library.bzl", "rust_library")
+load("@prelude//rust:clippy_configuration.bzl", "clippy_configuration")
+
+# Merges clippy.toml files. The clippy configuration rule runs it only when the toolchain has a
+# clippy.toml of its own.
+python_binary(
+    name = "clippy_toml_merge",
+    main = "clippy_toml_merge.py",
+)
+
+# The clippy configuration of every golf crate (clippy.toml).
+clippy_configuration(
+    name = "clippy",
+    clippy_toml_src = "clippy.toml",
+    toml_merge_tool = ":clippy_toml_merge",
+    visibility = ["oss//golf/..."],
+)
+
+# The public entry point. It only re-exports golf_internal, the same way the `bevy` crate re-exports
+# `bevy_internal`.
+rust_library(
+    name = "golf",
+    description = "An open source CAD kernel: parts with exact geometry, modelling operations, and STEP and Parasolid files.",
+    cargo_publish = True,
+    cargo_keywords = ["cad", "geometry", "brep", "nurbs", "step"],
+    cargo_categories = ["graphics", "mathematics", "science"],
+    examples = ["part_edits"],
+    doctests = True,
+    doc_link_style = "static",
+    unittest = False,  # bargo: no unit tests
+    clippy_configuration = "oss//golf:clippy",
+    srcs = glob(["src/**/*.rs"]),
+    edition = "2024",
+    deps = [
+        "oss//golf/crates/golf_internal:golf_internal",
+    ],
+    visibility = ["PUBLIC"],
+)

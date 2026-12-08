@@ -1,0 +1,579 @@
+// Copyright (C) 2026 Admix Pty. Ltd.
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { FakeRenderer } from '../../src/api/fake-renderer.ts';
+import { type Instance, Model } from '../../src/api/model.ts';
+import type { SectionDraw } from '../../src/api/port.ts';
+import {
+  applyDisplay,
+  applyModelDisplay,
+  applyRender,
+  cuts,
+  type DisplayRecord,
+  drawRender,
+} from '../../src/api/render-request.ts';
+import { Session } from '../../src/api/session.ts';
+import { createViewer } from '../../src/api/viewer.ts';
+import { cameraState } from '../../src/core/camera.ts';
+import { ViewerError } from '../../src/core/errors.ts';
+import { look } from '../../src/core/look.ts';
+import { directTransport } from '../../src/kernel/client.ts';
+import { createKernel } from '../../src/kernel/kernel.ts';
+import { dataModuleLoader } from '../../src/kernel/module-loader.ts';
+import { golf } from './golf.ts';
+
+const make = () => {
+  const session = new Session(async (s) => {
+    s.host = createKernel(golf, 'page', dataModuleLoader);
+    return directTransport(s.host);
+  }, 'page');
+  const renderer = new FakeRenderer();
+  const viewer = createViewer(
+    {} as HTMLElement,
+    { kernel: 'page' },
+    { session, port: () => renderer },
+  );
+  return { viewer, renderer };
+};
+
+test('applyModelDisplay applies a model display', async () => {
+  const { viewer } = make();
+  await viewer.show(golf.Part.cuboid(10, 10, 10), 'plate');
+  await viewer.show(golf.Part.cuboid(10, 10, 10), 'cap');
+  const display: DisplayRecord = {
+    parts: [
+      { name: 'plate', faint: true, hidden: false, highlight: [] },
+      { name: 'cap', faint: false, hidden: true, highlight: [] },
+    ],
+    view: null,
+    section: [],
+    section_ghost: false,
+    show_hidden_edges: false,
+    frame: [],
+    frame_box: null,
+  };
+  const model = new Model(viewer, viewer.shown.name, display);
+  assert.notEqual(applyModelDisplay(viewer, model), null);
+  assert.equal(
+    (viewer.shown.find('plate')?.style() as { opacity: number }).opacity,
+    look.faintOpacity,
+  );
+  assert.equal((viewer.shown.find('cap')?.style() as { visible: boolean }).visible, false);
+});
+
+test('applyDisplay restyles once for many styled parts', async () => {
+  const { viewer } = make();
+  for (const name of ['a', 'b', 'c']) {
+    await viewer.show(golf.Part.cuboid(10, 10, 10), name);
+  }
+  const original = viewer.restyle.bind(viewer);
+  let calls = 0;
+  viewer.restyle = (...args) => {
+    calls += 1;
+    original(...args);
+  };
+  const scene = applyDisplay(viewer, viewer.shown, {
+    parts: [
+      { name: 'a', faint: true, hidden: false, highlight: ['Face(1v1)'] },
+      { name: 'b', faint: false, hidden: true, highlight: [] },
+      { name: 'c', faint: true, hidden: false, highlight: ['Face(1v1)'] },
+    ],
+    view: null,
+    section: [],
+    section_ghost: false,
+    show_hidden_edges: false,
+    frame: [],
+    frame_box: null,
+  });
+  assert.equal(calls, 1);
+  assert.equal((viewer.shown.find('a')?.style() as { opacity: number }).opacity, look.faintOpacity);
+  assert.equal((viewer.shown.find('b')?.style() as { visible: boolean }).visible, false);
+  assert.equal(
+    (viewer.shown.find('c') as Instance).faces('Face(1v1)').style()?.color,
+    look.highlight,
+  );
+  scene.clear();
+  assert.equal(calls, 2);
+});
+
+test('sparse display styles keep unstyled parts visible and highlights with their owner', async () => {
+  const { viewer } = make();
+  await viewer.show(golf.Part.cuboid(10, 10, 10), 'a');
+  await viewer.show(golf.Part.cuboid(10, 10, 10), 'b');
+  const a = viewer.shown.find('a') as Instance;
+  const b = viewer.shown.find('b') as Instance;
+  const display: DisplayRecord = {
+    parts: [],
+    view: null,
+    section: [],
+    section_ghost: false,
+    show_hidden_edges: false,
+    frame: [],
+    frame_box: null,
+  };
+  let scene = applyDisplay(viewer, viewer.shown, display);
+  assert.deepEqual(
+    scene.visible.map((part) => part.name),
+    ['a', 'b'],
+  );
+  scene.clear();
+  display.parts = [{ name: 'a', faint: false, hidden: false, highlight: ['Face(1v1)'] }];
+  scene = applyDisplay(viewer, viewer.shown, display);
+  assert.deepEqual(
+    scene.visible.map((part) => part.name),
+    ['a', 'b'],
+  );
+  assert.equal(a.faces('Face(1v1)').style()?.color, look.highlight);
+  assert.notEqual(b.faces('Face(1v1)').style()?.color, look.highlight);
+  scene.clear();
+  display.parts.push({ name: 'b', faint: true, hidden: false, highlight: [] });
+  scene = applyDisplay(viewer, viewer.shown, display);
+  assert.notEqual(b.faces('Face(1v1)').style()?.color, look.highlight);
+  scene.clear();
+  display.parts[1].highlight = ['Face(1v1)'];
+  scene = applyDisplay(viewer, viewer.shown, display);
+  assert.equal(a.faces('Face(1v1)').style()?.color, look.highlight);
+  assert.equal(b.faces('Face(1v1)').style()?.color, look.highlight);
+  scene.clear();
+  assert.notEqual(a.faces('Face(1v1)').style()?.color, look.highlight);
+});
+
+test('display applies named and vector cameras with framing, even without a new view', async () => {
+  const { viewer } = make();
+  await viewer.show(golf.Part.cuboid(10, 10, 10), 'cube');
+  for (const view of ['top', [1, 0, 0], null] as const) {
+    const display: DisplayRecord = {
+      parts: [],
+      view: view === null || typeof view === 'string' ? view : [...view],
+      section: [],
+      section_ghost: false,
+      show_hidden_edges: false,
+      frame: [],
+      frame_box: [100, 100, 100, 101, 101, 101],
+    };
+    const direction = viewer.camera.direction;
+    const scene = applyDisplay(viewer, viewer.shown, display);
+    assert.deepEqual(cameraState(viewer.camera), cameraState(scene.camera(view ?? direction)));
+    assert.deepEqual(viewer.camera.target.toArray(), [100.5, 100.5, 100.5]);
+    scene.clear();
+  }
+});
+
+test('display frames named parts without selecting only those parts', async () => {
+  const { viewer } = make();
+  await viewer.show(golf.Part.cuboid(10, 10, 10), 'near');
+  await viewer.show(golf.Part.cuboid(10, 10, 10, golf.Location.translation(20, 0, 0)), 'far');
+  const scene = applyDisplay(viewer, viewer.shown, {
+    parts: [],
+    view: null,
+    section: [],
+    section_ghost: false,
+    show_hidden_edges: false,
+    frame: ['far'],
+    frame_box: null,
+  });
+  assert.deepEqual(
+    scene.visible.map((part) => part.name),
+    ['near', 'far'],
+  );
+  assert.deepEqual(viewer.camera.target.toArray(), [20, 0, 0]);
+});
+
+test('a styled run transfer loads and applies its sparse styles without loading the kernel', async () => {
+  const run = new golf.Run();
+  run.show(golf.Part.cuboid(10, 10, 10), 'a', undefined, undefined, undefined, false, false, [
+    'Face(1v1)',
+  ]);
+  run.show(golf.Part.cuboid(10, 10, 10), 'b', undefined, undefined, undefined, true);
+  run.show(golf.Part.cuboid(10, 10, 10), 'c');
+  run.set_display(JSON.stringify({ view: [1, 0, 0], frame_box: [100, 100, 100, 101, 101, 101] }));
+  const reply = new golf.Session().check_run(run, undefined);
+  const output = reply.outputs().find((file) => file.name() === 'model.golf-transfer');
+  assert.ok(output);
+  const session = new Session(async () => {
+    throw new Error('kernel loading unavailable');
+  }, 'worker');
+  const viewer = createViewer(
+    {} as HTMLElement,
+    { kernel: 'worker' },
+    { session, port: () => new FakeRenderer() },
+  );
+  // No page kernel is installed; transfer viewing must not call pageGolf either.
+  const model = await viewer.load(output.bytes());
+  const scene = applyModelDisplay(viewer, model);
+  assert.deepEqual(
+    scene?.visible.map((part) => part.name),
+    ['a', 'b', 'c'],
+  );
+  assert.equal((model.find('a') as Instance).faces('Face(1v1)').style()?.color, look.highlight);
+  assert.notEqual((model.find('b') as Instance).faces('Face(1v1)').style()?.color, look.highlight);
+  assert.equal((model.find('b')?.style() as { opacity: number }).opacity, look.faintOpacity);
+  assert.deepEqual(viewer.camera.target.toArray(), [100.5, 100.5, 100.5]);
+  assert.deepEqual(viewer.camera.direction, [1, 0, 0]);
+});
+
+test('applyDisplay sets the section', async () => {
+  const { viewer, renderer } = make();
+  applyDisplay(viewer, viewer.shown, {
+    parts: [],
+    view: null,
+    section: [[0, 0, 1, 4]],
+    section_ghost: false,
+    show_hidden_edges: false,
+    frame: [],
+    frame_box: null,
+  });
+  assert.deepEqual(sectionPlanes(renderer), [[0, 0, 1, 4]]);
+});
+
+test('applyDisplay draws every plane as one capped, outlined section view, with its ghost', async () => {
+  const { viewer, renderer } = make();
+  const scene = applyDisplay(viewer, viewer.shown, {
+    parts: [],
+    view: null,
+    section: [
+      [2, 0, 0, 4],
+      [0, 1, 0, 3],
+    ],
+    section_ghost: true,
+    show_hidden_edges: false,
+    frame: [],
+    frame_box: null,
+  });
+  const draws = renderer.of('setSections').at(-1)?.[0] as SectionDraw[];
+  assert.deepEqual(
+    draws.map((d) => [d.plane, d.models, d.cap, d.outline, d.union, d.ghost]),
+    [
+      [[1, 0, 0, 2], [viewer.shown.name], look.sectionFill, OUTLINE, true, true],
+      [[0, 1, 0, 3], [viewer.shown.name], look.sectionFill, OUTLINE, true, true],
+    ],
+  );
+  scene.clear();
+  assert.deepEqual(sectionPlanes(renderer), []);
+});
+
+const OUTLINE = { color: look.sectionEdge, width: look.sectionEdgeWidth };
+
+test('a render request takes at most three valid section planes', async () => {
+  const { viewer } = make();
+  const plane = [0, 0, 1, 0];
+  for (const section of [[plane, plane, plane, plane], [[0, 0, 0, 1]], [[0, 0, 1]]]) {
+    assert.throws(() => applyRender(viewer, viewer.shown, { section }), ViewerError);
+  }
+});
+
+test('the section view keeps what any plane keeps: it cuts a box only below all planes', () => {
+  const box = {
+    min: [0, 0, 0] as [number, number, number],
+    max: [10, 10, 10] as [number, number, number],
+  };
+  // One plane through the box cuts it; one at its face or past it does not.
+  assert.equal(cuts([[0, 0, 1, 5]], box), true);
+  assert.equal(cuts([[0, 0, 1, 0]], box), false);
+  assert.equal(cuts([[0, 0, -1, -10]], box), false);
+  // Two planes cut away only what is below both: a quarter here, and nothing when one keeps all.
+  assert.equal(
+    cuts(
+      [
+        [1, 0, 0, 5],
+        [0, 1, 0, 5],
+      ],
+      box,
+    ),
+    true,
+  );
+  assert.equal(
+    cuts(
+      [
+        [1, 0, 0, 5],
+        [0, 1, 0, -1],
+      ],
+      box,
+    ),
+    false,
+  );
+  // A slab cut away through the middle, which holds no corner of the box, and one past it.
+  assert.equal(
+    cuts(
+      [
+        [0, 0, 1, 6],
+        [0, 0, -1, -4],
+      ],
+      box,
+    ),
+    true,
+  );
+  assert.equal(
+    cuts(
+      [
+        [0, 0, 1, 14],
+        [0, 0, -1, -12],
+      ],
+      box,
+    ),
+    false,
+  );
+});
+
+test('a part a section view cuts is not made faint by its highlighted faces', async () => {
+  const { viewer } = make();
+  await viewer.show(golf.Part.cuboid(10, 10, 10), 'cut');
+  await viewer.show(golf.Part.cuboid(10, 10, 10, golf.Location.translation(100, 0, 0)), 'whole');
+  const [cut, whole] = ['cut', 'whole'].map((name) => viewer.shown.find(name) as Instance);
+  const { min, max } = cut.bounds();
+  const scene = applyRender(viewer, viewer.shown, {
+    highlight: ['Face(1v1)', 'Face(2v1)'],
+    section: [[1, 0, 0, (min[0] + max[0]) / 2]],
+  });
+  assert.deepEqual(
+    scene.clipped.map((i) => i.name),
+    ['cut'],
+  );
+  assert.equal(cut.style()?.opacity ?? 1, 1);
+  assert.equal(cut.style()?.side, 'double');
+  assert.equal(cut.faces('Face(1v1)').style()?.color, look.highlight);
+  assert.equal(cut.faces('Face(1v1)').style()?.side, 'double');
+  // A part the plane does not reach keeps the highlight rule.
+  assert.equal(whole.style()?.opacity, look.faintOpacity);
+  scene.clear();
+  assert.equal(cut.style()?.side, 'front');
+  assert.equal(cut.faces('Face(1v1)').style()?.side, 'front');
+});
+
+test('a highlighted cube stays solid when two planes remove a slab between its vertices', async () => {
+  const { viewer } = make();
+  await viewer.show(golf.Part.cuboid(1, 1, 1), 'box');
+  const box = viewer.shown.find('box') as Instance;
+  const { min } = box.bounds();
+  const section = [
+    [1, 0, 0, min[0] + 0.75],
+    [-1, 0, 0, -(min[0] + 0.25)],
+  ];
+  const scene = applyRender(viewer, viewer.shown, {
+    section,
+    highlight: ['Face(1v1)'],
+  });
+  assert.deepEqual(
+    scene.clipped.map((part) => part.name),
+    ['box'],
+  );
+  assert.equal(box.style()?.opacity ?? 1, 1);
+  scene.clear();
+  const outside = applyRender(viewer, viewer.shown, {
+    section: [
+      [1, 0, 0, min[0] + 1.75],
+      [-1, 0, 0, -(min[0] + 1.25)],
+    ],
+    highlight: ['Face(1v1)'],
+  });
+  assert.deepEqual(outside.clipped, []);
+  assert.equal(box.style()?.opacity, look.faintOpacity);
+  outside.clear();
+});
+
+test("golf-live's cut list decides which parts a section cuts, not their boxes", async () => {
+  const { viewer } = make();
+  await viewer.show(golf.Part.cuboid(1, 1, 1), 'box');
+  const box = viewer.shown.find('box') as Instance;
+  const { min } = box.bounds();
+  // The plane cuts the box's bounding box; the empty cut list says golf-live's test of the box's
+  // mesh did not, and the list decides.
+  const section = [[1, 0, 0, min[0] + 0.5]];
+  const kept = applyRender(viewer, viewer.shown, { section, cut: [], highlight: ['Face(1v1)'] });
+  assert.deepEqual(kept.clipped, []);
+  assert.equal(box.style()?.opacity, look.faintOpacity);
+  assert.equal(box.faces('Face(1v1)').style()?.side, 'double');
+  kept.clear();
+  const cut = applyRender(viewer, viewer.shown, {
+    section,
+    cut: ['box'],
+    highlight: ['Face(1v1)'],
+  });
+  assert.deepEqual(
+    cut.clipped.map((part) => part.name),
+    ['box'],
+  );
+  assert.equal(box.style()?.opacity ?? 1, 1);
+  cut.clear();
+});
+
+test('drawRender captures each view of a model, then removes the model and its styles', async () => {
+  const run = new golf.Run();
+  run.show(golf.Part.cuboid(10, 10, 10), 'a');
+  run.show(golf.Part.cuboid(10, 10, 10), 'b');
+  const output = new golf.Session()
+    .check_run(run, undefined)
+    .outputs()
+    .find((file) => file.name() === 'model.golf-transfer');
+  assert.ok(output);
+  const session = new Session(async () => {
+    throw new Error('kernel loading unavailable');
+  }, 'worker');
+  const renderer = new FakeRenderer();
+  const viewer = createViewer(
+    {} as HTMLElement,
+    { kernel: 'worker' },
+    { session, port: () => renderer },
+  );
+  const captured: Array<{ hidden: string[]; highlighted: boolean }> = [];
+  const capture = viewer.capture.bind(viewer);
+  viewer.capture = async (options) => {
+    const [model] = viewer.models;
+    const a = model.find('a') as Instance;
+    captured.push({
+      hidden: model.children.filter((part) => part.style()?.visible === false).map((p) => p.name),
+      highlighted: a.faces('Face(1v1)').style()?.color === look.highlight,
+    });
+    return capture(options);
+  };
+  const images = await drawRender(
+    viewer,
+    output.bytes(),
+    { parts: ['a'], highlight: { a: ['Face(1v1)'] }, views: ['top', 'iso'], size: [200, 150] },
+    { theme: 'dark' },
+  );
+  assert.equal(images.length, 2);
+  // Each view draws `a` only, with its face highlighted by part.
+  assert.deepEqual(captured, [
+    { hidden: ['b'], highlighted: true },
+    { hidden: ['b'], highlighted: true },
+  ]);
+  assert.equal(viewer.themeName(), 'dark');
+  assert.deepEqual(viewer.models, []);
+});
+
+test('applyRender styles only the edges a part draws', async () => {
+  const { viewer } = make();
+  await viewer.show(golf.Part.cuboid(10, 10, 10), 'box');
+  const box = viewer.shown.find('box') as Instance;
+  const styled: Array<string | undefined> = [];
+  const applyStyles = viewer.applyStyles.bind(viewer);
+  viewer.applyStyles = (model, entries) => {
+    styled.push(...entries.map((entry) => entry.entity));
+    applyStyles(model, entries);
+  };
+  const [edge] = box.edgeIds;
+  const scene = applyRender(viewer, viewer.shown, { highlight: [edge, 'Edge(999v1)'] });
+  assert.deepEqual(styled, [edge]);
+  assert.equal(box.edges(edge).style()?.color, look.highlight);
+  scene.clear();
+});
+
+test('an explicit frame box uses the projected width and capture aspect', async () => {
+  const { viewer } = make();
+  const scene = applyRender(viewer, viewer.shown, {
+    frame_box: [0, 0, 0, 100, 1, 1],
+    size: [800, 600],
+  });
+  assert.ok(Math.abs(scene.camera('top').height - 83.33333333333333) < 1e-10);
+  assert.ok(Math.abs(scene.camera([0, 0, -1]).height - 83.33333333333333) < 1e-10);
+});
+
+test('a frame box under perspective fits the whole box, as the viewer camera would', async () => {
+  const { viewer } = make();
+  viewer.camera.projection = 'perspective';
+  const scene = applyRender(viewer, viewer.shown, {
+    frame_box: [0, 0, 0, 100, 1, 1],
+    size: [800, 600],
+  });
+  const camera = scene.camera('top');
+  assert.equal(camera.projection, 'perspective');
+  const fitted = viewer.camera.clone().setView('top', { fit: false });
+  fitted.fit({ bounds: () => ({ min: [0, 0, 0], max: [100, 1, 1] }) });
+  assert.deepEqual(cameraState(camera), cameraState(fitted));
+});
+
+test('a named frame fits the projected part rather than its bounding sphere', async () => {
+  const { viewer } = make();
+  await viewer.show(golf.Part.cuboid(100, 1, 1), 'bar');
+  const scene = applyRender(viewer, viewer.shown, { frame: ['bar'], size: [800, 600] });
+  assert.ok(Math.abs(scene.camera('top').height - 83.33333333333333) < 1e-10);
+});
+
+test('applyModelDisplay leaves a model without display unchanged', async () => {
+  const { viewer, renderer } = make();
+  await viewer.show(golf.Part.cuboid(10, 10, 10), 'plate');
+  const model = new Model(viewer, viewer.shown.name);
+  const instance = model.find('plate');
+  const beforeRenderer = { calls: [...renderer.calls], camera: renderer.camera };
+  const beforeStyle = instance?.style();
+
+  assert.equal(applyModelDisplay(viewer, model), null);
+  assert.deepEqual({ calls: renderer.calls, camera: renderer.camera }, beforeRenderer);
+  assert.deepEqual(instance?.style(), beforeStyle);
+});
+
+/** The planes of the sections the viewer last sent to the drawing layer. */
+function sectionPlanes(renderer: FakeRenderer): number[][] {
+  const draws = renderer.of('setSections').at(-1)?.[0] as { plane: number[] }[] | undefined;
+  return (draws ?? []).map((draw) => draw.plane);
+}
+
+test('a part with highlighted faces is drawn faint, with those faces solid on both sides', async () => {
+  const { viewer } = make();
+  await viewer.show(golf.Part.cuboid(10, 10, 10), 'a');
+  await viewer.show(golf.Part.cuboid(10, 10, 10), 'b');
+  await viewer.show(golf.Part.cuboid(10, 10, 10), 'c');
+  const [a, b, c] = ['a', 'b', 'c'].map((name) => viewer.shown.find(name) as Instance);
+  const scene = applyDisplay(viewer, viewer.shown, {
+    parts: [
+      { name: 'a', faint: false, hidden: false, highlight: ['Face(1v1)'], opaque: false },
+      { name: 'b', faint: false, hidden: false, highlight: ['Face(1v1)'], opaque: true },
+      { name: 'c', faint: false, hidden: false, highlight: ['Edge(1v1)'], opaque: false },
+    ],
+    view: null,
+    section: [],
+    section_ghost: false,
+    show_hidden_edges: false,
+    frame: [],
+    frame_box: null,
+  });
+  const face = (i: Instance) => i.faces('Face(1v1)').style() as Record<string, unknown>;
+  // The focused part: faint, its face solid and seen from either side.
+  assert.equal(a.style()?.opacity, look.faintOpacity);
+  assert.deepEqual([face(a).color, face(a).opacity, face(a).side], [look.highlight, 1, 'double']);
+  // `opaque` keeps the part solid, and its face front-sided as the part's.
+  assert.equal(b.style()?.opacity, 1);
+  assert.deepEqual([face(b).color, face(b).side], [look.highlight, 'front']);
+  // An edge alone does not make its part faint.
+  assert.equal(c.style()?.opacity, 1);
+  scene.clear();
+  assert.equal(a.style()?.opacity, 1);
+  assert.equal(face(a).side, 'front');
+});
+
+test("a render request with the script's styles draws them as the live page sends them", async () => {
+  const { viewer } = make();
+  for (const name of ['ghost', 'gone', 'marked', 'solid'])
+    await viewer.show(golf.Part.cuboid(10, 10, 10), name);
+  const [ghost, gone, marked, solid] = ['ghost', 'gone', 'marked', 'solid'].map(
+    (name) => viewer.shown.find(name) as Instance,
+  );
+  // golf-live's resolved request: styles by part name, and highlights by part.
+  const scene = applyRender(
+    viewer,
+    viewer.shown,
+    { faint: ['ghost', 'marked'], hidden: ['gone'], opaque: ['solid'], show_hidden_edges: true },
+    [
+      { name: 'marked', highlight: ['Face(1v1)', 'Edge(1v1)'] },
+      { name: 'solid', highlight: ['Face(1v1)'] },
+    ],
+  );
+  assert.deepEqual(
+    scene.visible.map((part) => part.name),
+    ['ghost', 'marked', 'solid'],
+  );
+  assert.equal(ghost.style()?.opacity, look.faintOpacity);
+  assert.equal(gone.style()?.visible, false);
+  assert.equal(marked.style()?.opacity, look.faintOpacity);
+  const face = (i: Instance) => i.faces('Face(1v1)').style() as Record<string, unknown>;
+  assert.deepEqual([face(marked).color, face(marked).side], [look.highlight, 'double']);
+  assert.equal(marked.edges('Edge(1v1)').style()?.color, look.highlight);
+  assert.equal(solid.style()?.opacity, 1);
+  assert.deepEqual([face(solid).color, face(solid).side], [look.highlight, 'front']);
+  scene.clear();
+  assert.equal(gone.style()?.visible, true);
+  assert.equal(ghost.style()?.opacity, 1);
+});

@@ -1,0 +1,155 @@
+// Copyright (C) 2026 Admix Pty. Ltd.
+// SPDX-License-Identifier: MIT OR Apache-2.0
+import { REPORT_THEMES } from './report-theme.ts';
+
+const aliases: Record<string, string> = {
+  'control-bg': 'surface',
+  'control-fg': 'text',
+  'control-border': 'border-control',
+  'control-active': 'primary',
+  'status-bg': 'surface',
+};
+export const UI_PROPERTIES = [...Object.keys(REPORT_THEMES.light), ...Object.keys(aliases)]
+  .map((name) => `--golf-${name}`)
+  .concat('color-scheme');
+export function hasReportTheme(element: HTMLElement): boolean {
+  const style = getComputedStyle(element);
+  return !!style.getPropertyValue('--paper').trim() && !!style.getPropertyValue('--primary').trim();
+}
+export function applyUiTheme(
+  element: HTMLElement,
+  theme: 'light' | 'dark',
+  inherit: boolean,
+): string {
+  const style = getComputedStyle(element);
+  const values = Object.fromEntries(
+    Object.entries(REPORT_THEMES[theme]).map(([key, fallback]) => [
+      key,
+      inherit ? style.getPropertyValue(`--${key}`).trim() || fallback : fallback,
+    ]),
+  );
+  for (const [key, value] of Object.entries(values))
+    element.style.setProperty(`--golf-${key}`, value);
+  for (const [key, value] of Object.entries(aliases))
+    element.style.setProperty(`--golf-${key}`, `var(--golf-${value})`);
+  element.style.colorScheme = inherit ? style.colorScheme : theme;
+  return values.viewer;
+}
+export function uiToken(element: HTMLElement, name: string): string {
+  return getComputedStyle(element).getPropertyValue(`--golf-${name}`).trim();
+}
+
+const styles = /* css */ `
+.golf-viewer-ui .golf-ui-button {
+  box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;gap:6px;
+  min-height:34px;padding:6px 10px;border:1.5px solid var(--golf-control-border);border-radius:0;
+  background:var(--golf-control-bg);color:var(--golf-control-fg);box-shadow:var(--golf-shadow-sm);
+  font:500 12px/1.2 var(--golf-font-display);font-style:normal;text-transform:none;letter-spacing:0;
+  cursor:pointer;touch-action:manipulation;
+}
+.golf-viewer-ui .golf-ui-button:hover {background:var(--golf-surface-hover);border-color:var(--golf-ink)}
+.golf-viewer-ui .golf-ui-button[aria-pressed="true"] {background:var(--golf-control-active);border-color:var(--golf-primary);color:var(--golf-on-primary)}
+.golf-viewer-ui .golf-ui-button:focus-visible,.golf-viewer-ui .golf-inspection-row:focus-visible {
+  outline:2px solid var(--golf-primary);outline-offset:2px;
+}
+.golf-viewer-ui .golf-ui-button:disabled {cursor:default;opacity:.6;box-shadow:none}
+.golf-viewer-ui .golf-ui-button svg {display:block;flex:none;width:20px;height:20px;pointer-events:none}
+.golf-viewer-ui .golf-ruler {position:absolute;right:12px;top:12px;width:26px;height:26px;padding:3px;pointer-events:auto}
+.golf-viewer-ui .golf-cube-action,.golf-viewer-ui .golf-cube-tool {
+  position:absolute;width:26px;height:26px;min-height:26px;min-width:0;padding:3px;border:0;background:transparent;
+  box-shadow:none;color:var(--golf-text);pointer-events:auto;
+}
+.golf-viewer-ui .golf-cube-action:hover {background:var(--golf-surface-hover)}
+.golf-viewer-ui .golf-cube-home {left:147px;top:23px;width:38px;height:38px;padding:2px}
+.golf-viewer-ui .golf-cube-home svg {width:34px;height:34px;transform:scale(.8);transform-origin:center}
+.golf-viewer-ui .golf-cube-roll-left {left:86px;top:0;width:62px;height:35px}
+.golf-viewer-ui .golf-cube-roll-right {left:173px;top:60px;width:35px;height:62px}
+.golf-viewer-ui .golf-cube-roll {padding:0;pointer-events:none}
+.golf-viewer-ui .golf-cube-roll svg {width:100%;height:100%;overflow:visible;pointer-events:none}
+.golf-viewer-ui .golf-cube-roll .golf-roll-hit {pointer-events:all}
+.golf-viewer-ui .golf-cube-roll .golf-roll-shape {pointer-events:none;transform:scale(.8);transform-box:fill-box;transform-origin:center}
+.golf-viewer-ui .golf-cube-roll:hover {background:transparent;color:var(--golf-primary)}
+.golf-viewer-ui .golf-cube-roll:focus-visible {outline:0;color:var(--golf-primary)}
+.golf-viewer-ui .golf-cube-roll:focus-visible .golf-roll-shape {stroke:var(--golf-primary);stroke-width:2}
+.golf-viewer-ui .golf-cube-toolbar {position:absolute;inset:0;width:208px;height:208px;overflow:visible;pointer-events:none}
+.golf-viewer-ui .golf-cube-toolbar path {fill:var(--golf-surface);stroke:var(--golf-border-panel);stroke-width:1;pointer-events:auto;cursor:pointer}
+.golf-viewer-ui .golf-cube-toolbar path:hover {fill:var(--golf-surface-hover)}
+.golf-viewer-ui .golf-cube-toolbar path[data-active="true"] {fill:var(--golf-selection);stroke:var(--golf-primary)}
+.golf-viewer-ui .golf-cube-tool:hover {background:transparent;color:var(--golf-primary)}
+.golf-viewer-ui .golf-cube-tool[aria-pressed="true"] {background:transparent;color:var(--golf-primary)}
+.golf-viewer-ui .golf-measurement-status {
+  position:absolute;left:12px;bottom:42px;max-width:calc(100% - 24px);box-sizing:border-box;
+  padding:8px 10px;border:1px solid var(--golf-ink);border-left:3px solid var(--golf-primary);
+  background:var(--golf-status-bg);color:var(--golf-text-muted);box-shadow:var(--golf-shadow-sm);
+  font:11px/1.5 var(--golf-font-mono);font-style:normal;
+  pointer-events:auto;user-select:text;
+}
+.golf-viewer-ui .golf-inspection {
+  position:absolute;z-index:3;width:330px;max-width:calc(100% - 16px);max-height:max(140px,calc(100% - 240px));
+  overflow:hidden;flex-direction:column;box-sizing:border-box;border:1.5px solid var(--golf-ink);border-radius:0;
+  background:color-mix(in srgb,var(--golf-surface) 96%,transparent);color:var(--golf-text);
+  box-shadow:var(--golf-shadow);font:10px/1.5 var(--golf-font-display);font-style:normal;pointer-events:auto;
+}
+.golf-viewer-ui .golf-inspection-header {
+  flex-shrink:0;display:flex;align-items:center;gap:0;padding:0;border-bottom:1px solid var(--golf-ink);
+  background:var(--golf-surface-raised);cursor:move;touch-action:none;
+}
+.golf-viewer-ui .golf-inspection-title {flex:1;min-width:0;padding:0 7px;font:600 10px/1.2 var(--golf-font-display);letter-spacing:-.02em}
+.golf-viewer-ui .golf-inspection-header .golf-ui-button {font-size:10px;box-shadow:none;min-width:22px;min-height:22px;padding:0 5px;border:0;border-left:1px solid var(--golf-border-panel);background:transparent;align-self:stretch}
+.golf-viewer-ui .golf-inspection-icon {width:22px;padding:0}
+.golf-viewer-ui .golf-inspection-content {padding:0 6px 4px;overflow:auto;min-height:0;scrollbar-color:var(--golf-border-control) var(--golf-surface);scrollbar-width:thin}
+.golf-viewer-ui .golf-inspection-section {font:600 8.5px/1.3 var(--golf-font-mono);text-transform:uppercase;letter-spacing:.03em;margin:5px 0 0;padding:2px 3px;border-bottom:1px solid var(--golf-border-panel);color:var(--golf-text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.golf-viewer-ui .golf-inspection-row {
+  display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:6px;width:100%;min-height:22px;
+  box-sizing:border-box;margin:0;padding:2px 4px;border:0;border-bottom:1px solid var(--golf-border-row);border-left:3px solid transparent;
+  border-radius:0;background:transparent;color:var(--golf-text);text-align:left;cursor:pointer;
+  font:10px/1.3 var(--golf-font-display);text-transform:none;letter-spacing:0;box-shadow:none;
+}
+.golf-viewer-ui .golf-inspection-row > span {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.golf-viewer-ui .golf-inspection-row:hover,.golf-viewer-ui .golf-inspection-row[data-preview="true"] {background:var(--golf-surface-hover)}
+.golf-viewer-ui .golf-inspection-row[aria-pressed="true"] {background:var(--golf-selection);border-left-color:var(--golf-primary);color:var(--golf-primary)}
+.golf-viewer-ui .golf-inspection-row:disabled {cursor:default;color:var(--golf-text-muted)}
+.golf-viewer-ui .golf-inspection-entry {display:flex;align-items:stretch;border-bottom:1px solid var(--golf-border-row)}
+.golf-viewer-ui .golf-inspection-entry .golf-inspection-row {flex:1;min-width:0;border-bottom:0;gap:4px;padding-right:3px}
+.golf-viewer-ui .golf-inspection-components {
+  flex:none;display:flex;align-items:center;min-height:22px;border:0;border-radius:0;padding:2px 4px;background:transparent;color:var(--golf-text-muted);
+  font:500 10px/1.4 var(--golf-font-mono);font-variant-numeric:tabular-nums;box-shadow:none;white-space:pre;
+}
+.golf-viewer-ui .golf-inspection-value {white-space:nowrap;font:500 10px/1.4 var(--golf-font-mono);font-variant-numeric:tabular-nums}
+.golf-viewer-ui .golf-inspection-note {font:10px/1.5 var(--golf-font-mono);color:var(--golf-text-muted);padding:8px 0;border-top:1px solid var(--golf-border-row)}
+.golf-viewer-ui .golf-dimension-label {font:500 12px var(--golf-font-mono);fill:var(--golf-annotation);stroke:var(--golf-surface);stroke-width:3;paint-order:stroke}
+.golf-viewer-ui .golf-parts-list {position:absolute;left:12px;bottom:12px;max-height:45%;max-width:220px;overflow:auto;padding:10px 14px;background:var(--golf-surface);color:var(--golf-text);border:1px solid var(--golf-border-panel);font:12px var(--golf-font-display);pointer-events:auto}
+.golf-viewer-ui .golf-parts-list ul {margin:8px 0 0;padding-left:18px}
+.golf-viewer-ui .golf-parts-list li {margin:3px 0}
+.golf-viewer-ui div.golf-dimension-label {font:500 12px var(--golf-font-mono);padding:2px 4px;background:var(--golf-surface);border:1px solid var(--golf-border-panel);color:var(--golf-annotation)}
+.golf-viewer-ui .golf-pivot {border-color:var(--golf-annotation);background:var(--golf-selection);box-shadow:0 0 0 1px var(--golf-ink)}
+.golf-viewer-ui .golf-annotation-window {position:absolute;pointer-events:auto;box-sizing:border-box;width:220px;max-width:100%;max-height:100%;display:flex;flex-direction:column;color:var(--golf-text);background:color-mix(in srgb,var(--golf-surface) 94%,transparent);border:1px solid var(--golf-ink);border-left:3px solid var(--golf-annotation);box-shadow:var(--golf-shadow-sm);font:12px/1.5 var(--golf-font-display)}
+.golf-viewer-ui .golf-annotation-window[hidden] {display:none}
+.golf-viewer-ui .golf-annotation-window-header {display:flex;align-items:center;gap:8px;padding:4px 8px;border-bottom:1px solid var(--golf-border-row);cursor:move;touch-action:none;user-select:none}
+.golf-viewer-ui .golf-annotation-window-header strong {flex:1;min-width:0;font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.golf-viewer-ui .golf-annotation-actions {display:flex;align-items:center;flex:none;gap:2px}
+.golf-viewer-ui .golf-annotation-action {appearance:none;box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;flex:0 0 24px;width:24px;height:24px;min-width:24px;min-height:24px;max-height:24px;margin:0;padding:3px;border:0;border-radius:0;background:transparent;color:inherit;box-shadow:none;line-height:1;text-transform:none;letter-spacing:0;cursor:pointer;touch-action:manipulation}
+.golf-viewer-ui .golf-annotation-action svg {display:block;width:18px;height:18px;flex:none;pointer-events:none}
+.golf-viewer-ui .golf-annotation-action:hover {background:var(--golf-surface-hover)}
+.golf-viewer-ui .golf-annotation-action:focus-visible {outline:2px solid var(--golf-primary);outline-offset:-2px}
+.golf-viewer-ui .golf-annotation-action:disabled {opacity:.35;cursor:default}
+.golf-viewer-ui .golf-annotation-counter {white-space:nowrap;font:10px var(--golf-font-mono);padding:0 4px}
+
+.golf-viewer-ui .golf-annotation-window-content {overflow:auto;padding:8px;min-height:0}
+.golf-viewer-ui .golf-annotation-window-content[hidden] {display:none}
+.golf-viewer-ui .golf-annotation-window-header:focus-visible {outline:2px solid var(--golf-primary);outline-offset:-2px}
+:where(.golf-viewer-ui .golf-annotation) {
+  padding:3px 8px;border:1px solid var(--golf-ink);border-left:3px solid var(--golf-annotation);border-radius:0;
+  color:var(--golf-text);background:var(--golf-surface);white-space:nowrap;font:12px/1.5 var(--golf-font-mono);box-shadow:var(--golf-shadow-sm);
+}
+`;
+export function installUiStyles(element: HTMLElement): void {
+  const document = element.ownerDocument,
+    root = element.getRootNode() as Document | ShadowRoot;
+  const host = 'host' in root ? root : document.head;
+  if (host.querySelector('style[data-golf-ui]')) return;
+  const style = document.createElement('style');
+  style.dataset.golfUi = '';
+  style.textContent = styles;
+  host.prepend(style);
+}

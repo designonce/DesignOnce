@@ -1,0 +1,15 @@
+# SCH_16004 (Parasolid 16.0) differs from SCH_13006 in LIST, whose fields are in the order SCH_20000
+# embeds and which has no size_of_entry. Files written with 16004 read to their terminator only
+# with it.
+70 LIST; List Header; 1 11 0
+node_id; d; 1 0 0
+list_type; u; 1 0 0
+notransmit; l; 1 0 0
+owner; p; 1 1013 0
+next; p; 1 70 0
+previous; p; 1 70 0
+list_length; d; 1 0 0
+block_length; d; 1 0 0
+finger_index; d; 1 0 0
+finger_block; p; 1 1012 0
+list_block; p; 1 1012 0

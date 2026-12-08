@@ -1,0 +1,49 @@
+# Copyright (C) 2023 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+"""
+Formats the repo
+
+    buck2 bxl oss//build/ainc/tools/fmt.bxl:list_crate_roots -- --target root//... | xargs rustfmt --edition 2024
+
+Paths are printed relative to the project root.
+"""
+
+def list_crate_roots_impl(ctx):
+    nodes = ctx.uquery().kind("^(rust_binary|rust_library|rust_test)$", ctx.cli_args.target)
+
+    if len(nodes) == 0:
+        return
+
+    uniques = {}
+
+    for node in nodes:
+        attrs = node.get_attrs()
+
+        # relative to the project root, not to the target's cell
+        BUCK = ctx.fs.project_rel_path(node.buildfile_path)
+        package = BUCK.removesuffix("BUCK").removesuffix("BUCK.v2")
+        crate_root = attrs.get("crate_root")
+        if not crate_root:
+            srcs = attrs.get("srcs")
+            if len(srcs) == 1:
+                crate_root = srcs[0].short_path
+            else:
+                fail("target {} does not have a crate_root attribute, and len(srcs) > 1".format(node.label))
+        for source, mapped_path in attrs.get("mapped_srcs", {}).items():
+            if mapped_path == crate_root:
+                crate_root = source.short_path
+                break
+        path = package + crate_root
+
+        uniques[path] = True
+
+    for path in uniques.keys():
+        ctx.output.print(path)
+
+list_crate_roots = bxl_main(
+    impl = list_crate_roots_impl,
+    cli_args = {
+        "target": cli_args.target_expr(),
+    },
+)

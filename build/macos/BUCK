@@ -1,0 +1,100 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+load(":cross_test.bzl", "macos_cross_test")
+load(":darling_test.bzl", "darling_test")
+
+# The macOS targets need Apple's macOS SDK, which the Nix dev shell downloads only after the user
+# accepts Apple's SDK licence (ACCEPT_APPLE_SDK_LICENSE=1, see README.md). Without it they require a
+# constraint no platform has, so `//...` skips them instead of failing in analysis.
+constraint_setting(name = "apple_sdk_license")
+
+constraint_value(
+    name = "apple_sdk_license_accepted",
+    constraint_setting = ":apple_sdk_license",
+)
+
+NEEDS_APPLE_SDK = [] if read_root_config("kmart_apple_sdk", "sdk_root", "") else [":apple_sdk_license_accepted"]
+
+rust_binary(
+    name = "hello-x86_64",
+    srcs = ["hello.rs"],
+    crate_root = "hello.rs",
+    edition = "2024",
+    modifiers = ["prelude//os:macos", "prelude//cpu:x86_64"],
+    target_compatible_with = ["config//os/constraints:macos"] + NEEDS_APPLE_SDK,
+)
+
+cxx_binary(
+    name = "sdk-headers-x86_64",
+    srcs = ["sdk_headers.mm"],
+    compiler_flags = ["-std=c++17", "-fobjc-arc", "-Werror=unguarded-availability-new"],
+    linker_flags = ["-lobjc", "-framework", "Foundation", "-framework", "Metal"],
+    modifiers = ["prelude//os:macos", "prelude//cpu:x86_64"],
+    target_compatible_with = ["config//os/constraints:macos"] + NEEDS_APPLE_SDK,
+)
+
+rust_binary(
+    name = "hello-arm64",
+    srcs = ["hello.rs"],
+    crate_root = "hello.rs",
+    edition = "2024",
+    modifiers = ["prelude//os:macos", "prelude//cpu:arm64"],
+    target_compatible_with = ["config//os/constraints:macos"] + NEEDS_APPLE_SDK,
+)
+
+cxx_binary(
+    name = "sdk-headers-arm64",
+    srcs = ["sdk_headers.mm"],
+    compiler_flags = ["-std=c++17", "-fobjc-arc", "-Werror=unguarded-availability-new"],
+    linker_flags = ["-lobjc", "-framework", "Foundation", "-framework", "Metal"],
+    modifiers = ["prelude//os:macos", "prelude//cpu:arm64"],
+    target_compatible_with = ["config//os/constraints:macos"] + NEEDS_APPLE_SDK,
+)
+
+rust_test(
+    name = "hello-unittest",
+    srcs = ["hello.rs"],
+    crate_root = "hello.rs",
+    edition = "2024",
+    target_compatible_with = ["config//os/constraints:macos"] + NEEDS_APPLE_SDK,
+)
+
+python_bootstrap_binary(
+    name = "cross-test-runner",
+    main = "cross_test.py",
+)
+
+macos_cross_test(
+    name = "cross_test",
+    hello_x86_64 = ":hello-x86_64",
+    hello_arm64 = ":hello-arm64",
+    headers_x86_64 = ":sdk-headers-x86_64",
+    headers_arm64 = ":sdk-headers-arm64",
+    hello_arm64_newer = ":hello-arm64",
+    headers_arm64_newer = ":sdk-headers-arm64",
+    target_compatible_with = NEEDS_APPLE_SDK,
+)
+
+python_bootstrap_binary(
+    name = "run-darling",
+    main = "run_darling.py",
+)
+
+python_test(
+    name = "run_darling_test",
+    srcs = ["run_darling.py", "run_darling_test.py"],
+    base_module = "",
+)
+
+darling_test(
+    name = "hello-darling",
+    test = ":hello-x86_64",
+    target_compatible_with = NEEDS_APPLE_SDK,
+)
+
+darling_test(
+    name = "hello-unittest-darling",
+    test = ":hello-unittest",
+    target_compatible_with = NEEDS_APPLE_SDK,
+)

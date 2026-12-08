@@ -1,0 +1,287 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+load("@oss//build/ainc/build_defs:rust_library.bzl", "rust_binary")
+
+rust_binary(
+    name = "assembly-compare-inputs",
+    srcs = ["assembly_compare_inputs.rs"],
+    crate_root = "assembly_compare_inputs.rs",
+    gen_cargo = False,
+    unittest = False,
+    deps = ["oss//golf:golf"],
+)
+
+# The scripts the tests run, including ones that fail on purpose.
+filegroup(
+    name = "scripts",
+    srcs = glob(["scripts/**/*.py"]),
+    visibility = [
+        "oss//golf_live/...",
+    ],
+)
+
+# Ordinary pytest and its dependencies for Linux Python 3.11+. Project tests install them offline.
+_PYTEST_WHEELS = [
+    ("iniconfig-2.1.0", "2c/e1/e6716421ea10d38022b952c159d5161ca1193197fb744506875fbb87ea7b", "9deba5723312380e77435581c6bf4935c94cbfab9b1ed33ef8d238ea168eb760"),
+    ("packaging-25.0", "20/12/38679034af332785aac8774540895e234f4d07f7545804097de4b666afd8", "29572ef2b1f17581046b3a2227d5c611fb25ec70ca1ba8554b24b0e69331a484"),
+    ("pluggy-1.6.0", "54/20/4d324d65cc6d9205fabedc306948156824eb9f0ee1633355a8f7ec5c66bf", "e920276dd6813095e9377c0bc5566d94c932c33b27a3e3945d8389c374dd4746"),
+    ("pygments-2.19.2", "c7/21/705964c7812476f378728bdf590ca4b771ec72385c533964653c68e86bdc", "86540386c03d588bb81d44bc3928634ff26449851e99741617ecb9037ee5ec0b"),
+    ("pytest-8.4.2", "a8/a4/20da314d277121d6534b3a980b29035dcd51e6744bd79075a6ce8fa4eb8d", "872f880de3fc3a5bdc88a11b39c9710c3497a547cfa9320bc3c5e62fbf272e79"),
+]
+
+[
+    http_file(
+        name = name + "-wheel",
+        out = name + "-py3-none-any.whl",
+        urls = ["https://files.pythonhosted.org/packages/" + directory + "/" + name + "-py3-none-any.whl"],
+        sha256 = digest,
+    )
+    for name, directory, digest in _PYTEST_WHEELS
+]
+
+filegroup(
+    name = "pytest-wheels",
+    srcs = {name + "-py3-none-any.whl": ":" + name + "-wheel" for name, _, _digest in _PYTEST_WHEELS},
+)
+
+# Project CLI, local hosting and artifact publication with a real worker.
+sh_test(
+    name = "test-server",
+    test = "check.sh",
+    args = [
+        "$(location oss//golf_live/crates/golf_live:golf-live)",
+        "$(location oss//bindings/python/golf_py:golf_py-linux)",
+        "$(location oss//golf_live/worker:sources)",
+    ],
+    resources = ["test_server.py"],
+    env = {
+        "GOLF_PYTEST_WHEELS": "$(location :pytest-wheels)",
+        "GOLF_WHEEL_PYPI": "$(location :pypi-wheels)",
+        "GOLF_WHEEL_UV": "$(location :uv-linux)/uv",
+        # A distribution, whose worker reports the build: analysis results are reused only there.
+        "GOLF_DIST": "$(location :release-dist)",
+        "GOLF_PARASOLID_FIXTURES": "$(location oss//golf/crates/golf_test_data:parasolid-fixtures)",
+        "GOLF_RUNTIME_INVENTORY": "$(location oss//golf_live/crates/golf_guidance:example-runtime-files.txt)",
+    },
+)
+
+python_test(
+    name = "test-example-prepare",
+    srcs = ["test_example_prepare.py"],
+    env = {
+        "GOLF_EXAMPLE_PREPARE": "$(location oss//golf_live/crates/golf_guidance:example-preparer)/prepare.py",
+        "GOLF_EXAMPLE_REVIEW_HTML": "$(location oss//golf_live/crates/golf_guidance:example-review-index.html)",
+        "GOLF_EXAMPLE_SPIN_HTML": "$(location oss//golf_live/crates/golf_guidance:example-spin-index.html)",
+        "GOLF_EXAMPLE_PAGE_JS": "$(location oss//golf_live/crates/golf_guidance:example-shared-page.js)",
+        "GOLF_RUNTIME_INVENTORY": "$(location oss//golf_live/crates/golf_guidance:example-runtime-files.txt)",
+    },
+)
+
+python_test(
+    name = "test-example-site",
+    srcs = ["test_example_site.py"],
+    env = {
+        "GOLF_EXAMPLE_SITE": "$(location oss//golf_live/crates/golf_guidance:example-site.py)",
+        "GOLF_VERIFY_FEED": "$(location oss//golf_live/crates/golf_guidance:example-verify_feed.py)",
+    },
+)
+
+filegroup(
+    name = "starter-python",
+    srcs = {"golf_py.so": "oss//bindings/python/golf_py:golf_py-linux"},
+)
+
+python_test(
+    name = "test-example-starters",
+    srcs = ["test_example_starters.py"],
+    env = {
+        "GOLF_EXAMPLE_PYTHON": "$(location :starter-python)",
+        "GOLF_EXAMPLE_REVIEW": "$(location oss//golf_live/crates/golf_guidance:example-review-review.py)",
+        "GOLF_EXAMPLE_SPIN": "$(location oss//golf_live/crates/golf_guidance:example-spin-spin.py)",
+    },
+)
+
+platform(
+    name = "example-pages-platform",
+    constraint_values = [
+        "config//os/constraints:linux",
+        "config//cpu/constraints:x86_64",
+        "oss//build/ainc/mode/constraints:release",
+    ],
+)
+
+# Fixed release inputs keep ordinary tests on the exact artifacts published by -m release.
+configured_alias(
+    name = "release-wheels",
+    actual = "oss//golf_live:wheels[split]",
+    platform = ":example-pages-platform",
+    visibility = ["PUBLIC"],
+)
+
+configured_alias(
+    name = "all-wheels",
+    actual = "oss//golf_live:wheels",
+    platform = ":example-pages-platform",
+    visibility = ["PUBLIC"],
+)
+
+configured_alias(
+    name = "pypi-wheels",
+    actual = "oss//golf_live:wheels[pypi]",
+    platform = ":example-pages-platform",
+    visibility = ["PUBLIC"],
+)
+
+configured_alias(
+    name = "served-wheels",
+    actual = "oss//golf_live:wheels[serve]",
+    platform = ":example-pages-platform",
+    visibility = ["PUBLIC"],
+)
+
+http_archive(
+    name = "cpython-linux311",
+    urls = ["https://github.com/astral-sh/python-build-standalone/releases/download/20250807/cpython-3.11.13+20250807-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz"],
+    sha256 = "8603f9326e7d0a96df8f520449a1d6816e8b2392eb31b369f3f8b54ae42ea318",
+    strip_prefix = "python",
+)
+
+configured_alias(
+    name = "release-dist",
+    actual = "oss//golf_live:dist",
+    platform = ":example-pages-platform",
+    visibility = [
+        "oss//golf_live/tests:",
+    ],
+)
+
+python_test(
+    name = "test-dist-build-id",
+    srcs = {
+        "build_id.py": "oss//golf_live:build_id.py",
+        "test_dist_build_id.py": "test_dist_build_id.py",
+    },
+    base_module = "",
+    env = {
+        "GOLF_DIST": "$(location :release-dist)",
+        "GOLF_PROTOCOL_VERSION": "$(location oss//golf_live/crates/golf_live_protocol:protocol_version.txt)",
+    },
+)
+
+python_test(
+    name = "test-wheel-checks",
+    srcs = ["wheel_checks.py", "wheel_checks_test.py"],
+    base_module = "",
+)
+
+python_test(
+    name = "test-launcher",
+    srcs = {"test_launcher.py": "test_launcher.py", "design_once/project_env.py": "oss//golf_live:project-env-source"},
+    base_module = "",
+    env = {"GOLF_BUNDLED_LAUNCHER": "$(location oss//golf_live:bundled-launcher.py)"},
+)
+
+python_test(
+    name = "test-wheel-layout-fixtures",
+    srcs = {
+        "build_id.py": "oss//golf_live:build_id.py",
+        "test_wheel_layout_fixtures.py": "test_wheel_layout_fixtures.py",
+        "wheel.py": "oss//build/ainc/build_defs/python_wheel:wheel.py",
+        "wheel_checks.py": "wheel_checks.py",
+    },
+    base_module = "",
+    deps = ["oss//build/ainc/build_defs/python_wheel:simple-index-lib"],
+)
+
+python_test(
+    name = "test-wheel-layout",
+    srcs = {
+        "build_id.py": "oss//golf_live:build_id.py",
+        "test_wheel_layout.py": "test_wheel_layout.py",
+        "wheel_checks.py": "wheel_checks.py",
+    },
+    base_module = "",
+    env = {
+        "GOLF_PROTOCOL_VERSION": "$(location oss//golf_live/crates/golf_live_protocol:protocol_version.txt)",
+        "GOLF_WHEEL_ALL": "$(location :all-wheels)",
+        "GOLF_WHEEL_CHANNEL": read_root_config("golf_live", "channel", "dev"),
+        "GOLF_WHEEL_ROOT": "$(location :release-wheels)",
+        "GOLF_WHEEL_PYPI": "$(location :pypi-wheels)",
+    },
+)
+
+# Linux additionally exercises uv's tool installer; Wine uses the packaged Python's pip.
+http_archive(
+    name = "uv-linux",
+    urls = ["https://github.com/astral-sh/uv/releases/download/0.9.13/uv-x86_64-unknown-linux-gnu.tar.gz"],
+    sha256 = "c45a44144bf23a2182e143227b4ad0bbe41a2bb7161a637c02e968906af53fd1",
+    strip_prefix = "uv-x86_64-unknown-linux-gnu",
+)
+
+python_test(
+    name = "test-installed-wheel",
+    srcs = ["test_installed_wheel.py", "wheel_checks.py", "make_example_pages.py"],
+    base_module = "",
+    deps = ["oss//build/ainc/build_defs/python_wheel:simple-index-lib"],
+    env = {
+        "GOLF_RUNTIME_FIXTURE": "$(location oss//golf_live:live)",
+        "GOLF_PLUGIN_INSTALLER": "$(location oss//golf_live:wheel-cache-source)",
+        "GOLF_WHEEL_ROOT": "$(location :release-wheels)",
+        "GOLF_WHEEL_SERVE": "$(location :served-wheels)",
+        "GOLF_WHEEL_PYPI": "$(location :pypi-wheels)",
+        "GOLF_WHEEL_PYTHON311": "$(location :cpython-linux311)",
+        "GOLF_WHEEL_UV": "$(location :uv-linux)/uv",
+        "GOLF_WHEEL_TEST_SCRATCH": read_root_config("golf_live_test", "scratch", ""),
+    },
+)
+
+[
+    export_file(name = name, src = source, visibility = ["PUBLIC"])
+    for name, source in [
+        ("installed-wheel.py", "test_installed_wheel.py"),
+        ("wheel-checks.py", "wheel_checks.py"),
+        ("example-pages-helper.py", "make_example_pages.py"),
+    ]
+]
+
+# The copied files are produced only by CLI/init/prepare from an installed release wheel.
+genrule(
+    name = "installed-wheel-pages",
+    # The installed CLI initializes a Git project and serves a loopback wheel index.
+    labels = ["buck2_test_local_exec"],
+    srcs = ["test_installed_wheel.py", "wheel_checks.py", "make_example_pages.py"],
+    out = "pages",
+    cmd = 'cp $(location oss//build/ainc/build_defs/python_wheel:simple-index.py) $SRCDIR/simple_index.py && GOLF_WHEEL_TEST_SCRATCH="{}" GOLF_WHEEL_ROOT=$(location :release-wheels) GOLF_WHEEL_SERVE=$(location :served-wheels) GOLF_WHEEL_PYPI=$(location :pypi-wheels) GOLF_WHEEL_PYTHON311=$(location :cpython-linux311) GOLF_WHEEL_UV=$(location :uv-linux)/uv PYTHONPATH="$SRCDIR:$PWD" python3 $SRCDIR/test_installed_wheel.py --write-pages "$OUT"'.format(read_root_config("golf_live_test", "scratch", "")),
+    default_target_platform = "oss//build/platforms:host",
+    visibility = ["PUBLIC"],
+)
+
+# With no page the user has open, `golf render` draws with Cinema JS in Playwright's headless
+# Chromium: golf live open's kept page, or a one-off browser. It is `cinema_local`, so CI does not
+# run it.
+python_test(
+    name = "test-browser-render",
+    srcs = ["test_browser_render.py"],
+    base_module = "",
+    labels = ["cinema_local"],
+    env = {
+        "GOLF_DIST": "$(location :release-dist)",
+        "GOLF_TEST_CHROMIUM_BROWSERS": read_root_config("cinema", "playwright_browsers", ""),
+        "GOLF_WHEEL_PYPI": "$(location :pypi-wheels)",
+        "GOLF_WHEEL_UV": "$(location :uv-linux)/uv",
+    },
+)
+
+# golf live open runs commands on the worker it holds, with the distribution's build id.
+python_test(
+    name = "test-live-call",
+    srcs = ["test_live_call.py"],
+    base_module = "",
+    env = {
+        "GOLF_COMPARE_INPUTS": "$(location :assembly-compare-inputs)",
+        "GOLF_WHEEL_PYPI": "$(location :pypi-wheels)",
+        "GOLF_WHEEL_UV": "$(location :uv-linux)/uv",
+        "GOLF_DIST": "$(location :release-dist)",
+    },
+)

@@ -1,0 +1,38 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Node driver for wasm_browser_page (browser_test.bzl).
+export_file(
+    name = "browser_test_driver.mjs",
+    src = "browser_test_driver.mjs",
+    visibility = ["PUBLIC"],
+)
+
+# Runs the wasm-bindgen CLI for wasm_bindgen_web.bzl.
+sh_binary(
+    name = "wbg_wrapper",
+    main = "wbg_wrapper.sh",
+    visibility = ["PUBLIC"],
+)
+
+# Reads and checks the sections of a wasm module; oss//cinema_js:shipping_test uses it.
+python_library(
+    name = "wasm_sections",
+    srcs = ["wasm_sections.py"],
+    base_module = "",
+    visibility = ["PUBLIC"],
+)
+
+python_test(
+    name = "wasm_sections_test",
+    srcs = ["test_wasm_sections.py"],
+    base_module = "",
+    deps = [":wasm_sections"],
+)
+
+# Checks that local_gpu_test.bzl's GPU lock is shared across workspaces and temporary directories.
+sh_test(
+    name = "local_gpu_lock_test",
+    test = "test_local_gpu_lock.sh",
+    labels = ["cinema_local"],
+)

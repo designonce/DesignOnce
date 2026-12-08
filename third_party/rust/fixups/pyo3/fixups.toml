@@ -1,0 +1,11 @@
+cargo_env = true
+
+# The build script reads the interpreter config that pyo3-ffi's build script prints as
+# `cargo:PYO3_CONFIG` (`links = "python"`). Buck does not pass `DEP_*` variables between build
+# scripts, so this is that config for the abi3-py311 feature, hex-encoded as pyo3-build-config
+# expects:
+#   implementation=CPython
+#   version=3.11
+#   target_abi=CPython-abi3-3.11
+[buildscript.run.env]
+DEP_PYTHON_PYO3_CONFIG = "696d706c656d656e746174696f6e3d43507974686f6e0a76657273696f6e3d332e31310a7461726765745f6162693d43507974686f6e2d616269332d332e31310a"

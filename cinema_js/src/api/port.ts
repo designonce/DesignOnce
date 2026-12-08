@@ -1,0 +1,152 @@
+// Copyright (C) 2026 Admix Pty. Ltd.
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What the viewer needs from the drawing layer. The browser's is `render/port.ts`; the Node tests
+// use `fake-renderer.ts`.
+
+import type { Camera, CameraState } from '../core/camera.ts';
+import type { InputEvent } from '../core/controls.ts';
+import type { HomeStep } from '../core/home.ts';
+import type { Shape } from '../core/shapes.ts';
+import type { BodyChanges } from '../kernel/mesh.ts';
+import type { BoxFace, Hit, PickInstance, ScreenBox } from '../render/pick.ts';
+import type { SectionDraw } from '../render/sections.ts';
+import type { FaceStyle } from '../render/style-texture.ts';
+import type { RenderStyle } from '../render/variants.ts';
+
+export type { Hit } from '../render/pick.ts';
+export type { SectionDraw } from '../render/sections.ts';
+
+/** The controls the drawing layer draws itself: the ruler and the ground grid. */
+export type ViewerControls = {
+  ruler: boolean;
+  rulerUnit: 'mm' | 'cm' | 'm' | 'in';
+  grid: boolean;
+  upAxis: 'z' | 'y';
+};
+
+/** An instance's edge style. */
+export type EdgeStyle = {
+  strokeWidth?: number;
+  color?: string;
+  visible?: boolean;
+  showThrough?: boolean;
+};
+
+/** Edges drawn in their own colour and width (CSS pixels). */
+export type EdgeGroup = { ids: string[]; color: string; width: number };
+
+/** A move from where the model places an instance. */
+export type Offset = { position: [number, number, number]; rotation: [number, number, number] };
+
+/**
+ * One instance of a body with its styles resolved: the style table's result for the instance and
+ * for each of its faces that has a style of its own.
+ */
+export type InstanceStyle = PickInstance & {
+  face: FaceStyle;
+  edge: EdgeStyle;
+  offset: Offset;
+  /** The ms a change of `offset` is animated over; 0 moves it at once. */
+  duration: number;
+  /** The faces with a style of their own, by face id. */
+  faces: Array<{ id: string; style: FaceStyle }>;
+  /** The edges with a colour or width of their own, a group for each colour and width. */
+  edges: EdgeGroup[];
+  /** How the surface is drawn: blend mode, depth mode, sides, computed look. */
+  render: RenderStyle;
+};
+
+/**
+ * What the view cube asks of the viewer: moves to a view, animated as `motionSmoothing` says (a
+ * roll more quickly), and the home button's steps (`viewer.home()`).
+ */
+export type CubeActions = {
+  move(view: CameraState, kind: 'view' | 'roll'): void;
+  home(): void;
+  homeStep(): HomeStep;
+};
+
+/** Input from the canvas: the controls' input, and clicks, which pick. */
+export type PortInput =
+  | InputEvent
+  | {
+      type: 'click';
+      x: number;
+      y: number;
+      clientX: number;
+      clientY: number;
+      /** Whether Shift was held: a click then adds to the selection or takes from it. */
+      shiftKey?: boolean;
+    };
+
+export interface RenderPort {
+  applyChanges(changes: BodyChanges): void;
+  /**
+   * Places a body's instances and styles them, in the order the tree gives them; each row's
+   * `duration` animates its offset.
+   */
+  setStyles(model: string, body: string, instances: InstanceStyle[]): void;
+  removeBody(model: string, body: string): void;
+  /** Whether every body's edges behind surfaces are drawn too, fainter. */
+  setHiddenEdges?(on: boolean): void;
+  setCamera(state: CameraState): void;
+  setBackground(color: string): void;
+  /** Shows or hides the ruler, in its unit, and the ground grid, on the plane across `upAxis`. */
+  setViewerControls?(options: ViewerControls): void;
+  /** Shows or hides the view cube, which turns `camera` through `actions`. */
+  setViewCube(on: boolean, camera: Camera, actions: CubeActions): void;
+  /** Shows or hides the measure tool on the view cube's arc. */
+  setMeasure(on: boolean): void;
+  /** Shows the current model instances in the shared parts list. */
+  setPartsList?(on: boolean, parts: Array<{ model: string; path: string; name: string }>): void;
+  /** Cuts the view at a plane `[nx, ny, nz, d]`, keeping where `n·p >= d`; `null` shows it whole. */
+  setSection(plane: readonly number[] | null): void;
+  /**
+   * Cuts the models at these sections, each with its own plane, models, cap and drawn plane,
+   * replacing those set before. A drawing layer without it takes `setSection` alone.
+   */
+  setSections?(sections: readonly SectionDraw[]): void;
+  /** Receives the moves of section drag handles: the section's index in `setSections`, its plane. */
+  onSectionMove?(handler: (index: number, plane: number[]) => void): void;
+  /** Hears when the drawing context is lost (`true`) and when it is back and drawn again. */
+  onContext?(handler: (lost: boolean) => void): void;
+  /** Replaces one named group of shapes; null removes it. */
+  setOverlay(name: string, shapes: readonly Shape[] | null): void;
+  /** The colours of the controls drawn over the canvas. */
+  setTheme(theme: 'light' | 'dark'): void;
+  /** Receives a theme the controls ask for, such as the view cube's dark mode button. */
+  onThemeRequest(handler: (theme: 'light' | 'dark') => void): void;
+  /** How the measurement tool asks the kernel for golf's inspection report of picked faces. */
+  setInspector(
+    inspect: (
+      faces: Array<{ model: string; path: string; faceId: string }>,
+      options: { maximum?: boolean },
+    ) => Promise<unknown>,
+  ): void;
+  /** Draws Cinema's orbit rings about a point, or removes them (`null`). */
+  setOrbitRings(point: [number, number, number] | null): void;
+  /** The canvas's size and place on the page, in CSS pixels. */
+  rect(): { left: number; top: number; width: number; height: number };
+  pickAt(state: CameraState, clientX: number, clientY: number): Hit[];
+  pickRay(origin: [number, number, number], direction: [number, number, number]): Hit[];
+  /** The faces fully inside a box on the canvas, hidden ones included, as `facesInBox` finds. */
+  facesInBox(state: CameraState, box: ScreenBox): BoxFace[];
+  /** Draws the box a selection drag spans, or removes it (`null`). */
+  setSelectionBox(box: ScreenBox | null): void;
+  capture(options: {
+    camera?: Camera;
+    width?: number;
+    height?: number;
+    dpr?: number;
+    background?: string;
+    /** A transparent background; a drawing layer that cannot draw one ignores it. */
+    alpha?: boolean;
+  }): Promise<Blob>;
+  three(): Record<string, unknown>;
+  onInput(handler: (input: PortInput) => void): void;
+  /** Runs `step` each frame until it returns false. */
+  animate(step: (now: number) => boolean): void;
+  redraw(): void;
+  dispose(): void;
+}

@@ -1,0 +1,3 @@
+# gpui asks for image's default features, whose avif encoder is rav1e: a large crate whose build
+# script needs Cargo's environment. Nothing here writes AVIF.
+omit_features = ["avif"]

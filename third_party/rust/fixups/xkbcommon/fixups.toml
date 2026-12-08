@@ -1,0 +1,3 @@
+# The crate links libxkbcommon and libxkbcommon-x11 by name. This target, in the private repo's
+# third_party cell, says where they are. Only the private repo builds gpui, which uses this crate.
+extra_deps = ["third_party//graphics:xkbcommon"]

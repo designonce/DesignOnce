@@ -1,0 +1,103 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Nightly and branch releases of golf-live. Each command builds the wheels itself, with the version
+# of this publish, then runs `oss//golf_live:wheels[publish]`; see the README's "Release wheels".
+
+python_library(
+    name = "release",
+    srcs = ["publish_moving.py", "publish_branch.py", "delete_branch_release.py", "publish_marketplace.py", "publish_pypi.py", "stage_npm.py", "check_npm.py", "publish_npm.py", "npm_version.py"],
+    base_module = "",
+    deps = ["oss//build/ainc/build_defs/python_wheel:simple-index-lib"],
+    visibility = ["PUBLIC"],
+)
+
+# `buck2 run oss//golf_live/release:publish-branch [-- --branch <name>]`
+python_binary(
+    name = "publish-branch",
+    main_module = "publish_branch",
+    deps = [":release"],
+)
+
+# `buck2 run oss//golf_live/release:publish-moving -- --tag nightly [--commit <sha>]`, as CI runs it.
+python_binary(
+    name = "publish-moving",
+    main_module = "publish_moving",
+    deps = [":release"],
+)
+
+# `buck2 run oss//golf_live/release:delete-branch-release -- --branch <name>`
+python_binary(
+    name = "delete-branch-release",
+    main_module = "delete_branch_release",
+    deps = [":release"],
+)
+
+# `buck2 run oss//golf_live/release:publish-marketplace -- --channel nightly --golf-version <v>
+#  --build-id <json> --commit <sha> --launcher-url <url>`: channel plugin and README in golf-live.
+python_binary(
+    name = "publish-marketplace",
+    main_module = "publish_marketplace",
+    deps = [":release"],
+)
+
+# `buck2 run oss//golf_live/release:publish-pypi -- --release <tag>`: a final PyPI release
+# of one build of main, built and published by the pypi-release workflow.
+python_binary(
+    name = "publish-pypi",
+    main_module = "publish_pypi",
+    deps = [":release"],
+)
+
+python_test(
+    name = "test-release",
+    srcs = ["release_test.py"],
+    base_module = "",
+    deps = [":release"],
+)
+
+# The same Buck version as the wheels; nightly uses the version returned by publish-moving.
+# --version on the local command overrides this default without rebuilding the runtime.
+python_binary(
+    name = "stage-npm-tool",
+    main_module = "stage_npm",
+    deps = [":release"],
+)
+
+command_alias(
+    name = "stage-npm",
+    exe = ":stage-npm-tool",
+    args = ["--shipping", "$(location oss//cinema_js:shipping_dist)", "--types-dir", "$(location oss//cinema_js:golf_shipping)", "--version", read_root_config("golf_live", "version")],
+)
+
+genrule(
+    name = "npm-dist",
+    out = "npm-dist",
+    cmd = "$(exe :stage-npm-tool) --shipping $(location oss//cinema_js:shipping_dist) --types-dir $(location oss//cinema_js:golf_shipping) --version {} --out $OUT".format(read_root_config("golf_live", "version")),
+    visibility = ["PUBLIC"],
+)
+
+python_binary(
+    name = "check-npm",
+    main_module = "check_npm",
+    deps = [":release"],
+)
+
+python_binary(
+    name = "publish-npm",
+    main_module = "publish_npm",
+    deps = [":release"],
+)
+
+python_test(
+    name = "test-npm",
+    srcs = ["npm_test.py"],
+    base_module = "",
+    deps = [":release"],
+)
+
+python_binary(
+    name = "check-marketplaces",
+    main = "check_marketplaces.py",
+    deps = [":release"],
+)

@@ -1,0 +1,88 @@
+# SCH_9008 (Parasolid 9.0) differs from SCH_13006 in BODY, which has no nom_geom_state; FIN, which
+# has no attributes_groups; ATTRIB_DEF, which has no field_names, as in SCH_12006; CHART,
+# NURBS_SURF and NURBS_CURVE, whose counts are shorts; and CURVE_DATA, which has only self_int.
+# Files written with 9008 read to their terminator only with these.
+12 BODY; Body; 1 22 0
+highest_node_id; d; 1 0 0
+attributes_groups; p; 1 1019 0
+attribute_chains; p; 1 70 0
+surface; p; 1 1006 0
+curve; p; 1 1008 0
+point; p; 1 29 0
+key; p; 1 102 0
+res_size; f; 1 0 0
+res_linear; f; 1 0 0
+ref_instance; p; 1 11 0
+next; p; 1 12 0
+previous; p; 1 12 0
+state; u; 1 0 0
+owner; p; 1 101 0
+body_type; u; 1 0 0
+shell; p; 1 13 0
+boundary_surface; p; 1 1006 0
+boundary_curve; p; 1 1008 0
+boundary_point; p; 1 29 0
+region; p; 1 19 0
+edge; p; 1 16 0
+vertex; p; 1 18 0
+17 FIN; Fin; 1 9 0
+loop; p; 1 15 0
+forward; p; 1 17 0
+backward; p; 1 17 0
+vertex; p; 1 18 0
+other; p; 1 17 0
+edge; p; 1 16 0
+curve; p; 1 1008 0
+next_at_vx; p; 1 17 0
+sense; c; 1 0 0
+40 CHART; Chart; 1 7 1
+base_parameter; f; 1 0 0
+base_scale; f; 1 0 0
+chart_count; n; 1 0 0
+chordal_error; f; 1 0 0
+angular_error; f; 1 0 0
+parameter_error; f; 1 0 2
+hvec; h; 1 0 1
+80 ATTRIB_DEF; attribute definition; 1 6 1
+next; p; 1 80 0
+identifier; p; 1 79 0
+type_id; d; 1 0 0
+actions; u; 1 0 8
+legal_owners; l; 1 0 13
+fields; u; 1 0 1
+126 NURBS_SURF; NURBS surface; 1 20 0
+u_periodic; l; 1 0 0
+v_periodic; l; 1 0 0
+u_degree; n; 1 0 0
+v_degree; n; 1 0 0
+n_u_vertices; n; 1 0 0
+n_v_vertices; n; 1 0 0
+u_knot_type; u; 1 0 0
+v_knot_type; u; 1 0 0
+n_u_knots; n; 1 0 0
+n_v_knots; n; 1 0 0
+rational; l; 1 0 0
+u_closed; l; 1 0 0
+v_closed; l; 1 0 0
+surface_form; u; 1 0 0
+vertex_dim; n; 1 0 0
+bspline_vertices; p; 1 45 0
+u_knot_mult; p; 1 127 0
+v_knot_mult; p; 1 127 0
+u_knots; p; 1 128 0
+v_knots; p; 1 128 0
+135 CURVE_DATA; curve_data; 1 1 0
+self_int; u; 1 0 0
+136 NURBS_CURVE; NURBS curve; 1 12 0
+degree; n; 1 0 0
+n_vertices; n; 1 0 0
+vertex_dim; n; 1 0 0
+n_knots; n; 1 0 0
+knot_type; u; 1 0 0
+periodic; l; 1 0 0
+closed; l; 1 0 0
+rational; l; 1 0 0
+curve_form; u; 1 0 0
+bspline_vertices; p; 1 45 0
+knot_mult; p; 1 127 0
+knots; p; 1 128 0

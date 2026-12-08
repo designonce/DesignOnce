@@ -1,0 +1,101 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# What cargo deny allows in this workspace's third-party crates. Run it with
+# `cargo deny --manifest-path Cargo.toml check` (in the private repo, `--manifest-path oss/Cargo.toml`);
+# CI fails on any error.
+
+[graph]
+all-features = true
+
+[advisories]
+# Every security advisory and unmaintained notice in the RustSec database is an error. To accept one
+# (after reading it), add its ID to `ignore` with a comment saying why.
+ignore = [
+  # multipart: host-side wasm-bindgen CLI test runner's rouille server only; not linked into any library or binary.
+  "RUSTSEC-2023-0050",
+  # buf_redux: host-side wasm-bindgen CLI test runner's rouille server only; not linked into any library or binary.
+  "RUSTSEC-2023-0028",
+  # safemem: host-side wasm-bindgen CLI test runner's rouille server only; not linked into any library or binary.
+  "RUSTSEC-2023-0081",
+  # twoway: host-side wasm-bindgen CLI test runner's rouille server only; not linked into any library or binary.
+  "RUSTSEC-2021-0146",
+  # chrono (unmaintained, no upgrade): host-side wasm-bindgen CLI test runner's rouille server only; not linked into any library or binary.
+  "RUSTSEC-2026-0543",
+]
+
+[licenses]
+# Permissive licences only. golf is MIT OR Apache-2.0, and copyleft licences (GPL, LGPL, MPL) would put
+# conditions on it. A crate offered under several licences (e.g. "MIT OR Apache-2.0") passes if one
+# of them is allowed. Add a licence here only after deciding it is acceptable.
+allow = [
+  "Apache-2.0",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "MIT",
+  # MIT without its attribution condition; OSI approved in 2020. borrow-or-share uses it.
+  "MIT-0",
+  "Unicode-3.0",
+  # the 2016 version of Unicode-3.0, used by unicode-ident 1.0.12
+  "Unicode-DFS-2016",
+  "Zlib",
+]
+confidence-threshold = 0.9
+# Allowed licences that no crate uses yet are fine.
+unused-allowed-license = "allow"
+
+# boolmesh, which golf_facets uses unchanged. MPL-2.0 applies to its own files only.
+[[licenses.exceptions]]
+allow = ["MPL-2.0"]
+crate = "boolmesh"
+
+# A build dependency of pyo3: Apache-2.0 with the LLVM exception, which only grants more.
+[[licenses.exceptions]]
+allow = ["Apache-2.0 WITH LLVM-exception"]
+crate = "target-lexicon"
+
+[bans]
+# Report duplicate versions except for the documented upstream constraints below.
+multiple-versions = "warn"
+# Exact versions make dependency updates surface changes to this audited baseline.
+# cargo-deny warns when an exception no longer matches, so obsolete entries get removed.
+skip = [
+  # rouille 3.6 needs 0.13; our MCP and jsonschema use 0.22; ureq 3.4 needs 0.23.
+  { name = "base64", version = "=0.13.1" },
+  { name = "base64", version = "=0.23.1" },
+  # png 0.17 needs bitflags 1; rapier and rustix use 2.
+  { name = "bitflags", version = "=1.3.2" },
+  # sha2 0.10 needs cpufeatures 0.2; blake3 1.8 needs 0.3.
+  { name = "cpufeatures", version = "=0.2.17" },
+  # rand_core 0.6 needs getrandom 0.2; ahash 0.8 needs 0.3; rand 0.10/uuid need 0.4.
+  { name = "getrandom", version = "=0.2.17" },
+  { name = "getrandom", version = "=0.3.4" },
+  # wasmparser 0.245 needs hashbrown 0.16; indexmap and parry3d use 0.17.
+  { name = "hashbrown", version = "=0.16.1" },
+  # png 0.17 needs miniz_oxide 0.8; flate2 1.1 needs 0.9.
+  { name = "miniz_oxide", version = "=0.8.9" },
+  # getrandom 0.3 needs r-efi 5; getrandom 0.4 needs 6.
+  { name = "r-efi", version = "=5.3.0" },
+  # wasm-bindgen-cli 0.2 needs shlex 1; cc 1.9 needs 2.
+  { name = "shlex", version = "=1.3.0" },
+  # thiserror 1, nalgebra's and zerocopy's macros use syn 2; our macros, pyo3 and wasm-bindgen use 3.
+  { name = "syn", version = "=2.0.119" },
+  # rustfix 0.8 requires thiserror 1; our crates use 2.
+  { name = "thiserror", version = "=1.0.69" },
+  { name = "thiserror-impl", version = "=1.0.69" },
+]
+wildcards = "deny"
+# Crates with `publish = false`, and dev-dependencies, may use a path dependency with no version.
+allow-wildcard-paths = true
+
+[sources]
+# Crates only from crates.io, cadmpeg from its repository, and boolmesh from a fork.
+unknown-git = "deny"
+unknown-registry = "deny"
+# cadmpeg's crates on crates.io are older than the reader golf_cadmpeg_io is written for. The fork
+# of boolmesh has komietty/boolmesh#21, which no release has yet.
+allow-git = [
+  "https://github.com/cadmpeg/cadmpeg",
+  "https://github.com/tom-ainc/boolmesh",
+]

@@ -1,0 +1,31 @@
+<!doctype html>
+<!-- Copyright (C) 2026 Admix Pty. Ltd. -->
+<!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>System recording · Golf</title>
+<style>
+/* One value per colour for both themes: light-dark() follows color-scheme, here and inside the
+   system components, which also read --system-* properties set like these. */
+:root { color-scheme: light dark; --page: light-dark(#fffcf5, #111216); --ink: light-dark(#16181c, #f6f0e2);
+  --muted: light-dark(#5e5e5f, #b7b1a5); --rule: light-dark(#dfddd8, #2b2f37); --control: light-dark(#808080, #727783);
+  --error: light-dark(#b0213a, #ff8a80); }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--ink); font: 14px system-ui; }
+header { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 20px; padding: 12px 16px; border-bottom: 1px solid var(--rule); }
+h1 { font-size: 17px; margin: 0 0 3px; } p { color: var(--muted); margin: 0; font-size: 12px; }
+header label { margin-left: auto; padding: 8px 12px; border: 1px solid var(--control); border-radius: 6px; cursor: pointer; white-space: nowrap; }
+header input { max-width: 180px; }
+#view { position: relative; width: 100%; height: 42vh; min-height: 220px; border-bottom: 1px solid var(--rule); }
+#inspector { padding: 10px 16px 24px; }
+#error { color: var(--error); padding: 0 16px; }
+@media (max-width: 650px) { header p { display: none; } header input { width: 100px; } #inspector { padding: 8px; } }
+</style></head>
+<body>
+<header><div><h1 id="title">System recording</h1>
+<p>A system model run from golf_simulation: parts moved by recorded variables, block diagram, scopes, events and measures.</p></div>
+<label>Open recording <input id="file" type="file" accept=".json,application/json" aria-label="Open system recording"></label></header>
+<div id="view" aria-label="CAD viewer"></div>
+<p id="error" role="alert"></p>
+<div id="inspector" aria-label="System inspector"></div>
+<script type="module" src="./system.js"></script></body></html>

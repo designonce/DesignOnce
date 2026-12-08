@@ -1,0 +1,14 @@
+<!doctype html>
+<!-- Copyright (C) 2026 Admix Pty. Ltd. -->
+<!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+<html lang="en"><head><meta charset="utf-8"><title>Installed lazy kernel</title></head>
+<body><main id="viewer" style="width:800px;height:600px"></main>
+<script type="module">
+import {createViewer} from '/dist/cinema.js';
+
+const viewer = createViewer(document.querySelector('#viewer'), {preloadKernel:false});
+const model = await viewer.load('/assembly.golf-transfer');
+await new Promise(requestAnimationFrame);
+await new Promise(requestAnimationFrame);
+window.lazy = {viewer, model};
+</script></body></html>

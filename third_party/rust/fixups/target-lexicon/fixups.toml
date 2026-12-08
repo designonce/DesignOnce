@@ -1,0 +1,18 @@
+cargo_env = false
+cfgs = []
+extra_deps = []
+
+features = []
+omit_deps = []
+omit_features = []
+omit_srcs = []
+omit_targets = []
+rustc_flags = []
+
+buildscript.run = true
+
+[env]
+
+[extra_mapped_srcs]
+
+

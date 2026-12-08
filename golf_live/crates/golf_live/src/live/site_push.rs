@@ -1,0 +1,1688 @@
+/* Copyright (C) 2026 Admix Pty. Ltd.
+SPDX-License-Identifier: MIT OR Apache-2.0 */
+
+//! Pushes `golf live` progress events and content-addressed transfer blobs to the project's
+//! private ChatGPT Site Worker (`/api/events` and `/api/blobs/<sha256>`).
+//!
+//! Secrets reach curl on stdin. Hosted Codex projects retain their write key locally;
+//! Site access tokens stay in process memory.
+
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::fs;
+use std::io;
+use std::io::Read;
+use std::io::Write;
+use std::path::Path;
+use std::process::Command;
+use std::process::Stdio;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use base64::Engine;
+use serde::Deserialize;
+use serde::Serialize;
+use serde_json::Value;
+use serde_json::json;
+use sha2::Digest;
+use sha2::Sha256;
+
+use super::Live;
+use super::calls;
+use super::http;
+use super::invalid;
+use crate::project::now;
+use crate::site::site_origin;
+
+/// Maximum bytes per event accepted by the Site Worker (leaves headroom below its 64 KiB cap).
+const MAX_EVENT_JSON_BYTES: usize = 60 * 1024;
+/// Maximum bytes per single blob PUT (4 MiB). Larger transfers are uploaded in verified chunks.
+const MAX_BLOB_CHUNK_BYTES: usize = 4 * 1024 * 1024;
+pub(crate) const MAX_FILE_BYTES: u64 = (256 * MAX_BLOB_CHUNK_BYTES) as u64;
+const PUSH_WAIT: Duration = Duration::from_millis(500);
+/// Allows a loopback HTTP origin for local Worker development.
+const ALLOW_INSECURE_ENV: &str = "GOLF_LIVE_ALLOW_INSECURE_SITE_PUSH";
+
+/// Input accepted by `golf live site-connect` on stdin.
+#[derive(Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ConnectInput {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rotate_write_key: bool,
+    pub url: Option<String>,
+    pub bearer_token: Option<String>,
+    pub write_key: Option<String>,
+}
+
+/// Public status reported in `golf live status` (never contains secret credentials).
+#[derive(Clone, Debug, Default)]
+struct PushStatus {
+    url: Option<String>,
+    write_key_sha256: Option<String>,
+    pushed_progress_id: u64,
+    pushed_events: u64,
+    blobs_uploaded: u64,
+    last_ok_at: Option<u64>,
+    last_error_kind: Option<String>,
+    last_error: Option<String>,
+}
+
+/// The active connection, including the in-memory Site access token.
+#[derive(Clone)]
+struct Credentials {
+    project_id: Option<String>,
+    url: Option<String>,
+    bearer_token: Option<String>,
+    write_key: String,
+    write_key_sha256: String,
+    session_id: String,
+    retained: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct SitePush {
+    creds: Mutex<Option<Arc<Credentials>>>,
+    status: Mutex<PushStatus>,
+    started: Mutex<bool>,
+}
+
+#[derive(Debug)]
+struct PushError {
+    kind: &'static str,
+    message: String,
+    retryable: bool,
+}
+
+impl PushError {
+    fn local(error: impl std::fmt::Display) -> Self {
+        Self::new("local", error.to_string(), true)
+    }
+
+    fn new(kind: &'static str, message: impl Into<String>, retryable: bool) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+            retryable,
+        }
+    }
+}
+
+fn generate_write_key() -> io::Result<String> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes)
+        .map_err(|_| io::Error::other("could not generate a Site write key"))?;
+    Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes))
+}
+
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn validate_header_value(name: &str, value: &str) -> io::Result<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty()
+        || trimmed
+            .bytes()
+            .any(|b| !b.is_ascii_graphic() || matches!(b, b'"' | b'\\'))
+    {
+        return Err(invalid(format!(
+            "{name} must be non-empty without quotes or newlines"
+        )));
+    }
+    Ok(trimmed.to_owned())
+}
+
+mod retained_key;
+pub(crate) use retained_key::VERIFIER;
+
+impl Credentials {
+    fn updated(
+        previous: Option<&Self>,
+        input: ConnectInput,
+        recorded: Option<&crate::project::ChatgptSite>,
+    ) -> io::Result<Self> {
+        let project_id = recorded.map(|site| site.project_id.clone());
+        let previous = previous
+            .filter(|c| c.project_id == project_id || (c.project_id.is_none() && c.url.is_none()));
+        let url = input
+            .url
+            .or_else(|| previous.and_then(|c| c.url.clone()))
+            .or_else(|| recorded.and_then(|site| site.url.clone()))
+            .map(|url| {
+                site_origin(
+                    &url,
+                    std::env::var(ALLOW_INSECURE_ENV).as_deref() == Ok("1"),
+                )
+            })
+            .transpose()?;
+        // An unbound key can be prepared before the first deployment.
+        let same_site = previous.filter(|c| c.url == url || c.url.is_none());
+        let bearer_token = input
+            .bearer_token
+            .map(|token| validate_header_value("bearer_token", &token))
+            .transpose()?
+            .or_else(|| same_site.and_then(|c| c.bearer_token.clone()));
+        if bearer_token.is_some() && url.is_none() {
+            return Err(invalid("A bearer token requires a Site URL"));
+        }
+        let write_key = input
+            .write_key
+            .map(|key| validate_header_value("write_key", &key))
+            .transpose()?
+            .or_else(|| same_site.map(|c| c.write_key.clone()))
+            .map_or_else(generate_write_key, Ok)?;
+        let session_id = same_site
+            .filter(|c| c.write_key == write_key)
+            .map_or_else(|| http::random_hex(16), |c| c.session_id.clone());
+        Ok(Self {
+            project_id,
+            url,
+            bearer_token,
+            write_key_sha256: sha256_hex(write_key.as_bytes()),
+            write_key,
+            session_id,
+            retained: false,
+        })
+    }
+}
+
+impl Live {
+    pub(crate) fn connect_site(self: &Arc<Self>, mut input: ConnectInput) -> io::Result<Value> {
+        let record = self.project.read()?;
+        let mut guard = calls::lock(&self.site_push.creds);
+        let hosted = record.chatgpt_site.is_some()
+            && crate::setup::hosted_codex_setup(
+                &self.project.root,
+                &|k| std::env::var(k).ok(),
+                &record,
+            );
+        let recorded = record.chatgpt_site;
+        if input.rotate_write_key && (!hosted || input.write_key.is_some()) {
+            return Err(invalid(
+                "Rotation requires hosted Codex setup and no explicit write_key.",
+            ));
+        }
+        let mut key_source = "process";
+        if hosted
+            && input.write_key.is_none()
+            && let Some(site) = &recorded
+        {
+            if let Some(url) = &input.url
+                && Some(site_origin(url, false)?).as_ref() != site.url.as_ref()
+            {
+                return Err(invalid(
+                    "Site origin mismatch. Record the intended Site URL before reconnecting.",
+                ));
+            }
+            if let Some(token) = &input.bearer_token {
+                validate_header_value("bearer_token", token)?;
+                if site.url.is_none() {
+                    return Err(invalid(
+                        "Record the Site origin before supplying its bearer token.",
+                    ));
+                }
+            }
+            let (key, source) = retained_key::resolve(&self.project, site, input.rotate_write_key)?;
+            key_source = source;
+            input.write_key = Some(key);
+            input.url.clone_from(&site.url);
+        } else if input.write_key.is_some() {
+            key_source = "explicit";
+        }
+        let previous = guard.as_deref().filter(|c| {
+            !hosted
+                || c.url.is_none()
+                || recorded.as_ref().and_then(|s| s.url.as_ref()) == c.url.as_ref()
+        });
+        let mut next = Credentials::updated(previous, input, recorded.as_ref())?;
+        next.retained = hosted && key_source != "explicit";
+        let effective_url = next.url.clone();
+        let write_key_sha256 = next.write_key_sha256.clone();
+        {
+            let mut status = calls::lock(&self.site_push.status);
+            if guard
+                .as_ref()
+                .is_none_or(|c| c.session_id != next.session_id)
+            {
+                *status = PushStatus::default();
+            }
+            status.url.clone_from(&effective_url);
+            status.write_key_sha256 = Some(write_key_sha256.clone());
+            status.last_error_kind = None;
+            status.last_error = None;
+        }
+        *guard = Some(Arc::new(next));
+        drop(guard);
+
+        if effective_url.is_some() {
+            let mut started = calls::lock(&self.site_push.started);
+            if !*started {
+                let live = self.clone();
+                std::thread::Builder::new()
+                    .name("golf-live-site-push".into())
+                    .spawn(move || push_loop(&live))?;
+                *started = true;
+            }
+        }
+        self.changed.notify_all();
+
+        Ok(json!({
+            "write_key_source": key_source,
+            "connected": effective_url.is_some(),
+            "url": effective_url,
+            "write_key_sha256": write_key_sha256,
+            "site_push": self.site_push.snapshot(),
+        }))
+    }
+}
+
+impl SitePush {
+    pub(crate) fn snapshot(&self) -> Option<Value> {
+        let status = calls::lock(&self.status);
+        status.write_key_sha256.as_ref()?;
+        Some(json!({
+            "url": status.url,
+            "write_key_sha256": status.write_key_sha256,
+            "pushed_progress_id": status.pushed_progress_id,
+            "pushed_events": status.pushed_events,
+            "blobs_uploaded": status.blobs_uploaded,
+            "last_ok_at": status.last_ok_at,
+            "last_error_kind": status.last_error_kind,
+            "last_error": status.last_error,
+        }))
+    }
+}
+
+/// Runs a single curl request with URL and secret headers supplied only on stdin via `--config -`.
+fn curl_send(
+    method: &str,
+    url: &str,
+    creds: &Credentials,
+    content_type: &str,
+    body_path: &Path,
+) -> Result<(u16, String, String), PushError> {
+    let mut config = format!(
+        "request = \"{method}\"\nurl = \"{url}\"\nheader = \"Content-Type: {content_type}\"\n\
+         header = \"X-Golf-Write-Key: {}\"\n",
+        creds.write_key
+    );
+    if let Some(token) = &creds.bearer_token {
+        config.push_str(&format!(
+            "header = \"OAI-Sites-Authorization: Bearer {token}\"\n"
+        ));
+    }
+
+    let curl = if cfg!(windows) { "curl.exe" } else { "curl" };
+    let mut child = Command::new(curl)
+        .args([
+            "--disable",
+            "--globoff",
+            "--config",
+            "-",
+            "--silent",
+            "--show-error",
+            "--max-filesize",
+            "65536",
+            "--max-redirs",
+            "0",
+            "--connect-timeout",
+            "10",
+            "--max-time",
+            "30",
+            "--data-binary",
+        ])
+        .arg(format!("@{}", body_path.display()))
+        .args(["--write-out", "\n%{http_code}\n%{content_type}"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| PushError::new("network", format!("failed to launch curl: {e}"), true))?;
+
+    let sent = child
+        .stdin
+        .take()
+        .map(|mut stdin| stdin.write_all(config.as_bytes()))
+        .transpose();
+    let output = child
+        .wait_with_output()
+        .map_err(|e| PushError::new("network", format!("waiting for curl: {e}"), true))?;
+    sent.map_err(|e| PushError::new("network", format!("writing curl config: {e}"), true))?;
+    if !output.status.success() {
+        return Err(PushError::new(
+            "network",
+            format!("curl exited with {}", output.status),
+            true,
+        ));
+    }
+
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut lines = text.rsplitn(3, '\n');
+    let resp_ct = lines.next().unwrap_or("").trim().to_owned();
+    let code_str = lines.next().unwrap_or("").trim();
+    let body = lines.next().unwrap_or("").trim().to_owned();
+    let code: u16 = code_str
+        .parse()
+        .map_err(|_| PushError::new("worker_error", "unexpected HTTP status from curl", true))?;
+    Ok((code, resp_ct, body))
+}
+
+fn classify_http(code: u16, content_type: &str, body: &str) -> Result<(), PushError> {
+    if (200..300).contains(&code) {
+        if !content_type.is_empty() && !content_type.contains("json") {
+            return Err(PushError::new(
+                "redirect_signin",
+                format!("expected JSON from Site Worker (HTTP {code})"),
+                false,
+            ));
+        }
+        return Ok(());
+    }
+    match code {
+        301 | 302 | 303 | 307 | 308 => Err(PushError::new(
+            "redirect_signin",
+            format!(
+                "Site redirected (HTTP {code}); sign-in bypass token may be missing or rejected"
+            ),
+            false,
+        )),
+        403 if body.contains("invalid write key") => Err(PushError::new(
+            "write_key_rejected",
+            "The Site rejected the write key. Check the recorded Site and its deployed verifier. Restore the matching key or explicitly rotate it.",
+            false,
+        )),
+        401 | 403 => Err(PushError::new(
+            "auth",
+            format!("Site rejected the credentials (HTTP {code})"),
+            false,
+        )),
+        400 | 409 | 413 => Err(PushError::new(
+            if code == 413 {
+                "payload_too_large"
+            } else {
+                "rejected_record"
+            },
+            format!("Site rejected the upload (HTTP {code})"),
+            false,
+        )),
+        503 if body.contains("GOLF_WRITE_KEY_SHA256") => Err(PushError::new(
+            "not_configured",
+            "The serving deployment has no GOLF_WRITE_KEY_SHA256 verifier. If a new version is publishing, wait for it to become active. Otherwise check the secret on this Site.".to_owned(),
+            true,
+        )),
+        _ => Err(PushError::new(
+            "worker_error",
+            format!("Site returned HTTP {code}"),
+            code >= 500 || code == 429,
+        )),
+    }
+}
+
+fn json_file(value: &Value) -> Result<tempfile::NamedTempFile, PushError> {
+    let mut file = tempfile::NamedTempFile::new().map_err(PushError::local)?;
+    {
+        let mut writer = io::BufWriter::new(file.as_file_mut());
+        serde_json::to_writer(&mut writer, value).map_err(PushError::local)?;
+        writer.flush().map_err(PushError::local)?;
+    }
+    Ok(file)
+}
+
+fn post_event(base_url: &str, creds: &Credentials, mut payload: Value) -> Result<(), PushError> {
+    let mut temp = json_file(&payload)?;
+    if temp.as_file().metadata().map_err(PushError::local)?.len() > MAX_EVENT_JSON_BYTES as u64 {
+        let data = json_file(&payload["data"])?;
+        let digest = upload_blob(base_url, creds, data.path())?;
+        payload["data"] = json!({"event_data_sha256": digest});
+        temp = json_file(&payload)?;
+    }
+    let (code, ct, body) = curl_send(
+        "POST",
+        &format!("{base_url}/api/events"),
+        creds,
+        "application/json",
+        temp.path(),
+    )?;
+    classify_http(code, &ct, &body)
+}
+
+fn upload_blob(base_url: &str, creds: &Credentials, path: &Path) -> Result<String, PushError> {
+    upload_open_blob(
+        base_url,
+        creds,
+        fs::File::open(path).map_err(PushError::local)?,
+    )
+}
+
+fn upload_open_blob(
+    base_url: &str,
+    creds: &Credentials,
+    mut source: fs::File,
+) -> Result<String, PushError> {
+    let mut whole = Sha256::new();
+    let mut size = 0;
+    let mut digests = Vec::new();
+    let mut bytes = Vec::new();
+    loop {
+        bytes.clear();
+        (&mut source)
+            .take(MAX_BLOB_CHUNK_BYTES as u64)
+            .read_to_end(&mut bytes)
+            .map_err(PushError::local)?;
+        if bytes.is_empty() && !digests.is_empty() {
+            break;
+        }
+        size += bytes.len();
+        whole.update(&bytes);
+        let digest = sha256_hex(&bytes);
+        let mut temp = tempfile::NamedTempFile::new().map_err(PushError::local)?;
+        temp.write_all(&bytes).map_err(PushError::local)?;
+        let (code, ct, body) = curl_send(
+            "PUT",
+            &format!("{base_url}/api/blobs/{digest}"),
+            creds,
+            "application/octet-stream",
+            temp.path(),
+        )?;
+        classify_http(code, &ct, &body)?;
+        digests.push(digest);
+        if bytes.len() < MAX_BLOB_CHUNK_BYTES {
+            break;
+        }
+    }
+    let digest = format!("{:x}", whole.finalize());
+    if digests.len() > 1 {
+        let manifest = json_file(&json!({"chunks":digests,"total_size":size}))?;
+        let (code, ct, body) = curl_send(
+            "PUT",
+            &format!("{base_url}/api/blobs/{digest}?manifest=1"),
+            creds,
+            "application/json",
+            manifest.path(),
+        )?;
+        classify_http(code, &ct, &body)?;
+    }
+    Ok(digest)
+}
+pub(crate) fn post_file(post: &Value) -> io::Result<Option<(String, u64)>> {
+    let Some(file) = post["value"].get("file") else {
+        return Ok(None);
+    };
+    let digest = file["sha256"]
+        .as_str()
+        .filter(|s| {
+            s.len() == 64
+                && s.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
+        .ok_or_else(|| invalid("post file needs a lowercase SHA-256 digest"))?;
+    let bytes = file["bytes"]
+        .as_u64()
+        .ok_or_else(|| invalid("post file needs a byte count"))?;
+    Ok(Some((digest.to_owned(), bytes)))
+}
+
+#[derive(Default)]
+struct Assets {
+    files: BTreeMap<String, u64>,
+}
+
+impl Assets {
+    fn post(&mut self, post: &Value) -> io::Result<()> {
+        if let Some((digest, bytes)) = post_file(post)?
+            && self
+                .files
+                .insert(digest, bytes)
+                .is_some_and(|old| old != bytes)
+        {
+            return Err(invalid(
+                "post files with the same digest have different sizes",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct ProgressEvent {
+    pub id: u64,
+    pub at: u64,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub data: Value,
+}
+
+pub(super) fn site_record(event: &ProgressEvent) -> Option<Value> {
+    if matches!(
+        event.kind.as_str(),
+        "viewer_status" | "agent_status" | "agent_event_changed"
+    ) {
+        return None;
+    }
+    let mut data = event.data.clone();
+    data["progress_id"] = json!(event.id);
+    Some(json!({"schema":1,"type":event.kind,"at":event.at/1000,"data":data}))
+}
+
+#[cfg(test)]
+mod record_tests {
+    use super::*;
+
+    #[test]
+    fn site_record_matches_push_step() {
+        for kind in [
+            "thread_opened",
+            "thread_closed",
+            "thread_updated",
+            "activity_started",
+            "activity_finished",
+            "activity_updated",
+            "note_added",
+            "activity_phase",
+            "version_changed",
+            "content_posted",
+            "validation_result",
+            "warning",
+            "failure",
+            "question_answered",
+        ] {
+            let record = site_record(&ProgressEvent {
+                id: 7,
+                at: 42000,
+                kind: kind.into(),
+                data: json!({"thread":0}),
+            })
+            .expect("sent kind");
+            assert_eq!(record["type"], kind);
+            assert_eq!(record["at"], 42);
+            assert_eq!(record["data"], json!({"thread":0,"progress_id":7}));
+        }
+        for kind in ["viewer_status", "agent_status", "agent_event_changed"] {
+            assert_eq!(
+                site_record(&ProgressEvent {
+                    id: 8,
+                    at: 42000,
+                    kind: kind.into(),
+                    data: json!({})
+                }),
+                None
+            );
+        }
+    }
+}
+
+#[derive(Default)]
+struct WorkerState {
+    session_id: String,
+    seeded: bool,
+    pushed_progress_id: u64,
+    project_files: BTreeMap<String, String>,
+    catalog_id: Option<String>,
+    checkpoint_number: u64,
+    uploaded_files: BTreeSet<String>,
+    pushed_events: u64,
+    blobs_uploaded: u64,
+    last_ok_at: Option<u64>,
+}
+
+impl WorkerState {
+    fn posted(&mut self) {
+        self.pushed_events += 1;
+        self.last_ok_at = Some(now());
+    }
+
+    fn upload_assets(
+        &mut self,
+        live: &Live,
+        creds: &Credentials,
+        base_url: &str,
+        assets: Assets,
+    ) -> Result<(), PushError> {
+        for (expected, bytes) in assets.files {
+            if self.uploaded_files.contains(&expected) {
+                continue;
+            }
+            if bytes > MAX_FILE_BYTES {
+                eprintln!("Golf live Site: post file {expected} exceeds the Site's 1 GiB limit");
+                continue;
+            }
+            let path = match http::confined(&live.project.out(), &format!("files/{expected}")) {
+                Ok(path) => path,
+                Err(error) => {
+                    eprintln!("Golf live Site: post file {expected} unavailable: {error}");
+                    continue;
+                }
+            };
+            let mut source = fs::File::open(&path).map_err(PushError::local)?;
+            if source.metadata().map_err(PushError::local)?.len() != bytes {
+                eprintln!("Golf live Site: post file {expected} size mismatch");
+                continue;
+            }
+            let mut hash = Sha256::new();
+            let actual_bytes = io::copy(&mut source, &mut hash).map_err(PushError::local)?;
+            if actual_bytes != bytes || format!("{:x}", hash.finalize()) != expected {
+                eprintln!("Golf live Site: post file {expected} does not match its reference");
+                continue;
+            }
+            let actual = upload_blob(base_url, creds, &path)?;
+            if actual != expected {
+                eprintln!("Golf live Site: post file {expected} changed during upload");
+                continue;
+            }
+            self.uploaded_files.insert(expected);
+            self.blobs_uploaded += 1;
+        }
+        Ok(())
+    }
+
+    fn push_step(
+        &mut self,
+        live: &Live,
+        creds: &Credentials,
+        base_url: &str,
+    ) -> Result<bool, PushError> {
+        if self.session_id != creds.session_id {
+            *self = Self {
+                session_id: creds.session_id.clone(),
+                ..Default::default()
+            };
+        }
+        let catalog =
+            crate::model_artifacts::Catalog::read(&live.project.root).map_err(PushError::local)?;
+        let catalog_id = catalog
+            .as_ref()
+            .map(crate::model_artifacts::Catalog::digest)
+            .transpose()
+            .map_err(PushError::local)?;
+        let changed_catalog = self.catalog_id != catalog_id;
+        let mut assets = Assets::default();
+        let (current_id, snapshot, records, posts) = {
+            // Freeze the connection, project version and progress boundary together. All locks
+            // are released before the first upload.
+            let state = live.state();
+            let connection = calls::lock(&live.site_push.creds);
+            if !connection
+                .as_deref()
+                .is_some_and(|active| std::ptr::eq(active, creds))
+            {
+                return Ok(false);
+            }
+            let log = calls::lock(&live.log);
+            let current_id = log.id();
+            if self.seeded && self.pushed_progress_id == current_id && !changed_catalog {
+                return Ok(false);
+            }
+            let project = live.project.read().map_err(PushError::local)?;
+            if project
+                .chatgpt_site
+                .as_ref()
+                .map(|site| site.project_id.as_str())
+                != creds.project_id.as_deref()
+                || (creds.retained
+                    && project.chatgpt_site.as_ref().and_then(|s| s.url.as_ref())
+                        != creds.url.as_ref())
+            {
+                return Err(PushError::new(
+                    "site_changed",
+                    "The recorded Site changed. Run golf live site-connect to configure the new destination before publishing.",
+                    false,
+                ));
+            }
+            let mut records = Vec::new();
+            let mut checkpoint = true;
+            if self.seeded
+                && !changed_catalog
+                && let Some(lines) = log.later(self.pushed_progress_id)
+            {
+                checkpoint = false;
+                for (_, line) in lines {
+                    let event: ProgressEvent =
+                        serde_json::from_str(&line).map_err(PushError::local)?;
+                    match event.kind.as_str() {
+                        "state_changed" => {
+                            checkpoint = true;
+                            break;
+                        }
+                        "content_posted" => {
+                            if let Err(error) = assets.post(&event.data) {
+                                eprintln!("Golf live Site: post file unavailable: {error}");
+                            }
+                        }
+                        _ => {}
+                    }
+                    records.push(event);
+                }
+            }
+            let snapshot =
+                checkpoint.then(|| json!({"threads":state.threads,"progress_id":current_id}));
+            (current_id, snapshot, records, state.posts.clone())
+        };
+        if snapshot.is_some() {
+            for post in &posts {
+                if let Err(error) = assets.post(post) {
+                    eprintln!("Golf live Site: post file unavailable: {error}");
+                }
+            }
+        }
+        let mut pending = BTreeMap::new();
+        let mut files = BTreeMap::new();
+        let catalog = if let Some(catalog) = catalog.filter(|_| snapshot.is_some()) {
+            for (url, asset) in catalog.assets() {
+                if let Some(digest) = self.project_files.get(url) {
+                    files.insert(url.to_owned(), digest.clone());
+                    continue;
+                }
+                if pending.contains_key(url) {
+                    continue;
+                }
+                let asset = asset.open(MAX_FILE_BYTES).map_err(|error| {
+                    if error.kind() == io::ErrorKind::FileTooLarge {
+                        PushError::new(
+                            "payload_too_large",
+                            format!("Project geometry exceeds the Site blob limit: {url}"),
+                            false,
+                        )
+                    } else {
+                        PushError::local(error)
+                    }
+                })?;
+                pending.insert(url.to_owned(), asset);
+            }
+            Some(json!(catalog))
+        } else {
+            None
+        };
+        // Open handles keep this generation readable after its paths are reclaimed.
+        // All report and model locks have been released before any network request.
+        self.upload_assets(live, creds, base_url, assets)?;
+        if let Some(mut data) = snapshot {
+            if let Some(catalog) = catalog {
+                for (url, asset) in pending {
+                    let digest = upload_open_blob(base_url, creds, asset.file)?;
+                    crate::model_artifacts::check_public_digest(asset.sha256.as_deref(), &digest)
+                        .map_err(PushError::local)?;
+                    self.project_files.insert(url.clone(), digest.clone());
+                    self.blobs_uploaded += 1;
+                    files.insert(url, digest);
+                }
+                data["project_files"] = json!(files);
+                data["catalog"] = catalog;
+                data["catalog_id"] = json!(catalog_id);
+            }
+            post_event(
+                base_url,
+                creds,
+                json!({"id":format!("{}:seed:{current_id}:{}",creds.session_id,self.checkpoint_number),
+                "schema":1,"type":"state_changed","at":now(),"data":data}),
+            )?;
+            self.posted();
+            for (index, post) in posts.iter().enumerate() {
+                post_event(
+                    base_url,
+                    creds,
+                    json!({"id":format!("{}:seed-post:{current_id}:{}:{index}",creds.session_id,self.checkpoint_number),
+                    "schema":1,"type":"content_posted","at":now(),"data":post}),
+                )?;
+                self.posted();
+            }
+            self.checkpoint_number += 1;
+            self.catalog_id = catalog_id;
+            self.seeded = true;
+            self.pushed_progress_id = current_id;
+        } else {
+            for record in records {
+                if let Some(mut event) = site_record(&record) {
+                    event["id"] = json!(format!("{}:p:{}", creds.session_id, record.id));
+                    if let Err(error) = post_event(base_url, creds, event) {
+                        if matches!(error.kind, "payload_too_large" | "rejected_record") {
+                            // Restore the complete latest state on the next attempt.
+                            self.seeded = false;
+                            return Ok(true);
+                        }
+                        return Err(error);
+                    }
+                    self.posted();
+                }
+                self.pushed_progress_id = record.id;
+            }
+        }
+        Ok(true)
+    }
+}
+
+const INITIAL_RETRY: Duration = Duration::from_secs(2);
+const MAX_RETRY: Duration = Duration::from_secs(15);
+
+fn push_loop(live: &Arc<Live>) {
+    let mut worker = WorkerState::default();
+    let mut backoff = INITIAL_RETRY;
+    while !live.stopped.load(Ordering::SeqCst) {
+        let creds = calls::lock(&live.site_push.creds).clone();
+
+        if let Some(creds) = creds
+            && let Some(url) = creds.url.as_deref()
+        {
+            let result = worker.push_step(live, &creds, url);
+            let active = calls::lock(&live.site_push.creds);
+            if !active.as_ref().is_some_and(|c| Arc::ptr_eq(c, &creds)) {
+                continue;
+            }
+            let mut status = calls::lock(&live.site_push.status);
+            status.pushed_progress_id = worker.pushed_progress_id;
+            status.pushed_events = worker.pushed_events;
+            status.blobs_uploaded = worker.blobs_uploaded;
+            status.last_ok_at = worker.last_ok_at;
+            match result {
+                Ok(worked) => {
+                    status.last_error_kind = None;
+                    status.last_error = None;
+                    backoff = INITIAL_RETRY;
+                    if worked {
+                        continue;
+                    }
+                }
+                Err(error) => {
+                    status.last_error_kind = Some(error.kind.to_owned());
+                    status.last_error = Some(error.message);
+                    let wait = if error.retryable { backoff } else { MAX_RETRY };
+                    backoff = (backoff * 2).min(MAX_RETRY);
+                    drop(status);
+                    drop(active);
+                    let progress = calls::lock(&live.log).id();
+                    let state = live.state();
+                    // Unrelated notifications must not defeat backoff. A replacement token can
+                    // retry immediately, as can a new record after a permanent rejection.
+                    let _ = live.changed.wait_timeout_while(state, wait, |_| {
+                        !live.stopped.load(Ordering::SeqCst)
+                            && calls::lock(&live.site_push.creds)
+                                .as_ref()
+                                .is_some_and(|c| Arc::ptr_eq(c, &creds))
+                            && (error.retryable || calls::lock(&live.log).id() == progress)
+                    });
+                    continue;
+                }
+            }
+        }
+        let state = live.state();
+        let _ = live.changed.wait_timeout(state, PUSH_WAIT);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::BufRead;
+    use std::io::BufReader;
+    use std::net::TcpListener;
+
+    use super::*;
+
+    #[test]
+    fn sha256_and_key_generation_produce_expected_formats() {
+        let key = generate_write_key().expect("OS random bytes");
+        assert_eq!(key.len(), 43);
+        let digest = sha256_hex(key.as_bytes());
+        assert_eq!(digest.len(), 64);
+        assert!(digest.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_eq!(
+            sha256_hex(b"hello"),
+            "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+        );
+    }
+
+    #[test]
+    fn classify_http_distinguishes_signin_auth_413_and_503() {
+        assert_eq!(
+            classify_http(403, "application/json", r#"{"error":"invalid write key"}"#)
+                .unwrap_err()
+                .kind,
+            "write_key_rejected"
+        );
+        assert_eq!(
+            classify_http(302, "text/html", "").unwrap_err().kind,
+            "redirect_signin"
+        );
+        assert_eq!(
+            classify_http(401, "application/json", r#"{"error":"missing"}"#)
+                .unwrap_err()
+                .kind,
+            "auth"
+        );
+        assert_eq!(
+            classify_http(413, "application/json", r#"{"error":"too large"}"#)
+                .unwrap_err()
+                .kind,
+            "payload_too_large"
+        );
+        assert_eq!(
+            classify_http(
+                503,
+                "application/json",
+                r#"{"error":"GOLF_WRITE_KEY_SHA256 is not configured"}"#
+            )
+            .unwrap_err()
+            .kind,
+            "not_configured"
+        );
+        assert!(classify_http(200, "application/json", r#"{"ok":true}"#).is_ok());
+    }
+
+    fn recorded(id: &str, url: Option<&str>) -> crate::project::ChatgptSite {
+        crate::project::ChatgptSite {
+            project_id: id.to_owned(),
+            name: id.to_owned(),
+            url: url.map(str::to_owned),
+            other: Default::default(),
+        }
+    }
+
+    #[test]
+    fn credentials_follow_the_origin_and_refresh_on_the_same_site() {
+        let record = recorded("project", Some("https://recorded.example"));
+        let prepared = Credentials::updated(None, ConnectInput::default(), None).expect("prepare");
+        let bind = |url: &str, token: Option<&str>| ConnectInput {
+            url: Some(url.into()),
+            bearer_token: token.map(str::to_owned),
+            write_key: None,
+            rotate_write_key: false,
+        };
+        let first = Credentials::updated(
+            Some(&prepared),
+            bind("https://A.example:443/", Some("first")),
+            Some(&record),
+        )
+        .expect("bind");
+        assert_eq!(prepared.write_key, first.write_key);
+        let refresh = Credentials::updated(
+            Some(&first),
+            ConnectInput {
+                bearer_token: Some("second".into()),
+                ..Default::default()
+            },
+            Some(&record),
+        )
+        .expect("refresh");
+        assert_eq!(refresh.url.as_deref(), Some("https://a.example"));
+        assert_eq!(first.session_id, refresh.session_id);
+        assert_eq!(first.write_key, refresh.write_key);
+        assert_eq!(refresh.bearer_token.as_deref(), Some("second"));
+        let next = Credentials::updated(
+            Some(&refresh),
+            bind("https://b.example", None),
+            Some(&record),
+        )
+        .expect("switch");
+        assert_ne!(next.session_id, first.session_id);
+        assert_ne!(next.write_key, first.write_key);
+        assert!(next.bearer_token.is_none());
+        let rotated = Credentials::updated(
+            Some(&first),
+            ConnectInput {
+                write_key: Some("rotated".into()),
+                ..Default::default()
+            },
+            Some(&record),
+        )
+        .expect("rotate key");
+        assert_ne!(rotated.session_id, first.session_id);
+    }
+
+    #[test]
+    fn replacing_a_record_with_an_unpublished_site_prepares_its_own_key() {
+        let a = recorded("site-a", Some("https://a.example"));
+        let old = Credentials::updated(
+            None,
+            ConnectInput {
+                bearer_token: Some("old-token".into()),
+                ..Default::default()
+            },
+            Some(&a),
+        )
+        .expect("connect to A");
+        let dir = tempfile::tempdir().expect("project folder");
+        let project = crate::project::Project::new(dir.path());
+        fs::write(
+            project.root.join(crate::project::SITE_MANIFEST),
+            r#"{"project_id":"site-b","name":"B"}"#,
+        )
+        .expect("write legacy project record without a URL");
+        let mut b = project
+            .read()
+            .expect("read legacy project")
+            .chatgpt_site
+            .expect("recorded B");
+        let prepared =
+            Credentials::updated(Some(&old), ConnectInput::default(), Some(&b)).expect("prepare B");
+        assert!(prepared.url.is_none());
+        assert!(prepared.bearer_token.is_none());
+        assert_ne!(prepared.session_id, old.session_id);
+        assert_ne!(prepared.write_key_sha256, old.write_key_sha256);
+        b.url = Some("https://b.example".into());
+        let bound = Credentials::updated(
+            Some(&prepared),
+            ConnectInput {
+                bearer_token: Some("new-token".into()),
+                ..Default::default()
+            },
+            Some(&b),
+        )
+        .expect("bind B");
+        assert_eq!(bound.write_key_sha256, prepared.write_key_sha256);
+        assert_eq!(bound.url, b.url);
+        assert_eq!(bound.bearer_token.as_deref(), Some("new-token"));
+    }
+
+    #[test]
+    fn only_loopback_origins_can_opt_in_to_http() {
+        for url in [
+            "http://localhost:9000/",
+            "http://127.0.0.1:8080",
+            "http://[::1]",
+        ] {
+            assert!(site_origin(url, true).is_ok());
+            assert!(site_origin(url, false).is_err());
+        }
+        for url in [
+            "http://localhost:80@other.example",
+            "https://ok.example/private",
+            "https://ok.example?redirect=1",
+            "https://user@ok.example",
+            "http://example.com:8000",
+        ] {
+            assert!(site_origin(url, true).is_err());
+        }
+    }
+
+    struct Request {
+        route: String,
+        headers: BTreeMap<String, String>,
+        body: Vec<u8>,
+    }
+
+    struct MockSite {
+        address: std::net::SocketAddr,
+        requests: Arc<Mutex<Vec<Request>>>,
+        worker: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl MockSite {
+        fn new(mut respond: impl FnMut(&Request) -> u16 + Send + 'static) -> Self {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind mock Worker");
+            let address = listener.local_addr().expect("worker address");
+            let requests = Arc::new(Mutex::new(Vec::new()));
+            let captured = requests.clone();
+            let worker = std::thread::spawn(move || {
+                for incoming in listener.incoming() {
+                    let mut stream = incoming.expect("accept Worker request");
+                    let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
+                    let mut route = String::new();
+                    if reader.read_line(&mut route).expect("request") == 0 {
+                        break;
+                    }
+                    let mut headers = BTreeMap::new();
+                    loop {
+                        let mut line = String::new();
+                        reader.read_line(&mut line).expect("header");
+                        let Some((name, value)) = line.trim().split_once(':') else {
+                            break;
+                        };
+                        headers.insert(name.to_ascii_lowercase(), value.trim().to_owned());
+                    }
+                    let length = headers["content-length"].parse().expect("content length");
+                    let mut body = vec![0; length];
+                    reader.read_exact(&mut body).expect("request body");
+                    let request = Request {
+                        route: route.trim().to_owned(),
+                        headers,
+                        body,
+                    };
+                    let code = respond(&request);
+                    captured.lock().expect("lock requests").push(request);
+                    write!(stream, "HTTP/1.1 {code} Response\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}").expect("reply");
+                }
+            });
+            Self {
+                address,
+                requests,
+                worker: Some(worker),
+            }
+        }
+
+        fn url(&self) -> String {
+            format!("http://{}", self.address)
+        }
+
+        fn events(&self) -> Vec<Value> {
+            let requests = self.requests.lock().expect("requests");
+            requests
+                .iter()
+                .filter(|r| r.route.starts_with("POST /api/events "))
+                .map(|r| {
+                    assert!(r.body.len() <= MAX_EVENT_JSON_BYTES);
+                    let mut event: Value = serde_json::from_slice(&r.body).expect("event JSON");
+                    if let Some(digest) = event["data"]["event_data_sha256"].as_str() {
+                        let route = format!("PUT /api/blobs/{digest} HTTP/1.1");
+                        let body = &requests
+                            .iter()
+                            .find(|r| r.route == route)
+                            .expect("external data")
+                            .body;
+                        assert_eq!(sha256_hex(body), digest);
+                        event["data"] = serde_json::from_slice(body).expect("original data");
+                    }
+                    event
+                })
+                .collect()
+        }
+    }
+
+    impl Drop for MockSite {
+        fn drop(&mut self) {
+            drop(std::net::TcpStream::connect(self.address).expect("wake mock Worker"));
+            self.worker
+                .take()
+                .expect("worker")
+                .join()
+                .expect("join mock Worker");
+        }
+    }
+
+    fn publish_command(live: &Arc<Live>, tool: &str, args: Value) {
+        live.command(tool, args, &std::sync::atomic::AtomicBool::new(false))
+            .expect("record inspection");
+    }
+
+    fn bind_mock(live: &Live, creds: Credentials) -> Arc<Credentials> {
+        let creds = Arc::new(creds);
+        *calls::lock(&live.site_push.creds) = Some(creds.clone());
+        creds
+    }
+
+    #[test]
+    fn an_iteration_holding_old_credentials_cannot_capture_the_new_sites_progress() {
+        let folder = tempfile::tempdir().expect("project");
+        let live = Live::new(crate::project::Project::new(folder.path()));
+        live.state().enabled = true;
+        let site_a = recorded("A", Some("https://a.example"));
+        crate::site::record(&live.project, site_a.clone(), false).expect("record A");
+        let first = bind_mock(
+            &live,
+            Credentials::updated(None, ConnectInput::default(), Some(&site_a)).expect("site A"),
+        );
+        let old_worker = MockSite::new(|_| 200);
+        let mut state = WorkerState::default();
+        assert!(
+            state
+                .push_step(&live, &first, &old_worker.url())
+                .expect("A checkpoint")
+        );
+        let site_b = recorded("B", None);
+        crate::site::record(&live.project, site_b.clone(), true)
+            .expect("replace A with unpublished B");
+        publish_command(&live, "live_message", json!({"message":"belongs to B"}));
+        let error = state
+            .push_step(&live, &first, &old_worker.url())
+            .expect_err("record changed before reconnect");
+        assert_eq!(error.kind, "site_changed");
+        assert!(error.message.contains("golf live site-connect"));
+        assert_eq!(old_worker.requests.lock().expect("requests").len(), 1);
+        bind_mock(
+            &live,
+            Credentials::updated(Some(&first), ConnectInput::default(), Some(&site_b))
+                .expect("prepare B"),
+        );
+        assert!(
+            !state
+                .push_step(&live, &first, &old_worker.url())
+                .expect("stale iteration")
+        );
+        assert_eq!(old_worker.events().len(), 1);
+    }
+
+    #[test]
+    fn a_rejected_incremental_is_recovered_with_the_current_checkpoint() {
+        let folder = tempfile::tempdir().expect("project");
+        let live = Live::new(crate::project::Project::new(folder.path()));
+        live.state().enabled = true;
+        publish_command(&live, "live_message", json!({"message":"open"}));
+        let site = MockSite::new(|r| {
+            let body: Value = serde_json::from_slice(&r.body).expect("event");
+            if body["type"] == "note_added" {
+                409
+            } else {
+                200
+            }
+        });
+        let creds = Credentials::updated(
+            None,
+            ConnectInput {
+                url: Some("https://site.example".into()),
+                ..Default::default()
+            },
+            None,
+        )
+        .expect("credentials");
+        let creds = bind_mock(&live, creds);
+        let mut worker = WorkerState::default();
+        let mut push = || worker.push_step(&live, &creds, &site.url()).expect("push");
+        assert!(push());
+        publish_command(&live, "live_message", json!({"message":"reject this note"}));
+        assert!(push());
+        publish_command(
+            &live,
+            "live_message",
+            json!({"message":"note after rejected record"}),
+        );
+        assert!(push());
+        let events = site.events();
+        assert_eq!(events.len(), 3);
+        assert_eq!(events[1]["type"], "note_added");
+        assert_eq!(
+            events[1]["data"]["activity"]["arguments"]["message"],
+            "reject this note"
+        );
+        assert_eq!(events[2]["type"], "state_changed");
+        assert_eq!(events[2]["data"]["threads"], live.snapshot()["threads"]);
+        assert_eq!(
+            events[2]["data"]["progress_id"],
+            live.snapshot()["progress_id"]
+        );
+        assert!(!push());
+    }
+
+    #[test]
+    fn saved_builds_publish_without_a_progress_event() {
+        let folder = tempfile::tempdir().expect("project");
+        let root = folder.path();
+        fs::write(
+            root.join("pyproject.toml"),
+            "[tool.golf]\ndefault='stand'\n[tool.golf.models]\nstand='build/stand'",
+        )
+        .expect("configuration");
+        let model = root.join("build/stand");
+        fs::create_dir_all(model.join("payloads")).expect("model folder");
+        let live = Live::new(crate::project::Project::new(root));
+        let site = MockSite::new(|_| 200);
+        let creds = bind_mock(
+            &live,
+            Credentials::updated(None, ConnectInput::default(), None).expect("credentials"),
+        );
+        let mut worker = WorkerState::default();
+        assert!(
+            worker
+                .push_step(&live, &creds, &site.url())
+                .expect("empty checkpoint")
+        );
+        use crate::model_artifacts::fixture;
+
+        let first = fixture::box_group("first");
+        let second = fixture::box_group("second");
+        let first_fingerprint = fixture::save(&model, &first, b"private");
+        let manifest = model.join("manifest.json");
+        let first_manifest = fs::read(&manifest).expect("first manifest");
+        let second_fingerprint = fixture::save(&model, &second, b"private");
+        let second_manifest = fs::read(&manifest).expect("second manifest");
+        for (group, fingerprint, manifest_bytes) in [
+            (&first, &first_fingerprint, &first_manifest),
+            (&second, &second_fingerprint, &second_manifest),
+            (&first, &first_fingerprint, &first_manifest),
+        ] {
+            fs::write(&manifest, manifest_bytes).expect("publish fixture manifest");
+            let digest = sha256_hex(&fixture::expected_transfer(group));
+            assert!(
+                worker
+                    .push_step(&live, &creds, &site.url())
+                    .expect("publish changed geometry")
+            );
+            assert!(
+                !worker
+                    .push_step(&live, &creds, &site.url())
+                    .expect("unchanged build")
+            );
+            let events = site.events();
+            let latest = &events.last().expect("checkpoint")["data"];
+            let url = latest["catalog"]["models"]["stand"]["geometry"]
+                .as_str()
+                .expect("geometry URL");
+            assert_eq!(url, format!("/golf/models/{fingerprint}.golf-transfer"));
+            assert_eq!(latest["project_files"][url], digest);
+        }
+        let events = site.events();
+        assert_eq!(events.len(), 4);
+        assert_ne!(events[1]["id"], events[3]["id"]);
+        assert_eq!(worker.blobs_uploaded, 2);
+    }
+
+    #[test]
+    fn site_seed_includes_posts() {
+        let folder = tempfile::tempdir().expect("project");
+        crate::live::headless::post(
+            folder.path(),
+            json!({"name":"findings","value":{"ok":true}}),
+        )
+        .expect("post without live process");
+        let live = Live::new(crate::project::Project::new(folder.path()));
+        live.load_log().expect("restore posts at next live start");
+        live.state().enabled = true;
+        let site = MockSite::new(|_| 200);
+        let creds = Credentials::updated(
+            None,
+            ConnectInput {
+                url: Some("https://site.example".into()),
+                ..Default::default()
+            },
+            None,
+        )
+        .expect("credentials");
+        let creds = bind_mock(&live, creds);
+        let mut worker = WorkerState::default();
+        assert!(worker.push_step(&live, &creds, &site.url()).expect("seed"));
+        let events = site.events();
+        assert_eq!(events[0]["type"], "state_changed");
+        assert_eq!(events[1]["type"], "content_posted");
+        assert_eq!(
+            events[1]["data"],
+            json!({"name":"findings","value":{"ok":true}})
+        );
+    }
+
+    #[test]
+    fn file_bytes_precede_incremental_posts_and_headless_seed_posts() {
+        let folder = tempfile::tempdir().expect("project");
+        let bytes = vec![b'x'; MAX_BLOB_CHUNK_BYTES + 17];
+        let digest = sha256_hex(&bytes);
+        let files = folder.path().join(".golf/live/files");
+        fs::create_dir_all(&files).expect("file storage");
+        fs::write(files.join(&digest), &bytes).expect("store file");
+        let post = json!({"name":"simulation","value":{"file":{
+            "sha256":digest,"bytes":bytes.len(),"format":"golf-system-recording"
+        }}});
+        crate::live::headless::post(folder.path(), post.clone()).expect("headless post");
+        let live = Live::new(crate::project::Project::new(folder.path()));
+        live.load_log().expect("restore headless post");
+        live.state().enabled = true;
+        let site = MockSite::new(|_| 200);
+        let creds = bind_mock(
+            &live,
+            Credentials::updated(
+                None,
+                ConnectInput {
+                    url: Some("https://site.example".into()),
+                    ..Default::default()
+                },
+                None,
+            )
+            .expect("credentials"),
+        );
+        let mut worker = WorkerState::default();
+        assert!(worker.push_step(&live, &creds, &site.url()).expect("seed"));
+        {
+            let requests = site.requests.lock().expect("requests");
+            assert_eq!(requests.len(), 5);
+            assert!(requests[0].route.starts_with("PUT /api/blobs/"));
+            assert!(requests[1].route.starts_with("PUT /api/blobs/"));
+            assert_eq!(
+                requests[2].route,
+                format!("PUT /api/blobs/{digest}?manifest=1 HTTP/1.1")
+            );
+            assert!(requests[3].route.starts_with("POST /api/events "));
+            assert!(requests[4].route.starts_with("POST /api/events "));
+        }
+        assert_eq!(site.events()[1]["data"], post);
+        assert_eq!(worker.blobs_uploaded, 1);
+
+        let second = b"second recording";
+        let second_digest = sha256_hex(second);
+        fs::write(files.join(&second_digest), second).expect("second file");
+        let next = json!({"name":"simulation","version":2,"value":{"file":{
+            "sha256":second_digest,"bytes":second.len()
+        }}});
+        live.post(next.clone()).expect("live post");
+        assert!(
+            worker
+                .push_step(&live, &creds, &site.url())
+                .expect("incremental")
+        );
+        let requests = site.requests.lock().expect("requests");
+        assert_eq!(requests.len(), 7);
+        assert_eq!(
+            requests[5].route,
+            format!("PUT /api/blobs/{second_digest} HTTP/1.1")
+        );
+        assert_eq!(requests[5].body, second);
+        assert!(requests[6].route.starts_with("POST /api/events "));
+        drop(requests);
+        assert_eq!(
+            site.events().last().expect("post")["data"]["value"],
+            next["value"]
+        );
+    }
+
+    #[test]
+    fn missing_post_file_does_not_block_its_post() {
+        let folder = tempfile::tempdir().expect("project");
+        let digest = sha256_hex(b"missing");
+        crate::live::headless::post(
+            folder.path(),
+            json!({"name":"simulation","value":{"file":{"sha256":digest,"bytes":7}}}),
+        )
+        .expect("headless post");
+        let live = Live::new(crate::project::Project::new(folder.path()));
+        live.load_log().expect("restore post");
+        let site = MockSite::new(|_| 200);
+        let creds = bind_mock(
+            &live,
+            Credentials::updated(
+                None,
+                ConnectInput {
+                    url: Some("https://site.example".into()),
+                    ..Default::default()
+                },
+                None,
+            )
+            .expect("credentials"),
+        );
+        let mut worker = WorkerState::default();
+        assert!(
+            worker
+                .push_step(&live, &creds, &site.url())
+                .expect("seed without bytes")
+        );
+        assert_eq!(site.events()[1]["type"], "content_posted");
+        assert_eq!(worker.blobs_uploaded, 0);
+    }
+
+    #[test]
+    fn invalid_and_oversize_post_files_do_not_block_later_progress() {
+        let folder = tempfile::tempdir().expect("project");
+        let digest = sha256_hex(b"large");
+        let files = folder.path().join(".golf/live/files");
+        fs::create_dir_all(&files).expect("file directory");
+        fs::File::create(files.join(&digest))
+            .expect("sparse file")
+            .set_len(MAX_FILE_BYTES + 1)
+            .expect("oversize file");
+        for (name, value) in [
+            ("malformed", json!({"file":"not a reference"})),
+            (
+                "oversize",
+                json!({"file":{"sha256":digest,"bytes":MAX_FILE_BYTES+1}}),
+            ),
+        ] {
+            crate::live::headless::post(folder.path(), json!({"name":name,"value":value}))
+                .expect("post");
+        }
+        crate::live::headless::post(folder.path(), json!({"name":"findings","value":42}))
+            .expect("later post");
+        let live = Live::new(crate::project::Project::new(folder.path()));
+        live.load_log().expect("restore posts");
+        let site = MockSite::new(|_| 200);
+        let creds = bind_mock(
+            &live,
+            Credentials::updated(
+                None,
+                ConnectInput {
+                    url: Some("https://site.example".into()),
+                    ..Default::default()
+                },
+                None,
+            )
+            .expect("credentials"),
+        );
+        let mut worker = WorkerState::default();
+        assert!(
+            worker
+                .push_step(&live, &creds, &site.url())
+                .expect("push all posts")
+        );
+        assert_eq!(
+            site.events()
+                .iter()
+                .map(|event| event["type"].as_str().expect("event type"))
+                .collect::<Vec<_>>(),
+            [
+                "state_changed",
+                "content_posted",
+                "content_posted",
+                "content_posted"
+            ]
+        );
+        assert!(
+            site.events()
+                .iter()
+                .any(|event| event["data"]["value"] == 42)
+        );
+        assert_eq!(worker.blobs_uploaded, 0);
+    }
+
+    #[test]
+    fn large_checkpoints_and_closes_publish_losslessly_across_an_upload_boundary() {
+        let folder = tempfile::tempdir().expect("project");
+        let live = Live::new(crate::project::Project::new(folder.path()));
+        live.state().enabled = true;
+        let command = |tool, args| publish_command(&live, tool, args);
+        command("live_message", json!({"message":"first thread"}));
+        command("live_close", json!({"summary":"first summary"}));
+        command("live_message", json!({"message":"second thread"}));
+        for _ in 0..20 {
+            command("live_message", json!({"message":"a".repeat(3500)}));
+        }
+        let seed = live.snapshot();
+        // A note can arrive while the Site is receiving the previous checkpoint.
+        let current = live.clone();
+        let mut once = true;
+        let site = MockSite::new(move |_| {
+            if once {
+                once = false;
+                publish_command(
+                    &current,
+                    "live_message",
+                    json!({"message":"compare to old model",
+                    "links":{"old":{"artifact":"stand","fingerprint":"a".repeat(64)}}}),
+                );
+            }
+            200
+        });
+        let creds = Credentials::updated(
+            None,
+            ConnectInput {
+                url: Some("https://first.example".into()),
+                bearer_token: Some("token".into()),
+                ..Default::default()
+            },
+            None,
+        )
+        .expect("credentials");
+        let creds = bind_mock(&live, creds);
+        let mut worker = WorkerState::default();
+        let push =
+            |worker: &mut WorkerState| worker.push_step(&live, &creds, &site.url()).expect("push");
+        assert!(push(&mut worker));
+        {
+            let requests = site.requests.lock().expect("requests");
+            assert_eq!(
+                requests[0].headers["oai-sites-authorization"],
+                "Bearer token"
+            );
+            assert_eq!(requests[0].headers["x-golf-write-key"], creds.write_key);
+        }
+        let initial = site.events();
+        assert_eq!(initial.len(), 1);
+        assert_eq!(initial[0]["data"]["threads"], seed["threads"]);
+        assert_eq!(initial[0]["data"]["progress_id"], seed["progress_id"]);
+        assert!(push(&mut worker));
+        let events = site.events();
+        assert_eq!(
+            events
+                .iter()
+                .map(|e| e["type"].as_str().expect("event kind"))
+                .collect::<Vec<_>>(),
+            ["state_changed", "note_added"]
+        );
+        assert_eq!(
+            events[1]["data"]["activity"]["arguments"]["links"]["old"]["artifact"],
+            "stand"
+        );
+        assert_eq!(
+            events[1]["data"]["progress_id"],
+            live.snapshot()["progress_id"]
+        );
+        command(
+            "live_close",
+            json!({"summary":"closed","questions":[{"text":"Inspect?", "options":[{"label":"stand","presentation":{"artifact":"stand","fingerprint":"a".repeat(64)}}]}]}),
+        );
+        let closed = live.snapshot()["threads"][1].clone();
+        assert!(push(&mut worker));
+        let events = site.events();
+        let close = events.last().expect("close event");
+        assert_eq!(close["type"], "thread_closed");
+        assert_eq!(close["data"]["activity"], closed["activity"]);
+        command("live_message", json!({"message":"after the large close"}));
+        assert!(push(&mut worker));
+        assert_eq!(
+            site.events().last().expect("latest")["data"]["message"],
+            "after the large close"
+        );
+        let same = Credentials::updated(
+            Some(&creds),
+            ConnectInput {
+                bearer_token: Some("new".into()),
+                ..Default::default()
+            },
+            None,
+        )
+        .expect("refresh");
+        let same = bind_mock(&live, same);
+        assert!(
+            !worker
+                .push_step(&live, &same, &site.url())
+                .expect("same Site up to date")
+        );
+        let next = MockSite::new(|_| 200);
+        let other = Credentials::updated(
+            Some(&same),
+            ConnectInput {
+                url: Some("https://other.example".into()),
+                ..Default::default()
+            },
+            None,
+        )
+        .expect("new site");
+        let other = bind_mock(&live, other);
+        assert!(
+            worker
+                .push_step(&live, &other, &next.url())
+                .expect("seed new site")
+        );
+        let events = next.events();
+        assert_eq!(
+            events.last().expect("new seed")["data"]["threads"],
+            live.snapshot()["threads"]
+        );
+        for request in next.requests.lock().expect("requests").iter() {
+            assert!(!request.headers.contains_key("oai-sites-authorization"));
+            assert_eq!(request.headers["x-golf-write-key"], other.write_key);
+        }
+    }
+}

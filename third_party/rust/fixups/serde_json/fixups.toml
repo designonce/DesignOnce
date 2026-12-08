@@ -1,0 +1,7 @@
+buildscript.run = true
+# Since 1.0.157 the build script names a private module after CARGO_PKG_VERSION_PATCH.
+cargo_env = true
+
+# gpui asks for preserve_order. It changes the order of keys in every serialized Value and the size
+# of Value, so code outside gpui would change with it; gpui does not need it.
+omit_features = ["preserve_order", "indexmap"]

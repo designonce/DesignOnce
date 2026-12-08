@@ -1,0 +1,34 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+load("@oss//build/ainc/build_defs:rust_library.bzl", "rust_library")
+
+rust_library(
+    name = "golf_xt_step",
+    description = "Converts Parasolid XT files into STEP data (AP214) without building golf parts.",
+    cargo_publish = True,
+    cargo_keywords = ["parasolid", "step", "cad", "converter"],
+    cargo_categories = ["parser-implementations", "encoding"],
+    clippy_configuration = "oss//golf:clippy",
+    srcs = glob(["src/**/*.rs"]),
+    edition = "2024",
+    rustc_flags = ["-Funsafe_code"],
+    deps = [
+        "oss//golf/crates/golf_core:golf_core",
+        "oss//golf/crates/golf_spaces:golf_spaces",
+        "oss//golf/crates/golf_step:golf_step",
+        "oss//golf/crates/golf_sw_features:golf_sw_features",
+        "oss//golf/crates/golf_xt:golf_xt",
+        "oss//golf/crates/golf_xt_extract:golf_xt_extract",
+        "third_party//rust:libm",
+        "third_party//rust:thiserror",
+    ],
+    test_deps = [
+        "oss//golf/crates/golf_step_io:golf_step_io",
+        "oss//golf/crates/golf_test_data:golf_test_data",
+    ],
+    tests = ["contract"],
+    env = {"GOLF_TEST_DATA_DIR": "$(location oss//golf/crates/golf_test_data:data)"},
+    bins = [{"name": "xt-to-step", "src_path": "src/bin/xt_to_step.rs"}],
+    visibility = ["oss//golf/..."],
+)

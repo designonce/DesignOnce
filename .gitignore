@@ -1,0 +1,34 @@
+# Paths here are relative to this folder, which is the root of the public repo.
+
+**/target/
+*.exe
+
+# buck2
+/buck-out
+.buckconfig.local
+# written by the dev shell (nix/shell.nix)
+/.buckconfig.d/06-kmart-toolchains.ini
+/.buckconfig.d/07-kmart-windows.ini
+rust-project.json
+.watchman-cookie*
+
+# nix
+.direnv
+/result
+/result-*
+# file for developers to choose which nix shell to load, and what GPU drivers to load
+.gpu_driver
+
+# Mac Specific
+.DS_Store
+
+.idea
+
+# Python specific
+__pycache__/
+*.py[cod]
+*$py.class
+.venv
+
+# C extensions
+*.so

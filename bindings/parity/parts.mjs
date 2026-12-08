@@ -1,0 +1,1062 @@
+// Copyright (C) 2026 Admix Pty. Ltd.
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Builds the parts of parts.py with golf_js and prints what is measured of them, one JSON line
+// each, for check.sh to compare with what parts.py prints through golf_py. Also checks what only
+// JavaScript has: objects passed in a list stay usable.
+
+import { createRequire } from "node:module";
+import { resolve } from "node:path";
+
+const g = createRequire(import.meta.url)(resolve(process.argv[2], "golf_js.js"));
+
+const nums = (xs) => Array.from(xs);
+
+function list(List, items) {
+  const out = new List();
+  for (const item of items) out.push(item);
+  return out;
+}
+
+function measured(part) {
+  const box = part.bounding_box();
+  const record = part.record();
+  const kinds = part
+    .faces()
+    .to_array()
+    .map((f) => g.SurfaceKind[f.kind(part)]);
+  return {
+    volume: part.volume(),
+    area: part.area(),
+    centre: nums(part.centre()),
+    box: nums(box.min()).concat(nums(box.max())),
+    faces: part.faces().ids(),
+    kinds,
+    edges: part.edges().length,
+    issues: part.validate().map((i) => [g.IssueKind[i.kind()], i.message()]),
+    meshed: error(() => part.mesh(0.1, 20)),
+    made: record === undefined ? null : record.made().length,
+  };
+}
+
+function error(make) {
+  try {
+    make();
+  } catch (e) {
+    if (e.name !== "GolfError") throw e;
+    return [e.kind, e.operation, Array.from(e.entities)];
+  }
+  return null;
+}
+
+// Each of the first `count` faces of the box, in a part of its own.
+function sheetsApart(count) {
+  return box
+    .faces()
+    .to_array()
+    .slice(0, count)
+    .map((face) => g.Sheet.from_faces(box, list(g.FaceList, [face])));
+}
+
+function facesApart(count) {
+  return list(g.PartList, sheetsApart(count));
+}
+
+function sewnValues() {
+  const sheet = g.Part.sew(facesApart(6), 1e-3);
+  const solid = g.Part.sew_solid(facesApart(6), 1e-3);
+  const closed = g.Part.sew(facesApart(6), 1e-3);
+  const body = closed.sheets()[0].into_solid(closed, 1e-3);
+  const defaulted = g.Part.sew_solid(facesApart(6));
+  const given = g.Part.sew(facesApart(6), g.Tolerance.given(1e-3));
+  const picked = g.Part.sew(facesApart(6), g.Tolerance.DEFAULT);
+  picked.sheets()[0].into_solid(picked);
+  // `PartList.to_array` gives forks, so the first part's entities come from the array.
+  const apart = sheetsApart(6);
+  const limited = g.Part.sew_limited(
+    list(g.PartList, apart),
+    1e-3,
+    apart[0].vertices(),
+    apart[0].edges(),
+  );
+  return [
+    sheetValues(sheet, sheet.sheets()),
+    [solid.num_solids(), solid.num_sheets(), solid.volume(), solid.faces().length],
+    [body.id(), closed.num_solids(), closed.num_sheets()],
+    [defaulted.num_solids(), defaulted.volume(), given.num_sheets(), picked.num_solids()],
+    box.match_faces(box.fork()).length,
+    [limited.num_sheets(), limited.edges().length, limited.vertices().length],
+  ];
+}
+
+function thickenedValues() {
+  const [thick] = facesApart(1).to_array();
+  thick.thicken(2);
+  const [moved] = facesApart(1).to_array();
+  moved.offset(2);
+  const creased = g.Part.sew(facesApart(2), 1e-3);
+  creased.thicken(1);
+  return [
+    [thick.num_solids(), thick.num_sheets(), thick.volume(), thick.faces().length],
+    [moved.num_solids(), moved.num_sheets(), moved.area()],
+    [creased.num_solids(), creased.num_sheets(), creased.volume(), creased.faces().length],
+  ];
+}
+
+function sheetBoolean(name) {
+  const part = g.Sketch.rectangle(2, 2).face();
+  part[name](g.Sketch.rectangle(2, 2).translated(1, 1).face());
+  return [part.num_sheets(), part.area(), part.faces().ids(), part.edges().length];
+}
+
+function sheetValues(part, sheets) {
+  const one = (s) => {
+    const box = s.bounding_box(part);
+    return [
+      s.id(),
+      s.faces(part).length,
+      s.edges(part).length,
+      s.vertices(part).length,
+      s.area(part),
+      s.is_closed(part),
+      nums(box.min()).concat(nums(box.max())),
+      s.colour(part) ?? null,
+    ];
+  };
+  return [
+    part.sheets().map((s) => s.id()),
+    [part.num_solids(), part.num_sheets(), part.num_wireframes(), part.wireframes().length],
+    sheets.map(one),
+  ];
+}
+
+function diffTotalsValues() {
+  const a = g.Part.cuboid(10, 10, 10);
+  const b = g.Part.cuboid(12, 10, 10, g.Location.translation(1, 0, 0));
+  return ["exact", "mesh"].map((method) => {
+    const totals = g.diff(a, b, 0.01, 15, method).totals();
+    const row = [totals.added(), totals.removed(), totals.common(), totals.net()];
+    if (row[3] !== row[0] - row[1]) throw new Error("net is not added minus removed");
+    return row;
+  });
+}
+
+function featureValues(part) {
+  const found = part.features();
+  const axis = (a) => [nums(a.origin()), nums(a.direction())];
+  return {
+    thin_walls: found
+      .thin_walls()
+      .to_array()
+      .map((w) => [
+        w
+          .faces()
+          .to_array()
+          .map((f) => f.id()),
+        w.thickness(),
+        nums(w.nearest_points()),
+      ]),
+    holes: found
+      .holes()
+      .to_array()
+      .map((h) => [
+        axis(h.axis()),
+        h.kind(),
+        h.diameter(),
+        h.depth(),
+        h
+          .faces()
+          .to_array()
+          .map((f) => f.id()),
+        h.entry_occluded(),
+        h.exit_occluded(),
+        h.steps().map((s) => [
+          s.kind(),
+          s
+            .faces()
+            .to_array()
+            .map((f) => f.id()),
+          s.min_radius() ?? null,
+          s.max_radius() ?? null,
+          s.depth() ?? null,
+          s.tip_angle() ?? null,
+          s.half_angle() ?? null,
+          s.start(),
+          s.length(),
+        ]),
+      ]),
+    threads: found
+      .threads()
+      .map((t) => [
+        axis(t.axis()),
+        t.major_diameter(),
+        t.minor_diameter(),
+        t.major_faces(),
+        t.minor_faces(),
+        t.flanks(),
+        t.faces(),
+      ]),
+    pockets: found.pockets().map((p) => [p.region(), p.floors(), nums(p.up()), p.faces()]),
+    occluded: found.occluded().map((o) => o.faces()),
+    sharp_corners: found.sharp_corners().map((c) => [c.vertices(), c.faces(), c.edges()]),
+    skipped: found.skipped(),
+    preparation_skipped: found.preparation_skipped().map((s) => [g.FeatureStage[s.stage()], s.entity(), s.message()]),
+  };
+}
+
+function machinedValues() {
+  const depthRounding = 1e-12; // Rounding of the axis extent against the fixture's closed-form depth.
+  const block = g.Part.cuboid(10, 10, 10);
+  const top = list(g.LocationList, [g.Location.translation(0, 0, 5)]);
+  const cutPart = block.fork();
+  cutPart.cut(g.Part.cuboid(4, 4, 4, g.Location.translation(0, 0, 4)));
+  const countersunk = block.fork();
+  countersunk.counter_sink_hole(top, 1, 2);
+  const counterbored = block.fork();
+  counterbored.counter_bore_hole(top, 1, 2, 1);
+  const drilled = block.fork();
+  drilled.hole(top, 1, 3);
+  const drilled2 = block.fork();
+  drilled2.hole(top, 1);
+  const parts = [g.Part.cuboid(10, 10, 1), drilled2, drilled, counterbored, countersunk, cutPart];
+  const values = parts.map(featureValues);
+  const kinds = [["Cylinder"], ["Cylinder", "FlatBase"], ["Counterbore", "Cylinder"], ["Countersink", "Cylinder"]];
+  const depths = [10, 3, 10, 10];
+  values.slice(1, 5).forEach((row, i) => {
+    if (
+      row.holes.length !== 1 ||
+      JSON.stringify(row.holes[0][7].map((s) => s[0])) !== JSON.stringify(kinds[i]) ||
+      Math.abs(row.holes[0][3] - depths[i]) > depthRounding
+    ) {
+      throw new Error("feature sections or depth differ from fixture");
+    }
+  });
+  if (values[0].thin_walls[0][1] !== 1 || values[5].pockets.length !== 1) throw new Error("missing fixture features");
+  return values;
+}
+
+function featurelessValues() {
+  const values = featureValues(g.Part.cuboid(10, 10, 10));
+  if (!Object.values(values).every((v) => v.length === 0)) throw new Error("cube has features");
+  return values;
+}
+
+function inspectionValues() {
+  const part = g.Part.cuboid(2, 2, 2);
+  const inspect = new g.Inspection();
+  const a = inspect.add_part(part, g.Location.IDENTITY);
+  const b = inspect.add_part(part, g.Location.translation(10, 0, 0));
+  inspect.part(a);
+  inspect.part(b);
+  inspect.properties(false, false);
+  const report = inspect.run();
+  const minimum = report
+    .pairs()[0]
+    .measurements()
+    .find((m) => m.field() === g.InspectionField.MinimumDistance);
+  return [
+    minimum.value(),
+    minimum.unit(),
+    g.InspectionStatus[minimum.status()],
+    nums(minimum.sources()),
+    minimum.witnesses().map((w) => [w.occurrence(), w.entity() ?? null, nums(w.point()), nums(w.local())]),
+    report.diagnostics().length,
+  ];
+}
+
+function inspectionPrecisionValues() {
+  const rounding = 1e-12;
+  const part = g.Part.cuboid(1, 1, 1);
+  const tool = new g.Inspection();
+  const occurrence = tool.add_part(part, g.Location.translation(1e15, 1e15, 1e15));
+  tool.point([0, 0, 0], occurrence);
+  tool.point([0.01, 0, 0], occurrence);
+  tool.properties(false, false);
+  const fields = tool.run().pairs()[0].measurements();
+  const minimum = fields.find((m) => m.field() === g.InspectionField.MinimumDistance);
+  const delta = fields.find((m) => m.field() === g.InspectionField.DeltaX);
+  const points = minimum.witnesses().map((w) => nums(w.local()));
+  if (
+    Math.abs(minimum.value() - 0.01) > rounding ||
+    Math.abs(delta.value() - 0.01) > rounding ||
+    JSON.stringify(points) !==
+      JSON.stringify([
+        [0, 0, 0],
+        [0.01, 0, 0],
+      ])
+  ) {
+    throw new Error("inspection lost the small local separation under a large placement");
+  }
+  const planes = new g.Inspection();
+  planes.plane(g.Plane.XY, undefined);
+  planes.plane(new g.Plane([1e6, 0, 0], [1, 0, 0], [1e-7, 0, 1]), undefined);
+  planes.properties(false, false);
+  planes.pair(0, 1);
+  planes.pair(1, 0);
+  const gaps = planes
+    .run()
+    .pairs()
+    .map((p) => p.measurements().find((m) => m.field() === g.InspectionField.PlaneSeparation));
+  if (
+    Math.abs(gaps[0].value() - 0.05) > rounding ||
+    gaps[0].value() !== gaps[1].value() ||
+    JSON.stringify(gaps[0].witnesses().map((w) => nums(w.point()))) !==
+      JSON.stringify(
+        gaps[1]
+          .witnesses()
+          .map((w) => nums(w.point()))
+          .reverse(),
+      )
+  ) {
+    throw new Error("near-parallel plane reference gaps depend on selection order");
+  }
+  return [minimum.value(), points, delta.value(), gaps[0].value(), gaps[0].witnesses().map((w) => nums(w.point()))];
+}
+
+// How near a measurement must be to its closed form, relative to the larger of it and 1.
+const CLOSED_FORM = 1e-9;
+
+function close(found, expected) {
+  if (!(Math.abs(found - expected) <= CLOSED_FORM * Math.max(1, Math.abs(expected)))) {
+    throw new Error(`${found} is not its closed form ${expected}`);
+  }
+  return found;
+}
+
+function closePoint(found, expected) {
+  if (found.length !== expected.length) throw new Error(`${found} is not a point like ${expected}`);
+  expected.forEach((e, i) => close(found[i], e));
+  return nums(found);
+}
+
+function translatedSweepValues() {
+  // The rectangle keeps its area across z all the way up: 2 * 3 * 12.
+  const prism = g.Sketch.rectangle(2, 3).sweep_translated(g.Path.line([0, 0, 0], [5, 0, 12]));
+  // The open sweeps: a tube of 2 pi * 12 along a spline on one line, and a strip of 3 along x
+  // moved up 12 along a bowed spline, whose area is its length times the rise.
+  const straight = g.Path.spline([0, 0, 0, 0, 0, 4, 0, 0, 8, 0, 0, 12]);
+  const tube = g.Sketch.circle(1).sweep_translated_open(straight);
+  const bowed = g.Path.spline([0, 0, 0, 2, 0, 4, 5, 0, 8, 6, 0, 12]);
+  const strip = g.Chain.polyline([0, 0, 3, 0]).sweep_translated_open(bowed);
+  return [
+    close(prism.volume(), 72),
+    prism.faces().length,
+    [close(tube.area(), 24 * Math.PI), tube.num_sheets(), tube.num_solids()],
+    [close(strip.area(), 36), strip.num_sheets(), strip.faces().length],
+  ];
+}
+
+function roundedTaperValues() {
+  // A 10 square leaning out 5 degrees over 10: its sections grow by d = z tan 5 with round
+  // corners, of area 100 + 40 d + pi d^2.
+  const lean = Math.tan((5 * Math.PI) / 180);
+  const part = g.Sketch.rectangle(10, 10).extrude_tapered_rounded(10, -5);
+  const volume = 1000 + 40 * lean * 50 + (Math.PI * lean * lean * 1000) / 3;
+  return [close(part.volume(), volume), part.faces().length, part.edges().length];
+}
+
+function edgeMomentsValues(edge, part) {
+  // A line: its first moment is its length times its middle.
+  const m = edge.moments(part);
+  const ends = nums(edge.ends(part));
+  closePoint(nums(m.first()), [0, 1, 2].map((i) => (m.length() * (ends[i] + ends[3 + i])) / 2));
+  return [close(m.length(), edge.length(part)), nums(m.first()), nums(m.squares()), nums(m.products()), m.converged()];
+}
+
+function taperedHelixValues() {
+  // Three turns from 3 to 4 out from the z axis, each ending on the x axis.
+  const paths = [
+    g.Path.helix_tapered(2, 6, 3, 4),
+    g.Path.helix_tapered_placed(3, 4, 2, 6, g.Location.IDENTITY),
+    g.Path.helix_tapered_about(g.Axis.Z, [1, 0, 0], 3, 4, 2, 6),
+  ];
+  const ends = paths.map((p) => closePoint(p.start(), [3, 0, 0]).concat(closePoint(p.end(), [4, 0, 6])));
+  const inspect = new g.Inspection();
+  inspect.path(paths[0], undefined);
+  const kind = inspect.run().items()[0].kind();
+  if (kind !== g.InspectionShapeKind.Helix) throw new Error(`a tapered helix inspects as ${kind}`);
+  return [ends, g.InspectionShapeKind[kind]];
+}
+
+function varyingFilletValues() {
+  const part = g.Part.cuboid(10, 10, 10);
+  const edge = part.edges().get(0);
+  const ends = nums(edge.ends(part));
+  const [start, end] = [ends.slice(0, 3), ends.slice(3)];
+  part.fillet_varying(list(g.EdgeList, [edge]), 1, 3);
+  const points = part
+    .vertices()
+    .to_array()
+    .map((v) => nums(v.point(part)));
+  const dist = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+  const at = (origin, r) => points.filter((p) => Math.abs(dist(p, origin) - r) <= CLOSED_FORM * r).length;
+  // The fillet meets each face its radius back from the edge's vertex at each end.
+  const counts = [at(start, 1), at(end, 3)];
+  if (counts[0] !== 2 || counts[1] !== 2) throw new Error(`varying fillet vertices ${counts}`);
+  return [counts, part.faces().length];
+}
+
+function lawFilletValues() {
+  const part = g.Part.cuboid(10, 10, 10);
+  const edge = part.edges().get(0);
+  const ends = nums(edge.ends(part));
+  const [start, end] = [ends.slice(0, 3), ends.slice(3)];
+  part.fillet_law(list(g.EdgeList, [edge]), new Float64Array([0, 0, 0, 1, 1, 1]), new Float64Array([1, 2, 3]));
+  const points = part
+    .vertices()
+    .to_array()
+    .map((v) => nums(v.point(part)));
+  const dist = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+  const at = (origin, r) => points.filter((p) => Math.abs(dist(p, origin) - r) <= CLOSED_FORM * r).length;
+  // The fillet meets each face its radius back from the edge's vertex at each end.
+  const counts = [at(start, 1), at(end, 3)];
+  if (counts[0] !== 2 || counts[1] !== 2) throw new Error(`law fillet vertices ${counts}`);
+  return [counts, part.faces().length];
+}
+
+function lawChamferValues() {
+  const part = g.Part.cuboid(10, 10, 10);
+  part.chamfer_law(list(g.EdgeList, [part.edges().get(0)]), new Float64Array([0, 0, 1, 1]), new Float64Array([1, 3]));
+  // Each slice loses half the square of its setback, which goes from 1 to 3 along 10.
+  return [close(part.volume(), 1000 - (10 * 13) / 6), part.faces().length];
+}
+
+function filletBetweenValues() {
+  const part = g.Part.cuboid(2, 3, 4, at(10, 0, 0));
+  const top = part.faces().highest(part, z).get(0);
+  const side = part.faces().highest(part, g.Axis.X).get(0);
+  const back = g.FilletSide.Back;
+  const round = g.Part.fillet_between(part, top, part, side, 0.5, back, back);
+  const flat = g.Part.fillet_between(part, top, part, side, 0.5, back, back, g.FilletSection.Flat);
+  // A quarter of a cylinder of radius 0.5 along the 3 long edge, and the chord across it.
+  const areas = [close(round.area(), (Math.PI / 2) * 0.5 * 3), close(flat.area(), Math.sqrt(0.5) * 3)];
+  const kinds = [round, flat].map((p) => g.SurfaceKind[p.faces().get(0).kind(p)]);
+  // The quarter mirrored about the chord is about the edge; the longer arc is three quarters.
+  const circle = g.FilletSection.Circle;
+  const mirror = g.Part.fillet_between(part, top, part, side, 0.5, back, back, circle, g.FilletArc.Mirror);
+  const longer = g.Part.fillet_between(part, top, part, side, 0.5, back, back, circle, g.FilletArc.Complement);
+  const edge = [11, 0, 2];
+  const nearest = nums(mirror.faces().get(0).closest_point(mirror, edge));
+  const arcs = [
+    close(mirror.area(), (Math.PI / 2) * 0.5 * 3),
+    close(Math.hypot(...nearest.map((x, i) => x - edge[i])), 0.5),
+    close(longer.area(), ((3 * Math.PI) / 2) * 0.5 * 3),
+  ];
+  return [areas, kinds, [round, flat].map((p) => p.num_sheets()), arcs];
+}
+
+function offsetChamferValues() {
+  let part = g.Part.cuboid(10, 10, 10);
+  part.chamfer_offsets(list(g.EdgeList, [part.edges().get(0)]), 1, 1);
+  const single = close(part.volume(), 1000 - 0.5 * 10);
+  part = g.Part.cuboid(10, 10, 10);
+  const top = part.faces().highest(part, z).get(0);
+  part.chamfer_offsets(top.edges(part), 2, 1, top);
+  // The top 2 of the box become a prismatoid from 8 square up top to 10 square, 9 square between.
+  return [single, close(part.volume(), 800 + (2 / 6) * (64 + 100 + 4 * 81))];
+}
+
+// A 10 by 20 by 30 box, its top at z = 15 marked from (-2, -3) to (3, 4).
+function markedBox() {
+  const part = g.Part.cuboid(10, 20, 30);
+  const top = part.faces().highest(part, z).get(0);
+  const made = part.add_mark(top, g.Chain.polyline([-2, -3, 3, 4]).moved(at(0, 0, 15)));
+  if (made.length !== 1) throw new Error(`the line made ${made.length} marks`);
+  return part;
+}
+
+// Each mark's ends, the lower x first, sorted.
+function markEnds(part) {
+  const order = (a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
+  return part
+    .marks()
+    .map((m) => {
+      const ends = nums(m.ends(part));
+      return [ends.slice(0, 3), ends.slice(3)].sort(order);
+    })
+    .sort((a, b) => order(a[0], b[0]) || order(a[1], b[1]));
+}
+
+function marksValues() {
+  const part = markedBox();
+  const top = part.faces().highest(part, z).get(0);
+  const mark = part.marks()[0];
+  if (!mark.equals(top.marks(part)[0]) || !mark.face().equals(top)) throw new Error("the mark is not the top's");
+  const found = nums(mark.ends(part));
+  const ends = [closePoint(found.slice(0, 3), [-2, -3, 15]), closePoint(found.slice(3), [3, 4, 15])];
+  const middle = closePoint(nums(mark.point_at(part, 0.5)), [0.5, 0.5, 15]);
+  // Splitting across x = 0 cuts the mark where it crosses, at y = -0.2.
+  const split = part.fork();
+  split.split(g.Plane.YZ, g.Keep.Both);
+  const halves = markEnds(split);
+  const expected = [
+    [
+      [-2, -3, 15],
+      [0, -0.2, 15],
+    ],
+    [
+      [0, -0.2, 15],
+      [3, 4, 15],
+    ],
+  ];
+  if (halves.length !== 2) throw new Error(`the split left ${halves.length} marks`);
+  halves.forEach((half, i) => half.forEach((p, j) => closePoint(p, expected[i][j])));
+  // A circle marks the face as one closed mark; the face keeps its area.
+  const ring = g.Part.cuboid(10, 20, 30);
+  const ringTop = ring.faces().highest(ring, z).get(0);
+  const circle = ring.add_mark_sketch(ringTop, g.Sketch.circle(2).moved(at(0, 0, 15)));
+  // An offset moves the top off its surface, so its mark is dropped and recorded.
+  const grown = part.fork();
+  grown.offset(1);
+  const record = grown.record();
+  return [
+    ends,
+    middle,
+    [mark.index(), mark.is_closed(part), part.faces().length, part.edges().length, part.is_valid()],
+    [split.num_solids(), split.marks().length, split.is_valid()],
+    [circle.length, circle[0].is_closed(ring), close(ring.area(), 2 * (200 + 300 + 600))],
+    [grown.marks().length, record.dropped_marks().map((s) => s.from_entity()), nums(record.dropped_mark_counts())],
+  ];
+}
+
+const at = g.Location.translation;
+const z = g.Axis.Z;
+let box = g.Part.cuboid(10, 20, 30);
+let plate = box.fork();
+plate.cut(g.Part.cylinder(2, 40));
+const parts = {
+  cuboid: () => box,
+  fillet: () => {
+    box.fillet(box.edges().parallel_to(box, z), 2);
+    return box;
+  },
+  chamfer: () => {
+    box.chamfer(box.edges().highest(box, z), 1);
+    return box;
+  },
+  cut_all: () => {
+    box.cut_all(list(g.PartList, [g.Part.cylinder(3, 40), g.Part.cylinder(2, 40, at(3, 5, 0))]));
+    return box;
+  },
+  fuse_placed: () => {
+    box.fuse_all(list(g.PartList, g.Part.cylinder(1, 34).placed_at(g.Location.polar(3, 4))));
+    return box;
+  },
+  revolve: () => g.Sketch.rectangle(2, 4).translated(6, 0).placed_on(g.Plane.XZ).revolve(z),
+  revolve_about: () =>
+    g.Sketch.rectangle(2, 4)
+      .translated(4, 2)
+      .revolve_about(new g.Axis([10, 1, 2], [1, 0, 0]), [0, 1, 0]),
+  loft: () => g.Part.loft(list(g.SketchList, [g.Sketch.circle(4), g.Sketch.rectangle(6, 6).moved(at(0, 0, 10))])),
+  loft_ruled: () =>
+    g.Part.loft(
+      list(g.SketchList, [
+        g.Sketch.rectangle(2, 2),
+        g.Sketch.rectangle(4, 4).moved(at(0, 0, 1)),
+        g.Sketch.rectangle(2, 2).moved(at(0, 0, 2)),
+      ]),
+      true,
+      true,
+    ),
+  skin: () =>
+    g.Part.skin(
+      list(
+        g.PathLoopList,
+        [0, 3].map(
+          (h) =>
+            new g.PathLoop(
+              list(g.PathList, [
+                g.Path.line([-1, 0, h], [1, 0, h]),
+                g.Path.nurbs(2, [1, 0, h, 1, 2, h + 1, -1, 2, h - 1, -1, 0, h], [1, 0.5, 0.5, 1], [0, 0, 0, 0.5, 1, 1, 1]),
+              ]),
+            ),
+        ),
+      ),
+      true,
+      true,
+    ),
+  shell: () => {
+    box.shell(1, box.faces().highest(box, z));
+    return box;
+  },
+  shell_outward: () => {
+    box.shell_outward(1, box.faces().highest(box, z));
+    return box;
+  },
+  shell_outward_sharp: () => {
+    box.shell_outward_sharp(1, box.faces().highest(box, z));
+    return box;
+  },
+  offset_sharp: () => {
+    box.offset_sharp(1);
+    return box;
+  },
+  imprint: () => {
+    box.imprint(g.Part.cuboid(10, 20, 30, at(5, 5, 5)));
+    return box;
+  },
+  split_face: () => {
+    box.split_face(box.faces().highest(box, z).get(0), g.Sketch.rectangle(4, 40).moved(at(0, 0, 15)));
+    return box;
+  },
+  project: () => {
+    box.project(g.Sketch.rectangle(4, 40).moved(at(0, 0, 40)));
+    return box;
+  },
+  holes: () => {
+    box.hole(g.Location.grid(4, 8, 2, 2), 1, undefined);
+    return box;
+  },
+  counter_bore: () => {
+    box.counter_bore_hole(list(g.LocationList, [at(0, 0, 15)]), 1, 2, 1, 10);
+    return box;
+  },
+  mirrored: () => {
+    const placed = box.fork();
+    placed.move_by(at(5, 3, 0));
+    placed.mirror_by(g.Plane.YZ);
+    return placed;
+  },
+  spring: () =>
+    g.Sketch.circle(0.4)
+      .placed_on(new g.Plane(g.Path.helix(2, 6, 3).start(), [0, 0, 1], [0, 1, 0]))
+      .sweep(g.Path.helix(2, 6, 3)),
+  spline: () =>
+    g.Sketch.rectangle(0.6, 2.4)
+      .placed_on(new g.Plane([4, 0, 50], [1, 0, 0], [0, 0, -1]))
+      .sweep(g.Path.spline([4, 0, 50, 4.6, 0, 44, 6, 0, 30, 5.5, 0, 20], [0, 0, -1, 0, 0, -1])),
+  builder: () =>
+    g.Sketch.circle(0.5)
+      .placed_on(new g.Plane([0, 0, 0], [0, 1, 0], [1, 0, 0]))
+      .sweep(
+        g.Path.spline_from(
+          new g.PathSplineBuilder()
+            .points([0, 0, 0, 5, 1, 0, 10, -1, 2, 15, 0, 3])
+            .start(g.EndCondition.derivative([5, 0, 0]))
+            .end(g.EndCondition.ESTIMATED),
+        ),
+      ),
+  aligned: () => {
+    box.align(g.Align.Min, undefined, g.Align.Max);
+    return box;
+  },
+  split: () => {
+    box.split(g.Plane.XY, g.Keep.Above);
+    return box;
+  },
+  split_by: () => {
+    box.split_by(sheetAt(0), g.Keep.Above);
+    return box;
+  },
+  scaled: () => box.scaled(2),
+  "sketch corners": () =>
+    g.Sketch.circle(10)
+      .cut(g.Sketch.circle(6))
+      .split([0, 0], [1, 0], g.Keep.Above)
+      .fillet_corners(1)
+      .offset(0.5)
+      .extrude(2),
+  "sketch extended offset": () => g.Sketch.regular_polygon(5, 5).offset_with(1, g.Corners.Extend).extrude(1),
+  "sketch outline": () => g.Sketch.rectangle(10, 6).outline(1, g.OutlineSide.Both, g.Corners.Extend).extrude(1),
+};
+const slot = () => g.Sketch.slot(8, 2).extrude(1);
+const errors = {
+  "negative box": () => g.Part.cuboid(-1, 1, 1),
+  "large sketch fillet": () => g.Sketch.rectangle(2, 2).fillet_corners(1.5),
+  "missing id": () => box.face("Face(999v1)"),
+  "bad id": () => box.face("a face"),
+  "two sides": () => g.Sketch.regular_polygon(1, 2),
+  "outer face removed": () => box.remove_faces(box.faces().highest(box, z)),
+  "three tangents": () => g.Path.spline([0, 0, 0, 1, 1, 0], [1, 0, 0, 1, 0, 0, 1, 0, 0]),
+  "curved fillet": () =>
+    ((part) => {
+      part.fillet(part.edges().of_kind(part, g.CurveKind.Circle), 0.5);
+      return part;
+    })(slot()),
+  "short point": () => new g.Axis([0, 0], [1, 0, 0]),
+  "short colour": () => {
+    const coloured = box.fork();
+    coloured.set_colour([1, 0]);
+    return coloured;
+  },
+  "huge colour": () => {
+    const coloured = box.fork();
+    coloured.set_colour([1e100, 0, 0]);
+    return coloured;
+  },
+  "negative colour": () => {
+    const coloured = box.fork();
+    coloured.set_colour([-0.1, 0, 0]);
+    return coloured;
+  },
+  "opacity above one": () => {
+    const coloured = box.fork();
+    coloured.set_colour([1, 0, 0, 1.5]);
+    return coloured;
+  },
+  "short sketch point": () => g.Sketch.polygon([0, 0, 1, 0, 1]),
+  "sheet from no faces": () => g.Sheet.from_faces(box, new g.FaceList()),
+  "sheet of another part": () => box.fork().bodies()[0].into_sheet(box),
+  "open faces sewn into a solid": () => g.Part.sew_solid(facesApart(5), 1e-3),
+  "open sheet into a solid": () => {
+    const part = g.Part.sew(facesApart(5), 1e-3);
+    return part.sheets()[0].into_solid(part, 1e-3);
+  },
+  "sewing tolerance": () => g.Part.sew(facesApart(2), 0),
+  "negative sewing tolerance": () => g.Part.sew_solid(facesApart(2), -1e-3),
+  "tolerance that is not a number": () => {
+    const part = g.Part.sew(facesApart(6), 1e-3);
+    return part.sheets()[0].into_solid(part, NaN);
+  },
+  "matching tolerance of zero": () => box.match_faces(box.fork(), 0),
+  "tolerance that is a string": () => box.match_faces(box.fork(), "1e-3"),
+  "tolerance that is a part": () => g.Part.sew(facesApart(2), box),
+  "given tolerance of zero": () => g.Tolerance.given(0),
+  "mark outside its face": () => {
+    const part = box.fork();
+    return part.add_mark(part.faces().highest(part, z).get(0), g.Chain.polyline([20, 0, 30, 0]).moved(at(0, 0, 15)));
+  },
+  "sewing limited to another part's vertex": () =>
+    g.Part.sew_limited(facesApart(2), 1e-3, box.vertices(), list(g.EdgeList, [])),
+  "thickened solid": () => box.fork().thicken(1),
+  "thickened closed sheet": () => g.Part.sew(facesApart(6), 1e-3).thicken(1),
+  "pieces of a sheet": () => box.pieces(g.Sketch.rectangle(2, 2).face()),
+  "entities swept along no direction": () =>
+    box.extrude_entities(
+      box.faces().highest(box, z),
+      list(g.EdgeList, []),
+      list(g.VertexList, []),
+      [0, 0, 0],
+      5,
+    ),
+  "sheets not in one plane": () =>
+    g.Sketch.rectangle(2, 2)
+      .face()
+      .fuse_sheets(g.Sketch.rectangle(2, 2).face().placed_at(list(g.LocationList, [at(0, 0, 1)]))[0]),
+  "sheet inside a solid": () => {
+    const part = box.fork();
+    part.split_by(g.Sketch.rectangle(2, 2).face(), g.Keep.Both);
+    return part;
+  },
+  "tool that cuts no solid": () => {
+    const part = box.fork();
+    part.split_by(sheetAt(100), g.Keep.Above);
+    return part;
+  },
+};
+const defaults = {
+  plane: () => nums(new g.Plane().z_dir()).concat(nums(new g.Plane().x_dir())),
+  polar: () =>
+    g.Location.polar(5, 3)
+      .to_array()
+      .map((loc) => nums(loc.position())),
+  revolve: () => g.Sketch.rectangle(1, 1).translated(3, 0).placed_on(g.Plane.XZ).revolve(z).volume(),
+  helix: () => nums(g.Path.helix(2, 6, 3).end()),
+  colour: () => {
+    const coloured = box.fork();
+    coloured.set_colour([1, 0.5, 0]);
+    return nums(coloured.colour().slice(0, 3));
+  },
+  "colour again": () => {
+    const coloured = box.fork();
+    coloured.set_colour([1, 0.5, 0]);
+    const coloured2 = box.fork();
+    coloured2.set_colour(coloured.colour());
+    return nums(coloured2.colour().slice(0, 3));
+  },
+};
+
+const values = {
+  sweep_translated: translatedSweepValues,
+  extrude_tapered_rounded: roundedTaperValues,
+  helix_tapered: taperedHelixValues,
+  fillet_varying: varyingFilletValues,
+  fillet_law: lawFilletValues,
+  chamfer_law: lawChamferValues,
+  fillet_between: filletBetweenValues,
+  chamfer_offsets: offsetChamferValues,
+  marks: marksValues,
+  diff_totals_values: diffTotalsValues,
+  machined_values: machinedValues,
+  featureless_values: featurelessValues,
+  inspection: inspectionValues,
+  "inspection precision": inspectionPrecisionValues,
+  matrix: () => nums(g.Location.about(z, 30).matrix()),
+  ends: () => nums(box.edges().get(0).ends(box)),
+  "edge moments": () => edgeMomentsValues(box.edges().get(0), box),
+  normal: () =>
+    box
+      .faces()
+      .to_array()
+      .map((f) => nums(f.normal(box))),
+  groups: () =>
+    box
+      .faces()
+      .group_along(box, z)
+      .map((group) => group.ids()),
+  "colour ends": () => {
+    const coloured = box.fork();
+    coloured.set_colour([1, 1, 1, 1]);
+    const coloured2 = box.fork();
+    coloured2.set_colour([0, 0, 0, 0]);
+    return nums(coloured2.colour()).concat(nums(coloured.colour()));
+  },
+  sources: () => {
+    const target = box.fork();
+    const tool = g.Part.cylinder(2, 40);
+    const origins = [target.part_key(), tool.part_key()];
+    if (origins[0] === origins[1]) throw new Error("independent inputs share a part key");
+    target.cut(tool);
+    return target
+      .record()
+      .sources()
+      .map((source) => {
+        const origin = origins.indexOf(source.part());
+        if (origin < 0) throw new Error("source does not name an input part version");
+        return [source.entity(), origin, source.from_entity()];
+      });
+  },
+  step: () => {
+    const placed = box.fork();
+    placed.move_by(at(20, 0, 0));
+    return g
+      .import_step(g.export_step(list(g.PartList, [box, placed])))
+      .fork_parts()
+      .map((p) => p.volume());
+  },
+  distance: () => {
+    const placed = box.fork();
+    placed.move_by(at(20, 0, 0));
+    return ((d) => [d.distance(), nums(d.points()), d.faces()])(box.distance_to(placed));
+  },
+  "face distance": () => box.faces().get(0).distance_to(box, box.faces().get(1)).distance(),
+  "sketch face": () =>
+    ((part) => [part.area(), part.num_solids(), part.faces().ids(), part.edges().length])(
+      g.Sketch.rectangle(4, 4).cut(g.Sketch.circle(1)).fuse(g.Sketch.circle(1).translated(6, 0)).face(),
+    ),
+  "open builders": () =>
+    [
+      g.Sketch.rectangle(4, 4).cut(g.Sketch.circle(1)).extrude_open(3),
+      g.Sketch.rectangle(2, 4).translated(6, 0).placed_on(g.Plane.XZ).revolve_open(z, 90),
+      g.Sketch.rectangle(2, 2).placed_on(g.Plane.YZ).sweep_open(g.Path.polyline([0, 0, 0, 10, 0, 0])),
+      g.Part.loft_open(list(g.SketchList, [g.Sketch.circle(4), g.Sketch.rectangle(6, 6).moved(at(0, 0, 10))])),
+    ].map((part) => [part.area(), part.num_solids(), part.num_sheets(), part.faces().ids(), part.edges().length]),
+  "open chains": () =>
+    [
+      g.Chain.polyline([0, 0, 3, 0, 3, 2]).extrude_open(5),
+      g.Chain.from_curves(list(g.SketchCurveList, [g.SketchCurve.arc([3, 0], [3, -1], 180)]))
+        .placed_on(g.Plane.XZ)
+        .revolve_open(z, 90),
+      g.Chain.polyline([0, 0, 1, 0, 1, 1]).placed_on(g.Plane.YZ).sweep_open(g.Path.polyline([0, 0, 0, 10, 0, 0])),
+      g.Part.loft_open_chains(
+        list(g.ChainList, [g.Chain.polyline([-2, 0, 2, 0]), g.Chain.polyline([1, 0, -1, 0]).moved(at(0, 0, 10))]),
+      ),
+    ].map((part) => [part.area(), part.num_solids(), part.num_sheets(), part.faces().ids(), part.edges().length]),
+  "chain offsets": () => {
+    const l = g.Chain.polyline([0, 0, 2, 0, 2, 1]);
+    const chains = (found) => (Array.isArray(found) ? found : found.to_array());
+    return [
+      ...[
+        [0.5, g.Corners.Round],
+        [-0.5, g.Corners.Round],
+        [-0.5, g.Corners.Extend],
+      ].map(([d, corners]) =>
+        chains(l.offset(d, corners).chains()).map((c) => [chains(c.curves()).length, c.extrude_open(1).area()]),
+      ),
+      chains(l.offset_both(0.5, g.Corners.Extend).chains()).map((c) => chains(c.curves()).length),
+      ((k) => [chains(k.chains()).length, chains(k.loops()).map((s) => s.area())])(
+        g.Chain.polyline([-0.5, 4, -0.5, 2, -2, 2, -2, 0, 2, 0, 2, 2, 0.5, 2, 0.5, 4]).offset_both(0.6, g.Corners.Round),
+      ),
+      chains(
+        g.trim_offsets(
+          list(g.SketchCurveList, [g.SketchCurve.line([0, 0.5], [2, 0.5]), g.SketchCurve.line([1.5, 0], [1.5, 1])]),
+          list(g.ChainList, [l]),
+          0.5,
+        ),
+      ).length,
+    ];
+  },
+  "closest point": () => nums(box.faces().get(0).closest_point(box, [100, 100, 100])),
+  axis: () => [
+    nums(new g.Axis([1, 2, 3], [0, 0, 1]).closest_point([5, 6, 7])),
+    g.Axis.X.angle_to(new g.Axis([0, 0, 0], [1, 1, 0])),
+  ],
+  difference: () => box.edges().difference(box.edges().parallel_to(box, z)).ids(),
+  overlap: () => {
+    const placed = box.fork();
+    placed.move_by(at(5, 0, 0));
+    return ((c) => [c.method(), c.volume(), c.uncertainty(), c.regions().map((r) => r.volume())])(
+      box.overlap(placed),
+    );
+  },
+  "region sources": () => {
+    const placed = box.fork();
+    placed.move_by(at(5, 0, 0));
+    return box
+      .diff(placed, 1.0, 15.0, "mesh")
+      .removed()[0]
+      .sources()
+      .map((f) => [f.face(), f.sources(0), f.sources(1)]);
+  },
+  "step placements": () => {
+    const placed = box.fork();
+    placed.move_by(at(20, 0, 0));
+    return g.import_step(g.export_step(list(g.PartList, [box, placed]))).num_parts();
+  },
+  "face shape": () =>
+    plate
+      .faces()
+      .to_array()
+      .map((f) => [
+        ...nums(f.extent_along(plate, z)),
+        f.angular_range(plate) ?? null,
+        g.Curvature[f.curvature(plate)] ?? null,
+      ]),
+  coaxial: () => {
+    const round = plate.faces().of_kind(plate, g.SurfaceKind.Cylinder).get(0);
+    const rims = plate.edges().of_kind(plate, g.CurveKind.Circle);
+    return plate
+      .faces()
+      .to_array()
+      .map((f) => round.is_coaxial(plate, f))
+      .concat([rims.get(0).is_coaxial(plate, rims.get(1))]);
+  },
+  sheets: () => sheetValues(box, box.bodies()[0].into_sheet(box)),
+  "trimmed sheet": () => {
+    const part = g.Sketch.rectangle(10, 20).face();
+    return sheetValues(part, part.sheets()[0].trim(part, g.Sketch.rectangle(4, 40).moved(at(0, 0, 5)), [3, 0, 0]));
+  },
+  "sheet from faces": () => {
+    const part = g.Sheet.from_faces(box, list(g.FaceList, box.faces().to_array().slice(0, 5)));
+    return [
+      part.num_solids(),
+      part.faces().ids(),
+      part.sheets().map((s) => [s.id(), s.is_closed(part), s.area(part)]),
+      part
+        .edges()
+        .to_array()
+        .map((e) => [e.is_boundary(part), e.is_free(part)]),
+    ];
+  },
+  sewn: sewnValues,
+  thickened: thickenedValues,
+  "sheet booleans": () => ["fuse_sheets", "cut_sheets", "intersect_sheets"].map(sheetBoolean),
+  pieces: () =>
+    ((pieces) => [
+      pieces.part().num_solids(),
+      pieces.part().volume(),
+      ((part) => {
+        part.cut(g.Part.cuboid(2, 2, 2));
+        return part.volume();
+      })(pieces.part()),
+      pieces.pieces().map((p) => [p.body().id(), p.in_target(), p.in_tool()]),
+      pieces.shared().map((s) => [s.a().id(), s.b().id()]),
+    ])(box.pieces(g.Part.cuboid(10, 20, 30, at(5, 5, 5)))),
+  "entities swept": () => [
+    ((pieces) => [
+      pieces.part().num_solids(),
+      pieces.part().volume(),
+      pieces.pieces().map((p) => [p.body().id(), p.in_target(), p.in_tool()]),
+      pieces.shared().map((s) => [s.a().id(), s.b().id()]),
+    ])(
+      box.extrude_entities(
+        box.faces().highest(box, z),
+        list(g.EdgeList, []),
+        list(g.VertexList, []),
+        [0, 0, 1],
+        5,
+      ),
+    ),
+    ((pieces) => [pieces.part().num_wireframes(), pieces.part().edges().length])(
+      box.revolve_entities(
+        list(g.FaceList, []),
+        list(g.EdgeList, []),
+        list(g.VertexList, [box.vertices().highest(box, z).to_array()[0]]),
+        z,
+        90,
+      ),
+    ),
+    ((pieces) => [pieces.part().num_sheets(), pieces.part().area()])(
+      box.extrude_entities(
+        box.faces().highest(box, z),
+        list(g.EdgeList, []),
+        list(g.VertexList, []),
+        [1, 0, 0],
+        5,
+      ),
+    ),
+  ],
+  imprinted: () =>
+    ((made) => [made.edges().ids(), made.faces().ids(), box.num_faces()])(
+      box.imprint(g.Part.cuboid(10, 20, 30, at(5, 5, 5))),
+    ),
+  "imprinted by a sheet": () =>
+    ((part) => [part.imprint(sheetAt(0)).edges().ids(), part.num_faces()])(box.fork()),
+  "pieces by a sheet": () =>
+    ((pieces) => [
+      pieces.part().num_solids(),
+      pieces.part().volume(),
+      pieces.pieces().map((p) => [p.body().id(), p.in_target(), p.in_tool()]),
+      pieces.shared().map((s) => [s.a().id(), s.b().id()]),
+      pieces.sheets().map((s) => s.id()),
+      pieces.part().area(),
+    ])(box.pieces(sheetAt(0))),
+  "cookie cut": () =>
+    [g.Combine.Fuse, g.Combine.Cut, g.Combine.Intersect].map((op) =>
+      ((part) => [
+        part.cookie_cut(g.Part.cuboid(10, 20, 30, at(5, 5, 5)), op).map((s) => s.id()),
+        part.num_solids(),
+        part.faces().ids(),
+        part.area(),
+      ])(box.fork()),
+    ),
+};
+
+/** A 40 by 40 square sheet in the plane at height `z`. */
+function sheetAt(z) {
+  return g.Sketch.rectangle(40, 40)
+    .face()
+    .placed_at(list(g.LocationList, [at(0, 0, z)]))[0];
+}
+
+function resetParts() {
+  box = g.Part.cuboid(10, 20, 30);
+  const cutPart = box.fork();
+  cutPart.cut(g.Part.cylinder(2, 40));
+  plate = cutPart;
+}
+
+for (const [name, make] of Object.entries(parts)) {
+  resetParts();
+  try {
+    const part = make();
+    console.log(JSON.stringify({ part: name, ...measured(part) }));
+  } catch (e) {
+    if (typeof e.kind !== "string") throw e;
+    console.log(JSON.stringify({ part: name, raised: [e.kind, e.operation, e.entities] }));
+  }
+}
+for (const [name, make] of Object.entries(errors)) {
+  resetParts();
+  console.log(JSON.stringify({ error: name, raised: error(make) }));
+}
+for (const [name, make] of Object.entries(defaults)) {
+  resetParts();
+  console.log(JSON.stringify({ default: name, value: make() }));
+}
+for (const [name, make] of Object.entries(values)) {
+  resetParts();
+  console.log(JSON.stringify({ value: name, is: make() }));
+}
+
+// Objects pushed into a list and passed to a function stay usable.
+const tool = g.Part.cylinder(3, 40);
+resetParts();
+const edges = box.edges().parallel_to(box, z);
+box.fork().cut_all(list(g.PartList, [tool]));
+const edgeLength = edges.get(0).length(box);
+box.fillet(edges, 1);
+if (tool.volume() <= 0 || edges.length !== 4 || Math.abs(edgeLength - 30) > 1e-9) {
+  console.error("an object passed in a list was used up");
+  process.exit(1);
+}

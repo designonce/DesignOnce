@@ -1,0 +1,33 @@
+<!doctype html>
+<!-- Copyright (C) 2026 Admix Pty. Ltd. -->
+<!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>golf setup diagnose</title>
+<style>
+:root { --text: #1d2125; --muted: #5b6570; --good: #1e7b34; --bad: #b3261e; --bg: #ffffff; }
+@media (prefers-color-scheme: dark) { :root { --text: #e6e8ea; --muted: #a3acb5; --good: #7fd18f; --bad: #f2867e; --bg: #16191c; } }
+body { font: 16px/1.5 system-ui, sans-serif; margin: 0 auto; padding: 2rem 1rem; max-width: 44rem; color: var(--text); background: var(--bg); }
+table { border-collapse: collapse; width: 100%; }
+th, td { text-align: left; vertical-align: top; padding: 0.35rem 0.5rem; border-bottom: 1px solid var(--muted); }
+td.passed { color: var(--good); }
+td.failed, .failed { color: var(--bad); }
+td.waiting, .muted { color: var(--muted); }
+td:last-child { overflow-wrap: anywhere; }
+#stage { width: 100%; height: 12rem; }
+</style>
+</head><body>
+<h1>golf setup diagnose</h1>
+<p class="muted">This page tries each thing golf's pages need from the host that serves them. If your
+agent asks, read it the rows below: each capability, passed or failed, and the error.</p>
+<table>
+<thead><tr><th>Capability</th><th>Result</th><th>Detail</th></tr></thead>
+<tbody id="rows"></tbody>
+</table>
+<p id="status" class="failed">The page's scripts have not run: this host blocks scripts, or
+did not serve diagnose.js as a module. golf's pages cannot run here.</p>
+<noscript><p class="failed">JavaScript is off in this browser, so golf's pages cannot run.</p></noscript>
+<div id="stage"></div>
+<script src="data.js"></script>
+<script type="module" src="diagnose.js"></script>
+</body></html>

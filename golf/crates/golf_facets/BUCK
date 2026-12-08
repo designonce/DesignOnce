@@ -1,0 +1,29 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+load("@oss//build/ainc/build_defs:rust_library.bzl", "rust_library")
+
+rust_library(
+    name = "golf_facets",
+    description = "Triangle mesh bodies for the golf CAD kernel: measurements, distances, STL and OBJ files, Booleans and convex hulls.",
+    cargo_publish = True,
+    cargo_keywords = ["mesh", "stl", "obj", "boolean", "cad"],
+    cargo_categories = ["graphics", "rendering::data-formats"],
+    clippy_configuration = "oss//golf:clippy",
+    srcs = glob(["src/**/*.rs"]),
+    edition = "2024",
+    rustc_flags = ["-Funsafe_code"],
+    doctests = True,
+    doc_link_style = "static",
+    deps = [
+        "oss//golf/crates/golf_bvh:golf_bvh",
+        "oss//golf/crates/golf_spaces:golf_spaces",
+        "third_party//rust:boolmesh",
+        "third_party//rust:robust",
+        "third_party//rust:thiserror",
+    ],
+    tests = [
+        "contract",
+    ],
+    visibility = ["oss//golf/..."],
+)

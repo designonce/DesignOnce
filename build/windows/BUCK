@@ -1,0 +1,123 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+load(":license.bzl", "needs_msvc_license")
+load(":python_script.bzl", "windows_python_script")
+load(":wine_test.bzl", "wine_test")
+
+# See license.bzl.
+constraint_setting(name = "msvc_license")
+
+constraint_value(
+    name = "msvc_license_accepted",
+    constraint_setting = ":msvc_license",
+    visibility = ["PUBLIC"],
+)
+
+# End-to-end check of the Windows cross toolchain.
+rust_binary(
+    name = "hello",
+    srcs = ["hello.rs"],
+    crate_root = "hello.rs",
+    edition = "2021",
+    # Built for Windows whatever the host, as with `-m windows`.
+    modifiers = [
+        "prelude//os:windows",
+        "prelude//cpu:x86_64",
+        "prelude//abi:msvc",
+    ],
+    target_compatible_with = needs_msvc_license(),
+)
+
+rust_test(
+    name = "hello-unittest",
+    srcs = ["hello.rs"],
+    crate_root = "hello.rs",
+    edition = "2021",
+    # Runs only under Wine, through hello-unittest-wine.
+    target_compatible_with = ["config//os/constraints:windows"] + needs_msvc_license(),
+)
+
+wine_test(
+    name = "hello-wine",
+    test = ":hello",
+)
+
+wine_test(
+    name = "hello-unittest-wine",
+    test = ":hello-unittest",
+)
+
+windows_python_script(
+    name = "golf-py-smoke-windows",
+    main = "oss//bindings/python/golf_py:smoke.py",
+    python = "oss//build/ainc/build_defs/rust_python_extension:cpython-windows-x86_64",
+    srcs = {"golf_py.pyd": "oss//bindings/python/golf_py:golf_py__extension"},
+    target_compatible_with = ["config//os/constraints:windows"] + needs_msvc_license(),
+)
+
+wine_test(
+    name = "golf-py-smoke-wine",
+    test = ":golf-py-smoke-windows",
+)
+
+http_archive(
+    name = "cpython-windows311",
+    urls = ["https://github.com/astral-sh/python-build-standalone/releases/download/20250807/cpython-3.11.13+20250807-x86_64-pc-windows-msvc-install_only_stripped.tar.gz"],
+    sha256 = "800ba8dae3a985b5222da7e32b0c1d9ebe7c6512910b132a04ed62b3484f7255",
+    strip_prefix = "python",
+)
+
+http_file(
+    name = "mingit-zip",
+    urls = ["https://github.com/git-for-windows/git/releases/download/v2.51.2.windows.1/MinGit-2.51.2-64-bit.zip"],
+    sha256 = "8f0a7bc389c0bccc9daf6107cff4efb176348e34b8d787f02a36679a5588e072",
+)
+
+http_file(
+    name = "uv-windows-zip",
+    urls = ["https://github.com/astral-sh/uv/releases/download/0.9.13/uv-x86_64-pc-windows-msvc.zip"],
+    sha256 = "cdfb04512c9184939f16eea02644a7133b4e41233ead69122d49847d29a45538",
+)
+
+[
+    genrule(
+        name = name,
+        out = name,
+        cmd = 'python3 -m zipfile -e "$(location :{}-zip)" "$OUT"'.format(name),
+    )
+    for name in ["mingit", "uv-windows"]
+]
+
+windows_python_script(
+    name = "golf-live-installed-wheel-windows",
+    main = "oss//golf_live/tests:installed-wheel.py",
+    python = "oss//build/ainc/build_defs/rust_python_extension:cpython-windows-x86_64",
+    srcs = {
+        "wheels": "oss//golf_live/tests:release-wheels",
+        "serve": "oss//golf_live/tests:served-wheels",
+        "pypi": "oss//golf_live/tests:pypi-wheels",
+        "python311": ":cpython-windows311",
+        "git": ":mingit",
+        "uv": ":uv-windows",
+        "wheel_cache.py": "oss//golf_live:wheel-cache-source",
+        "wheel_checks.py": "oss//golf_live/tests:wheel-checks.py",
+        "simple_index.py": "oss//build/ainc/build_defs/python_wheel:simple-index.py",
+        "make_example_pages.py": "oss//golf_live/tests:example-pages-helper.py",
+    },
+    target_compatible_with = needs_msvc_license(),
+)
+
+# Each interpreter exercises the installed CLI end to end under its own test deadline.
+[
+    wine_test(
+        name = name,
+        test = ":golf-live-installed-wheel-windows",
+        args = suites,
+        env = {"GOLF_WHEEL_TEST_SCRATCH": read_root_config("golf_live_test", "scratch", "")},
+    )
+    for name, suites in [
+        ("golf-live-installed-wheel-wine", ["SimpleIndexFixtureTest", "InstalledWheelTest"]),
+        ("golf-live-installed-wheel-current-python-wine", ["CurrentPythonWheelTest"]),
+    ]
+]

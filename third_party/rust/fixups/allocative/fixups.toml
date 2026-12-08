@@ -1,0 +1,3 @@
+# allocative's build.rs only sets `cfg(rust_nightly)` when rustc is a nightly build, to turn on
+# nightly-only impls. The toolchain is stable, so skipping it gives the same build.
+buildscript.run = false

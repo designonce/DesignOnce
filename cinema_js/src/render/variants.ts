@@ -1,0 +1,198 @@
+// Copyright (C) 2026 Admix Pty. Ltd.
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// How an instance's surface is drawn, beyond its colours: its blend mode, depth mode, the sides
+// drawn and a computed look, as Cinema's `blend-mode`, `depth-mode`, `side` and
+// `computed-material`. Three.js sets these for a whole material, so a body whose instances differ
+// draws each different set with a mesh of its own (scene.ts).
+
+import {
+  AdditiveBlending,
+  BackSide,
+  CustomBlending,
+  DoubleSide,
+  DstColorFactor,
+  FrontSide,
+  type Material,
+  type Mesh,
+  MeshDepthMaterial,
+  MeshNormalMaterial,
+  MeshStandardMaterial,
+  NormalBlending,
+  OneFactor,
+  OneMinusSrcAlphaFactor,
+  OneMinusSrcColorFactor,
+} from 'three';
+import {
+  type BlendMode,
+  type ComputedMaterial,
+  type DepthMode,
+  THICKNESS_COLORS,
+} from '../core/style.ts';
+import { type StylePass, type StyleTexture, useStyleTexture } from './style-texture.ts';
+import { type ThicknessUniforms, useThickness } from './thickness.ts';
+
+export type RenderStyle = {
+  blendMode: BlendMode;
+  depthMode: DepthMode;
+  side: 'front' | 'back' | 'double';
+  computedMaterial: ComputedMaterial;
+  /** A line round what shows of the instance (`#rrggbb`; `outlines.ts`); `null` for none. */
+  outline: string | null;
+  /** `front`: the whole outline, over everything; `normal` (the default): where the instance shows. */
+  outlineDepth?: 'normal' | 'front';
+  /** The `thickness` look's range, or `null` for the range of everything drawn with it. */
+  thickness?: { min: number; max: number } | null;
+  /** The `thickness` look's colours, thinnest first. */
+  thicknessColors?: readonly string[];
+};
+
+export const DEFAULT_RENDER: Readonly<RenderStyle> = Object.freeze({
+  blendMode: 'normal',
+  depthMode: 'normal',
+  side: 'front',
+  computedMaterial: 'none',
+  outline: null,
+});
+
+/** A key that is the same for two instances exactly when they draw with the same material. */
+export function renderKey(r: RenderStyle): string {
+  const look =
+    r.computedMaterial === 'thickness'
+      ? `${JSON.stringify(r.thickness ?? null)}|${(r.thicknessColors ?? THICKNESS_COLORS).join(',')}`
+      : '';
+  const outline = r.outline ? `${r.outline}${r.outlineDepth === 'front' ? ' front' : ''}` : '';
+  return `${r.blendMode}|${r.depthMode}|${r.side}|${r.computedMaterial}|${outline}|${look}`;
+}
+
+/**
+ * The draw order of a surface: the model first; `overlay` after the depth is cleared (order 5,
+ * `DEPTH_CLEAR_ORDER` just before it); `xray` last, through everything. Overlay and x-ray surfaces
+ * are drawn in Three.js's transparent pass, which comes after every opaque object, so that the
+ * depth is cleared after the whole model and its see-through parts.
+ */
+export function renderOrder(r: RenderStyle): number {
+  return r.depthMode === 'xray' ? 6 : r.depthMode === 'overlay' ? 5 : 0;
+}
+
+export const DEPTH_CLEAR_ORDER = 4.99;
+
+/**
+ * The material of a body's surface drawn with `r`; its faces' styles come from `styles`. A standard
+ * surface draws the faces drawn opaque, and keeps a partner for its see-through faces
+ * (`seeThroughOf`), which the scene draws too while the body has any.
+ */
+export function surfaceMaterial(
+  r: RenderStyle,
+  styles: () => StyleTexture,
+  background: () => string,
+  baseColor: string,
+): Material {
+  let material: Material;
+  if (r.computedMaterial === 'scene-normal') {
+    material = new MeshNormalMaterial();
+  } else if (r.computedMaterial === 'depth-map') {
+    material = new MeshDepthMaterial();
+  } else {
+    const solid = standardSurface(r, styles, background, baseColor, 'solid');
+    const shared = (solid.userData.thickness as ThicknessLook | undefined)?.uniforms;
+    const seeThrough = standardSurface(r, styles, background, baseColor, 'seeThrough', shared);
+    delete seeThrough.userData.thickness;
+    applyRender(seeThrough, r);
+    seeThrough.transparent = true;
+    seeThrough.depthWrite = false;
+    solid.userData.seeThrough = seeThrough;
+    material = solid;
+  }
+  applyRender(material, r);
+  return material;
+}
+
+function standardSurface(
+  r: RenderStyle,
+  styles: () => StyleTexture,
+  background: () => string,
+  baseColor: string,
+  pass: StylePass,
+  thickness?: ThicknessUniforms,
+): MeshStandardMaterial {
+  const standard = new MeshStandardMaterial({
+    color: baseColor,
+    metalness: 0.16,
+    roughness: 0.54,
+    polygonOffset: true,
+    polygonOffsetFactor: 1,
+    polygonOffsetUnits: 1,
+  });
+  useStyleTexture(standard, styles, background, pass);
+  if (r.computedMaterial === 'thickness') {
+    const uniforms = useThickness(
+      standard,
+      [...(r.thicknessColors ?? THICKNESS_COLORS)],
+      thickness,
+    );
+    standard.userData.thickness = {
+      uniforms,
+      range: r.thickness ?? null,
+    } satisfies ThicknessLook;
+  }
+  return standard;
+}
+
+/** The partner of a standard surface that draws its see-through faces. */
+export function seeThroughOf(material: Material): MeshStandardMaterial | undefined {
+  return material.userData.seeThrough as MeshStandardMaterial | undefined;
+}
+
+/** Frees a surface material and its see-through partner. */
+export function disposeSurface(material: Material): void {
+  seeThroughOf(material)?.dispose();
+  material.dispose();
+}
+
+/** What a thickness material keeps: its uniforms, and its own range or `null` for the shared one. */
+export type ThicknessLook = {
+  uniforms: ThicknessUniforms;
+  range: { min: number; max: number } | null;
+};
+
+/** Sets the blending, depth and sides of `material` for `r`. */
+export function applyRender(material: Material, r: RenderStyle): void {
+  material.side = r.side === 'back' ? BackSide : r.side === 'double' ? DoubleSide : FrontSide;
+  material.premultipliedAlpha = r.blendMode === 'premultiplied';
+  switch (r.blendMode) {
+    case 'normal':
+      material.blending = NormalBlending;
+      break;
+    case 'add':
+      material.blending = AdditiveBlending;
+      break;
+    case 'multiply':
+      // The colour behind times the surface's colour.
+      material.blending = CustomBlending;
+      material.blendSrc = DstColorFactor;
+      material.blendDst = OneMinusSrcAlphaFactor;
+      break;
+    case 'premultiplied':
+      material.blending = CustomBlending;
+      material.blendSrc = OneFactor;
+      material.blendDst = OneMinusSrcAlphaFactor;
+      break;
+    case 'screen':
+      // 1 - (1 - behind)(1 - surface): lightens, never darkens.
+      material.blending = CustomBlending;
+      material.blendSrc = OneFactor;
+      material.blendDst = OneMinusSrcColorFactor;
+      break;
+  }
+  const blended = r.blendMode !== 'normal';
+  const layered = r.depthMode !== 'normal';
+  material.transparent = blended || layered;
+  material.depthWrite = !blended && r.depthMode !== 'xray';
+  material.depthTest = r.depthMode !== 'xray';
+}
+
+/** The surface material a body's mesh draws with: its first, while it draws two groups. */
+export function solidOf(object: Mesh): Material {
+  return Array.isArray(object.material) ? object.material[0] : object.material;
+}

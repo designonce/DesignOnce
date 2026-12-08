@@ -1,0 +1,5232 @@
+{
+  "scenarios": [
+    {
+      "name": "orbit about the box centre",
+      "camera": {
+        "direction": [0, 1, 0],
+        "up": [0, 0, 1],
+        "target": [5, 0, 10],
+        "height": 60
+      },
+      "view": {
+        "width": 400,
+        "height": 300,
+        "upAxis": "z",
+        "reducedMotion": false,
+        "bounds": [[-5, -10, -2], [15, 10, 22]],
+        "orbitSensitivity": 1,
+        "zoomToCursor": true,
+        "inertia": false,
+        "minHeight": 0.5,
+        "maxHeight": 400,
+        "navigationAnimation": 0,
+        "pivotHit": null
+      },
+      "events": [
+        {
+          "type": "pointerdown",
+          "id": 1,
+          "device": "mouse",
+          "x": 200,
+          "y": 150,
+          "button": 0,
+          "shiftKey": false,
+          "ctrlKey": false,
+          "altKey": false,
+          "metaKey": false
+        },
+        {
+          "type": "pointermove",
+          "id": 1,
+          "device": "mouse",
+          "x": 202,
+          "y": 150,
+          "button": 0,
+          "shiftKey": false,
+          "ctrlKey": false,
+          "altKey": false,
+          "metaKey": false
+        },
+        {
+          "type": "pointermove",
+          "id": 1,
+          "device": "mouse",
+          "x": 210,
+          "y": 156.66666666666666,
+          "button": 0,
+          "shiftKey": false,
+          "ctrlKey": false,
+          "altKey": false,
+          "metaKey": false
+        },
+        {
+          "type": "pointermove",
+          "id": 1,
+          "device": "mouse",
+          "x": 220,
+          "y": 163.33333333333334,
+          "button": 0,
+          "shiftKey": false,
+          "ctrlKey": false,
+          "altKey": false,
+          "metaKey": false
+        },
+        {
+          "type": "pointermove",
+          "id": 1,
+          "device": "mouse",
+          "x": 230,
+          "y": 170,
+          "button": 0,
+          "shiftKey": false,
+          "ctrlKey": false,
+          "altKey": false,
+          "metaKey": false
+        },
+        {
+          "type": "pointermove",
+          "id": 1,
+          "device": "mouse",
+          "x": 240,
+          "y": 176.66666666666666,
+          "button": 0,
+          "shiftKey": false,
+          "ctrlKey": false,
+          "altKey": false,
+          "metaKey": false
+        },
+        {
+          "type": "pointermove",
+          "id": 1,
+          "device": "mouse",
+          "x": 250,
+          "y": 183.33333333333334,
+          "button": 0,
+          "shiftKey": false,
+          "ctrlKey": false,
+          "altKey": false,
+          "metaKey": false
+        },
+        {
+          "type": "pointermove",
+          "id": 1,
+          "device": "mouse",
+          "x": 260,
+          "y": 190,
+          "button": 0,
+          "shiftKey": false,
+          "ctrlKey": false,
+          "altKey": false,
+          "metaKey": false
+        },
+        {
+          "type": "pointerup",
+          "id": 1,
+          "device": "mouse",
+          "x": 260,
+          "y": 190,
+          "button": 0,
+          "shiftKey": false,
+          "ctrlKey": false,
+          "altKey": false,
+          "metaKey": false
+        }
+      ],
+      "replies": [
+        {
+          "now": 1010,
+          "reply": {
+            "camera": null,
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1020,
+          "reply": {
+            "camera": null,
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1030,
+          "reply": {
+            "camera": {
+              "direction": [0.029993500422486923, 0.9993500704136153, -0.019995666948324588],
+              "up": [0.00029996750140830295, 0.01999566694832459, 0.999800021665728],
+              "target": [5, 0, 10],
+              "height": 60
+            },
+            "moving": true,
+            "pivot": [5, 0, 10],
+            "panning": false
+          }
+        },
+        {
+          "now": 1040,
+          "reply": {
+            "camera": {
+              "direction": [0.059948013518326224, 0.9974011264713959, -0.03996534234555084],
+              "up": [0.001199480090124971, 0.039965342345550846, 0.9992003466065835],
+              "target": [5, 0, 10],
+              "height": 60
+            },
+            "moving": true,
+            "pivot": [5, 0, 10],
+            "panning": false
+          }
+        },
+        {
+          "now": 1050,
+          "reply": {
+            "camera": {
+              "direction": [0.08982460263890443, 0.9941557015260023, -0.059883068425936284],
+              "up": [0.002697368526460534, 0.05988306842593627, 0.9982017543156929],
+              "target": [5, 0, 10],
+              "height": 60
+            },
+            "moving": true,
+            "pivot": [5, 0, 10],
+            "panning": false
+          }
+        },
+        {
+          "now": 1060,
+          "reply": {
+            "camera": {
+              "direction": [0.11958443242580209, 0.989618014172819, -0.0797229549505347],
+              "up": [0.004791685766391241, 0.0797229549505347, 0.996805542822406],
+              "target": [5, 0, 10],
+              "height": 60
+            },
+            "moving": true,
+            "pivot": [5, 0, 10],
+            "panning": false
+          }
+        },
+        {
+          "now": 1070,
+          "reply": {
+            "camera": {
+              "direction": [0.14918881929129066, 0.9837939627663755, -0.09945921286086047],
+              "up": [0.007479709492442086, 0.09945921286086047, 0.9950135270050388],
+              "target": [5, 0, 10],
+              "height": 60
+            },
+            "moving": true,
+            "pivot": [5, 0, 10],
+            "panning": false
+          }
+        },
+        {
+          "now": 1080,
+          "reply": {
+            "camera": {
+              "direction": [0.17859928170154882, 0.9766911177533151, -0.11906618780103255],
+              "up": [0.010757945652316128, 0.11906618780103256, 0.9928280362317894],
+              "target": [5, 0, 10],
+              "height": 60
+            },
+            "moving": true,
+            "pivot": [5, 0, 10],
+            "panning": false
+          }
+        },
+        {
+          "now": 1090,
+          "reply": {
+            "camera": {
+              "direction": [0.17859928170154882, 0.9766911177533151, -0.11906618780103255],
+              "up": [0.01075794565231613, 0.11906618780103256, 0.9928280362317894],
+              "target": [5, 0, 10],
+              "height": 60
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "orbit about a picked point",
+      "camera": {
+        "direction": [-0.5773502691896258, 0.5773502691896258, -0.5773502691896258],
+        "up": [-0.4082482904638631, 0.4082482904638631, 0.8164965809665288],
+        "target": [5, 0, 10],
+        "height": 60
+      },
+      "view": {
+        "width": 400,
+        "height": 300,
+        "upAxis": "z",
+        "reducedMotion": false,
+        "bounds": [[-5, -10, -2], [15, 10, 22]],
+        "orbitSensitivity": 1,
+        "zoomToCursor": true,
+        "inertia": false,
+        "minHeight": 0.5,
+        "maxHeight": 400,
+        "navigationAnimation": 0,
+        "pivotHit": [12, -3, 20]
+      },
+      "events": [
+        {
+          "type": "pointerdown",
+          "id": 1,
+          "device": "mouse",
+          "x": 250,
+          "y": 100,
+          "button": 0,
+          "shiftKey": false,
+          "ctrlKey": false,
+          "altKey": false,
+          "metaKey": false
+        },
+        {
+          "type": "pointermove",
+          "id": 1,
+          "device": "mouse",
+          "x": 240,
+          "y": 103.75,
+          "button": 0,
+          "shiftKey": false,
+          "ctrlKey": false,
+          "altKey": false,
+          "metaKey": false
+        },
+        {
+          "type": "pointermove",
+          "id": 1,
+          "device": "mouse",
+          "x": 230,
+          "y": 107.5,
+          "button": 0,
+          "shiftKey": false,
+          "ctrlKey": false,
+          "altKey": false,
+          "metaKey": false
+        },
+        {
+          "type": "pointermove",
+          "id": 1,
+          "device": "mouse",
+          "x": 220,
+          "y": 111.25,
+          "button": 0,
+          "shiftKey": false,
+          "ctrlKey": false,
+          "altKey": false,
+          "metaKey": false
+        },
+        {
+          "type": "pointermove",
+          "id": 1,
+          "device": "mouse",
+          "x": 210,
+          "y": 115,
+          "button": 0,
+          "shiftKey": false,
+          "ctrlKey": false,
+          "altKey": false,
+          "metaKey": false
+        },
+        {
+          "type": "pointermove",
+          "id": 1,
+          "device": "mouse",
+          "x": 200,
+          "y": 118.75,
+          "button": 0,
+          "shiftKey": false,
+          "ctrlKey": false,
+          "altKey": false,
+          "metaKey": false
+        },
+        {
+          "type": "pointermove",
+          "id": 1,
+          "device": "mouse",
+          "x": 190,
+          "y": 122.5,
+          "button": 0,
+          "shiftKey": false,
+          "ctrlKey": false,
+          "altKey": false,
+          "metaKey": false
+        },
+        {
+          "type": "pointermove",
+          "id": 1,
+          "device": "mouse",
+          "x": 180,
+          "y": 126.25,
+          "button": 0,
+          "shiftKey": false,
+          "ctrlKey": false,
+          "altKey": false,
+          "metaKey": false
+        },
+        {
+          "type": "pointermove",
+          "id": 1,
+          "device": "mouse",
+          "x": 170,
+          "y": 130,
+          "button": 0,
+          "shiftKey": false,
+          "ctrlKey": false,
+          "altKey": false,
+          "metaKey": false
+        },
+        {
+          "type": "pointerup",
+          "id": 1,
+          "device": "mouse",
+          "x": 170,
+          "y": 130,
+          "button": 0,
+          "shiftKey": false,
+          "ctrlKey": false,
+          "altKey": false,
+          "metaKey": false
+        }
+      ],
+      "replies": [
+        {
+          "now": 1010,
+          "reply": {
+            "camera": null,
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1020,
+          "reply": {
+            "camera": {
+              "direction": [-0.5936715181376556, 0.5512523697869371, -0.58623796649178],
+              "up": [-0.41483585157248787, 0.4145972234487755, 0.8099508371245103],
+              "target": [4.88811855353759, -0.3751586466627139, 9.973467690109691],
+              "height": 60
+            },
+            "moving": true,
+            "pivot": [12, -3, 20],
+            "panning": false
+          }
+        },
+        {
+          "now": 1030,
+          "reply": {
+            "camera": {
+              "direction": [-0.6093833783018293, 0.5245886237822822, -0.5945239053626531],
+              "up": [-0.42160361433582105, 0.42064934678669946, 0.8033084833529991],
+              "target": [4.785368558812861, -0.7534007282244941, 9.955006974622039],
+              "height": 60
+            },
+            "moving": true,
+            "pivot": [12, -3, 20],
+            "panning": false
+          }
+        },
+        {
+          "now": 1040,
+          "reply": {
+            "camera": {
+              "direction": [-0.624469721855453, 0.49738640083590996, -0.6021995804957628],
+              "up": [-0.42854463181672003, 0.4263984481262453, 0.7965763378211794],
+              "target": [4.691855486094158, -1.1343379887642726, 9.944636802994136],
+              "height": 60
+            },
+            "moving": true,
+            "pivot": [12, -3, 20],
+            "panning": false
+          }
+        },
+        {
+          "now": 1050,
+          "reply": {
+            "camera": {
+              "direction": [-0.638915063048798, 0.4696736233410177, -0.609257113004904],
+              "up": [-0.435651779236461, 0.43183862616043367, 0.7897613109060075],
+              "target": [4.60767532418323, -1.5175794058279921, 9.942367819944627],
+              "height": 60
+            },
+            "moving": true,
+            "pivot": [12, -3, 20],
+            "panning": false
+          }
+        },
+        {
+          "now": 1060,
+          "reply": {
+            "camera": {
+              "direction": [-0.6527045741048306, 0.4414787377621214, -0.615689258511626],
+              "up": [-0.44291776128814353, 0.43696429668423675, 0.7828703980600809],
+              "target": [4.532914481885154, -1.9027315918032581, 9.948202354527169],
+              "height": 60
+            },
+            "moving": true,
+            "pivot": [12, -3, 20],
+            "panning": false
+          }
+        },
+        {
+          "now": 1070,
+          "reply": {
+            "camera": {
+              "direction": [-0.66582410043955, 0.41283068543548024, -0.6214894145814036],
+              "up": [-0.4503351196251388, 0.4417701983266245, 0.7759106726309845],
+              "target": [4.467649699311888, -2.289399197721756, 9.962134417739723],
+              "height": 60
+            },
+            "moving": true,
+            "pivot": [12, -3, 20],
+            "panning": false
+          }
+        },
+        {
+          "now": 1080,
+          "reply": {
+            "camera": {
+              "direction": [-0.67826017519131, 0.3837588728615474, -0.6266516275008692],
+              "up": [-0.45789624051689337, 0.4462513979512285, 0.7688892786006771],
+              "target": [4.411947969110491, -2.6771853190749697, 9.984149708672103],
+              "height": 60
+            },
+            "moving": true,
+            "pivot": [12, -3, 20],
+            "panning": false
+          }
+        },
+        {
+          "now": 1090,
+          "reply": {
+            "camera": {
+              "direction": [-0.6900000330442124, 0.354293141519942, -0.6311705983891488],
+              "up": [-0.4655933626642306, 0.4504032957200809, 0.761813423252376],
+              "target": [4.365866467696855, -3.0656919032266066, 10.014225629185514],
+              "height": 60
+            },
+            "moving": true,
+            "pivot": [12, -3, 20],
+            "panning": false
+          }
+        },
+        {
+          "now": 1100,
+          "reply": {
+            "camera": {
+              "direction": [-0.6900000330442124, 0.354293141519942, -0.6311705983891488],
+              "up": [-0.4655933626642306, 0.4504032957200809, 0.761813423252376],
+              "target": [12.333300564075397, -7.156716715798145, 17.302355926876565],
+              "height": 60
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "pan with the right button",
+      "camera": {
+        "direction": [-0.5773502691896258, 0.5773502691896258, -0.5773502691896258],
+        "up": [-0.4082482904638631, 0.4082482904638631, 0.8164965809665288],
+        "target": [5, 0, 10],
+        "height": 60
+      },
+      "view": {
+        "width": 400,
+        "height": 300,
+        "upAxis": "z",
+        "reducedMotion": false,
+        "bounds": [[-5, -10, -2], [15, 10, 22]],
+        "orbitSensitivity": 1,
+        "zoomToCursor": true,
+        "inertia": false,
+        "minHeight": 0.5,
+        "maxHeight": 400,
+        "navigationAnimation": 0,
+        "pivotHit": null
+      },
+      "events": [
+        {
+          "type": "pointerdown",
+          "id": 1,
+          "device": "mouse",
+          "x": 100,
+          "y": 100,
+          "button": 2,
+          "shiftKey": false,
+          "ctrlKey": false,
+          "altKey": false,
+          "metaKey": false
+        },
+        {
+          "type": "pointermove",
+          "id": 1,
+          "device": "mouse",
+          "x": 110,
+          "y": 94,
+          "button": 2,
+          "shiftKey": false,
+          "ctrlKey": false,
+          "altKey": false,
+          "metaKey": false
+        },
+        {
+          "type": "pointermove",
+          "id": 1,
+          "device": "mouse",
+          "x": 120,
+          "y": 88,
+          "button": 2,
+          "shiftKey": false,
+          "ctrlKey": false,
+          "altKey": false,
+          "metaKey": false
+        },
+        {
+          "type": "pointermove",
+          "id": 1,
+          "device": "mouse",
+          "x": 130,
+          "y": 82,
+          "button": 2,
+          "shiftKey": false,
+          "ctrlKey": false,
+          "altKey": false,
+          "metaKey": false
+        },
+        {
+          "type": "pointermove",
+          "id": 1,
+          "device": "mouse",
+          "x": 140,
+          "y": 76,
+          "button": 2,
+          "shiftKey": false,
+          "ctrlKey": false,
+          "altKey": false,
+          "metaKey": false
+        },
+        {
+          "type": "pointermove",
+          "id": 1,
+          "device": "mouse",
+          "x": 150,
+          "y": 70,
+          "button": 2,
+          "shiftKey": false,
+          "ctrlKey": false,
+          "altKey": false,
+          "metaKey": false
+        },
+        {
+          "type": "pointerup",
+          "id": 1,
+          "device": "mouse",
+          "x": 150,
+          "y": 70,
+          "button": 2,
+          "shiftKey": false,
+          "ctrlKey": false,
+          "altKey": false,
+          "metaKey": false
+        }
+      ],
+      "replies": [
+        {
+          "now": 1010,
+          "reply": {
+            "camera": null,
+            "moving": false,
+            "pivot": null,
+            "panning": true
+          }
+        },
+        {
+          "now": 1020,
+          "reply": {
+            "camera": {
+              "direction": [-0.5773502691896258, 0.5773502691896258, -0.5773502691896258],
+              "up": [-0.4082482904638631, 0.4082482904638631, 0.8164965809277261],
+              "target": [4.075684386183541, -1.9041115109297309, 9.020204102886728],
+              "height": 60
+            },
+            "moving": true,
+            "pivot": null,
+            "panning": true
+          }
+        },
+        {
+          "now": 1030,
+          "reply": {
+            "camera": {
+              "direction": [-0.5773502691896258, 0.5773502691896258, -0.5773502691896258],
+              "up": [-0.4082482904638631, 0.4082482904638631, 0.8164965809277261],
+              "target": [3.1513687723670816, -3.8082230218594617, 8.040408205773456],
+              "height": 60
+            },
+            "moving": true,
+            "pivot": null,
+            "panning": true
+          }
+        },
+        {
+          "now": 1040,
+          "reply": {
+            "camera": {
+              "direction": [-0.5773502691896258, 0.5773502691896258, -0.5773502691896258],
+              "up": [-0.4082482904638631, 0.4082482904638631, 0.8164965809277261],
+              "target": [2.227053158550622, -5.712334532789193, 7.060612308660185],
+              "height": 60
+            },
+            "moving": true,
+            "pivot": null,
+            "panning": true
+          }
+        },
+        {
+          "now": 1050,
+          "reply": {
+            "camera": {
+              "direction": [-0.5773502691896258, 0.5773502691896258, -0.5773502691896258],
+              "up": [-0.4082482904638631, 0.4082482904638631, 0.8164965809277261],
+              "target": [1.3027375447341627, -7.616446043718923, 6.080816411546914],
+              "height": 60
+            },
+            "moving": true,
+            "pivot": null,
+            "panning": true
+          }
+        },
+        {
+          "now": 1060,
+          "reply": {
+            "camera": {
+              "direction": [-0.5773502691896258, 0.5773502691896258, -0.5773502691896258],
+              "up": [-0.4082482904638631, 0.4082482904638631, 0.8164965809277261],
+              "target": [0.37842193091770326, -9.520557554648654, 5.101020514433643],
+              "height": 60
+            },
+            "moving": true,
+            "pivot": null,
+            "panning": true
+          }
+        },
+        {
+          "now": 1070,
+          "reply": {
+            "camera": null,
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "roll with the middle button",
+      "camera": {
+        "direction": [0, 1, 0],
+        "up": [0, 0, 1],
+        "target": [5, 0, 10],
+        "height": 60
+      },
+      "view": {
+        "width": 400,
+        "height": 300,
+        "upAxis": "z",
+        "reducedMotion": false,
+        "bounds": [[-5, -10, -2], [15, 10, 22]],
+        "orbitSensitivity": 1,
+        "zoomToCursor": true,
+        "inertia": false,
+        "minHeight": 0.5,
+        "maxHeight": 400,
+        "navigationAnimation": 0,
+        "pivotHit": null
+      },
+      "events": [
+        {
+          "type": "pointerdown",
+          "id": 1,
+          "device": "mouse",
+          "x": 200,
+          "y": 150,
+          "button": 1,
+          "shiftKey": false,
+          "ctrlKey": false,
+          "altKey": false,
+          "metaKey": false
+        },
+        {
+          "type": "pointermove",
+          "id": 1,
+          "device": "mouse",
+          "x": 191,
+          "y": 152,
+          "button": 1,
+          "shiftKey": false,
+          "ctrlKey": false,
+          "altKey": false,
+          "metaKey": false
+        },
+        {
+          "type": "pointermove",
+          "id": 1,
+          "device": "mouse",
+          "x": 182,
+          "y": 154,
+          "button": 1,
+          "shiftKey": false,
+          "ctrlKey": false,
+          "altKey": false,
+          "metaKey": false
+        },
+        {
+          "type": "pointermove",
+          "id": 1,
+          "device": "mouse",
+          "x": 173,
+          "y": 156,
+          "button": 1,
+          "shiftKey": false,
+          "ctrlKey": false,
+          "altKey": false,
+          "metaKey": false
+        },
+        {
+          "type": "pointermove",
+          "id": 1,
+          "device": "mouse",
+          "x": 164,
+          "y": 158,
+          "button": 1,
+          "shiftKey": false,
+          "ctrlKey": false,
+          "altKey": false,
+          "metaKey": false
+        },
+        {
+          "type": "pointermove",
+          "id": 1,
+          "device": "mouse",
+          "x": 155,
+          "y": 160,
+          "button": 1,
+          "shiftKey": false,
+          "ctrlKey": false,
+          "altKey": false,
+          "metaKey": false
+        },
+        {
+          "type": "pointerup",
+          "id": 1,
+          "device": "mouse",
+          "x": 155,
+          "y": 160,
+          "button": 1,
+          "shiftKey": false,
+          "ctrlKey": false,
+          "altKey": false,
+          "metaKey": false
+        }
+      ],
+      "replies": [
+        {
+          "now": 1010,
+          "reply": {
+            "camera": null,
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1020,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0.02699671961957215, 0, 0.9996355221428369],
+              "target": [5, 0, 10],
+              "height": 60
+            },
+            "moving": true,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1030,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0.05397375982610955, 0, 0.9985423542595644],
+              "target": [5, 0, 10],
+              "height": 60
+            },
+            "moving": true,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1040,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0.08091145555199805, 0, 0.9967212932211577],
+              "target": [5, 0, 10],
+              "height": 60
+            },
+            "moving": true,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1050,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0.10779017041000749, 0, 0.994173666500467],
+              "target": [5, 0, 10],
+              "height": 60
+            },
+            "moving": true,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1060,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0.13459031100734833, 0, 0.990901331204548],
+              "target": [5, 0, 10],
+              "height": 60
+            },
+            "moving": true,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1070,
+          "reply": {
+            "camera": null,
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "a move under the drag threshold",
+      "camera": {
+        "direction": [0, 1, 0],
+        "up": [0, 0, 1],
+        "target": [5, 0, 10],
+        "height": 60
+      },
+      "view": {
+        "width": 400,
+        "height": 300,
+        "upAxis": "z",
+        "reducedMotion": false,
+        "bounds": [[-5, -10, -2], [15, 10, 22]],
+        "orbitSensitivity": 1,
+        "zoomToCursor": true,
+        "inertia": false,
+        "minHeight": 0.5,
+        "maxHeight": 400,
+        "navigationAnimation": 0,
+        "pivotHit": null
+      },
+      "events": [
+        {
+          "type": "pointerdown",
+          "id": 1,
+          "device": "mouse",
+          "x": 200,
+          "y": 150,
+          "button": 0,
+          "shiftKey": false,
+          "ctrlKey": false,
+          "altKey": false,
+          "metaKey": false
+        },
+        {
+          "type": "pointermove",
+          "id": 1,
+          "device": "mouse",
+          "x": 202,
+          "y": 151,
+          "button": 0,
+          "shiftKey": false,
+          "ctrlKey": false,
+          "altKey": false,
+          "metaKey": false
+        },
+        {
+          "type": "pointerup",
+          "id": 1,
+          "device": "mouse",
+          "x": 202,
+          "y": 151,
+          "button": 0,
+          "shiftKey": false,
+          "ctrlKey": false,
+          "altKey": false,
+          "metaKey": false
+        }
+      ],
+      "replies": [
+        {
+          "now": 1010,
+          "reply": {
+            "camera": null,
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1020,
+          "reply": {
+            "camera": null,
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1030,
+          "reply": {
+            "camera": null,
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "wheel zoom about the cursor",
+      "camera": {
+        "direction": [-0.5773502691896258, 0.5773502691896258, -0.5773502691896258],
+        "up": [-0.4082482904638631, 0.4082482904638631, 0.8164965809665288],
+        "target": [5, 0, 10],
+        "height": 60
+      },
+      "view": {
+        "width": 400,
+        "height": 300,
+        "upAxis": "z",
+        "reducedMotion": false,
+        "bounds": [[-5, -10, -2], [15, 10, 22]],
+        "orbitSensitivity": 1,
+        "zoomToCursor": true,
+        "inertia": false,
+        "minHeight": 0.5,
+        "maxHeight": 400,
+        "navigationAnimation": 0,
+        "pivotHit": null
+      },
+      "events": [
+        {
+          "type": "wheel",
+          "x": 300,
+          "y": 80,
+          "deltaY": -100
+        },
+        {
+          "type": "wheel",
+          "x": 300,
+          "y": 80,
+          "deltaY": -100
+        },
+        {
+          "type": "wheel",
+          "x": 50,
+          "y": 250,
+          "deltaY": 240
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 16
+        }
+      ],
+      "replies": [
+        {
+          "now": 1010,
+          "reply": {
+            "camera": {
+              "direction": [-0.5773502691896258, 0.5773502691896258, -0.5773502691896258],
+              "up": [-0.4082482904638631, 0.4082482904638631, 0.8164965809277261],
+              "target": [5.4213329778618435, 0.9928805845112517, 10.571547606649409],
+              "height": 57
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1020,
+          "reply": {
+            "camera": {
+              "direction": [-0.5773502691896258, 0.5773502691896258, -0.5773502691896258],
+              "up": [-0.4082482904638631, 0.4082482904638631, 0.8164965809277261],
+              "target": [5.821599306830595, 1.9361171397969414, 11.114517832966348],
+              "height": 54.15
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1030,
+          "reply": {
+            "camera": {
+              "direction": [-0.5773502691896258, 0.5773502691896258, -0.5773502691896258],
+              "up": [-0.4082482904638631, 0.4082482904638631, 0.8164965809277261],
+              "target": [7.234723441760961, 5.117772869016765, 12.883049427255804],
+              "height": 60.648
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1040,
+          "reply": {
+            "camera": {
+              "direction": [-0.5773502691896258, 0.5773502691896258, -0.5773502691896258],
+              "up": [-0.4082482904638631, 0.4082482904638631, 0.8164965809277261],
+              "target": [7.234723441760961, 5.117772869016765, 12.883049427255804],
+              "height": 61.13318400000001
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "wheel zoom without zoom to cursor",
+      "camera": {
+        "direction": [-0.5773502691896258, 0.5773502691896258, -0.5773502691896258],
+        "up": [-0.4082482904638631, 0.4082482904638631, 0.8164965809665288],
+        "target": [5, 0, 10],
+        "height": 60
+      },
+      "view": {
+        "width": 400,
+        "height": 300,
+        "upAxis": "z",
+        "reducedMotion": false,
+        "bounds": [[-5, -10, -2], [15, 10, 22]],
+        "orbitSensitivity": 1,
+        "zoomToCursor": false,
+        "inertia": false,
+        "minHeight": 0.5,
+        "maxHeight": 400,
+        "navigationAnimation": 0,
+        "pivotHit": null
+      },
+      "events": [
+        {
+          "type": "wheel",
+          "x": 300,
+          "y": 80,
+          "deltaY": -100
+        }
+      ],
+      "replies": [
+        {
+          "now": 1010,
+          "reply": {
+            "camera": {
+              "direction": [-0.5773502691896258, 0.5773502691896258, -0.5773502691896258],
+              "up": [-0.4082482904638631, 0.4082482904638631, 0.8164965809277261],
+              "target": [5.4213329778618435, 0.9928805845112517, 10.571547606649409],
+              "height": 57
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "wheel zoom stops at the limits",
+      "camera": {
+        "direction": [0, 1, 0],
+        "up": [0, 0, 1],
+        "target": [5, 0, 10],
+        "height": 1
+      },
+      "view": {
+        "width": 400,
+        "height": 300,
+        "upAxis": "z",
+        "reducedMotion": false,
+        "bounds": [[-5, -10, -2], [15, 10, 22]],
+        "orbitSensitivity": 1,
+        "zoomToCursor": true,
+        "inertia": false,
+        "minHeight": 0.5,
+        "maxHeight": 400,
+        "navigationAnimation": 0,
+        "pivotHit": null
+      },
+      "events": [
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": -400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": -400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": -400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": -400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": -400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": -400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": -400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": -400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": -400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": -400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": -400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": -400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": -400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": -400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": -400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": -400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": -400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": -400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": -400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": -400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": -400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": -400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": -400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": -400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": -400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": -400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": -400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": -400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": -400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": -400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        },
+        {
+          "type": "wheel",
+          "x": 200,
+          "y": 150,
+          "deltaY": 400
+        }
+      ],
+      "replies": [
+        {
+          "now": 1010,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 0.8
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1020,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 0.6400000000000001
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1030,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 0.5120000000000001
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1040,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 0.5
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1050,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 0.5
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1060,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 0.5
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1070,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 0.5
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1080,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 0.5
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1090,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 0.5
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1100,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 0.5
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1110,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 0.5
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1120,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 0.5
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1130,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 0.5
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1140,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 0.5
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1150,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 0.5
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1160,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 0.5
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1170,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 0.5
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1180,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 0.5
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1190,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 0.5
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1200,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 0.5
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1210,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 0.5
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1220,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 0.5
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1230,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 0.5
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1240,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 0.5
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1250,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 0.5
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1260,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 0.5
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1270,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 0.5
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1280,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 0.5
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1290,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 0.5
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1300,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 0.5
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1310,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 0.6
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1320,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 0.72
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1330,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 0.864
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1340,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 1.0368
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1350,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 1.24416
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1360,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 1.4929919999999999
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1370,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 1.7915903999999998
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1380,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 2.1499084799999997
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1390,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 2.5798901759999997
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1400,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 3.0958682111999996
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1410,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 3.7150418534399994
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1420,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 4.458050224127999
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1430,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 5.349660268953598
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1440,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 6.419592322744317
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1450,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 7.7035107872931805
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1460,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 9.244212944751816
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1470,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 11.093055533702179
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1480,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 13.311666640442615
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1490,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 15.973999968531137
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1500,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 19.168799962237365
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1510,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 23.002559954684838
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1520,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 27.603071945621803
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1530,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 33.12368633474616
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1540,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 39.74842360169539
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1550,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 47.69810832203447
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1560,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 57.237729986441366
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1570,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 68.68527598372964
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1580,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 82.42233118047557
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1590,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 98.90679741657068
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1600,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 118.68815689988482
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1610,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 142.42578827986176
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1620,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 170.91094593583412
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1630,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 205.09313512300093
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1640,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 246.1117621476011
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1650,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 295.3341145771213
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1660,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 354.40093749254555
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1670,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 400
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1680,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 400
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1690,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 400
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1700,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 400
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1710,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 400
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1720,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 400
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1730,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 400
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1740,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 400
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1750,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 400
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1760,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 400
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1770,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 400
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1780,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 400
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1790,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 400
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1800,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 400
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1810,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 400
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1820,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 400
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1830,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 400
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1840,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 400
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1850,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 400
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1860,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 400
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1870,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 400
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1880,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 400
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1890,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 400
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1900,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 400
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1910,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 400
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1920,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 400
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1930,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 400
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1940,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 400
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1950,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 400
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1960,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 400
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1970,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 400
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1980,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 400
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1990,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 400
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 2000,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 400
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 2010,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 400
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 2020,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 400
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 2030,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 400
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 2040,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 400
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 2050,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 400
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 2060,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 400
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 2070,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 400
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 2080,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 400
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 2090,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 400
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 2100,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 400
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "keys turn, pan and zoom",
+      "camera": {
+        "direction": [-0.5773502691896258, 0.5773502691896258, -0.5773502691896258],
+        "up": [-0.4082482904638631, 0.4082482904638631, 0.8164965809665288],
+        "target": [5, 0, 10],
+        "height": 60
+      },
+      "view": {
+        "width": 400,
+        "height": 300,
+        "upAxis": "z",
+        "reducedMotion": false,
+        "bounds": [[-5, -10, -2], [15, 10, 22]],
+        "orbitSensitivity": 1,
+        "zoomToCursor": true,
+        "inertia": false,
+        "minHeight": 0.5,
+        "maxHeight": 400,
+        "navigationAnimation": 0,
+        "pivotHit": null
+      },
+      "events": [
+        {
+          "type": "keydown",
+          "key": "ArrowLeft",
+          "shiftKey": false,
+          "repeat": false
+        },
+        {
+          "type": "keydown",
+          "key": "ArrowRight",
+          "shiftKey": false,
+          "repeat": false
+        },
+        {
+          "type": "keydown",
+          "key": "ArrowUp",
+          "shiftKey": false,
+          "repeat": false
+        },
+        {
+          "type": "keydown",
+          "key": "ArrowUp",
+          "shiftKey": false,
+          "repeat": false
+        },
+        {
+          "type": "keydown",
+          "key": "ArrowDown",
+          "shiftKey": false,
+          "repeat": false
+        },
+        {
+          "type": "keydown",
+          "key": "ArrowLeft",
+          "shiftKey": true,
+          "repeat": false
+        },
+        {
+          "type": "keydown",
+          "key": "ArrowRight",
+          "shiftKey": true,
+          "repeat": false
+        },
+        {
+          "type": "keydown",
+          "key": "ArrowUp",
+          "shiftKey": true,
+          "repeat": false
+        },
+        {
+          "type": "keydown",
+          "key": "ArrowDown",
+          "shiftKey": true,
+          "repeat": false
+        },
+        {
+          "type": "keydown",
+          "key": "+",
+          "shiftKey": false,
+          "repeat": false
+        },
+        {
+          "type": "keydown",
+          "key": "+",
+          "shiftKey": false,
+          "repeat": false
+        },
+        {
+          "type": "keydown",
+          "key": "-",
+          "shiftKey": false,
+          "repeat": false
+        },
+        {
+          "type": "keydown",
+          "key": "ArrowLeft",
+          "shiftKey": false,
+          "repeat": true
+        },
+        {
+          "type": "keydown",
+          "key": "1",
+          "shiftKey": false,
+          "repeat": true
+        }
+      ],
+      "replies": [
+        {
+          "now": 1010,
+          "reply": {
+            "camera": {
+              "direction": [-0.6254726686453295, 0.524833885571765, -0.5773502691896257],
+              "up": [-0.44227596544595893, 0.37111359948427963, 0.8164965809277261],
+              "target": [5, 0, 10],
+              "height": 60
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1020,
+          "reply": {
+            "camera": {
+              "direction": [-0.5773502691896258, 0.5773502691896257, -0.5773502691896257],
+              "up": [-0.408248290463863, 0.408248290463863, 0.816496580927726],
+              "target": [5, 0, 10],
+              "height": 60
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1030,
+          "reply": {
+            "camera": {
+              "direction": [-0.610734460089387, 0.6107344600893869, -0.5039909111468679],
+              "up": [-0.35637539092833703, 0.356375390928337, 0.8637089564670208],
+              "target": [5, 0, 10],
+              "height": 60
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1040,
+          "reply": {
+            "camera": {
+              "direction": [-0.6394705929763184, 0.6394705929763183, -0.4267958779522498],
+              "up": [-0.301790259482502, 0.30179025948250193, 0.9043479853258747],
+              "target": [5, 0, 10],
+              "height": 60
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1050,
+          "reply": {
+            "camera": {
+              "direction": [-0.610734460089387, 0.6107344600893869, -0.5039909111468678],
+              "up": [-0.35637539092833703, 0.3563753909283369, 0.8637089564670208],
+              "target": [5, 0, 10],
+              "height": 60
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1060,
+          "reply": {
+            "camera": {
+              "direction": [-0.610734460089387, 0.6107344600893869, -0.5039909111468678],
+              "up": [-0.35637539092833703, 0.3563753909283369, 0.8637089564670208],
+              "target": [9.242640687119284, 4.242640687119286, 10],
+              "height": 60
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1070,
+          "reply": {
+            "camera": {
+              "direction": [-0.610734460089387, 0.6107344600893869, -0.5039909111468678],
+              "up": [-0.35637539092833703, 0.3563753909283369, 0.8637089564670208],
+              "target": [4.999999999999999, 0, 10],
+              "height": 60
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1080,
+          "reply": {
+            "camera": {
+              "direction": [-0.610734460089387, 0.6107344600893869, -0.5039909111468678],
+              "up": [-0.35637539092833703, 0.3563753909283369, 0.8637089564670208],
+              "target": [7.138252345570021, -2.1382523455700215, 4.817746261197875],
+              "height": 60
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1090,
+          "reply": {
+            "camera": {
+              "direction": [-0.610734460089387, 0.6107344600893869, -0.5039909111468678],
+              "up": [-0.35637539092833703, 0.3563753909283369, 0.8637089564670208],
+              "target": [4.999999999999999, 0, 10],
+              "height": 60
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1100,
+          "reply": {
+            "camera": {
+              "direction": [-0.610734460089387, 0.6107344600893869, -0.5039909111468678],
+              "up": [-0.35637539092833703, 0.3563753909283369, 0.8637089564670208],
+              "target": [4.999999999999999, 0, 10],
+              "height": 61.44
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1110,
+          "reply": {
+            "camera": {
+              "direction": [-0.610734460089387, 0.6107344600893869, -0.5039909111468678],
+              "up": [-0.35637539092833703, 0.3563753909283369, 0.8637089564670208],
+              "target": [4.999999999999999, 0, 10],
+              "height": 62.91456
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1120,
+          "reply": {
+            "camera": {
+              "direction": [-0.610734460089387, 0.6107344600893869, -0.5039909111468678],
+              "up": [-0.35637539092833703, 0.3563753909283369, 0.8637089564670208],
+              "target": [4.999999999999999, 0, 10],
+              "height": 61.40461056
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1130,
+          "reply": {
+            "camera": {
+              "direction": [-0.6616394465736526, 0.5551814155922915, -0.5039909111468678],
+              "up": [-0.38607943686652874, 0.32395911307983616, 0.8637089564670208],
+              "target": [4.999999999999999, 0, 10],
+              "height": 61.40461056
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1140,
+          "reply": {
+            "camera": null,
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "named views at once",
+      "camera": {
+        "direction": [-0.5773502691896258, 0.5773502691896258, -0.5773502691896258],
+        "up": [-0.4082482904638631, 0.4082482904638631, 0.8164965809665288],
+        "target": [5, 0, 10],
+        "height": 60
+      },
+      "view": {
+        "width": 400,
+        "height": 300,
+        "upAxis": "z",
+        "reducedMotion": false,
+        "bounds": [[-5, -10, -2], [15, 10, 22]],
+        "orbitSensitivity": 1,
+        "zoomToCursor": true,
+        "inertia": false,
+        "minHeight": 0.5,
+        "maxHeight": 400,
+        "navigationAnimation": 0,
+        "pivotHit": null
+      },
+      "events": [
+        {
+          "type": "keydown",
+          "key": "1",
+          "shiftKey": false,
+          "repeat": false
+        },
+        {
+          "type": "keydown",
+          "key": "2",
+          "shiftKey": false,
+          "repeat": false
+        },
+        {
+          "type": "keydown",
+          "key": "3",
+          "shiftKey": false,
+          "repeat": false
+        },
+        {
+          "type": "keydown",
+          "key": "4",
+          "shiftKey": false,
+          "repeat": false
+        },
+        {
+          "type": "keydown",
+          "key": "5",
+          "shiftKey": false,
+          "repeat": false
+        },
+        {
+          "type": "keydown",
+          "key": "6",
+          "shiftKey": false,
+          "repeat": false
+        },
+        {
+          "type": "keydown",
+          "key": "i",
+          "shiftKey": false,
+          "repeat": false
+        },
+        {
+          "type": "keydown",
+          "key": "I",
+          "shiftKey": false,
+          "repeat": false
+        }
+      ],
+      "replies": [
+        {
+          "now": 1010,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 60
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1020,
+          "reply": {
+            "camera": {
+              "direction": [0, -1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 60
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1030,
+          "reply": {
+            "camera": {
+              "direction": [-1, 0, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 60
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1040,
+          "reply": {
+            "camera": {
+              "direction": [1, 0, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 60
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1050,
+          "reply": {
+            "camera": {
+              "direction": [0, 0, -1],
+              "up": [0, 1, 0],
+              "target": [5, 0, 10],
+              "height": 60
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1060,
+          "reply": {
+            "camera": {
+              "direction": [0, 0, 1],
+              "up": [0, -1, 0],
+              "target": [5, 0, 10],
+              "height": 60
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1070,
+          "reply": {
+            "camera": {
+              "direction": [-0.5773502691896258, 0.5773502691896258, -0.5773502691896258],
+              "up": [-0.4082482904638631, 0.4082482904638631, 0.8164965809277261],
+              "target": [5, 0, 10],
+              "height": 60
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1080,
+          "reply": {
+            "camera": {
+              "direction": [-0.5773502691896258, 0.5773502691896258, -0.5773502691896258],
+              "up": [-0.4082482904638631, 0.4082482904638631, 0.8164965809277261],
+              "target": [5, 0, 10],
+              "height": 60
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "a named view eased",
+      "camera": {
+        "direction": [-0.5773502691896258, 0.5773502691896258, -0.5773502691896258],
+        "up": [-0.4082482904638631, 0.4082482904638631, 0.8164965809665288],
+        "target": [5, 0, 10],
+        "height": 60
+      },
+      "view": {
+        "width": 400,
+        "height": 300,
+        "upAxis": "z",
+        "reducedMotion": false,
+        "bounds": [[-5, -10, -2], [15, 10, 22]],
+        "orbitSensitivity": 1,
+        "zoomToCursor": true,
+        "inertia": false,
+        "minHeight": 0.5,
+        "maxHeight": 400,
+        "navigationAnimation": 200,
+        "pivotHit": null
+      },
+      "events": [
+        {
+          "type": "keydown",
+          "key": "1",
+          "shiftKey": false,
+          "repeat": false
+        },
+        {
+          "step": 1050
+        },
+        {
+          "step": 1100
+        },
+        {
+          "step": 1150
+        },
+        {
+          "step": 1200
+        },
+        {
+          "step": 1250
+        },
+        {
+          "step": 1400
+        }
+      ],
+      "replies": [
+        {
+          "now": 1010,
+          "reply": {
+            "camera": null,
+            "moving": true,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1050,
+          "reply": {
+            "camera": {
+              "direction": [-0.35463813396464405, 0.8822795356414244, -0.30953935925246734],
+              "up": [-0.17531530874307466, 0.26243945120004236, 0.9488888643956895],
+              "target": [5, 0, 10],
+              "height": 59.999999999999986
+            },
+            "moving": true,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1100,
+          "reply": {
+            "camera": {
+              "direction": [-0.12392088240316027, 0.9873296523536633, -0.09911494583369654],
+              "up": [-0.04612415553821053, 0.09404554509367773, 0.994498867633302],
+              "target": [5, 0, 10],
+              "height": 59.999999999999986
+            },
+            "moving": true,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1150,
+          "reply": {
+            "camera": {
+              "direction": [-0.020464492909433103, 0.9996655801731565, -0.01580924878121515],
+              "up": [-0.006682206487535733, 0.015675447549788956, 0.9998548036893017],
+              "target": [5, 0, 10],
+              "height": 59.999999999999986
+            },
+            "moving": true,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1200,
+          "reply": {
+            "camera": {
+              "direction": [-0.0000949908451675034, 0.9999999928317976, -0.00007289131742960198],
+              "up": [-0.000030195440253378747, 0.00007288844943483559, 0.9999999968877546],
+              "target": [5, 0, 10],
+              "height": 59.999999999999986
+            },
+            "moving": true,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1250,
+          "reply": {
+            "camera": {
+              "direction": [0, 1, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 60
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1400,
+          "reply": {
+            "camera": null,
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "reduced motion jumps",
+      "camera": {
+        "direction": [-0.5773502691896258, 0.5773502691896258, -0.5773502691896258],
+        "up": [-0.4082482904638631, 0.4082482904638631, 0.8164965809665288],
+        "target": [5, 0, 10],
+        "height": 60
+      },
+      "view": {
+        "width": 400,
+        "height": 300,
+        "upAxis": "z",
+        "reducedMotion": true,
+        "bounds": [[-5, -10, -2], [15, 10, 22]],
+        "orbitSensitivity": 1,
+        "zoomToCursor": true,
+        "inertia": false,
+        "minHeight": 0.5,
+        "maxHeight": 400,
+        "navigationAnimation": 200,
+        "pivotHit": null
+      },
+      "events": [
+        {
+          "type": "keydown",
+          "key": "5",
+          "shiftKey": false,
+          "repeat": false
+        }
+      ],
+      "replies": [
+        {
+          "now": 1010,
+          "reply": {
+            "camera": {
+              "direction": [0, 0, -1],
+              "up": [0, 1, 0],
+              "target": [5, 0, 10],
+              "height": 60
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "touch pair: pan, pinch, twist",
+      "camera": {
+        "direction": [-0.5773502691896258, 0.5773502691896258, -0.5773502691896258],
+        "up": [-0.4082482904638631, 0.4082482904638631, 0.8164965809665288],
+        "target": [5, 0, 10],
+        "height": 60
+      },
+      "view": {
+        "width": 400,
+        "height": 300,
+        "upAxis": "z",
+        "reducedMotion": false,
+        "bounds": [[-5, -10, -2], [15, 10, 22]],
+        "orbitSensitivity": 1,
+        "zoomToCursor": true,
+        "inertia": false,
+        "minHeight": 0.5,
+        "maxHeight": 400,
+        "navigationAnimation": 0,
+        "pivotHit": null
+      },
+      "events": [
+        {
+          "type": "pointerdown",
+          "id": 1,
+          "device": "touch",
+          "x": 150,
+          "y": 150,
+          "button": 0,
+          "shiftKey": false,
+          "ctrlKey": false,
+          "altKey": false,
+          "metaKey": false
+        },
+        {
+          "type": "pointerdown",
+          "id": 2,
+          "device": "touch",
+          "x": 250,
+          "y": 150,
+          "button": 0,
+          "shiftKey": false,
+          "ctrlKey": false,
+          "altKey": false,
+          "metaKey": false
+        },
+        {
+          "type": "touchpair",
+          "contacts": [
+            {
+              "id": 1,
+              "x": 160,
+              "y": 150
+            },
+            {
+              "id": 2,
+              "x": 260,
+              "y": 150
+            }
+          ]
+        },
+        {
+          "type": "touchpair",
+          "contacts": [
+            {
+              "id": 1,
+              "x": 180,
+              "y": 140
+            },
+            {
+              "id": 2,
+              "x": 280,
+              "y": 140
+            }
+          ]
+        },
+        {
+          "type": "touchpair",
+          "contacts": [
+            {
+              "id": 1,
+              "x": 150,
+              "y": 140
+            },
+            {
+              "id": 2,
+              "x": 310,
+              "y": 140
+            }
+          ]
+        },
+        {
+          "type": "touchpair",
+          "contacts": [
+            {
+              "id": 1,
+              "x": 140,
+              "y": 160
+            },
+            {
+              "id": 2,
+              "x": 320,
+              "y": 120
+            }
+          ]
+        },
+        {
+          "type": "touchpair",
+          "contacts": [
+            {
+              "id": 1,
+              "x": 120,
+              "y": 170
+            },
+            {
+              "id": 2,
+              "x": 330,
+              "y": 100
+            }
+          ]
+        },
+        {
+          "type": "pointerup",
+          "id": 1,
+          "device": "touch",
+          "x": 120,
+          "y": 170,
+          "button": 0,
+          "shiftKey": false,
+          "ctrlKey": false,
+          "altKey": false,
+          "metaKey": false
+        },
+        {
+          "type": "pointerup",
+          "id": 2,
+          "device": "touch",
+          "x": 330,
+          "y": 100,
+          "button": 0,
+          "shiftKey": false,
+          "ctrlKey": false,
+          "altKey": false,
+          "metaKey": false
+        }
+      ],
+      "replies": [
+        {
+          "now": 1010,
+          "reply": {
+            "camera": null,
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1020,
+          "reply": {
+            "camera": null,
+            "moving": false,
+            "pivot": null,
+            "panning": true
+          }
+        },
+        {
+          "now": 1030,
+          "reply": {
+            "camera": {
+              "direction": [-0.5773502691896258, 0.5773502691896258, -0.5773502691896258],
+              "up": [-0.4082482904638631, 0.4082482904638631, 0.8164965809277261],
+              "target": [3.585786437626905, -1.4142135623730951, 10],
+              "height": 60
+            },
+            "moving": true,
+            "pivot": null,
+            "panning": true
+          }
+        },
+        {
+          "now": 1040,
+          "reply": {
+            "camera": {
+              "direction": [-0.5773502691896258, 0.5773502691896258, -0.5773502691896258],
+              "up": [-0.4082482904638631, 0.4082482904638631, 0.8164965809277261],
+              "target": [1.5738558938084406, -5.059137268047012, 8.367006838144547],
+              "height": 60
+            },
+            "moving": true,
+            "pivot": null,
+            "panning": true
+          }
+        },
+        {
+          "now": 1050,
+          "reply": {
+            "camera": {
+              "direction": [-0.5773502691896258, 0.5773502691896258, -0.5773502691896258],
+              "up": [-0.4082482904638631, 0.4082482904638631, 0.8164965809277261],
+              "target": [2.715903929205627, -3.3727581786980076, 8.911337892096366],
+              "height": 40
+            },
+            "moving": true,
+            "pivot": null,
+            "panning": true
+          }
+        },
+        {
+          "now": 1060,
+          "reply": {
+            "camera": {
+              "direction": [-0.5773502691896258, 0.5773502691896258, -0.5773502691896258],
+              "up": [-0.24513370072356871, 0.551919696262517, 0.7970533969860857],
+              "target": [2.580379384091822, -2.727007564022145, 9.692613051886033],
+              "height": 34.708873250984986
+            },
+            "moving": true,
+            "pivot": null,
+            "panning": true
+          }
+        },
+        {
+          "now": 1070,
+          "reply": {
+            "camera": {
+              "direction": [-0.5773502691896258, 0.5773502691896258, -0.5773502691896258],
+              "up": [-0.16369153687076263, 0.6109051323707207, 0.7745966692414833],
+              "target": [3.3093441676948716, -2.1883299387753614, 9.502325893529768],
+              "height": 28.91225289296804
+            },
+            "moving": true,
+            "pivot": null,
+            "panning": true
+          }
+        },
+        {
+          "now": 1080,
+          "reply": {
+            "camera": null,
+            "moving": true,
+            "pivot": [5, 0, 10],
+            "panning": false
+          }
+        },
+        {
+          "now": 1090,
+          "reply": {
+            "camera": {
+              "direction": [-0.5773502691896258, 0.5773502691896258, -0.5773502691896258],
+              "up": [-0.16369153687076263, 0.6109051323707207, 0.7745966692414833],
+              "target": [3.309344167694871, -2.188329938775361, 9.502325893529768],
+              "height": 28.91225289296804
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "spin",
+      "camera": {
+        "direction": [-0.5773502691896258, 0.5773502691896258, -0.5773502691896258],
+        "up": [-0.4082482904638631, 0.4082482904638631, 0.8164965809665288],
+        "target": [5, 0, 10],
+        "height": 60
+      },
+      "view": {
+        "width": 400,
+        "height": 300,
+        "upAxis": "z",
+        "reducedMotion": false,
+        "bounds": [[-5, -10, -2], [15, 10, 22]],
+        "orbitSensitivity": 1,
+        "zoomToCursor": true,
+        "inertia": false,
+        "minHeight": 0.5,
+        "maxHeight": 400,
+        "navigationAnimation": 0,
+        "pivotHit": null
+      },
+      "events": [
+        {
+          "type": "keydown",
+          "key": " ",
+          "shiftKey": false,
+          "repeat": false
+        },
+        {
+          "step": 1100
+        },
+        {
+          "step": 1350
+        },
+        {
+          "step": 2000
+        },
+        {
+          "type": "keydown",
+          "key": "Escape",
+          "shiftKey": false,
+          "repeat": false
+        },
+        {
+          "step": 2100
+        }
+      ],
+      "replies": [
+        {
+          "now": 1010,
+          "reply": {
+            "camera": null,
+            "moving": true,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1100,
+          "reply": {
+            "camera": {
+              "direction": [-0.5773502691896258, 0.5773502691896258, -0.5773502691896258],
+              "up": [-0.4082482904638631, 0.4082482904638631, 0.8164965809277261],
+              "target": [5, 0, 10],
+              "height": 60
+            },
+            "moving": true,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1350,
+          "reply": {
+            "camera": {
+              "direction": [-0.6477702898153843, 0.4970516253862971, -0.5773502691896258],
+              "up": [-0.45804276457963333, 0.3514685749104462, 0.8164965809277259],
+              "target": [5, 0, 10],
+              "height": 60
+            },
+            "moving": true,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 2000,
+          "reply": {
+            "camera": {
+              "direction": [-0.7765343938240271, 0.252311319355707, -0.5773502691896258],
+              "up": [-0.5490927356975546, 0.1784110448865451, 0.8164965809277259],
+              "target": [5, 0, 10],
+              "height": 60
+            },
+            "moving": true,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 2010,
+          "reply": {
+            "camera": null,
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 2100,
+          "reply": {
+            "camera": null,
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "inertia after a flick",
+      "camera": {
+        "direction": [0, 1, 0],
+        "up": [0, 0, 1],
+        "target": [5, 0, 10],
+        "height": 60
+      },
+      "view": {
+        "width": 400,
+        "height": 300,
+        "upAxis": "z",
+        "reducedMotion": false,
+        "bounds": [[-5, -10, -2], [15, 10, 22]],
+        "orbitSensitivity": 1,
+        "zoomToCursor": true,
+        "inertia": true,
+        "minHeight": 0.5,
+        "maxHeight": 400,
+        "navigationAnimation": 0,
+        "pivotHit": null
+      },
+      "events": [
+        {
+          "type": "pointerdown",
+          "id": 1,
+          "device": "mouse",
+          "x": 200,
+          "y": 150,
+          "button": 0,
+          "shiftKey": false,
+          "ctrlKey": false,
+          "altKey": false,
+          "metaKey": false
+        },
+        {
+          "type": "pointermove",
+          "id": 1,
+          "device": "mouse",
+          "x": 215,
+          "y": 150,
+          "button": 0,
+          "shiftKey": false,
+          "ctrlKey": false,
+          "altKey": false,
+          "metaKey": false
+        },
+        {
+          "type": "pointermove",
+          "id": 1,
+          "device": "mouse",
+          "x": 230,
+          "y": 150,
+          "button": 0,
+          "shiftKey": false,
+          "ctrlKey": false,
+          "altKey": false,
+          "metaKey": false
+        },
+        {
+          "type": "pointermove",
+          "id": 1,
+          "device": "mouse",
+          "x": 245,
+          "y": 150,
+          "button": 0,
+          "shiftKey": false,
+          "ctrlKey": false,
+          "altKey": false,
+          "metaKey": false
+        },
+        {
+          "type": "pointermove",
+          "id": 1,
+          "device": "mouse",
+          "x": 260,
+          "y": 150,
+          "button": 0,
+          "shiftKey": false,
+          "ctrlKey": false,
+          "altKey": false,
+          "metaKey": false
+        },
+        {
+          "type": "pointermove",
+          "id": 1,
+          "device": "mouse",
+          "x": 275,
+          "y": 150,
+          "button": 0,
+          "shiftKey": false,
+          "ctrlKey": false,
+          "altKey": false,
+          "metaKey": false
+        },
+        {
+          "type": "pointermove",
+          "id": 1,
+          "device": "mouse",
+          "x": 290,
+          "y": 150,
+          "button": 0,
+          "shiftKey": false,
+          "ctrlKey": false,
+          "altKey": false,
+          "metaKey": false
+        },
+        {
+          "type": "pointerup",
+          "id": 1,
+          "device": "mouse",
+          "x": 290,
+          "y": 150,
+          "button": 0,
+          "shiftKey": false,
+          "ctrlKey": false,
+          "altKey": false,
+          "metaKey": false
+        },
+        {
+          "step": 1120
+        },
+        {
+          "step": 1150
+        },
+        {
+          "step": 1200
+        },
+        {
+          "step": 1300
+        },
+        {
+          "step": 1500
+        }
+      ],
+      "replies": [
+        {
+          "now": 1010,
+          "reply": {
+            "camera": null,
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1020,
+          "reply": {
+            "camera": {
+              "direction": [0.044984814037660234, 0.9989876708478425, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 60
+            },
+            "moving": true,
+            "pivot": [5, 0, 10],
+            "panning": false
+          }
+        },
+        {
+          "now": 1030,
+          "reply": {
+            "camera": {
+              "direction": [0.08987854919801105, 0.9959527330119943, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 60
+            },
+            "moving": true,
+            "pivot": [5, 0, 10],
+            "panning": false
+          }
+        },
+        {
+          "now": 1040,
+          "reply": {
+            "camera": {
+              "direction": [0.1345903110073483, 0.990901331204548, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 60
+            },
+            "moving": true,
+            "pivot": [5, 0, 10],
+            "panning": false
+          }
+        },
+        {
+          "now": 1050,
+          "reply": {
+            "camera": {
+              "direction": [0.17902957342582418, 0.9838436927881216, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 60
+            },
+            "moving": true,
+            "pivot": [5, 0, 10],
+            "panning": false
+          }
+        },
+        {
+          "now": 1060,
+          "reply": {
+            "camera": {
+              "direction": [0.2231063621317454, 0.9747941070689433, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 60
+            },
+            "moving": true,
+            "pivot": [5, 0, 10],
+            "panning": false
+          }
+        },
+        {
+          "now": 1070,
+          "reply": {
+            "camera": {
+              "direction": [0.2667314366888311, 0.9637708963658905, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 60
+            },
+            "moving": true,
+            "pivot": [5, 0, 10],
+            "panning": false
+          }
+        },
+        {
+          "now": 1080,
+          "reply": {
+            "camera": {
+              "direction": [0.2667314366888311, 0.9637708963658905, 0],
+              "up": [0, 0, 1],
+              "target": [5, 0, 10],
+              "height": 60
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1120,
+          "reply": {
+            "camera": null,
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1150,
+          "reply": {
+            "camera": null,
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1200,
+          "reply": {
+            "camera": null,
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1300,
+          "reply": {
+            "camera": null,
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1500,
+          "reply": {
+            "camera": null,
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "y up",
+      "camera": {
+        "direction": [0, 0, -1],
+        "up": [0, 1, 0],
+        "target": [5, 0, 10],
+        "height": 60
+      },
+      "view": {
+        "width": 400,
+        "height": 300,
+        "upAxis": "y",
+        "reducedMotion": false,
+        "bounds": [[-5, -10, -2], [15, 10, 22]],
+        "orbitSensitivity": 1,
+        "zoomToCursor": true,
+        "inertia": false,
+        "minHeight": 0.5,
+        "maxHeight": 400,
+        "navigationAnimation": 0,
+        "pivotHit": null
+      },
+      "events": [
+        {
+          "type": "keydown",
+          "key": "ArrowLeft",
+          "shiftKey": false,
+          "repeat": false
+        },
+        {
+          "type": "keydown",
+          "key": "ArrowUp",
+          "shiftKey": false,
+          "repeat": false
+        },
+        {
+          "type": "keydown",
+          "key": "5",
+          "shiftKey": false,
+          "repeat": false
+        },
+        {
+          "type": "keydown",
+          "key": "i",
+          "shiftKey": false,
+          "repeat": false
+        },
+        {
+          "type": "pointerdown",
+          "id": 1,
+          "device": "mouse",
+          "x": 200,
+          "y": 150,
+          "button": 0,
+          "shiftKey": false,
+          "ctrlKey": false,
+          "altKey": false,
+          "metaKey": false
+        },
+        {
+          "type": "pointermove",
+          "id": 1,
+          "device": "mouse",
+          "x": 210,
+          "y": 160,
+          "button": 0,
+          "shiftKey": false,
+          "ctrlKey": false,
+          "altKey": false,
+          "metaKey": false
+        },
+        {
+          "type": "pointermove",
+          "id": 1,
+          "device": "mouse",
+          "x": 220,
+          "y": 170,
+          "button": 0,
+          "shiftKey": false,
+          "ctrlKey": false,
+          "altKey": false,
+          "metaKey": false
+        },
+        {
+          "type": "pointermove",
+          "id": 1,
+          "device": "mouse",
+          "x": 230,
+          "y": 180,
+          "button": 0,
+          "shiftKey": false,
+          "ctrlKey": false,
+          "altKey": false,
+          "metaKey": false
+        },
+        {
+          "type": "pointermove",
+          "id": 1,
+          "device": "mouse",
+          "x": 240,
+          "y": 190,
+          "button": 0,
+          "shiftKey": false,
+          "ctrlKey": false,
+          "altKey": false,
+          "metaKey": false
+        },
+        {
+          "type": "pointerup",
+          "id": 1,
+          "device": "mouse",
+          "x": 240,
+          "y": 190,
+          "button": 0,
+          "shiftKey": false,
+          "ctrlKey": false,
+          "altKey": false,
+          "metaKey": false
+        }
+      ],
+      "replies": [
+        {
+          "now": 1010,
+          "reply": {
+            "camera": {
+              "direction": [-0.08715574274765817, 0, -0.9961946980917455],
+              "up": [0, 1, 0],
+              "target": [5, 0, 10],
+              "height": 60
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1020,
+          "reply": {
+            "camera": {
+              "direction": [-0.08682408883346517, 0.08715574274765817, -0.9924038765061041],
+              "up": [0.007596123493895967, 0.9961946980917455, 0.08682408883346517],
+              "target": [5, 0, 10],
+              "height": 60
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1030,
+          "reply": {
+            "camera": {
+              "direction": [0, -1, 0],
+              "up": [0, 0, -1],
+              "target": [5, 0, 10],
+              "height": 60
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1040,
+          "reply": {
+            "camera": {
+              "direction": [-0.5773502691896258, -0.5773502691896258, -0.5773502691896258],
+              "up": [-0.4082482904638631, 0.8164965809277261, -0.4082482904638631],
+              "target": [5, 0, 10],
+              "height": 60
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1050,
+          "reply": {
+            "camera": null,
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        },
+        {
+          "now": 1060,
+          "reply": {
+            "camera": {
+              "direction": [-0.5433801170276987, -0.6013182815049025, -0.5857937971222942],
+              "up": [-0.4250617683544704, 0.7988139001856213, -0.42569806900385027],
+              "target": [5, 0, 10],
+              "height": 60
+            },
+            "moving": true,
+            "pivot": [5, 0, 10],
+            "panning": false
+          }
+        },
+        {
+          "now": 1070,
+          "reply": {
+            "camera": {
+              "direction": [-0.5084320273589509, -0.6242040832596653, -0.593183054374978],
+              "up": [-0.44084131752365663, 0.7804283067924052, -0.4433853749517978],
+              "target": [5, 0, 10],
+              "height": 60
+            },
+            "moving": true,
+            "pivot": [5, 0, 10],
+            "panning": false
+          }
+        },
+        {
+          "now": 1080,
+          "reply": {
+            "camera": {
+              "direction": [-0.4725688973093681, -0.6459664861895513, -0.5995047422796023],
+              "up": [-0.45555853904313975, 0.7613728898523728, -0.4612783759322855],
+              "target": [5, 0, 10],
+              "height": 60
+            },
+            "moving": true,
+            "pivot": [5, 0, 10],
+            "panning": false
+          }
+        },
+        {
+          "now": 1090,
+          "reply": {
+            "camera": {
+              "direction": [-0.4358552708305753, -0.6665663238447832, -0.6047474835046921],
+              "up": [-0.469186945887596, 0.7416819439713626, -0.4793448693743688],
+              "target": [5, 0, 10],
+              "height": 60
+            },
+            "moving": true,
+            "pivot": [5, 0, 10],
+            "panning": false
+          }
+        },
+        {
+          "now": 1100,
+          "reply": {
+            "camera": {
+              "direction": [-0.4358552708305753, -0.6665663238447832, -0.6047474835046921],
+              "up": [-0.469186945887596, 0.7416819439713626, -0.4793448693743688],
+              "target": [5, 0, 10],
+              "height": 60
+            },
+            "moving": false,
+            "pivot": null,
+            "panning": false
+          }
+        }
+      ]
+    }
+  ],
+  "views": {
+    "z": {
+      "front": {
+        "direction": [0, 1, 0],
+        "up": [0, 0, 1]
+      },
+      "back": {
+        "direction": [0, -1, 0],
+        "up": [0, 0, 1]
+      },
+      "top": {
+        "direction": [0, 0, -1],
+        "up": [0, 1, 0]
+      },
+      "bottom": {
+        "direction": [0, 0, 1],
+        "up": [0, -1, 0]
+      },
+      "left": {
+        "direction": [1, 0, 0],
+        "up": [0, 0, 1]
+      },
+      "right": {
+        "direction": [-1, 0, 0],
+        "up": [0, 0, 1]
+      },
+      "front-top": {
+        "direction": [0, 0.7071067811865476, -0.7071067811865476],
+        "up": [0, 0.7071067811865476, 0.7071067811865476]
+      },
+      "front-bottom": {
+        "direction": [0, 0.7071067811865476, 0.7071067811865476],
+        "up": [0, -0.7071067811865476, 0.7071067811865476]
+      },
+      "front-left": {
+        "direction": [0.7071067811865476, 0.7071067811865476, 0],
+        "up": [0, 0, 1]
+      },
+      "front-right": {
+        "direction": [-0.7071067811865476, 0.7071067811865476, 0],
+        "up": [0, 0, 1]
+      },
+      "back-top": {
+        "direction": [0, -0.7071067811865476, -0.7071067811865476],
+        "up": [0, -0.7071067811865476, 0.7071067811865476]
+      },
+      "back-bottom": {
+        "direction": [0, -0.7071067811865476, 0.7071067811865476],
+        "up": [0, 0.7071067811865476, 0.7071067811865476]
+      },
+      "back-left": {
+        "direction": [0.7071067811865476, -0.7071067811865476, 0],
+        "up": [0, 0, 1]
+      },
+      "back-right": {
+        "direction": [-0.7071067811865476, -0.7071067811865476, 0],
+        "up": [0, 0, 1]
+      },
+      "top-left": {
+        "direction": [0.7071067811865476, 0, -0.7071067811865476],
+        "up": [0.7071067811865476, 0, 0.7071067811865476]
+      },
+      "top-right": {
+        "direction": [-0.7071067811865476, 0, -0.7071067811865476],
+        "up": [-0.7071067811865476, 0, 0.7071067811865476]
+      },
+      "bottom-left": {
+        "direction": [0.7071067811865476, 0, 0.7071067811865476],
+        "up": [-0.7071067811865476, 0, 0.7071067811865476]
+      },
+      "bottom-right": {
+        "direction": [-0.7071067811865476, 0, 0.7071067811865476],
+        "up": [0.7071067811865476, 0, 0.7071067811865476]
+      },
+      "front-top-left": {
+        "direction": [0.5773502691896258, 0.5773502691896258, -0.5773502691896258],
+        "up": [0.4082482904638631, 0.4082482904638631, 0.8164965809277261]
+      },
+      "front-top-right": {
+        "direction": [-0.5773502691896258, 0.5773502691896258, -0.5773502691896258],
+        "up": [-0.4082482904638631, 0.4082482904638631, 0.8164965809277261]
+      },
+      "front-bottom-left": {
+        "direction": [0.5773502691896258, 0.5773502691896258, 0.5773502691896258],
+        "up": [-0.4082482904638631, -0.4082482904638631, 0.8164965809277261]
+      },
+      "front-bottom-right": {
+        "direction": [-0.5773502691896258, 0.5773502691896258, 0.5773502691896258],
+        "up": [0.4082482904638631, -0.4082482904638631, 0.8164965809277261]
+      },
+      "back-top-left": {
+        "direction": [0.5773502691896258, -0.5773502691896258, -0.5773502691896258],
+        "up": [0.4082482904638631, -0.4082482904638631, 0.8164965809277261]
+      },
+      "back-top-right": {
+        "direction": [-0.5773502691896258, -0.5773502691896258, -0.5773502691896258],
+        "up": [-0.4082482904638631, -0.4082482904638631, 0.8164965809277261]
+      },
+      "back-bottom-left": {
+        "direction": [0.5773502691896258, -0.5773502691896258, 0.5773502691896258],
+        "up": [-0.4082482904638631, 0.4082482904638631, 0.8164965809277261]
+      },
+      "back-bottom-right": {
+        "direction": [-0.5773502691896258, -0.5773502691896258, 0.5773502691896258],
+        "up": [0.4082482904638631, 0.4082482904638631, 0.8164965809277261]
+      },
+      "iso": {
+        "direction": [-0.5773502691896258, 0.5773502691896258, -0.5773502691896258],
+        "up": [-0.4082482904638631, 0.4082482904638631, 0.8164965809277261]
+      }
+    },
+    "y": {
+      "front": {
+        "direction": [0, 0, -1],
+        "up": [0, 1, 0]
+      },
+      "back": {
+        "direction": [0, 0, 1],
+        "up": [0, 1, 0]
+      },
+      "top": {
+        "direction": [0, -1, 0],
+        "up": [0, 0, -1]
+      },
+      "bottom": {
+        "direction": [0, 1, 0],
+        "up": [0, 0, 1]
+      },
+      "left": {
+        "direction": [1, 0, 0],
+        "up": [0, 1, 0]
+      },
+      "right": {
+        "direction": [-1, 0, 0],
+        "up": [0, 1, 0]
+      },
+      "front-top": {
+        "direction": [0, -0.7071067811865476, -0.7071067811865476],
+        "up": [0, 0.7071067811865476, -0.7071067811865476]
+      },
+      "front-bottom": {
+        "direction": [0, 0.7071067811865476, -0.7071067811865476],
+        "up": [0, 0.7071067811865476, 0.7071067811865476]
+      },
+      "front-left": {
+        "direction": [0.7071067811865476, 0, -0.7071067811865476],
+        "up": [0, 1, 0]
+      },
+      "front-right": {
+        "direction": [-0.7071067811865476, 0, -0.7071067811865476],
+        "up": [0, 1, 0]
+      },
+      "back-top": {
+        "direction": [0, -0.7071067811865476, 0.7071067811865476],
+        "up": [0, 0.7071067811865476, 0.7071067811865476]
+      },
+      "back-bottom": {
+        "direction": [0, 0.7071067811865476, 0.7071067811865476],
+        "up": [0, 0.7071067811865476, -0.7071067811865476]
+      },
+      "back-left": {
+        "direction": [0.7071067811865476, 0, 0.7071067811865476],
+        "up": [0, 1, 0]
+      },
+      "back-right": {
+        "direction": [-0.7071067811865476, 0, 0.7071067811865476],
+        "up": [0, 1, 0]
+      },
+      "top-left": {
+        "direction": [0.7071067811865476, -0.7071067811865476, 0],
+        "up": [0.7071067811865476, 0.7071067811865476, 0]
+      },
+      "top-right": {
+        "direction": [-0.7071067811865476, -0.7071067811865476, 0],
+        "up": [-0.7071067811865476, 0.7071067811865476, 0]
+      },
+      "bottom-left": {
+        "direction": [0.7071067811865476, 0.7071067811865476, 0],
+        "up": [-0.7071067811865476, 0.7071067811865476, 0]
+      },
+      "bottom-right": {
+        "direction": [-0.7071067811865476, 0.7071067811865476, 0],
+        "up": [0.7071067811865476, 0.7071067811865476, 0]
+      },
+      "front-top-left": {
+        "direction": [0.5773502691896258, -0.5773502691896258, -0.5773502691896258],
+        "up": [0.4082482904638631, 0.8164965809277261, -0.4082482904638631]
+      },
+      "front-top-right": {
+        "direction": [-0.5773502691896258, -0.5773502691896258, -0.5773502691896258],
+        "up": [-0.4082482904638631, 0.8164965809277261, -0.4082482904638631]
+      },
+      "front-bottom-left": {
+        "direction": [0.5773502691896258, 0.5773502691896258, -0.5773502691896258],
+        "up": [-0.4082482904638631, 0.8164965809277261, 0.4082482904638631]
+      },
+      "front-bottom-right": {
+        "direction": [-0.5773502691896258, 0.5773502691896258, -0.5773502691896258],
+        "up": [0.4082482904638631, 0.8164965809277261, 0.4082482904638631]
+      },
+      "back-top-left": {
+        "direction": [0.5773502691896258, -0.5773502691896258, 0.5773502691896258],
+        "up": [0.4082482904638631, 0.8164965809277261, 0.4082482904638631]
+      },
+      "back-top-right": {
+        "direction": [-0.5773502691896258, -0.5773502691896258, 0.5773502691896258],
+        "up": [-0.4082482904638631, 0.8164965809277261, 0.4082482904638631]
+      },
+      "back-bottom-left": {
+        "direction": [0.5773502691896258, 0.5773502691896258, 0.5773502691896258],
+        "up": [-0.4082482904638631, 0.8164965809277261, -0.4082482904638631]
+      },
+      "back-bottom-right": {
+        "direction": [-0.5773502691896258, 0.5773502691896258, 0.5773502691896258],
+        "up": [0.4082482904638631, 0.8164965809277261, -0.4082482904638631]
+      },
+      "iso": {
+        "direction": [-0.5773502691896258, -0.5773502691896258, -0.5773502691896258],
+        "up": [-0.4082482904638631, 0.8164965809277261, -0.4082482904638631]
+      }
+    }
+  }
+}

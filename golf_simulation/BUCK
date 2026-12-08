@@ -1,0 +1,54 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+load("@oss//build/ainc/build_defs:rust_library.bzl", "rust_library")
+
+rust_library(
+    name = "golf_simulation",
+    description = "Engineering tests for golf designs: assembly access checks and simulations of jointed mechanisms.",
+    cargo_publish = True,
+    cargo_keywords = ["cad", "simulation", "physics", "mechanism"],
+    cargo_categories = ["simulation", "science"],
+    # golf_simulation's crates have their own version, not golf's.
+    cargo_version = "0.1.0",
+    tests = ["physics", "recording"],
+    examples = ["robot_arm"],
+    bin_deps = ["oss//golf:golf", "third_party//rust:serde_json"],
+    unittest = False,  # bargo: no unit tests
+    srcs = glob(["src/**/*.rs"]),
+    edition = "2024",
+    deps = [
+        "oss//golf_simulation/crates/golf_simulation_internal:golf_simulation_internal",
+    ],
+    visibility = ["PUBLIC"],
+)
+
+# A real Rapier run, built for the execution platform even when a web target consumes it.
+genrule(
+    name = "robot_recording",
+    out = "robot-arm.json",
+    cmd = "$(exe :example-robot_arm) > $OUT",
+    visibility = ["oss//cinema_js:"],
+)
+
+python_library(
+    name = "robot_arm_python",
+    srcs = {"robot_arm.py": "examples/robot_arm.py"},
+    base_module = "",
+    deps = ["oss//bindings/python/golf_py:golf_py"],
+)
+
+python_binary(
+    name = "example-robot_arm_python",
+    main_module = "robot_arm",
+    deps = [":robot_arm_python"],
+)
+
+# The five small examples of golf_py.system, against their closed forms.
+sh_test(
+    name = "test-system_examples",
+    test = "tests/system_examples.sh",
+    args = ["$(location oss//bindings/python/golf_py:golf_py-linux)"],
+    resources = ["tests/system_examples_test.py"] + glob(["examples/system/*.py"]),
+    target_compatible_with = ["config//os/constraints:linux"],
+)

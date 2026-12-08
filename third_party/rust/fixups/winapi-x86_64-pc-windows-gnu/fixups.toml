@@ -1,0 +1,2 @@
+# The build script only adds a library folder for the windows-gnu target, which nothing here builds.
+buildscript.run = false

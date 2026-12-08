@@ -1,0 +1,18 @@
+{
+  "background": "#ffffff",
+  "highlight": "#ff7300",
+  "edge": "#1a1a1f",
+  "faintOpacity": 0.3,
+  "faintEdges": 0.6,
+  "hiddenEdges": 0.5,
+  "dash": 6,
+  "gap": 4,
+  "edgeWidth": 1,
+  "highlightWidth": 2,
+  "sectionFill": "#e4d9c3",
+  "sectionEdge": "#1a1a1f",
+  "sectionEdgeWidth": 1.5,
+  "ambient": 0.3,
+  "lightUp": 0.6,
+  "lightLeft": 0.4
+}

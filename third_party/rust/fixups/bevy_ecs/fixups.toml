@@ -1,0 +1,2 @@
+# The private repository builds a patched copy of this crate, not the registry archive.
+omit_targets = ["bevy_ecs"]

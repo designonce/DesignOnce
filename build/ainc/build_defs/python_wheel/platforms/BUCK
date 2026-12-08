@@ -1,0 +1,45 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+load("@oss//build/ainc/build_defs/python_wheel:defs.bzl", "wheel_platform")
+
+wheel_platform(
+    name = "darwin-arm64",
+    values = ["config//os/constraints:macos", "config//cpu/constraints:arm64"],
+    tag = "macosx_11_0_arm64",
+    marker = "sys_platform == 'darwin' and platform_machine == 'arm64'",
+    visibility = ["PUBLIC"],
+)
+
+wheel_platform(
+    name = "darwin-x86_64",
+    values = ["config//os/constraints:macos", "config//cpu/constraints:x86_64"],
+    tag = "macosx_10_12_x86_64",
+    marker = "sys_platform == 'darwin' and platform_machine == 'x86_64'",
+    visibility = ["PUBLIC"],
+)
+
+wheel_platform(
+    name = "linux-arm64-gnu",
+    values = ["config//os/constraints:linux", "config//cpu/constraints:arm64"],
+    tag = "manylinux_{glibc}_aarch64",
+    marker = "sys_platform == 'linux' and platform_machine == 'aarch64'",
+    visibility = ["PUBLIC"],
+)
+
+wheel_platform(
+    name = "linux-x86_64-gnu",
+    values = ["config//os/constraints:linux", "config//cpu/constraints:x86_64"],
+    tag = "manylinux_{glibc}_x86_64",
+    marker = "sys_platform == 'linux' and platform_machine == 'x86_64'",
+    visibility = ["PUBLIC"],
+)
+
+wheel_platform(
+    name = "win32-x64-msvc",
+    values = ["config//os/constraints:windows", "config//cpu/constraints:x86_64", "config//abi/constraints:msvc"],
+    tag = "win_amd64",
+    marker = "sys_platform == 'win32' and platform_machine == 'AMD64'",
+    exe_suffix = ".exe",
+    visibility = ["PUBLIC"],
+)

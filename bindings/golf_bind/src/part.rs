@@ -1,0 +1,1191 @@
+/* Copyright (C) 2026 Admix Pty. Ltd.
+SPDX-License-Identifier: MIT OR Apache-2.0 */
+
+use golf::modelling_api::Colour;
+use golf::modelling_api::EntityId;
+use golf::modelling_api::Point3;
+use golf::modelling_api::ShapeList;
+use golf::modelling_api::Tolerance;
+use golf::modelling_api::Vector3;
+use golf_bind_macro::class;
+use golf_bind_macro::enumeration;
+
+use crate::api;
+
+/// Curve-to-curve matching where `match_curves`, and matching by length otherwise.
+fn loft_matching(match_curves: bool) -> api::LoftMatching {
+    match match_curves {
+        true => api::LoftMatching::Curves,
+        false => api::LoftMatching::Length,
+    }
+}
+
+/// Ruled from each section to the next where `ruled`, and smooth through them otherwise.
+fn loft_path(ruled: bool) -> api::LoftPath {
+    match ruled {
+        true => api::LoftPath::Ruled,
+        false => api::LoftPath::Smooth,
+    }
+}
+
+#[cfg(feature = "js")]
+impl JsPart {
+    fn with_tool<T>(
+        &self,
+        other: &Self,
+        operation: &'static str,
+        edit: impl FnOnce(&mut api::Part, &api::Part) -> api::Result<T>,
+    ) -> api::Result<T> {
+        let busy = || api::ModelError::new(api::ErrorKind::Failed, operation, "part is in use");
+        let tool = other.0.try_borrow().map_err(|_| busy())?;
+        if std::ptr::eq(self, other) {
+            let snapshot = tool.snapshot();
+            drop(tool);
+            edit(
+                &mut *self.0.try_borrow_mut().map_err(|_| busy())?,
+                &snapshot,
+            )
+        } else {
+            edit(&mut *self.0.try_borrow_mut().map_err(|_| busy())?, &tool)
+        }
+    }
+}
+
+// The host keeps a frozen state while it draws. Script-facing containers expose only forks.
+#[cfg(feature = "js")]
+#[wasm_bindgen::prelude::wasm_bindgen(js_class = Part)]
+impl JsPart {
+    #[wasm_bindgen(skip_typescript, js_name = __hostSnapshot)]
+    pub fn snapshot(&self) -> JsPart {
+        self.0.borrow().snapshot().into()
+    }
+
+    #[wasm_bindgen(skip_typescript, js_name = __hostBodyMesh)]
+    pub fn display_body_mesh(
+        &self,
+        index: u32,
+        version: u32,
+        chord: f64,
+        angle: f64,
+        kind: Option<String>,
+    ) -> Result<crate::results::JsMesh, wasm_bindgen::JsValue> {
+        let owner = owner_of(index, version, kind.as_deref())?;
+        self.0
+            .borrow()
+            .display_body_mesh(owner, chord, angle)
+            .map(Into::into)
+            .map_err(crate::__js::error)
+    }
+
+    #[wasm_bindgen(skip_typescript, js_name = __hostIsolate)]
+    pub fn isolate(
+        &self,
+        index: u32,
+        version: u32,
+        kind: Option<String>,
+    ) -> Result<JsPart, wasm_bindgen::JsValue> {
+        let owner = owner_of(index, version, kind.as_deref())?;
+        let (body, _) = self
+            .0
+            .borrow()
+            .part()
+            .fork_owners(&[owner])
+            .map_err(|e| wasm_bindgen::JsValue::from_str(&e.to_string()))?;
+        api::Part::from_part(body)
+            .map(Into::into)
+            .map_err(crate::__js::error)
+    }
+
+    /// Owner-local definitions for Cinema of each body, sheet and wireframe, and their placements
+    /// in this part.
+    #[wasm_bindgen(skip_typescript, js_name = __hostBodies)]
+    pub fn display_bodies(
+        &self,
+        retained: &js_sys::Map,
+    ) -> Result<js_sys::Array, wasm_bindgen::JsValue> {
+        use wasm_bindgen::JsValue;
+        fn failed(e: impl std::fmt::Display) -> JsValue {
+            JsValue::from_str(&e.to_string())
+        }
+        let part = self.0.borrow();
+        let source = part.part();
+        let rows = js_sys::Array::new();
+        let mut local_geometry = None;
+        for owner in source.owners() {
+            use std::fmt::Write;
+            let (kind, stable) = owner_name(source, owner).map_err(failed)?;
+            let mut revision = format!(
+                "{kind}/{stable}/{:?}/{:?}/{:?}",
+                source.name(),
+                source.colour(),
+                source.owner_colour(owner).map_err(failed)?
+            );
+            let shells = source.owner_shells(owner).map_err(failed)?;
+            for &shell in &shells {
+                write!(revision, "/{shell:?}").expect("write to string");
+                let shell = source.shell_record(shell).map_err(failed)?;
+                for face in shell.face_keys() {
+                    if let Some(colour) = source.own_face_colour(face) {
+                        write!(revision, "/{face:?}={colour:?}").expect("write to string");
+                    }
+                }
+            }
+            let revision = JsValue::from_str(&revision);
+            let row = js_sys::Object::new();
+            if !retained.has(&revision) {
+                let (local, changes) = match local_geometry.as_mut() {
+                    Some(local) => local,
+                    None => local_geometry.insert(display_part(source)?),
+                };
+                let key = changes
+                    .owner(owner)
+                    .map_err(failed)?
+                    .ok_or_else(|| JsValue::from_str("missing display body"))?;
+                let scope = display_scope(source, key, &shells)?;
+                js_sys::Reflect::set(&row, &"scope".into(), &scope)?;
+                js_sys::Reflect::set(&row, &"part".into(), &local.snapshot().into())?;
+            }
+            let placement = source.owner_placement(owner).map_err(failed)?;
+            let pose: crate::placement::JsLocation = api::Location::from_pose(*placement.raw())
+                .map_err(crate::__js::error)?
+                .into();
+            let key = match kind {
+                "body" => stable,
+                _ => format!("{kind}:{stable}"),
+            };
+            js_sys::Reflect::set(&row, &"revision".into(), &revision)?;
+            js_sys::Reflect::set(&row, &"key".into(), &key.into())?;
+            js_sys::Reflect::set(&row, &"location".into(), &pose.into())?;
+            rows.push(&row);
+        }
+        Ok(rows)
+    }
+}
+
+/// The owner a host call names by its key's index and version, and its kind: a body where none is
+/// given.
+#[cfg(feature = "js")]
+fn owner_of(
+    index: u32,
+    version: u32,
+    kind: Option<&str>,
+) -> Result<golf::part::Owner, wasm_bindgen::JsValue> {
+    let invalid = || wasm_bindgen::JsValue::from_str("invalid body key");
+    Ok(match kind.unwrap_or("body") {
+        "body" => golf::part::BodyKey::from_parts(index, version)
+            .ok_or_else(invalid)?
+            .into(),
+        "sheet" => golf::part::SheetKey::from_parts(index, version)
+            .ok_or_else(invalid)?
+            .into(),
+        "wireframe" => golf::part::WireframeKey::from_parts(index, version)
+            .ok_or_else(invalid)?
+            .into(),
+        _ => return Err(wasm_bindgen::JsValue::from_str("unknown body kind")),
+    })
+}
+
+/// The owner's kind, and its first key through revisions as `<index>v<version>`.
+#[cfg(feature = "js")]
+fn owner_name(
+    source: &golf::part::Part,
+    owner: golf::part::Owner,
+) -> Result<(&'static str, String), golf::part::OperationError> {
+    let text = |index: u32, version: u32| format!("{index}v{version}");
+    Ok(match owner {
+        golf::part::Owner::Body(key) => {
+            let first = source.body(key)?.first_key.unwrap_or(key);
+            ("body", text(first.index(), first.version()))
+        }
+        golf::part::Owner::Sheet(key) => {
+            let first = source.sheet(key)?.first_key.unwrap_or(key);
+            ("sheet", text(first.index(), first.version()))
+        }
+        golf::part::Owner::Wireframe(key) => {
+            let first = source.wireframe(key)?.first_key.unwrap_or(key);
+            ("wireframe", text(first.index(), first.version()))
+        }
+    })
+}
+
+#[cfg(feature = "js")]
+fn display_part(
+    source: &golf::part::Part,
+) -> Result<(JsPart, golf::part::ChangeMap), wasm_bindgen::JsValue> {
+    use wasm_bindgen::JsValue;
+    let (mut local, _) = source
+        .fork()
+        .map_err(|e| JsValue::from_str(&e.to_string()))?;
+    let (_, changes) = local
+        .edit(|op| {
+            let mut batch = op.batch()?;
+            for owner in source.owners() {
+                let owner = batch.owner(owner)?;
+                batch.set_owner_placement(owner, golf::geometry::BodyPlacement::identity())?;
+            }
+            batch.materialize()
+        })
+        .map_err(|e| JsValue::from_str(&e.to_string()))?;
+    let local: JsPart = api::Part::from_part(local)
+        .map_err(crate::__js::error)?
+        .into();
+    Ok((local, changes))
+}
+
+#[cfg(feature = "js")]
+fn display_scope(
+    source: &golf::part::Part,
+    key: golf::part::Owner,
+    shells: &[golf::part::ShellKey],
+) -> Result<js_sys::Object, wasm_bindgen::JsValue> {
+    use wasm_bindgen::JsValue;
+    let scope = js_sys::Object::new();
+    let (kind, index, version) = match key {
+        golf::part::Owner::Body(key) => ("body", key.index(), key.version()),
+        golf::part::Owner::Sheet(key) => ("sheet", key.index(), key.version()),
+        golf::part::Owner::Wireframe(key) => ("wireframe", key.index(), key.version()),
+    };
+    js_sys::Reflect::set(&scope, &"kind".into(), &kind.into())?;
+    js_sys::Reflect::set(&scope, &"index".into(), &index.into())?;
+    js_sys::Reflect::set(&scope, &"version".into(), &version.into())?;
+    let mut faces = std::collections::BTreeSet::new();
+    let mut edges = std::collections::BTreeSet::new();
+    let mut vertices = std::collections::BTreeSet::new();
+    for &shell in shells {
+        let shell = source
+            .shell_record(shell)
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        faces.extend(shell.face_keys().map(EntityId::from));
+        edges.extend(shell.edge_keys().map(EntityId::from));
+        vertices.extend(shell.vertex_keys().map(EntityId::from));
+    }
+    for (name, keys) in [("faces", faces), ("edges", edges), ("vertices", vertices)] {
+        let ids: js_sys::Array = keys
+            .into_iter()
+            .map(|id| JsValue::from_str(&id.to_string()))
+            .collect();
+        js_sys::Reflect::set(&scope, &name.into(), &ids)?;
+    }
+    Ok(scope)
+}
+
+/// A solid with its name and the record of the operation that produced it.
+#[class(wraps = api::Part, list, snapshot)]
+impl Part {
+    /// A box of the given sizes along x, y and z, centred on the origin.
+    fn cuboid(
+        length: f64,
+        width: f64,
+        height: f64,
+        at: Option<&api::Location>,
+    ) -> api::Result<api::Part> {
+        api::Part::cuboid(length, width, height, at)
+    }
+
+    /// A cylinder along z, centred on the origin.
+    fn cylinder(radius: f64, height: f64, at: Option<&api::Location>) -> api::Result<api::Part> {
+        api::Part::cylinder(radius, height, at)
+    }
+
+    /// A cone along z, centred on the origin.
+    fn cone(
+        bottom_radius: f64,
+        top_radius: f64,
+        height: f64,
+        at: Option<&api::Location>,
+    ) -> api::Result<api::Part> {
+        api::Part::cone(bottom_radius, top_radius, height, at)
+    }
+
+    fn sphere(radius: f64, at: Option<&api::Location>) -> api::Result<api::Part> {
+        api::Part::sphere(radius, at)
+    }
+
+    /// A torus about z.
+    fn torus(
+        major_radius: f64,
+        minor_radius: f64,
+        at: Option<&api::Location>,
+    ) -> api::Result<api::Part> {
+        api::Part::torus(major_radius, minor_radius, at)
+    }
+
+    /// The solid joining the sketches, one region each, in order. Their outlines are matched at
+    /// equal shares of their lengths, or, where `match_curves`, curve to curve, so that lines are
+    /// ruled to lines and arcs to arcs: then every sketch needs as many curves. Through more than
+    /// two sketches the sides follow a smooth spline, or where `ruled` are ruled from each sketch
+    /// to the next, with edges at the sketches between.
+    fn loft(
+        sections: Vec<api::Sketch>,
+        #[bind(default = false)] match_curves: bool,
+        #[bind(default = false)] ruled: bool,
+    ) -> api::Result<api::Part> {
+        api::Part::loft_with(&sections, loft_matching(match_curves), loft_path(ruled))
+    }
+
+    /// The solid through closed loops of paths in space, in order, matched and joined as `loft`
+    /// matches and joins sketches. A section's paths may close several loops, the largest the
+    /// outer one and the rest holes; sections of one open run each give an uncapped sheet. Where
+    /// `capped`, each end is closed by a plane where its paths lie in one, and otherwise by an
+    /// exact NURBS surface: the ruled surface between two paths,
+    /// or a Coons patch of one path's quarters, of three paths, or of more with the paths between
+    /// the four sharpest corners as its sides; a cap whose surface may fold is refused. Without
+    /// caps the sides are one sheet.
+    fn skin(
+        sections: Vec<api::PathLoop>,
+        #[bind(default = false)] match_curves: bool,
+        #[bind(default = false)] ruled: bool,
+        #[bind(default = true)] capped: bool,
+    ) -> api::Result<api::Part> {
+        api::Part::skin(
+            &sections,
+            loft_matching(match_curves),
+            loft_path(ruled),
+            capped,
+        )
+    }
+
+    /// The side faces of `loft` without its caps, as one sheet.
+    fn loft_open(
+        sections: Vec<api::Sketch>,
+        #[bind(default = false)] match_curves: bool,
+    ) -> api::Result<api::Part> {
+        api::Part::loft_open(&sections, loft_matching(match_curves))
+    }
+
+    /// The sheet through the chains in order, matched end to end; each chain after the first runs
+    /// the way that puts its ends nearer the one before's.
+    fn loft_open_chains(
+        sections: Vec<api::Chain>,
+        #[bind(default = false)] match_curves: bool,
+    ) -> api::Result<api::Part> {
+        api::Part::loft_open_chains(&sections, loft_matching(match_curves))
+    }
+
+    /// The part's complete stream slot and version, used to qualify record sources.
+    fn part_key(&self) -> String {
+        self.part().key().to_string()
+    }
+
+    fn name(&self) -> Option<String> {
+        self.name().map(str::to_owned)
+    }
+
+    #[bind(edit)]
+    fn set_name(&mut self, name: String) -> api::Result<()> {
+        self.set_name(name)
+    }
+
+    fn volume(&self) -> api::Result<f64> {
+        self.volume()
+    }
+
+    fn area(&self) -> api::Result<f64> {
+        self.area()
+    }
+
+    /// The centre of mass.
+    fn centre(&self) -> api::Result<Point3> {
+        self.centre()
+    }
+
+    /// Whether every face's integrals agreed before halving ran out or stopped lowering their
+    /// errors.
+    fn converged(&self) -> api::Result<bool> {
+        self.converged()
+    }
+
+    fn bounding_box(&self) -> api::Result<api::BoundingBox> {
+        self.bounding_box()
+    }
+
+    /// The nearest points of the two parts, the faces they are on and the distance between them,
+    /// measured on the faces.
+    fn distance_to(&self, other: &api::Part) -> api::Result<api::Distance> {
+        self.distance_to(other)
+    }
+
+    /// Each face of this part and of `other`, in the same place, sorted by how it is in the other:
+    /// faces on one surface, within `tolerance` mm or their own tolerances, are the same. Groups of
+    /// faces come first, then this part's faces alone, then `other`'s. The tolerance is a number of
+    /// millimetres above zero or a `Tolerance`; by default it is golf's base tolerance, or more for
+    /// a very large model.
+    fn match_faces(
+        &self,
+        other: &api::Part,
+        #[bind(default = api::Tolerance::Default)] tolerance: Tolerance,
+    ) -> api::Result<Vec<api::FaceMatch>> {
+        self.match_faces(other, tolerance)
+    }
+
+    /// What is wrong with the part: none for a valid part.
+    fn validate(&self) -> Vec<api::Issue> {
+        self.validate()
+    }
+
+    fn is_valid(&self) -> bool {
+        self.is_valid()
+    }
+
+    /// How many solids the part is: its shells that face out, each with any voids inside it.
+    fn num_solids(&self) -> usize {
+        self.num_solids()
+    }
+
+    /// Each solid as a part of its own, with the voids inside it, keeping the part's ids and name.
+    fn solids(&self) -> api::Result<Vec<api::Part>> {
+        self.solids()
+    }
+
+    /// The bodies of this part in ascending body-key order.
+    fn bodies(&self) -> Vec<api::Body> {
+        self.bodies()
+    }
+
+    fn body(&self, id: EntityId) -> api::Result<api::Body> {
+        self.body(&id)
+    }
+
+    /// How many sheets the part holds: connected face shells, open or closed, with no inside.
+    fn num_sheets(&self) -> usize {
+        self.num_sheets()
+    }
+
+    /// The sheets of this part in ascending key order.
+    fn sheets(&self) -> Vec<api::Sheet> {
+        self.sheets()
+    }
+
+    fn sheet(&self, id: EntityId) -> api::Result<api::Sheet> {
+        self.sheet(&id)
+    }
+
+    /// How many wireframes the part holds: wires and lone points.
+    fn num_wireframes(&self) -> usize {
+        self.num_wireframes()
+    }
+
+    /// The wireframes of this part in ascending key order.
+    fn wireframes(&self) -> Vec<api::Wireframe> {
+        self.wireframes()
+    }
+
+    fn wireframe(&self, id: EntityId) -> api::Result<api::Wireframe> {
+        self.wireframe(&id)
+    }
+
+    fn num_faces(&self) -> usize {
+        self.num_faces()
+    }
+
+    fn faces(&self) -> ShapeList<api::Face> {
+        self.faces()
+    }
+
+    /// Analyze this part's holes, thin walls and other recognized features.
+    /// Positive finite `chord` (mm) and `angle` (degrees) control mesh preparation.
+    fn features(
+        &self,
+        #[bind(default = 0.1)] chord: f64,
+        #[bind(default = 15.0)] angle: f64,
+    ) -> api::Result<api::Features> {
+        api::Features::build(self, chord, angle)
+    }
+
+    fn num_edges(&self) -> usize {
+        self.num_edges()
+    }
+
+    fn edges(&self) -> ShapeList<api::Edge> {
+        self.edges()
+    }
+
+    fn num_vertices(&self) -> usize {
+        self.num_vertices()
+    }
+
+    fn vertices(&self) -> ShapeList<api::Vertex> {
+        self.vertices()
+    }
+
+    /// The face with this id, such as `"Face(3v1)"`.
+    fn face(&self, id: EntityId) -> api::Result<api::Face> {
+        self.face(&id)
+    }
+
+    fn edge(&self, id: EntityId) -> api::Result<api::Edge> {
+        self.edge(&id)
+    }
+
+    fn vertex(&self, id: EntityId) -> api::Result<api::Vertex> {
+        self.vertex(&id)
+    }
+
+    /// The accepted operation's made, changed and removed entities and qualified sources.
+    /// None where no operation report is attached.
+    fn record(&self) -> Option<api::Record> {
+        self.record()
+    }
+
+    fn colour(&self) -> Option<Colour> {
+        self.colour()
+    }
+
+    /// Sets or clears the part's colour.
+    #[bind(edit)]
+    fn set_colour(&mut self, colour: Option<Colour>) -> api::Result<()> {
+        self.set_colour(colour)
+    }
+
+    /// Sets or clears the face's own colour. The record lists the face under its unchanged id.
+    #[bind(edit)]
+    fn set_face_colour(&mut self, face: &api::Face, colour: Option<Colour>) -> api::Result<()> {
+        self.set_face_colour(face, colour)
+    }
+
+    /// Every mark of the part, grouped by face. A mark is a curve on a face that bounds
+    /// nothing; operations carry marks along with their faces.
+    fn marks(&self) -> Vec<api::Mark> {
+        self.marks()
+    }
+
+    /// Adds the parts of the curves of `chain` that lie inside `face` to it as marks, and returns
+    /// them. The curves must lie on the face's surface. A curve is split where it crosses the
+    /// face's loops or its other marks, which are split there too; parts outside the face or along
+    /// its edges or other marks are left out. A chain with no part inside the face raises
+    /// `InvalidArgumentError`.
+    #[bind(edit)]
+    fn add_mark(&mut self, face: &api::Face, chain: &api::Chain) -> api::Result<Vec<api::Mark>> {
+        self.add_mark(face, chain)
+    }
+
+    /// The same as `add_mark`, with the closed curves of `sketch`, such as a circle drawn on a
+    /// face.
+    #[bind(edit)]
+    fn add_mark_sketch(
+        &mut self,
+        face: &api::Face,
+        sketch: &api::Sketch,
+    ) -> api::Result<Vec<api::Mark>> {
+        self.add_mark_sketch(face, sketch)
+    }
+
+    /// Returns an independently editable part from the current version.
+    fn fork(&self) -> api::Result<api::Part> {
+        self.fork()
+    }
+
+    #[bind(edit)]
+    fn move_by(&mut self, location: &api::Location) -> api::Result<()> {
+        self.move_by(location)
+    }
+
+    /// Moved so that its box is placed against the origin as asked, along x, y and z.
+    #[bind(edit)]
+    fn align(
+        &mut self,
+        x: Option<api::Align>,
+        y: Option<api::Align>,
+        z: Option<api::Align>,
+    ) -> api::Result<()> {
+        self.align([x, y, z])
+    }
+
+    /// A copy at each location.
+    fn placed_at(&self, locations: Vec<api::Location>) -> api::Result<Vec<api::Part>> {
+        self.placed_at(&locations)
+    }
+
+    #[bind(edit)]
+    fn fuse(&mut self, other: &api::Part) -> api::Result<()> {
+        self.fuse(other)
+    }
+
+    #[bind(edit)]
+    fn cut(&mut self, other: &api::Part) -> api::Result<()> {
+        self.cut(other)
+    }
+
+    #[bind(edit)]
+    fn intersect(&mut self, other: &api::Part) -> api::Result<()> {
+        self.intersect(other)
+    }
+
+    #[bind(edit)]
+    fn exclusive_or(&mut self, other: &api::Part) -> api::Result<()> {
+        self.exclusive_or(other)
+    }
+
+    /// A new part of this part less `other`, what they share, and `other` less this part, each a
+    /// solid of its own, with the pairs of their faces that lie on each other. Neither input
+    /// changes. Where `other` holds only sheets, the pieces are this part's solids cut by them, as
+    /// `split_by` cuts them, and `sheets()` the parts of the sheets outside this part; what
+    /// `split_by` refuses raises `UnsupportedError`. Sheets in this part raise `UnsupportedError`.
+    fn pieces(&self, other: &api::Part) -> api::Result<api::Pieces> {
+        self.pieces(other)
+    }
+
+    /// A new part of this part with the faces, edges and vertices swept `distance` along
+    /// `direction` beside it: each face a solid, each edge a sheet and each vertex a wireframe
+    /// line. Each face's solid is a piece of its own, split where it overlaps another's or this
+    /// part's, as `pieces` splits two parts; a face of a sheet becomes what it sweeps. A face moved
+    /// along its plane sweeps a sheet in it, and an edge moved along its line a longer line. An
+    /// edge of a face swept, and a vertex of a face or edge swept, add nothing. Faces must be
+    /// planar, and edges lines or arcs. This part does not change.
+    fn extrude_entities(
+        &self,
+        faces: Vec<api::Face>,
+        edges: Vec<api::Edge>,
+        vertices: Vec<api::Vertex>,
+        direction: Vector3,
+        distance: f64,
+    ) -> api::Result<api::Pieces> {
+        self.extrude_entities(&faces, &edges, &vertices, direction, distance)
+    }
+
+    /// The same as `extrude_entities`, with each turned `angle` degrees about `axis`, anticlockwise
+    /// looking against it: all the way round for 360 or more. A vertex sweeps an arc, or stays a
+    /// point on the axis. A face turned about its normal sweeps a sheet in its plane, and an edge
+    /// skew to the axis part of a hyperboloid. An arc across an axis through its centre, turned
+    /// more than 180 degrees, is refused as unsupported.
+    fn revolve_entities(
+        &self,
+        faces: Vec<api::Face>,
+        edges: Vec<api::Edge>,
+        vertices: Vec<api::Vertex>,
+        axis: &api::Axis,
+        angle: f64,
+    ) -> api::Result<api::Pieces> {
+        self.revolve_entities(&faces, &edges, &vertices, axis, angle)
+    }
+
+    /// The part's faces that `op` with `tool` keeps, cut where `tool`'s faces cross them, as
+    /// sheets in place of its solids, without `tool`'s faces. Returns the sheets; none where `op`
+    /// keeps no face of the part, which leaves it empty. No part of a face of `tool` is kept, where
+    /// `op` joins it with one of the part's faces too.
+    #[bind(edit)]
+    fn cookie_cut(&mut self, tool: &api::Part, op: api::Combine) -> api::Result<Vec<api::Sheet>> {
+        self.cookie_cut(tool, op)
+    }
+
+    /// The area inside either part's sheets, as sheets in their plane. Every face of both parts'
+    /// sheets must lie in one plane. The part's solids are kept as they are.
+    #[bind(edit)]
+    fn fuse_sheets(&mut self, other: &api::Part) -> api::Result<()> {
+        self.fuse_sheets(other)
+    }
+
+    /// The area inside this part's sheets and outside `other`'s, in one plane.
+    #[bind(edit)]
+    fn cut_sheets(&mut self, other: &api::Part) -> api::Result<()> {
+        self.cut_sheets(other)
+    }
+
+    /// The area inside both parts' sheets, in one plane.
+    #[bind(edit)]
+    fn intersect_sheets(&mut self, other: &api::Part) -> api::Result<()> {
+        self.intersect_sheets(other)
+    }
+
+    /// Joins the parts in an independent stream. One part gives a fork.
+    fn union(parts: Vec<&api::Part>) -> api::Result<api::Part> {
+        api::Part::union(&parts)
+    }
+
+    /// A new part of the sheets that every face of the parts sews into, edges and vertices within
+    /// `tolerance` of each other made one. An edge on one face is first split at each vertex
+    /// within `tolerance` of a point inside it. Each set of joined faces is one sheet, facing one
+    /// way, and a closed sheet faces out. The tolerance is a number of millimetres above zero or a
+    /// `Tolerance`; by default golf picks it.
+    fn sew(
+        parts: Vec<&api::Part>,
+        #[bind(default = api::Tolerance::Default)] tolerance: Tolerance,
+    ) -> api::Result<api::Part> {
+        api::Part::sew(&parts, tolerance)
+    }
+
+    /// The same as `sew`, where two vertices join only if one of them is in `vertices`, and two
+    /// edges only if one of them is in `edges`; a vertex or edge that joins a listed one is listed
+    /// from then on. Only an edge in `edges` is split at a vertex on it. Listing every vertex and
+    /// edge of the parts is `sew`. Each vertex and edge must
+    /// be of one of the parts.
+    fn sew_limited(
+        parts: Vec<&api::Part>,
+        tolerance: Tolerance,
+        vertices: Vec<api::Vertex>,
+        edges: Vec<api::Edge>,
+    ) -> api::Result<api::Part> {
+        api::Part::sew_limited(&parts, tolerance, &vertices, &edges)
+    }
+
+    /// The same as `sew`, splitting edges at vertices as it does, with each sheet made a solid.
+    /// Where a sheet is open, the error is `Opened`, holding the result with its open sheets.
+    fn sew_solid(
+        parts: Vec<&api::Part>,
+        #[bind(default = api::Tolerance::Default)] tolerance: Tolerance,
+    ) -> api::Result<api::Part> {
+        api::Part::sew_solid(&parts, tolerance)
+    }
+
+    /// Cuts the tools from a fork of the first part.
+    fn difference(first: &api::Part, tools: Vec<&api::Part>) -> api::Result<api::Part> {
+        api::Part::difference(first, &tools)
+    }
+
+    /// Intersects two parts in an independent stream.
+    fn intersection(first: &api::Part, second: &api::Part) -> api::Result<api::Part> {
+        api::Part::intersection(first, second)
+    }
+
+    /// An independent difference at the supplied placements, without editing either input.
+    fn difference_at(
+        &self,
+        location: &api::Location,
+        other: &api::Part,
+        other_location: &api::Location,
+    ) -> api::Result<api::Part> {
+        self.difference_at(location, other, other_location)
+    }
+
+    /// An independent intersection at the supplied placements, without editing either input.
+    fn intersection_at(
+        &self,
+        location: &api::Location,
+        other: &api::Part,
+        other_location: &api::Location,
+    ) -> api::Result<api::Part> {
+        self.intersection_at(location, other, other_location)
+    }
+
+    #[bind(edit)]
+    fn fuse_all(&mut self, others: Vec<&api::Part>) -> api::Result<()> {
+        self.fuse_all(others)
+    }
+
+    #[bind(edit)]
+    fn cut_all(&mut self, others: Vec<&api::Part>) -> api::Result<()> {
+        self.cut_all(others)
+    }
+
+    /// The edges rounded to `radius`, convex or concave. Supported: lines between planes, at
+    /// vertices of three edges whose faces are planes; whole circles between a plane and a cylinder
+    /// or cone about the circle's axis; and chains of lines and arcs that meet tangentially on a
+    /// plane, as round an extruded rounded rectangle; and other edges between faces of any kind
+    /// (ellipses, splines, where two cylinders meet), alone or in chains through vertices where the
+    /// faces beside them meet smoothly, corners of two or three of them, ends at vertices of more
+    /// faces or where a face runs on smoothly, convex and concave edges meeting at a vertex (the
+    /// concave ones first), and edges of sheets; seams are left as they are. Not supported: a
+    /// radius larger than a chain's arc's, which would reach past its axis; one equal to it closes
+    /// the corner with a sphere. A whole circle's fillet must not reach its axis. Raises
+    /// `UnsupportedError` for those; try `fillet_cut` then.
+    #[bind(edit)]
+    fn fillet(&mut self, edges: Vec<api::Edge>, radius: f64) -> api::Result<()> {
+        self.fillet(&edges, radius)
+    }
+
+    /// Each edge rounded by a radius that changes linearly from `start_radius` at the edge's
+    /// start, the first of `Edge.ends`, to `end_radius` at its end. Equal radii round the edges as
+    /// `fillet` does; with different radii each edge must be a line between two planes, ending at
+    /// vertices of three planes no other edge shares.
+    #[bind(edit)]
+    fn fillet_varying(
+        &mut self,
+        edges: Vec<api::Edge>,
+        start_radius: f64,
+        end_radius: f64,
+    ) -> api::Result<()> {
+        self.fillet_varying(&edges, start_radius, end_radius)
+    }
+
+    /// Each edge rounded by a radius that follows a B-spline law along it: `radii` are the law's
+    /// control values over the clamped `knots`, of degree 1 to 3, whose first knot is at the
+    /// edge's start, the first of `Edge.ends`, and last at its end, in proportion to length
+    /// between. Equal radii round the edges as `fillet` does; otherwise each edge must be a line
+    /// between two planes, ending at vertices of three planes no other edge shares.
+    #[bind(edit)]
+    fn fillet_law(
+        &mut self,
+        edges: Vec<api::Edge>,
+        knots: Vec<f64>,
+        radii: Vec<f64>,
+    ) -> api::Result<()> {
+        self.fillet_law(&edges, &knots, &radii)
+    }
+
+    /// Each edge bevelled back along each face by a distance that follows a B-spline law along it,
+    /// with `knots` and control `distances` taken as `fillet_law` takes its radii. Equal distances
+    /// bevel the edges as `chamfer` does; otherwise each edge must be a line between two planes
+    /// whose end faces are square to it, ending at vertices of three planes no other edge shares.
+    #[bind(edit)]
+    fn chamfer_law(
+        &mut self,
+        edges: Vec<api::Edge>,
+        knots: Vec<f64>,
+        distances: Vec<f64>,
+    ) -> api::Result<()> {
+        self.chamfer_law(&edges, &knots, &distances)
+    }
+
+    /// A new part holding, as sheets, the fillet of `radius` between face `a` of `first` and face
+    /// `b` of `second`: the face a ball makes while it is on the given sides of the faces and
+    /// touches both inside their bounds. `Flat` gives the straight section between the ball's
+    /// contacts. `arc` picks the arc of a circular section: `Mirror` reflects the ball's arc about
+    /// the line between the contacts, giving a groove, and `Complement` takes the longer arc. The
+    /// faces are not changed.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the keyword arguments of fillet_between are flat"
+    )]
+    fn fillet_between(
+        first: &api::Part,
+        a: &api::Face,
+        second: &api::Part,
+        b: &api::Face,
+        radius: f64,
+        #[bind(default = api::FilletSide::Front)] side_a: api::FilletSide,
+        #[bind(default = api::FilletSide::Front)] side_b: api::FilletSide,
+        #[bind(default = api::FilletSection::Circle)] section: api::FilletSection,
+        #[bind(default = api::FilletArc::Short)] arc: api::FilletArc,
+    ) -> api::Result<api::Part> {
+        api::Part::fillet_between(first, a, second, b, radius, [side_a, side_b], section, arc)
+    }
+
+    /// The edges rounded to `radius` by cutting or adding Boolean tools; `fillet` blends faces and
+    /// never retries this strategy. Supported: lines and arcs, convex ones alone or in chains that
+    /// meet at sharp corners, and concave ones that meet no other chosen edge. Not supported: more
+    /// than two blends at a vertex, concave blends meeting at a vertex, and convex and concave
+    /// edges in one call.
+    #[bind(edit)]
+    fn fillet_cut(&mut self, edges: Vec<api::Edge>, radius: f64) -> api::Result<()> {
+        self.fillet_cut(&edges, radius)
+    }
+
+    /// The edges bevelled `distance` back along each face: lines between planes and chains of
+    /// lines and arcs on a plane. Use `chamfer_offsets` for other pairs of faces and sheets.
+    #[bind(edit)]
+    fn chamfer(&mut self, edges: Vec<api::Edge>, distance: f64) -> api::Result<()> {
+        self.chamfer(&edges, distance)
+    }
+
+    /// The edges bevelled back `first` along `reference` and `second` along each edge's other
+    /// face, which must bound `reference`.
+    #[bind(edit)]
+    fn chamfer_two_distances(
+        &mut self,
+        edges: Vec<api::Edge>,
+        first: f64,
+        second: f64,
+        reference: &api::Face,
+    ) -> api::Result<()> {
+        self.chamfer_two_distances(&edges, first, second, Some(reference))
+    }
+
+    /// The edges bevelled by a face `first` from `reference` and `second` from each edge's other
+    /// face, measured along each face's normal, on edges between faces of any kind that `fillet`
+    /// rounds. Two different distances need a reference face each edge bounds.
+    #[bind(edit)]
+    fn chamfer_offsets(
+        &mut self,
+        edges: Vec<api::Edge>,
+        first: f64,
+        second: f64,
+        reference: Option<&api::Face>,
+    ) -> api::Result<()> {
+        self.chamfer_offsets(&edges, first, second, reference)
+    }
+
+    /// Every face moved out by `distance`, in where it is negative, the edges it opens rounded.
+    /// Supported: faces that are planes, cylinders, cones, spheres, tori or turned arcs, with edges
+    /// that are lines and circles, at vertices of three faces, or of more where the moved faces
+    /// still meet in one point and the move rounds no edge there. Not supported: other edges, loft
+    /// and sweep faces, and other vertices of more than three faces. Each sheet moves `distance`
+    /// along its normals and stays a sheet, as `thicken` moves it.
+    #[bind(edit)]
+    fn offset(&mut self, distance: f64) -> api::Result<()> {
+        self.offset(distance)
+    }
+
+    /// Every face moved out by `distance`, in where it is negative, with each edge and corner where
+    /// the moved faces, extended, meet, so that a box stays a box. Supported faces and edges are as
+    /// for `offset`; a corner of more than three faces is supported where its moved faces still
+    /// meet in one point. Refused: a face moved to nothing or past a neighbour, and a sheet crease
+    /// whose faces move apart.
+    #[bind(edit)]
+    fn offset_sharp(&mut self, distance: f64) -> api::Result<()> {
+        self.offset_sharp(distance)
+    }
+
+    /// Each sheet replaced by a solid between it and its faces moved `distance` along their
+    /// normals, against them where negative. Solids stay as they are. At a crease the moved faces
+    /// are rounded where they move apart and trimmed where they move into each other. Supported:
+    /// boundary edges that are lines or circles on planes, cylinders or cones, or any edges on
+    /// planes, and creases that are lines or circles. Not supported: a corner where a crease that
+    /// opens meets one that closes. A part with no sheets is refused.
+    #[bind(edit)]
+    fn thicken(&mut self, distance: f64) -> api::Result<()> {
+        self.thicken(distance)
+    }
+
+    /// Hollowed to walls `thickness` thick, open at the faces given. It moves faces as `offset`
+    /// does, with the same limits, and an opening may not be tangent to a wall.
+    /// With openings, only their solid owners are shelled. Without openings, every solid is
+    /// shelled. Sheets stay unchanged. Any failure rolls back the entire edit.
+    #[bind(edit)]
+    fn shell(&mut self, thickness: f64, openings: Vec<api::Face>) -> api::Result<()> {
+        self.shell(thickness, &openings)
+    }
+
+    /// Walled outside its faces by walls `thickness` thick, open at the faces given, so that the
+    /// solid becomes the cavity. The wall is the part's outward offset, with the edges it opens
+    /// rounded. As for `offset`, the faces must be planes, cylinders, cones, spheres, tori or
+    /// turned arcs, with edges that are lines and circles, at vertices of three faces, or of more
+    /// where the moved faces still meet in one point and the wall rounds no edge there.
+    /// Selection, sheets and rollback are as for `shell`.
+    #[bind(edit)]
+    fn shell_outward(&mut self, thickness: f64, openings: Vec<api::Face>) -> api::Result<()> {
+        self.shell_outward(thickness, &openings)
+    }
+
+    /// Walled outside its faces by walls `thickness` thick, open at the faces given, so that the
+    /// solid becomes the cavity. The wall's outside is the part's `offset_sharp`, with its limits:
+    /// its edges and corners stay sharp. Selection, sheets and rollback are as for `shell`.
+    #[bind(edit)]
+    fn shell_outward_sharp(&mut self, thickness: f64, openings: Vec<api::Face>) -> api::Result<()> {
+        self.shell_outward_sharp(thickness, &openings)
+    }
+
+    /// The same shape with faces on one surface, and edges along one curve, joined, and seams
+    /// taken out, as an imported part often needs before other operations accept it.
+    #[bind(edit)]
+    fn heal(&mut self) -> api::Result<()> {
+        self.heal()
+    }
+
+    /// The part without the feature `faces` make, such as a hole, boss or pocket: each face beside
+    /// it closes over where it was. The faces must meet the rest of the part only along whole inner
+    /// loops of the faces beside them, as a hole's or a boss's do.
+    #[bind(edit)]
+    fn remove_faces(&mut self, faces: Vec<api::Face>) -> api::Result<()> {
+        self.remove_faces(&faces)
+    }
+
+    /// The part with `face` split along the curves of `sketch` where they are inside it, keeping
+    /// every piece; a sheet stays one sheet and a solid stays closed. The curves must lie on the
+    /// face's surface; their parts outside the face or along its edges are left out. A curve, or
+    /// the part of one, that does not reach the face's edges at both ends becomes a mark: a curve
+    /// on the face that bounds nothing. Returns the marks made, so a split that cut nothing off is
+    /// seen.
+    #[bind(edit)]
+    fn split_face(
+        &mut self,
+        face: &api::Face,
+        sketch: &api::Sketch,
+    ) -> api::Result<Vec<api::Mark>> {
+        self.split_face(face, sketch)
+    }
+
+    /// The part with its faces cut where `other`'s faces cross them, and along `other`'s edges
+    /// that lie on them, keeping every piece; its volume does not change, nor does `other`. Returns
+    /// the new edges and the pieces of the faces cut, to select from. `heal` joins the pieces again.
+    /// Either part may hold sheets. A wire in either part raises `UnsupportedError`. A cut that
+    /// ends inside a face, such as along a sheet's edge, becomes a mark there.
+    #[bind(edit)]
+    fn imprint(&mut self, other: &api::Part) -> api::Result<api::Imprinted> {
+        self.imprint(other)
+    }
+
+    /// The part with each face split where the placed sketch's curves, projected along the normal
+    /// of the sketch's plane either way, land on it first, keeping every piece; a sheet stays one
+    /// sheet and a solid stays closed. A projection that lands on no face raises
+    /// `InvalidArgumentError`; one that ends inside a face becomes a mark there.
+    #[bind(edit)]
+    fn project(&mut self, sketch: &api::Sketch) -> api::Result<()> {
+        self.project(sketch)
+    }
+
+    /// The faces turned by `angle` degrees about where they meet the neutral plane. Planes turn,
+    /// and cylinders along the plane's normal become cones; the faces next to them must meet them
+    /// in lines and circles.
+    #[bind(edit)]
+    fn draft(
+        &mut self,
+        faces: Vec<api::Face>,
+        neutral: &api::Plane,
+        angle: f64,
+    ) -> api::Result<()> {
+        self.draft(&faces, neutral, angle)
+    }
+
+    #[bind(edit)]
+    fn mirror_by(&mut self, plane: &api::Plane) -> api::Result<()> {
+        self.mirror_by(plane)
+    }
+
+    /// A new part, this one scaled by `factor` about the origin. Planes, cylinders, cones,
+    /// spheres, tori and NURBS surfaces scale; a part with other surfaces, such as lofts, sweeps
+    /// and extruded or turned splines, raises `UnsupportedError`.
+    fn scaled(&self, factor: f64) -> api::Result<api::Part> {
+        self.scaled(factor)
+    }
+
+    /// The part's solids cut by the plane, keeping the side asked for; `Keep.Both` keeps each side
+    /// as a solid of its own in the one part. Sheets and wires stay as they are.
+    #[bind(edit)]
+    fn split(&mut self, plane: &api::Plane, keep: api::Keep) -> api::Result<()> {
+        self.split(plane, keep)
+    }
+
+    /// The part's solids cut by `tool`'s sheets, keeping the side asked for, `Keep.Above` being
+    /// the side the sheets' faces point to; `Keep.Both` keeps each side as solids of their own.
+    /// Sheets that stop inside a solid, only touch it or lie along one of its faces, and solids or
+    /// wires in `tool`, and a tool that cuts no solid, raise `UnsupportedError`. With `Keep.Above`
+    /// or `Keep.Below`, so does a solid between two sheets that face the same way, which is on both
+    /// sides of the tool; `Keep.Both` takes it. A solid the sheets do not cut takes the side of the
+    /// tool face whose surface, extended past the face's edges, is nearest it. Sheets and wires in
+    /// the part stay as they are.
+    #[bind(edit)]
+    fn split_by(&mut self, tool: &api::Part, keep: api::Keep) -> api::Result<()> {
+        self.split_by(tool, keep)
+    }
+
+    /// A hole of `radius` at each location, along its -z, `depth` deep or through the part.
+    #[bind(edit)]
+    fn hole(
+        &mut self,
+        locations: Vec<api::Location>,
+        radius: f64,
+        depth: Option<f64>,
+    ) -> api::Result<()> {
+        self.hole(&locations, radius, depth)
+    }
+
+    /// A hole with a counterbore of `bore_radius`, `bore_depth` deep, at each location.
+    #[bind(edit)]
+    fn counter_bore_hole(
+        &mut self,
+        locations: Vec<api::Location>,
+        radius: f64,
+        bore_radius: f64,
+        bore_depth: f64,
+        depth: Option<f64>,
+    ) -> api::Result<()> {
+        self.counter_bore_hole(&locations, radius, bore_radius, bore_depth, depth)
+    }
+
+    /// A hole with a countersink of `sink_radius`, its sides `angle` degrees apart, at each
+    /// location.
+    #[bind(edit)]
+    fn counter_sink_hole(
+        &mut self,
+        locations: Vec<api::Location>,
+        radius: f64,
+        sink_radius: f64,
+        depth: Option<f64>,
+        #[bind(default = 90.0)] angle: f64,
+    ) -> api::Result<()> {
+        self.counter_sink_hole(&locations, radius, sink_radius, depth, angle)
+    }
+
+    /// Triangles within `chord` of the faces, each side turning by at most `angle` degrees. A face
+    /// that cannot be meshed has no triangles, and `issues` lists it.
+    fn mesh(&self, chord: f64, angle: f64) -> api::Result<api::Mesh> {
+        self.mesh(chord, angle)
+    }
+
+    /// `mesh` where the mesh is a closed surface, with points that are one in single precision
+    /// joined so that it is closed in an STL or GLB file too; otherwise an error naming its issues'
+    /// faces and edges.
+    fn closed_mesh(&self, chord: f64, angle: f64) -> api::Result<api::Mesh> {
+        self.closed_mesh(chord, angle)
+    }
+
+    /// Where `other` differs from this part: what is removed (in this part, not `other`), added
+    /// (in `other`, not this part) and common to both. `method="auto"` takes the exact Booleans
+    /// where their results pass the kernel's checks and their volumes add up, and otherwise the
+    /// Booleans of the parts' meshes; `"exact"` or `"mesh"` takes just one. `chord` defaults to a
+    /// thousandth of the larger part's box diagonal, from 0.001 to 0.25.
+    fn diff(
+        &self,
+        other: &api::Part,
+        chord: Option<f64>,
+        #[bind(default = 15.0)] angle: f64,
+        method: Option<String>,
+    ) -> api::Result<api::Diff> {
+        self.diff(other, &crate::results::diff_options(chord, angle, method)?)
+    }
+
+    /// The intersection where kernel checks pass, otherwise the meshes' intersection, as a `Clash`.
+    /// Default chord is 3e-5 of the larger box diagonal, clamped to 0.001–0.05 mm.
+    fn overlap(&self, other: &api::Part, chord: Option<f64>) -> api::Result<api::Clash> {
+        self.overlap(other, chord)
+    }
+
+    #[bind(repr)]
+    fn repr(&self) -> String {
+        format!(
+            "Part(name={:?}, faces={}, edges={})",
+            self.name(),
+            self.faces().len(),
+            self.edges().len()
+        )
+    }
+}
+
+/// Which side of a face the ball of `Part.fillet_between` is on: `Front` is the side the face's
+/// outward normal points to.
+#[enumeration(wraps = api::FilletSide)]
+pub enum FilletSide {
+    Front,
+    Back,
+}
+
+/// The cross section of `Part.fillet_between`: an arc of the ball, or the straight line between
+/// its two contacts.
+#[enumeration(wraps = api::FilletSection)]
+pub enum FilletSection {
+    Circle,
+    Flat,
+}
+
+/// How far apart, in millimetres, an operation may take two points to be one. A method that takes
+/// a tolerance also takes a number of millimetres, which must be finite and above zero.
+#[class(wraps = api::Tolerance)]
+impl Tolerance {
+    /// golf chooses: its base tolerance, or the rounding of the model's size where that is larger.
+    #[bind(constant)]
+    fn DEFAULT() -> api::Tolerance {
+        api::Tolerance::Default
+    }
+
+    /// `tolerance` millimetres, finite and above zero.
+    fn given(tolerance: f64) -> api::Result<api::Tolerance> {
+        crate::__convert::tolerance("Tolerance.given", tolerance)
+    }
+}
+
+/// The arc of a circular section of `Part.fillet_between`, between the ball's two contacts: the
+/// ball's shorter arc; that arc mirrored about the line between the contacts, a groove of the same
+/// radius; the ball's longer arc; or the mirrored circle's longer arc.
+#[enumeration(wraps = api::FilletArc)]
+pub enum FilletArc {
+    Short,
+    Mirror,
+    Complement,
+    MirrorComplement,
+}
+
+/// Which Boolean `Part.cookie_cut` keeps the part's faces of.
+#[enumeration(wraps = api::Combine)]
+pub enum Combine {
+    Fuse,
+    Cut,
+    Intersect,
+}
+
+/// Which side of a plane `Part.split` keeps.
+#[enumeration(wraps = api::Keep)]
+pub enum Keep {
+    Above,
+    Below,
+    Both,
+}

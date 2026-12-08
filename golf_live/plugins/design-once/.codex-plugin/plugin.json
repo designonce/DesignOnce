@@ -1,0 +1,6 @@
+{
+  "name": "design-once",
+  "version": "0.1.47",
+  "description": "CAD modelling, STEP import, measurement, review, and live 3D views with golf.",
+  "skills": "./skills/"
+}

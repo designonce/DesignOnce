@@ -1,0 +1,29 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+load("@oss//build/ainc:root_package.bzl", "root_cfg_modifiers", "root_package")
+load("@prelude//cfg/modifier:set_cfg_modifiers.bzl", "set_cfg_modifiers")
+
+# Open source, here and in every folder below: rust_library writes a
+# Cargo.toml for each crate (gen_cargo).
+write_package_value("ainc.open_source", True)
+
+# The public repo's root PACKAGE; in the private repo, the root PACKAGE makes these calls instead.
+root_package(rust_workspace = ["oss//golf:golf"], public_repo_only = True)
+set_cfg_modifiers(cfg_modifiers = root_cfg_modifiers(public_repo_only = True))
+
+# Open-source code depends only on open-source code. This file also applies to the cells inside
+# oss/ (ainc, toolchains, prelude and so on), and buck2 fails to load any target in them with a
+# dependency outside this list.
+package(
+    within_view = [
+        "oss//...",
+        "prelude//...",
+        "toolchains//...",
+        "shim//...",
+        "elk//...",
+        "oci//...",
+        "none//...",
+        "third_party//...",
+    ],
+)

@@ -1,0 +1,44 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Written by hand: the BUCK file builds golf_bind with prelude rules, once per feature, which make no
+# Cargo.toml.
+[package]
+edition = "2024"
+license = "MIT OR Apache-2.0"
+name = "golf_bind"
+publish = false
+repository = "https://github.com/designonce/DesignOnce"
+version = "0.1.0"
+
+[package.metadata.buckify_crate]
+ignore = true
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(buck_build)'] }
+
+[features]
+cadmpeg = ["dep:golf_cadmpeg_io"]
+js = ["dep:js-sys", "dep:wasm-bindgen"]
+python = [
+  "dep:golf_simulation",
+  "dep:pyo3",
+  "dep:golf_pickle",
+  "dep:golf_matching",
+  "dep:golf_matching_step",
+]
+
+[dependencies]
+golf = { workspace = true }
+golf_bind_macro = { workspace = true }
+golf_cadmpeg_io = { workspace = true, optional = true }
+golf_live_protocol = { workspace = true }
+golf_matching = { workspace = true, optional = true }
+golf_matching_step = { workspace = true, optional = true }
+golf_pickle = { workspace = true, optional = true }
+golf_session = { workspace = true }
+golf_simulation = { workspace = true, optional = true }
+js-sys = { workspace = true, optional = true }
+pyo3 = { workspace = true, optional = true }
+serde_json = { workspace = true }
+wasm-bindgen = { workspace = true, optional = true }

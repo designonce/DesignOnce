@@ -1,0 +1,36 @@
+<!doctype html>
+<!-- Copyright (C) 2026 Admix Pty. Ltd. -->
+<!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Cinema JS WASM load</title>
+  </head>
+  <body>
+    <script type="module">
+      // Times golf's WASM from the base64 module and from the .wasm file, five runs each.
+      import { decodeBase64 } from '/dist/internals.js';
+
+      const median = (xs) => xs.sort((a, b) => a - b)[xs.length >> 1];
+      try {
+        const base64 = [];
+        const fetched = [];
+        for (let run = 0; run < 5; run += 1) {
+          let start = performance.now();
+          const text = (await import(`/dist/golf_js_wasm.js?run=${run}`)).default;
+          await WebAssembly.compile(decodeBase64(text));
+          base64.push(performance.now() - start);
+          start = performance.now();
+          const bytes = await (await fetch(`/dist/golf_js_bg.wasm?run=${run}`)).arrayBuffer();
+          await WebAssembly.compile(bytes);
+          fetched.push(performance.now() - start);
+        }
+        const result = { ok: true, base64Ms: median(base64), wasmFileMs: median(fetched) };
+        console.log(`MEASURE ${JSON.stringify(result)}`);
+        window.__result = result;
+      } catch (error) {
+        window.__result = { ok: false, error: String(error?.stack ?? error) };
+      }
+    </script>
+  </body>
+</html>

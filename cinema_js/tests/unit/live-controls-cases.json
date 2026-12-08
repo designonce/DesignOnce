@@ -1,0 +1,98 @@
+{
+  "grid": [
+    {
+      "axis": "z",
+      "plane": "xy",
+      "origin": [7, 11, 13],
+      "direction": [0, 0, -1],
+      "up": [0, 1, 0],
+      "normal": [0, 0, 1],
+      "u": [1, 0, 0],
+      "v": [0, 1, 0],
+      "visible": true
+    },
+    {
+      "axis": "z",
+      "plane": "xz",
+      "origin": [7, 11, 13],
+      "direction": [0, -1, 0],
+      "up": [0, 0, 1],
+      "normal": [0, 1, 0],
+      "u": [1, 0, 0],
+      "v": [0, 0, 1],
+      "visible": true
+    },
+    {
+      "axis": "z",
+      "plane": "yz",
+      "origin": [7, 11, 13],
+      "direction": [-1, 0, 0],
+      "up": [0, 0, 1],
+      "normal": [1, 0, 0],
+      "u": [0, 1, 0],
+      "v": [0, 0, 1],
+      "visible": true
+    },
+    {
+      "axis": "y",
+      "plane": "xy",
+      "origin": [7, 11, 13],
+      "direction": [0, 0, -1],
+      "up": [0, 1, 0],
+      "normal": [0, 0, 1],
+      "u": [1, 0, 0],
+      "v": [0, 1, 0],
+      "visible": true
+    },
+    {
+      "axis": "y",
+      "plane": "xz",
+      "origin": [7, 11, 13],
+      "direction": [0, -1, 0],
+      "up": [0, 0, 1],
+      "normal": [0, 1, 0],
+      "u": [1, 0, 0],
+      "v": [0, 0, 1],
+      "visible": true
+    },
+    {
+      "axis": "y",
+      "plane": "yz",
+      "origin": [7, 11, 13],
+      "direction": [-1, 0, 0],
+      "up": [0, 0, 1],
+      "normal": [1, 0, 0],
+      "u": [0, 1, 0],
+      "v": [0, 0, 1],
+      "visible": true
+    }
+  ],
+  "cube": [
+    {
+      "axis": "z",
+      "views": ["front", "back", "left", "right", "top", "bottom"],
+      "rolled": false,
+      "dpr": [1, 2]
+    },
+    {
+      "axis": "y",
+      "views": ["front", "back", "left", "right", "top", "bottom"],
+      "rolled": false,
+      "dpr": [1, 2]
+    },
+    { "axis": "z", "views": ["front"], "rolled": true, "dpr": [1, 2] },
+    { "axis": "y", "views": ["front"], "rolled": true, "dpr": [1, 2] }
+  ],
+  "grid_pixels": [
+    { "dpr": 1, "ssaa": 1, "minor": 1, "major": 1.5 },
+    { "dpr": 2, "ssaa": 1, "minor": 2, "major": 3 },
+    { "dpr": 1.25, "ssaa": 2, "minor": 2.5, "major": 3.75 }
+  ],
+  "fade": [
+    { "q": 0, "alpha": 1 },
+    { "q": 1, "alpha": 1 },
+    { "q": 1.5, "alpha": 0.5 },
+    { "q": 2, "alpha": 0 },
+    { "q": 3, "alpha": 0 }
+  ]
+}

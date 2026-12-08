@@ -1,0 +1,85 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+load("@oss//build/ainc/build_defs/elf:defs.bzl", "elf_patch")
+load("@oss//build/ainc/build_defs/rust_python_extension:defs.bzl", "rust_python_extension")
+
+export_file(
+    name = "display.pyi",
+    src = "display.pyi",
+    visibility = ["oss//bindings/golf_bind:stub"],
+)
+
+rust_python_extension(
+    name = "golf_py",
+    # `import golf_py` for a Python target that depends on it.
+    base_module = "",
+    srcs = glob(["src/**/*.rs"]) + ["compat.py", "display.py", "system.py"],
+    crate_root = "src/lib.rs",
+    edition = "2024",
+    rustc_flags = ["-Funsafe_code"],
+    deps = [
+        "oss//bindings/golf_bind:golf_bind_py",
+        "third_party//rust:pyo3",
+    ],
+    visibility = ["PUBLIC"],
+)
+
+# The extension without its Nix RUNPATH, for the comparison environment's interpreter. It needs
+# nothing but glibc.
+elf_patch(
+    name = "golf_py-linux",
+    src = ":golf_py__extension",
+    rpath = "",
+    strip = True,
+    max_glibc = "2.34",
+    # GCC 11's libgcc_s, as RHEL 9 has.
+    max_libgcc = "7.0.0",
+    target_compatible_with = ["config//os/constraints:linux"],
+    visibility = [
+        "oss//bindings/...",
+        "oss//golf_live/...",
+        "oss//golf_simulation/...",
+    ],
+)
+
+# Imports the built extension and makes a part: fails where it does not load, as when a symbol is
+# left undefined at link time.
+sh_test(
+    name = "test-smoke",
+    test = "tests/smoke.sh",
+    args = ["$(location :golf_py-linux)"],
+    resources = ["tests/smoke.py"],
+    target_compatible_with = ["config//os/constraints:linux"],
+)
+
+sh_test(
+    name = "test-display",
+    test = "tests/display.sh",
+    args = ["$(location :golf_py-linux)"],
+    resources = ["tests/display_test.py"],
+    target_compatible_with = ["config//os/constraints:linux"],
+)
+
+# Reuse the platform-independent assertions in the dedicated Windows suite.
+export_file(
+    name = "smoke.py",
+    src = "tests/smoke.py",
+    visibility = ["oss//build/windows/..."],
+)
+
+sh_test(
+    name = "test-simulation",
+    test = "tests/simulation.sh",
+    args = ["$(location :golf_py-linux)"],
+    resources = ["tests/simulation_test.py"],
+    target_compatible_with = ["config//os/constraints:linux"],
+)
+
+sh_test(
+    name = "test-system",
+    test = "tests/system.sh",
+    args = ["$(location :golf_py-linux)"],
+    resources = ["tests/system_test.py"],
+    target_compatible_with = ["config//os/constraints:linux"],
+)

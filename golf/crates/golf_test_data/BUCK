@@ -1,0 +1,41 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+load("@oss//build/ainc/build_defs:rust_library.bzl", "rust_library", "rust_test")
+
+# The corpus, for tests to read when they run: their targets set GOLF_TEST_DATA_DIR to it.
+filegroup(
+    name = "data",
+    srcs = {f.removeprefix("data/"): f for f in glob(["data/**"])},
+    visibility = ["oss//golf/...", "oss//cinema_js/..."],
+)
+
+filegroup(
+    name = "parasolid-fixtures",
+    srcs = {
+        "block.x_b": "data/openswx/block.x_b",
+        "nut.x_t": "data/nist/nut.x_t",
+    },
+    visibility = ["oss//golf_live/tests:"],
+)
+
+rust_library(
+    name = "golf_test_data",
+    clippy_configuration = "oss//golf:clippy",
+    srcs = glob(["src/**/*.rs"]),
+    edition = "2024",
+    rustc_flags = ["-Funsafe_code"],
+    cargo_env = True,
+    visibility = ["oss//golf/..."],
+)
+
+rust_test(
+    name = "test-contract",
+    clippy_configuration = "oss//golf:clippy",
+    srcs = ["tests/contract.rs"],
+    crate_root = "tests/contract.rs",
+    edition = "2024",
+    rustc_flags = ["-Funsafe_code"],
+    deps = [":golf_test_data"],
+    run_env = {"GOLF_TEST_DATA_DIR": "$(location :data)"},
+)

@@ -1,0 +1,32 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+#
+# This source code is licensed under both the MIT license found in the
+# LICENSE-MIT file in the root directory of this source tree and the Apache
+# License, Version 2.0 found in the LICENSE-APACHE file in the root directory
+# of this source tree.
+
+buildscript.run = false
+
+## x86_64
+
+# blake3's Rust intrinsics for SSE2, SSE4.1 and AVX2, as its `pure` feature builds, in place of its
+# C and assembly: golf_py's extension links the staticlib of its Rust code, which holds no C
+# library a crate depends on. AVX-512 has only the C version, so it is left out.
+['cfg(target_arch = "x86_64")']
+cfgs = ["blake3_sse2_rust", "blake3_sse41_rust", "blake3_avx2_rust"]
+
+## ARM and AArch64 fixups
+
+['cfg(any(target_arch = "aarch64", target_arch = "arm"))']
+cfgs = ["blake3_neon"]
+
+[['cfg(target_arch = "aarch64")'.cxx_library]]
+name = "simd_neon-aarch64"
+srcs = ["c/blake3_neon.c"]
+headers = ["c/*.h"]
+
+[['cfg(target_arch = "arm")'.cxx_library]]
+name = "simd_neon-armv7"
+srcs = ["c/blake3_neon.c"]
+compiler_flags = ["-mfpu=neon-vfpv4", "-mfloat-abi=hard"]
+headers = ["c/*.h"]

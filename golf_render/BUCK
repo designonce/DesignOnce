@@ -1,0 +1,26 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+load("@oss//build/ainc/build_defs:rust_library.bzl", "rust_library")
+
+# Images of golf models on request, drawn on the CPU with no window or GPU.
+rust_library(
+    name = "golf_render",
+    description = "Draws PNG images of golf CAD models, with no window or GPU.",
+    srcs = glob(["src/**/*.rs"]) + ["src/look.json"],
+    edition = "2024",
+    deps = [
+        "third_party//rust:glam",
+        "third_party//rust:png",
+        "third_party//rust:serde",
+        "third_party//rust:serde_json",
+        "third_party//rust:thiserror",
+    ],
+    tests = ["cpu"],
+    visibility = ["PUBLIC"],
+)
+
+# The plain look every renderer draws with, and Cinema JS's defaults: colours as sRGB hex,
+# opacities and mixes from 0 to 1, lengths in pixels, and the light's direction for each unit
+# towards the bodies.
+export_file(name = "look.json", src = "src/look.json", visibility = ["PUBLIC"])

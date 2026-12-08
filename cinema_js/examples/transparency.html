@@ -1,0 +1,276 @@
+<!doctype html>
+<!-- Copyright (C) 2026 Admix Pty. Ltd.
+SPDX-License-Identifier: MIT OR Apache-2.0 -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Transparency lab</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: #f4f5f7;
+        --panel: #ffffff;
+        --text: #1d2330;
+        --muted: #5b6475;
+        --line: #d7dbe3;
+        --accent: #2f6fde;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #15181e;
+          --panel: #1e222a;
+          --text: #e3e7ee;
+          --muted: #98a1b2;
+          --line: #333a46;
+          --accent: #6a9bff;
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        font: 13px/1.4 system-ui, sans-serif;
+        background: var(--bg);
+        color: var(--text);
+        display: grid;
+        grid-template-columns: 280px 1fr;
+        grid-template-rows: 1fr auto;
+        height: 100vh;
+      }
+      aside {
+        grid-row: 1 / span 2;
+        background: var(--panel);
+        border-right: 1px solid var(--line);
+        padding: 12px 14px;
+        overflow-y: auto;
+      }
+      h1 {
+        font-size: 15px;
+        margin: 0 0 4px;
+      }
+      h2 {
+        font-size: 11px;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        color: var(--muted);
+        margin: 16px 0 6px;
+      }
+      label {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 8px;
+        margin: 4px 0;
+      }
+      select,
+      input[type='color'] {
+        min-width: 120px;
+      }
+      input[type='range'] {
+        width: 120px;
+      }
+      button {
+        font: inherit;
+        padding: 3px 8px;
+        margin: 2px 2px 2px 0;
+        border: 1px solid var(--line);
+        background: var(--bg);
+        color: var(--text);
+        border-radius: 4px;
+        cursor: pointer;
+      }
+      button:hover {
+        border-color: var(--accent);
+      }
+      #viewer {
+        position: relative;
+        min-height: 0;
+      }
+      #viewer.dropping {
+        outline: 3px dashed var(--accent);
+        outline-offset: -6px;
+      }
+      #parts label {
+        font: 11px/1.4 ui-monospace, monospace;
+      }
+      .face {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+      }
+      .face span {
+        flex: 1;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .face select {
+        min-width: 0;
+        font-size: 11px;
+      }
+      .face button {
+        padding: 0 5px;
+        margin: 1px 0;
+      }
+      textarea {
+        width: 100%;
+        font: 11px/1.4 ui-monospace, monospace;
+        background: var(--bg);
+        color: var(--text);
+        border: 1px solid var(--line);
+        border-radius: 4px;
+      }
+      code {
+        font-size: 11px;
+        word-break: break-all;
+      }
+      input[type='file'] {
+        max-width: 150px;
+      }
+      #strip {
+        display: grid;
+        grid-template-columns: repeat(8, 1fr);
+        gap: 4px;
+        padding: 6px;
+        border-top: 1px solid var(--line);
+        background: var(--panel);
+      }
+      #strip figure {
+        margin: 0;
+        text-align: center;
+        font-size: 11px;
+        color: var(--muted);
+      }
+      #strip img {
+        width: 100%;
+        display: block;
+        border: 1px solid var(--line);
+        border-radius: 3px;
+        cursor: pointer;
+      }
+      #status,
+      #faces {
+        font: 11px/1.4 ui-monospace, monospace;
+        color: var(--muted);
+        white-space: pre-wrap;
+        word-break: break-all;
+      }
+      .hint {
+        color: var(--muted);
+        margin: 0 0 8px;
+      }
+    </style>
+  </head>
+  <body>
+    <aside>
+      <h1>Transparency lab</h1>
+      <p class="hint">
+        Click a face to switch its highlight. The strip below shows the same scene from eight views;
+        click a picture to go to that view.
+      </p>
+
+      <h2>Scene</h2>
+      <label
+        >Model
+        <select id="scene">
+          <option value="bore">Block with a through bore</option>
+          <option value="cavity">Block with a closed cavity</option>
+          <option value="shaft">Housing and a separate shaft</option>
+          <option value="blind">Block with blind holes</option>
+          <option value="file" hidden>Uploaded file</option>
+        </select>
+      </label>
+      <label
+        >Upload a model
+        <input id="upload" type="file" accept=".step,.stp,.stl,.obj,.golf-transfer,.txt" />
+      </label>
+      <p class="hint">STEP, STL, OBJ or a golf transfer file; or drop one on the view.</p>
+      <label>Use the file's own display <input id="fileDisplay" type="checkbox" /></label>
+      <p class="hint" id="fileDisplayNote"></p>
+
+      <h2>Agent render request</h2>
+      <p class="hint">
+        Paste the render tool's arguments, as
+        <code>{"faint": ["housing"], "highlight": ["Face(12v1)"], "views": ["iso"]}</code>.
+      </p>
+      <textarea id="request" rows="4" spellcheck="false"></textarea>
+      <div><button type="button" id="applyRequest">Draw it and go to its first view</button></div>
+      <p class="hint" id="requestNote"></p>
+
+      <h2>Parts shown</h2>
+      <div id="parts"></div>
+
+      <h2>Ghosted faces</h2>
+      <label>Opacity <input id="opacity" type="range" min="0" max="1" step="0.05" /></label>
+      <label>Colour <input id="ghostColor" type="color" /></label>
+
+      <h2>Highlighted faces</h2>
+      <label>Colour <input id="hiColor" type="color" /></label>
+      <label>Opacity <input id="hiOpacity" type="range" min="0" max="1" step="0.05" /></label>
+      <label
+        >Side
+        <select id="hiSide">
+          <option value="">as the instance</option>
+          <option>front</option>
+          <option>back</option>
+          <option>double</option>
+        </select>
+      </label>
+
+      <h2>Instance render</h2>
+      <label
+        >Side
+        <select id="side">
+          <option>front</option>
+          <option>back</option>
+          <option>double</option>
+        </select>
+      </label>
+      <label
+        >Blend mode
+        <select id="blendMode">
+          <option>normal</option>
+          <option>add</option>
+          <option>multiply</option>
+          <option>screen</option>
+          <option>premultiplied</option>
+        </select>
+      </label>
+      <label
+        >Depth mode
+        <select id="depthMode">
+          <option>normal</option>
+          <option>overlay</option>
+          <option>xray</option>
+        </select>
+      </label>
+      <label>Edges <input id="edges" type="checkbox" /></label>
+
+      <h2>View</h2>
+      <div id="views"></div>
+      <div>
+        <button type="button" id="spin">Spin</button>
+        <button type="button" id="copy">Copy link to this view</button>
+      </div>
+
+      <h2>Highlighted faces</h2>
+      <p class="hint">
+        Click a face to add or take off its highlight. Each face's list entry can set its own side,
+        which comes before the Side setting above.
+      </p>
+      <div>
+        <select id="kind"></select>
+        <button type="button" id="addKind">Highlight all of this kind</button>
+        <button type="button" id="clear">Clear</button>
+      </div>
+      <div id="faces"></div>
+      <h2>Status</h2>
+      <div id="status">loading…</div>
+    </aside>
+    <div id="viewer"></div>
+    <div id="strip"></div>
+    <script type="module" src="./transparency.js"></script>
+  </body>
+</html>

@@ -1,0 +1,30 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+load("@oss//build/ainc/build_defs:rust_library.bzl", "rust_library")
+
+rust_library(
+    name = "golf_live_protocol",
+    srcs = glob(["src/**/*.rs"]) + ["src/protocol_version.txt"],
+    edition = "2024",
+    rustc_flags = ["-Funsafe_code"],
+    deps = [
+        "third_party//rust:serde",
+        "third_party//rust:serde_json",
+    ],
+    test_deps = ["third_party//rust:jsonschema"],
+    tests = ["protocol"],
+    # Its tests are in tests/; the unit test target would not use jsonschema.
+    unittest = False,
+    visibility = [
+        "oss//bindings/...",
+        "oss//golf_live/...",
+    ],
+)
+
+# The protocol version, which golf's build id includes.
+export_file(
+    name = "protocol_version.txt",
+    src = "src/protocol_version.txt",
+    visibility = ["oss//golf_live/..."],
+)

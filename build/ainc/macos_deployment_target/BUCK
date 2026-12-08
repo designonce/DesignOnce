@@ -1,0 +1,18 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+load(":defs.bzl", "MACOS_DEPLOYMENT_TARGETS")
+
+constraint_setting(
+    name = "macos_deployment_target",
+    visibility = ["PUBLIC"],
+)
+
+[
+    constraint_value(
+        name = version,
+        constraint_setting = ":macos_deployment_target",
+        visibility = ["PUBLIC"],
+    )
+    for version in MACOS_DEPLOYMENT_TARGETS
+]

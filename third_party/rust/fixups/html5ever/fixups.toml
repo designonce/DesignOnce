@@ -1,0 +1,2 @@
+# The build script writes the tree builder's rules into OUT_DIR.
+buildscript.run = true

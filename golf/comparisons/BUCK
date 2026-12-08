@@ -1,0 +1,19 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# build123d's results on OCCT for the fixtures, which the kernel's end-to-end tests compare with.
+export_file(
+    name = "reference.json",
+    src = "reference.json",
+    visibility = [
+        "oss//bindings/...",
+        "oss//golf/...",
+    ],
+)
+
+# The fixtures, which golf-live's end-to-end tests also run.
+export_file(
+    name = "fixtures.py",
+    src = "fixtures.py",
+    visibility = ["oss//golf_live/..."],
+)

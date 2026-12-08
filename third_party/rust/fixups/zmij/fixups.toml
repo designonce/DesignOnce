@@ -1,0 +1,5 @@
+# zmij (dtolnay) is serde_json's double-to-string crate (successor to ryu). Its build.rs only does
+# rustc-version cfg detection (exhaustive / opt_level / zmij_no_select_unpredictable). On our Rust
+# toolchain (>=1.88) the code takes the select_unpredictable path whether or not the script runs, so
+# skipping it is behaviourally equivalent — matches the anyhow/paste dtolnay-cfg-detection precedent.
+buildscript.run = false

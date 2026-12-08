@@ -1,0 +1,2 @@
+# The build script only gives wasm32 headers.
+buildscript.run = false

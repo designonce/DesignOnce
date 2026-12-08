@@ -1,0 +1,104 @@
+# Copyright (C) 2023 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Our execution_platform is the prelude's with configs and exe_configs.
+load("@prelude//platforms:defs.bzl", "host_configuration")
+load(":defs.bzl", "execution_platform")
+load(":kmart.bzl", "kmart")
+
+execution_platform(
+    name = "linux-x86_64",
+    cpu_configuration = "config//cpu:x86_64",
+    os_configuration = "config//os:linux",
+    use_windows_path_separators = False,
+)
+execution_platform(
+    name = "linux-arm64",
+    cpu_configuration = "config//cpu:arm64",
+    os_configuration = "config//os:linux",
+    use_windows_path_separators = False,
+)
+execution_platform(
+    name = "macos-x86_64",
+    cpu_configuration = "config//cpu:x86_64",
+    os_configuration = "config//os:macos",
+    use_windows_path_separators = False,
+    visibility = ["PUBLIC"],
+)
+execution_platform(
+    name = "macos-arm64",
+    cpu_configuration = "config//cpu:arm64",
+    os_configuration = "config//os:macos",
+    use_windows_path_separators = False,
+    visibility = ["PUBLIC"],
+)
+execution_platform(
+    name = "windows-x86_64",
+    cpu_configuration = "config//cpu:x86_64",
+    os_configuration = "config//os:windows",
+    use_windows_path_separators = True,
+    visibility = ["PUBLIC"],
+)
+
+# Remote execution on kmart, a nativelink service. See kmart.bzl.
+kmart(
+    name = "kmart",
+    cpu_configuration = "config//cpu:x86_64",
+    os_configuration = "config//os:linux",
+    use_windows_path_separators = False,
+    # applies to e.g. our build of wasm-bindgen. we want build-time executables to be fast
+    exe_configs = [
+        "oss//build/ainc/mode:release",
+        "oss//build/ainc/python/constraints:none",
+    ],
+    visibility = ["PUBLIC"],
+)
+
+# Simple platform rule. Not an execution platform!
+platform(
+    name = "wasm32",
+    constraint_values = [
+        "config//cpu/constraints:cpu[wasm32]",
+        "config//os/constraints:os[none]",
+    ],
+    visibility = ["PUBLIC"],
+)
+
+# wasm32 in release mode, for browser files a native target ships, such as golf-live's live page.
+platform(
+    name = "wasm32-release",
+    constraint_values = [
+        "config//cpu/constraints:cpu[wasm32]",
+        "config//os/constraints:os[none]",
+        "oss//build/ainc/mode/constraints:release",
+    ],
+    visibility = ["PUBLIC"],
+)
+
+platform(
+    name = "windows-x86_64-msvc",
+    constraint_values = [
+        "config//os/constraints:windows",
+        "config//cpu/constraints:x86_64",
+        "config//abi/constraints:msvc",
+    ],
+    visibility = ["PUBLIC"],
+)
+
+# host (can't alias this to prelude//platforms:default, as it's invisible from
+# the platforms cell)
+execution_platform(
+    name = "host",
+    cpu_configuration = host_configuration.cpu,
+    os_configuration = host_configuration.os,
+    # the configs set for `--target-platforms oss//build/platforms:host` (none, leave em default)
+    configs = [],
+    # the configs set for an exec_dep when building with the :host execution platform
+    # e.g. wasm-bindgen should be built in release mode
+    exe_configs = [
+        "oss//build/ainc/mode:release",
+        "oss//build/ainc/python/constraints:none",
+    ],
+    use_windows_path_separators = host_info().os.is_windows,
+    visibility = ["PUBLIC"],
+)

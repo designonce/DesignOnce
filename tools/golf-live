@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Builds oss//golf_live:dist from the checkout this script is in, then runs its golf-live with the
+# given arguments. Each call builds first, so golf-live always runs the source as it is now; Buck
+# builds nothing when no source has changed.
+#   tools/golf-live build stand.model:build
+
+set -euo pipefail
+root=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
+
+if ! built=$(cd "$root" && buck2 build --console=simple oss//golf_live:dist --show-full-output 2>&1); then
+  printf '%s\n' "$built" >&2
+  echo "golf-live: building oss//golf_live:dist failed" >&2
+  exit 1
+fi
+dist=$(awk '$1 == "oss//golf_live:dist" { print $2 }' <<<"$built")
+
+# Serve editable page sources while the distribution supplies the compiled runtime.
+export GOLF_LIVE_DEV_ASSETS="${GOLF_LIVE_DEV_ASSETS:-$root/cinema_js/examples}"
+
+# Use the interpreter selected for this checkout even if a parent was itself started by Golf.
+export GOLF_LAUNCHER_PYTHON="$(command -v python3)"
+# The worker imports golf_py and golf_live_worker from python/.
+export PYTHONPATH="$dist/python${PYTHONPATH:+:$PYTHONPATH}"
+
+exec "$dist/bin/golf-live" "$@"

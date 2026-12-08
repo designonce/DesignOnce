@@ -1,0 +1,311 @@
+// Copyright (C) 2026 Admix Pty. Ltd.
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { bodyChanges, changedFaces } from '../../src/kernel/changes.ts';
+import { snapshot } from '../../src/kernel/golf-types.ts';
+import { KernelHost } from '../../src/kernel/host.ts';
+import type { BodyChanges } from '../../src/kernel/mesh.ts';
+import type { KernelEvent } from '../../src/kernel/protocol.ts';
+import { PickScene, pickAt } from '../../src/render/pick.ts';
+import { golf, wireAndPoint } from './golf.ts';
+
+const filleted = () => {
+  const box = golf.Part.cuboid(10, 10, 10);
+  const edges = new golf.EdgeList();
+  edges.push(box.edges().to_array()[0]);
+  const before = snapshot(box);
+  box.fillet(edges, 1);
+  return { box: before, next: box };
+};
+
+test('the same part shown again changes nothing', () => {
+  const box = golf.Part.cuboid(10, 10, 10);
+  const result = changedFaces(box, box);
+  assert.ok(!result.whole && result.faces.size === 0);
+});
+
+test('an edit changes its own faces and the faces next to them', () => {
+  const { box, next } = filleted();
+  const result = changedFaces(box, next);
+  assert.ok(!result.whole);
+  const record = next.record();
+  for (const id of [...(record?.made() ?? []), ...(record?.changed() ?? [])]) {
+    if (id.startsWith('Face')) {
+      assert.ok(result.faces.has(id), id);
+    }
+  }
+  // golf gives a changed face a new id, and an untouched face keeps its own.
+  const before = new Set(
+    box
+      .faces()
+      .to_array()
+      .map((f) => f.id()),
+  );
+  const changed = record?.changed().filter((id) => id.startsWith('Face')) ?? [];
+  assert.ok(changed.length > 0 && changed.every((id) => !before.has(id)));
+  const kept = next
+    .faces()
+    .to_array()
+    .filter((f) => before.has(f.id()));
+  assert.ok(kept.length > 0 && kept.every((f) => !result.whole && !result.removed.has(f.id())));
+});
+
+test('a rebuilt part is replaced whole and a rigid move keeps all local mesh records', () => {
+  const a = golf.Part.cuboid(80, 60, 10);
+  assert.equal(changedFaces(a, golf.Part.cuboid(80, 60, 12)).whole, true);
+  assert.equal(changedFaces(a, a.fork()).whole, true);
+  const colourBranch = a.fork();
+  const original = snapshot(colourBranch);
+  colourBranch.set_colour([1, 0, 0]);
+  assert.equal(changedFaces(original, colourBranch).whole, true);
+  const beforeMove = snapshot(a);
+  a.move_by(golf.Location.translation(1, 0, 0));
+  assert.deepEqual(changedFaces(beforeMove, a), {
+    whole: false,
+    faces: new Set(),
+    edges: new Set(),
+    removed: new Set(),
+  });
+  assert.equal(changedFaces(undefined, a).whole, true);
+});
+
+test('the kernel sends the tree, then the changed faces of a part shown again', async () => {
+  const { box, next } = filleted();
+  const host = new KernelHost(golf, 'page');
+  const events: KernelEvent[] = [];
+  host.emit = (event) => events.push(event);
+  const show = (id: number, part: typeof box) =>
+    host.handle({ v: 1, id, kind: 'show', payload: { model: 'm', name: 'p', part } });
+  await show(1, box);
+  await show(2, next);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(
+    events.map((e) => e.kind),
+    ['tree', 'changes', 'tree', 'changes'],
+  );
+  const bodies = events.filter((e) => e.kind === 'changes').map((e) => e.payload as BodyChanges);
+  assert.ok(bodies[0].whole && bodies[0].faces.length === 6);
+  assert.ok(!bodies[1].whole && bodies[1].faces.length > 0);
+});
+
+test('recolouring and clearing a face sends just its unchanged id', () => {
+  const part = golf.Part.cuboid(2, 3, 4);
+  const face = part.faces().to_array()[0];
+  for (const colour of [[1, 0, 0], undefined]) {
+    const before = snapshot(part);
+    part.set_face_colour(face, colour);
+    assert.deepEqual(changedFaces(before, part), {
+      whole: false,
+      faces: new Set([face.id()]),
+      edges: new Set(),
+      removed: new Set(),
+    });
+    before.free();
+  }
+});
+
+test('editing a free edge and a point updates the draw, picks and bounds beside a kept box', () => {
+  const solid = golf.Part.cuboid(1, 1, 1);
+  const list = <T>(items: T[]) => ({ to_array: () => items });
+  const empty = () => list([]);
+  const revision = (version: number, x?: number): typeof solid => {
+    const edge = {
+      id: () => `Edge(40v${version})`,
+      kind: () => 0,
+      length: () => 2,
+      radius: () => undefined,
+      faces: empty,
+      vertices: empty,
+      point_at: (_: unknown, t: number) => [x, 2 * t, 0],
+    };
+    const point = {
+      id: () => `Vertex(50v${version})`,
+      edges: empty,
+      point: () => [(x ?? 0) + 5, 0, 0],
+    };
+    return Object.assign(Object.create(solid), {
+      part_key: () => `1v${version}`,
+      edges: () => list([...solid.edges().to_array(), ...(x === undefined ? [] : [edge])]),
+      vertices: () => list([...solid.vertices().to_array(), ...(x === undefined ? [] : [point])]),
+    });
+  };
+  const scene = new PickScene();
+  const hit = (x: number, y: number) =>
+    pickAt(
+      scene,
+      {
+        direction: [0, 0, -1],
+        up: [0, 1, 0],
+        target: [x, y, 0],
+        height: 2,
+      },
+      50,
+      50,
+      { left: 0, top: 0, width: 100, height: 100 },
+    ).map((h) => h.id);
+  let previous: typeof solid | undefined;
+  for (const [v, x] of [
+    [1, 10],
+    [3, 20],
+    [5, undefined],
+  ] as const) {
+    const next = revision(v, x);
+    const draw = bodyChanges('m', 'box', previous, next, 0.1, 15);
+    assert.ok(draw);
+    assert.equal(draw.faces.length, previous ? 0 : 6);
+    scene.updateBody(draw);
+    scene.setInstances('m', 'box', [
+      { path: '/0', matrix: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1] },
+    ]);
+    if (x !== undefined) {
+      assert.equal(draw.bounds.max[0], x + 5);
+      assert.ok(draw.edges.some((e) => e.free && e.id === `Edge(40v${v})`));
+      assert.ok(hit(x, 1).includes(`Edge(40v${v})`));
+      assert.ok(hit(x + 5, 0).includes(`Vertex(50v${v})`));
+    } else {
+      assert.ok(draw.bounds.max[0] <= 1);
+    }
+    if (previous) {
+      const oldX = v === 3 ? 10 : 20;
+      assert.deepEqual(hit(oldX, 1), []);
+      assert.deepEqual(hit(oldX + 5, 0), []);
+    }
+    previous = next;
+  }
+});
+
+test('moving one of two bodies updates both live occurrences without a mesh payload', async () => {
+  const solids = new golf.PartList();
+  solids.push(golf.Part.cuboid(2, 2, 2));
+  solids.push(golf.Part.cuboid(2, 2, 2, golf.Location.translation(20, 0, 0)));
+  const part = golf.Part.union(solids);
+  const host = new KernelHost(golf, 'page');
+  const events: KernelEvent[] = [];
+  host.emit = (e) => events.push(e);
+  const show = (id: number) =>
+    host.handle({
+      v: 1,
+      kind: 'show',
+      id,
+      payload: {
+        model: 'm',
+        name: 'pair',
+        part,
+        options: { at: [golf.Location.IDENTITY, golf.Location.translation(0, 10, 0)] },
+      },
+    });
+  const first = await show(1);
+  assert.deepEqual((first.payload as { effect: { added: string[] } }).effect.added, [
+    '/0',
+    '/0/0',
+    '/0/0/0',
+    '/0/0/1',
+    '/0/1',
+    '/0/1/0',
+    '/0/1/1',
+  ]);
+  assert.equal(host.model('m')?.instance('/0/0'), undefined);
+  const keys = host
+    .model('m')
+    ?.definition('pair')
+    ?.bodies?.map((b) => b.part.part_key());
+  assert.equal(keys?.length, 2);
+  assert.equal(keys?.[0], keys?.[1], 'both meshes read the same local part');
+  const leaves = () =>
+    host
+      .treeOf('m')
+      .nodes.filter((n) => n.kind === 'instance')
+      .map((n) => {
+        assert.ok(n.part && n.location);
+        return { path: n.path, part: n.part, location: n.location };
+      });
+  const before = leaves();
+  assert.equal(before.length, 4);
+  const changes = events.filter((e) => e.kind === 'changes');
+  assert.equal(changes.length, 2);
+  const picks = new PickScene();
+  for (const event of changes) picks.updateBody(event.payload as BodyChanges);
+  const place = () => {
+    for (const name of new Set(leaves().map((n) => n.part))) {
+      picks.setInstances(
+        'm',
+        name,
+        leaves()
+          .filter((n) => n.part === name)
+          .map((n) => ({ path: n.path, matrix: n.location })),
+      );
+    }
+  };
+  const hit = (x: number, y: number) =>
+    pickAt(picks, { direction: [0, 0, -1], up: [0, 1, 0], target: [x, y, 0], height: 4 }, 50, 50, {
+      left: 0,
+      top: 0,
+      width: 100,
+      height: 100,
+    }).map((h) => h.instance);
+  place();
+  assert.ok(hit(0, 0).includes(before[0].path));
+  part.bodies()[0].move_by(part, golf.Location.translation(7, 0, 0));
+  events.length = 0;
+  const again = await show(2);
+  assert.deepEqual(
+    (again.payload as { effect: { replaced: string[] } }).effect.replaced,
+    before.map((leaf) => leaf.path),
+  );
+  assert.deepEqual(
+    host
+      .model('m')
+      ?.definition('pair')
+      ?.bodies?.map((b) => b.part.part_key()),
+    keys,
+  );
+  assert.deepEqual(
+    events.map((e) => e.kind),
+    ['tree'],
+  );
+  assert.deepEqual(
+    leaves().map((n, i) => n.location[12] - before[i].location[12]),
+    [7, 0, 7, 0],
+  );
+  place();
+  assert.deepEqual(hit(0, 0), []);
+  assert.ok(hit(7, 0).includes(before[0].path));
+  assert.ok(hit(7, 10).includes(before[2].path));
+  assert.ok(hit(20, 0).includes(before[1].path));
+  host.close();
+});
+
+test('moving a live wire or isolated point sends only its new placement', async () => {
+  const group = new golf.Group('').with_part(wireAndPoint(0, [1, 0, 0]));
+  const bytes = golf.export_transfer(group, 0.1, 15);
+  // Each leaf of the file is a part of its own: the cube, the wire and the point.
+  const parts = golf
+    .import_transfer(bytes)
+    .fork_parts()
+    .filter((part) => part.num_wireframes() > 0);
+  assert.equal(parts.length, 2);
+  for (const part of parts) {
+    const host = new KernelHost(golf, 'page');
+    const events: KernelEvent[] = [];
+    host.emit = (event) => events.push(event);
+    const show = (id: number) =>
+      host.handle({
+        v: 1,
+        id,
+        kind: 'show',
+        payload: { model: 'm', name: 'body', part },
+      });
+    await show(1);
+    assert.ok(events.some((e) => e.kind === 'changes'));
+    part.move_by(golf.Location.translation(5, 0, 0));
+    events.length = 0;
+    await show(2);
+    assert.deepEqual(
+      events.map((e) => e.kind),
+      ['tree'],
+    );
+    host.close();
+  }
+});

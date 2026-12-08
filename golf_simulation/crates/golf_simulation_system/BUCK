@@ -1,0 +1,42 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+load("@oss//build/ainc/build_defs:rust_library.bzl", "rust_library")
+
+rust_library(
+    name = "golf_simulation_system",
+    description = "A compiled, unit-checked system model run natively: signals, states, clocks, events and a lumped physical network.",
+    cargo_publish = True,
+    cargo_keywords = ["simulation", "system-model", "units"],
+    cargo_categories = ["simulation", "science"],
+    # golf_simulation's crates have their own version, not golf's.
+    cargo_version = "0.1.0",
+    tests = [
+        "units",
+        "compile",
+        "integrators",
+        "discrete",
+        "events",
+        "run_state",
+        "monitors",
+        "network",
+        "operating_point",
+        "mechanisms",
+        "domains",
+        "export",
+    ],
+    examples = ["bench_axis", "compact_recording"],
+    srcs = glob(["src/**/*.rs"]),
+    doctests = True,
+    doc_link_style = "static",
+    edition = "2024",
+    deps = [
+        "third_party//rust:blake3",
+        "third_party//rust:itertools",
+        "third_party//rust:serde",
+        "third_party//rust:serde_jcs",
+        "third_party//rust:serde_json",
+        "third_party//rust:thiserror",
+    ],
+    visibility = ["PUBLIC"],
+)

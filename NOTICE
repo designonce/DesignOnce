@@ -1,0 +1,35 @@
+golf
+Copyright 2026 Admix Pty. Ltd.
+
+This product includes software developed by Admix Pty. Ltd.
+
+Third-party material in this repository
+
+- boolmesh (https://github.com/komietty/boolmesh), copyright Saki Komikado, under the Mozilla Public
+  License 2.0. The build downloads it from https://github.com/tom-ainc/boolmesh, at the commit
+  Cargo.toml names: boolmesh 0.2.3 with the changes of https://github.com/komietty/boolmesh/pull/21.
+- gauss-quad (https://github.com/domidre/gauss-quad), copyright Dominique Dresen and Johanna
+  Sörngård, under MIT OR Apache-2.0: the Bogaert algorithm and its tables in
+  golf/crates/golf_spaces/src/quadrature/bogaert.rs and bogaert/data.rs, with changes.
+- rustdoc's style sheet and ayu theme from the Rust project (https://github.com/rust-lang/rust),
+  copyright The Rust Project Developers, under MIT OR Apache-2.0: build/ainc/toolchains/fake.css,
+  ainc-dark.css and ainc-light.css, with changes. The ayu theme is by Dempfi
+  (https://github.com/dempfi/ayu).
+- NativeLink (https://github.com/TraceMachina/nativelink), copyright The NativeLink Authors, under
+  the Apache License 2.0: nix/llvmStdenv.nix is adapted from its stdenv.nix, with changes.
+- The Buck2 prelude (https://github.com/facebook/buck2), copyright Meta Platforms, Inc., under
+  MIT OR Apache-2.0, with changes: build/prelude, with its licence files, and build/shim. Parts of
+  build/ainc/toolchains/cxx.bzl and build/platforms/defs.bzl come from it.
+- three.js (https://threejs.org), copyright three.js authors, under the MIT licence. Cinema JS
+  bundles it into cinema.js and ships its licence as LICENSE-three.txt.
+- Bevy (https://bevyengine.org), copyright Bevy Contributors, under MIT OR Apache-2.0: the grid
+  shader in cinema_js/src/render/grid.ts is adapted from bevy_dev_tools.
+- skill-creator from Anthropic (https://github.com/anthropics/skills), under the Apache License
+  2.0: golf_live/crates/golf_guidance/evals/plugin_triggers.py is adapted from its run_eval.py.
+- The third-party Rust crates in third_party/ and the crates the build downloads keep their own
+  licences.
+
+Trademarks
+
+Parasolid and Siemens are trademarks of Siemens. SolidWorks is a trademark of Dassault Systèmes.
+Other product names belong to their owners. golf is not affiliated with or endorsed by any of them.

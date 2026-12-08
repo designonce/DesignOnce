@@ -1,0 +1,8 @@
+# Copyright (C) 2023 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# .mdformat.toml
+#
+end_of_line = "lf" # possible values: {"lf", "crlf", "keep"}
+number = true      # possible values: {false, true}
+wrap = 100         # possible values: {"keep", "no", INTEGER}

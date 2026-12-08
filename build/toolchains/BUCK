@@ -1,0 +1,26 @@
+# Copyright (C) 2023 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# The toolchains cell, in both repos. The toolchains are defined in oss//build/ainc/toolchains.
+
+load(
+    "@oss//build/ainc/toolchains:toolchains.bzl",
+    "cxx_toolchain",
+    "genrule_toolchain",
+    "oci_toolchains",
+    "python_toolchains",
+    "rust_toolchain",
+    "test_toolchains",
+)
+
+rust_toolchain()
+
+cxx_toolchain()
+
+genrule_toolchain()
+
+oci_toolchains()
+
+python_toolchains()
+
+test_toolchains()

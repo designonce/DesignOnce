@@ -1,0 +1,4 @@
+# zbus and zvariant derives find the crate path to use (zvariant or zbus::zvariant) from
+# CARGO_MANIFEST_DIR/Cargo.toml, through proc-macro-crate.
+cargo_env = true
+extra_srcs = ["Cargo.toml"]

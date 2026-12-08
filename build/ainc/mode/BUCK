@@ -1,0 +1,26 @@
+# Copyright (C) 2023 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+config_setting(
+    name = "debug",
+    constraint_values = [
+        "oss//build/ainc/mode/constraints:debug",
+    ],
+    visibility = ["PUBLIC"],
+)
+
+config_setting(
+    name = "release",
+    constraint_values = [
+        "oss//build/ainc/mode/constraints:release",
+    ],
+    visibility = ["PUBLIC"],
+)
+
+config_setting(
+    name = "test",
+    constraint_values = [
+        "oss//build/ainc/mode/constraints:test",
+    ],
+    visibility = ["PUBLIC"],
+)

@@ -1,0 +1,58 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+load("@oss//build/ainc/build_defs:rust_library.bzl", "rust_binary", "rust_library", "rust_test")
+
+rust_library(
+    name = "golf_visibility",
+    description = "Finds which regions of a part's faces can be seen from a direction, for the golf CAD kernel.",
+    cargo_publish = True,
+    cargo_keywords = ["cad", "visibility", "geometry", "mesh"],
+    cargo_categories = ["graphics"],
+    clippy_configuration = "oss//golf:clippy",
+    srcs = glob(["src/**/*.rs"]),
+    edition = "2024",
+    rustc_flags = ["-Funsafe_code"],
+    deps = [
+        "oss//golf/crates/golf_core:golf_core",
+        "oss//golf/crates/golf_bvh:golf_bvh",
+        "oss//golf/crates/golf_spaces:golf_spaces",
+        "third_party//rust:rayon",
+        "third_party//rust:thiserror",
+    ],
+    bin_deps = [
+        "oss//golf/crates/golf_facets:golf_facets",
+        "oss//golf/crates/golf_ops:golf_ops",
+        "oss//golf/crates/golf_sketch:golf_sketch",
+    ],
+    example_deps = [
+        "oss//golf/crates/golf_step_io:golf_step_io",
+        "oss//golf/crates/golf_test_data:golf_test_data",
+    ],
+    tests = ["contract"],
+    visibility = ["oss//golf/..."],
+)
+
+rust_binary(
+    name = "example-rays-bin",
+    clippy_configuration = "oss//golf:clippy",
+    srcs = ["examples/rays.rs"],
+    crate_root = "examples/rays.rs",
+    edition = "2024",
+    rustc_flags = ["-Funsafe_code"],
+    deps = [
+        ":golf_visibility",
+        "oss//golf/crates/golf_core:golf_core",
+        "oss//golf/crates/golf_spaces:golf_spaces",
+        "oss//golf/crates/golf_step_io:golf_step_io",
+        "oss//golf/crates/golf_test_data:golf_test_data",
+    ],
+    gen_cargo = False,
+    unittest = False,
+)
+
+command_alias(
+    name = "example-rays",
+    exe = ":example-rays-bin",
+    env = {"GOLF_TEST_DATA_DIR": "$(location oss//golf/crates/golf_test_data:data)"},
+)

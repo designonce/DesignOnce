@@ -1,0 +1,24 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Project artifacts and the worker pipe protocol against the built golf_py.
+sh_test(
+    name = "test-worker",
+    test = "check.sh",
+    args = [
+        "python3",
+        "$(location oss//bindings/python/golf_py:golf_py-linux)",
+    ],
+    resources = glob([
+        "golf_live_worker/**/*.py",
+        "golf_live_worker/protocol_version.txt",
+        "tests/**/*.py",
+    ]),
+)
+
+# The worker package, for tests that start it.
+filegroup(
+    name = "sources",
+    srcs = glob(["golf_live_worker/**/*.py", "golf_live_worker/protocol_version.txt"]),
+    visibility = ["oss//golf_live/..."],
+)

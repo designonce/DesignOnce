@@ -1,0 +1,58 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+load("@oss//build/ainc/build_defs:rust_library.bzl", "rust_library", "rust_test")
+
+rust_library(
+    name = "golf_step_io",
+    description = "Reads STEP files into golf CAD kernel parts and assemblies, and writes them back.",
+    cargo_publish = True,
+    cargo_keywords = ["step", "cad", "brep", "iso-10303"],
+    cargo_categories = ["parser-implementations", "graphics"],
+    doctests = True,
+    doc_link_style = "static",
+    clippy_configuration = "oss//golf:clippy",
+    srcs = glob(["src/**/*.rs"]),
+    edition = "2024",
+    rustc_flags = ["-Funsafe_code"],
+    deps = [
+        "oss//golf/crates/golf_core:golf_core",
+        "oss//golf/crates/golf_facets:golf_facets",
+        "oss//golf/crates/golf_spaces:golf_spaces",
+        "oss//golf/crates/golf_step:golf_step",
+        "oss//golf/crates/golf_surfacing:golf_surfacing",
+        "third_party//rust:itertools",
+        "third_party//rust:rayon",
+        "third_party//rust:thiserror",
+    ],
+    bin_deps = [
+        "oss//golf/crates/golf_ops:golf_ops",
+        "oss//golf/crates/golf_sketch:golf_sketch",
+        "oss//golf/crates/golf_test_data:golf_test_data",
+        "third_party//rust:glam",
+    ],
+    examples = ["read_step"],
+    tests = ["swept"],
+    visibility = ["oss//golf/..."],
+)
+
+rust_test(
+    name = "test-contract",
+    clippy_configuration = "oss//golf:clippy",
+    srcs = ["tests/contract.rs"],
+    crate_root = "tests/contract.rs",
+    edition = "2024",
+    rustc_flags = ["-Funsafe_code"],
+    deps = [
+        ":golf_step_io",
+        "oss//golf/crates/golf_core:golf_core",
+        "oss//golf/crates/golf_facets:golf_facets",
+        "oss//golf/crates/golf_ops:golf_ops",
+        "oss//golf/crates/golf_sketch:golf_sketch",
+        "oss//golf/crates/golf_spaces:golf_spaces",
+        "oss//golf/crates/golf_step:golf_step",
+        "oss//golf/crates/golf_test_data:golf_test_data",
+        "third_party//rust:glam",
+    ],
+    run_env = {"GOLF_TEST_DATA_DIR": "$(location oss//golf/crates/golf_test_data:data)"},
+)

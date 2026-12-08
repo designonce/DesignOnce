@@ -1,0 +1,195 @@
+<!-- body is a flex-row container, so  -->
+<div style="flex-grow: 1">
+  <style>
+    html {
+      --topbar-height: 24px;
+    }
+    img.rust-logo {
+      display: none;
+    }
+    .rustdoc {
+      max-width: 100vw;
+    }
+    .topbar {
+      font-family: "Source Code Pro", monospace;
+      background: #03453c;
+      border-bottom: 1px solid #0bd25954;
+      font-size: 90%;
+      /* Stick to the top bar */
+      position: sticky;
+      top: 0;
+      z-index: 2000;
+    }
+    .topbar-staticheight {
+      height: var(--topbar-height);
+      align-items: center;
+    }
+    .topbar-row {
+      display: flex;
+      gap: 24px;
+      padding: 0px 24px;
+    }
+    .sidebar {
+      top: var(--topbar-height);
+      height: calc(100vh - var(--topbar-height)) !important;
+    }
+    .mobile-topbar {
+      top: var(--topbar-height);
+    }
+
+    :target {
+      scroll-margin-top: var(--topbar-height);
+    }
+    @media (max-width: 700px) {
+      :target {
+        scroll-margin-top: calc(var(--topbar-height) + 45px);
+      }
+    }
+
+    #buck-target {
+      text-overflow: ellipsis;
+    }
+
+    #info-row {
+      max-height: 200px;
+      overflow-y: auto;
+      border-top: 1px solid #0b221f;
+      padding: 0px 24px;
+      background: #07312c;
+    }
+    #info-row > ul {
+      padding-top: 1em;
+      padding-bottom: 1em;
+    }
+  </style>
+  <nav class="topbar topbar-row-sticky">
+    <div class="topbar-row topbar-staticheight">
+      <a href="/" style="color: #72d8bf">root//</a>
+      &#8203;&mdash;&#8203;
+      <span>
+        <span id="buck-target"></span>
+        <a id="buck-target-copy" href="#" title="copy to clipboard">
+          <svg
+            xmlns="http://www.w3.org/2000/svg"
+            viewBox="0 0 16 16"
+            fill="currentColor"
+            class="size-4"
+            style="height: 1em; width: 1em; margin-bottom: -2px"
+          >
+            <path
+              fill-rule="evenodd"
+              d="M11.986 3H12a2 2 0 0 1 2 2v6a2 2 0 0 1-1.5 1.937v-2.523a2.5 2.5 0 0 0-.732-1.768L8.354 5.232A2.5 2.5 0 0 0 6.586 4.5H4.063A2 2 0 0 1 6 3h.014A2.25 2.25 0 0 1 8.25 1h1.5a2.25 2.25 0 0 1 2.236 2ZM10.5 4v-.75a.75.75 0 0 0-.75-.75h-1.5a.75.75 0 0 0-.75.75V4h3Z"
+              clip-rule="evenodd"
+            />
+            <path
+              d="M3 6a1 1 0 0 0-1 1v7a1 1 0 0 0 1 1h7a1 1 0 0 0 1-1v-3.586a1 1 0 0 0-.293-.707L7.293 6.293A1 1 0 0 0 6.586 6H3Z"
+            />
+          </svg>
+          <span id="buck-target-copied" style="display: none">(copied)</span>
+        </a>
+      </span>
+      <span>
+        <a id="buck-deps" href="#" title="Show dependencies">
+          show info
+        </a>
+      </span>
+    </div>
+    <div id="info-row" style="display: none">
+    </div>
+  </nav>
+
+  <script type="module">
+    const rootPath = getVar("root-path");
+    const path = window.location.pathname;
+    let segments = path
+      .split("/")
+      // technically "blah.html" is a valid target name.
+      // but we probably wouldn't call a rust target that.
+      .filter((x) => x !== "" && !x.endsWith(".html"));
+    let count = 0;
+    let rptrim = rootPath;
+    while (rptrim.indexOf("../") === 0) {
+      count++;
+      rptrim = rptrim.slice(3);
+    }
+    let rem = segments.splice(segments.length - count, count);
+    let targetName = rem[0];
+    console.debug(segments, rem);
+
+    let pkg = "//" + segments.join("/");
+    let fullTarget = pkg + ":" + targetName;
+
+    let span = document.getElementById("buck-target");
+    span.innerText = fullTarget;
+
+    let anchor = document.getElementById("buck-target-copy");
+    let copied = document.getElementById("buck-target-copied");
+
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+    anchor.onclick = async (event) => {
+      event.preventDefault();
+      try {
+        await navigator.clipboard.writeText(fullTarget);
+        copied.style.display = "inline";
+        await sleep(3000);
+        copied.style.display = "none";
+      } catch (err) {
+        console.error("Failed to copy: ", err);
+      }
+    };
+
+    let adeps_open = false;
+    let adeps = document.getElementById("buck-deps");
+    let info_row = document.getElementById("info-row");
+    let rendered_once = false;
+    adeps.onclick = async (event) => {
+        event.preventDefault();
+        if (!rendered_once) {
+            rendered_once = true;
+            let buck2_info = window.buck2_info || {};
+            let buck2_deps = buck2_info.deps || [];
+            let buck2_features = buck2_info.features || [];
+            let row = document.createElement("div");
+            row.classList.add("topbar-row");
+
+            let div = document.createElement("div");
+            div.appendChild(document.createTextNode("Dependencies:"));
+            let ul = document.createElement("ul");
+            for (let label of buck2_deps) {
+                let li = document.createElement("li");
+                if (label.indexOf("root//") === 0) {
+                    label = label.slice(4);
+                }
+                li.innerText = label;
+                ul.appendChild(li);
+            }
+            div.appendChild(ul);
+            row.appendChild(div);
+
+            div = document.createElement("div");
+            div.appendChild(document.createTextNode("Enabled features:"));
+            ul = document.createElement("ul");
+            for (let feat of buck2_features) {
+                let li = document.createElement("li");
+                li.innerText = feat;
+                ul.appendChild(li);
+            }
+            div.appendChild(ul);
+            row.appendChild(div);
+
+            info_row.appendChild(row);
+        }
+        adeps_open = !adeps_open;
+        if (adeps_open) {
+            adeps.innerText = "hide info";
+            info_row.style.display = null;
+        } else {
+            adeps.innerText = "show info";
+            info_row.style.display = "none";
+        }
+    };
+  </script>
+
+  <div class="rustdoc">
+    <!-- Do not let prettier auto-add closing tags here. -->

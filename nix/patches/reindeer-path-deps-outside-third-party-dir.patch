@@ -1,0 +1,19 @@
+diff --git a/src/buckify.rs b/src/buckify.rs
+index 779c2002..7dcc8610 100644
+--- a/src/buckify.rs
++++ b/src/buckify.rs
+@@ -299,8 +299,13 @@ fn generate_rules<'scope, 'env>(
+         let will_use_rules = {
+             let is_private_root_pkg =
+                 context.index.is_root_package(pkg) && !context.index.is_public_package(pkg);
++            // A path dependency outside the third party directory (a crate in another Cargo
++            // workspace, with its own BUCK files) is treated as a workspace member: the generated
++            // BUCK file could not refer to its sources anyway.
+             let is_ignored_workspace_package = !context.config.include_workspace_members
+-                && context.index.is_workspace_package(pkg);
++                && (context.index.is_workspace_package(pkg)
++                    || (matches!(pkg.source, Source::Local)
++                        && !pkg.manifest_dir().starts_with(&context.paths.third_party_dir)));
+             !is_private_root_pkg && !is_ignored_workspace_package
+         };
+ 

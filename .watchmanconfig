@@ -1,0 +1,13 @@
+{
+  "ignore_dirs": [
+    "buck-out",
+    ".claude/worktrees",
+    ".git",
+    ".jj",
+    "target",
+    "tmp",
+    ".cache",
+    ".direnv",
+    ".ruff_cache"
+  ]
+}

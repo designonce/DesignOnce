@@ -1,0 +1,1330 @@
+// Copyright (C) 2026 Admix Pty. Ltd.
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// biome-ignore-all lint/suspicious/noExplicitAny: the tests fake browser globals (EventSource, claude) and reach a private poll.
+
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { test } from 'node:test';
+import { openFeed, UnavailableSiteAsset } from '../../examples/golf-feed.js';
+
+const version = {
+  version: 2,
+  label: 'Bracket',
+  status: 'ok',
+  parameters: { width: { from: 2, to: 3 } },
+  parts: [{ name: 'plate', volume: { from: 4, to: 5 }, size: { from: [1, 2, 3], to: [2, 2, 3] } }],
+  diff: { added: 2, removed: 1, common: 3, net: 1 },
+};
+const thread = { id: 1, message: 'Built a bracket', activity: [], questions: [] };
+const record = (id: number, type: string, data: object) => ({ id, schema: 1, type, data });
+const records = [
+  record(1, 'state_changed', { threads: [], current_version: null }),
+  record(2, 'thread_opened', thread),
+  record(3, 'version_changed', version),
+  record(4, 'content_posted', { name: 'findings', version: 2, value: { text: 'Fits' } }),
+];
+const json = (value: object) =>
+  new Response(JSON.stringify(value), { headers: { 'Content-Type': 'application/json' } });
+const sha = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
+const wait = async (predicate: () => boolean) => {
+  for (let i = 0; i < 50 && !predicate(); i++)
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.ok(predicate(), 'feed did not update');
+};
+
+// The Site's event cursor is separate from the golf progress id; artifact document ids are strings.
+test('feed_gives_same_state_on_three_hosts and feed_applies_posts', async () => {
+  const oldFetch = globalThis.fetch;
+  const oldEventSource = (globalThis as any).EventSource;
+  const oldClaude = (globalThis as any).claude;
+  let stream: any, notify: any;
+  const docs = [
+    {
+      id: 'send-1',
+      data: () =>
+        Object.freeze({
+          generation: 'run',
+          order: '001',
+          records: records.map((r) =>
+            Object.freeze({
+              ...r,
+              id: `run:p:${r.id}`,
+              data: Object.freeze({ ...r.data, progress_id: r.id }),
+            }),
+          ),
+        }),
+    },
+  ];
+  try {
+    (globalThis as any).EventSource = class {
+      static OPEN = 1;
+      onopen?: () => void;
+      listeners = new Map();
+      constructor(_url: string) {
+        stream = this;
+      }
+      addEventListener(name: string, fn: (event: any) => void) {
+        this.listeners.set(name, fn);
+      }
+      close() {}
+    };
+    (globalThis as any).claude = {
+      use: async () => ({
+        collection: () => ({
+          orderBy: () => ({
+            onSnapshot: (fn: any) => {
+              notify = fn;
+              return () => {};
+            },
+          }),
+        }),
+      }),
+    };
+    globalThis.fetch = async (input) => {
+      const url = String(input);
+      if (url.endsWith('/state'))
+        return json({ threads: [], progress_id: 0, current_version: null });
+      if (url.endsWith('/api/events?from=latest_snapshot'))
+        return json({
+          events: records.map((r, i) => ({ ...r, id: `run:p:${r.id}`, cursor: i + 1 })),
+          has_more: false,
+        });
+      if (url.endsWith('/state.json')) return new Response('', { status: 404 });
+      throw Error(`unexpected URL ${url}`);
+    };
+    const local = await openFeed({ host: 'local', base: 'https://example.test/viewer/' });
+    const site = await openFeed({ host: 'site', base: 'https://example.test/' });
+    const artifact = await openFeed({ host: 'artifact', base: 'https://example.test/viewer/' });
+    await wait(() => Boolean(notify));
+    notify({ docs });
+    await wait(() => artifact.state.progress_id === 4 && site.state.progress_id === 4);
+    for (const feed of [local, site, artifact]) {
+      if (feed === local)
+        for (const r of records) stream.listeners.get('progress')({ data: JSON.stringify(r) });
+      assert.equal(feed.state.current_version, 2);
+      assert.deepEqual(feed.state.versions[0], version);
+      assert.equal(feed.state.threads[0].message, 'Built a bracket');
+      assert.deepEqual(feed.state.posts.get('findings:2'), { value: { text: 'Fits' }, version: 2 });
+      feed.close();
+    }
+  } finally {
+    globalThis.fetch = oldFetch;
+    (globalThis as any).EventSource = oldEventSource;
+    (globalThis as any).claude = oldClaude;
+  }
+});
+
+test('unknown_record_type_is_ignored, gap_sets_missing, and feed_applies_posts clear', async () => {
+  const oldFetch = globalThis.fetch;
+  const oldEventSource = (globalThis as any).EventSource;
+  let requests = 0,
+    stream: any;
+  try {
+    globalThis.fetch = async () => {
+      requests++;
+      return json({ threads: [], progress_id: 0 });
+    };
+    (globalThis as any).EventSource = class {
+      static OPEN = 1;
+      listeners = new Map();
+      constructor() {
+        stream = this;
+      }
+      addEventListener(name: string, fn: (event: any) => void) {
+        this.listeners.set(name, fn);
+      }
+      close() {}
+    };
+    const feed = await openFeed({ host: 'local', base: 'https://example.test/' });
+    const send = (r: object) => stream.listeners.get('progress')({ data: JSON.stringify(r) });
+    send(record(1, 'content_posted', { name: 'note', value: false }));
+    send(record(2, 'newer_record', {}));
+    assert.equal(feed.state.progress_id, 2);
+    assert.equal(requests, 1, 'unknown records do not reload the snapshot');
+    send(record(3, 'content_posted', { name: 'note', cleared: true }));
+    assert.equal(feed.state.posts.size, 0);
+    send(record(5, 'version_changed', version));
+    assert.equal(feed.status.missing, true);
+    feed.close();
+  } finally {
+    globalThis.fetch = oldFetch;
+    (globalThis as any).EventSource = oldEventSource;
+  }
+});
+
+test('a saved Site snapshot stays visible until the Worker catches up', async () => {
+  const oldFetch = globalThis.fetch;
+  let latest = false;
+  try {
+    globalThis.fetch = async (input) => {
+      const url = String(input);
+      if (url.endsWith('/state.json'))
+        return json({ threads: [{ ...thread, message: 'Saved' }], progress_id: 5 });
+      if (url.includes('/api/events?from=latest_snapshot'))
+        return json({
+          events: [
+            {
+              ...record(1, 'state_changed', { threads: [], progress_id: 1 }),
+              id: 'run:p:1',
+              cursor: 1,
+            },
+            {
+              ...record(2, 'thread_opened', { ...thread, message: 'Old' }),
+              id: 'run:p:2',
+              cursor: 2,
+            },
+          ],
+          has_more: false,
+        });
+      if (url.includes('/api/events?after=2'))
+        return json({
+          events: latest
+            ? [
+                {
+                  ...record(6, 'thread_updated', { ...thread, message: 'New' }),
+                  id: 'run:p:6',
+                  cursor: 3,
+                },
+              ]
+            : [],
+          has_more: false,
+        });
+      throw Error(`unexpected URL ${url}`);
+    };
+    const feed = await openFeed({ host: 'site', base: 'https://example.test/' });
+    assert.equal(feed.state.threads[0].message, 'Saved');
+    assert.equal(feed.status.kind, 'not-live');
+    latest = true;
+    // A missing record requires a fresh checkpoint, not a claim that the Worker is current.
+    await (feed as any).sitePoll();
+    assert.equal(feed.status.missing, true);
+    assert.equal(feed.status.kind, 'catching-up');
+    assert.equal(feed.state.threads[0].message, 'Saved');
+    feed.close();
+  } finally {
+    globalThis.fetch = oldFetch;
+  }
+});
+
+test('Site seed from a new generation replaces old state', async () => {
+  const oldFetch = globalThis.fetch;
+  let next = false;
+  try {
+    globalThis.fetch = async (input) => {
+      const url = String(input);
+      if (url.endsWith('/state.json')) return new Response('', { status: 404 });
+      if (url.includes('/api/events?from=latest_snapshot'))
+        return json({
+          events: [
+            {
+              cursor: 1,
+              id: 'old:seed:1',
+              schema: 1,
+              type: 'state_changed',
+              data: { threads: [thread], progress_id: 1 },
+            },
+          ],
+          has_more: false,
+        });
+      if (url.includes('/api/events?after=1'))
+        return json({
+          events: next
+            ? [
+                {
+                  cursor: 2,
+                  id: 'new:seed:1',
+                  schema: 1,
+                  type: 'state_changed',
+                  data: { threads: [{ ...thread, message: 'New run' }], progress_id: 1 },
+                },
+              ]
+            : [],
+          has_more: false,
+        });
+      throw Error(`unexpected URL ${url}`);
+    };
+    const feed = await openFeed({ host: 'site', base: 'https://example.test/' });
+    next = true;
+    await (feed as any).sitePoll();
+    assert.equal(feed.state.generation, 'new');
+    assert.equal(feed.state.threads.length, 1);
+    assert.equal(feed.state.threads[0].message, 'New run');
+    feed.close();
+  } finally {
+    globalThis.fetch = oldFetch;
+  }
+});
+
+test('site_subfolder_finds_endpoints', async () => {
+  const oldFetch = globalThis.fetch;
+  const urls: string[] = [];
+  try {
+    globalThis.fetch = async (input) => {
+      urls.push(String(input));
+      return json({ events: [], has_more: false });
+    };
+    const feed = await openFeed({ host: 'site', base: 'https://example.test/' });
+    await wait(() => urls.some((url) => url.includes('/api/events')));
+    assert.ok(urls.includes('https://example.test/api/events?from=latest_snapshot'));
+    assert.ok(!urls.some((url) => url.includes('/parts/review/api/')));
+    feed.close();
+  } finally {
+    globalThis.fetch = oldFetch;
+  }
+});
+
+test('feed_model_bytes_checked', async () => {
+  const oldFetch = globalThis.fetch;
+  const oldClaude = (globalThis as any).claude;
+  let notify: any;
+  const bytes = new Uint8Array([1, 2, 3]);
+  try {
+    globalThis.fetch = async () => new Response(Buffer.from(bytes).toString('base64'));
+    (globalThis as any).claude = {
+      use: async () => ({
+        collection: () => ({
+          orderBy: () => ({
+            onSnapshot: (fn: any) => {
+              notify = fn;
+              return () => {};
+            },
+          }),
+        }),
+      }),
+    };
+    const feed = await openFeed({ host: 'artifact' });
+    await wait(() => Boolean(notify));
+    const entry = { kind: 'model', version: 1, asset: 'v1', sha256: sha(bytes), bytes: 3 };
+    notify({
+      docs: [
+        {
+          id: 'one',
+          data: () =>
+            Object.freeze({
+              generation: 'a',
+              order: '001',
+              records: [
+                { id: 'a:p:1', schema: 1, type: 'blob_registered', data: Object.freeze(entry) },
+              ],
+            }),
+        },
+      ],
+    });
+    await wait(() => feed.status.kind === 'live');
+    assert.deepEqual(feed.model(1) instanceof Promise, true);
+    assert.deepEqual(await feed.model(1), bytes);
+    bytes[0] = 9;
+    await assert.rejects(feed.model(1), /SHA-256/);
+    feed.close();
+  } finally {
+    globalThis.fetch = oldFetch;
+    (globalThis as any).claude = oldClaude;
+  }
+});
+
+test('Site model checks the content-addressed blob digest', async () => {
+  const oldFetch = globalThis.fetch;
+  const bytes = new Uint8Array([1, 2, 3]);
+  const digest = sha(bytes);
+  try {
+    globalThis.fetch = async (input) =>
+      String(input).includes('/api/blobs/')
+        ? new Response(bytes)
+        : json({
+            events: [
+              {
+                cursor: 1,
+                id: 'run:seed:1',
+                schema: 1,
+                type: 'state_changed',
+                data: { threads: [], progress_id: 1, blobs: { models: { 1: digest } } },
+              },
+            ],
+            has_more: false,
+          });
+    const feed = await openFeed({ host: 'site', base: 'https://example.test/' });
+    assert.deepEqual(await feed.model(1), bytes);
+    bytes[0] = 4;
+    await assert.rejects(feed.model(1), /SHA-256/);
+    feed.close();
+  } finally {
+    globalThis.fetch = oldFetch;
+  }
+});
+
+test('Site model asset failures can be retried without another event', async () => {
+  const oldFetch = globalThis.fetch;
+  const bytes = new Uint8Array([1, 2, 3]);
+  const digest = sha(bytes);
+  let failed = true;
+  try {
+    globalThis.fetch = async (input) => {
+      if (String(input).includes('/api/blobs/')) {
+        if (failed) return new Response('', { status: 503 });
+        return new Response(bytes);
+      }
+      return json({
+        events: [
+          {
+            ...artifactRecord(1, 'state_changed', {
+              threads: [],
+              blobs: { models: { 1: digest } },
+            }),
+            cursor: 1,
+          },
+        ],
+        has_more: false,
+      });
+    };
+    const feed = await openFeed({ host: 'site', base: 'https://example.test/' });
+    try {
+      await assert.rejects(feed.model(1), UnavailableSiteAsset);
+      failed = false;
+      assert.deepEqual(await feed.model(1), bytes);
+      bytes[0] = 9;
+      await assert.rejects(feed.model(1), /SHA-256/);
+    } finally {
+      feed.close();
+    }
+  } finally {
+    globalThis.fetch = oldFetch;
+  }
+});
+
+test('signed_out_status_and_snapshot', async () => {
+  const oldFetch = globalThis.fetch;
+  const oldClaude = (globalThis as any).claude;
+  try {
+    (globalThis as any).claude = { use: async () => null };
+    globalThis.fetch = async () =>
+      json({
+        threads: [{ ...thread, title: 'Offline', activity: [{ id: 1, tool: 'run', finished: 1 }] }],
+        progress_id: 1,
+        made: 42,
+      });
+    const feed = await openFeed({ host: 'artifact', base: 'https://example.test/' });
+    assert.equal(feed.status.kind, 'signed-out');
+    assert.equal(feed.status.snapshotMadeAt, 42);
+    assert.equal(feed.state.threads[0].title, 'Offline');
+    assert.equal(feed.state.threads[0].activity.length, 1);
+    await assert.rejects(feed.model(1), /not available/);
+    feed.close();
+  } finally {
+    globalThis.fetch = oldFetch;
+    (globalThis as any).claude = oldClaude;
+  }
+});
+
+// ArtifactData returns frozen documents. No test should mutate a document between snapshots.
+const frozen = <T>(value: T): T => {
+  if (value && typeof value === 'object') {
+    for (const child of Object.values(value)) frozen(child);
+    Object.freeze(value);
+  }
+  return value;
+};
+const artifactRecord = (id: number, type: string, data: object, generation = 'g') => ({
+  id: `${generation}:p:${id}`,
+  schema: 1,
+  type,
+  data: { progress_id: id, ...data },
+});
+const artifactDoc = (order: string, entries: object[], generation = 'g') => ({
+  id: order,
+  data: () => frozen(structuredClone({ order, generation, records: entries })),
+});
+
+async function withArtifact(
+  check: (
+    feed: Awaited<ReturnType<typeof openFeed>>,
+    send: (...docs: object[]) => Promise<void>,
+    subscriptions: string[],
+  ) => Promise<void>,
+) {
+  const oldClaude = (globalThis as any).claude;
+  let notify: (snapshot: object) => void = () => {
+    throw Error('no subscription');
+  };
+  const subscriptions: string[] = [];
+  try {
+    (globalThis as any).claude = {
+      use: async (name: string) => {
+        subscriptions.push(name);
+        return {
+          collection(collection: string) {
+            subscriptions.push(collection);
+            return {
+              orderBy(field: string) {
+                subscriptions.push(field);
+                return {
+                  onSnapshot(callback: (snapshot: object) => void) {
+                    notify = callback;
+                    return () => {};
+                  },
+                };
+              },
+            };
+          },
+        };
+      },
+    };
+    const feed = await openFeed({ host: 'artifact', base: 'https://example.test/' });
+    try {
+      const send = async (...docs: object[]) => {
+        notify({ docs });
+        await (feed as any).queue;
+      };
+      await check(feed, send, subscriptions);
+    } finally {
+      feed.close();
+    }
+  } finally {
+    (globalThis as any).claude = oldClaude;
+  }
+}
+
+test('artifact records apply once, report gaps and missing updates, then replace a generation', async () => {
+  await withArtifact(async (feed, send, subscriptions) => {
+    assert.deepEqual(subscriptions, ['db', 'golf_sends', 'order']);
+    let changes = 0;
+    feed.subscribe((_, change) => {
+      if (change.type !== 'status') changes++;
+    });
+    const first = artifactDoc('1', [
+      artifactRecord(1, 'state_changed', { threads: [], current_version: null }),
+      artifactRecord(2, 'thread_opened', { id: 1, title: 'Old', activity: [], questions: [] }),
+      artifactRecord(3, 'activity_finished', { thread: 1, activity: { id: 1, finished: 1 } }),
+    ]);
+    await send(first);
+    assert.equal(feed.state.threads[0].activity.length, 1);
+    const applied = changes;
+    await send(
+      first,
+      artifactDoc('2', [
+        artifactRecord(3, 'activity_finished', { thread: 1, activity: { id: 1, finished: 1 } }),
+      ]),
+    );
+    assert.equal(changes, applied, 'a duplicate send cannot replay progress');
+    assert.equal(feed.state.threads[0].activity.length, 1);
+    const gap = artifactDoc('3', [artifactRecord(7, 'version_changed', { version: 1 })]);
+    await send(first, gap);
+    assert.equal(feed.status.missing, true);
+    const checkpoint = artifactDoc('4', [
+      artifactRecord(8, 'state_changed', { threads: [], current_version: null }),
+    ]);
+    await send(first, gap, checkpoint);
+    assert.equal(feed.status.missing, false);
+    const omitted = artifactDoc('4a', [
+      artifactRecord(9, 'record_omitted', {
+        original_type: 'note_added',
+        reason: 'too large',
+      }),
+    ]);
+    await send(first, gap, checkpoint, omitted);
+    assert.equal(feed.status.missing, true);
+    const truncated = artifactDoc('4b', [
+      artifactRecord(10, 'state_changed', { threads: [], current_version: null, truncated: true }),
+    ]);
+    await send(first, gap, checkpoint, omitted, truncated);
+    assert.equal(feed.status.missing, true);
+    await send(
+      first,
+      artifactDoc(
+        '5',
+        [
+          artifactRecord(
+            1,
+            'state_changed',
+            {
+              threads: [{ id: 1, title: 'New', activity: [], questions: [] }],
+              current_version: 1,
+            },
+            'h',
+          ),
+        ],
+        'h',
+      ),
+    );
+    assert.equal(feed.state.threads[0].title, 'New');
+    assert.equal(feed.state.progress_id, 1);
+    assert.equal(feed.status.missing, false);
+    assert.equal((feed as any).previous, true);
+  });
+});
+
+test('a late frozen checkpoint is replayed before later artifact progress', async () => {
+  await withArtifact(async (feed, send) => {
+    const later = artifactDoc('2', [
+      artifactRecord(3, 'thread_opened', {
+        id: 2,
+        title: 'New',
+        activity: [],
+        questions: [],
+      }),
+    ]);
+    await send(later);
+    assert.equal(feed.status.missing, true);
+    const checkpoint = artifactDoc('1', [
+      artifactRecord(2, 'state_changed', {
+        threads: [{ id: 1, title: 'Old', activity: [], questions: [] }],
+        current_version: null,
+      }),
+    ]);
+    await send(later, checkpoint);
+    assert.deepEqual(
+      feed.state.threads.map((item: any) => item.title),
+      ['Old', 'New'],
+    );
+    assert.equal(feed.state.progress_id, 3);
+    assert.equal(feed.status.missing, false);
+  });
+});
+
+test('a late frozen thread opening replays an earlier rejected activity only once', async () => {
+  await withArtifact(async (feed, send) => {
+    const activity = artifactDoc('2', [
+      artifactRecord(2, 'activity_finished', {
+        thread: 1,
+        activity: { id: 5, finished: 1 },
+      }),
+    ]);
+    await send(activity);
+    const thread = artifactDoc('1', [
+      artifactRecord(1, 'thread_opened', {
+        id: 1,
+        title: 'Ready',
+        activity: [],
+        questions: [],
+      }),
+    ]);
+    await send(activity, thread);
+    assert.equal(feed.state.threads[0].activity[0].id, 5);
+    let changes = 0;
+    feed.subscribe(() => changes++);
+    await send(activity, thread);
+    assert.equal(changes, 1, 'unchanged snapshots only notify status, not progress');
+    assert.equal(feed.state.threads[0].activity.length, 1);
+  });
+});
+
+test('a corrected frozen asset retries without replaying progress', async () => {
+  await withArtifact(async (feed, send) => {
+    const entries = (asset: string) => [
+      artifactRecord(1, 'thread_opened', { id: 1, title: 'Once', activity: [], questions: [] }),
+      artifactRecord(2, 'blob_registered', { kind: 'model', version: 3, asset }),
+    ];
+    await send(artifactDoc('1', entries('@upload:0')));
+    let progress = 0;
+    const retried: number[] = [];
+    feed.subscribe((_, change) => {
+      if (change.type === 'thread_opened') progress++;
+      if (change.type === 'blob_registered') retried.push(change.data.version);
+    });
+    await send(artifactDoc('1', entries('asset-3')));
+    assert.equal((feed as any).blobs.models.get('3').asset, 'asset-3');
+    assert.deepEqual(retried, [3]);
+    assert.equal(progress, 0);
+    assert.equal(feed.state.threads.length, 1);
+  });
+});
+
+test('artifact assets reject placeholders, bad checksums and wrong bytes', async () => {
+  const oldFetch = globalThis.fetch;
+  const bytes = new Uint8Array([1, 2, 3, 4]);
+  const urls: string[] = [];
+  try {
+    globalThis.fetch = async (url) => {
+      urls.push(String(url));
+      return new Response(Buffer.from(bytes).toString('base64'));
+    };
+    await withArtifact(async (feed, send) => {
+      const blob = (id: number, asset: string, checksum: string, size = 4) =>
+        artifactDoc(String(id), [
+          artifactRecord(id, 'blob_registered', {
+            kind: 'model',
+            version: id,
+            asset,
+            bytes: size,
+            sha256: checksum,
+          }),
+        ]);
+      await send(blob(1, '@upload:0', sha(bytes)));
+      await assert.rejects(feed.model(1), /not available|not uploaded/);
+      assert.deepEqual(urls, []);
+      await send(blob(1, 'asset-one', sha(bytes)));
+      assert.deepEqual(await feed.model(1), bytes);
+      await send(blob(1, 'asset-one', sha(bytes), 5));
+      await assert.rejects(feed.model(1), /size/);
+      await send(blob(2, 'asset-two', '0'.repeat(64)));
+      await assert.rejects(feed.model(2), /SHA-256/);
+      assert.deepEqual(urls, ['/_blob/asset-one', '/_blob/asset-one', '/_blob/asset-two']);
+    });
+  } finally {
+    globalThis.fetch = oldFetch;
+  }
+});
+
+test('Site retries failed event blobs from the same cursor and rejects older snapshots', async () => {
+  const oldFetch = globalThis.fetch;
+  const oldClock = (globalThis as any).__liveClock;
+  let recovery = false;
+  let failure = true;
+  const requests: string[] = [];
+  const digest = sha(new TextEncoder().encode(JSON.stringify({ version: 3 })));
+  try {
+    (globalThis as any).__liveClock = { setTimeout: () => 1, clearTimeout() {} };
+    globalThis.fetch = async (input) => {
+      const url = String(input);
+      requests.push(url);
+      if (url.endsWith('/state.json'))
+        return json({ threads: [{ ...thread, title: 'Snapshot' }], progress_id: 5 });
+      if (url.endsWith('/api/events?from=latest_snapshot'))
+        return json({
+          events: [
+            {
+              ...artifactRecord(1, 'state_changed', {
+                threads: [],
+                current_version: null,
+              }),
+              cursor: 1,
+            },
+            {
+              ...artifactRecord(2, 'thread_opened', {
+                ...thread,
+                title: 'Plate',
+              }),
+              cursor: 2,
+            },
+            { ...artifactRecord(3, 'version_changed', { version: 2 }), cursor: 3 },
+            {
+              ...artifactRecord(4, 'content_posted', {
+                name: 'note',
+                value: 'live',
+              }),
+              cursor: 4,
+            },
+          ],
+          has_more: false,
+        });
+      if (url.endsWith('/api/events?after=4'))
+        return json({
+          events: recovery
+            ? [
+                {
+                  ...artifactRecord(5, 'version_changed', { event_data_sha256: digest }),
+                  cursor: 5,
+                },
+              ]
+            : [],
+          has_more: false,
+        });
+      if (url.endsWith(`/api/blobs/${digest}`)) {
+        if (failure) return new Response('', { status: 503 });
+        return json({ version: 3 });
+      }
+      throw Error(`unexpected URL ${url}`);
+    };
+    const feed = await openFeed({ host: 'site', base: 'https://example.test/' });
+    try {
+      assert.equal(feed.state.threads[0].title, 'Snapshot');
+      assert.equal(feed.status.kind, 'not-live');
+      recovery = true;
+      await assert.rejects((feed as any).sitePoll(), /503/);
+      assert.equal((feed as any).cursor, 4);
+      failure = false;
+      await (feed as any).sitePoll();
+      assert.equal(feed.state.threads[0].title, 'Plate');
+      assert.equal(feed.state.current_version, 3);
+      assert.equal(feed.state.posts.get('note').value, 'live');
+      assert.equal(feed.status.kind, 'live');
+      const before = feed.state.progress_id;
+      await (feed as any).siteSnapshot();
+      assert.equal(feed.state.progress_id, before);
+      assert.equal(requests.filter((url) => url.endsWith('/api/events?after=4')).length, 2);
+    } finally {
+      feed.close();
+    }
+  } finally {
+    globalThis.fetch = oldFetch;
+    (globalThis as any).__liveClock = oldClock;
+  }
+});
+
+test('local feed applies numbered activity and answers once; gaps and resets reload the snapshot', async () => {
+  const oldFetch = globalThis.fetch;
+  const oldEventSource = (globalThis as any).EventSource;
+  const streams: any[] = [];
+  let reloads = 0;
+  try {
+    globalThis.fetch = async () => {
+      reloads++;
+      return json({
+        progress_id: reloads === 1 ? 10 : 20,
+        threads: [{ id: 1, activity: [], questions: [{ answer: null }] }],
+        events: [],
+      });
+    };
+    (globalThis as any).EventSource = class {
+      static OPEN = 1;
+      readyState = 0;
+      listeners = new Map<string, (event?: any) => void>();
+      url: string;
+      constructor(url: string) {
+        this.url = url;
+        streams.push(this);
+      }
+      addEventListener(name: string, fn: (event?: any) => void) {
+        this.listeners.set(name, fn);
+      }
+      send(name: string, data?: object) {
+        this.listeners.get(name)?.({ data: JSON.stringify(data) });
+      }
+      close() {
+        this.readyState = 2;
+      }
+    };
+    const feed = await openFeed({ host: 'local', base: 'https://example.test/' });
+    try {
+      const progress = (id: number, type: string, data: object) =>
+        streams.at(-1).send('progress', record(id, type, data));
+      progress(11, 'activity_started', { thread: 1, activity: { id: 2 } });
+      progress(12, 'activity_phase', { thread: 1, activity: 2, phase: 'Solving' });
+      progress(12, 'activity_phase', { thread: 1, activity: 2, phase: 'duplicate' });
+      assert.equal(feed.state.threads[0].activity[0].phase, 'Solving');
+      progress(13, 'activity_finished', { thread: 1, activity: { id: 2, finished: 1 } });
+      progress(14, 'activity_updated', { thread: 1, activity: { id: 2, finished: 2 } });
+      assert.equal(feed.state.threads[0].activity.length, 1);
+      assert.equal(feed.state.threads[0].activity[0].phase, null);
+      progress(15, 'agent_event_changed', { id: 'ev-1', text: 'sent' });
+      progress(16, 'agent_event_changed', { id: 'ev-1', text: 'read' });
+      assert.equal(feed.state.events.length, 1);
+      assert.equal(feed.state.events[0].text, 'read');
+      progress(17, 'question_answered', { thread: 1, question: 0, answer: 'yes' });
+      assert.equal(feed.state.threads[0].questions[0].answer, 'yes');
+      progress(18, 'thread_closed', {
+        id: 1,
+        activity: feed.state.threads[0].activity,
+        questions: [{ answer: 'yes' }],
+      });
+      assert.equal(feed.state.threads.length, 1);
+      streams.at(-1).send('progress', { type: 'viewer_status', data: { viewer_connected: false } });
+      assert.equal(feed.state.viewer_connected, false);
+      assert.equal(reloads, 1);
+      progress(20, 'version_changed', { version: 4 });
+      await wait(() => reloads === 2 && streams.length === 2);
+      assert.equal(feed.state.progress_id, 20);
+      streams.at(-1).send('reset');
+      await wait(() => reloads === 3 && streams.length === 3);
+      assert.equal(streams.at(-1).url, 'https://example.test/events?after=20');
+    } finally {
+      feed.close();
+    }
+  } finally {
+    globalThis.fetch = oldFetch;
+    (globalThis as any).EventSource = oldEventSource;
+  }
+});
+
+test('feed.file reads and verifies local posts, including versioned posts and unknown records', async () => {
+  const oldFetch = globalThis.fetch;
+  const oldEventSource = (globalThis as any).EventSource;
+  const bytes = new Uint8Array([1, 2, 3]);
+  const digest = sha(bytes);
+  const urls: string[] = [];
+  let stream: any;
+  try {
+    globalThis.fetch = async (input) => {
+      urls.push(String(input));
+      if (String(input).endsWith('/state')) return json({ threads: [], progress_id: 0 });
+      return new Response(bytes);
+    };
+    (globalThis as any).EventSource = class {
+      listeners = new Map();
+      constructor() {
+        stream = this;
+      }
+      addEventListener(name: string, fn: (event: any) => void) {
+        this.listeners.set(name, fn);
+      }
+      close() {}
+    };
+    const feed = await openFeed({ host: 'local', base: 'https://example.test/view/' });
+    try {
+      const seen: string[] = [];
+      feed.subscribe((_, change) => seen.push(change.type));
+      const send = (id: number, type: string, data: object) =>
+        stream.listeners.get('progress')({ data: JSON.stringify(record(id, type, data)) });
+      send(1, 'content_posted', {
+        name: 'simulation',
+        value: { file: { sha256: digest, bytes: 3 } },
+      });
+      send(2, 'content_posted', {
+        name: 'simulation',
+        version: 2,
+        value: { file: { sha256: digest, bytes: 3 } },
+      });
+      send(3, 'future_record', {});
+      assert.ok(seen.includes('future_record'));
+      assert.deepEqual(await feed.file('simulation'), bytes);
+      assert.deepEqual(await feed.file('simulation', 2), bytes);
+      assert.ok(urls.includes(`https://example.test/view/files/${digest}`));
+      await assert.rejects(feed.file('missing'), /post missing/i);
+      bytes[0] = 9;
+      await assert.rejects(feed.file('simulation'), /SHA-256/);
+    } finally {
+      feed.close();
+    }
+  } finally {
+    globalThis.fetch = oldFetch;
+    (globalThis as any).EventSource = oldEventSource;
+  }
+});
+
+test('feed.file uses Site live blobs and static snapshot paths', async () => {
+  const oldFetch = globalThis.fetch;
+  const bytes = new Uint8Array([4, 5, 6]);
+  const digest = sha(bytes);
+  const post = { name: 'simulation', value: { file: { sha256: digest, bytes: 3 } } };
+  for (const saved of [false, true]) {
+    const urls: string[] = [];
+    try {
+      globalThis.fetch = async (input) => {
+        const url = String(input);
+        urls.push(url);
+        if (url.endsWith('/state.json'))
+          return saved
+            ? json({
+                threads: [],
+                progress_id: 2,
+                posts: [post],
+                blobs: [{ kind: 'file', sha256: digest, bytes: 3, path: `files/${digest}` }],
+              })
+            : new Response('', { status: 404 });
+        if (url.includes('/api/events?'))
+          return json({
+            events: saved
+              ? []
+              : [
+                  { ...artifactRecord(1, 'state_changed', { threads: [] }), cursor: 1 },
+                  { ...artifactRecord(2, 'content_posted', post), cursor: 2 },
+                ],
+            has_more: false,
+          });
+        return new Response(bytes);
+      };
+      const feed = await openFeed({ host: 'site', base: 'https://example.test/' });
+      try {
+        assert.deepEqual(await feed.file('simulation'), bytes);
+        assert.ok(urls.includes(`https://example.test/${saved ? 'files' : 'api/blobs'}/${digest}`));
+        bytes[0] = 7;
+        await assert.rejects(feed.file('simulation'), /SHA-256/);
+        bytes[0] = 4;
+        if (saved) {
+          (feed as any).blobs.files.clear();
+          await assert.rejects(feed.file('simulation'), /blob.*missing/i);
+        }
+      } finally {
+        feed.close();
+      }
+    } finally {
+      globalThis.fetch = oldFetch;
+    }
+  }
+});
+
+test('Site reset restores file blobs from the saved snapshot', async () => {
+  const oldFetch = globalThis.fetch;
+  const bytes = new Uint8Array([6, 7]);
+  const digest = sha(bytes);
+  try {
+    globalThis.fetch = async (input) => {
+      const url = String(input);
+      if (url.endsWith('/state.json'))
+        return json({
+          generation: 'saved',
+          threads: [],
+          progress_id: 4,
+          posts: [{ name: 'sim', value: { file: { sha256: digest, bytes: 2 } } }],
+          blobs: [{ kind: 'file', sha256: digest, bytes: 2, path: `files/${digest}` }],
+        });
+      if (url.includes('/api/events?')) return json({ events: [], has_more: false });
+      if (url.endsWith(`/files/${digest}`)) return new Response(bytes);
+      throw Error(`unexpected URL ${url}`);
+    };
+    const feed = await openFeed({ host: 'site', base: 'https://example.test/' });
+    try {
+      (feed as any).siteReset();
+      assert.deepEqual(await feed.file('sim'), bytes);
+      await (feed as any).siteSnapshot();
+      assert.deepEqual(await feed.file('sim'), bytes);
+    } finally {
+      feed.close();
+    }
+  } finally {
+    globalThis.fetch = oldFetch;
+  }
+});
+
+test('Site accepts a newer generation snapshot even with smaller progress', async () => {
+  const oldFetch = globalThis.fetch;
+  const bytes = new Uint8Array([8]);
+  const digest = sha(bytes);
+  let newer = false;
+  let resolveFetch!: (response: Response) => void;
+  try {
+    globalThis.fetch = async (input) => {
+      const url = String(input);
+      if (url.endsWith('/state.json'))
+        return json({
+          generation: newer ? 'new' : 'old',
+          threads: [],
+          progress_id: newer ? 1 : 100,
+          posts: [{ name: newer ? 'new' : 'old', value: { file: { sha256: digest, bytes: 1 } } }],
+          blobs: [{ kind: 'file', sha256: digest, bytes: 1, path: `files/${digest}` }],
+        });
+      if (url.includes('/api/events?')) return json({ events: [], has_more: false });
+      if (url.endsWith(`/files/${digest}`))
+        return new Promise<Response>((resolve) => {
+          resolveFetch = resolve;
+        });
+      throw Error(`unexpected URL ${url}`);
+    };
+    const feed = await openFeed({ host: 'site', base: 'https://example.test/' });
+    try {
+      const pending = feed.file('old');
+      await wait(() => resolveFetch !== undefined);
+      newer = true;
+      await (feed as any).siteSnapshot();
+      resolveFetch(new Response(bytes));
+      await assert.rejects(pending, /cancel/i);
+      assert.equal(feed.state.generation, 'new');
+      assert.equal(feed.state.progress_id, 1);
+      await assert.rejects(feed.file('old'), /post.*missing/i);
+    } finally {
+      feed.close();
+    }
+  } finally {
+    globalThis.fetch = oldFetch;
+  }
+});
+
+test('artifact checkpoints keep file registrations, even when a blob ID repeats', async () => {
+  const oldFetch = globalThis.fetch;
+  const bytes = new Uint8Array([5]);
+  const digest = sha(bytes);
+  try {
+    globalThis.fetch = async () => new Response(Buffer.from(bytes).toString('base64'));
+    await withArtifact(async (feed, send) => {
+      const file = { kind: 'file', sha256: digest, bytes: 1, asset: 'asset' };
+      const post = artifactRecord(1, 'content_posted', {
+        name: 'sim',
+        value: { file: { sha256: digest, bytes: 1 } },
+      });
+      const blob = (asset: string) => ({
+        id: 'g:blob:1:0',
+        schema: 1,
+        type: 'blob_registered',
+        data: { ...file, asset },
+      });
+      await send(artifactDoc('1', [blob('asset'), post]));
+      await send(
+        artifactDoc('1', [blob('asset'), post]),
+        artifactDoc('2', [
+          artifactRecord(2, 'state_changed', {
+            threads: [],
+            posts: [{ name: 'sim', value: { file: { sha256: digest, bytes: 1 } } }],
+          }),
+        ]),
+      );
+      assert.deepEqual(await feed.file('sim'), bytes);
+      (feed as any).blobs.files.clear();
+      await send(
+        artifactDoc('1', [blob('asset'), post]),
+        artifactDoc('2', [
+          artifactRecord(2, 'state_changed', {
+            threads: [],
+            posts: [{ name: 'sim', value: { file: { sha256: digest, bytes: 1 } } }],
+          }),
+        ]),
+        artifactDoc('3', [blob('asset')]),
+      );
+      assert.deepEqual(await feed.file('sim'), bytes);
+    });
+  } finally {
+    globalThis.fetch = oldFetch;
+  }
+});
+
+test('artifact file pieces and model/extras pieces verify every digest and the whole', async () => {
+  const oldFetch = globalThis.fetch;
+  const first = new Uint8Array([1, 2]);
+  const second = new Uint8Array([3, 4]);
+  const bytes = new Uint8Array([...first, ...second]);
+  const assets: Record<string, Uint8Array> = { one: first, two: second };
+  const urls: string[] = [];
+  try {
+    globalThis.fetch = async (input) => {
+      const url = String(input);
+      urls.push(url);
+      return assets[url.slice('/_blob/'.length)]
+        ? new Response(Buffer.from(assets[url.slice('/_blob/'.length)]).toString('base64'))
+        : new Response('', { status: 404 });
+    };
+    await withArtifact(async (feed, send) => {
+      const parts = {
+        assets: ['one', 'two'],
+        pieces: [
+          { sha256: sha(first), bytes: 2 },
+          { sha256: sha(second), bytes: 2 },
+        ],
+        sha256: sha(bytes),
+        bytes: 4,
+        encoding: 'base64',
+      };
+      const entries = (file: object) =>
+        artifactDoc('1', [
+          { id: 'g:blob:1:0', schema: 1, type: 'blob_registered', data: { kind: 'file', ...file } },
+          {
+            id: 'g:blob:1:1',
+            schema: 1,
+            type: 'blob_registered',
+            data: { kind: 'model', version: 2, ...parts },
+          },
+          {
+            id: 'g:blob:1:2',
+            schema: 1,
+            type: 'blob_registered',
+            data: { kind: 'extras', result: 'a', ...parts },
+          },
+          artifactRecord(1, 'content_posted', {
+            name: 'sim',
+            version: 3,
+            value: { file: { sha256: sha(bytes), bytes: 4 } },
+          }),
+        ]);
+      await send(entries(parts));
+      assert.deepEqual(await feed.file('sim', 3), bytes);
+      assert.deepEqual(await feed.model(2), bytes);
+      assert.deepEqual(await feed.extras('a'), bytes);
+      assert.deepEqual(urls.slice(0, 2), ['/_blob/one', '/_blob/two']);
+      assets.two = new Uint8Array([3, 9]);
+      await assert.rejects(feed.file('sim', 3), /piece 2 SHA-256/);
+      assets.two = second;
+      await send(entries({ ...parts, assets: ['one', '@upload:2'] }));
+      await assert.rejects(feed.file('sim', 3), /piece 2.*not uploaded/);
+      await send(entries({ ...parts, assets: ['one'] }));
+      await assert.rejects(feed.file('sim', 3), /piece is missing/);
+      assets.changed = new Uint8Array([9, 9]);
+      await send(
+        entries({
+          ...parts,
+          assets: ['one', 'changed'],
+          pieces: [
+            { sha256: sha(first), bytes: 2 },
+            { sha256: sha(assets.changed), bytes: 2 },
+          ],
+        }),
+      );
+      await assert.rejects(feed.file('sim', 3), /SHA-256/);
+      await send(entries({ ...parts, bytes: 5 }));
+      await assert.rejects(feed.file('sim', 3), /size/);
+      await send(
+        entries({
+          ...parts,
+          sha256: sha(bytes),
+          pieces: [
+            { sha256: sha(first), bytes: 3 },
+            { sha256: sha(second), bytes: 2 },
+          ],
+        }),
+      );
+      await assert.rejects(feed.file('sim', 3), /piece 1 size/);
+    });
+  } finally {
+    globalThis.fetch = oldFetch;
+  }
+});
+
+test('artifact single file assets and missing pieces', async () => {
+  const oldFetch = globalThis.fetch;
+  const bytes = new Uint8Array([8, 9]);
+  const digest = sha(bytes);
+  try {
+    globalThis.fetch = async (input) =>
+      String(input) === '/_blob/one'
+        ? new Response(Buffer.from(bytes).toString('base64'))
+        : new Response('', { status: 404 });
+    await withArtifact(async (feed, send) => {
+      const post = artifactDoc('1', [
+        {
+          id: 'g:blob:1:0',
+          schema: 1,
+          type: 'blob_registered',
+          data: { kind: 'file', sha256: digest, bytes: 2, asset: 'one', encoding: 'base64' },
+        },
+        artifactRecord(1, 'content_posted', {
+          name: 'sim',
+          value: { file: { sha256: digest, bytes: 2 } },
+        }),
+      ]);
+      await send(post);
+      assert.deepEqual(await feed.file('sim'), bytes);
+      await send(
+        artifactDoc('1', [
+          {
+            id: 'g:blob:1:0',
+            schema: 1,
+            type: 'blob_registered',
+            data: {
+              kind: 'file',
+              sha256: digest,
+              bytes: 2,
+              assets: ['one', 'absent'],
+              pieces: [
+                { sha256: digest, bytes: 2 },
+                { sha256: sha(new Uint8Array()), bytes: 0 },
+              ],
+            },
+          },
+          artifactRecord(1, 'content_posted', {
+            name: 'sim',
+            value: { file: { sha256: digest, bytes: 2 } },
+          }),
+        ]),
+      );
+      await assert.rejects(feed.file('sim'), /piece 2.*missing/i);
+    });
+  } finally {
+    globalThis.fetch = oldFetch;
+  }
+});
+
+test('artifact file loads stop and file registrations disappear on a new generation', async () => {
+  const oldFetch = globalThis.fetch;
+  const bytes = new Uint8Array([1]);
+  const digest = sha(bytes);
+  let resolveFetch!: (response: Response) => void;
+  try {
+    globalThis.fetch = async () =>
+      new Promise<Response>((resolve) => {
+        resolveFetch = resolve;
+      });
+    await withArtifact(async (feed, send) => {
+      await assert.rejects(feed.file('sim'), /post.*missing/);
+      const doc = artifactDoc('1', [
+        artifactRecord(1, 'content_posted', {
+          name: 'sim',
+          value: { file: { sha256: digest, bytes: 1 } },
+        }),
+      ]);
+      await send(doc);
+      await assert.rejects(feed.file('sim'), /blob.*missing/);
+      const blob = artifactDoc('2', [
+        {
+          id: 'g:blob:2:0',
+          schema: 1,
+          type: 'blob_registered',
+          data: { kind: 'file', sha256: digest, bytes: 1, asset: 'one' },
+        },
+      ]);
+      await send(doc, blob);
+      const pending = feed.file('sim');
+      await send(
+        doc,
+        blob,
+        artifactDoc('3', [artifactRecord(1, 'state_changed', { threads: [] }, 'h')], 'h'),
+      );
+      assert.equal((feed as any).blobs.files.size, 0);
+      resolveFetch(new Response(Buffer.from(bytes).toString('base64')));
+      await assert.rejects(pending, /cancel|abort/i);
+      await assert.rejects(feed.file('sim'), /post.*missing/);
+    });
+  } finally {
+    globalThis.fetch = oldFetch;
+  }
+});
+
+test('local stream failure refreshes after five seconds and stops polling when opened', async () => {
+  const oldFetch = globalThis.fetch;
+  const oldEventSource = (globalThis as any).EventSource;
+  const oldClock = (globalThis as any).__liveClock;
+  let now = 0,
+    nextTimer = 0,
+    polls = 0;
+  const timers = new Map<number, { at: number; callback: () => void | Promise<void> }>();
+  const streams: any[] = [];
+  const clock = {
+    setTimeout(callback: () => void | Promise<void>, ms: number) {
+      const id = ++nextTimer;
+      timers.set(id, { at: now + ms, callback });
+      return id;
+    },
+    clearTimeout(id: number) {
+      timers.delete(id);
+    },
+    async advance(ms: number) {
+      const end = now + ms;
+      while (true) {
+        const due = [...timers].find(([, timer]) => timer.at <= end);
+        if (!due) break;
+        const [id, timer] = due;
+        now = timer.at;
+        timers.delete(id);
+        await timer.callback();
+      }
+      now = end;
+    },
+  };
+  try {
+    (globalThis as any).__liveClock = clock;
+    globalThis.fetch = async () => json({ progress_id: ++polls, threads: [], events: [] });
+    (globalThis as any).EventSource = class {
+      static OPEN = 1;
+      readyState = 0;
+      onopen?: () => void;
+      onerror?: () => void;
+      url: string;
+      constructor(url: string) {
+        this.url = url;
+        streams.push(this);
+      }
+      addEventListener() {}
+      open() {
+        this.readyState = 1;
+        this.onopen?.();
+      }
+      fail() {
+        this.onerror?.();
+      }
+      close() {
+        this.readyState = 2;
+      }
+    };
+    const feed = await openFeed({ host: 'local', base: 'https://example.test/' });
+    try {
+      streams[0].fail();
+      await clock.advance(4999);
+      assert.equal(polls, 1);
+      await clock.advance(1);
+      assert.equal(polls, 2);
+      assert.equal(streams.length, 2);
+      assert.equal(streams.at(-1).url, 'https://example.test/events?after=2');
+      streams.at(-1).open();
+      await clock.advance(15000);
+      assert.equal(polls, 2);
+      assert.equal(streams.length, 2);
+      assert.equal(feed.status.kind, 'live');
+      streams.at(-1).fail();
+      streams.at(-1).open();
+      await clock.advance(5000);
+      assert.equal(polls, 2, 'opening the stream cancels the pending fallback poll');
+    } finally {
+      feed.close();
+    }
+  } finally {
+    globalThis.fetch = oldFetch;
+    (globalThis as any).EventSource = oldEventSource;
+    (globalThis as any).__liveClock = oldClock;
+  }
+});

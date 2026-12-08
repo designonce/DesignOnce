@@ -1,0 +1,288 @@
+/* Copyright (C) 2026 Admix Pty. Ltd.
+SPDX-License-Identifier: MIT OR Apache-2.0 */
+
+//! Public report summaries and the overlays that still match their input models.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io;
+use std::path::Path;
+use std::path::PathBuf;
+
+use serde::Deserialize;
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::live::confined;
+use crate::live::site_push::sha256_hex;
+
+#[derive(Deserialize)]
+struct Manifest {
+    format: String,
+    schema: u32,
+    attempt: Attempt,
+    published: Option<Generation>,
+}
+
+#[derive(Deserialize)]
+struct Attempt {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    lease: bool,
+    #[serde(default)]
+    provenance: Option<Inputs>,
+    status: String,
+    error: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Generation {
+    id: String,
+    provenance: Inputs,
+    overlays: BTreeMap<String, OverlayRecord>,
+}
+
+#[derive(Deserialize)]
+struct Inputs {
+    inputs: BTreeMap<String, String>,
+    input_paths: BTreeMap<String, PathBuf>,
+    command: String,
+}
+
+#[derive(Deserialize)]
+struct OverlayRecord {
+    file: String,
+    model: String,
+    fingerprint: String,
+}
+
+#[derive(Serialize)]
+pub(super) struct Report {
+    // Overlay files belong to a report generation the next publication can reclaim.
+    #[serde(skip)]
+    _lock: Option<super::ReadLock>,
+    status: String,
+    error: Option<String>,
+    summary: Option<Value>,
+    command: Option<String>,
+    stale_inputs: Vec<String>,
+    pub(super) overlays: BTreeMap<String, Overlay>,
+}
+
+#[derive(Serialize)]
+pub(super) struct Overlay {
+    model: String,
+    fingerprint: String,
+    pub(super) geometry: String,
+    #[serde(skip)]
+    pub(super) file: PathBuf,
+}
+
+pub(super) fn discover(
+    root: &Path,
+    reports: &Path,
+    fingerprints: &BTreeMap<PathBuf, String>,
+) -> io::Result<BTreeMap<String, Report>> {
+    let base = match root.join(reports).canonicalize() {
+        Ok(base) if base.starts_with(root) && base != root => base,
+        Ok(_) => {
+            return Err(io::Error::other(
+                "reports must have a dedicated project folder",
+            ));
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        Err(error) => return Err(error),
+    };
+    let mut results = BTreeMap::new();
+    let mut folders = vec![base.clone()];
+    while let Some(folder) = folders.pop() {
+        if folder.join("manifest.json").is_file() {
+            let key = folder
+                .strip_prefix(&base)
+                .map_err(io::Error::other)?
+                .iter()
+                .map(|part| part.to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/");
+            let report = catalog_entry(&folder, root, &key, fingerprints);
+            results.insert(key, report);
+            continue;
+        }
+        for entry in fs::read_dir(folder)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() && !entry.file_name().to_string_lossy().starts_with('.')
+            {
+                folders.push(entry.path());
+            }
+        }
+    }
+    Ok(results)
+}
+
+pub(super) fn catalog_entry(
+    folder: &Path,
+    root: &Path,
+    key: &str,
+    fingerprints: &BTreeMap<PathBuf, String>,
+) -> Report {
+    read(folder, root, key, fingerprints).unwrap_or_else(|error| {
+        eprintln!("Golf could not load report {key}: {error}");
+        Report {
+            _lock: None,
+            status: "failed".into(),
+            error: Some("Could not load the saved report".into()),
+            summary: None,
+            command: None,
+            stale_inputs: Vec::new(),
+            overlays: BTreeMap::new(),
+        }
+    })
+}
+
+/// Repair the public JSON after an interrupted writer before exposing its committed generation.
+fn report_lock(folder: &Path) -> io::Result<super::ReadLock> {
+    let lock = super::ReadLock::open(folder)?;
+    let journal = folder.join(".summary-pending");
+    if !journal.try_exists()? {
+        return Ok(lock);
+    }
+    drop(lock);
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(confined(folder, ".lock")?)?;
+    file.lock()?;
+    if journal.try_exists()? {
+        let manifest: Manifest =
+            serde_json::from_slice(&fs::read(confined(folder, "manifest.json")?)?)?;
+        if manifest.format != "golf-report" || manifest.schema != 1 {
+            return Err(io::Error::other("Unsupported analysis report"));
+        }
+        let destination = folder.join("report.json");
+        if let Some(published) = manifest.published {
+            if published.id.len() != 32 || !published.id.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(io::Error::other("Invalid report generation"));
+            }
+            let source = confined(folder, &format!("generations/{}/report.json", published.id))?;
+            let mut staged = tempfile::NamedTempFile::new_in(folder)?;
+            io::copy(&mut fs::File::open(source)?, staged.as_file_mut())?;
+            if let Ok(metadata) = fs::metadata(&destination) {
+                staged.as_file().set_permissions(metadata.permissions())?;
+            }
+            staged.as_file().sync_all()?;
+            staged.persist(destination)?;
+        } else if destination.try_exists()? {
+            fs::remove_file(destination)?;
+        }
+        fs::remove_file(journal)?;
+    }
+    drop(file);
+    super::ReadLock::open(folder)
+}
+
+fn read(
+    folder: &Path,
+    root: &Path,
+    key: &str,
+    fingerprints: &BTreeMap<PathBuf, String>,
+) -> io::Result<Report> {
+    let lock = report_lock(folder)?;
+    let manifest: Manifest =
+        serde_json::from_slice(&fs::read(confined(folder, "manifest.json")?)?)?;
+    if manifest.format != "golf-report" || manifest.schema != 1 {
+        return Err(io::Error::other("Unsupported analysis report"));
+    }
+    let mut result = Report {
+        _lock: Some(lock),
+        status: manifest.attempt.status,
+        error: manifest.attempt.error,
+        summary: None,
+        command: manifest.attempt.provenance.map(|attempt| attempt.command),
+        stale_inputs: Vec::new(),
+        overlays: BTreeMap::new(),
+    };
+    if result.status == "running" && manifest.attempt.lease {
+        let id = &manifest.attempt.id;
+        if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(io::Error::other("Invalid analysis attempt ID"));
+        }
+        let active = match fs::File::open(folder.join(format!(".attempt-{id}"))) {
+            Ok(file) => match file.try_lock_shared() {
+                Ok(()) => false,
+                Err(fs::TryLockError::WouldBlock) => true,
+                Err(fs::TryLockError::Error(error)) => return Err(error),
+            },
+            Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+            Err(error) => return Err(error),
+        };
+        if !active {
+            result.status = "failed".to_owned();
+            result.error = Some("Analysis process stopped before publishing".to_owned());
+        }
+    }
+    let Some(published) = manifest.published else {
+        return Ok(result);
+    };
+    if published.id.len() != 32 || !published.id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(io::Error::other("Invalid report generation"));
+    }
+    let generation = confined(folder, &format!("generations/{}", published.id))?;
+    result.summary = Some(serde_json::from_slice(&fs::read(confined(
+        &generation,
+        "report.json",
+    )?)?)?);
+    let provenance = published.provenance;
+    result.command.get_or_insert(provenance.command);
+    for (role, digest) in &provenance.inputs {
+        let input = provenance
+            .input_paths
+            .get(role)
+            .and_then(|path| root.join(path).canonicalize().ok())
+            .filter(|path| path.starts_with(root));
+        let matches = input.is_some_and(|path| {
+            if let Some(current) = fingerprints.get(&path) {
+                return current == digest;
+            }
+            // A modifier's explicit --out need not be a configured build entry.
+            super::manifest(&path).is_ok_and(|manifest| manifest.fingerprint == *digest)
+        });
+        if !matches {
+            result.stale_inputs.push(role.clone());
+        }
+    }
+    if result.status != "failed" {
+        for (name, overlay) in published.overlays {
+            if result.stale_inputs.contains(&overlay.model)
+                || provenance.inputs.get(&overlay.model) != Some(&overlay.fingerprint)
+            {
+                continue;
+            }
+            if !overlay
+                .file
+                .strip_prefix("overlay-")
+                .and_then(|s| s.strip_suffix(".golf-transfer"))
+                .is_some_and(|index| !index.is_empty() && index.bytes().all(|b| b.is_ascii_digit()))
+            {
+                return Err(io::Error::other("Invalid report overlay filename"));
+            }
+            let file = confined(&generation, &overlay.file)?;
+            let geometry = format!(
+                "/golf/overlays/{}/{}/{}",
+                sha256_hex(key.as_bytes()),
+                published.id,
+                overlay.file
+            );
+            result.overlays.insert(
+                name,
+                Overlay {
+                    model: overlay.model,
+                    fingerprint: overlay.fingerprint,
+                    geometry,
+                    file,
+                },
+            );
+        }
+    }
+    Ok(result)
+}

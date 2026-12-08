@@ -1,0 +1,5 @@
+cargo_env = true
+# rust-i18n reads the locales from CARGO_MANIFEST_DIR while it compiles.
+extra_srcs = ["locales/**"]
+# The build script only passes on gpui-kit-assets' icon folder, which the crate does not read.
+buildscript.run = false

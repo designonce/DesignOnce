@@ -1,0 +1,26 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+load("@elk//:elk.bzl", "elk_packages", "uv_packages")
+load(":linux-x86_64.tags.json", linux_x86_64_tags = "value")
+
+### Beware: uv.lock.toml is a symlink. Buck doesn't get notified about underlying file changes.
+### If you update uv.lock, make sure to run `buck2 clean` or recreate the symlink.
+### Fixed by https://github.com/facebook/buck2/pull/1287
+load(":uv.lock.toml", lock = "value")
+
+elk_packages(
+    packages = uv_packages(lock),
+    platform_tags = {
+        "linux-x86_64": linux_x86_64_tags,
+    },
+)
+
+# Finds the executables that a wheel installs to its `.data/scripts` directory.
+python_library(
+    name = "wheel_scripts",
+    typing = True,
+    srcs = ["wheel_scripts.py"],
+    base_module = "ainc_python",
+    visibility = ["oss//build/ainc/python/..."],
+)

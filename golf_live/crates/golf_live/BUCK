@@ -1,0 +1,77 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+load("@oss//build/ainc/build_defs:rust_library.bzl", "rust_binary")
+
+# The golf-live binary: the CLI, worker supervision, the project folder and page export.
+rust_binary(
+    name = "golf-live",
+    crate = "golf_live",
+    srcs = glob(["src/**/*.rs", "src/**/*.html", "src/**/*.js", "src/site/*.ts", "src/site/legacy.sha256"]),
+    crate_root = "src/main.rs",
+    edition = "2024",
+    rustc_flags = ["-Funsafe_code"],
+    # Optimized modes only: see oss//golf_live/PACKAGE.
+    target_compatible_with = select({
+        "oss//build/ainc/mode:test": [],
+        "DEFAULT": ["oss//build/ainc/mode/constraints:release"],
+    }),
+    env = {
+        "CARGO_PKG_VERSION": read_root_config("golf_live", "version"),
+        "GOLF_NPM_VERSION_EXAMPLES": "$(location oss//golf_live:npm-version-examples)",
+        "GOLF_TEST_NODE": read_root_config("cinema", "node", "node"),
+    },
+    deps = [
+        "oss//golf:golf",
+        "oss//golf_live/crates/golf_guidance:golf_guidance",
+        "oss//golf_live/crates/golf_live_protocol:golf_live_protocol",
+        "oss//golf_live/crates/golf_session:golf_session",
+        "third_party//rust:anyhow",
+        "third_party//rust:base64",
+        "third_party//rust:clap",
+        "third_party//rust:getrandom",
+        "third_party//rust:serde",
+        "third_party//rust:serde_json",
+        "third_party//rust:sha2",
+        "third_party//rust:sysinfo",
+        "third_party//rust:tempfile",
+        "third_party//rust:thiserror",
+        "third_party//rust:toml",
+        "third_party//rust:url",
+        "oss//golf_live/crates/golf_pickle:golf_pickle",
+    ],
+    os_deps = {
+        "linux": ["third_party//rust:rustix"],
+        "macos": ["third_party//rust:rustix"],
+    },
+    visibility = ["oss//golf_live/..."],
+)
+
+python_library(
+    name = "runtime-dist-lib",
+    srcs = {"runtime_dist.py": "src/runtime_dist.py"},
+    base_module = "",
+    deps = ["oss//golf_live/release:release"],
+    visibility = ["oss//golf_live:"],
+)
+
+python_test(
+    name = "test-runtime-dist",
+    srcs = {"runtime_dist_test.py": "src/runtime_dist_test.py"},
+    base_module = "",
+    deps = [":runtime-dist-lib"],
+)
+
+sh_test(
+    name = "site-worker-test",
+    test = "tests/site-worker.sh",
+    args = [
+        read_root_config("cinema", "node", "node"),
+        "$(location :site-worker-test-files)",
+    ],
+)
+
+filegroup(
+    name = "site-worker-test-files",
+    srcs = glob(["src/site/*.ts", "tests/site-worker.mjs"]),
+)

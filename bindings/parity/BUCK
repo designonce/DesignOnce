@@ -1,0 +1,64 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+load("@oss//build/ainc/build_defs:wasm32_check.bzl", "wasm32_check")
+
+# The Node package, always built for wasm32, though the test that uses it is native.
+wasm32_check(
+    name = "golf_js-node",
+    src = "oss//bindings/wasm/golf_js:golf_js-node",
+)
+
+# The same parts built through golf_py and golf_js give the same measurements, ids, validation
+# reports, defaults and errors.
+sh_test(
+    name = "test-parity",
+    test = "check.sh",
+    args = [
+        "$(location oss//bindings/python/golf_py:golf_py-linux)",
+        "$(location :golf_js-node)",
+    ],
+    resources = [
+        "compare.py",
+        "parts.mjs",
+        "parts.py",
+        "session.mjs",
+        "session.py",
+    ],
+)
+
+sh_binary(
+    name = "lint-declarations-bin",
+    main = "lint.sh",
+    resources = ["declarations.py"],
+)
+
+# The TypeScript declarations come from wasm-bindgen's real linked package.
+command_alias(
+    name = "lint-declarations",
+    exe = ":lint-declarations-bin",
+    args = [
+        "$(exe oss//bindings/golf_bind:stub)",
+        "$(location oss//bindings/python:golf_py.pyi)",
+        "$(location :golf_js-node)",
+    ],
+)
+
+python_library(
+    name = "declarations",
+    srcs = ["declarations.py"],
+    base_module = "",
+)
+
+python_test(
+    name = "declarations-test",
+    srcs = ["test_declarations.py"],
+    base_module = "",
+    deps = [":declarations"],
+)
+
+python_test(
+    name = "lint-test",
+    srcs = ["lint_test.py"],
+    env = {"LINT_COMMAND": "$(exe :lint-declarations-bin)"},
+)

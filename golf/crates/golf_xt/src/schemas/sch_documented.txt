@@ -1,0 +1,10 @@
+# Node types that the XT Format Reference of July 2022 (Parasolid V35) documents and that schemas
+# without an embedded description may use before any harvested schema of their number defines
+# them. Files written with 32001 and 36001 without embedded schemas root at type 176.
+176 PART_XMT_BLOCK; Part list; 1 6 1
+n_entries; d; 1 0 0
+index_map_offset; d; 1 0 0
+index_map; p; 1 82 0
+schema_embedding_map; p; 1 82 0
+mesh_offset_data; p; 1 206 0
+entries; p; 1 1005 1

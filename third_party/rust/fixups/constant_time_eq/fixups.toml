@@ -1,0 +1,8 @@
+# constant_time_eq 0.6, which cadmpeg's zip uses in the private set, has a build script that only
+# sets `inline_asm_is_stable` on targets with stable inline assembly, which all of ours have.
+# Older versions have none.
+['cfg(version = "^0.6")'.buildscript]
+run = false
+
+['cfg(version = "^0.6")']
+cfgs = ["inline_asm_is_stable"]

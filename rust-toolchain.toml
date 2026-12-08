@@ -1,0 +1,25 @@
+# Copyright (C) 2023 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# If you're updating this, you must also
+#
+# 1. Upgrade LLVM to a matching version: search "llvmPackages_" in nix files.
+#    The appropriate version is the one printed by `rustc --version --verbose`
+# 2. Update the rust-overlay input of each flake (`nix flake update rust-overlay`),
+#    then `direnv reload`.
+# 3. Commit the regenerated .buckconfig.d files, if the repo tracks them.
+#
+[toolchain]
+channel = "1.97.1"
+# delete rustfmt and rust-analyzer, they will be added by the nix flake.
+# to really delete rustfmt we also use minimal profile and add back rust-docs to components.
+components = ["clippy", "rust-src", "rust-docs"]
+profile = "minimal"
+targets = [
+  "aarch64-apple-darwin",
+  "wasm32-unknown-unknown",
+  "wasm32-wasip1",
+  "wasm32-wasip2",
+  "x86_64-pc-windows-msvc",
+  "x86_64-apple-darwin",
+]

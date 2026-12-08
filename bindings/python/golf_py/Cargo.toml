@@ -1,0 +1,28 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Written by hand: rust_python_extension makes no Cargo.toml. It puts golf_py in the Cargo workspace,
+# so that pyo3 is in the public repo's third-party set.
+[package]
+edition = "2024"
+license = "MIT OR Apache-2.0"
+name = "golf_py"
+publish = false
+repository = "https://github.com/designonce/DesignOnce"
+version = "0.1.0"
+
+[package.metadata.buckify_crate]
+ignore = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(buck_build)'] }
+
+[features]
+cadmpeg = ["golf_bind/cadmpeg"]
+
+[dependencies]
+golf_bind = { workspace = true, features = ["python"] }
+pyo3 = { workspace = true }

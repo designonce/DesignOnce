@@ -1,0 +1,351 @@
+// Copyright (C) 2026 Admix Pty. Ltd.
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A part's mesh cut into faces, each with its own points and normals, and its CAD edges sampled
+// with golf's `Edge.point_at` (DESIGN.md §6, §7.4).
+
+import { parseColor } from '../core/color.ts';
+import { cross, dot } from '../core/vec3.ts';
+import { type BodyScope, edgesOf, facesOf, type GolfPart, meshOf } from './golf-types.ts';
+
+/** One face's mesh. `triangles` index this face's own points. */
+export type FaceMesh = {
+  id: string;
+  color?: string;
+  positions: Float32Array;
+  normals: Float32Array;
+  triangles: Uint32Array;
+};
+
+/**
+ * One CAD edge as a polyline, with the ids of its vertices: at its start, then at its end. A mark,
+ * a curve on a face that bounds nothing, is a line too: its id is `Mark(<face id>, <index>)`, after
+ * golf's `Mark`, `face` is the id of its face, and it has no vertices.
+ */
+export type EdgeLine = {
+  id: string;
+  points: Float32Array;
+  vertices: string[];
+  free?: boolean;
+  face?: string;
+};
+
+/** An instance added, moved (a new matrix) or removed (`matrix: null`). */
+export type InstanceChange = { path: string; body: string; matrix: number[] | null };
+
+/** The change message for one body (DESIGN.md §6). `whole`: every face and edge is sent. */
+export type PointMarker = { id: string; position: Float32Array };
+
+export type BodyChanges = {
+  /** Replaces the isolated vertices of this body. */
+  points?: PointMarker[];
+  model: string;
+  body: string;
+  whole: boolean;
+  faces: FaceMesh[];
+  removedFaces: string[];
+  edges: EdgeLine[];
+  removedEdges: string[];
+  bounds: { min: number[]; max: number[] };
+  closed: boolean;
+  warnings: string[];
+};
+
+/** golf's curve kinds, by the numbers golf_js gives them. */
+const LINE = 0;
+const CIRCLE = 1;
+
+/** The largest turn, in degrees, of one segment of a curve, as golf's mesh allows by default. */
+export const DEFAULT_ANGLE = 15;
+
+/** Slack for a segment count that is a whole number but for floating-point rounding. */
+const ROUNDING = 1e-9;
+
+/**
+ * How many segments an edge is drawn with: within `chord` of the curve, and each turning by at most
+ * `angle` degrees, as golf's mesh of the faces next to it does.
+ */
+export function sampleCount(
+  kind: number,
+  length: number,
+  radius: number | undefined,
+  chord: number,
+  angle = DEFAULT_ANGLE,
+): number {
+  if (kind === LINE) {
+    return 1;
+  }
+  if (kind === CIRCLE && radius !== undefined && radius > chord) {
+    const turn = Math.min(2 * Math.acos(1 - chord / radius), (angle * Math.PI) / 180);
+    return Math.max(1, Math.min(512, Math.ceil(length / radius / turn - ROUNDING)));
+  }
+  return Math.max(8, Math.min(512, Math.ceil(length / 2)));
+}
+
+// golf's FaceNotMeshed issue kind.
+const FACE_NOT_MESHED = 5;
+
+/** The part's mesh, cut into faces. `only` limits it to some face ids. */
+export function meshByFace(
+  part: GolfPart,
+  chord: number,
+  angle: number,
+  only?: Set<string>,
+  scope?: BodyScope,
+): { faces: FaceMesh[]; closed: boolean; warnings: string[]; bounds: BodyChanges['bounds'] } {
+  const mesh = meshOf(part, chord, angle, scope);
+  const points = mesh.points();
+  const triangles = mesh.triangles();
+  const owners = mesh.faces();
+  // Each face once, by id, for its surface kind. A part that cannot list its faces keeps the
+  // averaged normals.
+  const golfFaces = new Map<string, ReturnType<GolfPart['face']>>();
+  try {
+    for (const face of facesOf(part, scope)) {
+      golfFaces.set(face.id(), face);
+    }
+  } catch {
+    golfFaces.clear();
+  }
+  const issues = mesh.issues();
+  const warnings = issues
+    .filter((issue) => issue.kind() === FACE_NOT_MESHED)
+    .map((issue) => `faces ${issue.faces().join(', ')} could not be meshed: ${issue.message()}`);
+  const closed = issues.length === 0 && mesh.open_edges().length === 0;
+
+  const min = [Infinity, Infinity, Infinity];
+  const max = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < points.length; i += 3) {
+    for (let k = 0; k < 3; k += 1) {
+      min[k] = Math.min(min[k], points[i + k]);
+      max[k] = Math.max(max[k], points[i + k]);
+    }
+  }
+
+  const byFace = new Map<string, number[]>();
+  owners.forEach((id, t) => {
+    if (!only || only.has(id)) {
+      let list = byFace.get(id);
+      if (!list) {
+        list = [];
+        byFace.set(id, list);
+      }
+      list.push(t);
+    }
+  });
+
+  const faces: FaceMesh[] = [];
+  for (const [id, tris] of byFace) {
+    const local = new Map<number, number>();
+    const corners: number[] = [];
+    for (const t of tris) {
+      for (let c = 0; c < 3; c += 1) {
+        const global = triangles[t * 3 + c];
+        let index = local.get(global);
+        if (index === undefined) {
+          index = local.size;
+          local.set(global, index);
+        }
+        corners.push(index);
+      }
+    }
+    const positions = new Float32Array(local.size * 3);
+    for (const [global, index] of local) {
+      positions.set(points.subarray(global * 3, global * 3 + 3), index * 3);
+    }
+    const averaged = pointNormals(positions, corners);
+    const rgba = golfFaces.get(id)?.colour(part);
+    faces.push({
+      id,
+      color: rgba && parseColor({ r: rgba[0], g: rgba[1], b: rgba[2] }, 'face colour', {}),
+      positions,
+      normals: surfaceNormals(part, golfFaces.get(id), positions, averaged),
+      triangles: Uint32Array.from(corners),
+    });
+  }
+  return { faces, closed, warnings, bounds: { min, max } };
+}
+
+// golf's cylinder surface kind, by the number golf_js gives it.
+const CYLINDER = 1;
+
+type V3 = [number, number, number];
+
+/**
+ * Each point's normal, with a cylinder's taken from its axis: the averaged normals of a cylinder's
+ * long thin triangles lean round the axis, which shows as bands. The axis is fitted to the face's
+ * own points and normals, so golf is not asked for each face. Other faces keep the averaged normals:
+ * on a plane they are exact.
+ */
+function surfaceNormals(
+  part: GolfPart,
+  face: ReturnType<GolfPart['face']> | undefined,
+  positions: Float32Array,
+  averaged: Float32Array,
+): Float32Array {
+  if (face?.kind(part) !== CYLINDER || positions.length < 9) {
+    return averaged;
+  }
+  const axis = fitAxis(positions, averaged);
+  if (!axis) {
+    return averaged;
+  }
+  const [origin, direction] = axis;
+  const normals = new Float32Array(averaged);
+  for (let i = 0; i < normals.length; i += 3) {
+    const offset: V3 = [
+      positions[i] - origin[0],
+      positions[i + 1] - origin[1],
+      positions[i + 2] - origin[2],
+    ];
+    // The radial direction: the offset without its part along the axis.
+    const along = dot(offset, direction);
+    const radial: V3 = [
+      offset[0] - along * direction[0],
+      offset[1] - along * direction[1],
+      offset[2] - along * direction[2],
+    ];
+    const length = Math.hypot(...radial);
+    if (length < ON_AXIS) {
+      continue;
+    }
+    // Outward or inward, as the triangles face.
+    const sign = dot(radial, [averaged[i], averaged[i + 1], averaged[i + 2]]) < 0 ? -1 : 1;
+    normals.set(
+      [(sign * radial[0]) / length, (sign * radial[1]) / length, (sign * radial[2]) / length],
+      i,
+    );
+  }
+  return normals;
+}
+
+/**
+ * A cylinder's axis from its points and normals: the direction most nearly at right angles to every
+ * normal, and the point nearest every normal's line. `undefined` when the normals do not fix it.
+ */
+function fitAxis(positions: Float32Array, normals: Float32Array): [V3, V3] | undefined {
+  // M = sum of n n^T; the axis is its eigenvector with the smallest eigenvalue.
+  const m = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+  for (let i = 0; i < normals.length; i += 3) {
+    for (let r = 0; r < 3; r += 1) {
+      for (let c = 0; c < 3; c += 1) {
+        m[r * 3 + c] += normals[i + r] * normals[i + c];
+      }
+    }
+  }
+  // Power iteration on (trace I - M) finds that eigenvector.
+  const trace = m[0] + m[4] + m[8];
+  let d: V3 = [0.577, 0.577, 0.577];
+  for (let k = 0; k < AXIS_ITERATIONS; k += 1) {
+    const next: V3 = [0, 1, 2].map(
+      (r) => trace * d[r] - (m[r * 3] * d[0] + m[r * 3 + 1] * d[1] + m[r * 3 + 2] * d[2]),
+    ) as V3;
+    const length = Math.hypot(...next);
+    if (length < ON_AXIS) {
+      return undefined;
+    }
+    d = [next[0] / length, next[1] / length, next[2] / length];
+  }
+  // The point: sum (I - n n^T)(c - p) = 0 across the normals' lines, held along the axis by d d^T.
+  const a = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+  const b: V3 = [0, 0, 0];
+  const mean: V3 = [0, 0, 0];
+  const count = positions.length / 3;
+  for (let i = 0; i < positions.length; i += 3) {
+    const n: V3 = [normals[i], normals[i + 1], normals[i + 2]];
+    const p: V3 = [positions[i], positions[i + 1], positions[i + 2]];
+    for (let r = 0; r < 3; r += 1) {
+      mean[r] += p[r] / count;
+      for (let c = 0; c < 3; c += 1) {
+        const value = (r === c ? 1 : 0) - n[r] * n[c];
+        a[r * 3 + c] += value;
+        b[r] += value * p[c];
+      }
+    }
+  }
+  const along = dot(mean, d);
+  for (let r = 0; r < 3; r += 1) {
+    for (let c = 0; c < 3; c += 1) {
+      a[r * 3 + c] += d[r] * d[c];
+    }
+    b[r] += d[r] * along;
+  }
+  const origin = solve3(a, b);
+  return origin ? [origin, d] : undefined;
+}
+
+/** The solution of a 3 by 3 system (rows of `a`), by Cramer's rule; `undefined` when singular. */
+function solve3(a: number[], b: V3): V3 | undefined {
+  const rows: V3[] = [
+    [a[0], a[1], a[2]],
+    [a[3], a[4], a[5]],
+    [a[6], a[7], a[8]],
+  ];
+  const det = dot(rows[0], cross(rows[1], rows[2]));
+  if (Math.abs(det) < ON_AXIS) {
+    return undefined;
+  }
+  const columns = (k: number): V3[] =>
+    rows.map((row, r) => row.map((v, c) => (c === k ? b[r] : v)) as V3);
+  return [0, 1, 2].map((k) => {
+    const m = columns(k);
+    return dot(m[0], cross(m[1], m[2])) / det;
+  }) as V3;
+}
+
+/** Power iteration steps for a cylinder's axis; it converges in a few for a cylinder's normals. */
+const AXIS_ITERATIONS = 30;
+
+/** A point this close to a face's axis, in mm, keeps its averaged normal. */
+const ON_AXIS = 1e-9;
+
+/** Each point's normal: the area-weighted mean of its triangles' normals. */
+function pointNormals(positions: Float32Array, corners: number[]): Float32Array {
+  const normals = new Float32Array(positions.length);
+  for (let i = 0; i < corners.length; i += 3) {
+    const [a, b, c] = [corners[i] * 3, corners[i + 1] * 3, corners[i + 2] * 3];
+    const u = [0, 1, 2].map((k) => positions[b + k] - positions[a + k]);
+    const v = [0, 1, 2].map((k) => positions[c + k] - positions[a + k]);
+    const n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+    for (const p of [a, b, c]) {
+      normals[p] += n[0];
+      normals[p + 1] += n[1];
+      normals[p + 2] += n[2];
+    }
+  }
+  for (let p = 0; p < normals.length; p += 3) {
+    const length = Math.hypot(normals[p], normals[p + 1], normals[p + 2]) || 1;
+    normals[p] /= length;
+    normals[p + 1] /= length;
+    normals[p + 2] /= length;
+  }
+  return normals;
+}
+
+/** The part's CAD edges as polylines. `only` limits them to some edge ids. */
+export function sampleEdges(
+  part: GolfPart,
+  chord: number,
+  only?: Set<string>,
+  angle = DEFAULT_ANGLE,
+  scope?: BodyScope,
+): EdgeLine[] {
+  const out: EdgeLine[] = [];
+  for (const edge of edgesOf(part, scope)) {
+    const id = edge.id();
+    if (only && !only.has(id)) {
+      continue;
+    }
+    const n = sampleCount(edge.kind(part), edge.length(part), edge.radius(part), chord, angle);
+    const points = new Float32Array((n + 1) * 3);
+    for (let i = 0; i <= n; i += 1) {
+      points.set(edge.point_at(part, i / n), i * 3);
+    }
+    const vertices = edge
+      .vertices(part)
+      .to_array()
+      .map((v) => v.id());
+    out.push({ id, points, vertices });
+  }
+  return out;
+}

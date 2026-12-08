@@ -1,0 +1,385 @@
+// Copyright (C) 2026 Admix Pty. Ltd.
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Section planes and their caps in a browser. The camera looks along +y with z up, 120 mm high on a
+// 400×300 canvas: 2.5 px per mm, the origin at pixel (200, 150). The box is 10 × 20 × 30 mm about
+// the origin, so its middle is pixel (200, 150) and its top edge, z = 15 mm, pixel row 112.5.
+
+import { capture, loadGolf, meshByFace, Scene, sampleEdges } from '/dist/internals.js';
+
+const IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+const at = (x) => IDENTITY.map((v, i) => (i === 12 ? x : v));
+const W = 400;
+const H = 300;
+
+const check = (ok, what) => {
+  if (!ok) {
+    throw new Error(what);
+  }
+};
+
+const golf = await loadGolf();
+const box = golf.Part.cuboid(10, 20, 30);
+const mesh = meshByFace(box, 0.12, 15);
+const changes = {
+  model: 'm',
+  body: 'box',
+  whole: true,
+  faces: mesh.faces,
+  removedFaces: [],
+  edges: sampleEdges(box, 0.12),
+  removedEdges: [],
+  bounds: mesh.bounds,
+  closed: mesh.closed,
+  warnings: mesh.warnings,
+};
+const middleY = (mesh.bounds.min[1] + mesh.bounds.max[1]) / 2;
+
+/** A section through the box's middle that keeps its back half: the camera sees the cut. */
+const halve = (options) => ({
+  plane: [0, 1, 0, middleY],
+  models: null,
+  cap: '#d02020',
+  keepEdges: false,
+  show: false,
+  outline: null,
+  ...options,
+});
+
+const sceneWith = (xs, sections) => {
+  const canvas = document.createElement('canvas');
+  canvas.style.cssText = `width:${W}px;height:${H}px;display:block`;
+  document.body.append(canvas);
+  const scene = new Scene(canvas, '#ffffff');
+  scene.resize(W, H);
+  scene.setCamera({ direction: [0, 1, 0], up: [0, 0, 1], target: [0, 0, 0], height: 120 });
+  scene.applyChanges(changes);
+  scene.setInstances('m', 'box', xs.map(at));
+  scene.setSections(sections);
+  return scene;
+};
+
+const picture = (scene) => {
+  scene.draw();
+  const gl = scene.renderer.getContext();
+  const w = gl.drawingBufferWidth;
+  const h = gl.drawingBufferHeight;
+  const raw = new Uint8Array(w * h * 4);
+  gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, raw);
+  return (x, y) => {
+    const i = ((h - 1 - y) * w + x) * 4;
+    return [raw[i], raw[i + 1], raw[i + 2]];
+  };
+};
+
+const red = ([r, g, b]) => r > 120 && g < 90 && b < 90;
+const white = ([r, g, b]) => r > 245 && g > 245 && b > 245;
+const dark = ([r, g, b]) => r + g + b < 300;
+const part = (p) => !red(p) && !white(p) && !dark(p);
+const green = ([r, g, b]) => g > 120 && r < 90 && b < 90;
+
+try {
+  check(window.devicePixelRatio === 1, `device pixel ratio ${window.devicePixelRatio}`);
+  check(mesh.closed, 'the box is closed');
+
+  const whole = picture(sceneWith([0], []));
+  check(part(whole(200, 150)), `with no section the box shows: ${whole(200, 150)}`);
+
+  const capped = picture(sceneWith([0], [halve({})]));
+  check(red(capped(200, 150)), `the cap fills the cut in its colour: ${capped(200, 150)}`);
+  check(white(capped(230, 150)), `the cap stops at the box: ${capped(230, 150)}`);
+  const faintBox = sceneWith([0], [halve({})]);
+  faintBox.styleInstances('m', 'box', [
+    {
+      face: { opacity: 0.3, visible: true, surface: 'shaded' },
+      faces: [],
+      edge: { strokeWidth: 1, visible: true, showThrough: false },
+      offset: { position: [0, 0, 0], rotation: [0, 0, 0] },
+      duration: 0,
+      render: { blendMode: 'normal', depthMode: 'normal', side: 'front', computedMaterial: 'none' },
+    },
+  ]);
+  check(!red(picture(faintBox)(200, 150)), 'a faint body has no opaque section cap');
+  faintBox.styleInstances('m', 'box', [
+    {
+      face: { opacity: 0.3, visible: true, surface: 'shaded' },
+      faces: mesh.faces.map((f) => ({ id: f.id, style: { color: '#10c020', opacity: 1 } })),
+      edge: { strokeWidth: 1, visible: true, showThrough: false },
+      offset: { position: [0, 0, 0], rotation: [0, 0, 0] },
+      duration: 0,
+      render: { blendMode: 'normal', depthMode: 'normal', side: 'front', computedMaterial: 'none' },
+    },
+  ]);
+  check(!red(picture(faintBox)(200, 150)), 'highlighted faces do not cap a faint body');
+
+  const mixed = sceneWith([0, 40], [halve({})]);
+  mixed.styleInstances('m', 'box', [
+    {
+      face: { opacity: 0.3, visible: true, surface: 'shaded' },
+      faces: [],
+      edge: { strokeWidth: 1, visible: true, showThrough: false },
+      offset: { position: [0, 0, 0], rotation: [0, 0, 0] },
+      duration: 0,
+      render: { blendMode: 'normal', depthMode: 'normal', side: 'front', computedMaterial: 'none' },
+    },
+    {
+      face: { opacity: 1, visible: true, surface: 'shaded' },
+      faces: [],
+      edge: { strokeWidth: 1, visible: true, showThrough: false },
+      offset: { position: [0, 0, 0], rotation: [0, 0, 0] },
+      duration: 0,
+      render: { blendMode: 'normal', depthMode: 'normal', side: 'front', computedMaterial: 'none' },
+    },
+  ]);
+  const mixedPixels = picture(mixed);
+  check(
+    !red(mixedPixels(200, 150)) && red(mixedPixels(300, 150)),
+    'only opaque instances get caps',
+  );
+
+  // Moving only the plane changes it in place: past the box's back, the box is all cut away;
+  // back through the middle, the cap is there again.
+  const moving = sceneWith([0], [halve({ outline: { color: '#10c020', width: 3 } })]);
+  moving.setSections([
+    halve({ plane: [0, 1, 0, middleY + 50], outline: { color: '#10c020', width: 3 } }),
+  ]);
+  check(white(picture(moving)(200, 150)), 'a plane moved past the box cuts all of it away');
+  moving.setSections([halve({ outline: { color: '#10c020', width: 3 } })]);
+  check(red(picture(moving)(200, 150)), 'moved back, the cap is drawn again');
+
+  // With no cap, an outline moves with its plane too. The plane x = c keeps x >= c; its outline
+  // is the line x = c on screen (pixel 200 + 2.5 c).
+  const greenAt = (px, x) => [x - 2, x - 1, x, x + 1, x + 2].some((xx) => green(px(xx, 150)));
+  const across = (c) =>
+    halve({ plane: [1, 0, 0, c], cap: null, outline: { color: '#10c020', width: 3 } });
+  const sliding = sceneWith([0], [across(0)]);
+  check(greenAt(picture(sliding), 200), 'an outline with no cap is drawn at its plane');
+  sliding.setSections([across(3)]);
+  const slid = picture(sliding);
+  check(greenAt(slid, 207) && !greenAt(slid, 200), 'an outline with no cap moves with its plane');
+
+  // An outline made by a change of sections draws at the canvas's resolution in its first frame:
+  // drawn with the edge shader's defaults instead, its lines covered the whole view.
+  const later = sceneWith([0], []);
+  picture(later);
+  later.setSections([halve({ outline: { color: '#10c020', width: 3 } })]);
+  const firstFrame = picture(later);
+  check(white(firstFrame(5, 5)), `a new outline stays round the cut: ${firstFrame(5, 5)}`);
+
+  // An instance's outline goes round what is left of it after the cut: the plane keeps z <= 0, the
+  // box's lower half, so the line runs above row 150, and none is drawn at the old top, row 112.5.
+  const cut = sceneWith([0], [halve({ plane: [0, 0, -1, 0], cap: null })]);
+  cut.styleInstances('m', 'box', [
+    {
+      face: { color: '#808080', opacity: 1, visible: true, surface: 'shaded' },
+      faces: [],
+      edge: { strokeWidth: 1, visible: false, showThrough: false },
+      offset: { position: [0, 0, 0], rotation: [0, 0, 0] },
+      duration: 0,
+      render: {
+        blendMode: 'normal',
+        depthMode: 'normal',
+        side: 'front',
+        computedMaterial: 'none',
+        outline: '#10c020',
+      },
+    },
+  ]);
+  const cutLine = picture(cut);
+  const above = [146, 147, 148, 149].map((y) => cutLine(200, y));
+  check(above.some(green), `a line above the cut: ${JSON.stringify(above)}`);
+  const oldTop = [108, 109, 110, 111, 112].map((y) => cutLine(200, y));
+  check(!oldTop.some(green), `no line at the box's old top: ${JSON.stringify(oldTop)}`);
+
+  const open = picture(sceneWith([0], [halve({ cap: null })]));
+  check(white(open(200, 150)), `with no cap the cut shows the background: ${open(200, 150)}`);
+
+  const other = picture(sceneWith([0], [halve({ models: ['other'] })]));
+  check(
+    part(other(200, 150)),
+    `a section of another model leaves the box whole: ${other(200, 150)}`,
+  );
+
+  // Slice only: the cap is drawn, and the box itself is not. Cutting off the top half, the camera
+  // sees the box's front below z = 0 (pixel row 170) only when the box is shown; the horizontal
+  // cap is seen edge on.
+  const slice = picture(sceneWith([0], [halve({ sliceOnly: true })]));
+  check(red(slice(200, 150)), `a slice-only section still draws its cap: ${slice(200, 150)}`);
+  const lower = { plane: [0, 0, -1, 0] };
+  const shownBelow = picture(sceneWith([0], [halve({ ...lower })]));
+  const hiddenBelow = picture(sceneWith([0], [halve({ ...lower, sliceOnly: true })]));
+  check(part(shownBelow(200, 170)), `the box shows below the cut: ${shownBelow(200, 170)}`);
+  check(white(hiddenBelow(200, 170)), `slice only hides the box: ${hiddenBelow(200, 170)}`);
+  check(
+    [186, 187, 188].every((x) => white(hiddenBelow(x, 170))),
+    'slice only hides the box edges too',
+  );
+  const elsewhere = picture(
+    sceneWith([0], [halve({ ...lower, sliceOnly: true, models: ['other'] })]),
+  );
+  check(part(elsewhere(200, 170)), 'a slice-only section of another model leaves the box shown');
+
+  // Two instances, drawn as one instanced mesh: both get a cap (x 0 and 40 mm, pixels 200 and 300).
+  const pair = picture(sceneWith([0, 40], [halve({})]));
+  check(
+    red(pair(200, 150)) && red(pair(300, 150)),
+    `both instances are capped: ${pair(200, 150)} ${pair(300, 150)}`,
+  );
+
+  // Keeping the half below z = 0: the top edge (pixel row 112) goes with the cut, unless the
+  // section keeps the edges.
+  const below = { plane: [0, 0, -1, 0] };
+  const cutEdges = picture(sceneWith([0], [halve({ ...below })]));
+  const keptEdges = picture(sceneWith([0], [halve({ ...below, keepEdges: true })]));
+  const topRow = (px) => [111, 112, 113].some((y) => dark(px(200, y)));
+  check(!topRow(cutEdges), 'the cut takes the top edge away');
+  check(topRow(keptEdges), 'a section that keeps edges leaves the top edge');
+
+  // A green outline round the cap: along the cap's left side, x = -5 mm (pixel 187.5), and not
+  // without the outline.
+  const along = (px) => [185, 186, 187, 188, 189, 190].some((x) => green(px(x, 150)));
+  const outlined = picture(sceneWith([0], [halve({ outline: { color: '#10c020', width: 3 } })]));
+  check(along(outlined), 'the outline runs round the cap');
+  check(red(outlined(200, 150)), 'the cap still fills inside the outline');
+  check(!along(capped), 'with no outline there is none');
+  const pairOutlined = picture(
+    sceneWith([0, 40], [halve({ outline: { color: '#10c020', width: 3 } })]),
+  );
+  check(
+    [285, 286, 287, 288, 289, 290].some((x) => green(pairOutlined(x, 150))),
+    'the second instance has its outline',
+  );
+
+  const shown = picture(sceneWith([0], [halve({ cap: null, show: true })]));
+  check(!white(shown(240, 150)), `the drawn plane tints beside the box: ${shown(240, 150)}`);
+
+  // A capture draws the cap too.
+  const scene = sceneWith([0], [halve({ outline: { color: '#10c020', width: 3 } })]);
+  const png = await capture(scene, { width: W, height: H });
+  const bitmap = await createImageBitmap(png);
+  const canvas = new OffscreenCanvas(W, H);
+  const context = canvas.getContext('2d');
+  context.drawImage(bitmap, 0, 0);
+  const [r, g, b] = context.getImageData(200, 150, 1, 1).data;
+  check(red([r, g, b]), `the capture has the cap: ${[r, g, b]}`);
+  const edge = [185, 186, 187, 188, 189, 190].map((x) => [
+    ...context.getImageData(x, 150, 1, 1).data,
+  ]);
+  check(edge.some(green), `the capture has the outline: ${JSON.stringify(edge)}`);
+
+  // A drag handle: made for the section that asks, drawn on screen, and left out of captures. The
+  // plane x = 0 has its normal across the view, so its arrow shows (one along the view is hidden).
+  const across0 = (options) => halve({ plane: [1, 0, 0, 0], ...options });
+  const handled = sceneWith([0], [across0({ handle: true })]);
+  const withHandle = picture(handled);
+  check(JSON.stringify(handled.sections.handles.indices) === '[0]', 'the section has a handle');
+  const noHandle = picture(sceneWith([0], [across0({})]));
+  let differs = 0;
+  for (let y = 100; y < 200; y += 2) {
+    for (let x = 150; x < 250; x += 2) {
+      const p = withHandle(x, y);
+      const q = noHandle(x, y);
+      if (Math.abs(p[0] - q[0]) + Math.abs(p[1] - q[1]) + Math.abs(p[2] - q[2]) > 30) differs += 1;
+    }
+  }
+  check(differs > 5, `the handle is drawn: ${differs} pixels differ`);
+  const shotWith = await capture(handled, { width: W, height: H });
+  const shotWithout = await capture(sceneWith([0], [across0({})]), { width: W, height: H });
+  const bytes = async (blob) => {
+    const b = await createImageBitmap(blob);
+    const c = new OffscreenCanvas(W, H).getContext('2d');
+    c.drawImage(b, 0, 0);
+    return c.getImageData(0, 0, W, H).data;
+  };
+  const [shotA, shotB] = [await bytes(shotWith), await bytes(shotWithout)];
+  let captured = 0;
+  for (let i = 0; i < shotA.length; i += 4) {
+    if (Math.abs(shotA[i] - shotB[i]) + Math.abs(shotA[i + 1] - shotB[i + 1]) > 30) captured += 1;
+  }
+  check(captured === 0, `a capture leaves the handle out: ${captured} pixels differ`);
+
+  // The handle can be taken by either half of its arrow, from either side of the plane: the arrow
+  // runs along x through pixel (200, 150), and the camera's own position is at the target there.
+  const controls = handled.sections.handles.handles[0].controls;
+  const ndc = (x, y) => ({ x: (x / W) * 2 - 1, y: -(y / H) * 2 + 1, button: 0 });
+  for (const direction of [
+    [0, 1, 0],
+    [0, -1, 0],
+  ]) {
+    handled.setCamera({ direction, up: [0, 0, 1], target: [0, 0, 0], height: 120 });
+    picture(handled);
+    for (const dx of [-20, 20]) {
+      const moves = [];
+      handled.sections.handles.onMove = (_index, plane) => moves.push(plane);
+      controls.pointerHover({ ...ndc(200 + dx, 150), button: -1 });
+      check(controls.axis === 'Z', `the arrow is under ${dx} px, ${direction}: ${controls.axis}`);
+      controls.pointerDown(ndc(200 + dx, 150));
+      controls.pointerMove({ ...ndc(200 + dx + 10, 150), button: -1 });
+      controls.pointerUp(ndc(200 + dx + 10, 150));
+      check(moves.length > 0, `a drag ${dx} px from the middle, ${direction}, moves the plane`);
+    }
+  }
+
+  // A point the section cut away is not kept, for picking.
+  check(!scene.sections.keeps('m', [0, middleY - 5, 0]), 'the cut half is not kept');
+  check(scene.sections.keeps('m', [0, middleY + 5, 0]), 'the back half is kept');
+  scene.setSections([halve({ models: ['m'] })]);
+  check(
+    scene.sections.keeps('other', [0, middleY - 5, 0]),
+    'a model the section does not cut is kept',
+  );
+
+  // Union sections: the planes y = middle (keeping the back half) and x = 0 (keeping x >= 0) cut
+  // away only the front left quarter. The cap at y = middle shows on the left (x = -4 mm, pixel
+  // 190) and the box's front face on the right (x = 4 mm, pixel 210). Plain sections keep only
+  // what both keep: nothing on the left, the cap on the right.
+  const quarter = (options) => [
+    halve({ union: true, ...options }),
+    halve({ plane: [1, 0, 0, 0], union: true, ...options }),
+  ];
+  const union = picture(sceneWith([0], quarter({})));
+  check(red(union(190, 150)), `union sections cap the quarter cut away: ${union(190, 150)}`);
+  check(part(union(210, 150)), `union sections keep the front right: ${union(210, 150)}`);
+  const both = picture(sceneWith([0], [halve({}), halve({ plane: [1, 0, 0, 0] })]));
+  check(white(both(190, 150)), `plain sections cut the left away: ${both(190, 150)}`);
+  check(red(both(210, 150)), `plain sections cut the front right away: ${both(210, 150)}`);
+  check(scene.sections.keeps('m', [0, 0, 0]), 'a point on the plane is kept');
+  const unionScene = sceneWith([0], quarter({}));
+  check(unionScene.sections.keeps('m', [4, middleY - 5, 0]), 'union: the front right is kept');
+  check(!unionScene.sections.keeps('m', [-4, middleY - 5, 0]), 'union: the front left is not');
+  // The ghost draws what is cut away faintly, with no cap of its own.
+  const open2 = picture(sceneWith([0], quarter({ cap: null })));
+  check(white(open2(190, 150)), `with no cap the quarter shows the background: ${open2(190, 150)}`);
+  const ghost = picture(sceneWith([0], quarter({ cap: null, ghost: true })));
+  const faint = ghost(190, 150);
+  check(!white(faint) && !red(faint), `the ghost draws the quarter faintly: ${faint}`);
+  check(part(ghost(210, 150)), `the ghost leaves the kept part as it is: ${ghost(210, 150)}`);
+  // With every face highlighted green, the kept part is green and the ghost is not: it draws the
+  // body in its own colour, without the faces' styles. (Double-sided faces would show the inside
+  // of the kept back half through the cut, so the faces keep the front side.)
+  const highlighted = sceneWith([0], quarter({ cap: null, ghost: true }));
+  highlighted.styleInstances('m', 'box', [
+    {
+      face: { opacity: 1, visible: true, surface: 'shaded' },
+      faces: mesh.faces.map((f) => ({
+        id: f.id,
+        style: { color: '#10c020', opacity: 1, side: 'front' },
+      })),
+      edge: { strokeWidth: 1, visible: true, showThrough: false },
+      offset: { position: [0, 0, 0], rotation: [0, 0, 0] },
+      duration: 0,
+      render: { blendMode: 'normal', depthMode: 'normal', side: 'front', computedMaterial: 'none' },
+    },
+  ]);
+  const lit = picture(highlighted);
+  const greenish = ([r, g]) => g > r + 25;
+  check(greenish(lit(210, 150)), `the kept part shows the highlight: ${lit(210, 150)}`);
+  check(
+    !greenish(lit(190, 150)) && !white(lit(190, 150)),
+    `the ghost has no highlight colour: ${lit(190, 150)}`,
+  );
+
+  window.__result = { ok: true };
+} catch (error) {
+  window.__result = { ok: false, error: String(error?.stack ?? error) };
+}

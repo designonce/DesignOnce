@@ -1,0 +1,60 @@
+<!doctype html>
+<!-- Copyright (C) 2026 Admix Pty. Ltd. -->
+<!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+<!-- The page `golf live open` keeps open in its headless browser. It draws the renders golf-live
+gives it, as the stage does, and is never counted as the user viewing the page. It closes itself
+once golf no longer answers, so the browser exits even where golf could not end it. -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>golf renders</title>
+    <style>
+      html, body { margin: 0; background: #ffffff; }
+    </style>
+  </head>
+  <body>
+    <script type="module">
+      import { openFeed } from './golf-feed.js';
+      import { createRenderCapture, gpu } from './render-capture.js';
+
+      const page = new URLSearchParams(location.search).get('page') ?? 'golf-headless';
+      const event = async (value) => {
+        const response = await fetch('./event', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(value),
+        });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      };
+      // golf-live counts the page as open while it sends these; three missed in a row mean golf
+      // has stopped.
+      let missed = 0;
+      const ready = () =>
+        event({ action: 'ready', page, hidden: false, headless: true })
+          .then(() => {
+            missed = 0;
+          })
+          .catch(() => {
+            missed += 1;
+            if (missed >= 3) window.close();
+          });
+      void ready();
+      setInterval(ready, 2000);
+      // Starts WebGL now, so the first render does not wait for it.
+      gpu();
+      const feed = await openFeed({ host: 'local' });
+      const renders = createRenderCapture({ event, theme: () => 'light', page, headless: true });
+      let drawing = Promise.resolve();
+      const drawAwaited = (_source, change) => {
+        if (change?.type === 'generation') renders.reset();
+        for (const thread of feed.state.threads ?? [])
+          for (const activity of thread.activity ?? []) {
+            const draw = renders.next(thread.id, activity);
+            if (draw) drawing = drawing.catch(() => {}).then(draw);
+          }
+      };
+      feed.subscribe(drawAwaited);
+      drawAwaited();
+    </script>
+  </body>
+</html>

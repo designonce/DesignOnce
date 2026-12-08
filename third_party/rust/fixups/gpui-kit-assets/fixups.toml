@@ -1,0 +1,5 @@
+cargo_env = true
+# rust-embed reads the icons from CARGO_MANIFEST_DIR while it compiles.
+extra_srcs = ["assets/**/*.svg"]
+# The build script writes the icon names and asset source into OUT_DIR, from the SVGs.
+buildscript.run = true

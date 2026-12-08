@@ -1,0 +1,4 @@
+# syn 1, which hidden-trait uses in the private set, has a build script that sets cfgs only for
+# old compilers. syn 2 and 3 have none.
+['cfg(version = "^1")'.buildscript]
+run = false

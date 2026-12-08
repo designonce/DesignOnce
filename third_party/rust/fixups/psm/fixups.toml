@@ -1,0 +1,7 @@
+
+# cc reads OPT_LEVEL, which Buck sets only when the Rust flags give an opt-level. The build script
+# compiles C or assembly into a static library that the crate links.
+[buildscript.run]
+env = { OPT_LEVEL = "3", DEBUG = "false" }
+rustc_link_lib = true
+rustc_link_search = true

@@ -1,0 +1,42 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+load("@oss//build/ainc/build_defs:rust_library.bzl", "rust_library", "rust_test")
+
+# A Rust shared library with `link_style` set contains the dependencies it links statically. A
+# binary that uses one of those directly must take it from the shared library, not link a second
+# copy into itself.
+
+rust_library(
+    name = "counter",
+    srcs = ["counter.rs"],
+    crate_root = "counter.rs",
+    edition = "2024",
+    gen_cargo = False,
+    unittest = False,
+)
+
+rust_library(
+    name = "wrapper",
+    srcs = ["wrapper.rs"],
+    crate_root = "wrapper.rs",
+    edition = "2024",
+    deps = [":counter"],
+    preferred_linkage = "shared",
+    link_style = "static_pic",
+    gen_cargo = False,
+    unittest = False,
+    target_compatible_with = ["config//os:linux"],
+)
+
+rust_test(
+    name = "test-shared_lib",
+    srcs = ["test.rs"],
+    crate_root = "test.rs",
+    edition = "2024",
+    deps = [
+        ":counter",
+        ":wrapper",
+    ],
+    target_compatible_with = ["config//os:linux"],
+)

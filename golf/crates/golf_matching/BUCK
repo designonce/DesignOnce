@@ -1,0 +1,23 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+load("@oss//build/ainc/build_defs:rust_library.bzl", "rust_library")
+
+rust_library(
+    name = "golf_matching",
+    clippy_configuration = "oss//golf:clippy",
+    srcs = glob(["src/**/*.rs"]),
+    edition = "2024",
+    rustc_flags = ["-Funsafe_code"],
+    deps = [
+        "oss//golf/crates/golf_core:golf_core",
+        "oss//golf/crates/golf_ops:golf_ops",
+        "oss//golf/crates/golf_spaces:golf_spaces",
+        "third_party//rust:serde",
+        "third_party//rust:thiserror",
+    ],
+    visibility = ["PUBLIC"],
+    test_deps = ["third_party//rust:serde_json"],
+    example_deps = ["third_party//rust:serde_json"],
+    examples = ["assembly_matching"],
+)

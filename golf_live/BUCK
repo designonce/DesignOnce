@@ -1,0 +1,257 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+load("@oss//build/ainc/build_defs/elf:defs.bzl", "elf_patch")
+load("@oss//build/ainc/build_defs/python_wheel:defs.bzl", "binary_wheels", "pep440_version")
+load("@oss//build/windows:license.bzl", "needs_msvc_license")
+
+VERSION = read_root_config("golf_live", "version")
+RELEASE_TAG = read_root_config("golf_live", "release_tag", "v" + VERSION)
+CHANNEL = read_root_config("golf_live", "channel", "dev")
+
+# Writes a distribution's `build-id` (see build_id.py). The command takes the executable and the
+# native extension as shipped; the worker's sources and the protocol version are the same for all.
+python_bootstrap_binary(
+    name = "build-id-tool",
+    main = "build_id.py",
+)
+
+# Copies the worker's declared Python sources, and no bytecode, into $OUT/python, which must exist.
+COPY_WORKER = "(out=`cd $OUT && pwd` && cd $(location oss//golf_live/worker:sources) && find golf_live_worker ! -type d -exec cp --parents -t \"$out/python/\" {} +)"
+
+BUILD_ID = "$(exe :build-id-tool) --protocol $(location oss//golf_live/crates/golf_live_protocol:protocol_version.txt) --channel '" + CHANNEL + "'"
+WHEEL_BUILD_ID = BUILD_ID + " --worker $(location oss//golf_live/worker:sources) --bootstrap $(location :bootstrap-sources)"
+
+# The live page and Cinema JS, built for the browser whatever platform golf-live is built for.
+configured_alias(
+    name = "live",
+    actual = "oss//cinema_js:live_assets",
+    platform = "oss//build/platforms:wasm32-release",
+    visibility = ["oss//golf_live/tests:"],
+)
+
+python_binary(
+    name = "runtime-dist-tool",
+    main_module = "runtime_dist",
+    deps = ["oss//golf_live/crates/golf_live:runtime-dist-lib"],
+)
+
+genrule(
+    name = "distribution-live",
+    cmd = "$(exe :runtime-dist-tool) $(location :live) $OUT '{}' '{}'".format(pep440_version(VERSION), CHANNEL),
+    out = "live",
+)
+
+genrule(
+    name = "npm-version-examples",
+    cmd = "$(exe :runtime-dist-tool) --version-examples > $OUT",
+    out = "versions.json",
+    visibility = ["oss//golf_live/crates/golf_live:"],
+)
+
+# What golf-live needs to run, in release mode: bin/golf-live, python/ with golf_py and the worker
+# for PYTHONPATH, live/ with the live page, build-id and channel.
+genrule(
+    name = "dist",
+    cmd = " && ".join([
+        "mkdir -p $OUT/bin $OUT/python/design_once",
+        "touch $OUT/python/design_once/__init__.py",
+        "echo " + pep440_version(VERSION) + " > $OUT/source-version",
+        "cp $(location :wheel-cache-source) $OUT/python/design_once/wheel_cache.py",
+        "cp $(location :project-env-source) $OUT/python/design_once/project_env.py",
+        "cp $(location oss//golf_live/crates/golf_live:golf-live) $OUT/bin/golf-live",
+        "cp $(location oss//bindings/python/golf_py:golf_py-linux) $OUT/python/golf_py.so",
+        COPY_WORKER,
+        "cp -r $(location :distribution-live) $OUT/live",
+        BUILD_ID + " --worker $OUT/python --out $OUT/build-id --executable $OUT/bin/golf-live --extension $OUT/python/golf_py.so",
+    ]),
+    out = "golf-live",
+    visibility = ["PUBLIC"],
+    target_compatible_with = ["oss//build/ainc/mode/constraints:release"],
+)
+
+# golf-live with the system dynamic loader instead of Nix's, and no Nix RUNPATH.
+elf_patch(
+    name = "golf-live-linux",
+    src = "oss//golf_live/crates/golf_live:golf-live",
+    out = "golf-live",
+    interpreter = "/lib64/ld-linux-x86-64.so.2",
+    rpath = "",
+    strip = True,
+    max_glibc = "2.34",
+    # GCC 11's libgcc_s, as RHEL 9 has.
+    max_libgcc = "7.0.0",
+    target_compatible_with = ["config//os/constraints:linux"],
+)
+
+# The platform wheel's data: `python/` with golf_py and the worker, `live/`, the live page, and
+# `build-id`, from the wheel's own executable, and its release channel.
+genrule(
+    name = "wheel-data",
+    cmd = "mkdir -p $OUT/python && " + select({
+        "config//os:linux": "cp $(location oss//bindings/python/golf_py:golf_py-linux) $OUT/python/golf_py.so && " +
+                            WHEEL_BUILD_ID + " --out $OUT/build-id --executable $(location :wheel-binary) --extension $OUT/python/golf_py.so",
+        "config//os:windows": "cp $(location oss//bindings/python/golf_py:golf_py__extension) $OUT/python/golf_py.pyd && " +
+                              WHEEL_BUILD_ID + " --out $OUT/build-id --executable $(location :wheel-binary) --extension $OUT/python/golf_py.pyd",
+    }) + " && cp $(location oss//bindings/python:golf_py.pyi) $OUT/python/golf_py.pyi && " + COPY_WORKER + " && cp -r $(location :distribution-live) $OUT/live && echo " + pep440_version(VERSION) + " > $OUT/source-version",
+    out = "data",
+)
+
+# The golf-live binary that the platform wheel holds.
+alias(
+    name = "wheel-binary",
+    actual = select({
+        "config//os:linux": ":golf-live-linux",
+        "config//os:windows": "oss//golf_live/crates/golf_live:golf-live",
+    }),
+)
+
+# PyPI uses one self-contained design-once wheel per platform. GitHub holds those plus the
+# three-wheel backup set; its launcher URL and [serve] still install the platform package.
+binary_wheels(
+    name = "wheels",
+    visibility = ["PUBLIC"],
+    binary = ":wheel-binary",
+    data = ":wheel-data",
+    platforms = [
+        "oss//build/ainc/build_defs/python_wheel/platforms:linux-x86_64-gnu",
+        "oss//build/ainc/build_defs/python_wheel/platforms:win32-x64-msvc",
+    ],
+    # The Windows wheels need the MSVC CRT and Windows SDK (build/windows/license.bzl).
+    target_compatible_with = needs_msvc_license(),
+    distribution = "design-once",
+    command = "golf",
+    summary = "Runs golf CAD scripts for an agent, as an MCP server or commands",
+    license_expression = "MIT OR Apache-2.0",
+    license_files = {
+        "LICENSE-APACHE": "oss//:LICENSE-APACHE",
+        "LICENSE-MIT": "oss//:LICENSE-MIT",
+    },
+    # Written by oss//tools:third_party_licenses, which `bargo chores` runs.
+    third_party_licenses = "THIRD_PARTY_LICENSES.txt",
+    srcs = {
+        "__init__.py": "launcher/__init__.py",
+        "project_env.py": "launcher/project_env.py",
+        "wheel_cache.py": "plugins/design-once/skills/design-once/scripts/wheel_cache.py",
+    },
+    single_project = True,
+    extra_entry_points = "[pytest11]\ngolf = golf_live_worker.pytest_plugin\n",
+    python_path = "python",
+    python = "cp311",
+    abi = "abi3",
+    single_srcs = {
+        "__init__.py": "launcher/bundled.py",
+        "project_env.py": "launcher/project_env.py",
+        "wheel_cache.py": "plugins/design-once/skills/design-once/scripts/wheel_cache.py",
+    },
+    version = pep440_version(VERSION),
+    requires_python = ">=3.11",
+    glibc = "2_34",
+    publish_refusal = "Published builds must use golf.cadmpeg=false." if read_root_config("golf", "cadmpeg", "false") == "true" else select({
+        "oss//build/ainc/mode:release": None,
+        "DEFAULT": "Only release builds may be published; use -m release.",
+    }),
+    release_repo = "designonce/golf-live",
+    release_tag = RELEASE_TAG,
+    pages_branch = "gh-pages" if CHANNEL == "nightly" or CHANNEL.startswith("branch-") else None,
+    index_base_url = "https://designonce.github.io/golf-live" if CHANNEL == "nightly" or CHANNEL.startswith("branch-") else None,
+    index_channel = CHANNEL if CHANNEL == "nightly" or CHANNEL.startswith("branch-") else None,
+)
+
+# The entry skill, which installs golf and runs golf setup, and the README that links it.
+# Export the plugin markdown with paths relative to skills/, for Rust's shared source layout.
+filegroup(
+    name = "plugin-skill-markdown",
+    srcs = {path[len("plugins/design-once/skills/"):]: path for path in glob(["plugins/design-once/skills/**/*.md"])},
+    visibility = ["oss//golf_live/crates/golf_guidance:"],
+)
+
+filegroup(
+    name = "entry",
+    srcs = ["README.md", "plugins/design-once/skills/design-once/SKILL.md", "plugins/design-once/.claude-plugin/plugin.json"],
+    visibility = ["oss//golf_live/crates/golf_guidance:"],
+)
+
+filegroup(
+    name = "bootstrap-sources",
+    srcs = {
+        "design_once/project_env.py": "launcher/project_env.py",
+        "design_once/wheel_cache.py": "plugins/design-once/skills/design-once/scripts/wheel_cache.py",
+    },
+)
+
+export_file(
+    name = "wheel-cache-source",
+    visibility = ["oss//build/windows:golf-live-installed-wheel-windows", "oss//golf_live/tests:test-installed-wheel"],
+    src = "plugins/design-once/skills/design-once/scripts/wheel_cache.py",
+)
+
+export_file(
+    name = "project-env-source",
+    src = "launcher/project_env.py",
+    visibility = ["oss//golf_live/tests:"],
+)
+
+export_file(
+    name = "bundled-launcher.py",
+    src = "launcher/bundled.py",
+    visibility = ["oss//golf_live/..."],
+)
+
+export_file(
+    name = "build_id.py",
+    visibility = ["oss//golf_live/..."],
+)
+
+python_test(
+    name = "test-build-id",
+    srcs = ["build_id.py", "build_id_test.py"],
+    base_module = "",
+)
+
+# Raises the design-once plugin's version when its files change; `bargo chores` runs it through
+# `[ainc_generators]` in build/shared.buckconfig.
+python_library(
+    name = "plugin_version_lib",
+    srcs = {"plugin_version.py": "plugins/plugin_version.py"},
+    base_module = "",
+)
+
+python_binary(
+    name = "plugin-version",
+    main_module = "plugin_version",
+    deps = [":plugin_version_lib"],
+)
+
+python_test(
+    name = "test-plugin-version",
+    srcs = {"plugin_version_test.py": "plugins/plugin_version_test.py"},
+    base_module = "",
+    deps = [":plugin_version_lib"],
+)
+
+filegroup(
+    name = "plugin-skills",
+    srcs = glob(["plugins/design-once/skills/**"]) + [
+        "plugins/design-once/.claude-plugin/plugin.json",
+        "plugins/design-once/.codex-plugin/plugin.json",
+    ],
+)
+
+python_test(
+    name = "test-plugin-skills",
+    srcs = {"plugin_skills_test.py": "plugins/plugin_skills_test.py"},
+    base_module = "",
+    env = {
+        "AGENT_GUIDE": "$(location oss//docs/agent-guide:source)",
+        "CINEMA_DOCS": "$(location oss//cinema_js:docs)",
+        "GOLF_LIVE_README": "$(location :readme)",
+        "GUIDANCE_TEMPLATES": "$(location oss//golf_live/crates/golf_guidance:templates)",
+        "PLUGIN_SKILLS": "$(location :plugin-skills)",
+    },
+)
+
+filegroup(
+    name = "readme",
+    srcs = ["README.md"],
+)

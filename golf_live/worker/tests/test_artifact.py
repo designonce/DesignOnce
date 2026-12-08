@@ -1,0 +1,550 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+import hashlib
+import io
+import json
+import math
+import multiprocessing
+import os
+import pickle
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr
+from dataclasses import dataclass
+from pathlib import Path
+from unittest.mock import patch
+
+import golf_py as g
+from golf_live_worker.artifact import ModelArtifact, file_module_name, read_geometry, save_model
+
+
+@dataclass
+class Stand:
+    base: g.Part
+    same_base: g.Part
+    assembly: g.Assembly
+    same_assembly: g.Assembly
+    material: dict
+
+
+class ArtifactTest(unittest.TestCase):
+    def test_model_snapshot_and_independent_reads(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "stand"
+            part = g.Part.cuboid(2, 3, 4)
+            nested = g.Assembly("assembly")
+            child = g.Assembly("child")
+            child.place(part)
+            nested.place(child)
+            nested.place(child, location=g.Location.translation(3, 0, 0))
+            model = Stand(part, part, nested, nested, {"grade": "6061"})
+            forbidden = AssertionError("Model artifacts must not use viewer transfers")
+            with (
+                patch.object(g, "export_transfer", side_effect=forbidden),
+                patch.object(g, "import_transfer", side_effect=forbidden),
+            ):
+                manifest = save_model(path, model, {"command": "golf build stand.model:build"})
+                (payload,) = (path / "payloads").iterdir()
+                data = payload.read_bytes()
+                self.assertEqual(payload.suffix, ".pickle")
+                self.assertEqual(manifest["fingerprint"], hashlib.sha256(data).hexdigest())
+                self.assertEqual(manifest["payloads"], {"python": manifest["fingerprint"]})
+                plain = pickle.loads(data)
+                self.assertIsInstance(plain, Stand)
+                self.assertIs(plain.base, plain.same_base)
+                self.assertIs(plain.assembly, plain.same_assembly)
+                self.assertEqual(plain.material, model.material)
+                geometry, fingerprint = read_geometry(path)
+                self.assertEqual(fingerprint, manifest["fingerprint"])
+                native = manifest["snapshot"]
+                frame = data[native["offset"] : native["offset"] + native["length"]]
+                stored_parts, stored_assemblies, _ = g._restore_assembly(frame)
+                self.assertEqual((len(stored_parts), len(stored_assemblies)), (1, 2))
+                self.assertEqual(len(geometry.placements), 1)
+                first_use, second_use = geometry.iter_placed_parts()
+                self.assertIs(first_use.part, second_use.part)
+                self.assertAlmostEqual(first_use.part.volume(), 24)
+
+                self.assertIsNone(part.name())
+                snapshot = ModelArtifact(path)
+                first = snapshot.load()
+                self.assertIs(first.base, first.same_base)
+                self.assertIs(first.assembly, first.same_assembly)
+                self.assertEqual(first.base.name(), part.name())
+                wheel = first.assembly.placements[0].target
+                self.assertIs(wheel, first.assembly.placements[1].target)
+                self.assertEqual(wheel.name, "child")
+                self.assertIs(wheel.placements[0].target, first.base)
+                first.base.move_by(g.Location.translation(10, 0, 0))
+                self.assertAlmostEqual(wheel.placements[0].target.centre()[0], 10)
+                first.material.clear()
+                second = snapshot.load()
+                self.assertIsNot(first.assembly, second.assembly)
+                self.assertAlmostEqual(second.base.centre()[0], 0)
+                self.assertEqual(second.material, {"grade": "6061"})
+            old_manifest = (path / "manifest.json").read_bytes()
+            with self.assertRaises((AttributeError, TypeError, pickle.PicklingError)):
+                save_model(path, lambda: None, {})
+            self.assertEqual((path / "manifest.json").read_bytes(), old_manifest)
+            save_model(path, {"value": 3}, {})
+            self.assertEqual(ModelArtifact(path).load(), {"value": 3})
+            self.assertIsInstance(snapshot.load(), Stand)
+
+    def test_aliases_of_a_root_have_one_display_placement(self):
+        import golf_py as g
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "model"
+            part = g.Part.cuboid(1, 2, 3)
+            assembly = g.Assembly("frame")
+            for root in (part, assembly):
+                save_model(folder, {"model": root, "alias": root}, {})
+                display, _ = read_geometry(folder)
+                self.assertEqual(len(display.placements), 1)
+                loaded = ModelArtifact(folder).load()
+                self.assertIs(loaded["model"], loaded["alias"])
+
+    def test_returned_placement_edits_the_saved_assembly(self):
+        with tempfile.TemporaryDirectory() as folder:
+            part = g.Part.cuboid(2, 3, 4)
+            module = g.Assembly("wheel")
+            axle = module.place(part)
+            frame = g.Assembly("frame")
+            frame.place(module)
+            frame.place(module)
+            detached = frame.place(part, "spare")
+            frame.remove(2)
+            save_model(folder, (axle, detached, frame, axle, part), {})
+            axle, spare, frame, again, part = ModelArtifact(folder).load()
+            self.assertIs(axle, again)
+            self.assertIs(spare.target, part)
+            self.assertEqual(spare.name, "spare")
+            axle.location = g.Location.translation(4, 0, 0)
+            for mount in frame.placements:
+                self.assertIs(mount.target.placements[0], axle)
+            self.assertEqual([use.location.position() for use in frame.iter_placed_parts()], [(4, 0, 0)] * 2)
+
+    def test_placement_only_targets_are_retained_without_becoming_display_roots(self):
+        with tempfile.TemporaryDirectory() as folder:
+            part = g.Part.cuboid(2, 3, 4)
+            module = g.Assembly("wheel")
+            module.place(part, "axle")
+            spare = g.Part.cuboid(1, 2, 3)
+            owner = g.Assembly("unreturned")
+            owner.place(module, "module", g.Location.translation(4, 0, 0))
+            owner.place(spare, "spare", g.Location.translation(12, 0, 0))
+            save_model(folder, (owner.remove(0), owner.remove(0), part), {})
+
+            module_use, spare_use, displayed = ModelArtifact(folder).load()
+            (axle,) = module_use.target.placements
+            self.assertIs(axle.target, displayed)
+            self.assertEqual(module_use.location.position(), (4, 0, 0))
+            self.assertEqual(spare_use.name, "spare")
+            self.assertEqual(spare_use.location.position(), (12, 0, 0))
+            self.assertAlmostEqual(spare_use.target.volume(), 6)
+
+            root, _ = read_geometry(folder)
+            (shown,) = root.placements
+            self.assertEqual(shown.location.position(), (0, 0, 0))
+            self.assertAlmostEqual(shown.target.volume(), 24)
+
+    def test_mixed_roots_empty_children_and_whole_part_edits(self):
+        with tempfile.TemporaryDirectory() as folder:
+            gauge = g.Part.cuboid(1, 1, 1)
+            wheel = g.Part.cuboid(2, 2, 2)
+            frame = g.Assembly("frame")
+            empty = g.Assembly("empty")
+            frame.place(wheel, "wheel")
+            frame.place(empty, "spare", g.Location.translation(7, 0, 0))
+            frame.place(wheel, "wheel", g.Location.translation(12, 0, 0))
+            wheel.fuse(g.Part.cuboid(1, 1, 1, g.Location.translation(0, 6, 0)))
+            for value in ((wheel, gauge, empty, frame), (frame, empty, gauge, wheel)):
+                save_model(folder, value, {})
+                root, _ = read_geometry(folder)
+                self.assertEqual(len(root.placements), 2)
+                saved = next(p.target for p in root.placements if isinstance(p.target, g.Assembly))
+                self.assertEqual([p.name for p in saved.placements], ["wheel", "spare", "wheel"])
+                spare = saved.placements[1]
+                self.assertEqual((spare.target.name, spare.location.position()), ("empty", (7, 0, 0)))
+                self.assertEqual(list(spare.target.iter_placed_parts()), [])
+                read = g.import_transfer(g.export_transfer(root)).assembly
+                self.assertEqual(sorted(p.part.num_solids() for p in read.iter_placed_parts()), [1, 2, 2])
+                self.assertEqual(len(list(read.iter_unique_parts())), 2)
+            save_model(folder, empty, {})
+            self.assertEqual(list(read_geometry(folder)[0].iter_placed_parts()), [])
+            self.assertEqual(ModelArtifact(folder).load().name, "empty")
+
+    def test_forked_module_keeps_shared_and_independent_parts_after_load(self):
+        with tempfile.TemporaryDirectory() as folder:
+            axle = g.Part.cuboid(2, 3, 4)
+            module = g.Assembly("module")
+            module.place(axle, "axle")
+            fork = module.fork()
+            spare = axle.fork()
+            fork.place(spare, "spare")
+            frame = g.Assembly("frame")
+            frame.place(module, "module")
+            frame.place(fork, "module")
+            save_model(folder, {"frame": frame, "axle": axle, "spare": spare}, {})
+            snapshot = ModelArtifact(folder)
+            model = snapshot.load()
+            frame, axle, spare = model["frame"], model["axle"], model["spare"]
+            original, forked = (p.target for p in frame.placements)
+            self.assertIsNot(original, forked)
+            self.assertIs(original.placements[0].target, axle)
+            self.assertIs(forked.placements[0].target, axle)
+            self.assertIs(forked.placements[1].target, spare)
+            self.assertIsNot(axle, spare)
+            self.assertEqual(list(frame.iter_unique_parts()), [axle, spare])
+            forked.placements[0].location = g.Location.translation(7, 0, 0)
+            spare.move_by(g.Location.translation(0, 3, 0))
+            uses = list(frame.iter_placed_parts())
+            self.assertEqual([p.path for p in uses], [(0, 0), (1, 0), (1, 1)])
+            for use, expected in zip(uses, [(0, 0, 0), (7, 0, 0), (0, 3, 0)], strict=True):
+                self.assertAlmostEqual(math.dist(use.location.point(use.part.centre()), expected), 0)
+            untouched = snapshot.load()["frame"]
+            for use in untouched.iter_placed_parts():
+                self.assertAlmostEqual(math.dist(use.location.point(use.part.centre()), (0, 0, 0)), 0)
+
+    def test_many_direct_parts_keep_order_and_aliases(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp) / "model"
+            parts = [g.Part.cuboid(index, 2, 3) for index in range(1, 33)]
+            volumes = [part.volume() for part in parts]
+            save_model(folder, (parts, parts[::-1]), {})
+            snapshot = ModelArtifact(folder)
+            forward, reverse = snapshot.load()
+            self.assertEqual([part.volume() for part in forward], volumes)
+            for left, right in zip(forward, reversed(reverse), strict=True):
+                self.assertIs(left, right)
+            forward[-1].move_by(g.Location.translation(10, 0, 0))
+            self.assertEqual(snapshot.load()[0][-1].centre(), parts[-1].centre())
+
+    def test_geometry_does_not_load_the_project_file_that_defines_the_python_value(self):
+        from golf_live_worker.project import Project
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "pyproject.toml").write_text(
+                '[tool.golf]\ndefault = "shapes.py:build"\n[tool.golf.models]\n"shapes.py:build" = "model"\n'
+            )
+            marker = root / "imported"
+            source = "shapes.py"
+            (root / source).write_text(
+                "from dataclasses import dataclass\n"
+                "from pathlib import Path\n"
+                "from golf_py import Part\n"
+                f"Path({str(marker)!r}).touch()\n"
+                "@dataclass\n"
+                "class Model:\n"
+                "    part: Part\n"
+                "def build():\n"
+                "    return Model(Part.cuboid(1, 2, 3))\n"
+            )
+            module_name = file_module_name(source)
+            self.addCleanup(sys.modules.pop, module_name, None)
+            project = Project(root)
+            value = project.file_module(source).build()
+            save_model(root / "model", value, {"file_modules": [source]})
+            del sys.modules[module_name]
+            marker.unlink()
+
+            group, _ = read_geometry(root / "model")
+            self.assertAlmostEqual(next(group.iter_unique_parts()).volume(), 6)
+            artifact = project.load_model("model")
+            self.assertFalse(marker.exists())
+            model = artifact.load()
+            self.assertTrue(marker.exists())
+            self.assertEqual(type(model).__module__, module_name)
+            self.assertAlmostEqual(model.part.volume(), 6)
+
+    def test_part_labels_follow_stored_attributes_without_evaluating_properties(self):
+        from golf_live_worker.artifact import _geometry_names
+
+        class Holder:
+            __slots__ = ("__dict__", "inner", "unused")
+
+            @property
+            def computed(self):
+                raise AssertionError("computed properties are not stored model inputs")
+
+        first = g.Part.cuboid(2, 3, 4)
+        second = g.Part.cuboid(1, 2, 3)
+        value = Holder()
+        value.base = first
+        value.inner = Holder()
+        value.inner.post = second
+        value.self = value
+        self.assertEqual(_geometry_names(value), {id(first): "base", id(second): "inner.post"})
+
+    def test_face_ids_and_counterbore_survive_a_saved_model_round_trip(self):
+        block = g.Part.cuboid(10, 10, 10)
+        drilled = g.Part.difference(
+            block,
+            [
+                g.Part.cylinder(1, 4, at=g.Location.translation(0, 0, 3)),
+                g.Part.cylinder(2, 2, at=g.Location.translation(0, 0, 4)),
+            ],
+        )
+        expected_faces = {face.id(): face for face in drilled.faces()}
+        (hole,) = drilled.features().holes()
+        volume = drilled.volume()
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp) / "model"
+            save_model(folder, drilled, {})
+            with patch.object(g, "_decode_assembly", wraps=g._decode_assembly) as decode:
+                snapshot = ModelArtifact(folder)
+                decode.assert_called_once()
+                restored = snapshot.load()
+                again = snapshot.load()
+                decode.assert_called_once()
+        self.assertIsNot(restored, again)
+        self.assertAlmostEqual(restored.volume(), volume)
+        self.assertAlmostEqual(again.volume(), volume)
+        (again_hole,) = again.features().holes()
+        self.assertEqual([face.id() for face in again_hole.faces()], [face.id() for face in hole.faces()])
+        self.assertEqual({face.id() for face in restored.faces()}, set(expected_faces))
+        for face_id, face in expected_faces.items():
+            other = restored.face(face_id)
+            self.assertAlmostEqual(face.area(drilled), other.area(restored))
+            for original, loaded in zip(face.centre(drilled), other.centre(restored), strict=True):
+                self.assertAlmostEqual(original, loaded)
+        (restored_hole,) = restored.features().holes()
+        self.assertEqual(restored_hole.kind(), hole.kind())
+        self.assertEqual([face.id() for face in restored_hole.faces()], [face.id() for face in hole.faces()])
+        self.assertEqual([step.kind() for step in restored_hole.steps()], [step.kind() for step in hole.steps()])
+
+    def test_incompatible_protocol_and_corrupt_cached_payload(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp) / "model"
+            provenance = {"command": "golf build demo:build"}
+            manifest = save_model(folder, {"material": "steel"}, provenance)
+            (folder / "manifest.json").write_text(json.dumps({**manifest, "golf_protocol": "future"}))
+            with self.assertRaisesRegex(ValueError, "golf build demo:build"):
+                ModelArtifact(folder)
+            (folder / "manifest.json").write_text(json.dumps({**manifest, "build_id": "other"}))
+            with self.assertRaisesRegex(ValueError, "golf build demo:build"):
+                read_geometry(folder)
+            (folder / "manifest.json").write_text(json.dumps({**manifest, "fingerprint": "0" * 64}))
+            with self.assertRaisesRegex(ValueError, "Invalid model fingerprint"):
+                ModelArtifact(folder)
+            path = folder / "payloads" / (manifest["payloads"]["python"] + ".pickle")
+            (folder / "manifest.json").write_text(json.dumps(manifest))
+            path.write_bytes(b"incomplete")
+            with self.assertRaisesRegex(ValueError, "Corrupt python payload"):
+                read_geometry(folder)
+            save_model(folder, {"material": "steel"}, provenance)
+            self.assertEqual(ModelArtifact(folder).load(), {"material": "steel"})
+
+    def test_invalid_snapshot_range_is_refused_before_decoding(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp) / "model"
+            manifest = save_model(folder, g.Part.cuboid(1, 2, 3), {})
+            original = manifest["snapshot"]
+            corrupted = [
+                None,
+                {**original, "offset": original["offset"] + 1},
+                {**original, "length": original["length"] - 1},
+                {**original, "offset": float(original["offset"])},
+                {**original, "length": 2**64},
+            ]
+            for snapshot in corrupted:
+                with self.subTest(snapshot=snapshot):
+                    (folder / "manifest.json").write_text(json.dumps({**manifest, "snapshot": snapshot}))
+                    with (
+                        patch.object(g, "_restore_assembly", side_effect=AssertionError("Unexpected restore")),
+                        patch.object(g, "_decode_assembly", side_effect=AssertionError("Unexpected decode")),
+                    ):
+                        with self.assertRaisesRegex(ValueError, "Invalid model snapshot range"):
+                            read_geometry(folder)
+                        with self.assertRaisesRegex(ValueError, "Invalid model snapshot range"):
+                            ModelArtifact(folder)
+
+    def test_cleanup_failure_does_not_fail_a_committed_build(self):
+        from golf_live_worker import artifact
+
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp) / "model"
+            initial = save_model(folder, "initial", {})
+            old_payload = folder / "payloads" / (initial["fingerprint"] + ".pickle")
+            replace = artifact._replace
+            unlink = Path.unlink
+
+            def fail_commit(path, data):
+                if path.name == "manifest.json":
+                    raise OSError("cannot publish")
+                replace(path, data)
+
+            def fail_cleanup(path, *args, **kwargs):
+                if path == old_payload:
+                    raise OSError("cannot clean up")
+                unlink(path, *args, **kwargs)
+
+            with patch.object(artifact, "_replace", side_effect=fail_commit):
+                with self.assertRaisesRegex(OSError, "cannot publish"):
+                    save_model(folder, "next", {})
+            self.assertEqual(ModelArtifact(folder).load(), "initial")
+
+            with patch.object(Path, "unlink", fail_cleanup), redirect_stderr(io.StringIO()) as captured:
+                save_model(folder, "next", {})
+            self.assertIn("could not remove old model payload", captured.getvalue())
+            self.assertTrue(old_payload.exists())
+            self.assertEqual(ModelArtifact(folder).load(), "next")
+
+            save_model(folder, "next", {})
+            self.assertFalse(old_payload.exists())
+            self.assertEqual(ModelArtifact(folder).load(), "next")
+
+    def test_invalid_native_frame_is_rejected_when_opening_the_artifact(self):
+        from golf_live_worker.artifact import _encode_model
+
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            manifest = save_model(folder, g.Part.cuboid(1, 2, 3), {"command": "golf build demo:build"})
+            data, snapshot = _encode_model(b"invalid frame", pickle.dumps(None))
+            fingerprint = hashlib.sha256(data).hexdigest()
+            (folder / "payloads" / (fingerprint + ".pickle")).write_bytes(data)
+            manifest.update(fingerprint=fingerprint, payloads={"python": fingerprint}, snapshot=snapshot)
+            (folder / "manifest.json").write_text(json.dumps(manifest))
+            with self.assertRaisesRegex(ValueError, "Cannot decode model geometry.*golf build demo:build"):
+                ModelArtifact(folder)
+
+    def test_rebuild_replaces_old_models_without_reading_their_payloads(self):
+        for schema in (1, 2):
+            with self.subTest(schema=schema), tempfile.TemporaryDirectory() as temp:
+                folder = Path(temp)
+                payloads = folder / "payloads"
+                payloads.mkdir()
+                manifest = save_model(folder, None, {"command": "golf build demo:build"})
+                legacy_payloads = {"python": "2" * 64}
+                if schema == 1:
+                    legacy_payloads["geometry"] = "1" * 64
+                    (payloads / (legacy_payloads["geometry"] + ".golf-transfer")).write_bytes(b"unreadable")
+                (payloads / (legacy_payloads["python"] + ".pickle")).write_bytes(b"unreadable")
+                manifest.update(schema=schema, fingerprint=legacy_payloads["python"], payloads=legacy_payloads)
+                (folder / "manifest.json").write_text(json.dumps(manifest))
+
+                with self.assertRaisesRegex(ValueError, "Incompatible model.*golf build demo:build"):
+                    ModelArtifact(folder)
+                with self.assertRaisesRegex(ValueError, "Incompatible model.*golf build demo:build"):
+                    read_geometry(folder)
+                manifest = save_model(folder, {"material": "steel"}, {})
+                self.assertEqual(list(payloads.iterdir()), [payloads / (manifest["fingerprint"] + ".pickle")])
+                self.assertEqual(ModelArtifact(folder).load(), {"material": "steel"})
+
+
+def interrupt_publication(folder, provenance, boundary):
+    from golf_live_worker import report
+
+    replace = report._replace
+
+    def stop_at(path, data):
+        if path.name == boundary:
+            os._exit(71)
+        replace(path, data)
+
+    with patch.object(report, "_replace", stop_at):
+        report.Publication(folder, provenance).publish("committed")
+
+
+class ReportTest(unittest.TestCase):
+    def test_private_report_value_uses_one_pickle_not_exposed_in_the_public_report(self):
+        from golf_live_worker.report import Publication, Report, read_report
+
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            provenance = {"inputs": {}, "command": "golf analyse"}
+            result = Report("public", private={"description": "hidden", "part": g.Part.cuboid(2, 3, 4)})
+            with patch.object(g, "export_transfer", side_effect=AssertionError("Unexpected transfer export")):
+                Publication(folder, provenance).publish(result)
+            (generation,) = (folder / "generations").iterdir()
+            (payload,) = (generation / "private" / "payloads").iterdir()
+            self.assertEqual(payload.suffix, ".pickle")
+            value = pickle.loads(payload.read_bytes())
+            self.assertEqual(value["description"], "hidden")
+            self.assertAlmostEqual(value["part"].volume(), 24)
+            self.assertNotIn("hidden", str(read_report(folder, {})))
+
+    def test_process_exit_at_each_report_commit_boundary(self):
+        from golf_live_worker import report
+
+        provenance = {"inputs": {}, "command": "golf analyse"}
+        for boundary in ("manifest.json", "report.json"):
+            with self.subTest(boundary=boundary), tempfile.TemporaryDirectory() as temp:
+                folder = Path(temp)
+                if boundary == "report.json":
+                    report.Publication(folder, provenance).publish("previous")
+                child = multiprocessing.get_context("spawn").Process(
+                    target=interrupt_publication, args=(folder, provenance, boundary)
+                )
+                child.start()
+                child.join(30)
+                if child.is_alive():
+                    child.kill()
+                    child.join()
+                    self.fail("Publication did not reach the requested commit boundary")
+                self.assertEqual(child.exitcode, 71)
+                if boundary == "report.json":
+                    self.assertEqual(json.loads((folder / boundary).read_bytes()), "previous")
+                    self.assertEqual(report.read_report(folder, {})["summary"], "committed")
+                    self.assertEqual(json.loads((folder / boundary).read_bytes()), "committed")
+                report.Publication(folder, provenance).publish("retry")
+                self.assertEqual(report.read_report(folder, {})["summary"], "retry")
+                self.assertFalse(list(folder.glob(".attempt-*")))
+
+    def test_failed_manifest_commit_restores_the_previous_report_file(self):
+        from golf_live_worker import report
+
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            provenance = {"inputs": {}, "command": "golf analyse"}
+            report.Publication(folder, provenance).publish({"value": 1})
+            attempt = report.Publication(folder, provenance)
+            replace = report._replace
+
+            def fail_commit(path, data):
+                if path.name == "manifest.json":
+                    raise OSError("commit interrupted")
+                replace(path, data)
+
+            with patch.object(report, "_replace", fail_commit):
+                with self.assertRaisesRegex(OSError, "commit interrupted"):
+                    attempt.publish({"value": 2})
+            attempt.fail(OSError("commit interrupted"))
+            self.assertEqual(json.loads((folder / "report.json").read_bytes()), {"value": 1})
+            self.assertEqual(report.read_report(folder, {})["summary"], {"value": 1})
+            self.assertFalse((folder / ".summary-pending").exists())
+
+    def test_comparison_staleness_errors_and_superseded_run(self):
+        from golf_live_worker.report import Overlay, Publication, Report, read_report
+
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            inputs = {"before": "old", "after": "new"}
+            provenance = {"inputs": inputs, "command": "golf analyse compare:analyse"}
+            part = g.Part.cuboid(1, 2, 3)
+            result = Report({"clearance": 2}, {name: Overlay(part, name) for name in inputs}, private="internal")
+            stale = Publication(folder, provenance)
+            current = Publication(folder, provenance)
+            current.publish(result)
+            with self.assertRaisesRegex(ValueError, "superseded"):
+                stale.publish(result)
+            public = read_report(folder, {**inputs, "after": "changed"})
+            self.assertEqual(public["summary"], {"clearance": 2})
+            self.assertEqual(public["stale_inputs"], ["after"])
+            self.assertEqual(set(public["overlays"]), {"before"})
+            self.assertNotIn("internal", str(public))
+            self.assertAlmostEqual(
+                next(g.import_transfer(public["overlays"]["before"]["geometry"]).assembly.iter_unique_parts()).volume(),
+                6,
+            )
+            Publication(folder, provenance).fail(ValueError("analysis error"))
+            failed = read_report(folder, inputs)
+            self.assertEqual(failed["error"], "analysis error")
+            self.assertEqual(failed["summary"], public["summary"])
+            self.assertFalse(failed["overlays"])
+            Publication(folder, provenance).publish({"clearance": 4})
+            self.assertFalse(read_report(folder, inputs)["overlays"])
+            self.assertFalse(list(folder.rglob("overlay-*.golf-transfer")))

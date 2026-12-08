@@ -1,0 +1,20 @@
+# Copyright (C) 2023 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+load("@oss//build/ainc/build_defs:rust_library.bzl", "rust_binary")
+
+rust_binary(
+    name = "bargo_fix",
+    unittest = False,  # bargo: no unit tests
+    srcs = glob(["src/**/*.rs"]),
+    features = [],
+    deps = [
+        # keep sorted
+        "third_party//rust:rustfix",
+        "third_party//rust:serde",
+        "third_party//rust:serde_json",
+    ],
+    test_deps = [],
+    examples = [],
+    tests = [],
+    visibility = ["PUBLIC"],
+)

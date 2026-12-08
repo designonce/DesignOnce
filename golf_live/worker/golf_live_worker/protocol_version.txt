@@ -1,0 +1,1 @@
+../../crates/golf_live_protocol/src/protocol_version.txt

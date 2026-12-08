@@ -1,0 +1,25 @@
+cargo_env = true
+cfgs = []
+extra_deps = []
+
+features = []
+linker_flags = []
+omit_deps = []
+omit_features = []
+omit_srcs = []
+omit_targets = []
+rustc_flags = []
+
+buildscript.run = true
+# cargo_env should add to the run step as well.
+# solved by https://github.com/facebookincubator/reindeer/commit/4757fbfad100b831b8f3a365d4eee4a51c452e9b
+# but we can add manually for now.
+# env = { "CARGO_PKG_VERSION_PATCH" = "228" }
+
+
+
+[env]
+
+[extra_mapped_srcs]
+
+

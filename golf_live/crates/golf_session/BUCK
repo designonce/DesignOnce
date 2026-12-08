@@ -1,0 +1,27 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+load("@oss//build/ainc/build_defs:rust_library.bzl", "rust_library")
+
+rust_library(
+    name = "golf_session",
+    examples = ["part_edits"],
+    srcs = glob(["src/**/*.rs"]),
+    edition = "2024",
+    rustc_flags = ["-Funsafe_code"],
+    deps = [
+        "oss//golf:golf",
+        "oss//golf_live/crates/golf_live_protocol:golf_live_protocol",
+        "third_party//rust:serde",
+        "third_party//rust:serde_json",
+        "third_party//rust:thiserror",
+    ],
+    # The images: golf_js builds without them.
+    os_deps = {"not_wasm": ["oss//golf_render:golf_render"]},
+    tests = ["session"],
+    test_data = ["tests/data/*.step"],
+    visibility = [
+        "oss//bindings/...",
+        "oss//golf_live/...",
+    ],
+)

@@ -1,0 +1,68 @@
+# vim: set ft=ini :
+
+; The settings both repos use. The private repo's .buckconfig and the public repo's .buckconfig
+; (oss/.buckconfig.oss) include this file, then add the settings that only one repo has. Put a
+; setting here unless it differs between the repos, or it is a cell setting ([cells],
+; [cell_aliases], [external_cells], [external_cell_*]): buck2 does not read those from an
+; included file, so each repo's .buckconfig has them.
+
+[ainc]
+# The cells of our own code, which `buck2 run check`, `buck2 run fmt` and bargo cover. In the public
+# repo oss is another name for the root cell.
+ci_cells = root oss
+# The repository field of open-source crates' Cargo.toml.
+open_source_repository = https://github.com/designonce/DesignOnce
+
+# Shared by bargo lint and bargo chores, in both checkout layouts.
+[ainc_lints]
+api_documentation = buck2 run --console=none -v0 oss//golf_live/crates/golf_guidance:lint-api-docs
+binding_declarations = buck2 run --console=none -v0 oss//bindings/parity:lint-declarations
+test_targets = buck2 run --console=none -v0 oss//tools:test_targets
+workspace_versions = buck2 run --console=none -v0 oss//build/ainc/build_defs/gen_cargo:workspace_versions
+published_docs = buck2 run --console=none -v0 oss//build/ainc/build_defs/gen_cargo:published_docs
+
+# Generated files `bargo chores` writes: `<name>_fix` writes them, and `<name>_check`, which
+# `bargo chores --check` runs, compares them and changes nothing. Golf guidance runs after formatting.
+[ainc_generators]
+design_once_plugin_fix = buck2 run --console=none -v0 oss//golf_live:plugin-version
+design_once_plugin_check = buck2 run --console=none -v0 oss//golf_live:plugin-version -- --check
+third_party_licenses_fix = buck2 run --console=none -v0 oss//tools:third_party_licenses
+third_party_licenses_check = buck2 run --console=none -v0 oss//tools:third_party_licenses -- --check
+
+[ainc_chores]
+golf_bind_cadmpeg = buck2 build --console=none -v0 oss//bindings/golf_bind:golf_bind_py_cadmpeg_check
+plugin_marketplaces = buck2 run --console=none -v0 oss//golf_live/release:check-marketplaces
+
+[golf_live]
+# The released version of golf-live, as semver: `0.1.0`, or a prerelease such as `0.1.0-rc.1`. The
+# wheels take its Python form (`0.1.0rc1`) and the GitHub Release its tag (`v0.1.0-rc.1`).
+version = 0.1.0
+
+[cinema]
+# The shared Nix dev shell writes versioned tool paths to .buckconfig.d/07-cinema-tools.ini.
+# Users may override a key in .buckconfig.local.
+
+[project]
+ignore = .git, .jj, .claude, target, .direnv, buck-out
+
+[rust]
+# you may want to put a line like this in .buckconfig.local.
+# the rust-project tool requires it to be set
+# sysroot_src_path = /home/<me>/.rustup/toolchains/stable-x86_64-unknown-linux-gnu
+
+[buck2]
+materializations = deferred
+sqlite_materializer_state = true
+defer_write_actions = true
+restarter = true
+hash_all_commands = true
+# Accepts BLAKE3, SHA1, or SHA256
+digest_algorithms = SHA256
+
+# https://github.com/facebook/buck2/issues/246
+# broken because the materializer actions to copy stuff into
+# buck-out/v2/offline-cache apparently never run
+use_network_action_output_cache = false
+
+# watchman is better than plain inotify
+file_watcher = watchman

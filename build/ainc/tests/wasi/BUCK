@@ -1,0 +1,22 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+load("@oss//build/ainc/build_defs:rust_library.bzl", "rust_test")
+load("@oss//build/ainc/build_defs/wasi:defs.bzl", "wasi_test")
+
+# The same test, natively and as wasm32-wasip1 and wasm32-wasip2 under wasmtime.
+
+rust_test(
+    name = "test-wasi",
+    srcs = ["test.rs"],
+    crate_root = "test.rs",
+    edition = "2024",
+    env = {"FIXTURE": "$(location :fixture.txt)"},
+)
+
+wasi_test(
+    name = "test-wasi-wasmtime",
+    test = ":test-wasi",
+)
+
+export_file(name = "fixture.txt")

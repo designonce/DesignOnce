@@ -1,0 +1,7 @@
+buildscript.run = true
+cargo_env = true
+
+['cfg(target_arch = "wasm32")']
+features = ["wasm_js"]
+cfgs = ['getrandom_backend = "wasm_js"']
+extra_deps = [":wasm-bindgen", ":js-sys"]

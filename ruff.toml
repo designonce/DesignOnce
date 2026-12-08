@@ -1,0 +1,17 @@
+# Copyright (C) 2023 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+exclude = ["build"]
+fix = true
+line-length = 120
+
+[lint]
+# Assigning a lambda to a name is a style choice this code makes on purpose.
+ignore = ["E731"]
+
+[lint.per-file-ignores]
+# golf-live's worker runs these scripts with golf's names and `show` in scope.
+"golf_live/crates/golf_guidance/templates/skills/golf-examples/*/*.py" = [
+  "F821",
+]
+"golf_live/tests/scripts/**" = ["F821"]

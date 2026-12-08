@@ -1,0 +1,26 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+load("@oss//build/ainc/build_defs:rust_library.bzl", "rust_library")
+
+rust_library(
+    name = "golf_simulation_physics",
+    description = "Assembly access checks and simulations of jointed mechanisms for golf designs, with Rapier.",
+    cargo_publish = True,
+    cargo_keywords = ["cad", "physics", "simulation", "rapier"],
+    cargo_categories = ["simulation"],
+    # golf_simulation's crates have their own version, not golf's.
+    cargo_version = "0.1.0",
+    srcs = glob(["src/**/*.rs"]),
+    doctests = True,
+    doc_link_style = "static",
+    edition = "2024",
+    deps = [
+        "oss//golf:golf",
+        "third_party//rust:rapier3d-f64",
+        "third_party//rust:base64",
+        "third_party//rust:serde_json",
+        "third_party//rust:thiserror",
+    ],
+    visibility = ["oss//golf_simulation/..."],
+)

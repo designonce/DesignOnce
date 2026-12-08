@@ -1,0 +1,13 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+load("@prelude//cfg/modifier:set_cfg_modifiers.bzl", "set_cfg_modifiers")
+
+# Now use modifiers.conditional() to set configs depending on existing configs.
+#
+set_cfg_modifiers(
+    cfg_modifiers = [
+        # default is release
+        "oss//build/ainc/mode:release",
+    ],
+)

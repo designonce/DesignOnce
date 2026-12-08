@@ -1,0 +1,37 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+load("@oss//build/ainc/build_defs:rust_library.bzl", "rust_library")
+
+# The code behind `golf`. Depend on `oss//golf:golf`, which re-exports this crate, not on this
+# crate directly.
+rust_library(
+    name = "golf_internal",
+    description = "The code behind the golf CAD kernel; depend on the golf crate instead.",
+    cargo_publish = True,
+    cargo_keywords = ["cad", "geometry"],
+    cargo_categories = ["graphics", "mathematics"],
+    unittest = False,  # bargo: no unit tests
+    clippy_configuration = "oss//golf:clippy",
+    srcs = glob(["src/**/*.rs"]),
+    edition = "2024",
+    deps = [
+        "oss//golf/crates/golf_core:golf_core",
+        "oss//golf/crates/golf_bvh:golf_bvh",
+        "oss//golf/crates/golf_clearance:golf_clearance",
+        "oss//golf/crates/golf_facets:golf_facets",
+        "oss//golf/crates/golf_features:golf_features",
+        "oss//golf/crates/golf_inspect:golf_inspect",
+        "oss//golf/crates/golf_modelling_api:golf_modelling_api",
+        "oss//golf/crates/golf_ops:golf_ops",
+        "oss//golf/crates/golf_sketch:golf_sketch",
+        "oss//golf/crates/golf_spaces:golf_spaces",
+        "oss//golf/crates/golf_step:golf_step",
+        "oss//golf/crates/golf_step_io:golf_step_io",
+        "oss//golf/crates/golf_surfacing:golf_surfacing",
+        "oss//golf/crates/golf_transfer:golf_transfer",
+        "oss//golf/crates/golf_visibility:golf_visibility",
+        "oss//golf/crates/golf_xt_io:golf_xt_io",
+    ],
+    visibility = ["oss//golf:"],
+)

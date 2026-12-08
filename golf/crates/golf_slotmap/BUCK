@@ -1,0 +1,75 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+load("@oss//build/ainc/build_defs:rust_library.bzl", "rust_library")
+
+rust_library(
+    name = "golf_slotmap",
+    clippy_configuration = "oss//golf:clippy",
+    srcs = glob(["src/**/*.rs"]),
+    edition = "2024",
+    features = ["serde"],
+    deps = [
+        "third_party//rust:document-features",
+        "third_party//rust:serde",
+    ],
+    # document-features reads Cargo.toml.
+    cargo_env = True,
+    gen_cargo = False,
+    rustc_flags = ["-Funsafe_code"],
+    tests = [
+        "contract",
+    ],
+    visibility = ["oss//golf/..."],
+)
+
+# With the `serde` feature, and the tests of it.
+rust_library(
+    name = "golf_slotmap_serde",
+    crate = "golf_slotmap",
+    clippy_configuration = "oss//golf:clippy",
+    srcs = glob(["src/**/*.rs"]),
+    edition = "2024",
+    features = ["serde"],
+    cargo_env = True,
+    gen_cargo = False,
+    rustc_flags = ["-Funsafe_code"],
+    deps = [
+        "third_party//rust:document-features",
+        "third_party//rust:serde",
+    ],
+    test_deps = [
+        "third_party//rust:serde_json",
+    ],
+    tests = [
+        "serde",
+    ],
+    unittest = False,
+    visibility = ["oss//golf/..."],
+)
+
+# Writes the Cargo manifest, with `serde` an optional feature.
+rust_library(
+    name = "golf_slotmap_manifest",
+    description = "Maps that give a typed key for each value they store, and maps from those keys to more values.",
+    cargo_publish = True,
+    cargo_keywords = ["slotmap", "map", "arena", "key"],
+    cargo_categories = ["data-structures"],
+    crate = "golf_slotmap",
+    cargo_features = {
+        "default": ["serde"],
+        "serde": ["dep:serde"],
+    },
+    cargo_feature_docs = {
+        "serde": "`Serialize` and `Deserialize` for keys, `SlotMap` and `SecondaryMap`.",
+    },
+    edition = "2024",
+    gen_cargo_only = True,
+    deps = [
+        "third_party//rust:document-features",
+        "third_party//rust:serde",
+    ],
+    test_deps = [
+        "third_party//rust:serde_json",
+    ],
+)
