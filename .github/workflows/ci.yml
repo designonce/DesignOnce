@@ -6,8 +6,8 @@ name: CI
 # Runs on pull requests, on pushes to main and by hand (Actions tab, "Run workflow"). Workflows here
 # run on GitHub-hosted runners, with read-only permissions, no secrets, actions pinned by commit SHA
 # and container images pinned by digest, and never on pull_request_target. Changes are checked for
-# this before they are published here. A pull request from a first-time contributor waits for a
-# maintainer to approve its run (the repository's Actions settings).
+# this before they are published here. A pull request from someone outside the organization waits
+# for a maintainer to approve each run (the repository's Actions settings).
 on:
   pull_request:
   push:
@@ -23,8 +23,10 @@ permissions:
   contents: read
 
 jobs:
-  # Everything in tools/ci.sh, in the dev shell, building on the runner. There is no Nix binary cache
-  # yet, so each run builds buck2 and the other tools that cache.nixos.org does not have.
+  # Everything in tools/ci.sh, in the dev shell, building on the runner. The dev shell's packages
+  # that cache.nixos.org does not have (buck2, reindeer, Wine, the Rust toolchains and others) come
+  # from the project's public Cachix cache, which the maintainers fill when the Nix files change. A
+  # change to the Nix files builds them here until the cache has them.
   ci:
     runs-on: ubuntu-latest
     timeout-minutes: 180
@@ -35,6 +37,11 @@ jobs:
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
       - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086  # v31.11.5
+        with:
+          # Read-only: the cache's public key checks what it serves. nix/README.md has the same lines.
+          extra_nix_config: |
+            extra-substituters = https://designonce.cachix.org
+            extra-trusted-public-keys = designonce.cachix.org-1:BLbXVltoZ/WqQRRz8KklJtUChHyPxPmQ034ls4+JvmU=
       - name: Build the dev shell
         run: nix develop --command true
       - name: Use inotify instead of watchman, and accept the MSVC licence

@@ -2,6 +2,22 @@
 
 Nix dev shell parts used by `flake.nix`.
 
+## Binary cache
+
+Some of the dev shell's packages are not on cache.nixos.org: buck2, reindeer and supertd, Wine,
+Darling, rust-analyzer and the Rust toolchains. Without a cache, the first `nix develop` builds
+them, which takes more than half an hour on a CI runner. The public Cachix cache `designonce` has
+them. To use it, add these lines to `/etc/nix/nix.conf` (or `~/.config/nix/nix.conf` if you are a
+trusted user), then restart the Nix daemon:
+
+```
+extra-substituters = https://designonce.cachix.org
+extra-trusted-public-keys = designonce.cachix.org-1:BLbXVltoZ/WqQRRz8KklJtUChHyPxPmQ034ls4+JvmU=
+```
+
+CI reads the same cache (`.github/workflows/ci.yml`). It only reads: the maintainers fill it when
+the Nix files change.
+
 ## Generated toolchain configuration
 
 The developer shell writes the locked tool paths to `.buckconfig.d/06-kmart-toolchains.ini`. After
