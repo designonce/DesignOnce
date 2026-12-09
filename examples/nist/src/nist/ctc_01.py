@@ -17,10 +17,10 @@ on top, the feet hanging below to z = -total_height.
 
 import math
 
-from golf_py import CurveKind, Location, Part, Plane, Sketch, SketchCurve
+from golf_py import Location, Part, Plane, Sketch
 
 from nist import logo
-from nist.features import CLEAR, edges_at, hole, near, on, pocket, prism, slot, step, upright_edges
+from nist.features import CLEAR, edges_at, hole, on, pocket, prism, slot, step, upright_edges
 
 # --- Body -------------------------------------------------------------------------------------
 plate_length = 800.0  # along x
@@ -122,66 +122,41 @@ def build():
     step(part, bottom, width=plate_length, length=waist_width, depth=foot_height)
     step(part, bottom, width=recess_len, length=plate_width, depth=foot_height)
 
-    # Where the feet meet the plate's underside.
+    # Where the feet meet the plate's underside. golf's fillet refuses these edges (the inner end's
+    # round ends where the waist corner's round runs on smoothly), so the rounds are built.
     for sx in (-1, 1):
         for sy in (-1, 1):
             part.fuse(foot_root(sx, sy))
 
     # Holes through the feet.
-    foot_hole_r = foot_hole_d / 2
-    for sx in (-1, 1):
-        for sy in (-1, 1):
-            x = sx * (half_l - foot_hole_end_wall - foot_hole_r)
-            y = sy * (half_w - foot_hole_side_wall - foot_hole_r)
-            hole(part, on((x, y, 0), (0, 0, 1)), diameter=foot_hole_d)
+    x = half_l - foot_hole_end_wall - foot_hole_d / 2
+    y = half_w - foot_hole_side_wall - foot_hole_d / 2
+    hole(part, [on((sx * x, sy * y, 0), (0, 0, 1)) for sx in (-1, 1) for sy in (-1, 1)], diameter=foot_hole_d)
 
     # Hex boss, chamfered at the top and filleted at its root.
-    hex_r = hex_flats / math.sqrt(3)
-    hex_pts = [
-        (hex_r * math.cos(math.radians(30 + 60 * k)), hex_r * math.sin(math.radians(30 + 60 * k))) for k in range(6)
-    ]
-    part.fuse(prism(Sketch.polygon(hex_pts), -CLEAR, hex_height))
+    part.fuse(prism(Sketch.regular_polygon(hex_flats / math.sqrt(3), 6).rotated(30), 0.0, hex_height))
     part.chamfer(edges_at(part, hex_height), hex_chamfer)
-    root_edges = part.edges().filter_by(
-        part,
-        lambda e: (
-            e.kind(part) == CurveKind.Line
-            and all(near(p[2], 0) and near(math.hypot(p[0], p[1]), hex_r) for p in e.ends(part))
-        ),
-    )
-    part.fillet(list(root_edges), hex_fillet)
+    part.fillet(edges_at(part, 0.0, lambda x, y: math.hypot(x, y) < hex_flats), hex_fillet)
 
     # Notches in the +y side of the waist.
     for sx in (-1, 1):
         outline = Sketch.rounded_rectangle(notch_width, 2 * notch_depth, notch_corner_r)
-        part.cut(prism(outline.translated(sx * notch_x, half_waist), -plate_t - CLEAR, CLEAR))
+        part.cut(prism(outline.translated(sx * notch_x, half_waist), -plate_t, 0.0))
 
     # Through holes, placed by the wall they leave below the notches.
     bolt_hole_y = half_waist - notch_depth - bolt_hole_wall - bolt_hole_d / 2
-    for sx in (-1, 1):
-        for sy in (-1, 1):
-            hole(part, on((sx * bolt_hole_x, sy * bolt_hole_y, 0), (0, 0, 1)), diameter=bolt_hole_d)
+    at = [on((sx * bolt_hole_x, sy * bolt_hole_y, 0), (0, 0, 1)) for sx in (-1, 1) for sy in (-1, 1)]
+    hole(part, at, diameter=bolt_hole_d)
 
-    # V notches in the -y side of the waist.
+    # V notches in the -y side of the waist, each cut to a sharp tip that is then rounded.
     half_angle = math.radians(vnotch_angle / 2)
+    tip_y = -half_waist + vnotch_depth - vnotch_tip_r + vnotch_tip_r / math.sin(half_angle)
+    spread = (tip_y + half_waist) * math.tan(half_angle)  # half the notch's width at the side
     for sx in (-1, 1):
         cx = sx * vnotch_x
-        cy = -half_waist + vnotch_depth - vnotch_tip_r
-        tl = (cx - vnotch_tip_r * math.cos(half_angle), cy + vnotch_tip_r * math.sin(half_angle))
-        tr = (cx + vnotch_tip_r * math.cos(half_angle), cy + vnotch_tip_r * math.sin(half_angle))
-        y_end = -half_waist - CLEAR
-        run = (tl[1] - y_end) / math.cos(half_angle)
-        bl = (tl[0] - run * math.sin(half_angle), y_end)
-        br = (tr[0] + run * math.sin(half_angle), y_end)
-        outline = Sketch.from_curves(
-            [
-                SketchCurve.arc_through(tl, (cx, cy + vnotch_tip_r), tr),
-                SketchCurve.line(tr, br),
-                SketchCurve.line(br, bl),
-                SketchCurve.line(bl, tl),
-            ]
-        )
-        part.cut(prism(outline, -plate_t - CLEAR, CLEAR))
+        outline = Sketch.polygon([(cx, tip_y), (cx + spread, -half_waist), (cx - spread, -half_waist)])
+        part.cut(prism(outline, -plate_t, 0.0))
+        part.fillet(upright_edges(part, cx, tip_y), vnotch_tip_r)
 
     # Slot and pocket, through the plate, placed by the walls they leave at the ends.
     slot_x = -(half_l - slot_end_wall - slot_length / 2)
@@ -198,14 +173,8 @@ def build():
 
     # Drilled holes into the -y side.
     side_hole_z = -(side_hole_top_wall + side_hole_d / 2)
-    for sx in (-1, 1):
-        hole(
-            part,
-            on((sx * side_hole_x, -half_waist, side_hole_z), (0, -1, 0)),
-            diameter=side_hole_d,
-            depth=side_hole_depth,
-            bottom="drill-point",
-        )
+    at = [on((sx * side_hole_x, -half_waist, side_hole_z), (0, -1, 0)) for sx in (-1, 1)]
+    hole(part, at, diameter=side_hole_d, depth=side_hole_depth, bottom="drill-point")
 
     # Engraved NIST logo on the +x end.
     logo.engrave(part, on((half_l, text_y, text_z), (1, 0, 0), (0, 1, 0)), text_height, text_depth)

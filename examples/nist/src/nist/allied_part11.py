@@ -24,7 +24,7 @@ import math
 
 from golf_py import Axis, Location, Part, Sketch, SketchCurve
 
-from nist.features import CLEAR, counterbore, inch, on, step, thou
+from nist.features import counterbore, inch, on, prism, step, thou, upright_edges
 
 # --- Plate stock -------------------------------------------------------------------------------
 plate_length = inch(11.154)  # along x, centred on x = 0
@@ -118,57 +118,27 @@ bottom_z = plate_top_z - plate_thickness
 notch_y = plate_y_back - notch_depth
 island_half = island_width / 2
 side_hole_depth = side_hole_point_depth - (side_hole_d / 2) / math.tan(math.radians(side_hole_point / 2))
-centre_half = island_half + 2 * island_corner_r  # inside the deep pockets: leaves no face
+centre_half = island_half + 2 * island_corner_r  # past the island's corner rounds, into the deep pockets
 
 
 def outline(corners):
-    """A closed outline of straight edges between `corners`. Each corner is ("v", point, radius),
-    rounded to `radius` where it is above 0, or ("a", centre, start, end), an arc of its own."""
-    n = len(corners)
-
-    def before(i):
-        c = corners[(i - 1) % n]
-        return c[1] if c[0] == "v" else c[3]
-
-    def after(i):
-        c = corners[(i + 1) % n]
-        return c[1] if c[0] == "v" else c[2]
-
-    ends = []
-    for i, c in enumerate(corners):
-        if c[0] == "a":
-            _, centre, a, b = c
-            ends.append((a, b, SketchCurve.arc_through(a, arc_middle(centre, a, b), b)))
-            continue
-        _, p, r = c
-        if r <= 0:
-            ends.append((p, p, None))
-            continue
-        u1 = unit2((before(i)[0] - p[0], before(i)[1] - p[1]))
-        u2 = unit2((after(i)[0] - p[0], after(i)[1] - p[1]))
-        half = math.acos(max(-1.0, min(1.0, u1[0] * u2[0] + u1[1] * u2[1]))) / 2
-        t = r / math.tan(half)
-        bisector = unit2((u1[0] + u2[0], u1[1] + u2[1]))
-        centre = (p[0] + bisector[0] * r / math.sin(half), p[1] + bisector[1] * r / math.sin(half))
-        t1 = (p[0] + u1[0] * t, p[1] + u1[1] * t)
-        t2 = (p[0] + u2[0] * t, p[1] + u2[1] * t)
-        m = (centre[0] - bisector[0] * r, centre[1] - bisector[1] * r)
-        ends.append((t1, t2, SketchCurve.arc_through(t1, m, t2)))
+    """A closed outline through `corners`, with sharp corners. Each corner is ("v", point, radius),
+    whose radius `round_corners` rounds, or ("a", centre, start, end), an arc about `centre`."""
+    points = [p for c in corners for p in ([c[1]] if c[0] == "v" else [c[2], c[3]])]
+    arcs = {c[2]: c for c in corners if c[0] == "a"}
     curves = []
-    for i in range(n):
-        _, end, curve = ends[i]
-        if curve is not None:
-            curves.append(curve)
-        following = ends[(i + 1) % n][0]
-        if math.hypot(following[0] - end[0], following[1] - end[1]) > 1e-9:
-            curves.append(SketchCurve.line(end, following))
+    for a, b in zip(points, points[1:] + points[:1]):
+        if a in arcs and arcs[a][3] == b:
+            curves.append(SketchCurve.arc_through(a, arc_middle(arcs[a][1], a, b), b))
+        else:
+            curves.append(SketchCurve.line(a, b))
     return Sketch.from_curves(curves)
 
 
-def unit2(v):
-    """The 2D vector `v` scaled to length 1."""
-    n = math.hypot(v[0], v[1])
-    return (v[0] / n, v[1] / n)
+def round_corners(part, corners):
+    """Rounds the part's upright edges at the ("v", point, radius) corners whose radius is above 0."""
+    for r in sorted({c[2] for c in corners if c[0] == "v" and c[2] > 0}):
+        part.fillet([e for c in corners if c[0] == "v" and c[2] == r for e in upright_edges(part, *c[1])], r)
 
 
 def arc_middle(centre, a, b):
@@ -182,30 +152,17 @@ def arc_middle(centre, a, b):
 
 
 def cut_prism(part, sketch, entry_z, depth):
-    """Cuts `sketch` (on XY) from `CLEAR` above `entry_z` to `depth` below it."""
-    tool = sketch.extrude(depth + CLEAR)
-    tool.move_by(Location.translation(0, 0, entry_z - depth))
-    part.cut(tool)
+    """Cuts `sketch` (on XY) from `entry_z` to `depth` below it."""
+    part.cut(prism(sketch, entry_z - depth, entry_z))
 
 
-def drill_tool(at, diameter, depth, point_angle, csk_diameter=None, csk_angle=None):
-    """A drill's tool at `at` (cutting along -z): a straight wall `depth` deep with a cone point of
-    `point_angle`, and a countersink at the entry where `csk_diameter` is given."""
-    r = diameter / 2
+def drill_tool(at, diameter, depth, point_angle, csk_diameter, csk_angle):
+    """A drill's tool at `at` (cutting along -z): a countersink `csk_diameter` across at the entry,
+    and a straight wall `depth` deep with a cone point of `point_angle`."""
+    r, rc = diameter / 2, csk_diameter / 2
     tip = r / math.tan(math.radians(point_angle / 2))
-    if csk_diameter is None:
-        profile = [(0.0, CLEAR), (r, CLEAR), (r, -depth), (0.0, -depth - tip)]
-    else:
-        k = math.tan(math.radians(csk_angle / 2))
-        rc = csk_diameter / 2
-        profile = [
-            (0.0, CLEAR),
-            (rc + CLEAR * k, CLEAR),
-            (rc, 0.0),
-            (r, -(rc - r) / k),
-            (r, -depth),
-            (0.0, -depth - tip),
-        ]
+    k = math.tan(math.radians(csk_angle / 2))
+    profile = [(0.0, 0.0), (rc, 0.0), (r, -(rc - r) / k), (r, -depth), (0.0, -depth - tip)]
     tool = Sketch.polygon(profile).revolve_about(Axis((0, 0, 0), (0, 0, 1)), (1, 0, 0))
     tool.move_by(at)
     return tool
@@ -214,12 +171,11 @@ def drill_tool(at, diameter, depth, point_angle, csk_diameter=None, csk_angle=No
 def offset_point_hole(part, x, y, top_z, diameter, apex_depth, point_angle, apex_dx=0.0, apex_dy=0.0):
     """A blind hole from `top_z` down, `diameter` across, ending in a cone of `point_angle` whose
     apex is `apex_depth` below `top_z` and (`apex_dx`, `apex_dy`) off the hole's axis."""
-    slope = math.tan(math.radians(90 - point_angle / 2))  # rise of the cone per unit radius
-    apex_z = top_z - apex_depth
-    h = apex_depth + CLEAR
-    cone = Sketch.polygon([(0.0, 0.0), (h / slope, h), (0.0, h)]).revolve_about(Axis((0, 0, 0), (0, 0, 1)), (1, 0, 0))
-    cone.move_by(Location.translation(x + apex_dx, y + apex_dy, apex_z))
-    tool = Part.cylinder(diameter / 2, h + CLEAR, at=Location.translation(x, y, apex_z + (h - CLEAR) / 2))
+    h = apex_depth
+    reach = h * math.tan(math.radians(point_angle / 2))  # the cone's radius at `top_z`
+    cone = Sketch.polygon([(0.0, 0.0), (reach, h), (0.0, h)]).revolve_about(Axis((0, 0, 0), (0, 0, 1)), (1, 0, 0))
+    cone.move_by(Location.translation(x + apex_dx, y + apex_dy, top_z - h))
+    tool = Part.cylinder(diameter / 2, h, at=Location.translation(x, y, top_z - h / 2))
     tool.intersect(cone)
     part.cut(tool)
 
@@ -246,19 +202,18 @@ def build():
     ry1 = plate_y_back - rim_wall_back
     nx = notch_width / 2 + notch_rim_wall_x
     ny = notch_y - notch_rim_wall_y
-    rim = outline(
-        [
-            ("v", (-rx, ry0), rim_corner_r),
-            ("v", (rx, ry0), rim_corner_r),
-            ("v", (rx, ry1), rim_corner_r),
-            ("v", (nx, ry1), rim_corner_r),
-            ("v", (nx, ny), 0.0),
-            ("v", (-nx, ny), 0.0),
-            ("v", (-nx, ry1), rim_corner_r),
-            ("v", (-rx, ry1), rim_corner_r),
-        ]
-    )
-    cut_prism(part, rim, plate_top_z, rim_depth)
+    rim = [
+        ("v", (-rx, ry0), rim_corner_r),
+        ("v", (rx, ry0), rim_corner_r),
+        ("v", (rx, ry1), rim_corner_r),
+        ("v", (nx, ry1), rim_corner_r),
+        ("v", (nx, ny), 0.0),
+        ("v", (-nx, ny), 0.0),
+        ("v", (-nx, ry1), rim_corner_r),
+        ("v", (-rx, ry1), rim_corner_r),
+    ]
+    cut_prism(part, outline(rim), plate_top_z, rim_depth)
+    round_corners(part, rim)
 
     # --- Deep pockets -------------------------------------------------------------------------------
     wing_x = half_x - pocket_end_wall
@@ -271,33 +226,32 @@ def build():
     for s in (-1, 1):
         tab_in = s * (tab_x - tab_width / 2)
         tab_out = s * (tab_x + tab_width / 2)
-        pocket = outline(
-            [
-                ("v", (s * island_half, pocket_y_front), island_corner_r),
-                ("v", (tab_in, pocket_y_front), tab_root_r),
-                ("v", (tab_in, pocket_y_front + front_tab_length), 0.0),
-                ("v", (tab_out, pocket_y_front + front_tab_length), 0.0),
-                ("v", (tab_out, pocket_y_front), tab_root_r),
-                ("v", (s * pocket_x_end, pocket_y_front), pocket_front_corner_r),
-                ("a", (s * relief_cx, end_relief_y), (s * pocket_x_end, end_relief_y), (s * step_x, relief_top_y)),
-                ("v", (s * step_x, wing_y_front), 0.0),
-                ("v", (s * wing_x, wing_y_front), wing_corner_r),
-                ("v", (s * wing_x, wing_y_back), wing_corner_r),
-                (
-                    "a",
-                    (s * wing_relief_cx, wing_relief_cy),
-                    (s * wing_relief_x, wing_y_back),
-                    (s * wing_x_inner, wing_relief_cy),
-                ),
-                ("v", (s * wing_x_inner, pocket_y_back), wing_root_r),
-                ("v", (tab_out, pocket_y_back), tab_root_r),
-                ("v", (tab_out, pocket_y_back - back_tab_length), 0.0),
-                ("v", (tab_in, pocket_y_back - back_tab_length), 0.0),
-                ("v", (tab_in, pocket_y_back), tab_root_r),
-                ("v", (s * island_half, pocket_y_back), island_corner_r),
-            ]
-        )
-        cut_prism(part, pocket, floor_z, pocket_depth)
+        pocket = [
+            ("v", (s * island_half, pocket_y_front), island_corner_r),
+            ("v", (tab_in, pocket_y_front), tab_root_r),
+            ("v", (tab_in, pocket_y_front + front_tab_length), 0.0),
+            ("v", (tab_out, pocket_y_front + front_tab_length), 0.0),
+            ("v", (tab_out, pocket_y_front), tab_root_r),
+            ("v", (s * pocket_x_end, pocket_y_front), pocket_front_corner_r),
+            ("a", (s * relief_cx, end_relief_y), (s * pocket_x_end, end_relief_y), (s * step_x, relief_top_y)),
+            ("v", (s * step_x, wing_y_front), 0.0),
+            ("v", (s * wing_x, wing_y_front), wing_corner_r),
+            ("v", (s * wing_x, wing_y_back), wing_corner_r),
+            (
+                "a",
+                (s * wing_relief_cx, wing_relief_cy),
+                (s * wing_relief_x, wing_y_back),
+                (s * wing_x_inner, wing_relief_cy),
+            ),
+            ("v", (s * wing_x_inner, pocket_y_back), wing_root_r),
+            ("v", (tab_out, pocket_y_back), tab_root_r),
+            ("v", (tab_out, pocket_y_back - back_tab_length), 0.0),
+            ("v", (tab_in, pocket_y_back - back_tab_length), 0.0),
+            ("v", (tab_in, pocket_y_back), tab_root_r),
+            ("v", (s * island_half, pocket_y_back), island_corner_r),
+        ]
+        cut_prism(part, outline(pocket), floor_z, pocket_depth)
+        round_corners(part, pocket)
 
     # --- Centre: island top lowered round a square pad ----------------------------------------------
     centre_y = (pocket_y_front + pocket_y_back) / 2
@@ -322,23 +276,22 @@ def build():
 
     # --- Counterbored holes from the bottom ---------------------------------------------------------
     up_from_bottom = (0, 0, -1)
-    for x, y, depth in (
-        (-cb_back_x, cb_back_y, None),
-        (cb_back_x, cb_back_y, None),
-        (-cb_front_x, cb_front_y, None),
-        (cb_front_x, cb_front_y, blind_hole_depth),
-        (-cb_notch_x, cb_notch_y, None),
-        (cb_notch_x, cb_notch_y, None),
-        (0.0, pad_y, None),
-    ):
+    through = [
+        (-cb_back_x, cb_back_y),
+        (cb_back_x, cb_back_y),
+        (-cb_front_x, cb_front_y),
+        (-cb_notch_x, cb_notch_y),
+        (cb_notch_x, cb_notch_y),
+        (0.0, pad_y),
+    ]
+    for spots, depth in ((through, None), ([(cb_front_x, cb_front_y)], blind_hole_depth)):
         counterbore(
             part,
-            on((x, y, bottom_z), up_from_bottom),
+            [on((x, y, bottom_z), up_from_bottom) for x, y in spots],
             diameter=cb_hole_d,
             bore_diameter=cb_d,
             bore_depth=cb_depth,
             depth=depth,
-            bottom="flat",
         )
 
     # --- Drilled holes with 135° points in the recess floor -----------------------------------------

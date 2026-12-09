@@ -22,7 +22,9 @@ are not whole thousandths of an inch.
 
 import math
 
-from nist.features import CLEAR, counterbore, hole, inch, on, slot, thou, turned_profile
+from golf_py import Location, Part
+
+from nist.features import counterbore, hole, inch, on, slot, thou, turned_profile
 
 # Body
 outer_diameter = inch(4.468)
@@ -73,8 +75,8 @@ bottom = top - thickness
 
 
 def build():
-    # Body: a solid disc, turned
-    part = turned_profile([(0.0, bottom), (r_out, bottom), (r_out, top), (0.0, top)])
+    # Body: a solid disc
+    part = Part.cylinder(r_out, thickness, at=Location.translation(0, 0, (top + bottom) / 2))
 
     # Bore with its top counterbore
     counterbore(
@@ -85,15 +87,15 @@ def build():
         bore_depth=top_cb_depth,
     )
 
-    # Internal groove: a ring cut outwards from inside the bore
+    # Internal groove: a ring cut outwards from the bore's wall
     r_bore = bore_diameter / 2
     g_top = top - groove_top_depth
     g_bot = g_top - groove_width
     ring = [
-        (r_bore - CLEAR, g_bot),
+        (r_bore, g_bot),
         (groove_diameter / 2, g_bot),
         (groove_diameter / 2, g_top),
-        (r_bore - CLEAR, g_top),
+        (r_bore, g_top),
     ]
     part.cut(turned_profile(ring))
 
@@ -103,8 +105,8 @@ def build():
     z_flat = bottom + bottom_cb_flat_depth
     r_flat = r_cb - (bottom_cb_depth - bottom_cb_flat_depth) / math.tan(math.radians(bottom_cb_cone_angle))
     recess = [
-        (0.0, bottom - CLEAR),
-        (r_cb, bottom - CLEAR),
+        (0.0, bottom),
+        (r_cb, bottom),
         (r_cb, z_wall),
         (r_flat, z_flat),
         (0.0, z_flat),
@@ -112,10 +114,9 @@ def build():
     part.cut(turned_profile(recess))
 
     # Bolt holes
-    for i in range(bolt_count):
-        a = math.radians(bolt_start_angle + i * 360.0 / bolt_count)
-        p = (bolt_pcd / 2 * math.cos(a), bolt_pcd / 2 * math.sin(a), top)
-        hole(part, on(p, (0, 0, 1)), diameter=bolt_hole_diameter)
+    angles = [math.radians(bolt_start_angle + i * 360.0 / bolt_count) for i in range(bolt_count)]
+    at = [on((bolt_pcd / 2 * math.cos(a), bolt_pcd / 2 * math.sin(a), top), (0, 0, 1)) for a in angles]
+    hole(part, at, diameter=bolt_hole_diameter)
 
     # Cross slot in the bottom face, open at both ends of the rim
     slot(
@@ -126,7 +127,7 @@ def build():
         depth=bottom_slot_depth,
     )
 
-    # Radial ports, each entering the rim at its surface and ending at a flat bottom
+    # Radial ports, each cut from the rim's tangent plane to a flat bottom
     ports = [
         (port_offset_x, large_port_a_drop, large_port_diameter, large_port_depth),
         (-port_offset_x, large_port_b_drop, large_port_diameter, large_port_depth),
@@ -135,13 +136,6 @@ def build():
     ]
     for sy in (1.0, -1.0):
         for x, drop, dia, depth in ports:
-            y_entry = math.sqrt(r_out**2 - x**2)
-            y_floor = r_out - depth
-            hole(
-                part,
-                on((x, sy * y_entry, top - drop), (0, sy, 0)),
-                diameter=dia,
-                depth=y_entry - y_floor,
-            )
+            hole(part, on((x, sy * r_out, top - drop), (0, sy, 0)), diameter=dia, depth=depth)
 
     return part

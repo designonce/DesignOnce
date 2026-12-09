@@ -251,8 +251,7 @@ def cut_pad_connector(part, bearing, rho, top_z, pocket_z, flat, holes):
     entry = on((cx, cy, top_z), UP, (tx, ty, 0))
     part.cut(tool(dsub(flat), web_t, entry))
     slot(part, on((cx, cy, pocket_z), DOWN, (tx, ty, 0)), length=holes + cbore_w, width=cbore_w, depth=cbore_d)
-    for s in (-1, 1):
-        hole(part, on(entry.point((s * holes / 2, 0, 0)), UP), diameter=screw_dia)
+    hole(part, [on(entry.point((s * holes / 2, 0, 0)), UP) for s in (-1, 1)], diameter=screw_dia)
 
 
 def build():
@@ -275,21 +274,6 @@ def build():
     corners = [(s * uslot_w / 2, body_r - uslot_d) for s in (-1, 1)]
     part.fillet([e for c in corners for e in upright_edges(part, *c)], uslot_r)
 
-    # Pocket 2: a step in from the rim, in the bottom face under pad 2. It is cut while the body is
-    # still solid, so its corners are rounded before anything else meets them.
-    (d2rx, d2ry), (d2tx, d2ty) = dirs(d2_ang)
-    p2_len = d2_inset + p2_floor  # from the outer radius in to the pocket's back wall
-    p2_mid = body_r - p2_len / 2 + CLEAR / 2
-    step(
-        part,
-        on((p2_mid * d2rx, p2_mid * d2ry, 0), DOWN, (d2tx, d2ty, 0)),
-        width=p2_w,
-        length=p2_len + CLEAR,
-        depth=p2_depth,
-    )
-    corners = [at_bearing(d2_ang, s * p2_w / 2, body_r - p2_len) for s in (-1, 1)]
-    part.fillet([e for c in corners for e in upright_edges(part, *c)], p2_r)
-
     # ------------------------------------------------------------------------------ lid recess
     # The recess follows the rim one lip thickness in, stops short of each side, and goes round the
     # corner notches square; its inside corners take the cutter and the lip's corner is rounded.
@@ -304,7 +288,7 @@ def build():
         x0, x1 = sorted((sx * (side_x - lip_t), sx * FAR))
         rec = rec - box(x0, x1, -FAR, notch_y + lip_t)
     rec = closed(opened(rec, rec_r), rec_lip_r)
-    part.cut(prism(rec, ledge_z, body_h + CLEAR))
+    part.cut(prism(rec, ledge_z, body_h))
 
     # ------------------------------------------------------------------------------ cavity regions
     # The cavity before its corners are rounded: inside the walls, less everything that stands to the
@@ -399,7 +383,7 @@ def build():
     # ------------------------------------------------------------------------------ cavity
     # Cut level by level, each cutter pass inside the one above it: down to pad 2, to the bosses'
     # tops, to pad 1, and to the floor.
-    part.cut(prism(reached(cav, tight), pad2_z, body_h + CLEAR))
+    part.cut(prism(reached(cav, tight), pad2_z, body_h))
     part.cut(prism(reached(level_pad2, tight), boss_z, pad2_z))
     part.cut(prism(reached(level_boss, tight), pad1_z, boss_z))
     part.cut(prism(reached(level_floor, tight), floor_z, pad1_z))
@@ -417,21 +401,34 @@ def build():
         at_bearing(tabr_ang, tabr_hole_off, body_r - tabr_hole_inset),
         at_bearing(-tabl_ang, -tabl_hole_off, body_r - tabl_hole_inset),
     ]
-    for hx, hy in lid_holes:
-        hole(part, on((hx, hy, ledge_z), UP), diameter=lid_hole_dia, depth=lid_hole_depth)
-    for sx in (1, -1):
-        hole(part, on((sx * (rec_x - pin_inset), notch_y + pin_dy, ledge_z), UP), diameter=pin_dia, depth=pin_depth)
+    hole(part, [on((hx, hy, ledge_z), UP) for hx, hy in lid_holes], diameter=lid_hole_dia, depth=lid_hole_depth)
+    pins = [on((sx * (rec_x - pin_inset), notch_y + pin_dy, ledge_z), UP) for sx in (1, -1)]
+    hole(part, pins, diameter=pin_dia, depth=pin_depth)
     for name, (bx, by) in bosses.items():
         under = p1_depth if name == "tboss" else 0.0  # what the hole stops short of
         depth = boss_z - under - boss_hole_floor
         hole(part, on((bx, by, boss_z), UP), diameter=boss_hole_dia, depth=depth)
 
     # ------------------------------------------------------------------------------ bottom face
-    for sx in (1, -1):
-        hole(part, on((sx * (side_x + mount_dx), notch_y + mount_dy, 0), DOWN), diameter=mount_dia, depth=mount_depth)
+    mounts = [on((sx * (side_x + mount_dx), notch_y + mount_dy, 0), DOWN) for sx in (1, -1)]
+    hole(part, mounts, diameter=mount_dia, depth=mount_depth)
 
     # Pocket 1: under pad 1, open to the rim.
-    part.cut(prism(p1_sketch, -CLEAR, p1_depth))
+    part.cut(prism(p1_sketch, 0.0, p1_depth))
+
+    # Pocket 2: a step in from the rim under pad 2.
+    (d2rx, d2ry), (d2tx, d2ty) = dirs(d2_ang)
+    p2_len = d2_inset + p2_floor  # from the outer radius in to the pocket's back wall
+    p2_mid = body_r - p2_len / 2 + CLEAR / 2
+    step(
+        part,
+        on((p2_mid * d2rx, p2_mid * d2ry, 0), DOWN, (d2tx, d2ty, 0)),
+        width=p2_w,
+        length=p2_len + CLEAR,
+        depth=p2_depth,
+    )
+    corners = [at_bearing(d2_ang, s * p2_w / 2, body_r - p2_len) for s in (-1, 1)]
+    part.fillet([e for c in corners for e in upright_edges(part, *c)], p2_r)
 
     # ------------------------------------------------------------------------------ connectors
     # Rectangular connector in pad 1: the cutout, four screw holes, and a slot joining each pair of
@@ -446,19 +443,16 @@ def build():
             width=cbore_w,
             depth=cbore_d,
         )
-        for sx in (-1, 1):
-            hole(part, on((rc_cx + sx * rc_hole_dx, cy, pad1_z), UP), diameter=screw_dia)
+        hole(part, [on((rc_cx + sx * rc_hole_dx, cy, pad1_z), UP) for sx in (-1, 1)], diameter=screw_dia)
 
     # D connectors 1 and 2, through pads 1 and 2.
     cut_pad_connector(part, d1_ang, d1_rho, pad1_z, p1_depth, d1_flat, d1_holes)
     cut_pad_connector(part, d2_ang, d2_rho, pad2_z, p2_depth, d2_flat, d2_holes)
 
-    # D connector in the front wall. Its screw holes go through that wall only: the `hole` feature's
-    # through hole would carry on across the cavity into the wall behind.
+    # D connector in the front wall. Its screw holes go through that wall only, not on across the
+    # cavity into the wall behind.
     entry = on((-fc_x, front_y, fc_z), FRONT, (1, 0, 0))
     part.cut(tool(dsub(fc_flat), wall_t, entry))
     slot(part, entry, length=fc_holes + cbore_w, width=cbore_w, depth=cbore_d)
-    for s in (-1, 1):
-        at = on(entry.point((s * fc_holes / 2, 0, 0)), FRONT)
-        part.cut(tool(Sketch.circle(screw_dia / 2), wall_t, at))
+    hole(part, [on(entry.point((s * fc_holes / 2, 0, 0)), FRONT) for s in (-1, 1)], diameter=screw_dia, depth=wall_t)
     return part

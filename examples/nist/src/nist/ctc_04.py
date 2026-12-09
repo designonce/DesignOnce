@@ -18,10 +18,10 @@ millimetres (angles in degrees), and every feature is placed from these numbers 
 
 import math
 
-from golf_py import Axis, CurveKind, Plane, Sketch
+from golf_py import Axis, Location, Plane, Sketch
 
 from nist import logo
-from nist.features import CLEAR, counterbore, edges_at, hole, level, near, on, prism, slot, within
+from nist.features import CLEAR, counterbore, edges_at, hole, near, on, prism, slot, within
 
 # Plate: a wide end, a taper and a narrow neck, in that order along y.
 plate_width = 500.0
@@ -34,7 +34,7 @@ plate_corner_radius = 25.0
 
 # Countersunk holes round the rim, through the plate from its top.
 rim_hole_diameter = 14.0
-rim_csk_depth = 3.0  # a 90 degree countersink, as a chamfer of the hole's mouth
+rim_csk_depth = 3.0  # of a 90 degree countersink
 rim_margin = 20.0  # hole centres from the plate's edge
 rim_pitch = 75.0
 rim_row_first_x = 35.0  # the end rows' first holes, from the centre line
@@ -140,8 +140,7 @@ cos_l, sin_l = math.cos(lean), math.sin(lean)
 
 
 def outline(inset):
-    """The plate's outline with sharp corners, moved in by `inset`, and the y of its two inside
-    corners where the taper meets the neck."""
+    """The plate's outline with sharp corners, moved in by `inset`."""
     mitre = math.tan(lean / 2)
     a, b = half_w - inset, half_n - inset
     ya, yb = y_taper - inset * mitre, y_neck - inset * mitre
@@ -155,34 +154,28 @@ def outline(inset):
         (-b, yb),
         (-a, ya),
     ]
-    return Sketch.polygon(points), yb
+    return Sketch.polygon(points)
 
 
-def round_corners(solid, radius, y_waist):
-    """Rounds a prism's upright edges: its outside corners, then the two inside ones at `y_waist`."""
-    upright = list(solid.edges().parallel_to(solid, Axis.Z))
-    inner = [e for e in upright if near(e.point_at(solid, 0.5)[1], y_waist)]
-    outer = [e for e in upright if not near(e.point_at(solid, 0.5)[1], y_waist)]
-    solid.fillet(list(outer), radius)
-    solid.fillet(list(inner), radius)
+def round_corners(solid, radius):
+    """Rounds a prism's upright edges."""
+    solid.fillet(solid.edges().parallel_to(solid, Axis.Z), radius)
 
 
 def build():
-    up, down = (0.0, 0.0, 1.0), (0.0, 0.0, -1.0)
+    down = (0.0, 0.0, -1.0)
     sides = (1.0, -1.0)  # +x and -x
 
     # Plate.
-    sketch, y_waist = outline(0.0)
-    part = prism(sketch, 0.0, top)
-    round_corners(part, plate_corner_radius, y_waist)
+    part = prism(outline(0.0), 0.0, top)
+    round_corners(part, plate_corner_radius)
 
-    # Boss, fused from inside the plate so that no face of it lies on the plate's.
-    sketch, y_waist = outline(boss_margin)
-    body = prism(sketch, face, CLEAR)
-    round_corners(body, boss_corner_radius, y_waist)
+    # Boss, rounded where it meets the plate: along the edges its fuse made.
+    body = prism(outline(boss_margin), face, 0.0)
+    round_corners(body, boss_corner_radius)
     part.fuse(body)
-    below = [e for e in edges_at(part, 0.0) if any(f.bounding_box(part).min()[2] < -CLEAR / 2 for f in e.faces(part))]
-    part.fillet(list(below), boss_base_fillet)
+    made = set(part.record().made())
+    part.fillet([e for e in edges_at(part, 0.0) if e.id() in made], boss_base_fillet)
     part.fillet(list(edges_at(part, face)), boss_edge_fillet)
 
     # Pockets in the top.
@@ -196,7 +189,7 @@ def build():
     for sx in sides:
         points = [(x_in, y0), (x_out, y0), (x_out, ya), (x_neck, yb), (x_neck, y1), (x_in, y1)]
         sketch = Sketch.polygon([(sx * x, y) for x, y in points]).fillet_corners(pocket_radius)
-        part.cut(prism(sketch, floor, top + CLEAR))
+        part.cut(prism(sketch, floor, top))
         part.fillet(list(edges_at(part, floor, lambda x, y: sx * x > 0)), pocket_radius)
 
     # Rim holes, each a through hole with a countersink.
@@ -209,25 +202,16 @@ def build():
             spots.append((sx * (half_w - dy * sin_l / cos_l - margin / cos_l), y_taper + dy))
         spots += [(sx * (half_n - rim_margin), y_end - rim_neck_first - i * rim_pitch) for i in reversed(range(3))]
         spots += [(sx * x, y_end - rim_margin) for x in reversed(row[:2])]
-    for x, y in spots:
-        hole(part, on((x, y, top), up), diameter=rim_hole_diameter)
-    mouths = [[] for _ in spots]
-    for edge in part.edges().of_kind(part, CurveKind.Circle):
-        if level(part, edge, top) and near(edge.radius(part), rim_hole_diameter / 2):
-            cx, cy, _ = edge.axis(part).origin()
-            for i, (x, y) in enumerate(spots):
-                if near(cx, x) and near(cy, y):
-                    mouths[i].append(edge)
-    for edges in mouths:
-        part.chamfer(list(edges), rim_csk_depth)
+    part.counter_sink_hole(
+        [Location.translation(x, y, top) for x, y in spots],
+        radius=rim_hole_diameter / 2,
+        sink_radius=rim_hole_diameter / 2 + rim_csk_depth,
+    )
 
     # Dowel holes, drilled up into the plate's underside.
-    x = half_w - dowel_edge
-    hole(part, on((x, dowel_1_y, 0.0), down), diameter=dowel_diameter, depth=dowel_depth, bottom="drill-point")
-    x = -(half_n - dowel_edge)
-    hole(
-        part, on((x, y_end - dowel_2_end, 0.0), down), diameter=dowel_diameter, depth=dowel_depth, bottom="drill-point"
-    )
+    dowels = [(half_w - dowel_edge, dowel_1_y), (-(half_n - dowel_edge), y_end - dowel_2_end)]
+    at = [on((x, y, 0.0), down) for x, y in dowels]
+    hole(part, at, diameter=dowel_diameter, depth=dowel_depth, bottom="drill-point")
 
     # Slot. Its tool starts a slot's width outside the boss, so its other round end cuts nothing.
     length = slot_reach + slot_width
@@ -254,7 +238,7 @@ def build():
             (cx - half, ys),
         ]
         sketch = Sketch.polygon(points).fillet_corners(tpocket_radius)
-        part.cut(prism(sketch, face - CLEAR, floor))
+        part.cut(prism(sketch, face, floor))
         around = within(cx - half, cx + half, y0, y1, 1.0)
         part.chamfer(list(edges_at(part, face, around)), tpocket_chamfer)
         part.fillet(list(edges_at(part, floor, around)), tpocket_radius)
@@ -265,24 +249,18 @@ def build():
     for i in (1, 2):
         yc = block_y + (i - 1) * block_pitch
         sketch = Sketch.rounded_rectangle(block_width, block_length, block_corner_radius).translated(0, yc)
-        part.fuse(prism(sketch, free, face + CLEAR))
+        part.fuse(prism(sketch, free, face))
         around = within(-block_width / 2, block_width / 2, yc - block_length / 2, yc + block_length / 2, 1.0)
         part.fillet(list(edges_at(part, face, around)), block_base_fillet)
 
-        # The channel: a slot's outline on XZ, its lower round end outside the block, cut along y.
+        # The channel: straight sides from the block's free face to a round floor, cut along y.
         z_round = free + channel_depth - channel_width / 2
-        z_out = free - channel_width / 2 - CLEAR
-        outline_xz = (
-            Sketch.slot_overall(z_round - z_out + channel_width, channel_width)
-            .rotated(90)
-            .translated(0, (z_round + z_out) / 2)
-        )
-        plane = Plane((0.0, yc + block_length / 2 + CLEAR, 0.0), (1, 0, 0), (0, -1, 0))
-        part.cut(outline_xz.placed_on(plane).extrude(block_length + 2 * CLEAR))
-        for sx in sides:
-            for k in (-1, 0, 1):
-                at = on((sx * x_hole, yc + k * block_hole_pitch, free), down)
-                hole(part, at, diameter=block_hole_diameter, depth=block_hole_depth, bottom="drill-point")
+        outline_xz = Sketch.circle(channel_width / 2).translated(0, z_round)
+        outline_xz = outline_xz + Sketch.rectangle(channel_width, z_round - free).translated(0, (z_round + free) / 2)
+        plane = Plane((0.0, yc + block_length / 2, 0.0), (1, 0, 0), (0, -1, 0))
+        part.cut(outline_xz.placed_on(plane).extrude(block_length))
+        at = [on((sx * x_hole, yc + k * block_hole_pitch, free), down) for sx in sides for k in (-1, 0, 1)]
+        hole(part, at, diameter=block_hole_diameter, depth=block_hole_depth, bottom="drill-point")
         at = on((block_width / 2, yc + block_hole_pitch / 2, free + cross_hole_height), (1, 0, 0))
         hole(part, at, diameter=cross_hole_diameter)
 
@@ -305,7 +283,7 @@ def build():
         sketch = sketch + Sketch.rectangle(lug_width + 4 * lug_base_fillet, y_wall - y_back).translated(
             cx, (y_back + y_wall) / 2
         )
-        part.fuse(prism(sketch, face - drop - CLEAR, face + CLEAR))
+        part.fuse(prism(sketch, face - drop - CLEAR, face))
         around = within(cx - radius, cx + radius, lug_tip_y, y_back - 1.0, 0.5)
         part.fillet(list(edges_at(part, face, around)), lug_base_fillet)
         y_low = lug_tip_y - 2 * lug_base_fillet
@@ -322,18 +300,17 @@ def build():
             y = y_axis + along * cos_s
             return on((cx, y, face - (y_far - y) * tan_s), out)
 
-        hole(part, on_slope(0.0), diameter=lug_hole_diameter, depth=lug_hole_depth, bottom="drill-point")
-        hole(part, on_slope(lug_hole_span), diameter=lug_hole_diameter, depth=lug_hole_depth, bottom="drill-point")
-        for k in (1, 2):
-            counterbore(
-                part,
-                on_slope(lug_bore_offset + (k - 1) * lug_bore_pitch),
-                diameter=lug_bolt_diameter,
-                bore_diameter=lug_bore_diameter,
-                bore_depth=lug_bore_depth,
-                depth=lug_bolt_depth,
-                bottom="drill-point",
-            )
+        at = [on_slope(0.0), on_slope(lug_hole_span)]
+        hole(part, at, diameter=lug_hole_diameter, depth=lug_hole_depth, bottom="drill-point")
+        counterbore(
+            part,
+            [on_slope(lug_bore_offset + k * lug_bore_pitch) for k in (0, 1)],
+            diameter=lug_bolt_diameter,
+            bore_diameter=lug_bore_diameter,
+            bore_depth=lug_bore_depth,
+            depth=lug_bolt_depth,
+            bottom="drill-point",
+        )
 
     # Logo, engraved from the y = 0 edge.
     logo.engrave(part, on((logo_x, 0.0, logo_z), (0, -1, 0), (-1, 0, 0)), logo_height, logo_depth)

@@ -9,9 +9,9 @@ with u along the text from the N's left edge and v up from the baseline. Each st
 point is a line ("L", end) or an arc ("A", through, end).
 """
 
-from golf_py import Location, Sketch, SketchCurve
+from golf_py import Sketch, SketchCurve
 
-from nist.features import CLEAR
+from nist.features import tool
 
 OUTLINES = [
     # N
@@ -82,8 +82,4 @@ def sketch(start, steps, height):
 def engrave(part, at, height, depth):
     """Cuts the logo `depth` into `part`. `at` is a location on the face: its origin at the N's
     bottom left corner, its x along the text, its y up the letters and its z out of the material."""
-    for start, steps in OUTLINES:
-        cutter = sketch(start, steps, height).extrude(depth + CLEAR)
-        cutter.move_by(Location.translation(0, 0, -depth))
-        cutter.move_by(at)
-        part.cut(cutter)
+    part.cut_all([tool(sketch(start, steps, height), depth, at) for start, steps in OUTLINES])
