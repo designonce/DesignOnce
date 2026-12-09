@@ -15,7 +15,7 @@ private repository, and overwrites anything committed directly here.
 - **Code changes**: pull requests are welcome as proposals. A maintainer reviews the pull request on
   GitHub. When it is ready, the maintainer imports the change into the private repository with you
   as its author, and closes the pull request with a link to the exported commit. CI runs on each
-  pull request; if it is your first contribution, it starts when a maintainer approves the run.
+  pull request, once a maintainer approves the run.
 - **Large changes**: open an issue first, so that we can agree on the approach before you write the
   code.
 - **Security problems**: follow [SECURITY.md](SECURITY.md). Do not open a public issue.

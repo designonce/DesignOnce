@@ -6,8 +6,10 @@
 # Everything CI checks in the public repo. Run it inside the dev shell, from anywhere in the repo:
 # `nix develop --command tools/ci.sh`. It stops at the first failure.
 #
-# The private repo runs this too, on its export of oss/ (buck2/export_oss.py), so a change that
-# breaks the public repo fails before it is exported.
+# Name a part to run only that part: `chores`, `test` or `cargo`. CI runs each part as its own job
+# (.github/workflows/ci.yml). The private repo runs the same jobs on its export of oss/
+# (buck2/export_oss.py), for each pull request before it is merged, so a change that breaks the
+# public repo is not exported.
 
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
@@ -23,18 +25,36 @@ step() {
   echo "==> $*"
 }
 
-step "bargo chores --check: headers, generated files, formatting, warnings, licences"
-bargo chores --check
+parts=("$@")
+[ ${#parts[@]} -gt 0 ] || parts=(chores test cargo)
+for part in "${parts[@]}"; do
+  case "$part" in
+    chores | test | cargo) ;;
+    *)
+      echo "tools/ci.sh: unknown part $part (chores, test, cargo)" >&2
+      exit 1
+      ;;
+  esac
+done
 
-step "Buck: test with release optimization and debug assertions"
-# The local browser and GPU tests need a local setup, so CI does not run them.
-python3 tools/ci_tests.py //... -m test --exclude cinema_local wine darling wasi
-
-step "Cargo: build and test"
-cargo build --locked --workspace --all-targets
-cargo test --locked --workspace
-
-step "Cargo: package the crates that are published"
-# A dry run of `cargo publish`, without building each package: crates.io's checks of each published
-# crate's manifest and dependencies. --allow-dirty, as an export need not be a clean Git checkout.
-cargo publish --locked --workspace --dry-run --no-verify --allow-dirty
+for part in "${parts[@]}"; do
+  case "$part" in
+    chores)
+      step "bargo chores --check: headers, generated files, formatting, warnings, licences"
+      bargo chores --check
+      ;;
+    test)
+      step "Buck: test with release optimization and debug assertions"
+      # The local browser and GPU tests need a local setup, so CI does not run them.
+      python3 tools/ci_tests.py //... -m test --exclude cinema_local wine darling wasi
+      ;;
+    cargo)
+      step "Cargo: check and document with no warning, and package the published crates"
+      # For users without Buck: cargo check of every target and cargo doc with no warning, then a
+      # dry run of `cargo publish` (crates.io's checks of each manifest and its dependencies). The
+      # tests run under Buck; building them with Cargo as well needs more memory than CI's 8 GiB
+      # pods have.
+      tools/cargo_check.sh
+      ;;
+  esac
+done

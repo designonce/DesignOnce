@@ -19,6 +19,9 @@ class CargoSelectionTest(unittest.TestCase):
         self.bin.mkdir()
         (self.root / "tools").mkdir()
         (self.root / "tools/ci_tests.py").write_text("")
+        # ci.sh runs tools/cargo_check.sh from the repo root, which here is this folder.
+        (self.root / "tools/cargo_check.sh").write_text(Path(os.environ["CARGO_CHECK_SCRIPT"]).read_text())
+        (self.root / "tools/cargo_check.sh").chmod(0o755)
         self.executable("bin/git", '#!/bin/sh\nprintf "%s\\n" "$FAKE_ROOT"\n')
         self.executable("bin/bargo", "#!/bin/sh\nexit 0\n")
         self.executable("bin/buck2", "#!/bin/sh\necho '{\"ainc.oss_repo\": true}'\n")
@@ -46,13 +49,13 @@ class CargoSelectionTest(unittest.TestCase):
         result = subprocess.run(["bash", os.environ["CI_SCRIPT"]], env=env, capture_output=True, text=True)
         return result, [json.loads(line) for line in calls.read_text().splitlines()]
 
-    def test_every_target_is_built_and_tested(self):
+    def test_every_target_is_checked_and_documented(self):
         result, calls = self.run_ci()
         self.assertEqual(result.returncode, 0, result.stderr)
-        build = next(call for call in calls if call[0] == "build")
-        tests = next(call for call in calls if call[0] == "test")
-        self.assertIn("--all-targets", build)
-        for call in (build, tests):
+        check = next(call for call in calls if call[0] == "check")
+        doc = next(call for call in calls if call[0] == "doc")
+        self.assertIn("--all-targets", check)
+        for call in (check, doc):
             self.assertIn("--workspace", call)
             self.assertIn("--locked", call)
             self.assertFalse(any(arg.startswith("--exclude") for arg in call))

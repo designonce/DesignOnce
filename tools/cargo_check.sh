@@ -25,7 +25,8 @@ check() {
   return "$status"
 }
 
-check cargo check
+# --all-targets: tests, examples and benches too, as Buck only builds what its targets name.
+check cargo check --all-targets
 check cargo doc --no-deps
 
 # A dry run of `cargo publish`, without building each package: crates.io's checks of each published

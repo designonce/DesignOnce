@@ -3,31 +3,37 @@
 
 name: CI
 
-# Runs on pull requests, on pushes to main and by hand (Actions tab, "Run workflow"). Workflows here
-# run on GitHub-hosted runners, with read-only permissions, no secrets, actions pinned by commit SHA
-# and container images pinned by digest, and never on pull_request_target. Changes are checked for
-# this before they are published here. A pull request from someone outside the organization waits
-# for a maintainer to approve each run (the repository's Actions settings).
+# Runs on pull requests and by hand (Actions tab, "Run workflow"). Not on pushes to main: main only
+# changes by export from the private repo, whose CI runs tools/ci.sh on the export of each pull
+# request before it is merged (CONTRIBUTING.md). Workflows here run on GitHub-hosted runners, with read-only
+# permissions, no secrets, actions pinned by commit SHA and container images pinned by digest, and
+# never on pull_request_target. Changes are checked for this before they are published here. A pull
+# request from someone outside the organization waits for a maintainer to approve each run (the
+# repository's Actions settings).
 on:
   pull_request:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 concurrency:
   group: "${{ github.ref }}:ci"
-  # A new push to a pull request replaces its older run. Runs on main are never cancelled.
+  # A new push to a pull request replaces its older run.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
-  # Everything in tools/ci.sh, in the dev shell, building on the runner. The dev shell's packages
-  # that cache.nixos.org does not have (buck2, reindeer, Wine, the Rust toolchains and others) come
-  # from the project's public Cachix cache, which the maintainers fill when the Nix files change. A
-  # change to the Nix files builds them here until the cache has them.
+  # tools/ci.sh, one job for each of its parts: `chores`, the Buck `test`s, and `cargo`; each in the
+  # dev shell, building on the runner. The dev shell's packages that cache.nixos.org does not have
+  # (buck2, reindeer, Wine, the Rust toolchains and others) come from the project's public Cachix
+  # cache, which the maintainers fill when the Nix files change. A change to the Nix files builds
+  # them here until the cache has them.
   ci:
+    name: ${{ matrix.step }}
+    strategy:
+      fail-fast: false
+      matrix:
+        step: [chores, test, cargo]
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
@@ -44,8 +50,12 @@ jobs:
             extra-trusted-public-keys = designonce.cachix.org-1:BLbXVltoZ/WqQRRz8KklJtUChHyPxPmQ034ls4+JvmU=
       - name: Build the dev shell
         run: nix develop --command true
+      - name: Raise the inotify limits
+        # buck2's inotify watcher needs more watches than the runner allows by default, or the build
+        # fails with "OS file watch limit reached".
+        run: sudo sysctl -w fs.inotify.max_user_watches=1048576 fs.inotify.max_user_instances=1024
       - name: Use inotify instead of watchman, and accept the MSVC licence
         # The project accepts Microsoft's terms for the MSVC CRT and Windows SDK in CI, so the Windows
         # builds, the golf-live wheels and their tests run (build/windows/README.md).
         run: printf '[buck2]\nfile_watcher = notify\n\n[licenses]\naccept_msvc_license = true\n' > .buckconfig.local
-      - run: nix develop --command tools/ci.sh
+      - run: nix develop --command tools/ci.sh ${{ matrix.step }}

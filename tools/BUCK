@@ -77,10 +77,18 @@ export_file(
     src = "ci.sh",
 )
 
+export_file(
+    name = "cargo_check.sh",
+    visibility = [":ci_script_test"],
+)
+
 python_test(
     name = "ci_script_test",
     srcs = ["ci_script_test.py"],
-    env = {"CI_SCRIPT": "$(location :ci.sh)"},
+    env = {
+        "CARGO_CHECK_SCRIPT": "$(location :cargo_check.sh)",
+        "CI_SCRIPT": "$(location :ci.sh)",
+    },
 )
 
 python_library(
