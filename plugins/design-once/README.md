@@ -27,8 +27,26 @@ For beta, install `design-once-beta@design-once` instead. In Codex, run
 Uninstall the other plugin first: both provide a `golf` skill. A plugin from the old `golf-live`
 marketplace gets no updates: uninstall it and remove that marketplace first.
 
-A CAD request, `/design-once`, or “use golf” installs missing golf after a one-line notice;
-replacing a working golf or changing its channel needs the user's choice.
+A CAD request, `/design-once`, or “use golf” starts golf's setup; see
+[Changes to your computer and project](#changes-to-your-computer-and-project). Replacing a working
+golf or changing its channel needs the user's choice.
+
+## Changes to your computer and project
+
+When you use golf, the plugin makes lasting changes. On your own computer, the agent asks you once
+before it makes them, the first time it sets up golf in a project. If you agree, it:
+
+- installs the `golf` command-line tool with `uv tool install`. `uv tool uninstall design-once`
+  removes it.
+- runs `golf init` in the project. This creates or updates `pyproject.toml`, `.gitignore`, `src/`
+  and a `.venv/` folder.
+- in Claude Code, adds a Stop hook to `.claude/settings.local.json` in the folder where Claude Code
+  started, when the live page opens. The hook lets the page send your clicks and messages to the
+  agent. `golf live hook --remove` removes it.
+
+In a hosted workspace, such as remote Claude Code, Claude chat or ChatGPT Work, the agent makes the
+same changes after a one-line notice. The agent installs or removes plugins and marketplaces only
+when you ask for a channel change or an update.
 
 To update, refresh the `design-once` marketplace and update this plugin in the host's plugin
 manager. To remove it, remove the selected plugin in that manager; remove the CLI separately with

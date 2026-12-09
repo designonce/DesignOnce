@@ -8,9 +8,10 @@ description: Installs, updates or switches the channel of golf. Load when golf i
 The plugin supplies the skills. Use [golf](../golf/SKILL.md) for the model and first frame;
 `golf setup --check` checks page capabilities on request or after failure. Run installation in the
 main session, not a subagent. A CAD task, a golf request or `/design-once` is the signal to install
-if golf is missing: say in one line that you are installing the golf CAD command-line tool and
-proceed without asking again. Ask before replacing or changing the channel of a working golf.
-ChatGPT Chat cannot install golf: suggest Codex or ChatGPT Work.
+if golf is missing. On the user's own computer, install only after they agree to golf's setup
+question ([golf](../golf/SKILL.md) step 2); in a hosted workspace, say in one line that you are
+installing the golf CAD command-line tool and continue. Ask before replacing or changing the channel
+of a working golf. ChatGPT Chat cannot install golf: suggest Codex or ChatGPT Work.
 
 1. Run `golf --version` if available. It prints
    `<version> (build <id>, protocol <n>, channel <channel>)`; an unpackaged build may print
@@ -33,13 +34,15 @@ ChatGPT Chat cannot install golf: suggest Codex or ChatGPT Work.
    Never change a working golf without the user's choice. If JSON is present but the platform id is
    missing, or golf reports `build none`, do not claim a match: offer the same choices.
 
-3. Each plugin's `golf.json` names its own channel's build, so the installed plugin needs no channel
-   argument. A requested channel (`full`, `beta`, or `branch-<name>`) only changes which plugin is
-   installed: select the matching plugin before changing golf. Full is `design-once@design-once`;
-   beta is `design-once-beta@design-once`. Both are in the `design-once` marketplace, registered
-   from `designonce/DesignOnce`. Uninstall the other plugin first: both provide a `golf` skill. In
-   Claude Code, use `/plugin` → Installed to uninstall,
-   `/plugin marketplace add designonce/DesignOnce` if it is not registered, then
+3. Plugins and marketplaces change only by the user's choice. In Claude Code and the Claude app,
+   give the user the commands or controls below for them to run; in Codex, show the commands and run
+   them only after the user agrees. Each plugin's `golf.json` names its own channel's build, so the
+   installed plugin needs no channel argument. A requested channel (`full`, `beta`, or
+   `branch-<name>`) only changes which plugin is installed: select the matching plugin before
+   changing golf. Full is `design-once@design-once`; beta is `design-once-beta@design-once`. Both
+   are in the `design-once` marketplace, registered from `designonce/DesignOnce`. Uninstall the
+   other plugin first: both provide a `golf` skill. In Claude Code, use `/plugin` → Installed to
+   uninstall, `/plugin marketplace add designonce/DesignOnce` if it is not registered, then
    `/plugin install design-once-beta@design-once` or `/plugin install design-once@design-once`. In
    the Claude app, use Customize → Plugins to remove the other plugin and add the selected one. In
    Codex, use `codex plugin marketplace add designonce/DesignOnce`, then
@@ -50,27 +53,28 @@ ChatGPT Chat cannot install golf: suggest Codex or ChatGPT Work.
    Claude or `designonce/DesignOnce@plugin/branch-<name>` in Codex, and install
    `design-once@design-once`. Replace it with `designonce/DesignOnce` when leaving the branch. Keep
    the working golf until the user chooses a replacement. Read **the selected installed plugin's**
-   adjacent `golf.json`; install its build without asking only if golf is missing. Ask before
-   replacing a working golf. If the channel already matches, keep the plugin and golf unless the
-   user requests an update.
+   adjacent `golf.json`; install its build if golf is missing. Ask before replacing a working golf.
+   If the channel already matches, keep the plugin and golf unless the user requests an update.
 
-4. Marketplace auto-update is off by default. For a same-channel update, refresh the `design-once`
-   marketplace first. In Claude Code, use `/plugin marketplace update design-once`, then
-   `/plugin update design-once-beta@design-once` or `/plugin update design-once@design-once` for the
-   selected plugin. In the Claude app, use the marketplace and plugin update controls. In Codex, run
+4. Marketplace auto-update is off by default. For a same-channel update the user requested, refresh
+   the `design-once` marketplace first, by the same rule as step 3. In Claude Code, use
+   `/plugin marketplace update design-once`, then `/plugin update design-once-beta@design-once` or
+   `/plugin update design-once@design-once` for the selected plugin. In the Claude app, use the
+   marketplace and plugin update controls. In Codex, run
    `codex plugin marketplace upgrade design-once` for a Git marketplace, then repeat
-   `codex plugin add` for the selected plugin. Read its updated `golf.json`. Install golf without
-   asking if missing; ask before replacing a working golf. If an exact branch build is unavailable,
-   say so and offer a plugin update or a switch to beta. Do not install another branch pointer
-   without the user's choice.
+   `codex plugin add` for the selected plugin. Read its updated `golf.json`. Install golf if
+   missing; ask before replacing a working golf. If an exact branch build is unavailable, say so and
+   offer a plugin update or a switch to beta. Do not install another branch pointer without the
+   user's choice.
 
-5. When golf is missing, install the exact build in this plugin's `golf.json` without another
-   question. For a working golf, ask before replacement or a channel change. Then run the `install`
-   command from the directory containing this skill's `golf.json`; it needs uv. A full release
-   installs from PyPI with `uv tool install`. Beta and branch releases run their bundled installer
-   script with CPython 3.11 or newer: it checks the index's SHA-256 digest, retains the original
-   wheel for project environments and installs it. Verify `golf --version` against the recorded
-   platform build ID. Linux x86_64 requires glibc 2.34 or newer. Windows x64 is also supported.
+5. When golf is missing, install the exact build in this plugin's `golf.json` once the user has
+   agreed to the setup question, or after the one-line notice in a hosted workspace. For a working
+   golf, ask before replacement or a channel change. Then run the `install` command from the
+   directory containing this skill's `golf.json`; it needs uv. A full release installs from PyPI
+   with `uv tool install`. Beta and branch releases run their bundled installer script with CPython
+   3.11 or newer: it checks the index's SHA-256 digest, retains the original wheel for project
+   environments and installs it. Verify `golf --version` against the recorded platform build ID.
+   Linux x86_64 requires glibc 2.34 or newer. Windows x64 is also supported.
 
    If DNS, a connection failure or a host block prevents access to designonce.github.io, the beta or
    branch installer tries the moving channel's exact GitHub release. It verifies both the launcher

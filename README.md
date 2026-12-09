@@ -83,9 +83,13 @@ Or attach a STEP file:
 
 > Use golf to show this part and measure its mounting holes.
 
-With the selected plugin installed, a CAD request, its `design-once` skill, or “use golf” installs
-missing golf after a one-line notice. The agent asks for your choice before replacing a working golf
-or changing its channel.
+With the selected plugin installed, a CAD request, its `design-once` skill, or “use golf” sets up
+golf. On your own computer, the agent first asks you once. It names each lasting change: installing
+the `golf` command-line tool with uv, running `golf init` in the project, which creates or updates
+`pyproject.toml`, `.gitignore`, `src/` and `.venv/`, and, in Claude Code, adding a Stop hook for the
+live page to `.claude/settings.local.json`. In a hosted workspace, it gives a one-line notice
+instead. The agent asks for your choice before replacing a working golf or changing its channel, and
+installs plugins and marketplaces only when you ask.
 
 For local use, golf runs on Linux x86_64 and Windows x64. On other computers, use a hosted
 workspace.
