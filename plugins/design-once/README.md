@@ -35,3 +35,14 @@ manager. To remove it, remove the selected plugin in that manager; remove the CL
 `uv tool uninstall design-once` if it is no longer needed. See the
 [marketplace README](../../README.md) for human installation and first-use instructions. The plugin
 is licensed under MIT OR Apache-2.0.
+
+## Privacy, terms and support
+
+The plugin and golf collect no telemetry. The [Privacy Policy] and [Terms of Use] apply to this
+plugin. For questions and bug reports, use the [issue tracker]; for security reports, follow the
+[private reporting instructions].
+
+[issue tracker]: https://github.com/designonce/DesignOnce/issues
+[privacy policy]: https://github.com/designonce/DesignOnce/blob/main/PRIVACY.md
+[private reporting instructions]: https://github.com/designonce/DesignOnce/blob/main/SECURITY.md
+[terms of use]: https://github.com/designonce/DesignOnce/blob/main/TERMS.md

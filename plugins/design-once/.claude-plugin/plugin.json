@@ -9,6 +9,10 @@
   },
   "homepage": "https://github.com/designonce/DesignOnce",
   "repository": "https://github.com/designonce/DesignOnce",
+  "documentationUrl": "https://github.com/designonce/DesignOnce#readme",
+  "supportUrl": "https://github.com/designonce/DesignOnce/issues",
+  "privacyPolicyUrl": "https://github.com/designonce/DesignOnce/blob/main/PRIVACY.md",
+  "termsOfServiceUrl": "https://github.com/designonce/DesignOnce/blob/main/TERMS.md",
   "license": "MIT OR Apache-2.0",
   "keywords": [
     "cad",
