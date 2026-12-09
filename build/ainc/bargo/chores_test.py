@@ -162,7 +162,7 @@ class FormattingDiagnostics(unittest.TestCase):
             buck2.write_text(
                 "#!/bin/sh\n"
                 "printf '%s\\n' 'F841 Local variable `total` is assigned to but never used'\n"
-                "printf '%s\\n' '  --> internal/cadgrabber/tui.py:144:9' >&2\n"
+                "printf '%s\\n' '  --> golf/src/x.py:144:9' >&2\n"
                 "exit 1\n"
             )
             buck2.chmod(0o755)
@@ -182,7 +182,7 @@ class FormattingDiagnostics(unittest.TestCase):
             before_summary, summary = output.getvalue().split("==> summary")
             for part in (before_summary, summary):
                 self.assertIn("F841", part)
-                self.assertIn("internal/cadgrabber/tui.py:144:9", part)
+                self.assertIn("golf/src/x.py:144:9", part)
             self.assertIn("FAILED  formatting and ruff lints", summary)
             self.assertIn("ok      later check", summary)
 

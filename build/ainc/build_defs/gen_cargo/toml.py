@@ -17,6 +17,9 @@ open_source_copyright = """# Copyright (C) 2026 Admix Pty. Ltd.
 # SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
+# For private crates (without --open-source). The public repo has none.
+copyright = open_source_copyright
+
 
 class BinaryTarget(NamedTuple):
     name: str
@@ -524,6 +527,8 @@ unexpected_cfgs = {{ level = "warn", check-cfg = ['cfg(buck_build)'] }}
     odf = render_os_dep_features(args, args.os_dep_features)
 
     header = open_source_copyright
+    if not args.open_source:
+        header = copyright
     cargo_toml_content = (
         f"""{header}{package}{lib}{features}{bins}{benches}{dependencies}{dev_dependencies}{build_dependencies}{odf}"""
     )

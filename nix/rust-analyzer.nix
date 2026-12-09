@@ -15,7 +15,7 @@
   # 1. comment out rust-analyzer-custom in flake.nix (and pkgs.rustup)
   # 2. `CFG_RELEASE=true cargo build --release -p rust-analyzer && mv target/release/rust-analyzer ~/.local/bin` in the RA repo
   # 3. `which rust-analyzer` should now be ~/.local/bin/rust-analyzer, if your PATH lets it override ~/.cargo/bin
-  # 4. Test out your changes in the repository. May also need to change .vscode/settings.json (comment out the server.path)
+  # 4. Test out your changes in the repository. May also need to change your editor settings (comment out the server path)
   # 5. Push the changes to your fork; open nix/rust-analyzer.nix, update the commit id.
   # 6. nix build .#rust-analyzer --no-link
   # 7. Uncomment in flake.nix

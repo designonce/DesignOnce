@@ -309,7 +309,7 @@ def main():
 
     if args.recursive:
         # BUCK files that are not ours, or have no Cargo.toml: the prelude, the third-party sets and
-        # the private Buck code in buck2/
+        # the private repo's own Buck code
         root = cells.project_root()
         excludes = [
             cells.cells()[cell].relative_to(root)

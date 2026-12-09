@@ -46,8 +46,8 @@ def check(root: Path, pack: bool = True) -> str:
         repo = manifest.get("repository")
         if repo != {
             "type": "git",
-            "url": "git+https://github.com/designonce/hotel.git",
-            "directory": "oss/cinema_js" if name == "cinema-js" else "oss/bindings/wasm/golf_js",
+            "url": "git+https://github.com/designonce/DesignOnce.git",  # @oss-enable
+            "directory": "cinema_js" if name == "cinema-js" else "bindings/wasm/golf_js",  # @oss-enable
         }:
             raise ValueError(f"{name}: invalid repository")
         entry = "cinema.js" if name == "cinema-js" else "golf_js.js"

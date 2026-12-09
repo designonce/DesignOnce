@@ -29,7 +29,7 @@ def fix(repo: h.Repo, path: str, text: str) -> str | None:
 class FixLines(unittest.TestCase):
     def test_correct_header_is_left_alone(self):
         self.assertIsNone(fix(PRIVATE, "oss/golf/src/lib.rs", OSS_RS + "\nfn f() {}\n"))
-        self.assertIsNone(fix(PRIVATE, "hello/src/main.rs", PRIVATE_RS + "\nfn main() {}\n"))
+        self.assertIsNone(fix(PRIVATE, "example/src/main.rs", PRIVATE_RS + "\nfn main() {}\n"))
 
     def test_private_header_in_oss_is_replaced_keeping_its_year(self):
         out = fix(PRIVATE, "oss/golf/src/lib.rs", PRIVATE_RS + "\nfn f() {}\n")
@@ -45,7 +45,7 @@ class FixLines(unittest.TestCase):
         self.assertEqual(out, OSS_RS + "\nfn f() {}\n")
 
     def test_shebang_stays_first(self):
-        out = fix(PRIVATE, "buck2/x.py", "#!/usr/bin/env python3\nprint(1)\n")
+        out = fix(PRIVATE, "example/x.py", "#!/usr/bin/env python3\nprint(1)\n")
         assert out is not None
         lines = out.splitlines()
         self.assertEqual(lines[0], "#!/usr/bin/env python3")

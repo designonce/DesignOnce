@@ -6,7 +6,7 @@ Prints out all warnings in the repo.
 
     buck2 bxl oss//build/ainc/tools/warn.bxl:warn -- --target root//... | xargs cat
 
-You can point it at a smaller set of targets like `--target root//hello/...`
+You can point it at a smaller set of targets like `--target oss//golf/...`
 And you can have it run clippy instead via `--use-clippy true`
     (beware this stack overflows on crates that depend on incremental)
 """

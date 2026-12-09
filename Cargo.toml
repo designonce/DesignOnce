@@ -37,9 +37,6 @@ version = "0.2.0"
 # Every crate's Cargo.toml is generated from its BUCK file and uses `workspace = true` for each
 # dependency, except dev-dependencies on this workspace's crates (see below), so each one needs an
 # entry here.
-#
-# In the private repo, each third-party entry here must also be in buck2/third_party/rust/Cargo.toml,
-# with the same version and the same or more features.
 [workspace.dependencies]
 anyhow = "1.0.104"
 # A crate that can be published has a version here, as crates.io needs one for each path

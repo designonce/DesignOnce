@@ -112,9 +112,9 @@ class CheckSh(unittest.TestCase):
 
     def test_root_cell_patterns_are_written_with_the_cell_name(self):
         # in a bxl script, // would mean the script's own cell
-        self.run_check("//hello/... + oss//golf/...")
+        self.run_check("//example/... + oss//golf/...")
         args = self.bxl_args()
-        self.assertEqual(args[args.index("--target") + 1], "root//hello/... + oss//golf/...")
+        self.assertEqual(args[args.index("--target") + 1], "root//example/... + oss//golf/...")
 
     def test_python_type_errors_fail(self):
         self.write("uquery_out", "oss//build/ainc/python:lib\n")

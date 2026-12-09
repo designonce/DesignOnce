@@ -7,16 +7,15 @@
 # `nix develop --command tools/ci.sh`. It stops at the first failure.
 #
 # Name a part to run only that part: `chores`, `test` or `cargo`. CI runs each part as its own job
-# (.github/workflows/ci.yml). The private repo runs the same jobs on its export of oss/
-# (buck2/export_oss.py), for each pull request before it is merged, so a change that breaks the
-# public repo is not exported.
+# (.github/workflows/ci.yml). The private repo runs the same jobs on its export of oss/ for each
+# pull request before it is merged, so a change that breaks the public repo is not exported.
 
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
 # In the private repo, // is not the open-source code.
 if [ "$(buck2 audit config --json ainc.oss_repo | jq -r '."ainc.oss_repo"')" != true ]; then
-  echo "tools/ci.sh checks the public repo. In the private repo, run it on an export: see buck2/export_oss.py." >&2
+  echo "tools/ci.sh checks the public repo. In the private repo, run it on an export of oss/." >&2
   exit 1
 fi
 

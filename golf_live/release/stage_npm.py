@@ -62,8 +62,8 @@ def stage(shipping: Path, out: Path, version: str, types_dir: Path | None = None
             "license": "MIT OR Apache-2.0",
             "repository": {
                 "type": "git",
-                "url": "git+https://github.com/designonce/hotel.git",
-                "directory": "oss/bindings/wasm/golf_js" if package == "golf-js" else "oss/cinema_js",
+                "url": "git+https://github.com/designonce/DesignOnce.git",  # @oss-enable
+                "directory": "bindings/wasm/golf_js" if package == "golf-js" else "cinema_js",  # @oss-enable
             },
             "homepage": "https://github.com/designonce/golf-live",
             "type": "module",

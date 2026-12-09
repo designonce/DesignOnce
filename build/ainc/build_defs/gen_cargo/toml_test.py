@@ -41,6 +41,9 @@ class Header(unittest.TestCase):
     def test_open_source_crates_get_the_open_source_header(self):
         self.assertTrue(generate(*GOLF, "--open-source").startswith(toml.open_source_copyright))
 
+    def test_private_crates_get_the_private_header(self):
+        self.assertTrue(generate(*GOLF).startswith(toml.copyright))
+
 
 class Package(unittest.TestCase):
     def test_publishing_fields(self):
