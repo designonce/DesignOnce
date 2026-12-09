@@ -7,12 +7,18 @@
 import type { Camera, CameraState } from '../core/camera.ts';
 import type { InputEvent } from '../core/controls.ts';
 import type { HomeStep } from '../core/home.ts';
+import type { SchemeName } from '../core/options.ts';
 import type { Shape } from '../core/shapes.ts';
+import type { Vec3 } from '../core/vec3.ts';
 import type { BodyChanges } from '../kernel/mesh.ts';
 import type { BoxFace, Hit, PickInstance, ScreenBox } from '../render/pick.ts';
 import type { SectionDraw } from '../render/sections.ts';
 import type { FaceStyle } from '../render/style-texture.ts';
 import type { RenderStyle } from '../render/variants.ts';
+import type { Hint, HintOptions } from '../ui/controls-hint.ts';
+import type { GroupColour } from './groups.ts';
+import type { ReferenceTool } from './reference-tool.ts';
+import type { References } from './references.ts';
 
 export type { Hit } from '../render/pick.ts';
 export type { SectionDraw } from '../render/sections.ts';
@@ -23,6 +29,8 @@ export type ViewerControls = {
   rulerUnit: 'mm' | 'cm' | 'm' | 'in';
   grid: boolean;
   upAxis: 'z' | 'y';
+  scheme?: SchemeName;
+  selectOnClick: boolean;
 };
 
 /** An instance's edge style. */
@@ -70,6 +78,7 @@ export type CubeActions = {
 /** Input from the canvas: the controls' input, and clicks, which pick. */
 export type PortInput =
   | InputEvent
+  | { type: 'pointerleave' }
   | {
       type: 'click';
       x: number;
@@ -78,6 +87,9 @@ export type PortInput =
       clientY: number;
       /** Whether Shift was held: a click then adds to the selection or takes from it. */
       shiftKey?: boolean;
+      ctrlKey?: boolean;
+      altKey?: boolean;
+      metaKey?: boolean;
     };
 
 export interface RenderPort {
@@ -94,10 +106,24 @@ export interface RenderPort {
   setBackground(color: string): void;
   /** Shows or hides the ruler, in its unit, and the ground grid, on the plane across `upAxis`. */
   setViewerControls?(options: ViewerControls): void;
+  /** Connects the reference toolbar and group UI to the viewer's state. */
+  setReferenceUi?(state: {
+    tool: ReferenceTool;
+    references: References;
+    group(): GroupColour;
+    choose(colour: GroupColour): void;
+    hasSelection(): boolean;
+  }): void;
+  refreshReferenceUi?(): void;
+  addHint?(options: HintOptions): Hint;
   /** Shows or hides the view cube, which turns `camera` through `actions`. */
   setViewCube(on: boolean, camera: Camera, actions: CubeActions): void;
   /** Shows or hides the measure tool on the view cube's arc. */
   setMeasure(on: boolean): void;
+  /** Turns inspection on or off; selection remains stored while inspection is on. */
+  setMeasureActive?(on: boolean): void;
+  onMeasureActive?(handler: (on: boolean) => void): void;
+  isMeasureActive?(): boolean;
   /** Shows the current model instances in the shared parts list. */
   setPartsList?(on: boolean, parts: Array<{ model: string; path: string; name: string }>): void;
   /** Cuts the view at a plane `[nx, ny, nz, d]`, keeping where `n·p >= d`; `null` shows it whole. */
@@ -109,6 +135,25 @@ export interface RenderPort {
   setSections?(sections: readonly SectionDraw[]): void;
   /** Receives the moves of section drag handles: the section's index in `setSections`, its plane. */
   onSectionMove?(handler: (index: number, plane: number[]) => void): void;
+  /** Whether a reference handle is hovered or being dragged. */
+  referenceGizmoBusy?(): boolean;
+  /** Called when a reference handle's hover or drag state changes. */
+  onReferenceGizmoBusyChange?(handler: () => void): void;
+  setReferenceGizmos?(
+    gizmos: ReadonlyArray<{ name: string; kind: 'axis' | 'plane'; origin: Vec3; normal: Vec3 }>,
+  ): void;
+  setReferenceCandidates?(
+    gizmos: ReadonlyArray<{ name: string; kind: 'axis' | 'plane'; origin: Vec3; normal: Vec3 }>,
+  ): void;
+  onReferenceMove?(
+    handler: (name: string, origin: Vec3, normal: Vec3, mode?: 'rotate' | 'translate') => void,
+  ): void;
+  /** Preview the datum drawing without notifying reference-store subscribers. */
+  onReferencePreview?(
+    handler: (name: string, origin: Vec3, normal: Vec3) => void,
+    clear: () => void,
+  ): void;
+  pickReference(state: CameraState, clientX: number, clientY: number): string | null;
   /** Hears when the drawing context is lost (`true`) and when it is back and drawn again. */
   onContext?(handler: (lost: boolean) => void): void;
   /** Replaces one named group of shapes; null removes it. */
@@ -129,9 +174,28 @@ export interface RenderPort {
   /** The canvas's size and place on the page, in CSS pixels. */
   rect(): { left: number; top: number; width: number; height: number };
   pickAt(state: CameraState, clientX: number, clientY: number): Hit[];
+  pickSurface(
+    state: CameraState,
+    clientX: number,
+    clientY: number,
+  ): { model: string; instance: string; id: string; point: Vec3; normal: Vec3 } | null;
+  snapAt(
+    state: CameraState,
+    clientX: number,
+    clientY: number,
+    radius: number,
+  ): { point: Vec3; kind: 'vertex' | 'edge'; id: string; model: string; instance: string } | null;
   pickRay(origin: [number, number, number], direction: [number, number, number]): Hit[];
   /** The faces fully inside a box on the canvas, hidden ones included, as `facesInBox` finds. */
   facesInBox(state: CameraState, box: ScreenBox): BoxFace[];
+  /** Drawn faces whose projected triangles touch a box, including occluded faces. */
+  facesTouchingBox(state: CameraState, box: ScreenBox): BoxFace[];
+  /** The faces in `faces` with at least one visible pixel in `box`. */
+  visibleFaces(state: CameraState, box: ScreenBox, faces: readonly BoxFace[]): BoxFace[];
+  /** Draws the face under the pointer in the named hover overlay, or removes it. */
+  setHover(face: { model: string; path: string; faceId: string } | null, color: string): void;
+  /** Draws the edges of faces a box drag will select, or removes them (`null`). */
+  setBoxPreview(faces: readonly BoxFace[] | null, color: string): void;
   /** Draws the box a selection drag spans, or removes it (`null`). */
   setSelectionBox(box: ScreenBox | null): void;
   capture(options: {

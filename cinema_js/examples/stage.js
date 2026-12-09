@@ -52,13 +52,6 @@ if (feed.host === 'local') {
 }
 const acknowledge = runtimeAcknowledgement(feed);
 
-const selection = (viewer, presenter) => {
-  const button = document.createElement('button');
-  button.id = 'selection-button';
-  button.type = 'button';
-  button.hidden = true;
-  stage.after(button);
-  return shareSelection({ feed, viewer, presenter, button });
-};
+const selection = (viewer, presenter) => shareSelection({ feed, viewer, presenter });
 const stop = openProjectViewer(stage, feed, { selection, acknowledge });
 window.addEventListener('pagehide', stop, { once: true });

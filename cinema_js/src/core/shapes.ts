@@ -8,7 +8,13 @@ export type ShapeStyle = {
   opacity?: number;
   width?: number;
   dash?: [number, number];
-  depth?: 'normal' | 'front';
+  /**
+   * 'model' draws both visible and faded covered passes without writing depth. Its lines, points
+   * and arrowheads are moved slightly towards the camera, so those lying on a face stay visible.
+   */
+  depth?: 'normal' | 'front' | 'offset' | 'model';
+  /** Draw a line after translucent surfaces in the same overlay. */
+  onTop?: boolean;
   halo?: { color: string; width: number };
   lit?: boolean;
 };

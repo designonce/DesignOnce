@@ -4,7 +4,22 @@
 // A drawing layer that draws nothing and records what it is asked, for the Node tests.
 
 import type { CameraState } from '../core/camera.ts';
-import { facesInBox, PickScene, pickAt, pickRay, type ScreenBox } from '../render/pick.ts';
+import { pixelRay, project } from '../core/projection.ts';
+import type { Vec3 } from '../core/vec3.ts';
+import {
+  type BoxFace,
+  facesInBox,
+  facesTouchingBox,
+  PickScene,
+  pickAt,
+  pickRay,
+  pickSurface,
+  type ScreenBox,
+  snapAt,
+} from '../render/pick.ts';
+import { forwardsCanvasInput } from '../render/port.ts';
+import { pickReference, type ReferenceGizmo } from '../render/reference-gizmos.ts';
+import type { SectionDraw } from '../render/sections.ts';
 import type { PortInput, RenderPort, ViewerControls } from './port.ts';
 
 export class FakeRenderer implements RenderPort {
@@ -13,6 +28,23 @@ export class FakeRenderer implements RenderPort {
   camera: CameraState | undefined;
   disposed = false;
   private input: (input: PortInput) => void = () => {};
+  private sections: readonly SectionDraw[] = [];
+  private referenceCandidates: readonly ReferenceGizmo[] = [];
+  setReferenceCandidates(gizmos: readonly ReferenceGizmo[]): void {
+    this.referenceCandidates = gizmos;
+    this.record('setReferenceCandidates', gizmos);
+  }
+  moveReference: ((name: string, origin: Vec3, normal: Vec3) => void) | undefined;
+  draggingReference = false;
+  setReferenceGizmos(gizmos: readonly ReferenceGizmo[]): void {
+    this.record('setReferenceGizmos', gizmos);
+  }
+  onReferenceMove(handler: (name: string, origin: Vec3, normal: Vec3) => void): void {
+    this.moveReference = handler;
+  }
+  pickReference(state: CameraState, x: number, y: number): string | null {
+    return pickReference(this.referenceCandidates, state, x, y, this.rect());
+  }
   width = 400;
   height = 300;
 
@@ -34,7 +66,16 @@ export class FakeRenderer implements RenderPort {
     this.picks.setInstances(
       model,
       body,
-      instances.map((i) => ({ ...i, drawn: i.face.visible && (i.face.opacity ?? 1) > 0 })),
+      instances.map((i) => ({
+        ...i,
+        drawn: i.face.visible && (i.face.opacity ?? 1) > 0 && i.face.surface !== 'wireframe',
+        excludedFaces: i.faces
+          .filter(
+            ({ style }) =>
+              style.visible === false || style.opacity === 0 || style.surface === 'wireframe',
+          )
+          .map(({ id }) => id),
+      })),
     );
     this.record('setStyles', ...args);
   }
@@ -63,8 +104,22 @@ export class FakeRenderer implements RenderPort {
   }
   onThemeRequest(): void {}
   setInspector(): void {}
+  private measuring = false;
+  private measureChanged: (on: boolean) => void = () => {};
   setMeasure(on: boolean): void {
+    if (!on) this.setMeasureActive(false);
     this.record('setMeasure', on);
+  }
+  setMeasureActive(on: boolean): void {
+    if (this.measuring === on) return;
+    this.measuring = on;
+    this.measureChanged(on);
+  }
+  isMeasureActive(): boolean {
+    return this.measuring;
+  }
+  onMeasureActive(handler: (on: boolean) => void): void {
+    this.measureChanged = handler;
   }
   setOverlay(...args: Parameters<RenderPort['setOverlay']>): void {
     this.record('setOverlay', ...args);
@@ -75,10 +130,25 @@ export class FakeRenderer implements RenderPort {
     this.moveSection = handler;
   }
   setSections(...args: Parameters<NonNullable<RenderPort['setSections']>>): void {
+    this.sections = args[0];
     this.record('setSections', ...args);
   }
   setSection(plane: readonly number[] | null): void {
+    this.sections = plane
+      ? [{ plane, models: null, cap: null, keepEdges: false, show: false, outline: null }]
+      : [];
     this.record('setSection', plane);
+  }
+  private keeps(model: string, point: readonly number[]): boolean {
+    const sections = this.sections.filter((s) => s.models === null || s.models.includes(model));
+    if (sections.some((s) => s.sliceOnly)) return false;
+    const kept = sections.map(
+      (s) =>
+        s.plane[0] * point[0] + s.plane[1] * point[1] + s.plane[2] * point[2] >= s.plane[3] - 1e-6,
+    );
+    return sections.length > 0 && sections.every((s) => s.union)
+      ? kept.some(Boolean)
+      : kept.every(Boolean);
   }
   setOrbitRings(point: [number, number, number] | null): void {
     this.record('setOrbitRings', point);
@@ -89,11 +159,93 @@ export class FakeRenderer implements RenderPort {
   pickAt(state: CameraState, clientX: number, clientY: number) {
     return pickAt(this.picks, state, clientX, clientY, this.rect());
   }
+  pickSurface(state: CameraState, clientX: number, clientY: number) {
+    return pickSurface(this.picks, state, clientX, clientY, this.rect(), (model, point) =>
+      this.keeps(model, point),
+    );
+  }
+  snapAt(state: CameraState, clientX: number, clientY: number, radius: number) {
+    return snapAt(this.picks, state, clientX, clientY, radius, this.rect(), (model, point) =>
+      this.keeps(model, point),
+    );
+  }
   pickRay(origin: [number, number, number], direction: [number, number, number]) {
     return pickRay(this.picks, origin, direction);
   }
   facesInBox(state: CameraState, box: ScreenBox) {
-    return facesInBox(this.picks, state, box, this.rect());
+    return facesInBox(this.picks, state, box, this.rect(), (model, point) =>
+      this.keeps(model, point),
+    );
+  }
+  facesTouchingBox(state: CameraState, box: ScreenBox): BoxFace[] {
+    return facesTouchingBox(this.picks, state, box, this.rect(), (model, point) =>
+      this.keeps(model, point),
+    );
+  }
+  visibleFaces(state: CameraState, box: ScreenBox, faces: readonly BoxFace[]): BoxFace[] {
+    const seen = new Set<string>();
+    const size = { width: this.width, height: this.height };
+    for (const face of faces) {
+      const placed = this.picks.instance(face.model, face.instance);
+      const mesh = placed?.body.faces.get(face.id);
+      if (!placed || !mesh) continue;
+      const at = (index: number): [number, number, number] => {
+        const p = mesh.positions,
+          i = mesh.triangles[index] * 3,
+          m = placed.matrix;
+        return [0, 1, 2].map(
+          (row) => m[row] * p[i] + m[row + 4] * p[i + 1] + m[row + 8] * p[i + 2] + m[row + 12],
+        ) as [number, number, number];
+      };
+      for (
+        let t = 0;
+        t < mesh.triangles.length &&
+        !seen.has(`${face.model}\u0000${face.instance}\u0000${face.id}`);
+        t += 3
+      ) {
+        const a = at(t),
+          b = at(t + 1),
+          c = at(t + 2);
+        for (let i = 0; i < 4; i++)
+          for (let j = 0; j < 4; j++) {
+            const u = (i + 0.5) / 4,
+              v = ((j + 0.5) / 4) * (1 - u);
+            const point = a.map((x, k) => x * (1 - u - v) + b[k] * u + c[k] * v) as [
+              number,
+              number,
+              number,
+            ];
+            if (!this.keeps(face.model, point)) continue;
+            const p = project(state, size, point);
+            if (p.x < box.left || p.x > box.right || p.y < box.top || p.y > box.bottom) continue;
+            const ray = pixelRay(state, size, p.x, p.y);
+            const origin: [number, number, number] =
+              state.projection === 'perspective'
+                ? ray.origin
+                : (ray.origin.map((value, k) => value - 1e5 * ray.direction[k]) as [
+                    number,
+                    number,
+                    number,
+                  ]);
+            const first = pickRay(this.picks, origin, ray.direction).find((h) =>
+              this.keeps(h.model, h.point),
+            );
+            if (
+              first?.model === face.model &&
+              first.instance === face.instance &&
+              first.id === face.id
+            )
+              seen.add(`${face.model}\u0000${face.instance}\u0000${face.id}`);
+          }
+      }
+    }
+    return faces.filter((f) => seen.has(`${f.model}\u0000${f.instance}\u0000${f.id}`));
+  }
+  setHover(face: { model: string; path: string; faceId: string } | null, color: string): void {
+    this.record('setHover', face, color);
+  }
+  setBoxPreview(faces: readonly BoxFace[] | null, color: string): void {
+    this.record('setBoxPreview', faces, color);
   }
   setSelectionBox(box: ScreenBox | null): void {
     this.record('setSelectionBox', box);
@@ -109,6 +261,7 @@ export class FakeRenderer implements RenderPort {
   }
   /** Sends input as the canvas would. */
   send(input: PortInput): void {
+    if (!forwardsCanvasInput(input.type, false, this.draggingReference)) return;
     this.input(input);
   }
   /** The animation steps asked for; `tick` runs them. */

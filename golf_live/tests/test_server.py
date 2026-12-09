@@ -453,6 +453,67 @@ class CommandLine(InitializedProject):
             status, code = self.project.cli("live", "status", env=environment)
             self.assertEqual(code, 0, status)
             stage = status["stage_url"]
+            generation = status["generation"]
+            self.assertIsInstance(generation, str)
+            with urllib.request.urlopen(stage + "state", timeout=10) as response:
+                self.assertEqual(json.load(response)["generation"], generation, "pages read the generation")
+            page_script = (DIST / "live/live.js").read_text()
+            self.assertIn("if (viewer && !projectMode)", page_script)
+            selection = {
+                "format": 2,
+                "generation": generation,
+                "version": 1,
+                "at": int(time.time() * 1000),
+                "groups": [
+                    {
+                        "colour": "blue",
+                        "faces": [],
+                        "references": [
+                            {"kind": "plane", "name": "blue plane 1", "origin": [1, 2, 3], "normal": [0, 0, 1]}
+                        ],
+                    }
+                ],
+                "omitted": 0,
+                "unsupported": 0,
+            }
+            event = urllib.request.Request(
+                stage + "event",
+                data=json.dumps({"action": "selection", "value": selection}).encode(),
+                headers={"Content-Type": "application/json", "Origin": stage.rstrip("/")},
+                method="POST",
+            )
+            with urllib.request.urlopen(event, timeout=3) as response:
+                self.assertEqual(response.status, 200)
+            received, code = self.project.cli("live", "selection", env=environment)
+            self.assertEqual(code, 0, received)
+            self.assertEqual(received, {"golf_selection": selection})
+            prompt = {"hook_event_name": "UserPromptSubmit", "session_id": "prompt-test"}
+
+            def prompt_hook():
+                return subprocess.run(
+                    [GOLF_LIVE, "--project", str(self.project.root), "live", "hook", "--prompt"],
+                    input=json.dumps(prompt),
+                    capture_output=True,
+                    text=True,
+                    env=environment,
+                    timeout=10,
+                )
+
+            first = prompt_hook()
+            self.assertEqual(first.returncode, 0, first.stderr)
+            self.assertEqual(
+                json.loads(first.stdout),
+                {
+                    "hookSpecificOutput": {
+                        "hookEventName": "UserPromptSubmit",
+                        "additionalContext": "The user's selection on the golf page (format 2):\n"
+                        + json.dumps(selection, separators=(",", ":"), sort_keys=True),
+                    }
+                },
+            )
+            again = prompt_hook()
+            self.assertEqual(again.returncode, 0, again.stderr)
+            self.assertEqual(again.stdout, "")
             self.assertEqual(stage, status["url"])
             self.assertEqual(status["full_page_url"], stage + "live.html")
             self.assertIn(status["profile"], ("claude-live", "codex-live"))
@@ -501,9 +562,11 @@ class CommandLine(InitializedProject):
             }
             checked, code = self.project.cli("live", "open", env=claude_env)
             self.assertEqual(code, 0, checked)
-            self.assertIn("Stop hook installed", checked["hook_setup"])
+            self.assertIn("Stop and UserPromptSubmit hooks installed", checked["hook_setup"])
             settings = self.project.root / ".claude/settings.local.json"
             self.assertTrue(settings.is_file())
+            installed = json.loads(settings.read_text())
+            self.assertEqual(set(installed["hooks"]), {"Stop", "UserPromptSubmit"})
             removed, code = self.project.cli("live", "hook", "--remove", env=claude_env)
             self.assertEqual(code, 0, removed)
             self.assertTrue(removed["changed"])
@@ -511,6 +574,11 @@ class CommandLine(InitializedProject):
             stop_run(process)
             if process.stderr is not None:
                 process.stderr.close()
+
+    def test_live_selection_without_a_server_is_null(self):
+        selection, code = self.project.cli("live", "selection")
+        self.assertEqual(code, 0, selection)
+        self.assertEqual(selection, {"golf_selection": None})
 
     def test_serve_is_not_a_command(self):
         done = subprocess.run(

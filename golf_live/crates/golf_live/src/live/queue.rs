@@ -40,7 +40,18 @@ use serde_json::json;
 use super::Live;
 use super::http;
 
-const MAX_FILE: u64 = 1024 * 1024;
+// Bound the size of one queued command before reading it into memory.
+const MAX_REQUEST_FILE: u64 = 1024 * 1024;
+// A reply can contain both local and Site records plus their envelope.
+const MAX_REPLY_FILE: u64 = 3 * 1024 * 1024;
+
+fn file_limit(name: &str) -> u64 {
+    if name.starts_with("resp-") || name.starts_with("done-") {
+        MAX_REPLY_FILE
+    } else {
+        MAX_REQUEST_FILE
+    }
+}
 const POLL: Duration = Duration::from_millis(150);
 #[cfg(unix)]
 const MAX_LIFETIME_MS: u64 = 90_000;
@@ -115,8 +126,13 @@ pub(crate) fn prepare(out: &Path) -> io::Result<()> {
 }
 
 fn read_file(path: &Path) -> io::Result<Vec<u8>> {
+    let limit = file_limit(
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or(""),
+    );
     let meta = fs::symlink_metadata(path)?;
-    if !meta.is_file() || meta.len() > MAX_FILE {
+    if !meta.is_file() || meta.len() > limit {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "unsafe or oversized queue file",
@@ -131,7 +147,7 @@ fn read_file(path: &Path) -> io::Result<Vec<u8>> {
     }
     let file = fs::OpenOptions::new().read(true).open(path)?;
     let opened = file.metadata()?;
-    if !opened.is_file() || opened.len() > MAX_FILE {
+    if !opened.is_file() || opened.len() > limit {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "unsafe queue file",
@@ -145,8 +161,8 @@ fn read_file(path: &Path) -> io::Result<Vec<u8>> {
         ));
     }
     let mut bytes = Vec::new();
-    file.take(MAX_FILE + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_FILE {
+    file.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "oversized queue file",
@@ -156,7 +172,7 @@ fn read_file(path: &Path) -> io::Result<Vec<u8>> {
 }
 
 fn publish(folder: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
-    if bytes.len() as u64 > MAX_FILE {
+    if bytes.len() as u64 > file_limit(name) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "oversized queue request or reply",
@@ -309,6 +325,7 @@ fn valid_temp(name: &str) -> bool {
 
 #[cfg(unix)]
 fn read_at(folder: &fs::File, name: &str) -> io::Result<Vec<u8>> {
+    let limit = file_limit(name);
     let fd = rfs::openat(
         folder,
         name,
@@ -318,7 +335,7 @@ fn read_at(folder: &fs::File, name: &str) -> io::Result<Vec<u8>> {
     let file = fs::File::from(fd);
     let meta = file.metadata()?;
     if !meta.is_file()
-        || meta.len() > MAX_FILE
+        || meta.len() > limit
         || meta.uid() != rustix::process::getuid().as_raw()
         || meta.mode() & 0o077 != 0
     {
@@ -328,8 +345,8 @@ fn read_at(folder: &fs::File, name: &str) -> io::Result<Vec<u8>> {
         ));
     }
     let mut bytes = Vec::new();
-    file.take(MAX_FILE + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_FILE {
+    file.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "oversized queue file",
@@ -340,7 +357,7 @@ fn read_at(folder: &fs::File, name: &str) -> io::Result<Vec<u8>> {
 
 #[cfg(unix)]
 fn publish_at(folder: &fs::File, name: &str, bytes: &[u8]) -> io::Result<()> {
-    if !valid_name(name) || bytes.len() as u64 > MAX_FILE {
+    if !valid_name(name) || bytes.len() as u64 > file_limit(name) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "invalid queue reply",
@@ -729,12 +746,92 @@ mod tests {
             assert!(!path.exists());
             assert!(!f.folder().join(format!("resp-{id}.json")).exists());
         }
-        fs::write(&path, vec![b'x'; MAX_FILE as usize + 1]).expect("write oversized request");
+        fs::write(&path, vec![b'x'; MAX_REQUEST_FILE as usize + 1])
+            .expect("write oversized request");
         assert_eq!(
             read_file(&path).expect_err("oversize rejected").kind(),
             io::ErrorKind::InvalidData
         );
         assert!(!f.folder().join(format!("resp-{id}.json")).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn two_large_selections_fit_a_bounded_queue_reply() {
+        const CLOCK: u64 = 1_700_000_000_000;
+        let f = Fixture::manual();
+        let folder = f.folder();
+        let dir = open_folder(&folder).expect("open queue");
+        let mut result = json!({
+            "golf_selection": {"format": 2, "data": "x".repeat(MAX_REQUEST_FILE as usize - 100)},
+            "site_selection": {"format": 2, "data": "y".repeat(MAX_REQUEST_FILE as usize - 100)},
+            "padding": ""
+        });
+        let reply = |result: Value| Reply {
+            generation: f.live.generation.clone(),
+            id: "a".repeat(32),
+            deadline: CLOCK + 3000,
+            result,
+            ok: true,
+        };
+        let base = serde_json::to_vec(&reply(result.clone()))
+            .expect("serialize reply")
+            .len();
+        result["padding"] = json!("z".repeat(MAX_REPLY_FILE as usize - 1 - base));
+        assert_eq!(
+            serde_json::to_vec(&reply(result.clone()))
+                .expect("serialize near-limit reply")
+                .len(),
+            MAX_REPLY_FILE as usize - 1
+        );
+        let received = request_with_step(
+            &folder,
+            &f.live.generation,
+            "page-token",
+            &json!({"request":"selection", "mark":false}),
+            Duration::from_secs(3),
+            || CLOCK,
+            |folder, id| {
+                let record: Record = serde_json::from_slice(
+                    &read_at(&dir, &format!("req-{id}.json")).expect("read queue request"),
+                )
+                .expect("decode queue request");
+                assert!(finish(&dir, &record, true, result.clone(), CLOCK));
+                assert_eq!(
+                    read_file(&folder.join(format!("resp-{id}.json")))
+                        .expect("read near-limit reply")
+                        .len(),
+                    MAX_REPLY_FILE as usize - 1
+                );
+            },
+        )
+        .expect("queue delivers near-limit reply");
+        assert_eq!(received, result);
+
+        let mut oversized = result;
+        oversized["padding"] =
+            json!("z".repeat(oversized["padding"].as_str().expect("padding string").len() + 2));
+        let record = Record {
+            generation: f.live.generation.clone(),
+            id: "b".repeat(32),
+            deadline: CLOCK + 3000,
+            token: "page-token".into(),
+            body: json!({"request":"selection"}),
+        };
+        assert!(!finish(&dir, &record, true, oversized.clone(), CLOCK));
+        assert!(!folder.join(format!("done-{}.json", record.id)).exists());
+        let path = folder.join(format!("resp-{}.json", record.id));
+        fs::write(
+            &path,
+            serde_json::to_vec(&reply(oversized)).expect("serialize oversized reply"),
+        )
+        .expect("write oversized reply fixture");
+        assert_eq!(
+            read_file(&path)
+                .expect_err("oversized reply refused")
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
     }
 
     #[test]

@@ -15,10 +15,45 @@ import {
   type Triangles,
   tubeTriangles,
 } from '../core/shapes.ts';
+import { depthPasses } from './depth-rings.ts';
 
 /** An arrowhead's length and width on screen, in CSS pixels, however far the camera is. */
 const ARROW_LENGTH = 22;
 const ARROW_WIDTH = 16;
+
+/** After x-ray model edges (order 6.3) and the depth clear (4.99). */
+export const FRONT_OVERLAY_ORDER = 7;
+
+/**
+ * How far `'model'` lines, points and arrowheads move towards the camera before their depth test,
+ * as a fraction of the view's height at their depth: about 3 pixels in a 300 pixel view. A point or
+ * line lying on a face then stays in front of it, and one 1% of the view behind a face is covered.
+ */
+export const MODEL_DEPTH_BIAS = 0.01;
+
+/** Moves `material`'s vertices towards the camera by `MODEL_DEPTH_BIAS` before the depth test. */
+export function biasDepth<M extends THREE.Material>(material: M): M {
+  const bias = MODEL_DEPTH_BIAS.toFixed(4);
+  material.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader.replace(
+      '#include <logdepthbuf_vertex>',
+      `{
+        // The view's height at this depth is 2 w / P[1][1] in perspective, 2 / P[1][1] otherwise.
+        float shift = ${bias} * 2.0 / projectionMatrix[1][1];
+        if (projectionMatrix[3][3] == 1.0) {
+          gl_Position.z += projectionMatrix[2][2] * shift * gl_Position.w;
+        } else {
+          // Move along the ray to the eye, which keeps the point's place on screen.
+          gl_Position.z = (gl_Position.z - projectionMatrix[3][2]) * (1.0 - shift) + projectionMatrix[3][2];
+          gl_Position.xyw *= 1.0 - shift;
+        }
+      }
+      #include <logdepthbuf_vertex>`,
+    );
+  };
+  material.customProgramCacheKey = () => `model-depth-bias ${bias}`;
+  return material;
+}
 
 /** What an object of the overlay does to keep its size in pixels for a view. */
 type Fit = (viewport: Viewport, camera: THREE.Camera, state: CameraState) => void;
@@ -71,7 +106,20 @@ function stopAtHeads(line: Line2, points: Point3[], arrows: 'start' | 'end' | 'b
       const cut = Math.min(room, ARROW_LENGTH * pixelSize(viewport, camera, state, at));
       if (length > 0) trimmed[tip].addScaledVector(along, cut / length);
     }
-    geometry.setPositions(trimmed.flatMap((p) => [p.x, p.y, p.z]));
+    // LineGeometry stores consecutive points as interleaved start/end pairs. Keep the
+    // buffer and its GPU allocation when the number of segments has not changed.
+    const data = (geometry.getAttribute('instanceStart') as THREE.InterleavedBufferAttribute).data;
+    if (data.array.length === (trimmed.length - 1) * 6) {
+      for (let i = 0; i + 1 < trimmed.length; i++) {
+        trimmed[i].toArray(data.array, i * 6);
+        trimmed[i + 1].toArray(data.array, i * 6 + 3);
+      }
+      data.needsUpdate = true;
+      geometry.computeBoundingBox();
+      geometry.computeBoundingSphere();
+    } else {
+      geometry.setPositions(trimmed.flatMap((p) => [p.x, p.y, p.z]));
+    }
   };
   line.userData.fit = fit;
 }
@@ -93,53 +141,63 @@ export function drawShapes(shapes: readonly Shape[], previous?: THREE.Group): TH
     geometry.setIndex(new THREE.BufferAttribute(data.triangles, 1));
     geometry.computeVertexNormals();
     const style = shape.style;
-    const surface = material(`mesh:${JSON.stringify(style)}`, () =>
-      style.lit === false
-        ? new THREE.MeshBasicMaterial({
-            color: style.color,
-            side: THREE.DoubleSide,
-            transparent: (style.opacity ?? 1) < 1,
-            opacity: style.opacity ?? 1,
-            depthTest: style.depth !== 'front',
-            depthWrite: (style.opacity ?? 1) >= 1,
-          })
-        : new THREE.MeshStandardMaterial({
-            color: style.color,
-            side: THREE.DoubleSide,
-            roughness: 0.5,
-            transparent: (style.opacity ?? 1) < 1,
-            opacity: style.opacity ?? 1,
-            depthTest: style.depth !== 'front',
-            depthWrite: (style.opacity ?? 1) >= 1,
-          }),
-    );
-    group.add(new THREE.Mesh(geometry, surface));
+    const passes = style.depth === 'model' ? depthPasses(style.opacity ?? 1) : [null];
+    passes.forEach((pass, i) => {
+      const surface = material(`mesh:${JSON.stringify([style, i])}`, () => {
+        const options = {
+          color: style.color,
+          side: THREE.DoubleSide,
+          transparent: style.depth === 'front' || (style.opacity ?? 1) < 1,
+          opacity: style.opacity ?? 1,
+          depthTest: style.depth !== 'front',
+          depthWrite: style.depth !== 'front' && (style.opacity ?? 1) >= 1,
+          polygonOffset: style.depth === 'offset',
+          polygonOffsetFactor: -1,
+          polygonOffsetUnits: -1,
+          ...pass,
+        };
+        return style.lit === false
+          ? new THREE.MeshBasicMaterial(options)
+          : new THREE.MeshStandardMaterial({ ...options, roughness: 0.5 });
+      });
+      const object = new THREE.Mesh(geometry, surface);
+      if (style.depth === 'front' || style.depth === 'model')
+        object.renderOrder = FRONT_OVERLAY_ORDER + (pass && i === 0 ? 0.01 : 0);
+      group.add(object);
+    });
   };
   const line = (points: Point3[], shape: Shape) => {
     const s = shape.style;
     const draw = (color: string, width: number, dashed: boolean) => {
       const geometry = new LineGeometry();
       geometry.setPositions(points.flat());
-      const stroke = material(
-        `line:${JSON.stringify([s, color, width, dashed])}`,
-        () =>
-          new LineMaterial({
+      const passes = s.depth === 'model' ? depthPasses(s.opacity ?? 1) : [null];
+      passes.forEach((pass, i) => {
+        const stroke = material(`line:${JSON.stringify([s, color, width, dashed, i])}`, () => {
+          const made = new LineMaterial({
             color,
             linewidth: width,
             opacity: s.opacity ?? 1,
-            transparent: (s.opacity ?? 1) < 1,
+            transparent: s.depth === 'front' || s.onTop || (s.opacity ?? 1) < 1,
             depthTest: s.depth !== 'front',
             depthWrite: false,
             dashed,
             dashSize: s.dash?.[0] ?? 1,
             gapSize: s.dash?.[1] ?? 1,
-          }),
-      );
-      const object = new Line2(geometry, stroke);
-      if (dashed) object.computeLineDistances();
-      if (shape.type === 'line' && shape.arrows && points.length > 1)
-        stopAtHeads(object, points, shape.arrows);
-      group.add(object);
+            ...pass,
+          });
+          return pass ? biasDepth(made) : made;
+        });
+        const object = new Line2(geometry, stroke);
+        if (s.depth === 'front' || s.depth === 'model')
+          object.renderOrder =
+            FRONT_OVERLAY_ORDER + (s.onTop ? 0.1 : 0) + (pass && i === 0 ? 0.01 : 0);
+        else if (s.onTop) object.renderOrder = 1;
+        if (dashed) object.computeLineDistances();
+        if (i === 0 && shape.type === 'line' && shape.arrows && points.length > 1)
+          stopAtHeads(object, points, shape.arrows);
+        group.add(object);
+      });
     };
     if (s.halo) draw(s.halo.color, (s.width ?? 1) + 2 * s.halo.width, false);
     draw(s.color, s.width ?? 1, !!s.dash);
@@ -153,23 +211,35 @@ export function drawShapes(shapes: readonly Shape[], previous?: THREE.Group): TH
         // A unit cone with its tip at the origin, pointing along +y, scaled by `fitToPixels`.
         const geometry = new THREE.ConeGeometry(ARROW_WIDTH / 2 / ARROW_LENGTH, 1, 12);
         geometry.translate(0, -0.5, 0);
-        const cone = new THREE.Mesh(
-          geometry,
-          material(
-            `arrow:${JSON.stringify([s.color, s.depth])}`,
-            () => new THREE.MeshBasicMaterial({ color: s.color, depthTest: s.depth !== 'front' }),
-          ),
-        );
-        cone.position.set(...tip);
-        cone.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), direction);
-        cone.renderOrder = 1;
-        const fit: Fit = (viewport, camera, state) => {
-          const at = new THREE.Vector3().setFromMatrixPosition(cone.matrixWorld);
-          cone.scale.setScalar(ARROW_LENGTH * pixelSize(viewport, camera, state, at));
-          cone.updateMatrixWorld();
-        };
-        cone.userData.fit = fit;
-        group.add(cone);
+        const passes = s.depth === 'model' ? depthPasses(s.opacity ?? 1) : [null];
+        passes.forEach((pass, i) => {
+          const cone = new THREE.Mesh(
+            geometry,
+            material(`arrow:${JSON.stringify([s.color, s.depth, s.opacity, i])}`, () => {
+              const made = new THREE.MeshBasicMaterial({
+                color: s.color,
+                depthTest: s.depth !== 'front',
+                depthWrite: s.depth !== 'front',
+                transparent: s.depth === 'front',
+                ...pass,
+              });
+              return pass ? biasDepth(made) : made;
+            }),
+          );
+          cone.position.set(...tip);
+          cone.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), direction);
+          cone.renderOrder =
+            s.depth === 'front' || s.depth === 'model'
+              ? FRONT_OVERLAY_ORDER + 0.1 + (pass && i === 0 ? 0.01 : 0)
+              : 1;
+          const fit: Fit = (viewport, camera, state) => {
+            const at = new THREE.Vector3().setFromMatrixPosition(cone.matrixWorld);
+            cone.scale.setScalar(ARROW_LENGTH * pixelSize(viewport, camera, state, at));
+            cone.updateMatrixWorld();
+          };
+          cone.userData.fit = fit;
+          group.add(cone);
+        });
       }
     }
   };
@@ -202,22 +272,28 @@ export function drawShapes(shapes: readonly Shape[], previous?: THREE.Group): TH
         const geometry = new THREE.BufferGeometry().setFromPoints([
           new THREE.Vector3(...shape.position),
         ]);
-        group.add(
-          new THREE.Points(
+        const style = shape.style;
+        const passes = style.depth === 'model' ? depthPasses(style.opacity ?? 1) : [null];
+        passes.forEach((pass, i) => {
+          const object = new THREE.Points(
             geometry,
-            material(
-              `point:${JSON.stringify([shape.style, shape.diameter])}`,
-              () =>
-                new THREE.PointsMaterial({
-                  color: shape.style.color,
-                  size: shape.diameter,
-                  depthTest: shape.style.depth !== 'front',
-                  opacity: shape.style.opacity ?? 1,
-                  transparent: (shape.style.opacity ?? 1) < 1,
-                }),
-            ),
-          ),
-        );
+            material(`point:${JSON.stringify([style, shape.diameter, i])}`, () => {
+              const made = new THREE.PointsMaterial({
+                color: style.color,
+                size: shape.diameter,
+                depthTest: style.depth !== 'front',
+                depthWrite: style.depth !== 'front',
+                opacity: style.opacity ?? 1,
+                transparent: style.depth === 'front' || (style.opacity ?? 1) < 1,
+                ...pass,
+              });
+              return pass ? biasDepth(made) : made;
+            }),
+          );
+          if (style.depth === 'front' || style.depth === 'model')
+            object.renderOrder = FRONT_OVERLAY_ORDER + 0.2 + (pass && i === 0 ? 0.01 : 0);
+          group.add(object);
+        });
         break;
       }
       case 'label':

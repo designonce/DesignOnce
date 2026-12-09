@@ -383,7 +383,7 @@ export class KernelHost {
     const c = changes as unknown as import('./mesh.ts').BodyChanges;
     return {
       ...c,
-      faces: c.faces.map((f) => ({ ...f, id: file(f.id) })),
+      faces: c.faces.map((f) => ({ ...f, id: file(f.id), edges: f.edges?.map(file) })),
       removedFaces: c.removedFaces.map(file),
       edges: c.edges.map((e) => ({ ...e, id: file(e.id), vertices: e.vertices.map(file) })),
       removedEdges: c.removedEdges.map(file),

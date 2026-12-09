@@ -8,7 +8,7 @@ export async function init(page) {
   let releaseModel;
   const requested = [];
   page.__siteFixture = { requested, release: () => releaseModel?.() };
-  await page.route('**/*', async (route) => {
+  const serve = async (route) => {
     const url = new URL(route.request().url());
     if (url.pathname === '/api/events') {
       await route.fulfill({ json: { events: [] } });
@@ -35,7 +35,10 @@ export async function init(page) {
     } else {
       await route.continue();
     }
-  });
+  };
+  // The page can still ask for a file while the driver closes the browser. Fetching it then
+  // fails; abort that request so the late failure does not end the test process.
+  await page.route('**/*', (route) => serve(route).catch(() => route.abort().catch(() => {})));
 }
 
 export async function run(page) {

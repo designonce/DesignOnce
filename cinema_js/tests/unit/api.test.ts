@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import type { ViewerEvent } from '../../src/api/events.ts';
 import { FakeRenderer } from '../../src/api/fake-renderer.ts';
 import { golf as pageProxy, setPageGolf, usePageGolfBase } from '../../src/api/golf.ts';
+import { groupHex } from '../../src/api/groups.ts';
 import type { Instance, Model } from '../../src/api/model.ts';
 import type { InstanceStyle } from '../../src/api/port.ts';
 import { applyRender } from '../../src/api/render-request.ts';
@@ -688,6 +689,37 @@ test('select takes instances, nodes, entities and hits, draws them in the highli
   assert.throws(() => viewer.select(42 as never), ViewerError);
 });
 
+test('selection events include the current group and all nonempty groups', async () => {
+  const { viewer, renderer } = make();
+  await viewer.show(golf.Part.cuboid(10, 10, 10), 'a');
+  const a = viewer.shown.find('a') as Instance;
+  const face = a.faces(a.faceIds[0]);
+  const events: ViewerEvent[] = [];
+  viewer.on('selectionchange', (event) => events.push(event));
+  viewer.select(face);
+  viewer.group = 'blue';
+  viewer.select(a.faces(a.faceIds[1]));
+  assert.equal(viewer.groupOf(face), 'orange');
+  assert.deepEqual(
+    (events.at(-1)?.groups as typeof viewer.groups).map((g) => [g.colour, g.selection.length]),
+    [
+      ['orange', 1],
+      ['blue', 1],
+    ],
+  );
+  assert.equal(events.at(-1)?.group, 'blue');
+  assert.equal((events.at(-1)?.selection as unknown[]).length, 2);
+  await Promise.resolve();
+  const rows = renderer.of('setStyles').flatMap((c) => c[2] as InstanceStyle[]);
+  assert.equal(
+    rows.at(-1)?.faces.find((f) => f.id === a.faceIds[1])?.style.color,
+    groupHex('blue'),
+  );
+  viewer.clearSelection();
+  assert.deepEqual(viewer.groups, []);
+  viewer.dispose();
+});
+
 test('a whole model can be selected, and fitted to', async () => {
   const { viewer, renderer } = make();
   await viewer.show(golf.Part.cuboid(10, 10, 10), 'a');
@@ -753,7 +785,7 @@ test('a click selects the face under it, Shift adds and removes, and Escape clea
   assert.equal(viewer.selection.length, 0, 'a click on nothing clears it');
 });
 
-test('a left drag selects every face fully inside its box, hidden faces included', async () => {
+test('a left drag selects only visible faces fully inside its box', async () => {
   const { viewer, renderer } = make();
   await viewer.show(golf.Part.cuboid(10, 10, 10), 'a');
   viewer.camera.setView('iso');
@@ -784,7 +816,7 @@ test('a left drag selects every face fully inside its box, hidden faces included
   const faces = () => viewer.selection.flatMap((s) => (s as { ids?: string[] }).ids ?? []).sort();
   const camera = viewer.camera.target.toArray();
   drag([1, 1], [width - 1, height - 1]);
-  assert.equal(faces().length, 6, 'all six faces, the three hidden ones too');
+  assert.equal(faces().length, 3, 'the three faces seen from the iso view');
   assert.deepEqual(viewer.camera.target.toArray(), camera, 'the drag did not move the camera');
   const boxes = renderer.of('setSelectionBox');
   assert.deepEqual(boxes.at(-2)?.[0], { left: 1, top: 1, right: width - 1, bottom: height - 1 });
@@ -802,7 +834,7 @@ test('a left drag selects every face fully inside its box, hidden faces included
   });
   assert.equal(faces().length, 1);
   drag([1, 1], [width - 1, height - 1], { shiftKey: true });
-  assert.equal(faces().length, 6, 'the faces once each');
+  assert.equal(faces().length, 3, 'the visible faces once each');
   // A cancel or Escape ends the box without selecting.
   viewer.clearSelection();
   renderer.send(pointer('pointerdown', 1, 1));

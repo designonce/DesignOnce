@@ -191,17 +191,19 @@ fn claude_missing(
         return missing;
     }
     let settings = claude::settings_file(&claude::hook_root(root, env));
-    match claude::installed(&claude::hook_root(root, env), root) {
-        Ok(Some(hook)) if hook == claude::hook_entry(exe, root) => {}
-        Ok(Some(_)) => missing.push(format!(
-            "the Stop hook in {} runs another golf than this one; run golf setup",
-            settings.display()
-        )),
-        Ok(None) => missing.push(format!(
-            "the Stop hook is not in {}; run golf setup",
-            settings.display()
-        )),
-        Err(e) => missing.push(format!("reading {}: {e}", settings.display())),
+    for event in ["Stop", "UserPromptSubmit"] {
+        match claude::installed(&claude::hook_root(root, env), root, event) {
+            Ok(Some(hook)) if hook == claude::hook_entry_for(exe, root, event) => {}
+            Ok(Some(_)) => missing.push(format!(
+                "the {event} hook in {} runs another golf than this one; run golf setup",
+                settings.display()
+            )),
+            Ok(None) => missing.push(format!(
+                "the {event} hook is not in {}; run golf setup",
+                settings.display()
+            )),
+            Err(e) => missing.push(format!("reading {}: {e}", settings.display())),
+        }
     }
     missing
 }
@@ -479,6 +481,39 @@ mod tests {
         for (pairs, expected) in cases {
             assert_eq!(Harness::detect(&env(pairs)), *expected, "{pairs:?}");
         }
+    }
+
+    #[test]
+    fn hook_check_reports_a_missing_prompt_hook() {
+        let root = std::env::temp_dir().join(format!("golf-hook-check-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join(".claude")).expect("create settings folder");
+        let exe = Path::new("/golf");
+        std::fs::write(
+            claude::settings_file(&root),
+            serde_json::json!({"hooks":{
+                "Stop":[{"hooks":[claude::hook_entry_for(exe, &root, "Stop")]}]
+            }})
+            .to_string(),
+        )
+        .expect("write Stop hook");
+        let found = claude_missing(
+            &root,
+            exe,
+            &env(&[]),
+            Ok(claude::Version {
+                number: "2.1.325".into(),
+                binary_from: "FROM_PATH",
+            }),
+        );
+        assert_eq!(
+            found,
+            [format!(
+                "the UserPromptSubmit hook is not in {}; run golf setup",
+                claude::settings_file(&root).display()
+            )]
+        );
+        std::fs::remove_dir_all(root).expect("remove settings folder");
     }
 
     #[test]

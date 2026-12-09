@@ -36,15 +36,55 @@ and [THREE-COMPARISON.md](THREE-COMPARISON.md) compares its API with Three.js.
 - draw with a blend mode, depth mode (x-ray, overlay) and side, outline instances, and colour by
   normals, depth or wall thickness (`computedMaterial`); ease colour and opacity changes
   (`duration`) and run keyframes (`viewer.animate`);
-- select models, nodes, instances and faces (`viewer.select`); by default a click selects the face
-  under the cursor, Shift and click adds or removes a face, and a left drag selects every face fully
-  inside its box, hidden faces included (`selectOnClick`); draw datum points, lines, arcs, planes
-  and meshes (`viewer.addPoint` and the rest), and walk through a tour of views (`viewer.addTour`);
+- select faces into orange, green and blue groups, and place reference points, lines, axes and
+  planes (described below); draw datum points, lines, arcs, planes and meshes (`viewer.addPoint` and
+  the rest), and walk through a tour of views (`viewer.addTour`);
 - show golf's exact difference and intersection of two instances (`viewer.difference`,
   `viewer.intersection`), load OBJ files, capture WebP, several views at once and a transparent
   background, use the `select` mouse scheme (the default: left selects, right orbits, Shift and
   right rolls, middle pans) or Cinema's seven schemes (`scheme`) and show a scale ruler (`ruler`)
   and a ground grid (`grid`).
+
+Selection: by default, hover colours the visible part of the face under the cursor and draws its
+boundary edges through the model in the current group colour. A click selects the face. Shift-click
+adds or removes it. A left box selects fully enclosed visible faces by default. Ctrl (Cmd on macOS)
+takes any face the box touches, and Alt includes hidden faces. Both modes work together. Sections,
+hidden models and faces styled invisible stay excluded. A key held during a drag reverses its mode
+until release. Set the modes from code with `viewer.inclusiveSelect` and `viewer.xraySelect`, in the
+constructor, or with `viewer.set({ inclusiveSelect: true, xraySelect: true })`. During a box drag,
+the edges of the faces that it will select show in the current group colour, also through the model.
+Selected face edges use the group colour and a wider line. The dots set the active group.
+
+References: the reference tool on the view-cube wheel uses Shift for chains, Ctrl or Cmd to snap,
+Alt-click for an axis, and Alt-Shift-click for a plane. Escape ends a chain. The tool previews the
+point or datum under the cursor. References and their previews show at full strength in front of the
+model and faded where the model covers them. They do not hide the model, and covered references stay
+clickable. Gizmos edit axes and planes. Each has two rotation rings, 60 CSS pixels in radius (2.5
+times the orbit rings). A ring turns yellow on hover. The rings and the plane's normal arrow are
+solid in front of the model and faint behind it. While a handle is hovered or dragged, the placement
+preview and the selection hover are hidden. The datum follows a drag, but its stored value changes
+only on release. Escape cancels the drag. Hold Ctrl (Cmd on macOS) during a ring drag to show 15°
+ruler ticks and snap to them. Badges under the cube count points, axes and planes for each colour. A
+badge's X removes that kind and colour; removing points also removes their lines. Badges use a
+coloured edge and hide while the inspection panel is open.
+
+Tools: the measure and reference tools turn each other off. During measurement, the viewer keeps the
+selection for sharing but hides its model colours, and clicks and box drags do not select.
+
+Hints: the hint list in the bottom-left corner updates when the scheme, selection mode, reference
+tool or measure tool changes. During a box drag it lists the box keys. Add a page hint with
+`const hint = viewer.addHint({ keys: 'Ctrl + C', text: 'Copy selection', highlight: true })`. Call
+`hint.set({ text: 'Copy faces' })` to change it, or `hint.remove()` to remove it.
+
+Sharing: a page shares
+`{ "golf_selection": { "format": 2, "generation": "…", "groups": [ … ], "omitted": 0, "unsupported": 0 } }`.
+Each group has a `colour`, `faces` and `references`. Faces identify their part and entity ID.
+Project faces also identify their artifact, fingerprint and occurrence. References keep their
+model-space coordinates. When there is a selection or reference, Ctrl+C (Cmd+C on macOS) copies
+readable group lines and the complete JSON record. In an artifact open next to a conversation,
+Ctrl+C instead adds the selection to the chat box as one attachment, with the JSON record if it fits
+in 4 KiB. If even the lines do not fit, it copies to the clipboard. The highlighted hint shows the
+shortcut. Format 1 is refused with `golf selection format 1 is no longer read; reload the page`.
 
 Difference and intersection leave both input parts and their editing streams unchanged.
 

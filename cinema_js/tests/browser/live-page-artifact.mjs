@@ -48,7 +48,7 @@ try {
       if (name === 'room')
         return {
           presence: async (data) => {
-            presence.push(data);
+            presence.push(structuredClone(data));
           },
           canSendToClaudeSession: async () => 'available',
         };
@@ -65,7 +65,7 @@ try {
           check(path === 'golf_context/selection', 'owner selection path');
           return {
             set: async (data) => {
-              contextWrites.push(data);
+              contextWrites.push(structuredClone(data));
             },
             delete: async () => {
               contextWrites.push(null);
@@ -229,29 +229,47 @@ try {
   window.live.viewer.select(selectedPart.faces(face));
   await until(
     () =>
-      presence.some((entry) => entry.golf_selection?.selection.some((item) => item.id === face)),
+      presence.some((entry) =>
+        entry.golf_selection?.groups.some((group) => group.faces.some((item) => item.id === face)),
+      ),
     'a real face pick reaches presence',
   );
   await until(
     () =>
       contextWrites.some((entry) =>
-        entry?.golf_selection?.selection.some((item) => item.id === face),
+        entry?.golf_selection?.groups.some((group) => group.faces.some((item) => item.id === face)),
       ),
     'a real face pick reaches the owner database',
   );
+  window.live.viewer.references.add({
+    kind: 'point',
+    colour: 'orange',
+    model: window.live.model.name,
+    at: new (await import('/dist/cinema.js')).Vec3(0, 0, 0),
+  });
+  await until(
+    () => contextWrites.at(-1)?.golf_selection?.groups.some((group) => group.references.length),
+    'a reference reaches the owner database',
+  );
   const shared = presence.find((entry) =>
-    entry.golf_selection?.selection.some((item) => item.id === face),
+    entry.golf_selection?.groups.some((group) => group.faces.some((item) => item.id === face)),
   ).golf_selection;
   check(shared.version === 2 && shared.generation === 'test', 'selection names the shown version');
   check(
-    shared.selection.some((item) => item.part === selectedPart.part.name),
+    shared.format === 2 &&
+      shared.groups.some((group) =>
+        group.faces.some((item) => item.part === selectedPart.part.name),
+      ),
     'selection names the definition',
   );
   check(
     document.querySelector('#selection-status').textContent.includes('next chat message'),
     'sharing status is visible',
   );
-  check(document.querySelector('#selection-button').hidden, 'no send button beside a chat');
+  check(
+    document.querySelector('.golf-controls-hint')?.textContent.includes('Ctrl + C: Copy selection'),
+    'copy is available',
+  );
   check(
     document.querySelector('#version-list').textContent.includes('Wider plate'),
     'version labels are visible',
@@ -405,7 +423,7 @@ try {
     'no answer history prompts',
   );
   check(!document.querySelector('.send-answer'), 'no answer post button');
-  const geometry = '/golf/geometry/' + sha256 + '.golf-transfer';
+  const geometry = `/golf/geometry/${sha256}.golf-transfer`;
   const linkedThread = {
     ...thread,
     message: 'Inspect the [hole](geometry:hole).',
@@ -466,10 +484,10 @@ try {
   check(bodies[0].part.name === bodies[1].part.name, 'both models contain the same named part');
   window.live.viewer.select(bodies.map((body) => body.faces(body.faceIds[0])));
   await until(
-    () => presence.at(-1)?.golf_selection?.selection.length === 2,
+    () => presence.at(-1)?.golf_selection?.groups[0]?.faces.length === 2,
     'two occurrences shared',
   );
-  const picks = presence.at(-1).golf_selection.selection;
+  const picks = presence.at(-1).golf_selection.groups[0].faces;
   for (const [artifact, fingerprint] of Object.entries(window.projectAck.models)) {
     const pick = picks.find((item) => item.artifact === artifact);
     check(

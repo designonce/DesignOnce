@@ -11,9 +11,10 @@ receives new builds and reports on that connection. Deploy again after changes t
 JavaScript. For connection, static snapshots and readback, follow the
 [Site page instructions](../../golf-pages/sessions/codex-artifact.md).
 
-When the user pastes a Site selection line, use it only if their message is about the model or page.
-The copied JSON contains `golf_selection.selection`. Each entry identifies the logical artifact,
-fingerprint, occurrence path and part. A selected face or edge also has an entity ID. Check the
-generation when available. Match each artifact and fingerprint against `golf context`. Before
-editing, identify the occurrence and each selected entity. If the fingerprint changed or the
-selection is incomplete, ask for a fresh pick.
+When the user refers to the Site page or its geometry, run `golf live selection`. It reads the
+format 2 record through `golf live site-connect`. Copy selection has readable group lines followed
+by the full JSON record with `golf_selection.groups`. Use a pasted copy only if the user message is
+about the model or page. Each group has faces and references. Each face identifies the logical
+artifact, fingerprint, occurrence path and part. Check the generation when available. Match each
+artifact and fingerprint against `golf context`. Before editing, identify the occurrence and each
+selected entity. If the fingerprint changed or the selection is incomplete, ask for a fresh pick.

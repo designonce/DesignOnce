@@ -137,10 +137,14 @@ def live_check(binary, executable, project, environment, cli):
     )
     assert refused.returncode == 1 and "version" in refused.stderr, refused
     assert not (project / ".claude/settings.local.json").exists()
-    hook = json.loads(run([*golf, "live", "hook", "--install"], cwd=project, env=session))["hook"]
+    hooks = json.loads(run([*golf, "live", "hook", "--install"], cwd=project, env=session))["hooks"]
+    hook, prompt = hooks["Stop"], hooks["UserPromptSubmit"]
     assert hook["command"] == str(executable) and hook["args"] == ["live", "hook", "--project", str(project)], hook
+    assert prompt["command"] == str(executable), prompt
+    assert prompt["args"] == ["live", "hook", "--prompt", "--project", str(project)], prompt
     settings = json.loads((project / ".claude/settings.local.json").read_text())
     assert settings["hooks"]["Stop"] == [{"hooks": [hook]}] and hook["asyncRewake"] is True, settings
+    assert settings["hooks"]["UserPromptSubmit"] == [{"hooks": [prompt]}], settings
 
     def run_hook(session_id):
         # As Claude Code runs a hook in exec form: the command and its arguments, no shell.

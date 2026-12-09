@@ -88,6 +88,24 @@ test('a box has six faces with Face(…v…) ids, and twelve edge lines', () => 
   assert.equal(nodes.filter((n) => n.kind === 'instance').length, 1);
 });
 
+test('transfer faces list their edges', () => {
+  const file = model(
+    golf.export_transfer(new golf.Group('').with_part(golf.Part.cuboid(10, 8, 6)), 0.1, 15),
+  );
+  const body = file.bodies[0];
+  const face = body.faces?.[0];
+  assert.ok(face);
+  const expected = (face.edges ?? []).map((reference) => {
+    const edge = typeof reference === 'number' ? body.edges?.[reference] : reference;
+    assert.ok(edge, `face edge ${JSON.stringify(reference)} is missing`);
+    return idText('Edge', edge.id);
+  });
+  const drawn = modelEvents('m', file).bodies[0].faces.find(
+    (mesh) => mesh.id === idText('Face', face.id),
+  );
+  assert.deepEqual(drawn?.edges, expected);
+});
+
 test('every part is an instance with its own body, where it was moved', () => {
   const { nodes, bodies } = modelEvents('m', model(golf.export_transfer(assembly(), 0.1, 15)));
   const instances = nodes.filter((n) => n.kind === 'instance');

@@ -26,6 +26,8 @@ export function listenToCanvas(
 ): CanvasInput {
   const stop = new AbortController();
   const signal = stop.signal;
+  let down: { x: number; y: number } | undefined;
+  let dragging = false;
   let last = { x: 0, y: 0 };
   let lastPointer: Pick<PointerInput, 'id' | 'device'> = { id: 1, device: 'mouse' };
 
@@ -77,8 +79,15 @@ export function listenToCanvas(
         ? (event.getCoalescedEvents?.() ?? [])
         : [];
     for (const sample of samples.length ? samples : [event]) {
+      if (
+        type === 'pointermove' &&
+        down &&
+        Math.hypot(sample.clientX - down.x, sample.clientY - down.y) >= 4
+      )
+        dragging = true;
       handler(input(type, event, sample));
     }
+    if (type === 'pointerup' || type === 'pointercancel') dragging = false;
   };
   // A press that moves the view (on the canvas or the view cube) clears the page's text selection,
   // and its default action, which would start a selection or drag a selected text along, is
@@ -110,6 +119,7 @@ export function listenToCanvas(
   canvas.style.userSelect = 'none';
   canvas.addEventListener('pointerdown', pointer('pointerdown'), { signal });
   canvas.addEventListener('pointermove', pointer('pointermove'), { signal });
+  canvas.addEventListener('pointerleave', () => handler({ type: 'pointerleave' }), { signal });
   canvas.addEventListener('pointerup', pointer('pointerup'), { signal });
   canvas.addEventListener('pointercancel', pointer('pointercancel'), { signal });
   // Capture taken by another element ends the drag: the canvas will see no release.
@@ -119,6 +129,7 @@ export function listenToCanvas(
       // After a release the buttons are up and there is nothing to end.
       if (event.buttons === 0) return;
       down = undefined;
+      dragging = false;
       handler(input('pointercancel', event));
     },
     { signal },
@@ -142,12 +153,45 @@ export function listenToCanvas(
     'keydown',
     (event) => {
       // The arrows and Space move the view, and must not also scroll the page.
-      if (event.key.startsWith('Arrow') || event.key === ' ') event.preventDefault();
-      handler({ type: 'keydown', key: event.key, shiftKey: event.shiftKey, repeat: event.repeat });
+      if (event.key.startsWith('Arrow') || event.key === ' ' || (dragging && event.key === 'Alt'))
+        event.preventDefault();
+      handler({
+        type: 'keydown',
+        key: event.key,
+        shiftKey: event.shiftKey,
+        ctrlKey: event.ctrlKey,
+        altKey: event.altKey,
+        metaKey: event.metaKey,
+        repeat: event.repeat,
+      });
     },
     { signal },
   );
-  let down: { x: number; y: number } | undefined;
+  window.addEventListener(
+    'keyup',
+    (event) => {
+      if (dragging && event.key === 'Alt') event.preventDefault();
+      handler({
+        type: 'keyup',
+        key: event.key,
+        shiftKey: event.shiftKey,
+        ctrlKey: event.ctrlKey,
+        altKey: event.altKey,
+        metaKey: event.metaKey,
+        repeat: event.repeat,
+      });
+    },
+    { signal },
+  );
+  window.addEventListener(
+    'blur',
+    () => {
+      down = undefined;
+      dragging = false;
+      handler({ type: 'blur' });
+    },
+    { signal },
+  );
   canvas.addEventListener(
     'pointerdown',
     (event) => {
@@ -170,9 +214,13 @@ export function listenToCanvas(
           clientX: event.clientX,
           clientY: event.clientY,
           shiftKey: event.shiftKey,
+          ctrlKey: event.ctrlKey,
+          altKey: event.altKey,
+          metaKey: event.metaKey,
         });
       }
       down = undefined;
+      dragging = false;
     },
     { signal },
   );

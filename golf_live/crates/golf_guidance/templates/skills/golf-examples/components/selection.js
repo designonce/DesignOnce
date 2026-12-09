@@ -3,6 +3,13 @@
 
 const bytes = (value) => new TextEncoder().encode(JSON.stringify(value)).length;
 const PATH = 'golf_context/selection';
+export const ARTIFACT_LIMITS = { entries: 64, bytes: 3072 };
+export const OPEN_LIMITS = { entries: 4096, bytes: 1048576 };
+
+export function readSelection(value) {
+  if (value?.format !== 2) throw new Error('golf selection format 1 is no longer read; reload the page');
+  return value;
+}
 
 function entries(picks, presenter) {
   const found = [];
@@ -27,11 +34,10 @@ function entries(picks, presenter) {
     const source = pick.instance?.model ?? pick.model ?? pick;
     if (!presenter.identify && (!presenter.model || source?.name !== presenter.model.name)) { unsupported++; continue; }
     if (Array.isArray(pick.ids) && pick.instance) {
-      for (const id of pick.ids) add(pick.instance, id);
-    } else if (typeof pick.faces === 'function') {
-      add(pick);
-    } else if (typeof pick.traverse === 'function') {
-      pick.traverse((node) => { if (typeof node.faces === 'function') add(node); });
+      for (const id of pick.ids) {
+        if (id.startsWith('Face')) add(pick.instance, id);
+        else unsupported++;
+      }
     } else {
       unsupported++;
     }
@@ -39,56 +45,156 @@ function entries(picks, presenter) {
   return { found, unsupported };
 }
 
-function record(picks, feed, presenter) {
-  const { found, unsupported } = entries(picks, presenter);
-  const selection = [];
-  const seen = new Set();
-  let omitted = 0;
-  const base = { generation: feed.state.generation, ...(presenter.identify ? {} : { version: presenter.version }),
-    at: Date.now(), selection, omitted: 0, unsupported };
-  if (!presenter.identify && (typeof base.generation !== 'string' ||
-      !Number.isSafeInteger(base.version))) return null;
-  if (base.generation != null && bytes(base.generation) > 1023) return null;
-  for (const entry of found) {
-    const key = JSON.stringify(entry);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    const candidate = [...selection, entry];
-    // Reserve room for the final omitted count (including all remaining picks).
-    if (selection.length === 64 || bytes({ ...base, selection: candidate, omitted: found.length }) > 3072) {
-      omitted++;
-    } else {
-      selection.push(entry);
-    }
-  }
-  return selection.length || unsupported || omitted ? { ...base, omitted } : null;
+function referenceEntry(ref, presenter, models) {
+  const { colour, model: owner, on, ...entry } = ref;
+  const instance = typeof on?.instance === 'string' && models.find((item) =>
+    item.model?.name === owner && item.path === on.instance);
+  const model = models.find((item) => !item.model && item.name === owner) ?? instance?.model ??
+    (presenter.model?.name === owner ? presenter.model : undefined);
+  const identity = model && presenter.identify?.(model);
+  const part = instance?.part;
+  // A reference's points are Cinema Vec3s, which can hold an onChange function. The artifact
+  // runtime copies writes with structured cloning, which refuses functions, so send plain data.
+  return JSON.parse(JSON.stringify({ ...(identity && { ...identity, ...(instance && { occurrence: instance.path }) }), ...entry,
+    ...(model && on && (on.instance === undefined || instance) && {
+      on: { part: (typeof part?.name === 'function' ? part.name() : part?.name) ?? instance?.name ?? model.name,
+        id: on.id,
+        ...(instance && { instance: instance.path }) },
+    }) }));
 }
 
-function copyLine(value) {
-  if (value.selection.some((item) => item.artifact)) return JSON.stringify({ golf_selection: value });
-  return `golf selection ${value.generation} v${value.version}: ${value.selection.map(
-    (item) => `${item.instance ?? item.part}${item.instance ? ` (${item.part})` : ''}${item.id ? ` ${item.id}` : ''}`,
-  ).join(', ')}${value.omitted ? `; ${value.omitted} omitted` : ''}${
+export function record(viewer, feed, presenter, limits = feed.host === 'artifact' ? ARTIFACT_LIMITS : OPEN_LIMITS, stale = new Set()) {
+  const groups = viewer.groups ?? [{ colour: 'orange', selection: viewer.selection ?? [] }];
+  const references = viewer.references?.list() ?? [];
+  const models = [];
+  for (const model of viewer.models ?? []) {
+    models.push(model);
+    model.traverse?.((instance) => models.push(instance));
+  }
+  const output = [];
+  let unsupported = 0;
+  let omitted = 0;
+  const base = { format: 2, generation: feed.state.generation, version: presenter.version,
+    at: Date.now(), groups: output, omitted: 0, unsupported: 0 };
+  if (base.generation != null && bytes(base.generation) > 1023) return null;
+  if (!presenter.identify && (typeof base.generation !== 'string' ||
+      !Number.isSafeInteger(base.version))) return null;
+  const colours = ['orange', 'green', 'blue'];
+  const candidates = [];
+  for (const colour of colours) {
+    const picks = groups.find((group) => group.colour === colour)?.selection ?? [];
+    const { found, unsupported: skipped } = entries(picks, presenter);
+    unsupported += skipped;
+    const seen = new Set();
+    for (const face of found) {
+      if (face.artifact && presenter.current && presenter.current(face.artifact) !== face.fingerprint) continue;
+      if (stale.has(JSON.stringify([colour, face.artifact, face.occurrence, face.part, face.instance, face.id]))) continue;
+      const key = JSON.stringify(face);
+      if (!seen.has(key)) { candidates.push({ colour, kind: 'faces', entry: face }); seen.add(key); }
+    }
+    for (const ref of references.filter((item) => item.colour === colour))
+      candidates.push({ colour, kind: 'references', entry: referenceEntry(ref, presenter, models) });
+  }
+  if (!candidates.length && !unsupported) return null;
+  let size = bytes({ ...base, omitted: candidates.length, unsupported });
+  let accepted = 0;
+  for (const { colour, kind, entry } of candidates) {
+    let group = output.find((item) => item.colour === colour);
+    const newGroup = !group;
+    if (!group) group = { colour, faces: [], references: [] };
+    const extra = bytes(entry) + (group[kind].length ? 1 : 0) +
+      (newGroup ? bytes(group) + (output.length ? 1 : 0) : 0);
+    if (accepted >= limits.entries || size + extra > limits.bytes) {
+      omitted++;
+    } else {
+      if (newGroup) output.push(group);
+      group[kind].push(entry);
+      size += extra;
+      accepted++;
+    }
+  }
+  return output.length || unsupported || omitted ? { ...base, omitted, unsupported } : null;
+}
+
+export function copyLine(value) {
+  readSelection(value);
+  const lines = value.groups.map((group) => {
+    const faces = group.faces.map((item) => `${item.instance ?? item.part} ${item.id}`).join(', ');
+    const kinds = ['point', 'line', 'axis', 'plane'].map((kind) => {
+      const refs = group.references.filter((item) => item.kind === kind);
+      return refs.length ? `${kind}${refs.length === 1 ? '' : 's'} ${refs.map((item) =>
+        kind === 'point' ? `(${item.at.join(',')})` : kind === 'line' ? `${item.from}–${item.to}` : item.name).join(', ')}` : '';
+    }).filter(Boolean);
+    return `${group.colour}: ${[faces, ...kinds].filter(Boolean).join('; ')}`;
+  });
+  const summary = `${lines.join('\n')}${value.omitted ? `; ${value.omitted} omitted` : ''}${
     value.unsupported ? `; ${value.unsupported} unsupported` : ''}`;
+  return `${summary}\n${JSON.stringify({ golf_selection: value })}`;
+}
+
+/** Whether `data` is within `sendToClaudeSession`'s bounds: 4 KiB of JSON, 64 entries a level. */
+function sendable(data) {
+  const within = (item, depth) => {
+    if (depth > 8) return false;
+    if (Array.isArray(item)) return item.length <= 64 && item.every((entry) => within(entry, depth + 1));
+    if (item && typeof item === 'object') {
+      const values = Object.values(item);
+      return values.length <= 64 && values.every((entry) => within(entry, depth + 1));
+    }
+    return true;
+  };
+  return new TextEncoder().encode(JSON.stringify(data)).length <= 4000 && within(data, 1);
+}
+
+/**
+ * The selection as one attachment for the chat: its summary and, when it fits, its record.
+ * Undefined when even the summary is too large to send.
+ */
+export function selectionAttachment(value, label) {
+  readSelection(value);
+  const summary = copyLine(value).split('\n').slice(0, -1).join('\n');
+  return [{ label, selection: summary, golf_selection: value }, { label, selection: summary }]
+    .find(sendable);
 }
 
 // One share for each viewer: `loadViewer` starts it, and a page's own call adds its status and
 // button to it rather than starting a second writer of the same record.
 const shares = new WeakMap();
+const destinations = new Map();
+function claim(destination) {
+  if (!destination) return null;
+  const state = destinations.get(destination) ?? { owner: null, tail: Promise.resolve() };
+  const owner = {};
+  state.owner = owner;
+  destinations.set(destination, state);
+  return { state, owner };
+}
+function writeIfOwner(claimed, write) {
+  if (!claimed) return Promise.resolve(false);
+  const { state, owner } = claimed;
+  const result = state.tail.then(async () => {
+    if (state.owner !== owner) return false;
+    await write();
+    return true;
+  });
+  state.tail = result.catch(() => {});
+  return result;
+}
 
 /**
  * Share only picks from the version currently shown by the presenter. A second call for the same
- * viewer returns the share already running, showing it in the new status and button if given.
+ * viewer returns the share already running, showing it in the new status if given.
  */
-export function shareSelection({ feed, viewer, presenter, status, button }) {
+export function shareSelection({ feed, viewer, presenter, status }) {
   const running = shares.get(viewer);
   if (running) {
-    running.show({ status, button });
+    running.show({ status });
     return running.handle;
   }
   let generation = feed.state.generation;
   let version = presenter.version;
   let model = presenter.model;
+  let awaitingModel = false;
   let value = null;
   let room = null;
   let db = null;
@@ -96,6 +202,9 @@ export function shareSelection({ feed, viewer, presenter, status, button }) {
   let presenceOk = false;
   let dbOk = false;
   let availability;
+  let copyStatus = '';
+  let hint;
+  const copyKey = /Mac|iPhone|iPad|iPod/.test(globalThis.navigator?.platform ?? '') ? 'Cmd' : 'Ctrl';
   let revision = 0;
   let presencePending;
   let presenceWriting = false;
@@ -106,28 +215,59 @@ export function shareSelection({ feed, viewer, presenter, status, button }) {
   let inFlight;
   let unsupported = 0;
   let omitted = 0;
+  let postPending;
+  let postTimer;
+  let posting = false;
+  let lastPost = 0;
+  const stale = new Set();
+  const postURL = feed.host === 'local' ? feed.url('event') : feed.host === 'site' ? '/api/selection' : null;
+  const dbClaim = claim(globalThis.claude?.use ? 'artifact:selection' : null);
+  const postClaim = claim(postURL && `post:${postURL}`);
+  async function drainPost() {
+    if (posting || postPending === undefined || (disposed && postPending !== null)) return;
+    if (feed.host === 'site' && feed.status?.kind !== 'live') { postPending = undefined; return; }
+    const delay = disposed ? 0 : Math.max(0, 250 - (Date.now() - lastPost));
+    if (delay) { postTimer = setTimeout(() => void drainPost(), delay); return; }
+    posting = true;
+    const next = postPending;
+    postPending = undefined;
+    lastPost = Date.now();
+    try {
+      await writeIfOwner(postClaim, () => fetch(postURL, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(feed.host === 'local' ? { action: 'selection', value: next } : next) }));
+    } catch { /* Copy remains available when posting fails. */ }
+    posting = false;
+    if (postPending !== undefined) void drainPost();
+  }
+  function post(next) {
+    if (!postURL || (feed.host === 'site' && feed.status?.kind !== 'live')) return;
+    postPending = next;
+    void drainPost();
+  }
 
   const label = () => {
-    const list = value?.selection ?? [];
+    const list = value?.groups.flatMap((group) => group.faces) ?? [];
     const faces = list.filter((item) => item.id?.startsWith('Face')).length;
+    if (!list.length) {
+      const count = value?.groups.reduce((total, group) => total + group.references.length, 0) ?? 0;
+      return `${count} ${count === 1 ? 'reference' : 'references'} on the model`;
+    }
     return faces && faces === list.length && list.every((item) => item.part === list[0].part)
       ? `${faces} ${faces === 1 ? 'face' : 'faces'} on ${list[0].part}`
       : `${list.length} selected on ${list[0]?.part ?? 'the model'}`;
   };
   function display() {
-    if (button) {
-      button.hidden = !value?.selection.length || (room &&
-        (availability !== 'available_if_opened' || !presenceOk));
-      button.textContent = room ? 'Open in Claude' : 'Copy selection';
-    }
+    if (value && !hint) hint = viewer.addHint?.({ keys: `${copyKey} + C`, text: 'Copy selection', highlight: true });
+    if (!value) { hint?.remove(); hint = undefined; }
+    if (sendButton) sendButton.hidden = !value || availability !== 'available_if_opened' || !presenceOk;
     if (!status) return;
     const counts = [(value?.omitted ?? omitted) && `${value?.omitted ?? omitted} omitted`,
       (value?.unsupported ?? unsupported) && `${value?.unsupported ?? unsupported} unsupported`].filter(Boolean);
     const detail = counts.length ? ` (${counts.join(', ')})` : '';
-    status.textContent = value?.selection.length
+    status.textContent = value
       ? `${label()}: ${room && presenceOk ? 'included with your next chat message' :
         !room ? 'copy and paste into chat' : dbOk ? 'saved for Claude Code' :
-          'Selection not shared'}${detail}`
+          'Selection not shared'}${detail}${copyStatus}`
       : `Selection not shared${detail}`;
   }
   async function drain() {
@@ -138,10 +278,12 @@ export function shareSelection({ feed, viewer, presenter, status, button }) {
       pending = undefined;
       inFlight = next;
       try {
-        if (next === null) await db.doc(PATH).delete();
-        else await db.doc(PATH).set({ golf_selection: next });
-        saved = next;
-        dbOk = next !== null && next === value;
+        const written = await writeIfOwner(dbClaim, () => next === null
+          ? db.doc(PATH).delete() : db.doc(PATH).set({ golf_selection: next }));
+        if (written) {
+          saved = next;
+          dbOk = next !== null && next === value;
+        }
       } catch {
         dbOk = false;
       }
@@ -179,12 +321,14 @@ export function shareSelection({ feed, viewer, presenter, status, button }) {
   function publish(next, immediate = false) {
     ++revision;
     value = next;
+    copyStatus = '';
     presenceOk = false;
     dbOk = next !== null && saved === next;
     display();
     presencePending = next;
     void drainPresence();
     schedule(next, immediate);
+    post(next);
   }
   function clear() {
     clearTimeout(timer);
@@ -193,60 +337,122 @@ export function shareSelection({ feed, viewer, presenter, status, button }) {
     omitted = 0;
     publish(null, true);
   }
+  function refresh(immediate = false) {
+    const next = awaitingModel ? null : record(viewer, feed, presenter, undefined, stale);
+    unsupported = next?.unsupported ?? (viewer.groups ?? [{ selection: viewer.selection ?? [] }])
+      .reduce((count, group) => count + entries(group.selection, presenter).unsupported, 0);
+    omitted = next?.omitted ?? 0;
+    if (JSON.stringify({ ...next, at: 0 }) !== JSON.stringify({ ...value, at: 0 })) publish(next, immediate);
+    else display();
+  }
+  function faceKey(colour, face) {
+    return JSON.stringify([colour, face.artifact, face.occurrence, face.part, face.instance, face.id]);
+  }
+  function dropStale(all = false) {
+    for (const group of value?.groups ?? []) {
+      for (const face of group.faces) {
+        if (all || (face.artifact && presenter.current && presenter.current(face.artifact) !== face.fingerprint))
+          stale.add(faceKey(group.colour, face));
+      }
+    }
+  }
   function check() {
     if (disposed) return;
     if (generation !== feed.state.generation || version !== presenter.version ||
         model !== presenter.model) {
+      const changedGeneration = generation !== feed.state.generation;
+      if (changedGeneration) {
+        dropStale(true);
+        awaitingModel = version === presenter.version && model === presenter.model;
+      } else if (awaitingModel && (version !== presenter.version || model !== presenter.model)) {
+        awaitingModel = false;
+      }
       generation = feed.state.generation;
       version = presenter.version;
       model = presenter.model;
-      clear();
-    } else if (presenter.current && value) {
-      const selection = value.selection.filter((item) => presenter.current(item.artifact) === item.fingerprint);
-      if (selection.length !== value.selection.length) {
-        publish(selection.length ? { ...value, at: Date.now(), selection } : null, true);
-      }
+      dropStale();
+      refresh(true);
+    } else if (presenter.current && value?.groups.some((group) => group.faces.some((item) => item.artifact &&
+        presenter.current(item.artifact) !== item.fingerprint))) {
+      dropStale();
+      refresh(true);
     }
   }
   const stop = feed.subscribe((_feed, change) => {
     check();
     if (change?.type === 'error') clear();
+    if (change?.type === 'status' && feed.host === 'site' && feed.status?.kind === 'live')
+      post(value);
   });
-  const stopSelection = viewer.on('selectionchange', () => {
+  const stopSelection = viewer.on('selectionchange', () => { check(); refresh(); });
+  const stopPick = viewer.on('pick', ({ hits }) => {
     check();
-    const next = record(viewer.selection, feed, presenter);
-    unsupported = next?.unsupported ?? 0;
-    omitted = next?.omitted ?? 0;
-    const shared = next?.selection.length ? next : null;
-    if (JSON.stringify({ ...shared, at: 0 }) !== JSON.stringify({ ...value, at: 0 })) publish(shared);
-    else display();
+    for (const hit of hits) {
+      if (!hit.id?.startsWith('Face')) continue;
+      const source = (viewer.models ?? []).find((item) => item.name === hit.model);
+      let instance;
+      source?.traverse?.((item) => { if (item.path === hit.instance && item.part) instance = item; });
+      if (!instance) continue;
+      for (const face of entries([{ instance, ids: [hit.id] }], presenter).found)
+        stale.delete(faceKey(viewer.group ?? 'orange', face));
+    }
   });
+  const stopReferences = viewer.references?.onChange(() => { check(); refresh(); });
   const stopChange = viewer.on('change', () => check());
   const stopError = viewer.on('error', () => clear());
   const watch = setInterval(check, 100);
-  const click = async () => {
-    if (!value?.selection.length) return;
-    if (room) {
-      if (availability !== 'available_if_opened' || !presenceOk) return;
-      try { await room.sendToClaudeSession({ label: label() }); } catch { display(); }
-    } else {
-      try { await navigator.clipboard.writeText(copyLine(value)); } catch { display(); }
-    }
+  const copy = async () => {
+    if (!value) return;
+    try {
+      await navigator.clipboard.writeText(copyLine(value));
+      copyStatus = '; copied to clipboard';
+    } catch { copyStatus = '; could not copy selection'; }
+    if (!disposed) display();
   };
-  button?.addEventListener('click', click);
+  const onCopyKey = (event) => {
+    if (!value || event.key?.toLowerCase() !== 'c' ||
+        !(copyKey === 'Cmd' ? event.metaKey : event.ctrlKey) || event.altKey ||
+        (copyKey === 'Cmd' ? event.ctrlKey : event.metaKey)) return;
+    const target = event.target;
+    if (target?.closest?.('input, textarea, select, [contenteditable]') ||
+        document.activeElement?.closest?.('input, textarea, select, [contenteditable]') ||
+        window.getSelection?.()?.isCollapsed === false) return;
+    event.preventDefault();
+    // Beside a conversation, stage the selection as one attachment in its composer. The call must
+    // run inside the key press, before anything is awaited.
+    const attachment = room && availability === 'available' && selectionAttachment(value, label());
+    if (attachment) {
+      room.sendToClaudeSession(attachment).then(() => {
+        copyStatus = '; added to your chat';
+        if (!disposed) display();
+      }, () => { void copy(); });
+      return;
+    }
+    void copy();
+  };
+  globalThis.document?.addEventListener('keydown', onCopyKey);
+  const send = async () => {
+    if (!value || availability !== 'available_if_opened' || !presenceOk) return;
+    try { await room.sendToClaudeSession({ label: label() }); } catch { display(); }
+  };
+  let sendButton;
+  function addSendButton() {
+    if (sendButton || !status?.parentNode || !room) return;
+    sendButton = status.ownerDocument.createElement('button');
+    sendButton.type = 'button';
+    sendButton.textContent = 'Open in Claude';
+    status.after(sendButton);
+    sendButton.addEventListener('click', send);
+    display();
+  };
   display();
   const show = (elements) => {
     if (elements.status) status = elements.status;
-    if (elements.button && elements.button !== button) {
-      button?.removeEventListener('click', click);
-      button = elements.button;
-      button.addEventListener('click', click);
-      if (room && !disposed) {
-        void room.canSendToClaudeSession().then((next) => {
-          availability = next;
-          if (!disposed) display();
-        }, () => {});
-      }
+    if (room && !disposed && elements.status) {
+      void room.canSendToClaudeSession().then((next) => {
+        availability = next;
+        if (!disposed) { addSendButton(); display(); }
+      }, () => {});
     }
     display();
   };
@@ -258,10 +464,10 @@ export function shareSelection({ feed, viewer, presenter, status, button }) {
           // A close during capability acquisition must still remove the old presence.
           if (presencePending === undefined) presencePending = value;
           void drainPresence();
-          if (!disposed && button) availability = await room.canSendToClaudeSession();
+          if (!disposed) availability = await room.canSendToClaudeSession();
         }
       } catch { presenceOk = false; }
-      if (!disposed) display();
+      if (!disposed) { addSendButton(); display(); }
     })();
     void (async () => {
       try {
@@ -277,11 +483,18 @@ export function shareSelection({ feed, viewer, presenter, status, button }) {
     dispose() {
       if (disposed) return;
       if (shares.get(viewer)?.handle === handle) shares.delete(viewer);
-      stop(); stopSelection(); stopChange(); stopError();
+      stop(); stopSelection(); stopPick(); stopReferences?.(); stopChange(); stopError();
       clearInterval(watch);
-      button?.removeEventListener('click', click);
+      clearTimeout(postTimer);
+      postPending = undefined;
+      globalThis.document?.removeEventListener('keydown', onCopyKey);
+      hint?.remove();
+      sendButton?.removeEventListener('click', send);
+      sendButton?.remove();
       clear();
       disposed = true;
+      clearTimeout(postTimer);
+      void drainPost();
     },
   };
   shares.set(viewer, { handle, show });

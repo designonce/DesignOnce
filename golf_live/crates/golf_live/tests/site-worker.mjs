@@ -23,6 +23,7 @@ registerHooks({
 });
 const events = await import('../src/site/events.ts');
 const blobs = await import('../src/site/blobs.ts');
+const selection = await import('../src/site/selection.ts');
 
 function write(path, method, body) {
   return new Request('https://test.site' + path, {
@@ -56,6 +57,50 @@ test('event writes validate JSON shape and a fresh reader starts at the latest c
   assert.deepEqual(bootstrap.events.map(e => e.id), ['2']);
   assert.equal(bootstrap.has_more, true);
   assert.deepEqual((await read('after=' + bootstrap.cursor)).events.map(e => e.id), ['3']);
+  db.close();
+});
+
+test('post then get returns the value, including a clear', async () => {
+  const db = new DatabaseSync(':memory:');
+  db.exec('CREATE TABLE golf_selection (id INTEGER PRIMARY KEY, value TEXT, at INTEGER NOT NULL)');
+  env.DB = {
+    prepare(sql) {
+      const stmt = db.prepare(sql);
+      return {
+        bind(...args) {
+          return {run: () => stmt.run(...args), first: () => stmt.get(...args)};
+        },
+        first: () => stmt.get(),
+      };
+    },
+  };
+  const post = body => selection.POST(new Request('https://test.site/api/selection', {
+    method: 'POST', body, headers: {Origin: 'https://test.site', 'Sec-Fetch-Site': 'same-origin'},
+  }));
+  const get = () => selection.GET(write('/api/selection', 'GET'));
+  const value = {format: 2, generation: 'abc', at: Date.now() + 300_000, groups: []};
+  const before = Date.now();
+  assert.equal((await post(JSON.stringify(value))).status, 200);
+  const received = await (await get()).json();
+  assert.deepEqual(received.golf_selection, value);
+  assert.ok(received.at >= before && received.at <= Date.now(), 'value ordered by Worker receipt');
+  assert.equal((await post('null')).status, 200);
+  const cleared = await (await get()).json();
+  assert.equal(cleared.golf_selection, null);
+  assert.ok(cleared.at >= received.at && cleared.at <= Date.now(), 'clear ordered by Worker receipt');
+  assert.equal((await selection.POST(new Request('https://test.site/api/selection', {
+    method: 'POST', body: JSON.stringify(value),
+    headers: {Origin: 'https://other.site', 'Sec-Fetch-Site': 'same-origin'},
+  }))).status, 403);
+  assert.equal((await selection.GET(new Request('https://test.site/api/selection'))).status, 401);
+  assert.equal((await selection.POST(new Request('https://test.site/api/selection', {
+    method: 'POST', body: JSON.stringify(value),
+    headers: {Origin: 'https://test.site', 'Sec-Fetch-Site': 'cross-site'},
+  }))).status, 403);
+  const old = await post('{"format":1}');
+  assert.equal(old.status, 400);
+  assert.deepEqual(await old.json(), {error: 'golf selection format 1 is no longer read; reload the page'});
+  assert.equal((await post('x'.repeat(1_048_577))).status, 400);
   db.close();
 });
 

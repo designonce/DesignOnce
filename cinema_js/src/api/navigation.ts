@@ -110,7 +110,7 @@ export class PageNavigation implements Navigation {
     return this.controller.limits();
   }
 
-  input(input: Exclude<PortInput, { type: 'click' }>): void {
+  input(input: Exclude<PortInput, { type: 'click' | 'pointerleave' }>): void {
     if (this.disposed) {
       return;
     }

@@ -38,6 +38,8 @@ use crate::site::site_origin;
 
 /// Maximum bytes per event accepted by the Site Worker (leaves headroom below its 64 KiB cap).
 const MAX_EVENT_JSON_BYTES: usize = 60 * 1024;
+/// Maximum Site selection response, including JSON envelope and curl's status footer.
+const MAX_SELECTION_RESPONSE_BYTES: usize = 1_048_576 + 4096;
 /// Maximum bytes per single blob PUT (4 MiB). Larger transfers are uploaded in verified chunks.
 const MAX_BLOB_CHUNK_BYTES: usize = 4 * 1024 * 1024;
 pub(crate) const MAX_FILE_BYTES: u64 = (256 * MAX_BLOB_CHUNK_BYTES) as u64;
@@ -279,6 +281,99 @@ impl Live {
 }
 
 impl SitePush {
+    pub(crate) fn get_selection(&self) -> io::Result<Option<(Value, u64)>> {
+        let creds = calls::lock(&self.creds).clone();
+        let Some(creds) = creds else {
+            return Ok(None);
+        };
+        let Some(base_url) = creds.url.as_deref() else {
+            return Ok(None);
+        };
+        let url = format!("{base_url}/api/selection");
+        let mut config = format!(
+            "url = \"{url}\"\nheader = \"X-Golf-Write-Key: {}\"\n",
+            creds.write_key
+        );
+        if let Some(token) = &creds.bearer_token {
+            config.push_str(&format!(
+                "header = \"OAI-Sites-Authorization: Bearer {token}\"\n"
+            ));
+        }
+        let curl = if cfg!(windows) { "curl.exe" } else { "curl" };
+        let mut child = Command::new(curl)
+            .args([
+                "--disable",
+                "--globoff",
+                "--config",
+                "-",
+                "--silent",
+                "--show-error",
+                "--max-filesize",
+                &MAX_SELECTION_RESPONSE_BYTES.to_string(),
+                "--max-redirs",
+                "0",
+                "--connect-timeout",
+                "10",
+                "--max-time",
+                "10",
+                "--write-out",
+                "\n%{http_code}\n%{content_type}",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let sent = child
+            .stdin
+            .take()
+            .ok_or_else(|| io::Error::other("curl stdin unavailable"))?
+            .write_all(config.as_bytes());
+        let mut bytes = Vec::new();
+        let read = child
+            .stdout
+            .take()
+            .ok_or_else(|| io::Error::other("curl stdout unavailable"))?
+            .take((MAX_SELECTION_RESPONSE_BYTES + 1) as u64)
+            .read_to_end(&mut bytes);
+        if bytes.len() > MAX_SELECTION_RESPONSE_BYTES {
+            let _ = child.kill();
+        }
+        let status = child.wait()?;
+        sent?;
+        read?;
+        if bytes.len() > MAX_SELECTION_RESPONSE_BYTES {
+            return Err(invalid("Site selection response exceeds 1 MiB + 4 KiB"));
+        }
+        if !status.success() {
+            return Err(io::Error::other(format!(
+                "Site selection curl exited with {status}"
+            )));
+        }
+        let text = String::from_utf8(bytes).map_err(|e| invalid(e.to_string()))?;
+        let mut lines = text.rsplitn(3, '\n');
+        let content_type = lines.next().unwrap_or_default().trim();
+        let code = lines
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .parse::<u16>()
+            .map_err(|_| invalid("Site selection response has no HTTP status"))?;
+        if code != 200 || !content_type.contains("json") {
+            return Err(io::Error::other(format!(
+                "Site selection returned HTTP {code}"
+            )));
+        }
+        let response: Value = serde_json::from_str(lines.next().unwrap_or_default())?;
+        let at = response["at"]
+            .as_u64()
+            .ok_or_else(|| invalid("Site selection has no at"))?;
+        let value = response["golf_selection"].clone();
+        if !value.is_null() && (value["format"] != 2 || value["at"].as_u64().is_none()) {
+            return Err(invalid("Site selection is not format 2"));
+        }
+        Ok(Some((value, at)))
+    }
+
     pub(crate) fn snapshot(&self) -> Option<Value> {
         let status = calls::lock(&self.status);
         status.write_key_sha256.as_ref()?;
@@ -917,6 +1012,54 @@ mod tests {
     use std::net::TcpListener;
 
     use super::*;
+
+    #[test]
+    fn site_selection_get_uses_both_credentials_and_reads_the_value() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind Site");
+        let address = listener.local_addr().expect("Site address");
+        let worker = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept Site read");
+            let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
+            let mut request = String::new();
+            reader.read_line(&mut request).expect("request line");
+            assert_eq!(request.trim(), "GET /api/selection HTTP/1.1");
+            let mut headers = BTreeMap::new();
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).expect("header line");
+                if line == "\r\n" {
+                    break;
+                }
+                let (key, value) = line.trim().split_once(':').expect("header");
+                headers.insert(key.to_ascii_lowercase(), value.trim().to_owned());
+            }
+            assert_eq!(headers["x-golf-write-key"], "test-key");
+            assert_eq!(headers["oai-sites-authorization"], "Bearer test-token");
+            let body =
+                r#"{"golf_selection":{"format":2,"generation":"current","at":123},"at":123}"#;
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).expect("reply");
+        });
+        let site = SitePush::default();
+        let mut creds = Credentials::updated(
+            None,
+            ConnectInput {
+                url: Some("https://site.example".into()),
+                bearer_token: Some("test-token".into()),
+                write_key: Some("test-key".into()),
+                ..Default::default()
+            },
+            None,
+        )
+        .expect("test credentials");
+        creds.url = Some(format!("http://{address}"));
+        creds.bearer_token = Some("test-token".into());
+        *calls::lock(&site.creds) = Some(Arc::new(creds));
+        assert_eq!(
+            site.get_selection().expect("read Site selection"),
+            Some((json!({"format":2,"generation":"current","at":123}), 123))
+        );
+        worker.join().expect("Site reply");
+    }
 
     #[test]
     fn sha256_and_key_generation_produce_expected_formats() {

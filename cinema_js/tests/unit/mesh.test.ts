@@ -24,6 +24,15 @@ test('a box gives six faces, each with its own points and outward normals', () =
   }
 });
 
+test('face meshes list their edges', () => {
+  const box = golf.Part.cuboid(10, 20, 30);
+  const edgeIds = new Set(sampleEdges(box, 0.12).map((edge) => edge.id));
+  for (const face of meshByFace(box, 0.12, 15).faces) {
+    assert.equal(face.edges?.length, 4);
+    assert.ok(face.edges?.every((id) => edgeIds.has(id)));
+  }
+});
+
 test('edges are sampled by kind, and `only` limits faces and edges', () => {
   const box = golf.Part.cuboid(10, 20, 30);
   const edges = sampleEdges(box, 0.12);

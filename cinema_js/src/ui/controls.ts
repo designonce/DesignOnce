@@ -29,6 +29,7 @@ const CUBE_SIZE = 208;
 export class OverlayControls {
   readonly element = document.createElement('div');
   readonly measure = document.createElement('button');
+  readonly reference = document.createElement('button');
   private readonly panel = document.createElement('section');
   private readonly content = document.createElement('div');
   private readonly status = document.createElement('div');
@@ -40,6 +41,13 @@ export class OverlayControls {
   private camera?: Camera;
   private inspector?: Inspector;
   private active = false;
+  onActiveChange?: (active: boolean) => void;
+  get measuring(): boolean {
+    return this.active;
+  }
+  setActive(on: boolean): void {
+    this.enable(on);
+  }
   private allowed = true;
   private visible = false;
   private version = 0;
@@ -137,6 +145,12 @@ export class OverlayControls {
     this.measure.addEventListener('click', () => this.enable(!this.active), {
       signal: this.abort.signal,
     });
+    this.reference.type = 'button';
+    this.reference.className = 'golf-ui-button golf-cube-tool';
+    this.reference.setAttribute('aria-label', 'References');
+    this.reference.title = 'References';
+    this.reference.innerHTML =
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M2 15 13 10l9 4-11 5Z M12 3v14"/><circle cx="12" cy="10.5" r="2" fill="currentColor" stroke="none"/></svg>';
     const toolbar = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     toolbar.classList.add('golf-cube-toolbar');
     toolbar.setAttribute('viewBox', '0 0 208 208');
@@ -144,7 +158,7 @@ export class OverlayControls {
       104 + r * Math.cos((angle * Math.PI) / 180),
       104 + r * Math.sin((angle * Math.PI) / 180),
     ];
-    for (const [i, tool] of ['theme', 'hidden-edges', 'measurement'].entries()) {
+    for (const [i, tool] of ['theme', 'hidden-edges', 'measurement', 'references'].entries()) {
       const a = polar(98, 152 - i * 28),
         b = polar(98, 180 - i * 28),
         c = polar(70, 180 - i * 28),
@@ -156,7 +170,13 @@ export class OverlayControls {
       else
         path.addEventListener(
           'click',
-          () => (tool === 'theme' ? this.themeButton : this.measure).click(),
+          () =>
+            (tool === 'theme'
+              ? this.themeButton
+              : tool === 'measurement'
+                ? this.measure
+                : this.reference
+            ).click(),
           { signal: this.abort.signal },
         );
       toolbar.append(path);
@@ -168,7 +188,16 @@ export class OverlayControls {
     };
     place(this.themeButton, 0);
     place(this.measure, 2);
-    this.element.append(toolbar, home, roll(false), roll(true), this.themeButton, this.measure);
+    place(this.reference, 3);
+    this.element.append(
+      toolbar,
+      home,
+      roll(false),
+      roll(true),
+      this.themeButton,
+      this.measure,
+      this.reference,
+    );
     holder.append(this.element);
     this.panel.className = 'golf-inspection';
     this.panel.setAttribute('role', 'dialog');
@@ -234,7 +263,7 @@ export class OverlayControls {
         // Let the renderer receive the release so its navigation gesture also ends.
         const hit = this.pick(event.clientX, event.clientY);
         if (hit?.kind === 'face') void this.select(hit);
-        else this.say('No surface here. Select a visible CAD surface.');
+        else this.say('No visible CAD surface here.');
       },
       { capture: true, signal: this.abort.signal },
     );
@@ -303,11 +332,15 @@ export class OverlayControls {
     this.themeButton.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">${paths}</svg>`;
   }
   private enable(on: boolean): void {
-    this.active = on && this.allowed && this.visible;
+    const active = on && this.allowed && this.visible;
+    if (this.active === active) return;
+    this.active = active;
+    this.holder.classList.toggle('golf-measuring', active);
     this.clear();
     this.measure.setAttribute('aria-pressed', String(this.active));
     this.panel.style.display = this.active ? 'flex' : 'none';
     this.status.style.display = this.active ? '' : 'none';
+    this.onActiveChange?.(this.active);
     if (this.active && !this.panel.dataset.dragged) this.placeBelowCube();
   }
   /**
@@ -327,7 +360,7 @@ export class OverlayControls {
     if (this.picks.length || this.active) this.draw(null, []);
     this.picks.length = 0;
     this.content.replaceChildren();
-    this.say('Select the first surface. Drag to orbit; Esc to exit.');
+    this.say('');
   }
   private async select(hit: Hit): Promise<void> {
     if (
@@ -410,7 +443,7 @@ export class OverlayControls {
         this.content.append(note);
       }
       // With two surfaces measured the panel says all there is, so the status goes.
-      this.say(this.picks.length === 1 ? 'Select a second surface to compare.' : '');
+      this.say('');
     } catch (error) {
       if (version === this.version) this.say(`Could not inspect: ${(error as Error).message}`);
     }

@@ -96,12 +96,20 @@ try {
   const face = part?.faceIds.find((id) => id.startsWith('Face('));
   check(face, 'Site model has a real face');
   window.live.viewer.select(part.faces(face));
-  await until(() => !document.querySelector('#selection-button').hidden, 'copy button appears');
+  await until(
+    () =>
+      document
+        .querySelector('.golf-controls-hint')
+        ?.textContent.includes('Ctrl + C: Copy selection'),
+    'copy hint appears',
+  );
   check(
     document.querySelector('#selection-status').textContent.includes('copy and paste into chat'),
     'Site selection status names the paste route',
   );
-  document.querySelector('#selection-button').click();
+  document.dispatchEvent(
+    new KeyboardEvent('keydown', { key: 'c', ctrlKey: true, bubbles: true, cancelable: true }),
+  );
   await until(() => copied.length > 0, 'Site selection copies a line');
   check(copied[0].includes(`${part.part.name} ${face}`), 'Site line contains the picked face');
   check(

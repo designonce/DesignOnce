@@ -16,7 +16,6 @@ const until = async (predicate, what = 'the page') => {
   }
   throw new Error(`Timed out waiting for ${what}`);
 };
-const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
 const visible = (node) => node.getClientRects().length > 0;
 const button = (label, parent = document) => {
   const found = [...parent.querySelectorAll('button')].find(
@@ -834,8 +833,7 @@ try {
       dispatchEvent(
         new PointerEvent('pointerup', { clientX: grip.left + 90, clientY: grip.top - 60 }),
       );
-      await settle();
-      check(windowKeys().length === 1, `the moved window is saved under its page: ${windowKeys()}`);
+      await until(() => windowKeys().length === 1, 'the moved window saved under its page');
       spin.dispose();
       at('two');
       spin = await createSpin(root, spinFixture('spin-a'));
@@ -979,7 +977,6 @@ try {
   await example.present(data.findings[1]);
   release();
   await slow;
-  await settle();
   check(
     example.current.id === 'bore' && document.querySelectorAll('#turn .card').length === 1,
     'a measurement that finishes late does not replace the newer item',
@@ -1397,7 +1394,10 @@ try {
   );
   dispatchEvent(new PointerEvent('pointermove', { clientX: at.left + 130, clientY: at.top - 395 }));
   dispatchEvent(new PointerEvent('pointerup', { clientX: at.left + 130, clientY: at.top - 395 }));
-  await settle();
+  await until(
+    () => Math.abs(spinWindow().getBoundingClientRect().left - start.left - 120) < 2,
+    'the dragged window position',
+  );
   const moved = spinWindow().getBoundingClientRect();
   check(Math.abs(moved.left - start.left - 120) < 2, 'the window moves with its header');
   check(clear(moved), 'a dragged window stays clear of the slider');
@@ -1436,7 +1436,10 @@ try {
   spinWindow()
     .querySelector('header')
     .dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
-  await settle();
+  await until(
+    () => Math.abs(spinWindow().getBoundingClientRect().left - start.left) < 2,
+    'the restored window position',
+  );
   check(
     Math.abs(spinWindow().getBoundingClientRect().left - start.left) < 2,
     'a double-click puts the window back',
@@ -1455,7 +1458,6 @@ try {
     'a finding offers Send, Ask for a change and Resolve',
   );
   // Send writes in the thread and stays; the thread keeps the camera it had then.
-  await settle();
   example.viewer.camera.target = [3, 4, 5];
   write(message(), 'Is a press fit needed?');
   click('Send', spinWindow());
@@ -1864,7 +1866,14 @@ try {
     ...twinData,
     labels: { before: 'Unaltered', after: 'Altered V23.4' },
   });
-  await settle();
+  await until(() => {
+    const bar = document.querySelector('#revbar').getBoundingClientRect();
+    const row = document.querySelector('#revbar .revrange:not(.revboth)').getBoundingClientRect();
+    return (
+      bar.width > 0 &&
+      document.querySelector('#revbar .revboth').getBoundingClientRect().top >= row.bottom
+    );
+  }, 'the narrow revision bar layout');
   const narrowBar = document.querySelector('#revbar').getBoundingClientRect();
   const narrowStage = document.querySelector('#stage').getBoundingClientRect();
   const revRow = document.querySelector('#revbar .revrange:not(.revboth)').getBoundingClientRect();
@@ -2083,7 +2092,7 @@ try {
     check(waiting.length === 1 && waiting[0].thread === 'agent-wake', 'the failed notice is saved');
     example.dispose();
     example = await createSpin(root, spinFixture('hosted-thread'));
-    await settle();
+    await until(() => again() && !again().disabled, 'the restored retry button');
     check(
       again() && !again().disabled && host.notices.length === before,
       'reload restores a retry without sending',
@@ -2534,7 +2543,7 @@ try {
   review.viewer.select(reviewPin.faces([reviewPin.faceIds[0]]));
   await until(
     () =>
-      presence.some((item) => item.golf_selection?.selection.length) &&
+      presence.some((item) => item.golf_selection?.groups.some((group) => group.faces.length)) &&
       savedSelection.has('golf_context/selection'),
     'the posted review selection',
   );
@@ -2542,9 +2551,9 @@ try {
     postedRoot
       .querySelector('.selection-controls [role=status]')
       .textContent.includes('included with your next chat message') &&
-      savedSelection.get('golf_context/selection').golf_selection.selection[0].fingerprint ===
+      savedSelection.get('golf_context/selection').golf_selection.groups[0].faces[0].fingerprint ===
         'pin-built' &&
-      !postedRoot.querySelector('.selection-controls button:not([hidden])') &&
+      postedRoot.querySelector('.golf-controls-hint')?.textContent.includes('Copy selection') &&
       paths.every((path) => ['golf_context/selection', 'golf_context/runtime'].includes(path)),
     'the review shares a selected face through presence and the owner document, not answers or threads',
   );
@@ -2574,7 +2583,7 @@ try {
   );
   check(
     postedRoot.textContent.includes('Does the bracket fit?') &&
-      postedRoot.querySelector('.selection-controls button').textContent === 'Copy selection' &&
+      postedRoot.querySelector('.golf-controls-hint')?.textContent.includes('Copy selection') &&
       !postedRoot.querySelector('textarea, section input, #send-again') &&
       paths.every((path) => ['golf_context/selection', 'golf_context/runtime'].includes(path)),
     'the Site spin shows posted items and a copyable selection, without answer inputs or writes',

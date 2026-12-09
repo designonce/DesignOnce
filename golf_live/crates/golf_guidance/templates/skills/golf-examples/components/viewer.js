@@ -6,7 +6,7 @@ import { shareSelection } from './selection.js';
 
 /**
  * Load a bundle or a live feed. A failed load leaves the supplied images visible. In a Claude
- * artifact, a viewer of a live feed shares the user's selection with Claude without more code: the
+ * artifact or live page, a viewer of a feed shares the user's selection without more code: the
  * share ends when the viewer is disposed, and `shareSelection` for the same viewer adds a status
  * line and button to it.
  */
@@ -38,7 +38,7 @@ export async function loadViewer({ stage, message, fallback, version, fingerprin
     await presenter.present({}, selected);
     const model = presenter.model;
     let selection = null;
-    if (feed && globalThis.claude?.use) {
+    if (feed && ['artifact', 'local', 'site'].includes(feed.host)) {
       selection = shareSelection({ feed, viewer, presenter });
       const dispose = viewer.dispose.bind(viewer);
       viewer.dispose = () => {

@@ -4,9 +4,564 @@
 // biome-ignore-all lint/suspicious/noExplicitAny: viewer and artifact capabilities are fakes.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { shareSelection } from '../../examples/selection.js';
+import {
+  ARTIFACT_LIMITS,
+  copyLine,
+  OPEN_LIMITS,
+  readSelection,
+  record,
+  selectionAttachment,
+  shareSelection as startShare,
+} from '../../examples/selection.js';
+
+const activeShares = new Set<{ dispose(): void }>();
+function shareSelection(...args: Parameters<typeof startShare>) {
+  const share = startShare(...args);
+  activeShares.add(share);
+  return share;
+}
+
+import { FakeRenderer } from '../../src/api/fake-renderer.ts';
+import { groupHex } from '../../src/api/groups.ts';
+import type { Instance } from '../../src/api/model.ts';
+import { Session } from '../../src/api/session.ts';
+import { createViewer } from '../../src/api/viewer.ts';
+import { directTransport } from '../../src/kernel/client.ts';
+import { createKernel } from '../../src/kernel/kernel.ts';
+import { dataModuleLoader } from '../../src/kernel/module-loader.ts';
+import { golf } from './golf.ts';
 
 const wait = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
+async function until(predicate: () => boolean, description: string) {
+  const deadline = Date.now() + 5000;
+  while (!predicate()) {
+    if (Date.now() >= deadline) throw new Error(`Timed out waiting for ${description}`);
+    await wait(10);
+  }
+}
+
+function boxViewer(xraySelect = false) {
+  const renderer = new FakeRenderer();
+  const session = new Session(async (s) => {
+    s.host = createKernel(golf, 'page', dataModuleLoader);
+    return directTransport(s.host);
+  }, 'page');
+  const viewer = createViewer(
+    {} as HTMLElement,
+    { kernel: 'page', xraySelect },
+    { session, port: () => renderer },
+  );
+  const drag = () => {
+    const pointer = (type: 'pointerdown' | 'pointermove' | 'pointerup', x: number, y: number) => ({
+      type,
+      id: 1,
+      device: 'mouse' as const,
+      x,
+      y,
+      button: 0,
+      shiftKey: false,
+      ctrlKey: false,
+      altKey: false,
+      metaKey: false,
+    });
+    renderer.send(pointer('pointerdown', 1, 1));
+    renderer.send(pointer('pointermove', 399, 299));
+    renderer.send(pointer('pointerup', 399, 299));
+  };
+  return { viewer, renderer, drag };
+}
+
+test('box previews visible faces in the current group and clears on exit', async () => {
+  const { viewer, renderer } = boxViewer();
+  try {
+    await viewer.show(golf.Part.cuboid(10, 10, 2), 'block');
+    viewer.camera.setView('top');
+    viewer.camera.fit();
+    const pointer = (
+      type: 'pointerdown' | 'pointermove' | 'pointerup' | 'pointercancel',
+      x: number,
+      y: number,
+      shiftKey = false,
+    ) =>
+      renderer.send({
+        type,
+        id: 1,
+        device: 'mouse',
+        x,
+        y,
+        button: 0,
+        shiftKey,
+        ctrlKey: false,
+        altKey: false,
+        metaKey: false,
+      });
+    const box = { left: 1, top: 1, right: 399, bottom: 299 };
+    const camera = renderer.camera;
+    assert.ok(camera);
+    const expected = renderer.visibleFaces(camera, box, renderer.facesInBox(camera, box));
+    assert.ok(expected.length);
+    pointer('pointerdown', 1, 1);
+    pointer('pointermove', 399, 299);
+    pointer('pointermove', 398, 298);
+    assert.equal(renderer.of('setBoxPreview').length, 0, 'no GPU read before a frame');
+    pointer('pointermove', 399, 299);
+    renderer.tick(0);
+    assert.deepEqual(renderer.of('setBoxPreview').at(-1), [expected, groupHex('orange')]);
+    viewer.group = 'green';
+    renderer.tick(1);
+    assert.deepEqual(renderer.of('setBoxPreview').at(-1), [expected, groupHex('green')]);
+    pointer('pointerup', 399, 299);
+    assert.deepEqual(renderer.of('setBoxPreview').at(-1), [null, groupHex('green')]);
+    pointer('pointerdown', 1, 1, true);
+    pointer('pointermove', 399, 299, true);
+    renderer.tick(2);
+    assert.deepEqual(
+      renderer.of('setBoxPreview').at(-1),
+      [[], groupHex('green')],
+      'Shift omits already selected faces',
+    );
+    renderer.send({ type: 'keydown', key: 'Escape', shiftKey: false, repeat: false });
+    assert.deepEqual(renderer.of('setBoxPreview').at(-1), [null, groupHex('green')]);
+    pointer('pointerdown', 1, 1);
+    pointer('pointermove', 399, 299);
+    pointer('pointercancel', 399, 299);
+    renderer.tick(3);
+    assert.deepEqual(renderer.of('setBoxPreview').at(-1), [null, groupHex('green')]);
+    pointer('pointerdown', 1, 1);
+    pointer('pointermove', 399, 299);
+    renderer.send({ type: 'blur' });
+    renderer.tick(4);
+    assert.deepEqual(renderer.of('setBoxPreview').at(-1), [null, groupHex('green')]);
+    pointer('pointerdown', 1, 1);
+    pointer('pointermove', 399, 299);
+    renderer.tick(5);
+    viewer.referenceTool.on = true;
+    assert.deepEqual(renderer.of('setBoxPreview').at(-1), [null, groupHex('green')]);
+    viewer.referenceTool.on = false;
+    pointer('pointerdown', 1, 1);
+    pointer('pointermove', 399, 299);
+    renderer.tick(6);
+    viewer.dispose();
+    assert.deepEqual(renderer.of('setBoxPreview').at(-1), [null, groupHex('green')]);
+  } finally {
+    viewer.dispose();
+  }
+});
+
+test('pointercancel and blur discard an active box and keep the selection', async () => {
+  const { viewer, renderer } = boxViewer();
+  try {
+    await viewer.show(golf.Part.cuboid(10, 10, 2), 'block');
+    const block = viewer.shown.find('block') as Instance;
+    assert.ok(block);
+    viewer.select(block.faces(block.faceIds[0]));
+    const selected = viewer.selection;
+    const pointer = (type: 'pointerdown' | 'pointermove' | 'pointercancel', x: number, y: number) =>
+      renderer.send({
+        type,
+        id: 1,
+        device: 'mouse',
+        x,
+        y,
+        button: 0,
+        shiftKey: false,
+        ctrlKey: false,
+        altKey: false,
+        metaKey: false,
+      });
+    for (const cancel of ['pointercancel', 'blur'] as const) {
+      pointer('pointerdown', 1, 1);
+      pointer('pointermove', 399, 299);
+      assert.deepEqual(renderer.of('setSelectionBox').at(-1), [
+        { left: 1, top: 1, right: 399, bottom: 299 },
+      ]);
+      renderer.tick(0);
+      assert.ok(renderer.of('setBoxPreview').at(-1)?.[0] !== null);
+      if (cancel === 'blur') renderer.send({ type: 'blur' });
+      else pointer(cancel, 399, 299);
+      assert.deepEqual(renderer.of('setSelectionBox').at(-1), [null]);
+      assert.deepEqual(renderer.of('setBoxPreview').at(-1), [null, groupHex('orange')]);
+      renderer.tick(1);
+      assert.equal(renderer.of('setBoxPreview').at(-1)?.[0], null);
+      assert.deepEqual(
+        viewer.selection.map((item) => item.name),
+        selected.map((item) => item.name),
+      );
+    }
+  } finally {
+    viewer.dispose();
+  }
+});
+
+test('box skips a face hidden behind another', async () => {
+  const { viewer, renderer, drag } = boxViewer();
+  await viewer.show(golf.Part.cuboid(10, 10, 2), 'far');
+  await viewer.show(golf.Part.cuboid(10, 10, 2), 'near', {
+    at: [golf.Location.translation(0, 0, 5)],
+  });
+  viewer.camera.setView('top');
+  viewer.camera.fit();
+  const camera = renderer.camera;
+  assert.ok(camera);
+  const front = renderer.pickAt(camera, 200, 150).find((h) => h.kind === 'face');
+  assert.ok(front);
+  const bounds = { left: 1, top: 1, right: 399, bottom: 299 };
+  const candidates = renderer.facesInBox(camera, bounds);
+  const visible = renderer.visibleFaces(camera, bounds, candidates);
+  const far = candidates.find((f) => f.instance !== front.instance && f.id === front.id);
+  assert.ok(far, 'a second front face lies behind the near box');
+  assert.ok(visible.some((f) => f.instance === front.instance && f.id === front.id));
+  assert.ok(!visible.some((f) => f.instance === far.instance && f.id === far.id));
+  drag();
+  const selected = viewer.selection.flatMap((s) => {
+    const pick = s as { instance: { path: string }; ids: string[] };
+    return pick.ids.map((id) => [pick.instance.path, id]);
+  });
+  assert.deepEqual(selected, [[front.instance, front.id]], 'only the near face is selected');
+  viewer.dispose();
+});
+
+test('x-ray box previews and selects hidden faces without a visibility pass', async () => {
+  const { viewer, renderer, drag } = boxViewer(true);
+  try {
+    assert.equal(viewer.xraySelect, true, 'constructor option');
+    await viewer.show(golf.Part.cuboid(10, 10, 2), 'far');
+    await viewer.show(golf.Part.cuboid(10, 10, 2), 'near', {
+      at: [golf.Location.translation(0, 0, 5)],
+    });
+    viewer.camera.setView('top');
+    viewer.camera.fit();
+    const camera = renderer.camera;
+    assert.ok(camera);
+    const box = { left: 1, top: 1, right: 399, bottom: 299 };
+    const candidates = renderer.facesInBox(camera, box);
+    const visible = renderer.visibleFaces(camera, box, candidates);
+    assert.ok(candidates.length > visible.length, 'the far box has faces behind the near box');
+    let calls = 0;
+    renderer.visibleFaces = () => {
+      calls++;
+      return [];
+    };
+    renderer.send({
+      type: 'pointerdown',
+      id: 1,
+      device: 'mouse',
+      x: 1,
+      y: 1,
+      button: 0,
+      shiftKey: false,
+      ctrlKey: false,
+      altKey: false,
+      metaKey: false,
+    });
+    renderer.send({
+      type: 'pointermove',
+      id: 1,
+      device: 'mouse',
+      x: 399,
+      y: 299,
+      button: 0,
+      shiftKey: false,
+      ctrlKey: false,
+      altKey: false,
+      metaKey: false,
+    });
+    renderer.tick(0);
+    assert.deepEqual(renderer.of('setBoxPreview').at(-1), [candidates, groupHex('orange')]);
+    viewer.set({ xraySelect: false });
+    renderer.tick(1);
+    assert.deepEqual(renderer.of('setBoxPreview').at(-1), [[], groupHex('orange')]);
+    assert.equal(calls, 1, 'turning x-ray off updates the drag preview');
+    viewer.xraySelect = true;
+    renderer.tick(2);
+    assert.deepEqual(renderer.of('setBoxPreview').at(-1), [candidates, groupHex('orange')]);
+    renderer.send({
+      type: 'pointerup',
+      id: 1,
+      device: 'mouse',
+      x: 399,
+      y: 299,
+      button: 0,
+      shiftKey: false,
+      ctrlKey: false,
+      altKey: false,
+      metaKey: false,
+    });
+    assert.equal(calls, 1, 'x-ray release skips the visibility pass');
+    const selected = viewer.selection.flatMap((s) => {
+      const pick = s as { instance: { path: string }; ids: string[] };
+      return pick.ids.map((id) => `${pick.instance.path}:${id}`);
+    });
+    assert.deepEqual(selected.sort(), candidates.map((f) => `${f.instance}:${f.id}`).sort());
+    drag();
+    assert.equal(calls, 1);
+  } finally {
+    viewer.dispose();
+  }
+});
+
+test('contained and inclusive boxes combine with x-ray', async () => {
+  const { viewer, renderer } = boxViewer();
+  try {
+    await viewer.show(golf.Part.cuboid(20, 20, 2), 'far');
+    await viewer.show(golf.Part.cuboid(20, 20, 2), 'near', {
+      at: [golf.Location.translation(0, 0, 5)],
+    });
+    viewer.camera.setView('top');
+    viewer.camera.fit();
+    const state = renderer.camera;
+    assert.ok(state);
+    const box = { left: 160, top: 110, right: 240, bottom: 190 };
+    const contained = renderer.facesInBox(state, box);
+    const touching = renderer.facesTouchingBox(state, box);
+    assert.equal(contained.length, 0, 'the box crosses the large faces without enclosing them');
+    assert.ok(touching.length > 0, 'triangle overlap finds the crossing faces');
+    const visible = renderer.visibleFaces(state, box, touching);
+    assert.ok(visible.length > 0 && touching.length > visible.length);
+    const pointer = (type: 'pointerdown' | 'pointermove' | 'pointerup') =>
+      renderer.send({
+        type,
+        id: 1,
+        device: 'mouse',
+        x: type === 'pointerdown' ? 160 : 240,
+        y: type === 'pointerdown' ? 110 : 190,
+        button: 0,
+        shiftKey: false,
+        ctrlKey: false,
+        altKey: false,
+        metaKey: false,
+      });
+    for (const [inclusiveSelect, xraySelect, expected] of [
+      [false, false, []],
+      [false, true, []],
+      [true, false, visible],
+      [true, true, touching],
+    ] as const) {
+      viewer.set({ inclusiveSelect, xraySelect });
+      pointer('pointerdown');
+      pointer('pointermove');
+      renderer.tick(0);
+      assert.deepEqual(renderer.of('setBoxPreview').at(-1)?.[0], expected);
+      pointer('pointerup');
+      const selected = viewer.selection.flatMap((s) => {
+        const item = s as { instance: { path: string }; ids: string[] };
+        return item.ids.map((id) => `${item.instance.path}:${id}`);
+      });
+      assert.deepEqual(selected.sort(), expected.map((f) => `${f.instance}:${f.id}`).sort());
+    }
+  } finally {
+    viewer.dispose();
+  }
+});
+
+test('Ctrl, Meta and Alt invert the toggles during a box drag and at release', async () => {
+  const { viewer, renderer } = boxViewer();
+  try {
+    await viewer.show(golf.Part.cuboid(20, 20, 2), 'far');
+    await viewer.show(golf.Part.cuboid(20, 20, 2), 'near', {
+      at: [golf.Location.translation(0, 0, 5)],
+    });
+    viewer.camera.setView('top');
+    viewer.camera.fit();
+    const state = renderer.camera;
+    assert.ok(state);
+    const box = { left: 160, top: 110, right: 240, bottom: 190 };
+    const touching = renderer.facesTouchingBox(state, box);
+    const visible = renderer.visibleFaces(state, box, touching);
+    const pointer = (
+      type: 'pointerdown' | 'pointermove' | 'pointerup',
+      ctrlKey = false,
+      altKey = false,
+      metaKey = false,
+    ) =>
+      renderer.send({
+        type,
+        id: 1,
+        device: 'mouse',
+        x: type === 'pointerdown' ? 160 : 240,
+        y: type === 'pointerdown' ? 110 : 190,
+        button: 0,
+        shiftKey: false,
+        ctrlKey,
+        altKey,
+        metaKey,
+      });
+    const key = (type: 'keydown' | 'keyup', name: string) =>
+      renderer.send({ type, key: name, shiftKey: false, repeat: false });
+    const preview = () => renderer.of('setBoxPreview').at(-1)?.[0];
+    pointer('pointerdown');
+    pointer('pointermove');
+    renderer.tick(0);
+    assert.deepEqual(preview(), []);
+    key('keydown', 'Control');
+    renderer.tick(1);
+    assert.deepEqual(preview(), visible, 'Ctrl touches visible faces without pointer motion');
+    key('keydown', 'Alt');
+    renderer.tick(2);
+    assert.deepEqual(preview(), touching, 'Alt includes hidden faces without pointer motion');
+    key('keyup', 'Alt');
+    renderer.tick(3);
+    assert.deepEqual(preview(), visible);
+    key('keyup', 'Control');
+    renderer.tick(4);
+    assert.deepEqual(preview(), []);
+    key('keydown', 'Meta');
+    renderer.tick(5);
+    assert.deepEqual(preview(), visible, 'Meta is the Ctrl alternative');
+    key('keyup', 'Meta');
+    viewer.set({ inclusiveSelect: true, xraySelect: true });
+    renderer.tick(6);
+    assert.deepEqual(preview(), touching);
+    key('keydown', 'Control');
+    key('keydown', 'Alt');
+    renderer.tick(7);
+    assert.deepEqual(preview(), [], 'held keys invert both enabled toggles');
+    key('keyup', 'Control');
+    renderer.tick(8);
+    assert.deepEqual(preview(), visible, 'only Alt still inverts x-ray');
+    pointer('pointerup', false, true);
+    const selected = viewer.selection.flatMap((s) => {
+      const item = s as { instance: { path: string }; ids: string[] };
+      return item.ids.map((id) => `${item.instance.path}:${id}`);
+    });
+    assert.deepEqual(
+      selected.sort(),
+      visible.map((f) => `${f.instance}:${f.id}`).sort(),
+      'release uses held Alt',
+    );
+  } finally {
+    viewer.dispose();
+  }
+});
+
+test('x-ray box leaves out hidden models and faces styled invisible', async () => {
+  const { viewer, renderer, drag } = boxViewer(true);
+  try {
+    const part = golf.Part.cuboid(10, 10, 2);
+    await viewer.show(part, 'shown');
+    await viewer.show(part, 'hidden', { at: [golf.Location.translation(0, 0, 5)] });
+    viewer.camera.setView('top');
+    viewer.camera.fit();
+    const hidden = viewer.shown.find('hidden') as Instance;
+    hidden.hidden = true;
+    drag(); // Send the new visibility style before reading candidates directly.
+    const shown = viewer.shown.find('shown') as Instance;
+    const camera = renderer.camera;
+    assert.ok(camera);
+    const box = { left: 1, top: 1, right: 399, bottom: 299 };
+    const candidates = renderer.facesInBox(camera, box);
+    assert.ok(candidates.length > 0 && candidates.every((f) => f.instance === shown.path));
+    const invisible = candidates[0];
+    shown.faces(invisible.id).style({ visible: false });
+    const transparent = candidates[1];
+    shown.faces(transparent.id).style({ opacity: 0 });
+    // Styles are sent before the box read.
+    drag();
+    const selected = viewer.selection.flatMap((s) => (s as { ids: string[] }).ids);
+    assert.ok(!selected.includes(invisible.id));
+    assert.ok(!selected.includes(transparent.id));
+    assert.equal(selected.length, candidates.length - 2);
+    viewer.inclusiveSelect = true;
+    drag();
+    const inclusive = viewer.selection.flatMap((s) => (s as { ids: string[] }).ids);
+    assert.ok(!inclusive.includes(invisible.id));
+    assert.ok(!inclusive.includes(transparent.id));
+    const touching = renderer.facesTouchingBox(camera, box);
+    assert.deepEqual(inclusive.sort(), touching.map((face) => face.id).sort());
+    shown.style({ surface: 'wireframe' });
+    drag();
+    assert.deepEqual(viewer.selection, [], 'a wireframe instance draws no selectable faces');
+  } finally {
+    viewer.dispose();
+  }
+});
+
+test('box keeps a face whose centre is hidden but an edge shows', async () => {
+  const { viewer, renderer, drag } = boxViewer();
+  await viewer.show(golf.Part.cuboid(20, 20, 2), 'large');
+  await viewer.show(golf.Part.cuboid(4, 4, 2), 'small', {
+    at: [golf.Location.translation(0, 0, 5)],
+  });
+  viewer.camera.setView('top');
+  viewer.camera.fit();
+  const camera = renderer.camera;
+  assert.ok(camera);
+  const candidates = renderer.facesInBox(camera, {
+    left: 1,
+    top: 1,
+    right: 399,
+    bottom: 299,
+  });
+  const hits = renderer.pickAt(camera, 200, 150).filter((h) => h.kind === 'face');
+  const [near] = hits;
+  assert.ok(near);
+  const large = candidates.find((f) => f.instance !== near.instance && f.id === near.id);
+  assert.ok(large, 'the same face on the large box is behind the small one at its centre');
+  const visible = renderer.visibleFaces(
+    camera,
+    { left: 1, top: 1, right: 399, bottom: 299 },
+    candidates,
+  );
+  assert.ok(
+    visible.some((f) => f.instance === large.instance && f.id === large.id),
+    'the visible edge of the large face is selected',
+  );
+  drag();
+  const selected = viewer.selection
+    .flatMap((s) => {
+      const pick = s as { instance: { path: string }; ids: string[] };
+      return pick.ids.map((id) => [pick.instance.path, id]);
+    })
+    .sort((a, b) => a[0].localeCompare(b[0]));
+  assert.deepEqual(
+    selected,
+    [
+      [large.instance, large.id],
+      [near.instance, near.id],
+    ].sort((a, b) => a[0].localeCompare(b[0])),
+    'both the near and exposed far face are selected',
+  );
+  viewer.dispose();
+});
+
+test('box ignores faces a section cuts away', async () => {
+  const { viewer, renderer, drag } = boxViewer();
+  const part = golf.Part.cuboid(10, 10, 10);
+  await viewer.show(part, 'part');
+  viewer.camera.setView('top');
+  viewer.camera.fit();
+  const camera = renderer.camera;
+  assert.ok(camera);
+  const box = { left: 1, top: 1, right: 399, bottom: 299 };
+  const before = renderer
+    .visibleFaces(camera, box, renderer.facesInBox(camera, box))
+    .map((face) => face.id);
+  const cut = part
+    .faces()
+    .to_array()
+    .find((face) => face.centre(part)[2] > 4)
+    ?.id();
+  const retained = part
+    .faces()
+    .to_array()
+    .find((face) => face.centre(part)[2] < -4)
+    ?.id();
+  assert.ok(cut && retained);
+  assert.deepEqual(before, [cut], 'only the cut-away face is visible before the section');
+  viewer.setSection([0, 0, -1, 0]);
+  viewer.xraySelect = true;
+  const candidates = renderer.facesInBox(camera, box).map((face) => face.id);
+  drag();
+  const selected = viewer.selection.flatMap((s) => (s as { ids?: string[] }).ids ?? []);
+  viewer.inclusiveSelect = true;
+  drag();
+  const inclusive = viewer.selection.flatMap((s) => (s as { ids?: string[] }).ids ?? []);
+  for (const ids of [candidates, selected, inclusive]) {
+    assert.ok(!ids.includes(cut), 'the cut-away face is absent');
+    assert.ok(ids.includes(retained), 'the retained face is present');
+  }
+  viewer.dispose();
+});
 function need<T>(value: T | undefined): T {
   if (value === undefined) throw Error('Missing test handler');
   return value;
@@ -30,8 +585,29 @@ function element() {
 function setup() {
   const handlers = new Map<string, Set<() => void>>();
   const model = { name: 'version-7', children: [] as any[] };
+  const hints: any[] = [];
   const viewer = {
+    addHint(options: any) {
+      const hint = {
+        ...options,
+        remove() {
+          hints.splice(hints.indexOf(hint), 1);
+        },
+        set(next: any) {
+          Object.assign(hint, next);
+        },
+      };
+      hints.push(hint);
+      return hint;
+    },
     selection: [] as any[],
+    groups: [] as { colour: string; selection: any[] }[],
+    references: {
+      list: (() => [] as any[]) as () => any[],
+      onChange:
+        (_fn: () => void): (() => void) =>
+        () => {},
+    } as any,
     on(name: string, fn: () => void) {
       if (!handlers.has(name)) handlers.set(name, new Set());
       need(handlers.get(name)).add(fn);
@@ -39,10 +615,11 @@ function setup() {
     },
     select(...picks: any[]) {
       this.selection = picks;
+      this.groups = [{ colour: 'orange', selection: picks }];
       for (const fn of handlers.get('selectionchange') ?? []) fn();
     },
-    emit(name: string) {
-      for (const fn of handlers.get(name) ?? []) fn();
+    emit(name: string, event?: any) {
+      for (const fn of handlers.get(name) ?? []) fn(event);
     },
   };
   const listeners = new Set<(feed: any, change: any) => void>();
@@ -66,7 +643,7 @@ function setup() {
       fn(this);
     },
   });
-  return { viewer, feed, presenter, model, instance, status: element(), button: element() };
+  return { viewer, feed, presenter, model, instance, status: element(), hints };
 }
 
 function artifact(owner = true, available = 'available_if_opened') {
@@ -132,9 +709,602 @@ async function scope(fn: (s: ReturnType<typeof setup>) => Promise<void>) {
   try {
     await fn(s);
   } finally {
+    for (const share of activeShares) share.dispose();
+    activeShares.clear();
     delete (globalThis as any).claude;
   }
 }
+
+test('record groups faces and references by colour; references carry model-space coordinates', () => {
+  const s = setup();
+  const part = s.instance('plate');
+  s.viewer.groups = [
+    { colour: 'orange', selection: [{ instance: part, ids: ['Face(12v4)'] }] },
+    { colour: 'blue', selection: [] },
+  ];
+  s.viewer.references.list = () => [
+    {
+      kind: 'point',
+      colour: 'orange',
+      name: 'orange point 1',
+      at: [1, 2, 3],
+      model: 'version-7',
+      on: { id: 'Face(12v4)' },
+      snap: 'edge',
+    },
+    {
+      kind: 'plane',
+      colour: 'blue',
+      name: 'blue plane 1',
+      model: 'version-7',
+      origin: [0, 0, 12],
+      normal: [0, 0, 1],
+    },
+  ];
+  const value = record(s.viewer, s.feed, s.presenter, ARTIFACT_LIMITS);
+  assert.equal(value?.format, 2);
+  assert.deepEqual(
+    value?.groups.map((group: any) => group.colour),
+    ['orange', 'blue'],
+  );
+  assert.deepEqual(value?.groups[0].references[0], {
+    kind: 'point',
+    name: 'orange point 1',
+    at: [1, 2, 3],
+    snap: 'edge',
+    on: { part: 'version-7', id: 'Face(12v4)' },
+  });
+  assert.deepEqual(value?.groups[1].references[0].origin, [0, 0, 12]);
+});
+
+test('references use the displayed model identity, or the placed-on model identity', () => {
+  const s = setup();
+  const plate = s.instance('plate');
+  (plate as any).path = '/plate';
+  (s.viewer as any).models = [s.model];
+  s.model.children = [plate];
+  (s.model as any).traverse = (fn: (item: any) => void) => fn(plate);
+  (s.presenter as any).identify = (model: any) => ({ artifact: model.name, fingerprint: 'built' });
+  s.viewer.references.list = () => [
+    {
+      kind: 'point',
+      colour: 'orange',
+      name: 'orange point 1',
+      at: [1, 2, 3],
+      model: 'version-7',
+      on: { instance: '/plate', id: 'Face(12v4)' },
+    },
+    {
+      kind: 'plane',
+      colour: 'blue',
+      name: 'blue plane 1',
+      model: 'version-7',
+      origin: [0, 0, 12],
+      normal: [0, 0, 1],
+    },
+  ];
+  const value = record(s.viewer, s.feed, s.presenter, ARTIFACT_LIMITS);
+  assert.deepEqual(value?.groups[0].references[0], {
+    artifact: 'version-7',
+    fingerprint: 'built',
+    occurrence: '/plate',
+    kind: 'point',
+    name: 'orange point 1',
+    at: [1, 2, 3],
+    on: { part: 'plate', id: 'Face(12v4)', instance: '/plate' },
+  });
+  assert.deepEqual(value?.groups[1].references[0], {
+    artifact: 'version-7',
+    fingerprint: 'built',
+    kind: 'plane',
+    name: 'blue plane 1',
+    origin: [0, 0, 12],
+    normal: [0, 0, 1],
+  });
+});
+
+test('a plane on the second model does not acquire the first model identity', () => {
+  const s = setup();
+  const second = { name: 'second' };
+  (s.viewer as any).models = [s.model, second];
+  (s.presenter as any).identify = (model: any) => ({ artifact: model.name, fingerprint: 'built' });
+  s.viewer.references.list = () => [
+    {
+      kind: 'plane',
+      colour: 'blue',
+      name: 'plane',
+      model: 'second',
+      origin: [1, 2, 3],
+      normal: [0, 0, 1],
+    },
+  ];
+  assert.deepEqual(record(s.viewer, s.feed, s.presenter)?.groups[0].references[0], {
+    artifact: 'second',
+    fingerprint: 'built',
+    kind: 'plane',
+    name: 'plane',
+    origin: [1, 2, 3],
+    normal: [0, 0, 1],
+  });
+});
+
+test('artifact record keeps 64 entries and 3072 bytes; live record caps at 4096 entries', () => {
+  const s = setup();
+  s.viewer.groups = [
+    {
+      colour: 'orange',
+      selection: [
+        {
+          instance: s.instance('plate'),
+          ids: Array.from({ length: 5000 }, (_, i) => `Face(${i}v1)`),
+        },
+      ],
+    },
+  ];
+  const live = record(s.viewer, s.feed, s.presenter, OPEN_LIMITS);
+  assert.equal(live?.groups[0].faces.length, 4096);
+  assert.equal(live?.omitted, 904);
+  const artifactValue = record(s.viewer, s.feed, s.presenter, ARTIFACT_LIMITS);
+  assert.equal(artifactValue?.groups[0].faces.length, 64);
+  assert.ok(new TextEncoder().encode(JSON.stringify(artifactValue)).length <= 3072);
+});
+
+test('format 1 is refused; copyLine writes a line per group', () => {
+  assert.throws(
+    () => readSelection({ format: 1 }),
+    /golf selection format 1 is no longer read; reload the page/,
+  );
+  const s = setup();
+  s.viewer.groups = [
+    { colour: 'orange', selection: [{ instance: s.instance('plate'), ids: ['Face(1v1)'] }] },
+    { colour: 'green', selection: [] },
+  ];
+  s.viewer.references.list = () => [
+    { kind: 'point', colour: 'green', name: 'green point 1', at: [1, 2, 3] },
+  ];
+  const selection = record(s.viewer, s.feed, s.presenter);
+  assert.ok(selection);
+  const line = copyLine(selection);
+  assert.equal(
+    line,
+    `orange: plate Face(1v1)\ngreen: point (1,2,3)\n${JSON.stringify({ golf_selection: selection })}`,
+  );
+});
+
+test('a changed artifact fingerprint drops old faces but keeps references', async () =>
+  scope(async (s) => {
+    const { presence } = artifact();
+    const part = s.instance('plate');
+    (part as any).path = '/plate';
+    (s.presenter as any).identify = () => ({ artifact: 'stand', fingerprint: fingerprint });
+    (s.presenter as any).current = () => fingerprint;
+    let fingerprint = 'stand-before';
+    let notify = () => {};
+    s.viewer.references.onChange = (fn: () => void) => {
+      notify = fn;
+      return () => {};
+    };
+    const ui = shareSelection(s);
+    s.viewer.select({ instance: part, ids: ['Face(1v1)'] });
+    await wait();
+    assert.equal(presence.at(-1).golf_selection.groups[0].faces[0].fingerprint, 'stand-before');
+    fingerprint = 'stand-edited';
+    s.viewer.emit('change');
+    await wait();
+    assert.deepEqual(presence.at(-1), { golf_selection: null });
+    s.viewer.references.list = () => [
+      { kind: 'point', colour: 'orange', name: 'point 1', at: [1, 2, 3] },
+    ];
+    notify();
+    await wait();
+    assert.deepEqual(presence.at(-1).golf_selection.groups[0].faces, []);
+    assert.equal(presence.at(-1).golf_selection.groups[0].references.length, 1);
+    ui.dispose();
+  }));
+
+test('a colour change cannot restore a face invalidated by its fingerprint', async () =>
+  scope(async (s) => {
+    const { presence } = artifact();
+    const part = s.instance('plate');
+    (part as any).path = '/plate';
+    let fingerprint = 'before';
+    (s.presenter as any).identify = () => ({ artifact: 'plate', fingerprint });
+    (s.presenter as any).current = () => fingerprint;
+    const ui = shareSelection(s);
+    s.viewer.select({ instance: part, ids: ['Face(1v1)'] });
+    await wait();
+    fingerprint = 'after';
+    s.viewer.emit('change');
+    s.viewer.groups = [{ colour: 'orange', selection: s.viewer.selection }];
+    s.viewer.emit('selectionchange');
+    await wait();
+    assert.deepEqual(presence.at(-1), { golf_selection: null });
+    (s.viewer as any).group = 'orange';
+    (s.viewer as any).models = [s.model];
+    (s.model as any).traverse = (fn: (item: any) => void) => fn(part);
+    s.viewer.emit('pick', { hits: [{ id: 'Face(1v1)', model: 'version-7', instance: '/plate' }] });
+    s.viewer.emit('selectionchange');
+    await wait();
+    assert.equal(presence.at(-1).golf_selection.groups[0].faces[0].fingerprint, 'after');
+    ui.dispose();
+  }));
+
+test('a fresh Viewer click shares a face after the stale selection was cleared', async () => {
+  const { viewer, renderer } = boxViewer();
+  try {
+    const { presence } = artifact();
+    const model = await viewer.show(golf.Part.cuboid(10, 10, 10), 'plate');
+    // Page-mode golf parts have no definition name; the shared record needs one.
+    (viewer as any).part = (_model: string, name: string) => ({ name });
+    const presenter: any = {
+      model,
+      version: 1,
+      identify: () => ({ artifact: 'plate', fingerprint }),
+      current: () => fingerprint,
+    };
+    let fingerprint = 'before';
+    const feed = setup().feed;
+    const share = shareSelection({ viewer, feed, presenter });
+    viewer.camera.setView('top');
+    viewer.camera.fit();
+    const click = () =>
+      renderer.send({ type: 'click', x: 200, y: 150, clientX: 200, clientY: 150 });
+    click();
+    assert.ok(viewer.selection.length, 'the viewer picked a face');
+    await wait();
+    assert.equal(presence.at(-1).golf_selection.groups[0].faces[0].fingerprint, 'before');
+    fingerprint = 'after';
+    viewer.select(null);
+    await wait();
+    assert.deepEqual(presence.at(-1), { golf_selection: null });
+    click();
+    await wait();
+    assert.equal(presence.at(-1).golf_selection.groups[0].faces[0].fingerprint, 'after');
+    share.dispose();
+  } finally {
+    for (const share of activeShares) share.dispose();
+    activeShares.clear();
+    delete (globalThis as any).claude;
+    viewer.dispose();
+  }
+});
+
+test('a generation change waits for model presentation before sharing references', async () =>
+  scope(async (s) => {
+    const { presence } = artifact();
+    s.viewer.references.list = () => [
+      { kind: 'point', colour: 'blue', name: 'point', at: [1, 2, 3] },
+    ];
+    let notify = () => {};
+    s.viewer.references.onChange = (fn: () => void) => {
+      notify = fn;
+      return () => {};
+    };
+    const ui = shareSelection(s);
+    notify();
+    await wait();
+    s.feed.state.generation = 'g8';
+    s.feed.notify();
+    await wait();
+    assert.deepEqual(presence.at(-1), { golf_selection: null });
+    s.presenter.model = { name: 'version-8', children: [] };
+    s.presenter.version = 8;
+    s.viewer.emit('change');
+    await wait();
+    assert.equal(presence.at(-1).golf_selection.generation, 'g8');
+    ui.dispose();
+  }));
+
+test('all omitted entries still report their count', () => {
+  const s = setup();
+  s.viewer.groups = [
+    { colour: 'orange', selection: [{ instance: s.instance('plate'), ids: ['Face(1v1)'] }] },
+  ];
+  const value = record(s.viewer, s.feed, s.presenter, { entries: 0, bytes: 3072 });
+  assert.deepEqual(value?.groups, []);
+  assert.equal(value?.omitted, 1);
+});
+
+test('a reference keeps coordinates without guessing the model identity', () => {
+  const s = setup();
+  (s.presenter as any).identify = (model: any) => ({ artifact: model.name, fingerprint: 'built' });
+  s.viewer.groups = [
+    {
+      colour: 'orange',
+      selection: [
+        { instance: s.instance('plate', 'plate', { name: 'missing' } as any), ids: ['Face(1v1)'] },
+      ],
+    },
+  ];
+  s.viewer.references.list = () => [
+    {
+      kind: 'plane',
+      colour: 'blue',
+      name: 'plane',
+      model: 'missing',
+      origin: [1, 2, 3],
+      normal: [0, 0, 1],
+    },
+  ];
+  assert.deepEqual(record(s.viewer, s.feed, s.presenter)?.groups[0].references[0], {
+    kind: 'plane',
+    name: 'plane',
+    origin: [1, 2, 3],
+    normal: [0, 0, 1],
+  });
+});
+
+test('a reference drops on when its occurrence disappears but its model remains', () => {
+  const s = setup();
+  (s.viewer as any).models = [s.model];
+  (s.presenter as any).identify = (model: any) => ({ artifact: model.name, fingerprint: 'built' });
+  s.viewer.references.list = () => [
+    {
+      kind: 'point',
+      colour: 'orange',
+      name: 'point',
+      model: 'version-7',
+      at: [1, 2, 3],
+      on: { instance: '/vanished', id: 'Face(12v4)' },
+    },
+  ];
+  assert.deepEqual(record(s.viewer, s.feed, s.presenter)?.groups[0].references[0], {
+    artifact: 'version-7',
+    fingerprint: 'built',
+    kind: 'point',
+    name: 'point',
+    at: [1, 2, 3],
+  });
+});
+
+test('a record with only references is written; copy shows on the artifact host too', async () =>
+  scope(async (s) => {
+    const { presence } = artifact();
+    (s.feed as any).host = 'artifact';
+    s.viewer.references.list = () => [
+      {
+        kind: 'axis',
+        colour: 'blue',
+        name: 'blue axis 1',
+        anchor: [0, 0, 5],
+        direction: [0, 0, 1],
+      },
+    ];
+    let notify = () => {};
+    s.viewer.references.onChange = (fn: () => void) => {
+      notify = fn;
+      return () => {};
+    };
+    const ui = shareSelection(s);
+    notify();
+    await wait();
+    assert.equal(presence.at(-1).golf_selection.groups[0].references[0].name, 'blue axis 1');
+    assert.equal(s.hints[0]?.text, 'Copy selection');
+    assert.equal(s.hints[0]?.highlight, true);
+    ui.dispose();
+  }));
+
+test('a new model version keeps references and drops missing faces', async () =>
+  scope(async (s) => {
+    const { presence } = artifact();
+    const part = s.instance('plate');
+    let notify = () => {};
+    s.viewer.references.list = () => [
+      { kind: 'point', colour: 'orange', name: 'orange point 1', at: [1, 2, 3] },
+    ];
+    s.viewer.references.onChange = (fn: () => void) => {
+      notify = fn;
+      return () => {};
+    };
+    const ui = shareSelection(s);
+    s.viewer.select({ instance: part, ids: ['Face(1v1)'] });
+    notify();
+    s.presenter.model = { name: 'version-8', children: [] };
+    s.presenter.version = 8;
+    s.feed.state.generation = 'g8';
+    s.feed.notify();
+    await wait();
+    assert.deepEqual(presence.at(-1).golf_selection.groups[0].faces, []);
+    assert.equal(presence.at(-1).golf_selection.groups[0].references.length, 1);
+    assert.equal(presence.at(-1).golf_selection.version, 8);
+    assert.equal(presence.at(-1).golf_selection.generation, 'g8');
+    ui.dispose();
+  }));
+
+test('dispose posts a final clear past the rate limit and after an in-flight POST on local and Site', async () => {
+  const original = globalThis.fetch;
+  try {
+    for (const host of ['local', 'site']) {
+      const requests: any[] = [];
+      let release!: () => void;
+      let started!: () => void;
+      const blocked = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const began = new Promise<void>((resolve) => {
+        started = resolve;
+      });
+      (globalThis as any).fetch = async (url: string, options: any) => {
+        requests.push({ url, body: JSON.parse(options.body) });
+        if (requests.length === 1) {
+          started();
+          await blocked;
+        }
+        return { ok: true };
+      };
+      await scope(async (s) => {
+        (s.feed as any).host = host;
+        (s.feed as any).url = (path: string) => `http://localhost/${path}`;
+        (s.feed as any).status = { kind: 'live' };
+        const ui = shareSelection(s);
+        s.viewer.select({ instance: s.instance('plate'), ids: ['Face(1v1)'] });
+        await began;
+        ui.dispose();
+        assert.equal(requests.length, 1, 'the clear waits for the in-flight selection');
+        release();
+        await wait(20);
+        assert.equal(requests.length, 2, 'the clear does not wait for the rate limit');
+        assert.equal(
+          requests.at(-1).url,
+          host === 'local' ? 'http://localhost/event' : '/api/selection',
+        );
+        assert.deepEqual(
+          requests.at(-1).body,
+          host === 'local' ? { action: 'selection', value: null } : null,
+        );
+      });
+    }
+  } finally {
+    (globalThis as any).fetch = original;
+  }
+});
+
+test('an old viewer cannot delete a newer viewer selection while its DB write is delayed', async () =>
+  scope(async (a) => {
+    const { writes } = artifact();
+    const other = setup();
+    const use = (globalThis as any).claude.use;
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    (globalThis as any).claude.use = async (name: string) => {
+      const result = await use(name);
+      if (name !== 'db') return result;
+      return {
+        doc(path: string) {
+          const doc = result.doc(path);
+          return {
+            ...doc,
+            async set(value: any) {
+              await doc.set(value);
+              if (value.golf_selection.groups[0].faces[0].id === 'Face(1v1)') await blocked;
+            },
+          };
+        },
+      };
+    };
+    const first = shareSelection(a);
+    a.viewer.select({ instance: a.instance('plate'), ids: ['Face(1v1)'] });
+    await until(
+      () =>
+        writes.some(
+          ([kind, data]) =>
+            kind === 'set' && data.golf_selection.groups[0].faces[0].id === 'Face(1v1)',
+        ),
+      'old DB write starts',
+    );
+    first.dispose();
+    const second = shareSelection(other);
+    other.viewer.select({ instance: other.instance('plate'), ids: ['Face(2v1)'] });
+    release();
+    await until(
+      () =>
+        writes.some(
+          ([kind, data]) =>
+            kind === 'set' && data.golf_selection.groups[0].faces[0].id === 'Face(2v1)',
+        ),
+      'new DB write',
+    );
+    assert.deepEqual(writes.at(-1)?.[1]?.golf_selection.groups[0].faces[0].id, 'Face(2v1)');
+    assert.equal(
+      writes.some(([kind]) => kind === 'delete'),
+      false,
+    );
+    second.dispose();
+  }));
+
+test('an old viewer cannot post a null after a newer viewer selection', async () => {
+  const original = globalThis.fetch;
+  try {
+    for (const host of ['local', 'site']) {
+      await scope(async (a) => {
+        const other = setup();
+        const requests: any[] = [];
+        let release!: () => void;
+        const blocked = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        (globalThis as any).fetch = async (_url: string, options: any) => {
+          const body = JSON.parse(options.body);
+          requests.push(body);
+          if (requests.length === 1) await blocked;
+          return { ok: true };
+        };
+        for (const s of [a, other]) {
+          (s.feed as any).host = host;
+          (s.feed as any).status = { kind: 'live' };
+          (s.feed as any).url = (path: string) => `http://localhost/${path}`;
+        }
+        const first = shareSelection(a);
+        a.viewer.select({ instance: a.instance('plate'), ids: ['Face(1v1)'] });
+        await until(() => requests.length === 1, 'old POST starts');
+        first.dispose();
+        const second = shareSelection(other);
+        other.viewer.select({ instance: other.instance('plate'), ids: ['Face(2v1)'] });
+        release();
+        await until(() => requests.length === 2, 'new POST');
+        assert.equal(
+          (host === 'local' ? requests[1].value : requests[1]).groups[0].faces[0].id,
+          'Face(2v1)',
+        );
+        assert.equal(
+          requests.some((body) => body === null || body.value === null),
+          false,
+        );
+        second.dispose();
+      });
+    }
+  } finally {
+    (globalThis as any).fetch = original;
+  }
+});
+
+test('local posts the latest selection and a clear; Site posts only while live', async () => {
+  const original = globalThis.fetch;
+  const requests: Array<{ url: string; body: any }> = [];
+  (globalThis as any).fetch = async (url: string, options: any) => {
+    requests.push({ url, body: JSON.parse(options.body) });
+    return { ok: true };
+  };
+  try {
+    await scope(async (s) => {
+      (s.feed as any).host = 'local';
+      (s.feed as any).url = (path: string) => `http://localhost/${path}`;
+      const ui = shareSelection(s);
+      s.viewer.select({ instance: s.instance('plate'), ids: ['Face(1v1)'] });
+      s.viewer.select({ instance: s.instance('plate'), ids: ['Face(2v1)'] });
+      await wait(300);
+      assert.equal(requests.at(-1)?.url, 'http://localhost/event');
+      assert.equal(requests.at(-1)?.body.value.groups[0].faces[0].id, 'Face(2v1)');
+      ui.clear();
+      await wait(300);
+      assert.deepEqual(requests.at(-1)?.body, { action: 'selection', value: null });
+      ui.dispose();
+    });
+    requests.length = 0;
+    await scope(async (s) => {
+      (s.feed as any).host = 'site';
+      (s.feed as any).url = (path: string) => `https://site.example/${path}`;
+      (s.feed as any).status = { kind: 'not-live' };
+      const ui = shareSelection(s);
+      s.viewer.select({ instance: s.instance('plate'), ids: ['Face(1v1)'] });
+      await wait();
+      assert.equal(requests.length, 0);
+      (s.feed as any).status.kind = 'live';
+      s.viewer.select({ instance: s.instance('plate'), ids: ['Face(2v1)'] });
+      await wait();
+      assert.equal(requests.at(-1)?.url, '/api/selection');
+      assert.equal(requests.at(-1)?.body.groups[0].faces[0].id, 'Face(2v1)');
+      ui.clear();
+      await wait(300);
+      assert.equal(requests.at(-1)?.body, null);
+      ui.dispose();
+    });
+  } finally {
+    (globalThis as any).fetch = original;
+  }
+});
 
 test('entity ids, definition names, groups, models, occurrences and unsupported sources', async () =>
   scope(async (s) => {
@@ -166,18 +1336,18 @@ test('entity ids, definition names, groups, models, occurrences and unsupported 
     );
     await wait();
     const record = presence.at(-1).golf_selection;
+    assert.equal(record.format, 2);
     assert.equal(record.generation, 'g7');
     assert.equal(record.version, 7);
     assert.equal(typeof record.at, 'number');
-    assert.deepEqual(record.selection, [
-      { part: 'bracket', instance: 'bracket_2', id: 'Face(3v1)' },
-      { part: 'bracket', instance: 'bracket_2', id: 'Edge(12v1)' },
-      { part: 'bracket', instance: 'bracket_2', id: 'Vertex(2v1)' },
-      { part: 'bracket', instance: 'bracket_2' },
-      { part: 'bracket' },
-      { part: 'pin' },
+    assert.deepEqual(record.groups, [
+      {
+        colour: 'orange',
+        faces: [{ part: 'bracket', instance: 'bracket_2', id: 'Face(3v1)' }],
+        references: [],
+      },
     ]);
-    assert.equal(record.unsupported, 2);
+    assert.equal(record.unsupported, 6);
     assert.equal(record.omitted, 0);
     ui.dispose();
   }));
@@ -185,13 +1355,14 @@ test('entity ids, definition names, groups, models, occurrences and unsupported 
 test('caps entries and UTF-8 bytes, reports omitted picks', async () =>
   scope(async (s) => {
     const { presence } = artifact();
+    (s.feed as any).host = 'artifact';
     const ui = shareSelection(s);
     await wait();
     const part = s.instance('bracket');
     s.viewer.select({ instance: part, ids: Array.from({ length: 90 }, (_, n) => `Face(${n}v1)`) });
     await wait();
     let value = presence.at(-1).golf_selection;
-    assert.equal(value.selection.length, 64);
+    assert.equal(value.groups[0].faces.length, 64);
     assert.equal(value.omitted, 26);
     s.viewer.select({
       instance: part,
@@ -208,35 +1379,45 @@ test('caps entries and UTF-8 bytes, reports omitted picks', async () =>
 test('presence, owner db, clear and pending writes on version, model, generation and dispose', async () =>
   scope(async (s) => {
     const { presence, writes } = artifact();
+    (s.feed as any).host = 'artifact';
     const ui = shareSelection(s);
     await wait();
     const a = s.instance('bracket');
     s.viewer.select({ instance: a, ids: ['Face(3v1)'] });
-    await wait(170);
-    assert.deepEqual(writes.at(-1)?.[1]?.golf_selection.selection, [
+    await until(
+      () => writes.at(-1)?.[1]?.golf_selection.groups[0].faces?.[0]?.id === 'Face(3v1)',
+      'first DB selection',
+    );
+    assert.deepEqual(writes.at(-1)?.[1]?.golf_selection.groups[0].faces, [
       { part: 'bracket', id: 'Face(3v1)' },
     ]);
     assert.match(s.status.textContent, /included with your next chat message/);
     s.presenter.version = 8;
-    await wait(110);
-    assert.deepEqual(presence.at(-1), { golf_selection: null });
-    assert.deepEqual(writes.at(-1), ['delete']);
+    await until(() => presence.at(-1)?.golf_selection?.version === 8, 'version 8 presence');
+    assert.equal(presence.at(-1).golf_selection.version, 8);
     s.presenter.version = 7;
-    await wait(110);
+    await until(() => presence.at(-1)?.golf_selection?.version === 7, 'version 7 presence');
     s.viewer.select({ instance: a, ids: ['Edge(2v1)'] });
     s.presenter.model = { name: 'replaced' };
-    await wait(110);
-    assert.deepEqual(writes.at(-1), ['delete']);
+    await until(
+      () => writes.at(-1)?.[1]?.golf_selection?.unsupported === 1,
+      'unsupported DB selection',
+    );
+    assert.equal(writes.at(-1)?.[1]?.golf_selection.unsupported, 1);
     s.presenter.model = s.model;
-    await wait(110);
+    s.viewer.emit('change');
     s.viewer.select({ instance: a, ids: ['Face(1v1)'] });
     s.feed.state.generation = 'g8';
     s.feed.notify();
     await wait();
-    assert.deepEqual(writes.at(-1), ['delete']);
+    assert.deepEqual(presence.at(-1), { golf_selection: null });
+    s.presenter.version = 9;
+    s.presenter.model = { name: 'version-9' };
+    s.viewer.emit('change');
+    await wait();
     s.viewer.select({ instance: a, ids: ['Face(2v1)'] });
     ui.dispose();
-    await wait(180);
+    await until(() => writes.at(-1)?.[0] === 'delete', 'final DB delete');
     assert.deepEqual(writes.at(-1), ['delete']);
     assert.deepEqual(presence.at(-1), { golf_selection: null });
   }));
@@ -247,12 +1428,10 @@ test('only owner writes db; button sends label alone only for available_if_opene
     const ui = shareSelection(s);
     await wait();
     s.viewer.select({ instance: s.instance('bracket'), ids: ['Face(3v1)', 'Face(4v1)'] });
-    await wait(170);
+    await until(() => s.hints.length === 1, 'selection hint');
     assert.deepEqual(writes, []);
-    assert.equal(s.button.hidden, false);
-    s.button.click();
-    await wait();
-    assert.deepEqual(sends, [{ label: '2 faces on bracket' }]);
+    assert.equal(s.hints[0]?.text, 'Copy selection');
+    assert.deepEqual(sends, []);
     ui.dispose();
   }));
 
@@ -266,18 +1445,16 @@ test('a second share of one viewer reuses the first and shows it in the new elem
     try {
       await wait();
       s.viewer.select({ instance: s.instance('bracket'), ids: ['Face(3v1)'] });
-      await wait(170);
+      await until(() => sets().length === 1, 'first DB write');
       assert.equal(sets().length, 1, 'the share without elements writes the record');
       const second = shareSelection(s);
       assert.equal(second, first, 'the same share comes back');
       await wait();
       assert.match(s.status.textContent, /1 face on bracket/);
-      assert.equal(s.button.hidden, false);
-      s.button.click();
-      await wait();
-      assert.deepEqual(sends, [{ label: '1 face on bracket' }]);
+      assert.equal(s.hints.length, 1);
+      assert.deepEqual(sends, []);
       s.viewer.select({ instance: s.instance('bracket'), ids: ['Face(4v1)'] });
-      await wait(170);
+      await until(() => sets().length === 2, 'second DB write');
       assert.equal(sets().length, 2, 'one writer: one write for each change');
       first.dispose();
       await wait(20);
@@ -298,7 +1475,7 @@ test('no send button beside a chat; failed presence reports not shared', async (
     await wait();
     s.viewer.select({ instance: s.instance('bracket'), ids: ['Face(3v1)'] });
     await wait();
-    assert.equal(s.button.hidden, true);
+    assert.equal(s.hints.length, 1);
     platform.failPresence(true);
     s.viewer.select({ instance: s.instance('bracket'), ids: ['Face(4v1)'] });
     await wait();
@@ -306,18 +1483,37 @@ test('no send button beside a chat; failed presence reports not shared', async (
     ui.dispose();
   }));
 
-test('unsupported-only picks stay off presence; failed loads clear the saved selection', async () =>
+test('unsupported edges, vertices, nodes and models make a nonempty format 2 record', () => {
+  const s = setup();
+  const part = s.instance('plate');
+  s.viewer.select({ instance: part, ids: ['Edge(1v1)', 'Vertex(2v1)'] }, part, s.model);
+  const value = record(s.viewer, s.feed, s.presenter);
+  assert.equal(value?.format, 2);
+  assert.deepEqual(value?.groups, []);
+  assert.equal(value?.unsupported, 4);
+  s.viewer.select();
+  assert.equal(record(s.viewer, s.feed, s.presenter), null);
+});
+
+test('unsupported-only picks produce a format 2 record; failed loads clear the saved selection', async () =>
   scope(async (s) => {
     const { presence, writes } = artifact();
     const ui = shareSelection(s);
     await wait();
     s.viewer.select(s.instance('simulation', 'simulation', { name: 'playback' } as any));
+    const unsupported = record(s.viewer, s.feed, s.presenter);
+    assert.equal(unsupported?.format, 2);
+    assert.deepEqual(unsupported?.groups, []);
+    assert.equal(unsupported?.unsupported, 1);
     await wait();
-    assert.deepEqual(presence.at(-1), { golf_selection: null });
+    // Each record is stamped when it is made, so compare everything but the time.
+    const { at: _shared, ...shared } = presence.at(-1).golf_selection;
+    const { at: _made, ...made } = unsupported ?? {};
+    assert.deepEqual(shared, made);
     assert.match(s.status.textContent, /1 unsupported/);
     s.viewer.select({ instance: s.instance('bracket'), ids: ['Face(1v1)'] });
     s.viewer.emit('error');
-    await wait(180);
+    await until(() => writes.at(-1)?.[0] === 'delete', 'error clears DB');
     assert.deepEqual(presence.at(-1), { golf_selection: null });
     assert.deepEqual(writes.at(-1), ['delete']);
     ui.dispose();
@@ -369,8 +1565,7 @@ test('clear queues a delete behind an in-flight write, never restores a stale re
     await wait();
     s.viewer.select({ instance: s.instance('bracket'), ids: ['Face(3v1)'] });
     await began;
-    s.presenter.version = 8;
-    await wait(110);
+    ui.clear();
     release();
     await wait();
     assert.deepEqual(
@@ -394,7 +1589,7 @@ test('presence serializes picks and sends a final clear after a delayed write', 
         ? {
             async presence(data: any) {
               calls.push(data);
-              if (data.golf_selection?.selection[0]?.id === 'Face(1v1)') await blocked;
+              if (data.golf_selection?.groups[0]?.faces[0]?.id === 'Face(1v1)') await blocked;
             },
             async canSendToClaudeSession() {
               return 'available';
@@ -414,17 +1609,17 @@ test('presence serializes picks and sends a final clear after a delayed write', 
     s.viewer.select({ instance: s.instance('bracket'), ids: ['Face(2v1)'] });
     await wait();
     assert.equal(
-      calls.some((call) => call.golf_selection?.selection[0]?.id === 'Face(2v1)'),
+      calls.some((call) => call.golf_selection?.groups[0]?.faces[0]?.id === 'Face(2v1)'),
       false,
     );
     s.presenter.version = 8;
-    await wait(110);
+    s.viewer.emit('change');
     ui.dispose();
     release();
     await wait();
     assert.deepEqual(calls.at(-1), { golf_selection: null });
     assert.equal(
-      calls.some((call) => call.golf_selection?.selection[0]?.id === 'Face(2v1)'),
+      calls.some((call) => call.golf_selection?.groups[0]?.faces[0]?.id === 'Face(2v1)'),
       false,
     );
     assert.equal(writes.length, 0);
@@ -466,9 +1661,24 @@ test('owner db clears after early close even when room or send availability stal
   }
 });
 
-test('off-artifact copies a single pasteable line, never posts to a server', async () =>
+test('off-artifact copies readable lines and the full record, never posts to a server', async () =>
   scope(async (s) => {
     const old = (globalThis as any).navigator;
+    const oldDoc = (globalThis as any).document;
+    const oldWindow = (globalThis as any).window;
+    let onKey: (event: any) => void = () => {};
+    (globalThis as any).document = {
+      activeElement: null,
+      addEventListener(_type: string, fn: (event: any) => void) {
+        onKey = fn;
+      },
+      removeEventListener() {
+        onKey = () => {};
+      },
+    };
+    (globalThis as any).window = { getSelection: () => ({ isCollapsed: true }) };
+    const pressCopy = (target: any = null) =>
+      onKey({ key: 'c', ctrlKey: true, target, preventDefault() {} });
     const copied: string[] = [];
     Object.defineProperty(globalThis, 'navigator', {
       configurable: true,
@@ -482,18 +1692,114 @@ test('off-artifact copies a single pasteable line, never posts to a server', asy
     });
     try {
       const ui = shareSelection(s);
+      pressCopy();
+      assert.equal(copied.length, 0, 'no selection leaves the browser copy shortcut intact');
       s.viewer.select(
         { instance: s.instance('bracket', 'bracket_2'), ids: ['Face(2v1)'] },
         { instance: s.instance('bracket'), ids: ['Face(2v1)'] },
       );
-      s.button.click();
+      pressCopy({ closest: () => ({ tagName: 'INPUT' }) });
+      assert.equal(copied.length, 0, 'text input retains its copy shortcut');
+      (globalThis as any).window.getSelection = () => ({ isCollapsed: false });
+      pressCopy();
+      assert.equal(copied.length, 0, 'selected page text retains its copy shortcut');
+      (globalThis as any).window.getSelection = () => ({ isCollapsed: true });
+      pressCopy();
       await wait();
-      assert.deepEqual(copied, [
-        'golf selection g7 v7: bracket_2 (bracket) Face(2v1), bracket Face(2v1)',
-      ]);
+      assert.equal(copied.length, 1);
+      const [summary, json] = copied[0].split('\n');
+      assert.equal(summary, 'orange: bracket_2 Face(2v1), bracket Face(2v1)');
+      assert.deepEqual(
+        JSON.parse(json).golf_selection.groups[0].faces.map((face: any) => face.id),
+        ['Face(2v1)', 'Face(2v1)'],
+      );
       assert.match(s.status.textContent, /copy and paste into chat/);
       ui.dispose();
     } finally {
       Object.defineProperty(globalThis, 'navigator', { configurable: true, value: old });
+      (globalThis as any).document = oldDoc;
+      (globalThis as any).window = oldWindow;
+    }
+  }));
+
+test('chat attachments omit oversized records and fall back to clipboard for oversized summaries', () => {
+  const base = { format: 2, generation: 'g7', version: 7, at: 1, omitted: 0, unsupported: 0 };
+  const largeRecord = {
+    ...base,
+    groups: [
+      {
+        colour: 'orange',
+        faces: [{ part: 'plate', id: 'Face(1v1)', fingerprint: 'x'.repeat(4100) }],
+        references: [],
+      },
+    ],
+  };
+  assert.deepEqual(selectionAttachment(largeRecord, 'plate'), {
+    label: 'plate',
+    selection: 'orange: plate Face(1v1)',
+  });
+  const largeSummary = {
+    ...base,
+    groups: [
+      {
+        colour: 'orange',
+        faces: [{ part: 'plate', id: `Face(${'x'.repeat(4100)})` }],
+        references: [],
+      },
+    ],
+  };
+  assert.equal(selectionAttachment(largeSummary, 'plate'), undefined);
+});
+
+test('beside a conversation, the copy key stages the selection as one chat attachment', async () =>
+  scope(async (s) => {
+    const fake = artifact(true, 'available');
+    const oldDoc = (globalThis as any).document;
+    const oldWindow = (globalThis as any).window;
+    const old = (globalThis as any).navigator;
+    let onKey: (event: any) => void = () => {};
+    (globalThis as any).document = {
+      activeElement: null,
+      addEventListener(_type: string, fn: (event: any) => void) {
+        onKey = fn;
+      },
+      removeEventListener() {},
+    };
+    (globalThis as any).window = { getSelection: () => ({ isCollapsed: true }) };
+    const copied: string[] = [];
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {
+        clipboard: {
+          async writeText(line: string) {
+            copied.push(line);
+          },
+        },
+      },
+    });
+    try {
+      const ui = shareSelection({ feed: s.feed, viewer: s.viewer, presenter: s.presenter });
+      await until(() => fake.sends.length === 0, 'room setup');
+      s.viewer.select({ instance: s.instance('bracket'), ids: ['Face(2v1)'] });
+      await until(() => s.hints.length === 1, 'selection hint');
+      await wait();
+      onKey({ key: 'c', ctrlKey: true, target: null, preventDefault() {} });
+      await until(() => fake.sends.length === 1, 'chat attachment without status');
+      assert.equal(copied.length, 0, 'nothing goes to the clipboard');
+      const sent = fake.sends.at(-1);
+      assert.equal(sent.label, '1 face on bracket');
+      assert.equal(sent.selection, 'orange: bracket Face(2v1)');
+      assert.deepEqual(
+        sent.golf_selection.groups[0].faces.map((face: any) => face.id),
+        ['Face(2v1)'],
+      );
+      assert.equal(s.status.textContent, '', 'no status element was supplied');
+      assert.equal(shareSelection(s), ui);
+      await until(() => s.status.textContent.includes('added to your chat'), 'status after reuse');
+      ui.dispose();
+    } finally {
+      Object.defineProperty(globalThis, 'navigator', { configurable: true, value: old });
+      (globalThis as any).document = oldDoc;
+      (globalThis as any).window = oldWindow;
     }
   }));

@@ -809,6 +809,10 @@ impl<'a> Install<'a> {
             ("db/schema.ts", template::DB_SCHEMA_TS),
             ("app/api/_golf/auth.ts", template::API_AUTH_TS),
             ("app/api/events/route.ts", template::API_EVENTS_ROUTE_TS),
+            (
+                "app/api/selection/route.ts",
+                template::API_SELECTION_ROUTE_TS,
+            ),
             ("app/api/blobs/[id]/route.ts", template::API_BLOBS_ROUTE_TS),
         ] {
             self.owned(Path::new(rel), content.as_bytes().to_vec())?;
@@ -869,6 +873,30 @@ impl<'a> Install<'a> {
         self.owned(
             &Path::new("drizzle").join(format!("{tag}.sql")),
             template::MIGRATION_SQL.as_bytes().to_vec(),
+        )?;
+        let entries = meta["entries"]
+            .as_array_mut()
+            .ok_or_else(|| conflict(&self.checkout.join(journal)))?;
+        let selection_tag = if let Some(tag) = entries.iter().find_map(|entry| {
+            let tag = entry["tag"].as_str()?;
+            let idx = entry["idx"].as_u64()?;
+            (tag == format!("{idx:04}_golf_selection")).then_some(tag.to_owned())
+        }) {
+            tag
+        } else {
+            let idx = entries
+                .iter()
+                .filter_map(|e| e["idx"].as_u64())
+                .max()
+                .map_or(0, |i| i + 1);
+            let tag = format!("{idx:04}_golf_selection");
+            entries.push(json!({"idx":idx,"version":"6","when":crate::project::now()*1000,"tag":tag,"breakpoints":true}));
+            self.files.insert(journal.to_owned(), json_bytes(&meta)?);
+            tag
+        };
+        self.owned(
+            &Path::new("drizzle").join(format!("{selection_tag}.sql")),
+            template::SELECTION_MIGRATION_SQL.as_bytes().to_vec(),
         )?;
         Ok(self
             .files
@@ -1862,6 +1890,8 @@ mod tests {
         // Worker routes, Drizzle schema/migration, and cloudflare-env.d.ts exist.
         assert!(checkout.join("db/schema.ts").is_file());
         assert!(checkout.join("app/api/events/route.ts").is_file());
+        assert!(checkout.join("app/api/selection/route.ts").is_file());
+        assert!(checkout.join("drizzle/0001_golf_selection.sql").is_file());
         assert!(checkout.join("app/api/blobs/[id]/route.ts").is_file());
         assert!(checkout.join("drizzle/0000_golf_events.sql").is_file());
         assert!(
@@ -1903,13 +1933,27 @@ mod tests {
         );
         assert!(checkout.join("public/state.json").is_file());
 
+        // An existing checkout with only the events migration receives the new table.
+        let journal_path = checkout.join("drizzle/meta/_journal.json");
+        let mut older: Value = serde_json::from_slice(&fs::read(&journal_path).expect("journal"))
+            .expect("old journal");
+        older["entries"].as_array_mut().expect("entries").pop();
+        fs::write(
+            &journal_path,
+            json_bytes(&older).expect("old journal bytes"),
+        )
+        .expect("restore old journal");
+        fs::remove_file(checkout.join("drizzle/0001_golf_selection.sql"))
+            .expect("remove selection migration");
+        init_checkout(&project, &checkout, &runtime, true, false, false).expect("upgrade Site");
+        assert!(checkout.join("drizzle/0001_golf_selection.sql").is_file());
         // Re-running init is idempotent (no duplicate Drizzle journal entry).
         init_checkout(&project, &checkout, &runtime, true, false, false).expect("re-init");
         let journal: Value = serde_json::from_str(
             &fs::read_to_string(checkout.join("drizzle/meta/_journal.json")).expect("journal"),
         )
         .expect("json");
-        assert_eq!(journal["entries"].as_array().map(Vec::len), Some(1));
+        assert_eq!(journal["entries"].as_array().map(Vec::len), Some(2));
 
         fs::write(checkout.join("db/schema.ts"), "custom schema").expect("edit schema");
         let before = fs::read(checkout.join("public/index.html")).expect("before");

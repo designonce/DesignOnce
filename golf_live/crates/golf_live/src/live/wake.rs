@@ -606,6 +606,10 @@ enum Request {
     Status {
         session: Option<Session>,
     },
+    Selection {
+        session: Option<Session>,
+        mark: bool,
+    },
     Message {
         session: Option<Session>,
         arguments: Value,
@@ -720,6 +724,40 @@ impl Live {
                 Ok(self.status(None))
             }
             Request::Status { session } => Ok(self.status(session.as_ref())),
+            Request::Selection { session, mark } => {
+                let mut state = self.state();
+                let revision = state.selection_revision;
+                let fresh = state.selection.as_ref().is_none_or(|record| {
+                    record["generation"].as_str() == Some(self.generation.as_str())
+                });
+                let changed = if mark {
+                    fresh
+                        && revision != 0
+                        && session.as_ref().is_some_and(|session| {
+                            state
+                                .selection_delivered
+                                .insert((session.harness.clone(), session.id.clone()), revision)
+                                != Some(revision)
+                        })
+                } else {
+                    true
+                };
+                let local = if changed {
+                    state.selection.clone()
+                } else {
+                    None
+                };
+                let local_at = state.selection_at;
+                drop(state);
+                if mark {
+                    return Ok(json!({"golf_selection": local, "changed": changed}));
+                }
+                match self.site_push.get_selection()? {
+                    Some((value, at)) => Ok(json!({"golf_selection": local,
+                        "local_at": local_at, "site_selection": value, "site_at": at})),
+                    None => Ok(json!({"golf_selection": local, "local_at": local_at})),
+                }
+            }
             Request::Message { session, arguments } => {
                 self.message_or_close(session.as_ref(), "live_message", arguments)
             }
@@ -1407,6 +1445,192 @@ mod tests {
 
     fn session(id: &str) -> Value {
         json!({"harness": "claude-code", "id": id})
+    }
+
+    #[test]
+    fn selection_action_stores_the_latest_value_for_each_session() {
+        let page = Page::new("selection", false);
+        let first = json!({"format":2,"generation":page.live.generation,"groups":[{"colour":"orange","faces":[]}]});
+        page.live
+            .browser(json!({"action": "selection", "value": first}))
+            .expect("store selection");
+        let request =
+            |id, mark| json!({"request": "selection", "session": session(id), "mark": mark});
+        assert_eq!(
+            page.request(request("a", true)).expect("first delivery"),
+            json!({"golf_selection": first, "changed": true})
+        );
+        assert_eq!(
+            page.request(request("a", true)).expect("already delivered"),
+            json!({"golf_selection": null, "changed": false})
+        );
+        assert_eq!(
+            page.request(request("b", true)).expect("other session"),
+            json!({"golf_selection": first, "changed": true})
+        );
+        let next = json!({"format": 2, "generation":page.live.generation,"groups": []});
+        page.live
+            .browser(json!({"action": "selection", "value": next}))
+            .expect("replace selection");
+        assert_eq!(
+            page.request(request("a", true)).expect("changed selection"),
+            json!({"golf_selection": next, "changed": true})
+        );
+        assert_eq!(
+            page.request(request("a", false)).expect("CLI reads latest"),
+            json!({"golf_selection": next, "local_at": page.live.state().selection_at})
+        );
+        page.live
+            .browser(json!({"action": "selection", "value": null}))
+            .expect("clear selection");
+        assert_eq!(
+            page.request(request("a", true)).expect("deliver clear"),
+            json!({"golf_selection": null, "changed": true})
+        );
+        assert_eq!(
+            page.request(request("a", true))
+                .expect("clear delivered once"),
+            json!({"golf_selection": null, "changed": false})
+        );
+        assert_eq!(
+            page.request(request("a", false))
+                .expect("CLI reads cleared selection"),
+            json!({"golf_selection": null, "local_at": page.live.state().selection_at})
+        );
+    }
+
+    #[test]
+    fn prompt_hook_prints_selection_once_per_change_and_uses_stdin_session() {
+        let page = Page::new("prompt-selection", true);
+        let no_env = |_: &str| None;
+        let input = |id| format!(r#"{{"hook_event_name":"UserPromptSubmit","session_id":"{id}"}}"#);
+        let selection = json!({"format": 2, "generation":page.live.generation, "groups": []});
+        page.live
+            .browser(json!({"action": "selection", "value": selection}))
+            .expect("post selection");
+        let expected = json!({"hookSpecificOutput": {
+            "hookEventName": "UserPromptSubmit",
+            "additionalContext": format!("The user's selection on the golf page (format 2):\n{selection}")
+        }});
+        assert_eq!(
+            claude::prompt_hook(&page.folder, &input("a"), &no_env),
+            Some(expected.clone())
+        );
+        assert_eq!(
+            claude::prompt_hook(&page.folder, &input("a"), &no_env),
+            None
+        );
+        assert_eq!(
+            claude::prompt_hook(&page.folder, &input("b"), &no_env),
+            Some(expected.clone())
+        );
+        page.live
+            .browser(json!({"action": "selection", "value": selection}))
+            .expect("new revision");
+        assert_eq!(
+            claude::prompt_hook(&page.folder, &input("a"), &no_env),
+            Some(expected)
+        );
+        page.live
+            .browser(json!({"action": "selection", "value": null}))
+            .expect("clear");
+        let cleared = json!({"hookSpecificOutput": {
+            "hookEventName": "UserPromptSubmit",
+            "additionalContext": "The user's selection on the golf page was cleared."
+        }});
+        assert_eq!(
+            claude::prompt_hook(&page.folder, &input("a"), &no_env),
+            Some(cleared)
+        );
+        assert_eq!(
+            claude::prompt_hook(&page.folder, &input("a"), &no_env),
+            None
+        );
+        assert_eq!(
+            claude::prompt_hook(
+                &page.folder,
+                r#"{"hook_event_name":"Stop","session_id":"a"}"#,
+                &no_env
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn prompt_hook_prints_nothing_without_a_server() {
+        let page = Page::new("prompt-offline", false);
+        assert_eq!(
+            claude::prompt_hook(
+                &page.folder,
+                r#"{"hook_event_name":"UserPromptSubmit","session_id":"a"}"#,
+                &|_| None
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn live_selection_uses_receipt_time_not_browser_clock() {
+        let page = Page::new("selection-clock", false);
+        let future = u64::MAX - 1;
+        page.live
+            .browser(json!({"action":"selection","value":{
+                "format":2,"generation":page.live.generation,"at":future,"groups":[]
+            }}))
+            .expect("store future browser timestamp");
+        assert_ne!(page.live.state().selection_at, future);
+        page.live
+            .browser(json!({"action":"selection","value":null}))
+            .expect("clear");
+        assert_ne!(page.live.state().selection_at, future);
+    }
+
+    #[test]
+    fn stale_generation_is_not_stored_or_marked_delivered() {
+        let page = Page::new("selection-stale", false);
+        let stale = json!({"format":2,"generation":"old","groups":[]});
+        assert_eq!(
+            page.live
+                .browser(json!({"action":"selection","value":stale}))
+                .expect_err("stale browser selection refused")
+                .to_string(),
+            "selection generation does not match the current page"
+        );
+        let current = json!({"format":2,"generation":page.live.generation,"groups":[]});
+        page.live
+            .browser(json!({"action":"selection","value":current}))
+            .expect("current selection");
+        page.live.state().selection = Some(stale);
+        assert_eq!(
+            page.request(json!({"request":"selection","session":session("a"),"mark":true}))
+                .expect("stale record ignored"),
+            json!({"golf_selection":null,"changed":false})
+        );
+        page.live.state().selection = Some(current.clone());
+        assert_eq!(
+            page.request(json!({"request":"selection","session":session("a"),"mark":true}))
+                .expect("fresh record delivered"),
+            json!({"golf_selection":current,"changed":true})
+        );
+    }
+
+    #[test]
+    fn selection_action_refuses_format_1_and_oversized_values() {
+        let page = Page::new("selection-invalid", false);
+        assert_eq!(
+            page.live
+                .browser(json!({"action": "selection", "value": {"format": 1}}))
+                .expect_err("format 1 selection is refused")
+                .to_string(),
+            "golf selection format 1 is no longer read; reload the page"
+        );
+        assert_eq!(
+            page.live
+                .browser(json!({"action": "selection", "value": {"format": 2, "large": "x".repeat(1_048_576)}}))
+                .expect_err("oversized selection is refused")
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
     }
 
     #[test]

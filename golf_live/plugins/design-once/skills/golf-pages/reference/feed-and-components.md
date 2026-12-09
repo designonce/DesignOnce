@@ -63,7 +63,7 @@ selection, dispose its handle **before** the viewer.
 | `viewer.js`                           | `openProjectViewer(stage, feed, options)` displays project models and returns a cleanup function. For an offline bundle, use `loadViewer({stage, message, fallback})`.                                                                                                        |
 | `diff.js`                             | `hasDiff(model)` tests for diff regions. `createDiff({viewer, model, presenter, controls, legend, before, after, prefix})` switches `show(mode)`, where mode is `'changes'`, `'before'` or `'after'`; controls have `data-mode`. Call `dispose()` before replacing the model. |
 | `system-playback.js`                  | `createSystemPlayback({feed, viewer, container, controls?, panels?, onShow?, onHide?, partModels?})` uses the **same** viewer; see below.                                                                                                                                     |
-| `selection.js`                        | `shareSelection({feed, viewer, presenter, status, button})` adds a status line and button to the share `loadViewer` starts; keep it beside `viewer.js`; see below.                                                                                                            |
+| `selection.js`                        | `shareSelection({feed, viewer, presenter, status})` adds a status line and Ctrl+C hint to the share `loadViewer` starts; keep it beside `viewer.js`; see below.                                                                                                               |
 
 For sections, measurements, overlays and offline bundle loading, read
 [Cinema JS API](cinema-api.md). `components/example.js` is an optional **offline** bundle example,
@@ -96,22 +96,54 @@ recordings.
 
 ## Selection sharing
 
-The user clicks a face to select it, Shift-clicks to add or remove faces, or drags a box with the
-left button to select every face fully inside it, hidden faces included. Right drag orbits, middle
-drag pans.
+The user selects faces only. Pointing at a face shows it in a light version of the current group
+colour. Click selects a face. Shift-click adds or removes faces in the current group. A left drag
+selects fully enclosed visible faces by default. Ctrl takes faces the box touches; Alt includes
+hidden faces. Both modes work together. Sections, hidden models and faces styled invisible stay
+excluded. Shift held during a drag adds to the current group. Each key reverses its option until
+released, and the controls hint lists these keys while the box is drawn. Set
+`viewer.inclusiveSelect` or `viewer.xraySelect` from code. Right drag orbits. Middle drag pans.
+Selected face edges use the group colour and a wider line.
 
-The project stage and full page share picks from the displayed saved models. In a Claude artifact,
-`loadViewer` with a `feed` also shares the selection without more code, and `viewer.dispose()` ends
-the share. `components/selection.js` must be beside `components/viewer.js`. A second
-`shareSelection` call for the same viewer adds a status line and button to that share. A viewer made
-with `createViewer` shares nothing until the page calls `shareSelection` for it. A pick names the
-logical artifact, fingerprint, occurrence path and part. A face or edge pick also has an entity ID.
-Two copies of a part can have the same name and ID. Use the occurrence path to distinguish them.
+The groups are orange, green and blue. Orange is the default. After the first selection or
+reference, the dots at the bottom select a group. A ring marks the current group. New selections and
+references use that group.
 
-Claude chat includes `golf_selection` with the next message. In Claude Code, read the owner's
-`golf_context/selection` document. On a Site, the user copies the selection into chat.
+The reference tool is beside theme, hidden edges and measurement on the view-cube wheel. Click
+places a point that can start a chain. Shift-click connects the new point to the last point. A plain
+click starts a new chain without a line. Ctrl snaps to an edge or vertex. On macOS, Cmd also snaps.
+Alt-click places a surface-normal axis. Alt-Shift-click places a plane normal to the surface. The
+cursor previews the point or datum. Escape ends a chain. Axis and plane gizmos change their
+direction or position. Badges under the cube count each group and reference kind. Their X removes
+that kind and group. The faint bottom-left hint lists the current controls. A badge uses a colored
+edge instead of a color name. The badges hide while the inspection panel is open. The measure and
+reference tools turn each other off. Measurement keeps the selection for sharing but hides its model
+colors and hover. Clicks and box drags do not select while measuring. The hint lists the measure
+actions.
 
-For a geometry request, match each pick's artifact and fingerprint against `golf context` and check
-the page generation when available. Check `omitted` and `unsupported` before editing. If a selected
-model has changed, ask for a fresh pick. Rebuilding a different model preserves the selection on an
-unchanged model.
+The project stage and full page write
+`{ "golf_selection": { "format": 2, "generation": "…", "groups": [ … ], "omitted": 0, "unsupported": 0 } }`.
+Each group has `colour`, `faces` and `references`. Faces include `part` and `id`. Project faces also
+include `artifact`, `fingerprint` and `occurrence`. References have model-space coordinates, a kind
+and a name. The `on` field identifies a face or edge and its instance when known. When there is a
+selection or reference, the highlighted Copy selection hint shows Ctrl+C (Cmd+C on macOS). In an
+artifact open beside a conversation, the shortcut adds the selection to the chat box as one
+attachment: its readable lines, and the JSON record when it fits in 4 KiB. Elsewhere it copies the
+readable lines followed by the complete JSON record. The page refuses format 1 and asks for a
+reload.
+
+`components/selection.js` must be beside `components/viewer.js`. A viewer made with `createViewer`
+shares nothing until the page calls `shareSelection`. A second `shareSelection` call adds a status
+line. A pick names the logical artifact, fingerprint, occurrence path and part. Two copies can have
+the same name and ID. Use the occurrence path to distinguish them.
+
+| Host                      | Delivery                                                                                                                        |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| Claude artifact           | The artifact store at `golf_context/selection` and presence hold `{ golf_selection: ... }`.                                     |
+| Claude Code live page     | The page posts the record. The installed `UserPromptSubmit` hook adds a changed record to the next prompt.                      |
+| Codex or a fallback agent | Run `golf live selection` when the user refers to the page or its geometry.                                                     |
+| Site                      | The page posts to its Worker. `golf live selection` reads it through `golf live site-connect`. Static snapshots have copy only. |
+
+For a geometry request, match each pick's artifact and fingerprint against `golf context`. Check the
+page generation, `omitted` and `unsupported` before editing. If a selected model changed, ask for a
+fresh selection.

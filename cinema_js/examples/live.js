@@ -1673,7 +1673,6 @@ function resetArtifactGeneration() {
       viewer,
       presenter,
       status: document.querySelector('#selection-status'),
-      button: document.querySelector('#selection-button'),
     });
   }
   state = { threads: [], events: [], current_version: null, progress_id: 0, agent: null };
@@ -1763,7 +1762,6 @@ async function displayProject() {
         viewer,
         presenter: identity,
         status: document.querySelector('#selection-status'),
-        button: document.querySelector('#selection-button'),
       });
     },
     presented(catalog, visible, findModel) {
@@ -1812,7 +1810,7 @@ async function loop() {
   ) {
     await displayProject();
   }
-  if (isHosted && viewer && !projectMode) {
+  if (viewer && !projectMode) {
     const controls = document.querySelector('#selection-controls');
     controls.hidden = false;
     sharedSelection = shareSelection({
@@ -1820,7 +1818,6 @@ async function loop() {
       viewer,
       presenter,
       status: document.querySelector('#selection-status'),
-      button: document.querySelector('#selection-button'),
     });
   }
   const update = (source, change) => {

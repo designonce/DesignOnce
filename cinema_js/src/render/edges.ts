@@ -125,6 +125,17 @@ export class EdgeLayer {
     return layer;
   }
 
+  /** A layer without these edges and their points. Used only for instances with highlights. */
+  excluding(ids: ReadonlySet<string>): EdgeLayer {
+    const layer = new EdgeLayer();
+    for (const [id, line] of this.lines) {
+      if (!ids.has(id)) layer.lines.set(id, line);
+    }
+    layer.points = this.points?.filter((point) => !ids.has(point.id));
+    layer.write();
+    return layer;
+  }
+
   /** Draws these loose segments, start and end points in turn, in place of any lines. */
   setSegments(starts: Float32Array, ends: Float32Array): void {
     this.lines.clear();

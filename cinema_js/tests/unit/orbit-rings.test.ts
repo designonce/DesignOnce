@@ -5,8 +5,32 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { OrthographicCamera, type Scene, type WebGLRenderer } from 'three';
+import {
+  GreaterDepth,
+  LessEqualDepth,
+  OrthographicCamera,
+  type Scene,
+  type WebGLRenderer,
+} from 'three';
+import { COVERED_OPACITY, depthRings } from '../../src/render/depth-rings.ts';
 import { OrbitRings } from '../../src/render/orbit-rings.ts';
+
+test('full rings share depth-tested solid and faint passes', () => {
+  const { rings, geometry, materials } = depthRings([0xff0000, 0x00ff00, 0x0000ff], 0.05);
+  assert.equal(rings.length, 6);
+  for (let i = 0; i < 6; i += 2) {
+    assert.equal(rings[i].geometry, geometry);
+    assert.equal(rings[i + 1].geometry, geometry);
+    assert.equal(rings[i].userData.axis, ['X', 'Y', 'Z'][i / 2]);
+    assert.equal(materials[i].depthFunc, LessEqualDepth);
+    assert.equal(materials[i + 1].depthFunc, GreaterDepth);
+    assert.equal(materials[i + 1].opacity, COVERED_OPACITY);
+    assert.equal(materials[i].depthWrite, false);
+    assert.equal(materials[i + 1].depthWrite, false);
+  }
+  geometry.dispose();
+  for (const material of materials) material.dispose();
+});
 
 test('the rings grow over 150 ms, then shrink about the last pivot', (t) => {
   let clock = 1000;

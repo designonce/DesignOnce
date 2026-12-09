@@ -567,6 +567,16 @@ export class Sections {
     }
   }
 
+  /** Opaque caps and the stencil surfaces that limit them to closed bodies. */
+  idOccluders(): Mesh[] {
+    return this.parts.filter(
+      (part): part is Mesh =>
+        part instanceof Mesh &&
+        part.visible &&
+        (part.name === 'section stencil' || part.name === 'section cap'),
+    );
+  }
+
   /** The outline meshes, with their widths in CSS pixels: the scene sets their resolution. */
   outlineMeshes(): Array<{ mesh: Mesh<InstancedBufferGeometry, ShaderMaterial>; width: number }> {
     return this.outlines.map(({ index, mesh }) => ({

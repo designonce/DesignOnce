@@ -14,6 +14,7 @@ import { look } from '../core/look.ts';
 import { moved } from '../core/move.ts';
 import { schemeAction } from '../core/navigation.ts';
 import { checkOptions, defaultOptions, type ViewerOptions } from '../core/options.ts';
+import { SELECTION_KEYS } from '../core/placement-keys.ts';
 import { project } from '../core/projection.ts';
 import type { Shape } from '../core/shapes.ts';
 import { StyleTable } from '../core/style.ts';
@@ -31,6 +32,8 @@ import type { BodyChanges } from '../kernel/mesh.ts';
 import type { RequestKind } from '../kernel/protocol.ts';
 import { locationMatrix, type TreeNodeData } from '../kernel/tree.ts';
 import { kernelDir } from '../kernel/wasm-loader.ts';
+import type { BoxFace, ScreenBox } from '../render/pick.ts';
+import type { ReferenceGizmo } from '../render/reference-gizmos.ts';
 import { replayOwned } from '../transfer/ownership.ts';
 import {
   idText,
@@ -41,6 +44,7 @@ import {
   readTransfer,
   type TransferModel,
 } from '../transfer/read.ts';
+import type { Hint, HintOptions } from '../ui/controls-hint.ts';
 import { Annotation, type AnnotationOptions } from './annotation.ts';
 import {
   type ArcDatum,
@@ -58,6 +62,7 @@ import {
   type ViewerEventName,
 } from './events.ts';
 import { pageGolf, usePageGolfBase } from './golf.ts';
+import { GROUP_COLOURS, type GroupColour, groupHex } from './groups.ts';
 import { checkKeyframes, type Keyframe, sampleKeyframes } from './keyframes.ts';
 import { type LinkOptions, link, unlinkViewer } from './link.ts';
 import {
@@ -72,6 +77,9 @@ import {
 } from './model.ts';
 import { type Navigation, PageNavigation, reducedMotion } from './navigation.ts';
 import type { CubeActions, EdgeGroup, Hit, InstanceStyle, PortInput, RenderPort } from './port.ts';
+import { referenceSize } from './reference-size.ts';
+import { ReferenceTool } from './reference-tool.ts';
+import { References } from './references.ts';
 import { Section, type SectionHost, type SectionOptions } from './section.ts';
 import { endSession, type Session, type SessionEvent, sessionFor } from './session.ts';
 import { type Feature, fetchSidecars, isObj, readSource } from './sources.ts';
@@ -126,6 +134,24 @@ export interface Viewer extends ViewerOptions {
 // biome-ignore lint/suspicious/noUnsafeDeclarationMerging: the interface gives the types of the option properties, which the loop at the end of this file defines on the prototype.
 export class Viewer implements ModelHost, SectionHost {
   readonly camera: Camera;
+  readonly references = new References();
+  readonly referenceTool: ReferenceTool;
+  /** The view-cube inspection tool. */
+  get measureTool(): { on: boolean } {
+    const port = this.port;
+    return {
+      get on() {
+        return port.isMeasureActive?.() ?? false;
+      },
+      set on(value: boolean) {
+        port.setMeasureActive?.(value);
+      },
+    };
+  }
+  private readonly stopReferenceUi: () => void;
+  private activeReference: string | null = null;
+  private lastPlacedReference: string | null = null;
+  private readonly stopReferences: () => void;
   readonly styles = new StyleTable();
   readonly colorNames = CSS_COLORS;
   private options: ViewerOptions;
@@ -160,6 +186,75 @@ export class Viewer implements ModelHost, SectionHost {
   private readonly sectionList: Section[] = [];
   /** What is selected, in the order it was selected. */
   private selected: SelectionItem[] = [];
+  private currentGroup: GroupColour = 'orange';
+  private hoveredFace: SelectionItem | null = null;
+  private hoverPosition: { x: number; y: number } | null = null;
+  private hoverFrame = false;
+  private boxFrame = false;
+  private readonly pressed = new Set<number>();
+  /** The face under an idle pointer in the select scheme. */
+  get hovered(): SelectionItem | null {
+    return this.hoveredFace;
+  }
+
+  private showHover(face: SelectionItem | null): void {
+    if (
+      face &&
+      this.hoveredFace &&
+      sameItem(face, this.hoveredFace) &&
+      face.group === this.hoveredFace.group
+    )
+      return;
+    if (!face && !this.hoveredFace) return;
+    this.hoveredFace = face;
+    this.port.setHover(
+      face?.entity ? { model: face.model, path: face.path, faceId: face.entity } : null,
+      groupHex(this.group),
+    );
+  }
+
+  private hoverMove(input: Extract<PortInput, { id: number }>): void {
+    const active =
+      this.options.scheme === 'select' &&
+      !this.referenceTool.on &&
+      !this.measureTool.on &&
+      !this.port.referenceGizmoBusy?.() &&
+      input.device === 'mouse' &&
+      input.button === -1 &&
+      !this.pressed.size &&
+      !this.boxDrag;
+    if (!active) this.showHover(null);
+    if (!active && !this.events.has('hover')) {
+      this.hoverPosition = null;
+      return;
+    }
+    this.hoverPosition = { x: input.x, y: input.y };
+    if (this.hoverFrame) return;
+    this.hoverFrame = true;
+    this.port.animate(() => {
+      this.hoverFrame = false;
+      const position = this.hoverPosition;
+      this.hoverPosition = null;
+      if (!position || this.disposed) return false;
+      const rect = this.port.rect();
+      const hits = this.pickAt({ clientX: rect.left + position.x, clientY: rect.top + position.y });
+      if (this.events.has('hover')) this.events.emit('hover', { hits });
+      if (
+        this.options.scheme === 'select' &&
+        !this.referenceTool.on &&
+        !this.measureTool.on &&
+        !this.port.referenceGizmoBusy?.() &&
+        !this.pressed.size &&
+        !this.boxDrag
+      ) {
+        const hit = hits.find((h) => h.kind === 'face');
+        this.showHover(
+          hit ? { model: hit.model, path: hit.instance, entity: hit.id, group: this.group } : null,
+        );
+      } else this.showHover(null);
+      return false;
+    });
+  }
   /** A left press that may become a selection box: where it started and is now, in CSS pixels. */
   private boxDrag: {
     id: number;
@@ -167,6 +262,7 @@ export class Viewer implements ModelHost, SectionHost {
     end: [number, number];
     add: boolean;
     active: boolean;
+    modifiers: { ctrlKey: boolean; altKey: boolean; metaKey: boolean };
   } | null = null;
   /** Counts the changes that can move the box of everything shown: see `bounds`. */
   private boundsVersion = 0;
@@ -230,12 +326,102 @@ export class Viewer implements ModelHost, SectionHost {
       },
     });
     this.port.setCamera(cameraState(this.camera));
+    this.referenceTool = new ReferenceTool({
+      camera: this.camera,
+      port: this.port,
+      references: this.references,
+      group: () => this.group,
+      bounds: () => this.bounds(),
+      beforePick: () => this.sendStyles(),
+      onChanged: () => this.port.refreshReferenceUi?.(),
+      onEnabled: () => {
+        this.port.setMeasureActive?.(false);
+        this.endBox(false);
+        this.hoverPosition = null;
+        this.showHover(null);
+      },
+    });
+    this.stopReferences = this.references.onChange(() => {
+      const list = this.references.list();
+      if (this.activeReference && !list.some((r) => r.name === this.activeReference))
+        this.activeReference = null;
+      const last = list.at(-1);
+      if (last?.name !== this.lastPlacedReference) {
+        this.lastPlacedReference = last?.name ?? null;
+        if (last?.kind === 'axis' || last?.kind === 'plane') this.activeReference = last.name;
+      }
+      if (this.port.setReferenceCandidates) {
+        const size = referenceSize(this.bounds());
+        this.port.setReferenceCandidates(
+          list.flatMap((r): ReferenceGizmo[] =>
+            r.kind === 'axis'
+              ? [{ name: r.name, kind: r.kind, origin: r.anchor, normal: r.direction, size }]
+              : r.kind === 'plane'
+                ? [{ name: r.name, kind: r.kind, origin: r.origin, normal: r.normal, size }]
+                : [],
+          ),
+        );
+      }
+      this.showReferenceGizmo();
+    });
+    this.port.onReferenceGizmoBusyChange?.(() => {
+      if (this.port.referenceGizmoBusy?.()) {
+        this.hoverPosition = null;
+        this.showHover(null);
+      }
+    });
+    this.port.onReferencePreview?.(
+      (name, origin, normal) => this.referenceTool.previewReference(name, origin, normal),
+      () => this.referenceTool.clearReferencePreview(),
+    );
+    this.port.onReferenceMove?.((name, origin, normal, mode) => {
+      const reference = this.references.list().find((r) => r.name === name);
+      if (reference?.kind === 'axis') {
+        this.references.update(name, { direction: normal });
+      } else if (reference?.kind === 'plane') {
+        const old = reference.origin;
+        const length = Math.hypot(...normal);
+        if (!length) return;
+        const unit = normal.map((v) => v / length) as Vec3;
+        const distance =
+          mode === 'rotate' ? 0 : unit.reduce((sum, v, i) => sum + v * (origin[i] - old[i]), 0);
+        this.references.update(name, {
+          normal: new Vec3(...unit),
+          origin: new Vec3(...old.map((v, i) => v + distance * unit[i])),
+        });
+      }
+      // TransformControls still reports dragging during its mouseUp callback. Sync the proxy
+      // after the callback returns, without publishing another store revision.
+      queueMicrotask(() => this.showReferenceGizmo());
+    });
     this.port.setBackground(this.backgroundColor());
     this.port.setTheme(this.themeName());
     this.port.setViewerControls?.(this.options);
+    this.port.setReferenceUi?.({
+      tool: this.referenceTool,
+      references: this.references,
+      group: () => this.group,
+      choose: (colour) => {
+        this.group = colour;
+      },
+      hasSelection: () => this.selected.length > 0,
+    });
+    this.stopReferenceUi = this.references.onChange(() => this.port.refreshReferenceUi?.());
     this.port.onThemeRequest((theme) => this.set({ theme }));
     this.port.setInspector((faces, options) => this.request('inspectFaces', { faces, options }));
     this.port.setMeasure(this.options.measure);
+    this.port.onMeasureActive?.((on) => {
+      if (on) {
+        this.referenceTool.on = false;
+        // A datum's gizmo would take clicks meant for measuring.
+        this.activeReference = null;
+        this.showReferenceGizmo();
+      }
+      this.endBox(false);
+      this.hoverPosition = null;
+      this.showHover(null);
+      for (const model of new Set(this.selected.map((item) => item.model))) this.restyle(model);
+    });
     this.refreshParts();
     globalThis
       .matchMedia?.('(prefers-color-scheme: dark)')
@@ -253,6 +439,17 @@ export class Viewer implements ModelHost, SectionHost {
       this.layout = new ResizeObserver(() => this.fitWhileUntouched());
       this.layout.observe(element);
     }
+  }
+
+  private showReferenceGizmo(): void {
+    const r = this.references.list().find((ref) => ref.name === this.activeReference);
+    this.port.setReferenceGizmos?.(
+      r?.kind === 'axis'
+        ? [{ name: r.name, kind: r.kind, origin: r.anchor, normal: r.direction }]
+        : r?.kind === 'plane'
+          ? [{ name: r.name, kind: r.kind, origin: r.origin, normal: r.normal }]
+          : [],
+    );
   }
 
   /** The controls, run in TypeScript from the page's input. */
@@ -274,6 +471,10 @@ export class Viewer implements ModelHost, SectionHost {
     const next = checkOptions(options, this.options, false);
     const before = this.options;
     this.options = next;
+    if (next.scheme !== 'select') {
+      this.hoverPosition = null;
+      this.showHover(null);
+    }
     if (next.theme !== before.theme) this.events.emit('themechange', { theme: this.themeName() });
     if (next.background !== before.background || next.theme !== before.theme) {
       this.port.setBackground(this.backgroundColor());
@@ -287,7 +488,13 @@ export class Viewer implements ModelHost, SectionHost {
       for (const model of this.showing) this.restyle(model);
     }
     this.navigation.setControls(next);
+    if (next.xraySelect !== before.xraySelect || next.inclusiveSelect !== before.inclusiveSelect) {
+      this.port.refreshReferenceUi?.();
+      if (this.boxDrag?.active) this.previewBox();
+    }
     if (
+      next.scheme !== before.scheme ||
+      next.selectOnClick !== before.selectOnClick ||
       next.ruler !== before.ruler ||
       next.rulerUnit !== before.rulerUnit ||
       next.grid !== before.grid ||
@@ -304,6 +511,12 @@ export class Viewer implements ModelHost, SectionHost {
   /** The options in effect. */
   get settings(): Readonly<ViewerOptions> {
     return this.options;
+  }
+
+  /** Adds a control hint. Change or remove it through the returned handle. */
+  addHint(options: HintOptions): Hint {
+    this.check();
+    return this.port.addHint?.(options) ?? { set() {}, remove() {} };
   }
 
   // Models.
@@ -811,7 +1024,7 @@ export class Viewer implements ModelHost, SectionHost {
    * Selects models or nodes (every instance in them), instances, or faces, edges and vertices: in place
    * of the selection, or added to it with `{ add: true }`. `null` or `[]` clears it. A pick's hits
    * can be given as they are. Selected instances are outlined, and selected faces and edges drawn,
-   * in the look's highlight colour, over their own styles; captures include it.
+   * in the current group's colour, over their own styles; captures include it.
    */
   select(
     targets: Selectable | readonly Selectable[] | null,
@@ -819,35 +1032,99 @@ export class Viewer implements ModelHost, SectionHost {
   ): void {
     this.check();
     const list = targets === null ? [] : Array.isArray(targets) ? targets : [targets as Selectable];
-    const items = list.flatMap((t) => selectionItems(t as Selectable));
-    const next = options.add ? [...this.selected] : [];
-    for (const item of items) {
-      if (!next.some((i) => sameItem(i, item))) next.push(item);
+    if (list.length === 0) {
+      this.clearSelection();
+      return;
     }
-    this.setSelection(next);
+    const items = list.flatMap((t) => selectionItems(t as Selectable));
+    this.addToGroup(items, options.add ?? false);
+  }
+
+  /** The group used by new selections. */
+  get group(): GroupColour {
+    return this.currentGroup;
+  }
+
+  set group(colour: GroupColour) {
+    if (!GROUP_COLOURS.includes(colour)) throw invalid('group', 'must be orange, green or blue');
+    if (this.currentGroup === colour) return;
+    this.currentGroup = colour;
+    if (this.boxDrag?.active) this.previewBox();
+    if (this.hoveredFace) this.showHover({ ...this.hoveredFace, group: colour });
+    this.events.emit('selectionchange', {
+      selection: this.selection,
+      groups: this.groups,
+      group: colour,
+    });
+    this.port.refreshReferenceUi?.();
+    this.referenceTool.refreshPreview();
+    for (const model of new Set(this.selected.map((item) => item.model))) this.restyle(model);
+  }
+
+  /** The most recent group containing the item, preferring the current group. */
+  groupOf(item: Selectable): GroupColour | undefined {
+    const items = selectionItems(item);
+    const groups = items.map((target) => this.groupFor(target));
+    return groups.includes(this.group) ? this.group : groups.find((colour) => colour !== undefined);
+  }
+
+  /** Nonempty groups, in colour order. */
+  get groups(): Array<{
+    colour: GroupColour;
+    selection: Array<Model | Node | Instance | Selection>;
+  }> {
+    return GROUP_COLOURS.flatMap((colour) => {
+      const selection = this.selected
+        .filter((item) => item.group === colour)
+        .flatMap((item) => this.selectionOf(item));
+      return selection.length ? [{ colour, selection }] : [];
+    });
   }
 
   /** What is selected: instances and nodes, and selections of faces, edges and vertices. */
   get selection(): Array<Model | Node | Instance | Selection> {
-    return this.selected.flatMap((item): Array<Model | Node | Instance | Selection> => {
-      if (!this.showing.has(item.model) && !this.session.models.has(item.model)) return [];
-      if (item.path === '') return [new Model(this, item.model)];
-      try {
-        const node = new Model(this, item.model).node(item.path);
-        if (!item.entity) return [node];
-        if (!(node instanceof Instance)) return [];
-        const kind = item.entity.startsWith('Face')
-          ? 'faces'
-          : item.entity.startsWith('Edge')
-            ? 'edges'
-            : item.entity.startsWith('Mark')
-              ? 'marks'
-              : 'vertices';
-        return [node[kind](item.entity)];
-      } catch {
-        return [];
+    return this.selected.flatMap((item) => this.selectionOf(item));
+  }
+
+  private selectionOf(item: SelectionItem): Array<Model | Node | Instance | Selection> {
+    if (!this.showing.has(item.model) && !this.session.models.has(item.model)) return [];
+    if (item.path === '') return [new Model(this, item.model)];
+    try {
+      const node = new Model(this, item.model).node(item.path);
+      if (!item.entity) return [node];
+      if (!(node instanceof Instance)) return [];
+      const kind = item.entity.startsWith('Face')
+        ? 'faces'
+        : item.entity.startsWith('Edge')
+          ? 'edges'
+          : item.entity.startsWith('Mark')
+            ? 'marks'
+            : 'vertices';
+      return [node[kind](item.entity)];
+    } catch {
+      return [];
+    }
+  }
+
+  private groupFor(
+    item: Pick<SelectionItem, 'model' | 'path' | 'entity'>,
+  ): GroupColour | undefined {
+    const matches = this.selected.filter((selected) => sameItem(selected, item));
+    return (
+      matches.find((selected) => selected.group === this.group)?.group ?? matches.at(-1)?.group
+    );
+  }
+
+  private addToGroup(items: Array<Omit<SelectionItem, 'group'>>, add: boolean): void {
+    const next = add
+      ? [...this.selected]
+      : this.selected.filter((item) => item.group !== this.group);
+    for (const item of items) {
+      if (!next.some((i) => i.group === this.group && sameItem(i, item))) {
+        next.push({ ...item, group: this.group });
       }
-    });
+    }
+    this.setSelection(next);
   }
 
   /** Clears the selection. */
@@ -857,7 +1134,8 @@ export class Viewer implements ModelHost, SectionHost {
 
   private setSelection(next: SelectionItem[]): void {
     const same =
-      next.length === this.selected.length && next.every((i, k) => sameItem(i, this.selected[k]));
+      next.length === this.selected.length &&
+      next.every((i, k) => sameItem(i, this.selected[k]) && i.group === this.selected[k].group);
     if (same) return;
     const models = new Set([...this.selected, ...next].map((i) => i.model));
     this.selected = next;
@@ -865,17 +1143,23 @@ export class Viewer implements ModelHost, SectionHost {
     for (const model of models) {
       if (this.session.models.has(model) || this.showing.has(model)) this.restyle(model);
     }
-    this.events.emit('selectionchange', { selection: this.selection });
+    this.events.emit('selectionchange', {
+      selection: this.selection,
+      groups: this.groups,
+      group: this.group,
+    });
+    this.port.refreshReferenceUi?.();
   }
 
-  /** Whether the instance at `path` is selected, by itself or by a node above it. */
-  private selects(model: string, path: string): boolean {
-    return this.selected.some(
+  /** The group of a selected instance or one of its selected parents. */
+  private outlineGroup(model: string, path: string): GroupColour | undefined {
+    const matches = this.selected.filter(
       (i) =>
         !i.entity &&
         i.model === model &&
         (i.path === '' || i.path === path || path.startsWith(`${i.path}/`)),
     );
+    return matches.find((i) => i.group === this.group)?.group ?? matches.at(-1)?.group;
   }
 
   /** The faces or edges of the instance at `path` that are selected. */
@@ -1111,6 +1395,7 @@ export class Viewer implements ModelHost, SectionHost {
     for (const tour of [...this.tours]) tour.remove();
     unlinkViewer(this);
     this.disposed = true;
+    this.endBox(false);
     this.summaryRegion.dispose();
     this.layout?.disconnect();
     globalThis
@@ -1118,6 +1403,9 @@ export class Viewer implements ModelHost, SectionHost {
       .removeEventListener('change', this.onScheme);
     this.stop();
     this.navigation.dispose();
+    this.stopReferences();
+    this.referenceTool.dispose();
+    this.stopReferenceUi();
     this.port.dispose();
     endSession(this.session);
   }
@@ -1270,7 +1558,9 @@ export class Viewer implements ModelHost, SectionHost {
           }
         }
         const s = this.styles.resolve({ model, path: node.path });
-        const selectedFaces = this.selectedEntities(model, node.path, 'Face');
+        const selectedFaces = this.measureTool.on
+          ? []
+          : this.selectedEntities(model, node.path, 'Face');
         const faceIds = new Set([
           ...this.styles
             .entityTargetsAt(model, node.path)
@@ -1285,7 +1575,7 @@ export class Viewer implements ModelHost, SectionHost {
             id,
             style: {
               color: selectedFaces.includes(id)
-                ? look.highlight
+                ? groupHex(this.groupFor({ model, path: node.path, entity: id }) ?? 'orange')
                 : e.color || s.color || pageColor || faceColors.get(id) || own,
               opacity: e.opacity,
               visible: e.visible,
@@ -1294,28 +1584,38 @@ export class Viewer implements ModelHost, SectionHost {
             },
           };
         });
-        // Edges styled on their own, grouped by colour and width.
+        // Edges styled on their own or bounded by selected faces, grouped by colour and width.
         const groups = new Map<string, EdgeGroup>();
         const state = this.session.models.get(model)?.bodies.get(body);
+        const faceEdges = new Map<string, GroupColour>();
+        for (const item of this.measureTool.on ? [] : this.selected) {
+          if (item.model !== model || item.path !== node.path || !item.entity?.startsWith('Face'))
+            continue;
+          for (const edge of state?.faces.get(item.entity)?.edges ?? []) {
+            if (faceEdges.get(edge) !== this.group) faceEdges.set(edge, item.group);
+          }
+        }
         const free = new Set([
           ...[...(state?.edges.values() ?? [])].filter((edge) => edge.free).map((edge) => edge.id),
           ...(state?.points ?? []).map((point) => point.id),
         ]);
         const selected = new Set([
-          ...this.selectedEntities(model, node.path, 'Edge'),
-          ...this.selectedEntities(model, node.path, 'Mark'),
-          ...this.selectedEntities(model, node.path, 'Vertex'),
+          ...(this.measureTool.on ? [] : this.selectedEntities(model, node.path, 'Edge')),
+          ...(this.measureTool.on ? [] : this.selectedEntities(model, node.path, 'Mark')),
+          ...(this.measureTool.on ? [] : this.selectedEntities(model, node.path, 'Vertex')),
         ]);
         const styled = this.styles.entityTargetsAt(model, node.path).flatMap((t) => t.entity ?? []);
         const mixed = state?.faces.size && (s.color || own) ? free : [];
-        for (const id of new Set([...styled, ...selected, ...mixed])) {
+        for (const id of new Set([...styled, ...selected, ...mixed, ...faceEdges.keys()])) {
           if (!id.startsWith('Edge') && !id.startsWith('Mark') && !free.has(id)) continue;
           const e = this.styles.resolve({ model, path: node.path, entity: id });
-          const color = selected.has(id)
-            ? look.highlight
-            : e.color || (free.has(id) && own) || look.edge;
-          const key = `${color} ${e.strokeWidth}`;
-          const group = groups.get(key) ?? { ids: [], color, width: e.strokeWidth };
+          const colour = this.measureTool.on
+            ? undefined
+            : (this.groupFor({ model, path: node.path, entity: id }) ?? faceEdges.get(id));
+          const color = colour ? groupHex(colour) : e.color || (free.has(id) && own) || look.edge;
+          const width = colour ? look.highlightWidth : e.strokeWidth;
+          const key = `${color} ${width}`;
+          const group = groups.get(key) ?? { ids: [], color, width };
           group.ids.push(id);
           groups.set(key, group);
         }
@@ -1351,11 +1651,12 @@ export class Viewer implements ModelHost, SectionHost {
             depthMode: s.depthMode,
             side: s.side,
             computedMaterial: s.computedMaterial,
-            outline: this.selects(model, node.path)
-              ? look.highlight
-              : s.outline === 'none'
-                ? null
-                : s.outline,
+            outline:
+              !this.measureTool.on && this.outlineGroup(model, node.path)
+                ? groupHex(this.outlineGroup(model, node.path) as GroupColour)
+                : s.outline === 'none'
+                  ? null
+                  : s.outline,
             outlineDepth: s.outlineDepth,
             thickness: s.thickness,
             thicknessColors: s.computedMaterialColors,
@@ -1649,6 +1950,7 @@ export class Viewer implements ModelHost, SectionHost {
     }
     this.bodies.delete(model);
     this.showing.delete(model);
+    this.setSelection(this.selected.filter((item) => item.model !== model));
     this.fitWhileUntouched();
     this.refreshParts();
     this.styles.drop(model);
@@ -1871,7 +2173,7 @@ export class Viewer implements ModelHost, SectionHost {
 
   /**
    * A left drag in a scheme whose left button does not move the camera draws a box, and its
-   * release selects every face fully inside the box (with Shift, adds them). A press that moves
+   * release selects faces according to the box modes (with Shift, adds them). A press that moves
    * less than a click's 4 pixels stays a click.
    */
   private boxInput(input: PortInput): void {
@@ -1890,18 +2192,41 @@ export class Viewer implements ModelHost, SectionHost {
           end: [input.x, input.y],
           add: input.shiftKey,
           active: false,
+          modifiers: { ctrlKey: input.ctrlKey, altKey: input.altKey, metaKey: input.metaKey },
         };
       }
       return;
     }
-    if (
-      !box ||
-      (input.type !== 'pointermove' && input.type !== 'pointerup' && input.type !== 'pointercancel')
-    ) {
-      if (box && input.type === 'keydown' && input.key === 'Escape') this.endBox(false);
+    if (!box) return;
+    if (input.type === 'keydown' || input.type === 'keyup') {
+      if (input.type === 'keydown' && input.key === 'Escape') {
+        this.endBox(false);
+        return;
+      }
+      if (input.key === SELECTION_KEYS.add) {
+        box.add = input.type === 'keydown';
+        if (box.active) this.previewBox();
+      } else if (['Control', SELECTION_KEYS.xray, 'Meta'].includes(input.key)) {
+        const key =
+          input.key === 'Control'
+            ? 'ctrlKey'
+            : input.key === SELECTION_KEYS.xray
+              ? 'altKey'
+              : 'metaKey';
+        box.modifiers[key] = input.type === 'keydown';
+        if (box.active) this.previewBox();
+      }
       return;
     }
+    if (
+      input.type !== 'pointermove' &&
+      input.type !== 'pointerup' &&
+      input.type !== 'pointercancel'
+    )
+      return;
     if (input.id !== box.id) return;
+    box.modifiers = { ctrlKey: input.ctrlKey, altKey: input.altKey, metaKey: input.metaKey };
+    box.add = input.shiftKey;
     if (input.type === 'pointercancel') {
       this.endBox(false);
       return;
@@ -1914,7 +2239,50 @@ export class Viewer implements ModelHost, SectionHost {
       this.endBox(box.active);
     } else if (box.active) {
       this.port.setSelectionBox(this.screenBox(box));
+      this.previewBox();
     }
+  }
+
+  /** Reads the faces once per frame, using the latest box and group. */
+  private previewBox(): void {
+    if (this.boxFrame) return;
+    this.boxFrame = true;
+    this.port.animate(() => {
+      this.boxFrame = false;
+      const box = this.boxDrag;
+      if (!box?.active || this.disposed || this.referenceTool.on || this.measureTool.on)
+        return false;
+      this.sendStyles();
+      const state = cameraState(this.camera);
+      const screen = this.screenBox(box);
+      const faces = this.boxFaces(state, screen, box);
+      this.port.setBoxPreview(
+        box.add
+          ? faces.filter(
+              (face) =>
+                !this.selected.some(
+                  (item) =>
+                    item.group === this.group &&
+                    sameItem(item, { model: face.model, path: face.instance, entity: face.id }),
+                ),
+            )
+          : faces,
+        groupHex(this.group),
+      );
+      return false;
+    });
+  }
+
+  private boxFaces(
+    state: ReturnType<typeof cameraState>,
+    screen: ScreenBox,
+    box: NonNullable<Viewer['boxDrag']>,
+  ): BoxFace[] {
+    const { inclusive, xray } = boxModes(box.modifiers, this.options);
+    const candidates = inclusive
+      ? this.port.facesTouchingBox(state, screen)
+      : this.port.facesInBox(state, screen);
+    return xray ? candidates : this.port.visibleFaces(state, screen, candidates);
   }
 
   private screenBox(box: { start: [number, number]; end: [number, number] }) {
@@ -1932,26 +2300,72 @@ export class Viewer implements ModelHost, SectionHost {
     this.boxDrag = null;
     if (!box?.active) return;
     this.port.setSelectionBox(null);
-    if (!select) return;
+    this.port.setBoxPreview(null, groupHex(this.group));
+    if (!select || this.referenceTool.on || this.measureTool.on) return;
     this.sendStyles();
-    const items = this.port
-      .facesInBox(cameraState(this.camera), this.screenBox(box))
-      .map((face): SelectionItem => ({ model: face.model, path: face.instance, entity: face.id }));
-    const next = box.add ? [...this.selected] : [];
-    for (const item of items) {
-      if (!next.some((i) => sameItem(i, item))) next.push(item);
-    }
-    this.setSelection(next);
+    const state = cameraState(this.camera);
+    const screen = this.screenBox(box);
+    const faces = this.boxFaces(state, screen, box);
+    const items = faces.map(
+      (face): SelectionItem => ({
+        model: face.model,
+        path: face.instance,
+        entity: face.id,
+        group: this.group,
+      }),
+    );
+    this.addToGroup(items, box.add);
   }
 
   private onInput(input: PortInput): void {
     if (this.disposed) {
       return;
     }
+    if (input.type === 'pointerdown') this.pressed.add(input.button);
+    if (input.type === 'pointerup' || input.type === 'pointercancel')
+      this.pressed.delete(input.button);
+    if (input.type === 'blur') {
+      this.pressed.clear();
+      this.endBox(false);
+    }
+    if (input.type === 'pointerleave') {
+      this.referenceTool.input(input);
+      this.hoverPosition = null;
+      this.showHover(null);
+      return;
+    }
+    if (input.type === 'pointerdown' || input.type === 'pointercancel' || input.type === 'blur') {
+      this.hoverPosition = null;
+      this.showHover(null);
+    }
     if (this.options.controls && input.type !== 'click') {
       this.navigation.input(input);
     }
-    this.boxInput(input);
+    if (!this.referenceTool.on && !this.measureTool.on) this.boxInput(input);
+    else if (this.boxDrag) this.endBox(false);
+    if (
+      input.type === 'click' &&
+      !this.measureTool.on &&
+      (this.referenceTool.on || this.options.selectOnClick)
+    ) {
+      const name = this.port.pickReference(cameraState(this.camera), input.clientX, input.clientY);
+      if (name) {
+        this.activeReference = name;
+        this.showReferenceGizmo();
+        return;
+      }
+      this.activeReference = null;
+      this.showReferenceGizmo();
+    }
+    if (input.type === 'keydown' && input.key === 'Escape') {
+      this.activeReference = null;
+      this.showReferenceGizmo();
+    }
+    if (this.measureTool.on) return;
+    if (this.referenceTool.input(input)) {
+      if (this.referenceTool.on) this.showHover(null);
+      return;
+    }
     if (input.type === 'click') {
       const hits = this.pickAt(input);
       this.events.emit('pick', { hits });
@@ -1959,10 +2373,12 @@ export class Viewer implements ModelHost, SectionHost {
         // The nearest face: an edge or vertex near the cursor does not stop a click on its face.
         const hit = hits.find((h) => h.kind === 'face');
         const item = hit && { model: hit.model, path: hit.instance, entity: hit.id };
-        if (!input.shiftKey) this.setSelection(item ? [item] : []);
-        else if (item && this.selected.some((i) => sameItem(i, item))) {
-          this.setSelection(this.selected.filter((i) => !sameItem(i, item)));
-        } else if (item) this.setSelection([...this.selected, item]);
+        if (!input.shiftKey) this.addToGroup(item ? [item] : [], false);
+        else if (item && this.selected.some((i) => i.group === this.group && sameItem(i, item))) {
+          this.setSelection(
+            this.selected.filter((i) => i.group !== this.group || !sameItem(i, item)),
+          );
+        } else if (item) this.addToGroup([item], true);
       }
     } else if (
       input.type === 'keydown' &&
@@ -1971,13 +2387,21 @@ export class Viewer implements ModelHost, SectionHost {
       this.selected.length > 0
     ) {
       this.clearSelection();
-    } else if (input.type === 'pointermove' && this.events.has('hover')) {
-      const rect = this.port.rect();
-      this.events.emit('hover', {
-        hits: this.pickAt({ clientX: rect.left + input.x, clientY: rect.top + input.y }),
-      });
+    } else if (input.type === 'pointermove') {
+      this.hoverMove(input);
     }
   }
+}
+
+/** Held modifiers invert the corresponding box toggle; Meta acts as Ctrl on macOS. */
+function boxModes(
+  modifiers: { ctrlKey: boolean; altKey: boolean; metaKey: boolean },
+  toggles: Pick<ViewerOptions, 'inclusiveSelect' | 'xraySelect'>,
+): { inclusive: boolean; xray: boolean } {
+  return {
+    inclusive: toggles.inclusiveSelect !== (modifiers.ctrlKey || modifiers.metaKey),
+    xray: toggles.xraySelect !== modifiers.altKey,
+  };
 }
 
 const IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
@@ -1986,7 +2410,7 @@ const IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
  * One selected thing: a model (path `''`), an instance or node by path, or a face, edge or vertex
  * of an instance.
  */
-type SelectionItem = { model: string; path: string; entity?: string };
+type SelectionItem = { model: string; path: string; entity?: string; group: GroupColour };
 
 /**
  * What `select` takes: a model, node or instance, a selection of an instance's entities, or a hit.
@@ -1998,11 +2422,13 @@ export type Selectable =
   | Selection
   | { model: string; instance: string; kind: 'face' | 'edge' | 'vertex' | 'mark'; id: string };
 
-const sameItem = (a: SelectionItem, b: SelectionItem) =>
-  a.model === b.model && a.path === b.path && a.entity === b.entity;
+const sameItem = (
+  a: Pick<SelectionItem, 'model' | 'path' | 'entity'>,
+  b: Pick<SelectionItem, 'model' | 'path' | 'entity'>,
+) => a.model === b.model && a.path === b.path && a.entity === b.entity;
 
 /** The items of a selectable thing. */
-function selectionItems(t: Selectable): SelectionItem[] {
+function selectionItems(t: Selectable): Array<Omit<SelectionItem, 'group'>> {
   if (t instanceof Selection) {
     return t.ids.map((entity) => ({
       model: t.instance.model.name,

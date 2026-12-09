@@ -1482,7 +1482,7 @@ export async function openPostedPage(root, workflow, { feed: suppliedFeed, compo
   selectionButton.type = 'button';
   selectionButton.hidden = true;
   selectionControls.append(selectionStatus, selectionButton);
-  selectionControls.hidden = !hosted;
+  selectionControls.hidden = false;
   const modelMessage = element('p', 'Waiting for a model');
   modelMessage.setAttribute('role', 'status');
   const sections = (workflow === 'review'
@@ -1506,11 +1506,9 @@ export async function openPostedPage(root, workflow, { feed: suppliedFeed, compo
     acknowledge: runtimeAcknowledgement(feed),
     selection(current, identity) {
       viewer = current;
-      if (hosted) {
-        selection = shareSelection({
-          feed, viewer, presenter: identity, status: selectionStatus, button: selectionButton,
-        });
-      }
+      selection = shareSelection({
+        feed, viewer, presenter: identity, status: selectionStatus, button: selectionButton,
+      });
       return selection;
     },
     presented(catalog, visible) {

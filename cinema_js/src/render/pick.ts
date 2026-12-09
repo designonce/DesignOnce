@@ -8,9 +8,11 @@
 
 import { Bvh, rayEnters } from '../core/bvh.ts';
 import type { CameraState } from '../core/camera.ts';
+import { look } from '../core/look.ts';
 import { moved } from '../core/move.ts';
-import { project } from '../core/projection.ts';
+import { pixelRay, project } from '../core/projection.ts';
 import type { Shape } from '../core/shapes.ts';
+import { Vec3 } from '../core/vec3.ts';
 import type { BodyChanges, EdgeLine, FaceMesh } from '../kernel/mesh.ts';
 import { pickProjected } from './pick-projected.ts';
 
@@ -22,6 +24,7 @@ export type Hit = {
   id: string;
   point: Vec;
   depth: number;
+  normal?: Vec;
 };
 export type PickInstance = {
   bodyToPart?: number[];
@@ -29,6 +32,8 @@ export type PickInstance = {
   matrix: number[];
   pickable?: boolean;
   drawn?: boolean;
+  /** Faces whose resolved styles do not draw a surface. */
+  excludedFaces?: readonly string[];
   /** The move of the `position` and `rotation` styles, after the placement. */
   offset?: {
     position: [number, number, number];
@@ -43,7 +48,13 @@ export type PickBody = {
   positions: Float32Array;
   indices: Uint32Array;
   triangleFace: string[];
-  instances: Array<{ path: string; matrix: number[]; pickable: boolean; drawn: boolean }>;
+  instances: Array<{
+    path: string;
+    matrix: number[];
+    pickable: boolean;
+    drawn: boolean;
+    excludedFaces: Set<string>;
+  }>;
   /** The hierarchy over the triangles, made when first needed. */
   faceTree?: Bvh;
   /** The hierarchy over the edge segments, and each segment's edge and first point. */
@@ -131,6 +142,7 @@ export class PickScene {
             : [...i.matrix],
         pickable: i.pickable ?? true,
         drawn: i.drawn ?? true,
+        excludedFaces: new Set(i.excludedFaces),
       }));
   }
   /** Whether the instance at `path` is drawn: neither hidden nor fully transparent. */
@@ -179,6 +191,7 @@ export function pickRay(scene: PickScene, origin: Vec, direction: Vec): Hit[] {
       tree.visit(
         (box) => rayEnters(box, local.origin, local.direction) !== Infinity,
         (t) => {
+          if (instance.excludedFaces.has(body.triangleFace[t])) return;
           const a = at(body.indices[t * 3]),
             b = at(body.indices[t * 3 + 1]),
             c = at(body.indices[t * 3 + 2]);
@@ -195,7 +208,16 @@ export function pickRay(scene: PickScene, origin: Vec, direction: Vec): Hit[] {
           if (v < 0 || u + v > 1) return;
           const depth = dot(ac, q) / det;
           if (depth < 0) return;
+          // The world cross product differs from the inverse-transpose normal for a
+          // mirrored instance. Correct its orientation before facing the camera.
+          const m = instance.matrix;
+          const determinant =
+            m[0] * (m[5] * m[10] - m[9] * m[6]) -
+            m[4] * (m[1] * m[10] - m[9] * m[2]) +
+            m[8] * (m[1] * m[6] - m[5] * m[2]);
+          const outward = mul(unit(cross(ab, ac)), determinant < 0 ? -1 : 1);
           hits.push({
+            normal: dot(outward, ray) > 0 ? mul(outward, -1) : outward,
             model: body.model,
             instance: instance.path,
             kind: 'face',
@@ -353,6 +375,35 @@ export function faceHighlights(
   return shapes;
 }
 
+/** Boundary edges of faces, each drawn once per instance in front of the model. */
+export function faceEdgeLines(scene: PickScene, faces: readonly BoxFace[], color: string): Shape[] {
+  const shapes: Shape[] = [];
+  const seen = new Set<string>();
+  for (const face of faces) {
+    const instance = scene.instance(face.model, face.instance);
+    const mesh = instance?.body.faces.get(face.id);
+    if (!instance || !mesh) continue;
+    for (const id of mesh.edges ?? []) {
+      const key = `${face.model}\u0000${face.instance}\u0000${id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const edge = instance.body.edges.get(id);
+      if (!edge || edge.points.length < 6) continue;
+      const points: Vec[] = [];
+      for (let i = 0; i < edge.points.length; i += 3) {
+        const [x, y, z] = edge.points.subarray(i, i + 3);
+        points.push(transform([x, y, z], instance.matrix));
+      }
+      shapes.push({
+        type: 'line',
+        points,
+        style: { color, width: look.highlightWidth, depth: 'front' },
+      });
+    }
+  }
+  return shapes;
+}
+
 export type Rect = { left: number; top: number; width: number; height: number };
 /** Face intersections and edge or endpoint hits within six CSS pixels of the cursor. */
 export function pickAt(
@@ -463,10 +514,278 @@ export function pickAt(
   return hits.sort((a, b) => a.depth - b.depth);
 }
 
+/** The nearest triangle under the cursor, including its world-space camera-facing normal. */
+export function pickSurface(
+  scene: PickScene,
+  camera: CameraState,
+  x: number,
+  y: number,
+  rect: Rect,
+  keep: (model: string, point: Vec) => boolean = () => true,
+): { model: string; instance: string; id: string; point: Vec3; normal: Vec3 } | null {
+  const ray = pixelRay(camera, rect, x - rect.left, y - rect.top);
+  const origin: Vec =
+    camera.projection === 'perspective' ? ray.origin : sub(ray.origin, mul(ray.direction, 1e5));
+  const hit = pickRay(scene, origin, ray.direction).find((hit) => keep(hit.model, hit.point));
+  return hit?.normal
+    ? {
+        model: hit.model,
+        instance: hit.instance,
+        id: hit.id,
+        point: new Vec3(...hit.point),
+        normal: new Vec3(...hit.normal),
+      }
+    : null;
+}
+
+/** The part of a projected segment inside the canvas, as parameters along the full segment. */
+function visibleSegment(
+  ax: number,
+  ay: number,
+  dx: number,
+  dy: number,
+  width: number,
+  height: number,
+): [number, number] | null {
+  let start = 0,
+    end = 1;
+  for (const [p, q] of [
+    [-dx, ax],
+    [dx, width - ax],
+    [-dy, ay],
+    [dy, height - ay],
+  ]) {
+    if (p === 0) {
+      if (q < 0) return null;
+    } else if (p < 0) start = Math.max(start, q / p);
+    else end = Math.min(end, q / p);
+  }
+  return start <= end ? [start, end] : null;
+}
+
+/** The nearest visible vertex on screen, or the nearest visible edge point. */
+export function snapAt(
+  scene: PickScene,
+  camera: CameraState,
+  x: number,
+  y: number,
+  radius: number,
+  rect: Rect,
+  keep: (model: string, point: Vec) => boolean = () => true,
+): { point: Vec3; kind: 'vertex' | 'edge'; id: string; model: string; instance: string } | null {
+  type Candidate = {
+    point: Vec;
+    kind: 'vertex' | 'edge';
+    id: string;
+    distance: number;
+    model: string;
+    instance: string;
+  };
+  let vertex: Candidate | undefined;
+  let edgeHit: Candidate | undefined;
+  const size = { width: rect.width, height: rect.height };
+  const visible = (model: string, point: Vec): boolean => {
+    if (!keep(model, point)) return false;
+    const screen = project(camera, size, point);
+    if (!screen.visible || (camera.projection === 'perspective' && screen.depth <= 0)) return false;
+    const ray = pixelRay(camera, size, screen.x, screen.y);
+    const origin: Vec =
+      camera.projection === 'perspective' ? ray.origin : sub(ray.origin, mul(ray.direction, 1e5));
+    const front = pickRay(scene, origin, ray.direction).find((hit) => keep(hit.model, hit.point));
+    return (
+      !front ||
+      dot(sub(point, origin), ray.direction) <= front.depth + Math.max(1e-4, camera.height * 1e-5)
+    );
+  };
+  for (const body of scene.bodies.values())
+    for (const instance of body.instances) {
+      if (!instance.pickable || !instance.drawn) continue;
+      const consider = (point: Vec, kind: 'vertex' | 'edge', id: string, distance: number) => {
+        if (distance > radius || !visible(body.model, point)) return;
+        const candidate = { point, kind, id, distance, model: body.model, instance: instance.path };
+        if (kind === 'vertex') {
+          if (!vertex || distance < vertex.distance) vertex = candidate;
+        } else if (!edgeHit || distance < edgeHit.distance) edgeHit = candidate;
+      };
+      const ends = new Set<string>();
+      for (const edge of body.edges.values()) {
+        const pts = edge.points;
+        const screen = (p: Vec) => project(camera, size, p);
+        for (let i = 0; i + 5 < pts.length; i += 3) {
+          const a = transform([pts[i], pts[i + 1], pts[i + 2]], instance.matrix);
+          const b = transform([pts[i + 3], pts[i + 4], pts[i + 5]], instance.matrix);
+          const pa = screen(a),
+            pb = screen(b);
+          if (camera.projection === 'perspective' && (pa.depth <= 0 || pb.depth <= 0)) continue;
+          const dx = pb.x - pa.x,
+            dy = pb.y - pa.y;
+          const range = visibleSegment(pa.x, pa.y, dx, dy, size.width, size.height);
+          if (!range) continue;
+          const length = dx * dx + dy * dy;
+          const t = length
+            ? Math.max(
+                range[0],
+                Math.min(
+                  range[1],
+                  ((x - rect.left - pa.x) * dx + (y - rect.top - pa.y) * dy) / length,
+                ),
+              )
+            : range[0];
+          const along =
+            camera.projection === 'perspective'
+              ? t / pb.depth / ((1 - t) / pa.depth + t / pb.depth)
+              : t;
+          const point = add(a, mul(sub(b, a), along));
+          consider(
+            point,
+            'edge',
+            edge.id,
+            Math.hypot(pa.x + dx * t - (x - rect.left), pa.y + dy * t - (y - rect.top)),
+          );
+        }
+        for (const [id, index] of [
+          [edge.vertices[0], 0],
+          [edge.vertices.at(-1), pts.length - 3],
+        ] as const) {
+          if (!id || ends.has(id)) continue;
+          ends.add(id);
+          const p = transform([pts[index], pts[index + 1], pts[index + 2]], instance.matrix);
+          const at = screen(p);
+          if (at.visible)
+            consider(p, 'vertex', id, Math.hypot(at.x - (x - rect.left), at.y - (y - rect.top)));
+        }
+      }
+      for (const point of body.points ?? []) {
+        if (ends.has(point.id)) continue;
+        const p = transform(
+          [point.position[0], point.position[1], point.position[2]],
+          instance.matrix,
+        );
+        const at = project(camera, size, p);
+        if (at.visible)
+          consider(
+            p,
+            'vertex',
+            point.id,
+            Math.hypot(at.x - (x - rect.left), at.y - (y - rect.top)),
+          );
+      }
+    }
+  const best: Candidate | undefined = vertex ?? edgeHit;
+  return best
+    ? {
+        point: new Vec3(...best.point),
+        kind: best.kind,
+        id: best.id,
+        model: best.model,
+        instance: best.instance,
+      }
+    : null;
+}
+
 /** A box on the canvas, in CSS pixels from its top left corner. */
 export type ScreenBox = { left: number; top: number; right: number; bottom: number };
 /** A face of an instance. */
 export type BoxFace = { model: string; instance: string; id: string };
+
+/** Whether a triangle touches a screen rectangle, including a box inside a large triangle. */
+export function triangleOverlapsBox(
+  triangle: readonly { x: number; y: number }[],
+  box: ScreenBox,
+): boolean {
+  const [a, b, c] = triangle;
+  if ((b.x - a.x) * (c.y - a.y) === (b.y - a.y) * (c.x - a.x)) return false;
+  const corners = [
+    { x: box.left, y: box.top },
+    { x: box.right, y: box.top },
+    { x: box.right, y: box.bottom },
+    { x: box.left, y: box.bottom },
+  ];
+  // A rectangle and a triangle overlap unless one of their edge normals separates them.
+  // Testing the rectangle axes also finds a box wholly inside a large triangle.
+  const axes = [
+    { x: 1, y: 0 },
+    { x: 0, y: 1 },
+    ...triangle.map((p, i) => {
+      const next = triangle[(i + 1) % 3];
+      return { x: p.y - next.y, y: next.x - p.x };
+    }),
+  ];
+  return axes.every((axis) => {
+    const project = (point: { x: number; y: number }) => point.x * axis.x + point.y * axis.y;
+    const t = triangle.map(project);
+    const r = corners.map(project);
+    return Math.max(...t) >= Math.min(...r) && Math.max(...r) >= Math.min(...t);
+  });
+}
+
+/** Clip a triangle to a half-space, finding the boundary when `keep` is a section predicate. */
+function clipTriangle(points: Vec[], keep: (point: Vec) => boolean): Vec[] {
+  const result: Vec[] = [];
+  for (let i = 0; i < points.length; i++) {
+    const a = points[i],
+      b = points[(i + 1) % points.length];
+    const inA = keep(a),
+      inB = keep(b);
+    if (inA) result.push(a);
+    if (inA !== inB) {
+      let lo = 0,
+        hi = 1;
+      for (let j = 0; j < 24; j++) {
+        const mid = (lo + hi) / 2;
+        const point = a.map((v, k) => v + (b[k] - v) * mid) as Vec;
+        if (keep(point) === inA) lo = mid;
+        else hi = mid;
+      }
+      result.push(a.map((v, k) => v + (b[k] - v) * ((lo + hi) / 2)) as Vec);
+    }
+  }
+  return result;
+}
+
+/** Faces whose drawn triangles touch `box`, including faces hidden behind other geometry. */
+export function facesTouchingBox(
+  scene: PickScene,
+  camera: CameraState,
+  box: ScreenBox,
+  rect: Rect,
+  keep: (model: string, point: Vec) => boolean = () => true,
+): BoxFace[] {
+  const found: BoxFace[] = [];
+  const size = { width: rect.width, height: rect.height };
+  for (const body of scene.bodies.values())
+    for (const instance of body.instances) {
+      if (!instance.pickable || !instance.drawn) continue;
+      for (const face of body.faces.values()) {
+        if (instance.excludedFaces.has(face.id)) continue;
+        const p = face.positions;
+        let touched = false;
+        for (let i = 0; i < face.triangles.length && !touched; i += 3) {
+          const points = [0, 1, 2].map((n) => {
+            const index = face.triangles[i + n] * 3;
+            return transform([p[index], p[index + 1], p[index + 2]], instance.matrix);
+          });
+          const kept = clipTriangle(points, (point) => keep(body.model, point));
+          if (kept.length < 3) continue;
+          // Clip against the eye plane before projecting in perspective. A triangle behind
+          // the eye cannot overlap the screen even if its unbounded projection does.
+          const front =
+            camera.projection === 'perspective'
+              ? clipTriangle(kept, (point) => project(camera, size, point).depth > 1e-6)
+              : kept;
+          const projected = front.map((point) => project(camera, size, point));
+          for (let n = 1; n + 1 < projected.length; n++) {
+            if (triangleOverlapsBox([projected[0], projected[n], projected[n + 1]], box)) {
+              touched = true;
+              break;
+            }
+          }
+        }
+        if (touched) found.push({ model: body.model, instance: instance.path, id: face.id });
+      }
+    }
+  return found;
+}
 
 /**
  * The faces of drawn, pickable instances that are fully inside `box`, hidden ones included. A
@@ -487,6 +806,7 @@ export function facesInBox(
     for (const instance of body.instances) {
       if (!instance.pickable || !instance.drawn) continue;
       for (const face of body.faces.values()) {
+        if (instance.excludedFaces.has(face.id)) continue;
         const p = face.positions;
         let kept = 0;
         let inside = p.length > 0;

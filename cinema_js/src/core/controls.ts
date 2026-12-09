@@ -51,7 +51,25 @@ export type InputEvent =
   | PointerInput
   | { type: 'touchpair'; contacts: [Contact, Contact] }
   | { type: 'wheel'; x: number; y: number; deltaY: number; ctrlKey?: boolean }
-  | { type: 'keydown'; key: string; shiftKey: boolean; repeat: boolean };
+  | {
+      type: 'keydown';
+      key: string;
+      shiftKey: boolean;
+      ctrlKey?: boolean;
+      altKey?: boolean;
+      metaKey?: boolean;
+      repeat: boolean;
+    }
+  | {
+      type: 'keyup';
+      key: string;
+      shiftKey: boolean;
+      ctrlKey?: boolean;
+      altKey?: boolean;
+      metaKey?: boolean;
+      repeat: boolean;
+    }
+  | { type: 'blur' };
 
 /** What the controls read from the viewer. */
 export type ControlsHost = {
@@ -154,6 +172,7 @@ export class Controls {
   }
 
   handle(event: InputEvent, now: number): void {
+    if (event.type === 'keyup' || event.type === 'blur') return;
     if ('device' in event && event.device === 'touch') {
       this.touch(event, now);
       return;

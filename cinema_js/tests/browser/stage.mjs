@@ -2,6 +2,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 import { createHash } from 'node:crypto';
+import { mkdirSync } from 'node:fs';
+import { mkdir } from 'node:fs/promises';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 // Exercise the shipped stage entry with the real feed and viewer, against a local feed.
 export async function init(page) {
@@ -295,7 +299,7 @@ export async function run(page) {
   await page.waitForFunction(() => Boolean(window.receiveCatalog));
   await page.evaluate(
     ({ sha, length }) => {
-      const path = '/golf/geometry/' + sha + '.golf-transfer';
+      const path = `/golf/geometry/${sha}.golf-transfer`;
       const records = [
         {
           id: 'blob',
@@ -353,17 +357,19 @@ export async function run(page) {
     ),
     'partial load acknowledges only the displayed stand',
   );
+  const selectedFaces = () =>
+    page.evaluate(() => window.projectSelection?.groups?.flatMap((group) => group.faces) ?? []);
   const canvas = await page.locator('#stage canvas').boundingBox();
   for (const y of [0.5, 0.4, 0.6, 0.3, 0.7]) {
     for (const x of [0.5, 0.4, 0.6, 0.3, 0.7]) {
       await page.mouse.click(canvas.x + canvas.width * x, canvas.y + canvas.height * y);
-      if (await page.evaluate(() => window.projectSelection?.selection.length)) break;
+      if ((await selectedFaces()).length) break;
     }
-    if (await page.evaluate(() => window.projectSelection?.selection.length)) break;
+    if ((await selectedFaces()).length) break;
   }
   check(
     await page.evaluate(() => {
-      const pick = window.projectSelection?.selection[0];
+      const pick = window.projectSelection?.groups?.[0]?.faces[0];
       return (
         pick?.artifact === 'stand' &&
         pick.fingerprint === 'stand-before' &&
@@ -377,19 +383,19 @@ export async function run(page) {
   await page.mouse.down();
   await page.mouse.move(canvas.x + canvas.width - 2, canvas.y + canvas.height - 2, { steps: 5 });
   await page.mouse.up();
-  await page.waitForFunction(() => window.projectSelection?.selection.length > 1);
+  await page.waitForFunction(() =>
+    window.projectSelection?.groups?.some((group) => group.faces.length > 1),
+  );
   check(
     await page.evaluate(() =>
-      window.projectSelection.selection.every(
-        (pick) => pick.artifact === 'stand' && pick.id?.startsWith('Face'),
-      ),
+      window.projectSelection.groups
+        .flatMap((group) => group.faces)
+        .every((pick) => pick.artifact === 'stand' && pick.id?.startsWith('Face')),
     ),
-    `the box selects faces of the stand: ${JSON.stringify(
-      await page.evaluate(() => window.projectSelection.selection),
-    )}`,
+    `the box selects faces of the stand: ${JSON.stringify(await selectedFaces())}`,
   );
   await page.evaluate((sha) => {
-    const path = '/golf/geometry/' + sha + '.golf-transfer';
+    const path = `/golf/geometry/${sha}.golf-transfer`;
     const records = [
       {
         id: 'both',
@@ -423,12 +429,12 @@ export async function run(page) {
   );
   check(
     await page.evaluate(
-      () => window.projectSelection?.selection[0]?.fingerprint === 'stand-before',
+      () => window.projectSelection?.groups?.[0]?.faces[0]?.fingerprint === 'stand-before',
     ),
     'a pick survives rebuilding the other model',
   );
   await page.evaluate((sha) => {
-    const path = '/golf/geometry/' + sha + '.golf-transfer';
+    const path = `/golf/geometry/${sha}.golf-transfer`;
     const records = [
       {
         id: 'edit',
@@ -532,7 +538,1089 @@ export async function run(page) {
     await page.evaluate(() => window.catalogAck.catalog_id !== 'denied'),
     'denied checkpoint remains unacknowledged',
   );
+  // Two boxes overlap in the top view. The larger face has visible pixels around the smaller box.
+  await page.evaluate(async () => {
+    const { createViewer } = await import('/dist/cinema.js');
+    const { loadGolf } = await import('/dist/internals.js');
+    const golf = await loadGolf();
+    const large = golf.Part.cuboid(20, 20, 2);
+    const small = golf.Part.cuboid(4, 4, 2, golf.Location.translation(0, 0, 8));
+    large.set_name('large');
+    small.set_name('small');
+    const stage = document.createElement('div');
+    stage.id = 'box-fixture';
+    stage.style.cssText = 'position:fixed;top:0;left:0;width:400px;height:300px;z-index:100';
+    document.body.append(stage);
+    const viewer = createViewer(stage, { kernel: 'worker', preloadKernel: false });
+    const model = await viewer.load(
+      golf.export_transfer(new golf.Group('root').with_part(large).with_part(small), 0.1, 15),
+    );
+    viewer.camera.setView('top');
+    viewer.camera.fit();
+    window.__boxFixture = {
+      viewer,
+      large: model.find('large'),
+      small: model.find('small'),
+      largeTop: large.faces().highest(large, golf.Axis.Z).to_array()[0].id(),
+      largeBottom: large.faces().lowest(large, golf.Axis.Z).to_array()[0].id(),
+      smallTop: small.faces().highest(small, golf.Axis.Z).to_array()[0].id(),
+    };
+  });
+  // The hidden fallback wheel comes first; the rendered ViewCube is the second wheel.
+  const cube = page.locator('#box-fixture .golf-view-cube').last();
+  const referencePath = cube.locator('[data-tool="references"]');
+  check(
+    (await referencePath.count()) === 1 && (await cube.isVisible()),
+    'rendered ViewCube wheel has references after measurement',
+  );
+  const modelCanvas = await page.locator('#box-fixture canvas').boundingBox();
+  await page.mouse.move(
+    modelCanvas.x + modelCanvas.width / 2,
+    modelCanvas.y + modelCanvas.height / 2,
+  );
+  await page.waitForFunction(() => window.__boxFixture.viewer.hovered !== null);
+  check(
+    await page.evaluate(() => {
+      const scene = window.__boxFixture.viewer.three.scene;
+      const overlay = scene.getObjectByName('hover');
+      const edgeOrders = [];
+      scene.traverse((object) => {
+        if (object.material?.uniforms?.depthOffset) edgeOrders.push(object.renderOrder);
+      });
+      const fills = overlay?.children.filter((child) => child.material.isMeshBasicMaterial);
+      const lines = overlay?.children.filter((child) => child.material.isLineMaterial);
+      return (
+        fills?.length > 0 &&
+        lines?.length > 0 &&
+        fills.every(
+          (fill) =>
+            fill.material.depthTest &&
+            fill.material.polygonOffset &&
+            !fill.material.depthWrite &&
+            fill.material.opacity === 0.5,
+        ) &&
+        lines.every(
+          (line) =>
+            !line.material.depthTest &&
+            line.material.transparent &&
+            line.renderOrder > Math.max(...edgeOrders, 0) &&
+            line.renderOrder > Math.max(...fills.map((fill) => fill.renderOrder)),
+        )
+      );
+    }),
+    'hover fill tests depth with an offset, while its edges draw on top',
+  );
+  await referencePath.dispatchEvent('click');
+  check(
+    await page.evaluate(() => window.__boxFixture.viewer.referenceTool.on),
+    'ViewCube enables references',
+  );
+  check(
+    await page.evaluate(() => window.__boxFixture.viewer.hovered === null),
+    'ViewCube clears hover immediately',
+  );
+  const hints = page.locator('#box-fixture .golf-controls-hint');
   await page.evaluate(() => {
+    const hint = window.__boxFixture.viewer.addHint({ keys: 'K', text: 'custom', highlight: true });
+    const row = document.querySelector('#box-fixture .golf-controls-hint').lastElementChild;
+    if (row.textContent !== 'K: custom' || !row.style.color)
+      throw new Error('highlighted hint missing');
+    hint.set({ text: 'updated' });
+    if (
+      document.querySelector('#box-fixture .golf-controls-hint').lastElementChild.textContent !==
+      'K: updated'
+    )
+      throw new Error('hint update missing');
+    hint.remove();
+  });
+  check((await hints.getByText('K: updated').count()) === 0, 'removed page hint disappears');
+  check(
+    await hints.getByText('Alt + Shift: place plane datum').isVisible(),
+    'reference hints appear',
+  );
+  check(
+    (await page.locator('#box-fixture .golf-reference-panel').count()) === 0,
+    'no reference panel',
+  );
+  const at = (dx = 0) => [
+    modelCanvas.x + modelCanvas.width / 2 + dx,
+    modelCanvas.y + modelCanvas.height / 2,
+  ];
+  await page.mouse.move(...at());
+  check(
+    await page.evaluate(
+      () => !!window.__boxFixture.viewer.three.scene.getObjectByName('reference-preview'),
+    ),
+    'point preview follows the cursor',
+  );
+  await page.mouse.click(...at());
+  await page.keyboard.down('Shift');
+  await page.mouse.click(...at(16));
+  await page.keyboard.up('Shift');
+  check(
+    await page.evaluate(() =>
+      window.__boxFixture.viewer.references.list().some((r) => r.kind === 'line'),
+    ),
+    'Shift click chains points',
+  );
+  await page.keyboard.down('Alt');
+  await page.mouse.click(...at(32));
+  await page.keyboard.up('Alt');
+  check(
+    await page.evaluate(
+      () =>
+        window.__boxFixture.viewer.references.list().filter((r) => r.kind === 'axis').length === 1,
+    ),
+    'Alt click places one axis',
+  );
+  await page.keyboard.press('Escape'); // Dismiss its larger ring before placing another datum.
+  await page.keyboard.down('Alt');
+  await page.keyboard.down('Shift');
+  await page.mouse.click(...at(-32));
+  await page.keyboard.up('Shift');
+  await page.keyboard.up('Alt');
+  check(
+    await page.evaluate(
+      () =>
+        window.__boxFixture.viewer.references.list().filter((r) => r.kind === 'plane').length === 1,
+    ),
+    'Alt Shift click places one plane',
+  );
+  await referencePath.dispatchEvent('click');
+  check(
+    await page.evaluate(() => !window.__boxFixture.viewer.referenceTool.on),
+    'ViewCube disables references',
+  );
+  check(
+    (await hints.getByText('Alt + Shift: place plane datum').count()) === 0,
+    'reference hints close',
+  );
+  // Inspection keeps the stored selection but hides its model highlight and does not select on click.
+  await page.evaluate(() => {
+    const { viewer } = window.__boxFixture;
+    const hit = viewer.pickAt({ clientX: 200, clientY: 150 }).find((item) => item.kind === 'face');
+    if (!hit) throw new Error('fixture has no face at center');
+    viewer.select(hit);
+  });
+  const measureButton = cube.locator('[aria-label="Measure surfaces"]');
+  await measureButton.dispatchEvent('click');
+  check(
+    await hints.getByText('Click: Measure face').isVisible(),
+    'measure hint replaces selection hint',
+  );
+  check(
+    await page.evaluate(() => {
+      const v = window.__boxFixture.viewer;
+      const draw = v.three.scene;
+      return v.measureTool.on && v.selection.length > 0 && !draw.getObjectByName('hover');
+    }),
+    'measure keeps the selection without a hover',
+  );
+  check(
+    await page.evaluate(() => window.__boxFixture.viewer.activeReference === null),
+    'measure dismisses the datum gizmo',
+  );
+  await page.mouse.click(...at(32));
+  check(
+    await page.evaluate(() => window.__boxFixture.viewer.selection.length === 1),
+    'measure click does not select',
+  );
+  await page.waitForFunction(
+    () => document.querySelector('#box-fixture .golf-inspection-content').children.length > 0,
+  );
+  check(
+    await page.evaluate(() => {
+      const stage = document.querySelector('#box-fixture');
+      const hint = stage.querySelector('.golf-controls-hint').getBoundingClientRect();
+      const panel = stage.querySelector('.golf-inspection').getBoundingClientRect();
+      return hint.right <= panel.left || hint.bottom <= panel.top;
+    }),
+    'inspection panel does not cover the controls hint',
+  );
+  const screenshots = process.env.TOOLS_UI_SCREENSHOTS;
+  if (screenshots) {
+    await mkdir(screenshots, { recursive: true });
+    await page
+      .locator('#box-fixture')
+      .screenshot({ path: join(screenshots, 'tools-ui-measure.png') });
+  }
+  await referencePath.dispatchEvent('click');
+  check(
+    await page.evaluate(
+      () =>
+        !window.__boxFixture.viewer.measureTool.on && window.__boxFixture.viewer.referenceTool.on,
+    ),
+    'reference disables measure',
+  );
+  if (screenshots)
+    await page
+      .locator('#box-fixture')
+      .screenshot({ path: join(screenshots, 'tools-ui-badges.png') });
+  check(
+    await page.evaluate(
+      () => document.querySelector('#box-fixture .golf-reference-badges').hidden === false,
+    ),
+    'badges return when measure closes',
+  );
+  check(
+    (await measureButton.getAttribute('aria-pressed')) === 'false',
+    'measure button is released',
+  );
+  check(
+    (await cube.locator('[aria-label="References"]').getAttribute('aria-pressed')) === 'true',
+    'reference button is pressed',
+  );
+  await referencePath.dispatchEvent('click');
+  await measureButton.dispatchEvent('click');
+  check(
+    await page.evaluate(() => {
+      const stage = document.querySelector('#box-fixture');
+      const badges = stage.querySelector('.golf-reference-badges').getBoundingClientRect();
+      const panel = stage.querySelector('.golf-inspection').getBoundingClientRect();
+      return (
+        panel.width > 0 &&
+        (badges.width === 0 ||
+          badges.right <= panel.left ||
+          panel.right <= badges.left ||
+          badges.bottom <= panel.top ||
+          panel.bottom <= badges.top)
+      );
+    }),
+    'badges do not overlap the inspection panel',
+  );
+  await measureButton.dispatchEvent('click');
+  await page.evaluate(() => window.__boxFixture.viewer.references.clear());
+  const fixture = await page.locator('#box-fixture canvas').boundingBox();
+  const dragFixture = async () => {
+    await page.mouse.move(fixture.x + 1, fixture.y + 1);
+    await page.mouse.down();
+    await page.mouse.move(fixture.x + fixture.width - 1, fixture.y + fixture.height - 1, {
+      steps: 5,
+    });
+    await page.mouse.up();
+  };
+  await page.mouse.move(fixture.x + 1, fixture.y + 1);
+  await page.mouse.down();
+  await page.mouse.move(fixture.x + fixture.width - 1, fixture.y + fixture.height - 1);
+  await page.waitForFunction(() => {
+    const scene = window.__boxFixture.viewer.three.scene;
+    const overlay = scene.getObjectByName('box-preview');
+    return overlay?.children.length > 0;
+  });
+  const previewLines = () =>
+    page.evaluate(
+      () =>
+        window.__boxFixture.viewer.three.scene
+          .getObjectByName('box-preview')
+          ?.children.reduce((sum, child) => sum + (child.geometry?.instanceCount ?? 0), 0) ?? 0,
+    );
+  const visibleLines = await previewLines();
+  check(
+    (await page.locator('#box-fixture .golf-controls-hint').innerText()).trim().split('\n')[0] ===
+      'Shift: Add to selection',
+    'the hint lists the box selection keys while the box is drawn',
+  );
+  await page.keyboard.down('Alt');
+  await page.waitForFunction((before) => {
+    const overlay = window.__boxFixture.viewer.three.scene.getObjectByName('box-preview');
+    return (
+      overlay?.children.reduce((sum, child) => sum + (child.geometry?.instanceCount ?? 0), 0) >
+      before
+    );
+  }, visibleLines);
+  await page.keyboard.up('Alt');
+  await page.waitForFunction((before) => {
+    const overlay = window.__boxFixture.viewer.three.scene.getObjectByName('box-preview');
+    return (
+      overlay?.children.reduce((sum, child) => sum + (child.geometry?.instanceCount ?? 0), 0) ===
+      before
+    );
+  }, visibleLines);
+  check(
+    await page.evaluate(() => {
+      const scene = window.__boxFixture.viewer.three.scene;
+      const overlay = scene.getObjectByName('box-preview');
+      const edgeOrders = [];
+      scene.traverse((object) => {
+        if (object.material?.uniforms?.depthOffset) edgeOrders.push(object.renderOrder);
+      });
+      return (
+        overlay?.children.length > 0 &&
+        overlay.children.every(
+          (line) =>
+            !line.material.depthTest &&
+            line.material.transparent &&
+            line.renderOrder > Math.max(...edgeOrders, 0),
+        )
+      );
+    }),
+    'box preview edges draw without a depth test',
+  );
+  await page.mouse.up();
+  check(
+    (await page.locator('#box-fixture .golf-controls-hint').innerText()).includes(
+      'Click: Select face',
+    ),
+    'the hint returns to the controls when the box ends',
+  );
+  check(
+    await page.evaluate(
+      () => !window.__boxFixture.viewer.three.scene.getObjectByName('box-preview'),
+    ),
+    'box preview is removed on release',
+  );
+  check(
+    await page.evaluate(() => {
+      const { viewer, large, small, largeTop, smallTop } = window.__boxFixture;
+      return (
+        viewer.selection.length === 2 &&
+        viewer.selection.some(
+          (s) => s.instance.path === large.path && s.ids.length === 1 && s.ids[0] === largeTop,
+        ) &&
+        viewer.selection.some(
+          (s) => s.instance.path === small.path && s.ids.length === 1 && s.ids[0] === smallTop,
+        )
+      );
+    }),
+    'the ID pass selects exactly the two visible top faces, including the large face around the small one',
+  );
+  check((await page.locator('#box-fixture .golf-xray-select').count()) === 0, 'no x-ray button');
+  await page.evaluate(() => {
+    window.__boxFixture.viewer.xraySelect = true;
+  });
+  await dragFixture();
+  check(
+    await page.evaluate(() => {
+      const { viewer, large, largeBottom } = window.__boxFixture;
+      return viewer.selection.some(
+        (s) => s.instance.path === large.path && s.ids.includes(largeBottom),
+      );
+    }),
+    'x-ray box selects the hidden back face',
+  );
+  await page.evaluate(() => {
+    window.__boxFixture.viewer.xraySelect = false;
+  });
+  await dragFixture();
+  check(
+    await page.evaluate(() => {
+      const { viewer, largeBottom } = window.__boxFixture;
+      return viewer.selection.every((s) => !s.ids.includes(largeBottom));
+    }),
+    'the same box does not select the hidden back face with x-ray off',
+  );
+  check(
+    (await page.locator('#box-fixture .golf-inclusive-select').count()) === 0,
+    'no inclusive button',
+  );
+  const crossFixture = async () => {
+    const x = fixture.x + fixture.width / 2;
+    const y = fixture.y + fixture.height / 2;
+    await page.mouse.move(x - 4, y - 4);
+    await page.mouse.down();
+    await page.mouse.move(x + 4, y + 4);
+    await page.mouse.up();
+  };
+  await crossFixture();
+  check(
+    await page.evaluate(() => window.__boxFixture.viewer.selection.length === 0),
+    'contained box does not select a face it only crosses',
+  );
+  await page.evaluate(() => {
+    window.__boxFixture.viewer.inclusiveSelect = true;
+  });
+  await crossFixture();
+  check(
+    await page.evaluate(() => {
+      const { viewer, small, smallTop } = window.__boxFixture;
+      return viewer.selection.some(
+        (s) => s.instance.path === small.path && s.ids.includes(smallTop),
+      );
+    }),
+    'inclusive box selects a face it crosses without enclosing it',
+  );
+  await page.evaluate(() => {
+    window.__boxFixture.viewer.inclusiveSelect = false;
+  });
+  await dragFixture();
+  check(
+    await page.evaluate(() => {
+      const scene = window.__boxFixture.viewer.three.scene;
+      const meshes = [];
+      scene.traverse((object) => {
+        if (object.material?.uniforms?.depthOffset) meshes.push(object);
+      });
+      const coloured = meshes.filter((mesh) => mesh.renderOrder === 3);
+      const segments = (mesh) => {
+        const start = mesh.geometry.getAttribute('instanceStart');
+        const end = mesh.geometry.getAttribute('instanceEnd');
+        return Array.from({ length: mesh.geometry.instanceCount }, (_, i) =>
+          [start.getX(i), start.getY(i), start.getZ(i), end.getX(i), end.getY(i), end.getZ(i)].join(
+            ',',
+          ),
+        );
+      };
+      return (
+        coloured.length > 0 &&
+        coloured.every((highlight) => {
+          const plain = meshes.filter(
+            (mesh) =>
+              mesh !== highlight && mesh.renderOrder < 3 && mesh.matrix.equals(highlight.matrix),
+          );
+          return (
+            plain.length === 2 &&
+            plain[0].geometry === plain[1].geometry &&
+            segments(highlight).every((segment) =>
+              plain.every((mesh) => !segments(mesh).includes(segment)),
+            )
+          );
+        })
+      );
+    }),
+    'selected edges replace the normal and hidden edges of their instance',
+  );
+  await page.evaluate(() => window.__boxFixture.viewer.setSection([0, 0, 1, 2]));
+  await dragFixture();
+  check(
+    await page.evaluate(() => {
+      const { viewer, small, smallTop } = window.__boxFixture;
+      return (
+        viewer.selection.length === 1 &&
+        viewer.selection[0].instance.path === small.path &&
+        viewer.selection[0].ids.length === 1 &&
+        viewer.selection[0].ids[0] === smallTop
+      );
+    }),
+    'the section cuts away the large top face before the ID pass',
+  );
+  // The cap over the retained bottom face must hide its ID; the small box is cut away.
+  await page.evaluate(() => {
+    const viewer = window.__boxFixture.viewer;
+    viewer.setSection(null);
+    viewer.addSection({ plane: [0, 0, -1, 0] });
+  });
+  await dragFixture();
+  check(
+    await page.evaluate(() => {
+      return window.__boxFixture.viewer.selection.length === 0;
+    }),
+    'an opaque section cap hides the retained bottom face from the ID pass',
+  );
+  // Orbit for 60 frames with the pointer over the model in both schemes.
+  const orbitTimes = await page.evaluate(async () => {
+    const { viewer } = window.__boxFixture;
+    const canvas = document.querySelector('#box-fixture canvas');
+    const bounds = canvas.getBoundingClientRect();
+    const centreX = bounds.left + bounds.width / 2;
+    const centreY = bounds.top + bounds.height / 2;
+    const pointer = (type, x, buttons, button) =>
+      canvas.dispatchEvent(
+        new PointerEvent(type, {
+          bubbles: true,
+          pointerType: 'mouse',
+          pointerId: 1,
+          clientX: x,
+          clientY: centreY,
+          buttons,
+          button,
+        }),
+      );
+    const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+    const run = async (scheme) => {
+      viewer.set({ scheme });
+      pointer('pointermove', centreX, 0, -1);
+      await frame();
+      const button = scheme === 'select' ? 2 : 0;
+      const buttons = scheme === 'select' ? 2 : 1;
+      pointer('pointerdown', centreX, buttons, button);
+      const times = [];
+      let previous = await frame();
+      for (let i = 0; i < 60; i++) {
+        pointer('pointermove', centreX + 10 * Math.sin(i / 10), buttons, -1);
+        const now = await frame();
+        times.push(now - previous);
+        previous = now;
+      }
+      pointer('pointerup', centreX, 0, button);
+      if (viewer.hovered) throw Error('orbit left a hovered face');
+      return times.sort((a, b) => a - b)[30];
+    };
+    const off = await run('default');
+    const on = await run('select');
+    return { off, on };
+  });
+  check(
+    orbitTimes.on <= orbitTimes.off * 1.5 || orbitTimes.on - orbitTimes.off <= 5,
+    `hover raised the 60-frame orbit median more than 50% and 5 ms: ${JSON.stringify(orbitTimes)}`,
+  );
+  // Edit datums over the translated small instance with real canvas pointer events.
+  await page.evaluate(async () => {
+    const { Vec3 } = await import('/dist/cinema.js');
+    const { viewer } = window.__boxFixture;
+    viewer.setSection(null);
+    viewer.camera.setView('iso');
+    const plane = viewer.references.add({
+      kind: 'plane',
+      model: 'box',
+      colour: 'orange',
+      origin: new Vec3(-5, 0, 12),
+      normal: new Vec3(0, 0, 1),
+    });
+    const axis = viewer.references.add({
+      kind: 'axis',
+      model: 'box',
+      colour: 'orange',
+      anchor: new Vec3(0, -6, 12),
+      direction: new Vec3(0, 0, 1),
+    });
+    window.__datums = { plane: plane.name, axis: axis.name };
+  });
+  const datum = (name) =>
+    page.evaluate((name) => {
+      const { viewer } = window.__boxFixture;
+      const r = viewer.references.list().find((item) => item.name === window.__datums[name]);
+      return { origin: [...(r.origin ?? r.anchor)], normal: [...(r.normal ?? r.direction)] };
+    }, name);
+  const screen = (point) =>
+    page.evaluate((point) => {
+      const { viewer } = window.__boxFixture;
+      const p = viewer.screenPosition(point);
+      const rect = document.querySelector('#box-fixture canvas').getBoundingClientRect();
+      return { x: rect.left + p.x, y: rect.top + p.y };
+    }, point);
+  const selectDatum = async (name) => {
+    await page.keyboard.press('Escape'); // The previous datum's large handles must not take the click.
+    const { origin, normal } = await datum(name);
+    const p = await screen(origin.map((v, i) => v + normal[i] * 0.6));
+    await page.mouse.click(p.x, p.y);
+    check(
+      await page.evaluate(
+        (name) => window.__boxFixture.viewer.activeReference === window.__datums[name],
+        name,
+      ),
+      `${name} can be selected at ${JSON.stringify(p)}`,
+    );
+    await page.evaluate(
+      () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+    );
+    return { origin, normal };
+  };
+  const dragDatum = async (from, to, label, name, field) => {
+    const before = await page.evaluate(() => ({
+      camera: window.__boxFixture.viewer.camera.toJSON(),
+      selection: window.__boxFixture.viewer.selection.map((s) => [s.instance.path, ...s.ids]),
+    }));
+    let changes = 0;
+    await page.evaluate(() => {
+      window.__datumChanges = 0;
+      window.__stopDatum = window.__boxFixture.viewer.references.onChange(
+        () => window.__datumChanges++,
+      );
+    });
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await page.mouse.move(to.x, to.y, { steps: 8 });
+    await page.mouse.up();
+    changes = await page.evaluate(() => {
+      window.__stopDatum();
+      return window.__datumChanges;
+    });
+    const after = await datum(name);
+    check(
+      changes === 1,
+      `${label} updates the store once, got ${changes}; pointer ${JSON.stringify({ from, to, beforeDatum, after })}`,
+    );
+    check(
+      Math.hypot(...after[field].map((v, i) => v - beforeDatum[field][i])) > 0.01,
+      `${label} changes ${field}: ${JSON.stringify(after)}`,
+    );
+    check(
+      await page.evaluate(({ camera, selection }) => {
+        const viewer = window.__boxFixture.viewer;
+        return (
+          JSON.stringify(viewer.camera.toJSON()) === JSON.stringify(camera) &&
+          JSON.stringify(viewer.selection.map((s) => [s.instance.path, ...s.ids])) ===
+            JSON.stringify(selection) &&
+          !document.querySelector('#box-fixture .golf-selection-box')
+        );
+      }, before),
+      `${label} does not orbit or select`,
+    );
+    return after;
+  };
+  await page.evaluate(() => {
+    const port = window.__boxFixture.viewer.port;
+    const original = port.setOverlay.bind(port);
+    window.__datumDrawing = null;
+    port.setOverlay = (name, shapes) => {
+      if (name === 'references') window.__datumDrawing = structuredClone(shapes);
+      return original(name, shapes);
+    };
+  });
+  let beforeDatum = await selectDatum('plane');
+  // Hovering either depth pass takes the pointer away from the placement preview.
+  await page.evaluate(() => {
+    const { viewer } = window.__boxFixture;
+    const renderer = viewer.three.renderer;
+    const original = renderer.render.bind(renderer);
+    window.__handleRings = [];
+    renderer.render = (scene, camera) => {
+      const rings = [];
+      scene.traverse((object) => {
+        if (object.userData.axis && object.geometry?.type === 'TorusGeometry' && object.visible)
+          rings.push({ axis: object.userData.axis, color: object.material.color.getHex() });
+      });
+      if (rings.length) window.__handleRings = rings;
+      return original(scene, camera);
+    };
+    window.__restoreHandleRender = () => {
+      renderer.render = original;
+    };
+    viewer.referenceTool.on = true;
+  });
+  let previewPoint;
+  for (const dx of [0, -25, 25, -45, 45]) {
+    const [x, y] = at(dx);
+    await page.mouse.move(x, y);
+    if (
+      await page.evaluate(
+        () => !!window.__boxFixture.viewer.three.scene.getObjectByName('reference-preview'),
+      )
+    ) {
+      previewPoint = { x, y };
+      break;
+    }
+  }
+  check(!!previewPoint, 'a model point outside the gizmo shows the placement preview');
+  const centrePlane = await screen(beforeDatum.origin);
+  await page.mouse.move(centrePlane.x + 48, centrePlane.y);
+  await page.waitForFunction(() => window.__handleRings.some((ring) => ring.color === 0xffff00));
+  check(
+    await page.evaluate(
+      () =>
+        window.__handleRings.length === 4 &&
+        window.__handleRings.filter((ring) => ring.color === 0xffff00).length === 2 &&
+        !window.__boxFixture.viewer.three.scene.getObjectByName('reference-preview'),
+    ),
+    'two effective rings draw; both passes highlight and the placement preview hides on hover',
+  );
+  await page.mouse.move(previewPoint.x, previewPoint.y);
+  await page.waitForFunction(
+    () => !!window.__boxFixture.viewer.three.scene.getObjectByName('reference-preview'),
+  );
+  check(
+    await page.evaluate(() => window.__handleRings.every((ring) => ring.color !== 0xffff00)),
+    'leaving a ring restores its colour and the placement preview',
+  );
+  const arrowPoint = await screen(beforeDatum.origin.map((v, i) => v + beforeDatum.normal[i] * 2));
+  await page.mouse.move(arrowPoint.x, arrowPoint.y);
+  check(
+    await page.evaluate(
+      () => !window.__boxFixture.viewer.three.scene.getObjectByName('reference-preview'),
+    ),
+    'hovering the plane normal arrow hides the placement preview',
+  );
+  await page.evaluate(() => {
+    window.__boxFixture.viewer.referenceTool.on = false;
+  });
+  const screenshotDir = fileURLToPath(
+    new URL('../../../../buck-out/gizmo-screenshots/', import.meta.url),
+  );
+  mkdirSync(screenshotDir, { recursive: true });
+  await page.locator('#box-fixture').screenshot({ path: `${screenshotDir}/rings-front.png` });
+  const worldStep = await page.evaluate(() => window.__boxFixture.viewer.camera.height / 8);
+  let start = await screen(beforeDatum.origin.map((v, i) => v + beforeDatum.normal[i] * worldStep));
+  let end = await screen(
+    beforeDatum.origin.map((v, i) => v + beforeDatum.normal[i] * worldStep * 2),
+  );
+  const translated = await dragDatum(start, end, 'plane translation', 'plane', 'origin');
+  check(
+    Math.abs(translated.origin[0] - beforeDatum.origin[0]) < 1e-5 &&
+      Math.abs(translated.origin[1] - beforeDatum.origin[1]) < 1e-5 &&
+      Math.abs(translated.origin[2] - beforeDatum.origin[2]) > 1,
+    'plane translation follows only its normal',
+  );
+  beforeDatum = await datum('plane');
+  start = { x: (await screen(beforeDatum.origin)).x + 48, y: (await screen(beforeDatum.origin)).y };
+  end = { x: start.x, y: start.y + 35 };
+  const beforeDrawing = await page.evaluate(() => JSON.stringify(window.__datumDrawing));
+  await page.evaluate(() => {
+    window.__datumChanges = 0;
+    window.__stopDatum = window.__boxFixture.viewer.references.onChange(
+      () => window.__datumChanges++,
+    );
+  });
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await page.mouse.move(end.x, end.y, { steps: 8 });
+  check(
+    await page.evaluate(
+      (previous) =>
+        JSON.stringify(window.__datumDrawing) !== previous && window.__datumChanges === 0,
+      beforeDrawing,
+    ),
+    'plane drawing changes during drag without a store notification',
+  );
+  check(
+    (await datum('plane')).normal.every((v, i) => v === beforeDatum.normal[i]),
+    'store stays unchanged during the drag',
+  );
+  await page.mouse.up();
+  check(
+    await page.evaluate(() => {
+      window.__stopDatum();
+      return window.__datumChanges === 1;
+    }),
+    'release commits one store revision',
+  );
+  const rotatedPlane = await datum('plane');
+  check(
+    Math.hypot(...rotatedPlane.normal.map((v, i) => v - beforeDatum.normal[i])) > 0.01,
+    'plane rotation commits on release',
+  );
+  check(
+    Math.hypot(...rotatedPlane.origin.map((v, i) => v - beforeDatum.origin[i])) < 1e-5,
+    `plane rotation keeps its origin: ${JSON.stringify({ beforeDatum, rotatedPlane, start, end })}`,
+  );
+  beforeDatum = await selectDatum('axis');
+  check(
+    await page.evaluate(
+      () =>
+        window.__handleRings.length === 4 &&
+        window.__handleRings.every((ring) => ring.axis === 'X' || ring.axis === 'Y'),
+    ),
+    'the axis also has exactly two effective rings in both depth passes',
+  );
+  await page.evaluate(() => window.__restoreHandleRender());
+  start = { x: (await screen(beforeDatum.origin)).x + 48, y: (await screen(beforeDatum.origin)).y };
+  end = { x: start.x, y: start.y + 35 };
+  const drawingBeforeCancel = await page.evaluate(() => JSON.stringify(window.__datumDrawing));
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await page.mouse.move(end.x, end.y, { steps: 8 });
+  check(
+    await page.evaluate(
+      (previous) => JSON.stringify(window.__datumDrawing) !== previous,
+      drawingBeforeCancel,
+    ),
+    'axis drawing previews its rotation',
+  );
+  await page.keyboard.press('Escape');
+  await page.mouse.up();
+  check(
+    await page.evaluate(
+      (previous) => JSON.stringify(window.__datumDrawing) === previous,
+      drawingBeforeCancel,
+    ),
+    'Escape restores the original datum drawing',
+  );
+  check(
+    (await datum('axis')).normal.every((v, i) => v === beforeDatum.normal[i]),
+    'Escape does not write the reference store',
+  );
+  const rotatedAxis = await dragDatum(start, end, 'axis rotation', 'axis', 'normal');
+  check(
+    rotatedAxis.origin.every((v, i) => v === beforeDatum.origin[i]),
+    'axis rotation keeps its anchor',
+  );
+  await page.keyboard.press('Escape');
+  check(
+    await page.evaluate(() => window.__boxFixture.viewer.activeReference === null),
+    'Escape dismisses the gizmo',
+  );
+  await selectDatum('axis');
+  await page.mouse.click(fixture.x + fixture.width - 6, fixture.y + fixture.height - 6);
+  check(
+    await page.evaluate(() => window.__boxFixture.viewer.activeReference === null),
+    'clicking away dismisses the gizmo',
+  );
+  await page.evaluate(() => {
+    const camera = window.__boxFixture.viewer.camera;
+    camera.projection = 'perspective';
+    camera.height *= 0.85;
+  });
+  beforeDatum = await selectDatum('axis');
+  start = { x: (await screen(beforeDatum.origin)).x + 48, y: (await screen(beforeDatum.origin)).y };
+  end = { x: start.x, y: start.y + 35 };
+  await dragDatum(start, end, 'perspective axis rotation after zoom', 'axis', 'normal');
+  // Observe the rendered overlay scene: it is separate from viewer.three.scene.
+  await page.evaluate(() => {
+    const renderer = window.__boxFixture.viewer.three.renderer;
+    const render = renderer.render.bind(renderer);
+    window.__tickDrawn = false;
+    renderer.render = (scene, camera) => {
+      if (scene !== window.__boxFixture.viewer.three.scene) {
+        window.__ticksPresent = !!scene.getObjectByName('reference-rotation-ticks');
+        if (window.__ticksPresent) window.__tickDrawn = true;
+      }
+      return render(scene, camera);
+    };
+    window.__restoreRender = () => {
+      renderer.render = render;
+    };
+  });
+  beforeDatum = await datum('axis');
+  start = { x: (await screen(beforeDatum.origin)).x + 48, y: (await screen(beforeDatum.origin)).y };
+  end = { x: start.x, y: start.y + 65 };
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await page.keyboard.down('Control');
+  await page.waitForFunction(() => window.__tickDrawn);
+  await page.keyboard.up('Control');
+  await page.waitForFunction(() => window.__ticksPresent === false);
+  await page.evaluate(() => {
+    window.__tickDrawn = false;
+  });
+  await page.keyboard.down('Control');
+  await page.waitForFunction(() => window.__tickDrawn);
+  await page.mouse.move(end.x, end.y, { steps: 8 });
+  await page.mouse.up();
+  await page.keyboard.up('Control');
+  const snapped = await datum('axis');
+  const dot = snapped.normal.reduce((sum, value, i) => sum + value * beforeDatum.normal[i], 0);
+  const angle = Math.acos(Math.max(-1, Math.min(1, dot)));
+  check(
+    angle > 0.2 && Math.abs(angle / (Math.PI / 12) - Math.round(angle / (Math.PI / 12))) < 1e-4,
+    `Ctrl commits a 15 degree rotation from the start: ${angle}`,
+  );
+  check(
+    await page.evaluate(() => {
+      return window.__ticksPresent === false;
+    }),
+    'rotation ticks disappear after the drag',
+  );
+  await page.evaluate(() => window.__restoreRender());
+  check(
+    await page.evaluate(async () => {
+      const { record } = await import('/selection.js');
+      const viewer = window.__boxFixture.viewer;
+      const shared = record(
+        viewer,
+        { host: 'artifact', state: { generation: 'fixture' } },
+        { version: 1 },
+      );
+      const refs = shared?.groups.flatMap((group) => group.references) ?? [];
+      return viewer.references.list().every((item) => {
+        const entry = refs.find((ref) => ref.name === item.name);
+        return (
+          entry &&
+          JSON.stringify(entry.normal ?? entry.direction) ===
+            JSON.stringify(item.normal ?? item.direction) &&
+          JSON.stringify(entry.origin ?? entry.anchor) ===
+            JSON.stringify(item.origin ?? item.anchor)
+        );
+      });
+    }),
+    'the shared selection record contains the edited plane and axis',
+  );
+  // The ring geometry is a full torus in both passes, including the half nearer the camera.
+  // The second pass is tested against the model's depth instead of hiding that half.
+  await page.evaluate(async () => {
+    const { Vec3 } = await import('/dist/cinema.js');
+    const { viewer } = window.__boxFixture;
+    const behind = viewer.references.add({
+      kind: 'plane',
+      colour: 'orange',
+      model: 'box',
+      origin: new Vec3(0, 0, 0),
+      normal: new Vec3(0, 0, 1),
+    });
+    window.__behindDatum = behind.name;
+    const render = viewer.three.renderer.render.bind(viewer.three.renderer);
+    window.__ringPasses = null;
+    window.__arrowPasses = [];
+    viewer.three.renderer.render = (scene, camera) => {
+      const rings = [];
+      const arrows = [];
+      scene.traverse((object) => {
+        if (object.userData.axis && object.geometry?.type === 'TorusGeometry') rings.push(object);
+        if (
+          object.type === 'Mesh' &&
+          object.geometry?.type !== 'TorusGeometry' &&
+          object.material?.isMeshBasicMaterial &&
+          object.visible &&
+          object.parent?.visible
+        )
+          arrows.push({ depth: object.material.depthFunc, opacity: object.material.opacity });
+      });
+      if (rings.length === 4) {
+        if (arrows.length) window.__arrowPasses.push(arrows);
+        window.__ringPasses = rings.map((ring) => ({
+          axis: ring.userData.axis,
+          depth: ring.material.depthFunc,
+          opacity: ring.material.opacity,
+          vertices: ring.geometry.getAttribute('position').count,
+          position: ring.getWorldPosition(camera.position.clone()).toArray(),
+        }));
+      }
+      return render(scene, camera);
+    };
+    viewer.redraw();
+  });
+  await page.waitForFunction(() => window.__ringPasses?.length === 4);
+  check(
+    await page.evaluate(() => {
+      const rings = window.__ringPasses;
+      return ['X', 'Y'].every(
+        (axis, i) =>
+          rings[i * 2].axis === axis &&
+          rings[i * 2 + 1].axis === axis &&
+          rings[i * 2].vertices > 500 &&
+          rings[i * 2 + 1].vertices === rings[i * 2].vertices &&
+          rings[i * 2].depth === 3 &&
+          rings[i * 2 + 1].depth === 6 &&
+          rings[i * 2].opacity === 1 &&
+          rings[i * 2 + 1].opacity === 0.3,
+      );
+    }),
+    `both halves of each full circle draw solid or faint against model depth: ${JSON.stringify(await page.evaluate(() => window.__ringPasses))}`,
+  );
+  check(
+    await page.evaluate(
+      () =>
+        window.__arrowPasses.some((pass) =>
+          pass.some((arrow) => arrow.depth === 3 && arrow.opacity === 1),
+        ) &&
+        window.__arrowPasses.some((pass) =>
+          pass.some((arrow) => arrow.depth === 6 && arrow.opacity === 0.3),
+        ),
+    ),
+    'normal arrow also has solid and faint passes',
+  );
+  await page.locator('#box-fixture').screenshot({ path: `${screenshotDir}/rings-covered.png` });
+  const coveredCentre = await screen([0, 0, 0]);
+  await page.evaluate(() => {
+    window.__coveredChanges = 0;
+    window.__stopCovered = window.__boxFixture.viewer.references.onChange(
+      () => window.__coveredChanges++,
+    );
+  });
+  await page.mouse.move(coveredCentre.x + 48, coveredCentre.y);
+  await page.mouse.down();
+  await page.mouse.move(coveredCentre.x + 48, coveredCentre.y + 30, { steps: 8 });
+  await page.mouse.up();
+  check(
+    await page.evaluate(() => {
+      window.__stopCovered();
+      return window.__coveredChanges === 1;
+    }),
+    'a ring covered by the model can be dragged',
+  );
+  // The square at z=0 crosses the right edge of the large box. Its inside pixels are
+  // covered by the box's top face, while the pixels beyond x=10 are in front of the background.
+  const planePixels = await page.evaluate(async () => {
+    const { Vec3 } = await import('/dist/cinema.js');
+    const { viewer } = window.__boxFixture;
+    viewer.references.clear();
+    for (const section of viewer.sections) section.remove();
+    viewer.camera.setView('top');
+    viewer.camera.fit();
+    const positions = [
+      [7, 0, 0],
+      [11, 0, 0],
+    ];
+    const sample = async () => {
+      const blob = await viewer.capture({ width: 400, height: 300, dpr: 1 });
+      const image = await createImageBitmap(blob);
+      const canvas = document.createElement('canvas');
+      canvas.width = image.width;
+      canvas.height = image.height;
+      const context = canvas.getContext('2d');
+      context.drawImage(image, 0, 0);
+      const colors = positions.map((point) => {
+        const p = viewer.screenPosition(point);
+        return [...context.getImageData(Math.round(p.x), Math.round(p.y), 1, 1).data].slice(0, 3);
+      });
+      image.close();
+      return colors;
+    };
+    const before = await sample();
+    const plane = viewer.references.add({
+      kind: 'plane',
+      model: 'box',
+      colour: 'orange',
+      origin: new Vec3(9, 0, 0),
+      normal: new Vec3(0, 0, 1),
+    });
+    const after = await sample();
+    const difference = before.map((color, i) =>
+      color.reduce((sum, channel, j) => sum + Math.abs(channel - after[i][j]), 0),
+    );
+    return { before, after, difference, name: plane.name };
+  });
+  check(
+    planePixels.difference[0] > 3 && planePixels.difference[1] > planePixels.difference[0] * 1.6,
+    `covered plane is faint; outside plane is strong, and the box remains visible: ${JSON.stringify(planePixels)}`,
+  );
+  await page.locator('#box-fixture').screenshot({ path: `${screenshotDir}/plane-crossing.png` });
+  const outside = await screen([16, 0, 0]);
+  await page.mouse.click(outside.x, outside.y);
+  const covered = await screen([7, 0, 0]);
+  await page.mouse.click(covered.x, covered.y);
+  check(
+    (await page.evaluate(() => window.__boxFixture.viewer.activeReference)) === planePixels.name,
+    'clicking the covered part of a plane still picks it',
+  );
+  // A point inside the large box shows faintly through its top face; one beside the box and one
+  // lying on the top face show at full strength.
+  const pointPixels = await page.evaluate(async (plane) => {
+    const { Vec3 } = await import('/dist/cinema.js');
+    const { viewer } = window.__boxFixture;
+    viewer.references.remove?.(plane);
+    const positions = [
+      [7, 0, 0],
+      [13, 0, 0],
+      [7, 4, 1],
+    ];
+    const sample = async () => {
+      const blob = await viewer.capture({ width: 400, height: 300, dpr: 1 });
+      const image = await createImageBitmap(blob);
+      const canvas = document.createElement('canvas');
+      canvas.width = image.width;
+      canvas.height = image.height;
+      const context = canvas.getContext('2d');
+      context.drawImage(image, 0, 0);
+      const colors = positions.map((point) => {
+        const p = viewer.screenPosition(point);
+        return [...context.getImageData(Math.round(p.x), Math.round(p.y), 1, 1).data].slice(0, 3);
+      });
+      image.close();
+      return colors;
+    };
+    const before = await sample();
+    const added = positions.map((at) =>
+      viewer.references.add({ kind: 'point', model: 'box', colour: 'orange', at: new Vec3(...at) }),
+    );
+    const after = await sample();
+    for (const point of added) viewer.references.remove?.(point.name);
+    const difference = before.map((color, i) =>
+      color.reduce((sum, channel, j) => sum + Math.abs(channel - after[i][j]), 0),
+    );
+    return { before, after, difference };
+  }, planePixels.name);
+  check(
+    pointPixels.difference[0] > 3 &&
+      pointPixels.difference[1] > pointPixels.difference[0] * 1.6 &&
+      pointPixels.difference[2] > pointPixels.difference[0] * 1.6,
+    `a covered point is faint; points outside the box or on its face are strong: ${JSON.stringify(pointPixels)}`,
+  );
+  check(
+    await page.evaluate(async () => {
+      const { viewer, large } = window.__boxFixture;
+      const cut = viewer.addSection({ plane: [1, 0, 0, 8] });
+      const clipped = await viewer.capture({ width: 400, height: 300 });
+      cut.remove();
+      large.style({ depthMode: 'xray' });
+      const xray = await viewer.capture({ width: 400, height: 300 });
+      large.style({ depthMode: 'normal', opacity: 0.4 });
+      const seeThrough = await viewer.capture({ width: 400, height: 300 });
+      return [clipped, xray, seeThrough].every((picture) => picture.size > 1000);
+    }),
+    'clipped, x-ray and see-through model views capture successfully with a plane',
+  );
+  await page.evaluate(() => {
+    window.__boxFixture.viewer.dispose();
+    document.querySelector('#box-fixture').remove();
     window.__result = { ok: true };
   });
 }

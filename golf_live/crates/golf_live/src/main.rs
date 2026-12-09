@@ -828,11 +828,12 @@ fn main() -> ExitCode {
             Some(live::client::LiveCommand::Hook {
                 install: false,
                 remove: false,
+                prompt,
             }),
         ..
     } = cli.command
     {
-        return live::client::hook(&cli.options.project);
+        return live::client::hook(&cli.options.project, prompt);
     }
     if let Command::Docs {
         section,

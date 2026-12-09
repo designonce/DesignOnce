@@ -725,9 +725,6 @@ button:disabled {
   min-width: 0;
   overflow-wrap: anywhere;
 }
-#selection-button {
-  font-size: 12px;
-}
 #diff-controls {
   display: flex;
   align-items: center;

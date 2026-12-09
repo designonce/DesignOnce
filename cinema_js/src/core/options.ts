@@ -58,9 +58,13 @@ export type ViewerOptions = {
    * A click selects the face under the cursor, and a click off the model clears the selection.
    * Shift and click adds the face or removes it. In a scheme whose left button does not move the
    * camera (`select`, the default), a left drag draws a box and selects every face that is fully
-   * inside it, hidden faces included; Shift adds them. Escape clears.
+   * inside it, visible faces only by default; Shift adds them. Escape clears.
    */
   selectOnClick: boolean;
+  /** A selection box includes hidden faces fully inside it, but not cut-away or invisible faces. */
+  xraySelect: boolean;
+  /** A selection box includes faces it touches, instead of only fully enclosed faces. */
+  inclusiveSelect: boolean;
   /**
    * A grid on the ground plane through world zero (XY for Z up, XZ for Y up), with lines a round
    * distance apart (1, 2 or 5 times a power of ten, at least 40 CSS px) and a major line every
@@ -98,6 +102,8 @@ export const defaultOptions: Readonly<ViewerOptions> = Object.freeze({
   measure: true,
   partsList: false,
   selectOnClick: true,
+  xraySelect: false,
+  inclusiveSelect: false,
   grid: false,
   ruler: false,
   rulerUnit: 'mm',
@@ -142,6 +148,8 @@ const KINDS: Record<keyof ViewerOptions, Kind> = {
   measure: 'boolean',
   partsList: 'boolean',
   selectOnClick: 'boolean',
+  xraySelect: 'boolean',
+  inclusiveSelect: 'boolean',
   grid: 'boolean',
   ruler: 'boolean',
   rulerUnit: ['mm', 'cm', 'm', 'in'],

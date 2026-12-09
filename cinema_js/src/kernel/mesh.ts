@@ -11,6 +11,8 @@ import { type BodyScope, edgesOf, facesOf, type GolfPart, meshOf } from './golf-
 /** One face's mesh. `triangles` index this face's own points. */
 export type FaceMesh = {
   id: string;
+  /** The ids of this face's bounding edges, when its source provides them. */
+  edges?: string[];
   color?: string;
   positions: Float32Array;
   normals: Float32Array;
@@ -154,9 +156,14 @@ export function meshByFace(
       positions.set(points.subarray(global * 3, global * 3 + 3), index * 3);
     }
     const averaged = pointNormals(positions, corners);
-    const rgba = golfFaces.get(id)?.colour(part);
+    const golfFace = golfFaces.get(id);
+    const rgba = golfFace?.colour(part);
     faces.push({
       id,
+      edges: golfFace
+        ?.edges(part)
+        .to_array()
+        .map((edge) => edge.id()),
       color: rgba && parseColor({ r: rgba[0], g: rgba[1], b: rgba[2] }, 'face colour', {}),
       positions,
       normals: surfaceNormals(part, golfFaces.get(id), positions, averaged),

@@ -7,9 +7,28 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { CameraState } from '../../src/core/camera.ts';
 import { type BodyChanges, meshByFace, sampleEdges } from '../../src/kernel/mesh.ts';
-import { type Hit, PickScene, pickAt, pickRay } from '../../src/render/pick.ts';
+import {
+  faceEdgeLines,
+  facesTouchingBox,
+  type Hit,
+  PickScene,
+  pickAt,
+  pickRay,
+  snapAt,
+  triangleOverlapsBox,
+} from '../../src/render/pick.ts';
 import { golf } from './golf.ts';
 import { scanAt, scanRay } from './pick-scan.ts';
+
+test('triangle overlap finds crossings even with no vertex inside the box', () => {
+  const box = { left: 0, top: 0, right: 10, bottom: 10 };
+  const point = (x: number, y: number) => ({ x, y });
+  assert.equal(triangleOverlapsBox([point(-5, 5), point(15, 5), point(5, 6)], box), true);
+  assert.equal(triangleOverlapsBox([point(-10, -10), point(20, -10), point(5, 20)], box), true);
+  assert.equal(triangleOverlapsBox([point(-5, 4), point(0, 5), point(-5, 6)], box), true);
+  assert.equal(triangleOverlapsBox([point(-5, -5), point(-1, -5), point(-5, -1)], box), false);
+  assert.equal(triangleOverlapsBox([point(5, 5), point(5, 5), point(5, 5)], box), false);
+});
 
 const IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
 const up = (z: number) => IDENTITY.map((v, i) => (i === 14 ? z : v));
@@ -37,6 +56,49 @@ const stacked = () => {
   ]);
   return { box, scene };
 };
+
+test('faces touching a perspective box omit triangles behind the eye and cut-away faces', () => {
+  const { scene } = stacked();
+  scene.setInstances('m', 'box', [
+    { path: '/front', matrix: IDENTITY },
+    { path: '/behind', matrix: up(100) },
+  ]);
+  const camera: CameraState = {
+    projection: 'perspective',
+    direction: [0, 0, -1],
+    up: [0, 1, 0],
+    target: [0, 0, 0],
+    height: 50,
+    fov: 50,
+    distance: 50,
+  };
+  const box = { left: 48, top: 48, right: 52, bottom: 52 };
+  const rect = { left: 0, top: 0, width: 100, height: 100 };
+  const faces = facesTouchingBox(scene, camera, box, rect);
+  assert.ok(faces.length > 0 && faces.every((f) => f.instance === '/front'));
+  assert.deepEqual(
+    facesTouchingBox(scene, camera, box, rect, () => false),
+    [],
+  );
+});
+
+test('face edges are drawn once per instance, in the group colour and on top', () => {
+  const { scene } = stacked();
+  const face = [...scene.bodies.values()][0].faces.values().next().value;
+  assert.ok(face?.edges?.length);
+  const faces = [
+    { model: 'm', instance: '/0', id: face.id },
+    { model: 'm', instance: '/0', id: face.id },
+    { model: 'm', instance: '/1', id: face.id },
+  ];
+  const shapes = faceEdgeLines(scene, faces, '#00ff00');
+  assert.equal(shapes.length, new Set(face.edges).size * 2);
+  for (const shape of shapes) {
+    assert.equal(shape.type, 'line');
+    assert.equal(shape.style.color, '#00ff00');
+    assert.equal(shape.style.depth, 'front');
+  }
+});
 
 const random = (seed: number) => () => {
   seed = (seed * 1664525 + 1013904223) >>> 0;
@@ -200,6 +262,53 @@ test('ray and screen picking ignore hidden or transparent instances, including e
       );
     }
   }
+});
+
+test('excluded face styles neither pick nor occlude a snap on a visible face', () => {
+  const scene = new PickScene();
+  const face = (id: string, z: number) => ({
+    id,
+    positions: new Float32Array([-5, -5, z, 5, -5, z, 5, 5, z, -5, 5, z]),
+    normals: new Float32Array(12),
+    triangles: new Uint32Array([0, 1, 2, 0, 2, 3]),
+  });
+  scene.updateBody({
+    model: 'm',
+    body: 'b',
+    whole: true,
+    faces: [face('Face(front)', 10), face('Face(back)', 0)],
+    removedFaces: [],
+    edges: [{ id: 'Edge(back)', points: new Float32Array([0, -1, 0, 0, 1, 0]), vertices: [] }],
+    removedEdges: [],
+    bounds: { min: [-5, -5, 0], max: [5, 5, 10] },
+    closed: false,
+    warnings: [],
+  });
+  const camera: CameraState = {
+    direction: [0, 0, -1],
+    up: [0, 1, 0],
+    target: [0, 0, 0],
+    height: 20,
+  };
+  const rect = { left: 0, top: 0, width: 100, height: 100 };
+  scene.setInstances('m', 'b', [{ path: '/b', matrix: IDENTITY }]);
+  assert.equal(pickRay(scene, [0, 0, 20], [0, 0, -1])[0].id, 'Face(front)');
+  assert.equal(snapAt(scene, camera, 50, 50, 8, rect), null, 'front face occludes back edge');
+  scene.setInstances('m', 'b', [{ path: '/b', matrix: IDENTITY, excludedFaces: ['Face(front)'] }]);
+  assert.deepEqual(
+    pickRay(scene, [0, 0, 20], [0, 0, -1]).map((hit) => hit.id),
+    ['Face(back)', 'Face(back)'],
+  );
+  for (const view of [
+    camera,
+    { ...camera, projection: 'perspective' as const, distance: 30, fov: 50 },
+  ]) {
+    assert.equal(
+      pickAt(scene, view, 50, 50, rect).find((hit) => hit.kind === 'face')?.id,
+      'Face(back)',
+    );
+  }
+  assert.equal(snapAt(scene, camera, 50, 50, 8, rect)?.id, 'Edge(back)');
 });
 
 test('a mark is hit as a mark, with no vertices at its ends', () => {

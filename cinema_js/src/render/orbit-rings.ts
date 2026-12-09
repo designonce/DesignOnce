@@ -8,24 +8,20 @@
 // shrink to nothing when it ends.
 
 import {
-  GreaterDepth,
-  LessEqualDepth,
-  Mesh,
-  MeshBasicMaterial,
+  type MeshBasicMaterial,
   OrthographicCamera,
   type PerspectiveCamera,
   Scene,
-  TorusGeometry,
+  type TorusGeometry,
   Vector3,
   type WebGLRenderer,
 } from 'three';
+import { depthRings } from './depth-rings.ts';
 
 const RING_RADIUS_CSS = 24;
 const RING_STROKE_CSS = 1.5;
 /** Red, green and blue, for the X, Y and Z rings, as Cinema draws them. */
 const RING_COLORS = [0xd94848, 0x398b49, 0x427bc4];
-/** How much of a ring shows where the model covers it. */
-const COVERED_OPACITY = 0.3;
 /** How long the rings take to grow or shrink, in ms. */
 const RESIZE_MS = 150;
 
@@ -43,32 +39,10 @@ export class OrbitRings {
   /** `redraw` asks for another frame while the rings grow or shrink. */
   constructor(redraw: () => void) {
     this.redraw = redraw;
-    const tube = RING_STROKE_CSS / RING_RADIUS_CSS / 2;
-    this.geometry = new TorusGeometry(1, tube, 8, 96);
-    // Each ring twice, against the model's depth: solid in front of it, faint behind it.
-    this.materials = RING_COLORS.flatMap((color) => [
-      new MeshBasicMaterial({ color, depthFunc: LessEqualDepth, depthWrite: false }),
-      new MeshBasicMaterial({
-        color,
-        depthFunc: GreaterDepth,
-        depthWrite: false,
-        transparent: true,
-        opacity: COVERED_OPACITY,
-      }),
-    ]);
-    // A torus lies in the XY plane; turn the first two to face along X and Y.
-    const turns: Array<[number, number]> = [
-      [0, Math.PI / 2],
-      [Math.PI / 2, 0],
-      [0, 0],
-    ];
-    turns.forEach(([x, y], i) => {
-      for (const material of this.materials.slice(i * 2, i * 2 + 2)) {
-        const ring = new Mesh(this.geometry, material);
-        ring.rotation.set(x, y, 0);
-        this.scene.add(ring);
-      }
-    });
+    const pair = depthRings(RING_COLORS, RING_STROKE_CSS / RING_RADIUS_CSS);
+    this.geometry = pair.geometry;
+    this.materials = pair.materials;
+    this.scene.add(...pair.rings);
   }
 
   /** The point the rings are about; `null` shrinks them away about the last point. */

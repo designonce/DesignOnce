@@ -77,15 +77,33 @@ const styles = /* css */ `
 .golf-viewer-ui .golf-cube-toolbar path[data-active="true"] {fill:var(--golf-selection);stroke:var(--golf-primary)}
 .golf-viewer-ui .golf-cube-tool:hover {background:transparent;color:var(--golf-primary)}
 .golf-viewer-ui .golf-cube-tool[aria-pressed="true"] {background:transparent;color:var(--golf-primary)}
+.golf-viewer-ui .golf-controls-hint {max-width:calc(100% - 24px)}
+.golf-viewer-ui.golf-measuring .golf-controls-hint,
+.golf-viewer-ui.golf-measuring .golf-measurement-status {max-width:calc(50% - 24px)}
 .golf-viewer-ui .golf-measurement-status {
-  position:absolute;left:12px;bottom:42px;max-width:calc(100% - 24px);box-sizing:border-box;
+  position:absolute;left:12px;bottom:calc(20px + var(--golf-hint-height, 0px));max-width:calc(100% - 24px);box-sizing:border-box;
   padding:8px 10px;border:1px solid var(--golf-ink);border-left:3px solid var(--golf-primary);
   background:var(--golf-status-bg);color:var(--golf-text-muted);box-shadow:var(--golf-shadow-sm);
   font:11px/1.5 var(--golf-font-mono);font-style:normal;
   pointer-events:auto;user-select:text;
 }
+.golf-viewer-ui .golf-reference-badges {
+  position:absolute;top:212px;right:8px;display:flex;flex-direction:column;align-items:flex-end;
+  gap:4px;max-height:calc(100% - 220px);overflow:auto;pointer-events:auto;z-index:3;
+}
+.golf-viewer-ui .golf-reference-badges[hidden] {display:none}
+.golf-viewer-ui .golf-reference-badge {
+  display:flex;align-items:center;gap:8px;min-height:24px;box-sizing:border-box;
+  padding:0 0 0 7px;border:1px solid var(--golf-ink);border-left:3px solid var(--golf-reference-colour);
+  background:var(--golf-surface);color:var(--golf-text);box-shadow:var(--golf-shadow-sm);
+  font:500 10px/1.5 var(--golf-font-display);pointer-events:auto;transition:transform 150ms ease;
+}
+.golf-viewer-ui .golf-reference-badge .golf-ui-button {
+  align-self:stretch;min-width:22px;min-height:22px;padding:0 5px;border:0;
+  border-left:1px solid var(--golf-border-panel);background:transparent;box-shadow:none;font-size:10px;
+}
 .golf-viewer-ui .golf-inspection {
-  position:absolute;z-index:3;width:330px;max-width:calc(100% - 16px);max-height:max(140px,calc(100% - 240px));
+  position:absolute;z-index:3;width:330px;max-width:calc(50% - 10px);max-height:max(140px,calc(100% - 240px));
   overflow:hidden;flex-direction:column;box-sizing:border-box;border:1.5px solid var(--golf-ink);border-radius:0;
   background:color-mix(in srgb,var(--golf-surface) 96%,transparent);color:var(--golf-text);
   box-shadow:var(--golf-shadow);font:10px/1.5 var(--golf-font-display);font-style:normal;pointer-events:auto;

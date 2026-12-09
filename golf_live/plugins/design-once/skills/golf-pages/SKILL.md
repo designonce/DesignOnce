@@ -55,9 +55,8 @@ For modelling and geometry commands read [golf-cad](../golf-cad/SKILL.md); for c
 engineering conclusions and what remains unchecked read [golf-review](../golf-review/SKILL.md). For
 review evidence use golf-review; face IDs belong to their model version, so verify them before
 highlighting or editing. Hosted pages show the feature but ask and answer in **chat**, never in page
-forms or threads. The local question/wake route requires verification. An artifact stage shares the
-user's selection automatically. Before acting on “this face”, read the
-[selection rules](reference/feed-and-components.md#selection-sharing).
+forms or threads. The local question/wake route requires verification. Before acting on “this face”,
+read the [selection rules](reference/feed-and-components.md#selection-sharing).
 
 ## Deliver for this session
 

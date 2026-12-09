@@ -32,7 +32,8 @@ send and readback succeed.
 Post checked findings as JSON and file data using
 [posts and file posts](../reference/feed-and-components.md). Render post text as text, never HTML,
 and exclude secrets. Hosted questions and answers belong in chat, not on the artifact. The stage and
-any page that loads its viewer with `loadViewer` share the user's picks automatically; follow the
+any page that loads its viewer with `loadViewer` share the user's format 2 groups and references
+automatically; follow the
 [host-specific selection transport](../../golf-cad/sessions/claude-artifact.md#selection-sharing-and-resets)
 and [selection rules](../reference/feed-and-components.md#selection-sharing); an ordinary page
 comment is not an agent message.

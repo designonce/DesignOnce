@@ -32,6 +32,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
+use std::time::SystemTime;
 
 use base64::Engine;
 use golf_live_protocol::FeatureSelection;
@@ -187,6 +188,8 @@ impl Presentation {
 }
 
 const MAX_SECTION_PLANES: usize = 3;
+/// Maximum size of one live selection record, in bytes.
+const MAX_SELECTION_BYTES: usize = 1_048_576;
 
 /// Reads a presentation's section as one plane, as older logs have it, or a list of planes.
 fn one_or_more_planes<'de, D: serde::Deserializer<'de>>(
@@ -337,6 +340,10 @@ struct State {
     wake: Option<wake::Wake>,
     /// golf's own headless browser.
     browser: HeadlessBrowser,
+    selection: Option<Value>,
+    selection_at: u64,
+    selection_revision: u64,
+    selection_delivered: BTreeMap<(String, String), u64>,
     /// Events and confirmations restored before the live process attaches.
     kept: (Vec<wake::PageEvent>, Vec<wake::Confirmation>),
 }
@@ -1044,7 +1051,7 @@ impl Live {
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         let state = self.state();
-        json!({"project":self.project.root,"url":endpoint,"viewer_connected":state.connected(),"active_thread":state.active,"threads":state.threads,"posts":state.posts,
+        json!({"project":self.project.root,"generation":self.generation,"url":endpoint,"viewer_connected":state.connected(),"active_thread":state.active,"threads":state.threads,"posts":state.posts,
             "presentations":state.acknowledgements,
             "last_displayed_models":state.displayed_models,
             "agent":state.wake.as_ref().map(wake::Wake::snapshot),
@@ -1470,6 +1477,35 @@ impl Live {
         // Whether there are events for the agent, sent once the state is unlocked.
         let mut woken = false;
         match value["action"].as_str() {
+            Some("selection") => {
+                let selection = value
+                    .get("value")
+                    .ok_or_else(|| invalid("selection value required"))?;
+                if selection["format"] == 1 {
+                    return Err(invalid(
+                        "golf selection format 1 is no longer read; reload the page",
+                    ));
+                }
+                if !selection.is_null() && (!selection.is_object() || selection["format"] != 2) {
+                    return Err(invalid("selection must have format 2 or be null"));
+                }
+                if !selection.is_null()
+                    && selection["generation"].as_str() != Some(self.generation.as_str())
+                {
+                    return Err(invalid(
+                        "selection generation does not match the current page",
+                    ));
+                }
+                if serde_json::to_vec(selection)?.len() > MAX_SELECTION_BYTES {
+                    return Err(invalid("selection exceeds 1 MiB"));
+                }
+                state.selection = (!selection.is_null()).then(|| selection.clone());
+                state.selection_at = SystemTime::now()
+                    .duration_since(SystemTime::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis() as u64;
+                state.selection_revision = state.selection_revision.wrapping_add(1);
+            }
             Some("ready") => {
                 let previous = state.clone();
                 let was = (state.connected(), state.hidden());

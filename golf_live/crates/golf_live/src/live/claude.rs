@@ -97,14 +97,19 @@ pub(crate) fn settings_file(root: &Path) -> PathBuf {
 
 /// The hook Claude Code runs, in exec form: no shell, the same on every system, and a missing binary
 /// never exits 2, which would wake the agent.
-pub(crate) fn hook_entry(exe: &Path, root: &Path) -> Value {
-    json!({
-        "type": "command",
-        "command": exe,
-        "args": ["live", "hook", "--project", root],
-        "asyncRewake": true,
-        "timeout": HOOK_TIMEOUT,
-    })
+pub(crate) fn hook_entry_for(exe: &Path, root: &Path, event: &str) -> Value {
+    if event == "UserPromptSubmit" {
+        json!({
+            "type": "command", "command": exe,
+            "args": ["live", "hook", "--prompt", "--project", root]
+        })
+    } else {
+        json!({
+            "type": "command", "command": exe,
+            "args": ["live", "hook", "--project", root],
+            "asyncRewake": true, "timeout": HOOK_TIMEOUT
+        })
+    }
 }
 
 /// Whether `hook` is golf's hook for the project `root`. A golf hook with no project, as an older
@@ -116,6 +121,9 @@ fn is_ours(hook: &Value, root: &Path) -> bool {
         .unwrap_or_default();
     match args {
         [live, hook, rest @ ..] if live == "live" && hook == "hook" => match rest {
+            [prompt, flag, project, ..] if prompt == "--prompt" && flag == "--project" => {
+                project.as_str().map(Path::new) == Some(root)
+            }
             [flag, project, ..] if flag == "--project" => {
                 project.as_str().map(Path::new) == Some(root)
             }
@@ -133,26 +141,37 @@ fn read_settings(root: &Path) -> io::Result<Value> {
     }
 }
 
-fn stop_hooks(settings: &Value) -> impl Iterator<Item = &Value> {
-    settings["hooks"]["Stop"]
+fn event_hooks<'a>(settings: &'a Value, event: &str) -> impl Iterator<Item = &'a Value> {
+    settings["hooks"][event]
         .as_array()
         .into_iter()
         .flatten()
         .flat_map(|group| group["hooks"].as_array().into_iter().flatten())
 }
 
+#[cfg(test)]
+fn stop_hooks(settings: &Value) -> impl Iterator<Item = &Value> {
+    event_hooks(settings, "Stop")
+}
+
 /// golf's hook for the project `root` in the settings in `settings_root`, if any.
-pub(crate) fn installed(settings_root: &Path, root: &Path) -> io::Result<Option<Value>> {
-    Ok(stop_hooks(&read_settings(settings_root)?)
+pub(crate) fn installed(
+    settings_root: &Path,
+    root: &Path,
+    event: &str,
+) -> io::Result<Option<Value>> {
+    Ok(event_hooks(&read_settings(settings_root)?, event)
         .find(|hook| is_ours(hook, root))
         .cloned())
 }
 
 /// The settings without golf's hooks for `root`; other hooks and settings are kept.
-fn without_ours(mut settings: Value, root: &Path) -> Value {
+fn without_ours(mut settings: Value, root: &Path, event: &str) -> Value {
     let mut emptied = false;
     if let Some(groups) = settings
-        .pointer_mut("/hooks/Stop")
+        .get_mut("hooks")
+        .and_then(Value::as_object_mut)
+        .and_then(|hooks| hooks.get_mut(event))
         .and_then(Value::as_array_mut)
     {
         for group in groups.iter_mut() {
@@ -164,7 +183,7 @@ fn without_ours(mut settings: Value, root: &Path) -> Value {
         emptied = groups.is_empty();
     }
     if emptied && let Some(hooks) = settings.get_mut("hooks").and_then(Value::as_object_mut) {
-        hooks.remove("Stop");
+        hooks.remove(event);
     }
     if settings
         .get("hooks")
@@ -192,16 +211,24 @@ pub(crate) fn hook_root(root: &Path, env: Env) -> PathBuf {
     started_in(env).unwrap_or_else(|| root.to_owned())
 }
 
+fn installed_as_wanted(settings: &Value, exe: &Path, root: &Path, event: &str) -> bool {
+    let wanted = hook_entry_for(exe, root, event);
+    let mut ours = event_hooks(settings, event).filter(|hook| is_ours(hook, root));
+    matches!(ours.next(), Some(hook) if hook == &wanted) && ours.next().is_none()
+}
+
 /// Writes the hook for `exe` and the project `root` into the settings in `settings_root`,
 /// replacing an earlier one of golf's for that project; gives whether the file changed. Only for a
 /// Claude Code that `supported_version` accepts.
 pub(crate) fn install(settings_root: &Path, exe: &Path, root: &Path) -> io::Result<bool> {
-    let entry = hook_entry(exe, root);
     let settings = read_settings(settings_root)?;
-    if stop_hooks(&settings).any(|hook| *hook == entry) {
+    if ["Stop", "UserPromptSubmit"]
+        .iter()
+        .all(|event| installed_as_wanted(&settings, exe, root, event))
+    {
         return Ok(false);
     }
-    let mut settings = without_ours(settings, root);
+    let mut settings = settings;
     let malformed = |what: &str| {
         io::Error::new(
             io::ErrorKind::InvalidData,
@@ -211,19 +238,24 @@ pub(crate) fn install(settings_root: &Path, exe: &Path, root: &Path) -> io::Resu
             ),
         )
     };
-    let group = json!({"hooks": [entry]});
-    settings
-        .as_object_mut()
-        .ok_or_else(|| malformed("the settings"))?
-        .entry("hooks")
-        .or_insert_with(|| json!({}))
-        .as_object_mut()
-        .ok_or_else(|| malformed("hooks"))?
-        .entry("Stop")
-        .or_insert_with(|| json!([]))
-        .as_array_mut()
-        .ok_or_else(|| malformed("hooks.Stop"))?
-        .push(group);
+    for event in ["Stop", "UserPromptSubmit"] {
+        if installed_as_wanted(&settings, exe, root, event) {
+            continue;
+        }
+        settings = without_ours(settings, root, event);
+        settings
+            .as_object_mut()
+            .ok_or_else(|| malformed("the settings"))?
+            .entry("hooks")
+            .or_insert_with(|| json!({}))
+            .as_object_mut()
+            .ok_or_else(|| malformed("hooks"))?
+            .entry(event)
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+            .ok_or_else(|| malformed(event))?
+            .push(json!({"hooks": [hook_entry_for(exe, root, event)]}));
+    }
     write_settings(settings_root, &settings)?;
     Ok(true)
 }
@@ -232,10 +264,17 @@ pub(crate) fn install(settings_root: &Path, exe: &Path, root: &Path) -> io::Resu
 /// there was one.
 pub(crate) fn remove(settings_root: &Path, root: &Path) -> io::Result<bool> {
     let settings = read_settings(settings_root)?;
-    if installed(settings_root, root)?.is_none() {
+    if ["Stop", "UserPromptSubmit"]
+        .iter()
+        .all(|event| !event_hooks(&settings, event).any(|hook| is_ours(hook, root)))
+    {
         return Ok(false);
     }
-    let settings = without_ours(settings, root);
+    let settings = ["Stop", "UserPromptSubmit"]
+        .iter()
+        .fold(settings, |settings, event| {
+            without_ours(settings, root, event)
+        });
     match settings.as_object().is_some_and(|o| o.is_empty()) {
         true => fs::remove_file(settings_file(settings_root))?,
         false => write_settings(settings_root, &settings)?,
@@ -582,6 +621,42 @@ fn started_by_claude(_: Env) -> Option<bool> {
     None
 }
 
+// Allow a bounded read of a large selection from the running page.
+const PROMPT_REQUEST: Duration = Duration::from_secs(2);
+// Keep prompt submission responsive when no page is running.
+const PROMPT_DISCOVERY: Duration = Duration::from_millis(100);
+
+pub(crate) fn prompt_hook(root: &Path, input: &str, env: Env) -> Option<Value> {
+    if env("CLAUDE_CODE_REMOTE").is_some_and(|v| !v.is_empty()) {
+        return None;
+    }
+    let session_id = serde_json::from_str::<Value>(input)
+        .ok()
+        .filter(|v| v["hook_event_name"] == "UserPromptSubmit")?
+        .get("session_id")?
+        .as_str()?
+        .to_owned();
+    let page = Page::find_for_hook(root, PROMPT_DISCOVERY)?;
+    let selection = page
+        .request(
+            &json!({"request": "selection", "session": {
+                "harness": "claude-code", "id": session_id}, "mark": true}),
+            PROMPT_REQUEST,
+        )
+        .ok()?;
+    if selection["changed"] != true {
+        return None;
+    }
+    let context = match selection.get("golf_selection")? {
+        Value::Null => "The user's selection on the golf page was cleared.".to_owned(),
+        record => format!("The user's selection on the golf page (format 2):\n{record}"),
+    };
+    Some(json!({"hookSpecificOutput":{
+        "hookEventName":"UserPromptSubmit",
+        "additionalContext": context
+    }}))
+}
+
 /// The hook itself: gives 2 with the page's events on standard error when there are any for the
 /// session in `input`, and 0 in every other case. It never starts anything.
 pub(crate) fn hook(root: &Path, input: &str, env: Env) -> u8 {
@@ -789,29 +864,45 @@ mod tests {
     fn install_keeps_other_settings_and_replaces_an_older_golf_hook() {
         let root = folder("install");
         fs::create_dir_all(root.join(".claude")).expect("make .claude");
-        fs::write(
-            settings_file(&root),
-            r#"{"permissions":{"allow":["Bash(ls)"]},"hooks":{"Stop":[{"hooks":[
-                {"type":"command","command":"echo other"},
-                {"type":"command","command":"/old/golf","args":["live","hook","--project","/p"]},
-                {"type":"command","command":"/old/golf","args":["live","hook"]}]}]}}"#,
-        )
-        .expect("write settings");
         let exe = Path::new("/new/golf");
         let other =
             json!({"type":"command","command":"/old/golf","args":["live","hook","--project","/p"]});
+        let old_stop = hook_entry_for(Path::new("/old/golf"), &root, "Stop");
+        let old_prompt = hook_entry_for(Path::new("/old/golf"), &root, "UserPromptSubmit");
+        fs::write(
+            settings_file(&root),
+            json!({"permissions":{"allow":["Bash(ls)"]},"hooks":{
+                "Stop":[{"hooks":[
+                    {"type":"command","command":"echo other"},
+                    other.clone(), hook_entry_for(exe, &root, "Stop"), old_stop]}],
+                "UserPromptSubmit":[{"hooks":[
+                    {"type":"command","command":"echo prompt"},
+                    hook_entry_for(exe, &root, "UserPromptSubmit"), old_prompt]}]
+            }})
+            .to_string(),
+        )
+        .expect("write settings");
         assert!(install(&root, exe, &root).expect("install the hook"));
         assert!(!install(&root, exe, &root).expect("install it again"));
         let settings = read_settings(&root).expect("read settings");
         assert_eq!(settings["permissions"]["allow"], json!(["Bash(ls)"]));
         let hooks = stop_hooks(&settings).cloned().collect::<Vec<_>>();
-        // Another project's hook is kept; one with no project, as an older golf wrote it, is not.
+        assert_eq!(
+            event_hooks(&settings, "UserPromptSubmit")
+                .cloned()
+                .collect::<Vec<_>>(),
+            [
+                json!({"type": "command", "command": "echo prompt"}),
+                hook_entry_for(exe, &root, "UserPromptSubmit")
+            ]
+        );
+        // Another project's hook is kept; old hooks for this project are not.
         assert_eq!(
             hooks,
             [
                 json!({"type": "command", "command": "echo other"}),
                 other.clone(),
-                hook_entry(exe, &root)
+                hook_entry_for(exe, &root, "Stop")
             ]
         );
         assert!(remove(&root, &root).expect("remove the hook"));
@@ -820,7 +911,36 @@ mod tests {
             stop_hooks(&settings).cloned().collect::<Vec<_>>(),
             [json!({"type": "command", "command": "echo other"}), other]
         );
+        assert_eq!(
+            event_hooks(&settings, "UserPromptSubmit")
+                .cloned()
+                .collect::<Vec<_>>(),
+            [json!({"type": "command", "command": "echo prompt"})]
+        );
         assert!(!remove(&root, &root).expect("nothing to remove"));
+        fs::remove_dir_all(root).expect("remove the test folder");
+    }
+
+    #[test]
+    fn install_adds_the_prompt_hook_when_stop_is_already_installed() {
+        let root = folder("add-prompt");
+        let exe = Path::new("/golf");
+        fs::create_dir_all(root.join(".claude")).expect("make settings folder");
+        fs::write(
+            settings_file(&root),
+            json!({"hooks": {"Stop": [{"hooks": [hook_entry_for(exe, &root, "Stop")]}]}})
+                .to_string(),
+        )
+        .expect("write Stop hook");
+        assert!(install(&root, exe, &root).expect("add missing prompt hook"));
+        assert_eq!(
+            installed(&root, &root, "Stop").expect("read Stop hook"),
+            Some(hook_entry_for(exe, &root, "Stop"))
+        );
+        assert_eq!(
+            installed(&root, &root, "UserPromptSubmit").expect("read prompt hook"),
+            Some(hook_entry_for(exe, &root, "UserPromptSubmit"))
+        );
         fs::remove_dir_all(root).expect("remove the test folder");
     }
 
@@ -836,7 +956,7 @@ mod tests {
     #[test]
     fn the_hook_runs_golf_with_no_shell_and_no_project_variable() {
         assert_eq!(
-            hook_entry(Path::new("/x/it's golf"), Path::new("/p q")),
+            hook_entry_for(Path::new("/x/it's golf"), Path::new("/p q"), "Stop"),
             json!({"type": "command", "command": "/x/it's golf",
                 "args": ["live", "hook", "--project", "/p q"],
                 "asyncRewake": true, "timeout": HOOK_TIMEOUT})

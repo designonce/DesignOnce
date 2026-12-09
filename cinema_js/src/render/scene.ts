@@ -41,6 +41,7 @@ import type { BodyChanges } from '../kernel/mesh.ts';
 import { type ApplyResult, BodyBuffers } from './body-buffers.ts';
 import { depthRange, type PlacedBox } from './depth-range.ts';
 import { EDGE_COLOR, EdgeLayer, edgeDepthOffset } from './edges.ts';
+import type { IdDraw } from './face-ids.ts';
 import { Grid } from './grid.ts';
 import { type OutlineDraw, type OutlineGroups, Outlines } from './outlines.ts';
 import { SectionHandles } from './section-handles.ts';
@@ -83,7 +84,9 @@ type Instance = {
   edges: EdgeMesh;
   hiddenEdges: EdgeMesh;
   edgeStyle: Required<EdgeStyle>;
-  /** Edges styled on their own, a mesh for each colour and width, drawn over the others. */
+  /** The unhighlighted edges, only allocated while this instance has highlights. */
+  plainEdges?: EdgeLayer;
+  /** Edges styled on their own, a mesh for each colour and width. */
   highlights: EdgeHighlight[];
   /** How its surface is drawn: blend and depth modes, sides, a computed look. */
   render: RenderStyle;
@@ -486,7 +489,7 @@ export class Scene {
       this.rebuildSections();
     }
     body.edges.apply(changes);
-    // Highlighted edges are copies of the body's lines, so they are made again from the new ones.
+    // Highlighted and unhighlighted subsets must both follow changes to the body's lines.
     body.instances.forEach((instance, i) => {
       if (instance.highlights.length > 0) {
         const groups = instance.highlights.map((h) => ({
@@ -523,7 +526,7 @@ export class Scene {
     while (body.instances.length > matrices.length) {
       const gone = body.instances.pop();
       if (gone) {
-        this.clearHighlights(gone);
+        this.clearHighlights(gone, body.edges);
         this.three.remove(gone.edges, gone.hiddenEdges);
         gone.edges.material.dispose();
         gone.hiddenEdges.material.dispose();
@@ -630,8 +633,8 @@ export class Scene {
   }
 
   /**
-   * Draws an instance's edges with these ids in their own colour and width (CSS pixels), over its
-   * other edges, one group for each colour and width. Empty `groups` draws them all as the rest.
+   * Draws an instance's edges with these ids in their own colour and width (CSS pixels), instead
+   * of its black edges. Empty `groups` restores all the black edges.
    */
   setEdgeHighlight(
     model: string,
@@ -644,7 +647,13 @@ export class Scene {
     if (!body || !target) {
       return;
     }
-    this.clearHighlights(target);
+    this.clearHighlights(target, body.edges);
+    const coloured = new Set(groups.flatMap((group) => group.ids));
+    if (coloured.size > 0) {
+      target.plainEdges = body.edges.excluding(coloured);
+      target.edges.geometry = target.plainEdges.geometry;
+      target.hiddenEdges.geometry = target.plainEdges.geometry;
+    }
     for (const group of groups.filter((g) => g.ids.length > 0)) {
       const ids = new Set(group.ids);
       const layer = body.edges.subset(ids);
@@ -658,10 +667,15 @@ export class Scene {
       this.three.add(mesh);
     }
     this.placeInstances(body);
+    this.updateEdges(body);
     this.redraw();
   }
 
-  private clearHighlights(instance: Instance): void {
+  private clearHighlights(instance: Instance, edges: EdgeLayer): void {
+    instance.edges.geometry = edges.geometry;
+    instance.hiddenEdges.geometry = edges.geometry;
+    instance.plainEdges?.dispose();
+    instance.plainEdges = undefined;
     for (const h of instance.highlights) {
       this.three.remove(h.mesh);
       h.mesh.material.dispose();
@@ -986,6 +1000,34 @@ export class Scene {
           ...i.highlights.map((h) => h.mesh.material),
         ]),
     }));
+  }
+
+  /** The placed bodies, including faces that hide faces behind them in a box selection. */
+  idDraws(): IdDraw[] {
+    this.prepareSections();
+    let base = 0;
+    const draws: IdDraw[] = [];
+    for (const [key, body] of this.bodies) {
+      if (this.sections.hides(body.model) || body.instances.length === 0) continue;
+      const faceCount = body.buffers.faceCount;
+      const faceIds: (string | undefined)[] = Array(faceCount).fill(undefined);
+      for (const id of body.buffers.faces().keys()) faceIds[body.buffers.faceIndexOf(id)] = id;
+      const draw: IdDraw = {
+        geometry: body.buffers.geometry,
+        matrices: body.instances.map((instance) => placed(instance)),
+        styles: body.styles,
+        planes: body.base.clippingPlanes ?? [],
+        clipIntersection: body.base.clipIntersection,
+        faceCount,
+        base,
+        model: body.model,
+        body: key.slice(body.model.length + 1),
+        faceIds,
+      };
+      draws.push(draw);
+      base += faceCount * body.instances.length;
+    }
+    return draws;
   }
 
   /** A body's drawn object, for tests and picking. */

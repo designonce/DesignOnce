@@ -11,5 +11,6 @@ playback or selection. Read [live commands](../reference/live-commands.md) for m
 reply schemas.
 
 The local page can start a turn in this Codex thread **only after** `golf live status` reports
-`agent.confirmed: true`. Until then, ask for replies in chat. Wake uses Codex's internal protocol
-and may break with a Codex update.
+`agent.confirmed: true`. Until then, ask for replies in chat. When the user refers to the page or
+its geometry, run `golf live selection` to read its format 2 selection record. Wake uses Codex's
+internal protocol and may break with a Codex update.

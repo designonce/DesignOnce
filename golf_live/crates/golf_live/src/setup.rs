@@ -1646,11 +1646,15 @@ fn again(setup: &Setup, asked: &Asked, kind: Kind, mut state: State) -> Value {
     }
     if live && kind == Kind::ClaudeCode && asked.args.checks.iter().any(|c| c == "diagnostic") {
         let settings_root = claude::hook_root(setup.root, setup.env);
-        let hook = claude::hook_entry(setup.exe, setup.root);
-        if claude::installed(&settings_root, setup.root).ok().flatten() != Some(hook) {
+        if ["Stop", "UserPromptSubmit"].iter().any(|event| {
+            claude::installed(&settings_root, setup.root, event)
+                .ok()
+                .flatten()
+                != Some(claude::hook_entry_for(setup.exe, setup.root, event))
+        }) {
             match claude::install(&settings_root, setup.exe, setup.root) {
                 Ok(_) => notes.push(format!(
-                    "golf wrote its Stop hook into {} again.",
+                    "golf wrote its Stop and UserPromptSubmit hooks into {} again.",
                     claude::settings_file(&settings_root).display()
                 )),
                 Err(e) => return refused(format!("writing the hook: {e}")),
@@ -1742,8 +1746,9 @@ fn checks(setup: &mut Setup, asked: &Asked, kind: Kind, mut state: State) -> Val
                 );
                 if let Some(settings) = found.settings {
                     tell_user.push(format!(
-                        "golf added a Stop hook to {}: after each of my turns it waits for the \
-                         live page, so what you send on the page starts my next turn.",
+                        "golf added Stop and UserPromptSubmit hooks to {}: after each of my turns \
+                         it waits for the live page, so what you send on the page starts my next \
+                         turn. Each user message also shares the latest page selection.",
                         settings.display()
                     ));
                 }

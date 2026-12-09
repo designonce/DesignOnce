@@ -98,9 +98,11 @@ export class ViewCube {
   private themeButton = document.createElement('button');
   private edgesButton = document.createElement('button');
   private measurementButton?: HTMLButtonElement;
+  private referenceButton?: HTMLButtonElement;
   private toolbar = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   private hiddenEdgesTool = document.createElementNS('http://www.w3.org/2000/svg', 'path');
   private measurementTool = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  private referenceTool = document.createElementNS('http://www.w3.org/2000/svg', 'path');
   private ray = new THREE.Raycaster();
   private hovered?: Region;
   private focused?: Region;
@@ -321,7 +323,7 @@ export class ViewCube {
       104 + radius * Math.cos((angle * Math.PI) / 180),
       104 + radius * Math.sin((angle * Math.PI) / 180),
     ];
-    ['theme', 'hidden-edges', 'measurement'].forEach((tool, i) => {
+    ['theme', 'hidden-edges', 'measurement', 'references'].forEach((tool, i) => {
       const high = 180 - i * 28,
         low = high - 28,
         a = polar(98, low),
@@ -333,12 +335,17 @@ export class ViewCube {
           ? this.hiddenEdgesTool
           : tool === 'measurement'
             ? this.measurementTool
-            : document.createElementNS('http://www.w3.org/2000/svg', 'path');
+            : tool === 'references'
+              ? this.referenceTool
+              : document.createElementNS('http://www.w3.org/2000/svg', 'path');
       path.dataset.tool = tool;
       path.setAttribute('d', `M${a} A98 98 0 0 1 ${b} L${c} A70 70 0 0 0 ${d} Z`);
       path.addEventListener(
         'click',
-        () => [this.themeButton, this.edgesButton, this.measurementButton][i]?.click(),
+        () =>
+          [this.themeButton, this.edgesButton, this.measurementButton, this.referenceButton][
+            i
+          ]?.click(),
         { signal: this.abort.signal },
       );
       this.toolbar.append(path);
@@ -346,6 +353,7 @@ export class ViewCube {
     this.placeTool(this.themeButton, 0);
     this.placeTool(this.edgesButton, 1);
     this.measurementTool.style.display = 'none';
+    this.referenceTool.style.display = 'none';
     this.element.append(
       this.drawing,
       this.toolbar,
@@ -482,6 +490,13 @@ export class ViewCube {
     this.element.append(button);
     this.measurementTool.style.display = '';
   }
+  mountReferences(button: HTMLButtonElement): void {
+    this.referenceButton = button;
+    button.classList.add('golf-cube-tool');
+    this.placeTool(button, 3);
+    this.element.append(button);
+    this.referenceTool.style.display = '';
+  }
   private refreshTools(): void {
     const mode = this.viewer.theme;
     if (this.themeButton.dataset.mode !== mode) {
@@ -501,6 +516,10 @@ export class ViewCube {
       this.measurementButton?.getAttribute('aria-pressed') ?? 'false';
     this.measurementTool.style.display =
       this.measurementButton?.parentElement === this.element ? '' : 'none';
+    this.referenceTool.dataset.active =
+      this.referenceButton?.getAttribute('aria-pressed') ?? 'false';
+    this.referenceTool.style.display =
+      this.referenceButton?.parentElement === this.element ? '' : 'none';
   }
   private title(view: string): string {
     return view.replace(/([a-z])([A-Z])/g, '$1 $2');
@@ -726,6 +745,12 @@ export class ViewCube {
       this.measurementButton.style.removeProperty('left');
       this.measurementButton.style.removeProperty('top');
       this.viewer.overlay.append(this.measurementButton);
+    }
+    if (this.referenceButton?.parentElement === this.element && !this.viewer.disposed) {
+      this.referenceButton.classList.remove('golf-cube-tool');
+      this.referenceButton.style.removeProperty('left');
+      this.referenceButton.style.removeProperty('top');
+      this.viewer.overlay.append(this.referenceButton);
     }
     this.element.remove();
     this.viewer.removeEventListener('render', this.renderListener);

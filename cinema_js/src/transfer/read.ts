@@ -541,17 +541,28 @@ export function instances(model: TransferModel): TransferInstance[] {
   return out;
 }
 
-function faceMesh(face: TransferFace): FaceMesh | undefined {
+function faceMesh(face: TransferFace, edges: TransferEdge[]): FaceMesh | undefined {
   if (!face.mesh) {
     return undefined;
   }
+  const edgeId = (reference: Reference) => {
+    const id = typeof reference === 'number' ? edges[reference]?.id : reference.id;
+    if (!id) throw invalid('transfer', `face edge ${JSON.stringify(reference)} names no edge`);
+    return idText('Edge', id);
+  };
   const { positions, normals, triangles } = face.mesh;
   // A flat face's one normal is every point's.
   const each =
     normals.length === 3 && positions.length > 3
       ? Float32Array.from({ length: positions.length }, (_, i) => normals[i % 3])
       : normals;
-  return { id: idText('Face', face.id), positions, normals: each, triangles };
+  return {
+    id: idText('Face', face.id),
+    edges: (face.edges ?? []).map(edgeId),
+    positions,
+    normals: each,
+    triangles,
+  };
 }
 
 /** Each edge's line, with its vertices' ids; `vertices` are this body's, by table index. */
@@ -624,7 +635,9 @@ export function modelEvents(
         `${instance.name} names body ${instance.body} of ${file.bodies.length}`,
       );
     }
-    const faces = (body.faces ?? []).map(faceMesh).filter((f) => f !== undefined);
+    const faces = (body.faces ?? [])
+      .map((face) => faceMesh(face, body.edges ?? []))
+      .filter((f) => f !== undefined);
     const unmeshed = (body.faces ?? []).length - faces.length;
     const edges = [
       ...edgeLines(body.edges ?? [], body.vertices ?? []),

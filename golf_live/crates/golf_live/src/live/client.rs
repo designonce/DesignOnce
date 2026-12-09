@@ -101,6 +101,8 @@ pub(crate) enum LiveCommand {
     },
     /// Whether the page is served, whether it can wake this session, and the events not answered.
     Status,
+    /// Prints the latest selection from the live page or its connected Site.
+    Selection,
     /// Shows an answer to one of the page's events on the page.
     Reply {
         /// The event's id as the event gives it, such as ev-1-0a1b2c3d.5e6f.
@@ -117,13 +119,15 @@ pub(crate) enum LiveCommand {
         #[arg(long)]
         force: bool,
     },
-    /// Claude Code's Stop hook: waits for the page's events and exits 2 with them. With
-    /// --install or --remove, writes or removes the hook in .claude/settings.local.json.
+    /// Runs the Stop hook, or the UserPromptSubmit hook with --prompt.
+    /// --install and --remove manage both hooks in .claude/settings.local.json.
     Hook {
-        #[arg(long, conflicts_with = "remove")]
+        #[arg(long, conflicts_with_all = ["remove", "prompt"])]
         install: bool,
-        #[arg(long)]
+        #[arg(long, conflicts_with = "prompt")]
         remove: bool,
+        #[arg(long)]
+        prompt: bool,
     },
     /// Connects the running live process to the project's private ChatGPT Site so progress events
     /// and model transfers push automatically. Reads JSON on stdin (`url`, `bearer_token`, optional
@@ -740,13 +744,15 @@ fn with_setup(reply: &mut Value, root: &Path) {
     }
 }
 
-/// Checks and repairs Claude Code's Stop hook after the page server has started.
+/// Checks and repairs Claude Code's Stop and prompt hooks after the page server has started.
 fn wake_setup(root: &Path, exe: &Path) -> Option<String> {
     if Harness::detect(&env) != Harness::ClaudeCode {
         return None;
     }
     if let Some(reason) = harness::unattended(&env) {
-        return Some(format!("Stop hook not installed: {reason}"));
+        return Some(format!(
+            "Stop and UserPromptSubmit hooks not installed: {reason}"
+        ));
     }
     let settings_root = claude::hook_root(root, &env);
     let settings = claude::settings_file(&settings_root);
@@ -768,15 +774,15 @@ fn wake_setup(root: &Path, exe: &Path) -> Option<String> {
     };
     Some(match attempt() {
         Ok(true) => format!(
-            "Stop hook installed in {}; remove with golf live hook --remove",
+            "Stop and UserPromptSubmit hooks installed in {}; remove with golf live hook --remove",
             settings.display()
         ),
         Ok(false) => format!(
-            "Stop hook checked in {}; remove with golf live hook --remove",
+            "Stop and UserPromptSubmit hooks checked in {}; remove with golf live hook --remove",
             settings.display()
         ),
         Err(error) => format!(
-            "Stop hook unavailable ({error}); remove with golf live hook --remove. Model and images still work."
+            "Stop and UserPromptSubmit hooks unavailable ({error}); remove with golf live hook --remove. Model and images still work."
         ),
     })
 }
@@ -1003,8 +1009,8 @@ fn resolve_features(
     })
 }
 
-/// Claude Code's Stop hook. Every missing piece exits 0: only events for the session exit 2.
-pub(crate) fn hook(project: &Path) -> ExitCode {
+/// Runs a Claude Code hook. Missing input or a missing page exits 0.
+pub(crate) fn hook(project: &Path, prompt: bool) -> ExitCode {
     if env("CLAUDE_CODE_REMOTE").is_some_and(|v| !v.is_empty()) {
         return ExitCode::SUCCESS;
     }
@@ -1013,7 +1019,14 @@ pub(crate) fn hook(project: &Path) -> ExitCode {
     };
     let mut input = String::new();
     let _ = io::stdin().take(MAX_HOOK_INPUT).read_to_string(&mut input);
-    ExitCode::from(claude::hook(&plain(root), &input, &env))
+    if prompt {
+        if let Some(output) = claude::prompt_hook(&plain(root), &input, &env) {
+            println!("{output}");
+        }
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(claude::hook(&plain(root), &input, &env))
+    }
 }
 
 pub(super) fn status_with_hook_error(root: &Path, mut value: Value) -> Value {
@@ -1021,6 +1034,41 @@ pub(super) fn status_with_hook_error(root: &Path, mut value: Value) -> Value {
         value["hook_error"] = error;
     }
     value
+}
+
+/// The newest selection of the shown generation, from the local page or the Site. A cleared
+/// selection (null) counts as a value. A value from an older generation is never printed: it gives
+/// `stale` only when it is newer than every current value.
+fn chosen_selection(reply: &Value, generation: &str) -> Value {
+    let local = (
+        &reply["golf_selection"],
+        reply["local_at"].as_u64().unwrap_or(0),
+    );
+    let site = reply["site_at"]
+        .as_u64()
+        .map(|at| (&reply["site_selection"], at));
+    let current =
+        |value: &Value| value.is_null() || value["generation"].as_str() == Some(generation);
+    let candidates = || std::iter::once(local).chain(site);
+    // Ties keep the local value, which comes first.
+    let chosen = candidates().filter(|(value, _)| current(value)).fold(
+        None,
+        |best: Option<(&Value, u64)>, next| match best {
+            Some(best) if best.1 >= next.1 => Some(best),
+            _ => Some(next),
+        },
+    );
+    let newest_stale = candidates()
+        .filter(|(value, _)| !current(value))
+        .map(|(_, at)| at)
+        .max();
+    match (chosen, newest_stale) {
+        (Some((value, at)), stale) if !value.is_null() || stale.is_none_or(|stale| stale <= at) => {
+            json!({"golf_selection": value})
+        }
+        (_, Some(_)) => json!({"golf_selection": null, "stale": true}),
+        _ => json!({"golf_selection": null}),
+    }
 }
 
 /// The `golf live` commands.
@@ -1107,6 +1155,27 @@ pub(crate) fn run(
             value["next"] = json!(next(&value));
             status_with_hook_error(&root, value)
         }),
+        LiveCommand::Selection => {
+            let selection = match page(&root) {
+                Ok(page) => page
+                    .request(
+                        &json!({"request": "selection", "session": null, "mark": false}),
+                        SHORT,
+                    )
+                    .map(|reply| chosen_selection(&reply, &page.generation)),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    Ok(json!({"golf_selection": null}))
+                }
+                Err(error) => Err(error),
+            };
+            return match selection {
+                Ok(value) => {
+                    println!("{value}");
+                    ExitCode::SUCCESS
+                }
+                Err(error) => failed(error),
+            };
+        }
         LiveCommand::Reply { id, text } => {
             let text = match text.as_slice() {
                 [dash] if dash == "-" => {
@@ -1152,7 +1221,8 @@ pub(crate) fn run(
                 .and_then(|_| claude::install(&settings_root, &exe, &root))
                 .map(|changed| {
                     json!({"settings": claude::settings_file(&settings_root), "changed": changed,
-                    "hook": claude::hook_entry(&exe, &root)})
+                    "hooks": {"Stop": claude::hook_entry_for(&exe, &root, "Stop"),
+                        "UserPromptSubmit": claude::hook_entry_for(&exe, &root, "UserPromptSubmit")}})
                 })
         }
         LiveCommand::Hook { remove: true, .. } => {
@@ -1161,7 +1231,7 @@ pub(crate) fn run(
             claude::remove(&settings_root, &root)
                 .map(|changed| json!({"settings": settings, "changed": changed}))
         }
-        LiveCommand::Hook { .. } => return hook(&root),
+        LiveCommand::Hook { prompt, .. } => return hook(&root, prompt),
         LiveCommand::SiteConnect => {
             let mut text = String::new();
             let parsed = io::stdin().read_to_string(&mut text).and_then(|_| {
@@ -1587,6 +1657,74 @@ fn begin_finish(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn golf_live_selection_reads_the_newer_site_value() {
+        let live = json!({"format":2,"generation":"current","at":100});
+        let site = json!({"format":2,"generation":"current","at":200});
+        assert_eq!(
+            chosen_selection(
+                &json!({"golf_selection":live,"local_at":100,
+            "site_selection":site,"site_at":200}),
+                "current"
+            ),
+            json!({"golf_selection":site})
+        );
+        assert_eq!(
+            chosen_selection(
+                &json!({"golf_selection":live,"local_at":100,
+            "site_selection":site,"site_at":50}),
+                "current"
+            ),
+            json!({"golf_selection":live})
+        );
+        assert_eq!(
+            chosen_selection(
+                &json!({"golf_selection":live,"local_at":100,
+            "site_selection":null,"site_at":300}),
+                "current"
+            ),
+            json!({"golf_selection":null})
+        );
+    }
+
+    #[test]
+    fn a_live_clear_after_a_site_selection_is_printed() {
+        assert_eq!(
+            chosen_selection(
+                &json!({"golf_selection":null,"local_at":2,
+                "site_selection":{"format":2,"generation":"current","at":1},"site_at":1}),
+                "current"
+            ),
+            json!({"golf_selection":null})
+        );
+    }
+
+    #[test]
+    fn a_newer_stale_site_does_not_hide_the_current_local_selection() {
+        let local = json!({"format":2,"generation":"current","at":100});
+        let site = json!({"format":2,"generation":"old","at":200});
+        assert_eq!(
+            chosen_selection(
+                &json!({"golf_selection":local,"local_at":100,
+                    "site_selection":site,"site_at":200}),
+                "current"
+            ),
+            json!({"golf_selection":local})
+        );
+    }
+
+    #[test]
+    fn a_stale_site_value_is_not_printed() {
+        assert_eq!(
+            chosen_selection(
+                &json!({"golf_selection":null,
+            "site_selection":{"format":2,"generation":"old","at":200},"site_at":200}),
+                "current"
+            ),
+            json!({"golf_selection":null,"stale":true})
+        );
+    }
 
     #[test]
     fn queue_only_site_connect_rejects_credentials_before_creating_a_file() {
