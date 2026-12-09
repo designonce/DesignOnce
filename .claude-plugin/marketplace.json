@@ -11,7 +11,7 @@
       "name": "design-once",
       "source": {
         "source": "git-subdir",
-        "url": "designonce/DesignOnce",
+        "url": "https://github.com/designonce/DesignOnce.git",
         "path": "plugins/design-once",
         "ref": "plugin/full"
       },
@@ -21,7 +21,7 @@
       "name": "design-once-beta",
       "source": {
         "source": "git-subdir",
-        "url": "designonce/DesignOnce",
+        "url": "https://github.com/designonce/DesignOnce.git",
         "path": "plugins/design-once",
         "ref": "plugin/beta"
       },

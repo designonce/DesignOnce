@@ -69,7 +69,9 @@ def plugin_name(channel: str) -> str:
 
 def branch_source(channel: str) -> dict:
     """The catalog source of a channel's published plugin, read from its branch."""
-    return {"source": "git-subdir", "url": MARKETPLACE_REPO, "path": f"plugins/{PLUGIN}", "ref": branch_for(channel)}
+    # A full HTTPS URL: Claude Code clones an `owner/repo` url over SSH, which needs a GitHub key.
+    url = f"https://github.com/{MARKETPLACE_REPO}.git"
+    return {"source": "git-subdir", "url": url, "path": f"plugins/{PLUGIN}", "ref": branch_for(channel)}
 
 
 def codex_entry(name: str, source: dict) -> dict:

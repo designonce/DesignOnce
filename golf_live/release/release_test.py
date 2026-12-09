@@ -450,7 +450,12 @@ class ReleaseTest(unittest.TestCase):
             manifest.write_text(json.dumps({"description": "CAD"}))
             catalogs = publish_marketplace.main_catalogs(oss)
         sources = [
-            {"source": "git-subdir", "url": "designonce/DesignOnce", "path": "plugins/design-once", "ref": ref}
+            {
+                "source": "git-subdir",
+                "url": "https://github.com/designonce/DesignOnce.git",
+                "path": "plugins/design-once",
+                "ref": ref,
+            }
             for ref in ("plugin/full", "plugin/beta")
         ]
         claude = catalogs[".claude-plugin/marketplace.json"]
