@@ -118,7 +118,17 @@ windows_python_script(
         env = {"GOLF_WHEEL_TEST_SCRATCH": read_root_config("golf_live_test", "scratch", "")},
     )
     for name, suites in [
-        ("golf-live-installed-wheel-wine", ["SimpleIndexFixtureTest", "InstalledWheelTest"]),
+        ("golf-live-installed-wheel-wine", ["InstalledWheelTest.test_install_on_minimum_python"]),
+        (
+            "golf-live-wheel-resolution-wine",
+            [
+                "SimpleIndexFixtureTest",
+                "InstalledWheelTest.test_branch_plugin_fallback_caches_and_installs_exact_pair_offline",
+                "InstalledWheelTest.test_beta_plugin_uses_hashed_pypi_wheel_and_offline_cache",
+                "InstalledWheelTest.test_direct_url_backup_platform_resolution",
+                "InstalledWheelTest.test_unsupported_host_fails_during_resolution",
+            ],
+        ),
         ("golf-live-installed-wheel-current-python-wine", ["CurrentPythonWheelTest"]),
         ("golf-live-project-wheel-wine", ["ProjectWheelTest.test_minimum_python"]),
         ("golf-live-project-wheel-current-python-wine", ["ProjectWheelTest.test_current_python"]),
