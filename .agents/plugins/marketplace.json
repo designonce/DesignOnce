@@ -1,0 +1,17 @@
+{
+  "name": "design-once",
+  "plugins": [
+    {
+      "name": "design-once-beta",
+      "source": {
+        "source": "local",
+        "path": "./plugins/design-once"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}

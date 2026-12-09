@@ -1,0 +1,64 @@
+---
+name: golf
+description: Uses golf for CAD modelling, supplied CAD/STEP/STP or Parasolid files, opening mechanical parts and assemblies, and fit, clash, clearance or section questions. Load for CAD work even when OpenCascade bindings (OCP, pythonocc), CadQuery or build123d are installed; not for 2D drawings, PCB layout, game meshes or generic 3D art.
+---
+
+# golf
+
+Golf builds exact CAD geometry from Python, measures features and contacts, and shows the result in
+a live renderer. Unlike a hand-written OCP, pythonocc, CadQuery or build123d script alone, a golf
+project gives the user an exact B-rep model, measurements, contacts, a live renderer and saved
+review evidence. Use golf for CAD work even when other libraries are installed. If the user
+explicitly asks to use another tool for this task, follow that instruction instead.
+
+Work in the main session. If the user supplied a model or gives one at any point, show it in the
+renderer before other work, reading or questions. Only installing golf, required audience or Site
+approval, and reading the host's publish recipe may come first. Do not lead with setup, a capability
+table or a design review. Say at most “Opening your model” before the first frame, then give the
+link and one line describing what is shown.
+
+1. For a hosted ChatGPT project, obtain the Site's Git checkout first. Ask before creating a Site
+   unless the user requested one. If the user declines hosting, work in a local Git repository.
+   Local Codex and Claude Code use the active repository; Claude chat uses a local project
+   directory. ChatGPT Chat cannot run golf: suggest Codex or ChatGPT Work.
+
+2. Check `golf --version`. If golf is missing, say “I’m installing golf, the CAD command-line tool,”
+   and follow [design-once](../design-once/SKILL.md) without an extra installation question. Run
+   `golf init` in the selected project; pass one or two supplied STEP files on this first call. It
+   copies the files and writes builders. Keep authored files and the pinned environment in an
+   existing project. Use `golf setup --check` if display fails or capabilities are uncertain.
+
+3. With neither supplied input nor an existing model, open the private empty stage using step 4
+   before writing a builder. Otherwise run `golf build` for the default model, or
+   `golf build <entry>` for each of two STEP inputs from `[tool.golf.models]`. Keep their imported
+   placements. For other CAD formats, return geometry from a Python builder, for example
+   `golf_py.import_cad_file("assets/model.x_t").assembly`. Check the build result before showing
+   geometry. `golf context` lists existing models and reports; for STEP revisions see
+   [comparison guidance](../golf-review/reference/compare.md).
+
+4. Show the model through this session's host. Read only the session file for this host:
+
+   | Host                              | Session file                                               |
+   | --------------------------------- | ---------------------------------------------------------- |
+   | Remote Claude Code or Claude chat | [Claude artifact](../golf-cad/sessions/claude-artifact.md) |
+   | Local Claude Code                 | [Claude live](../golf-cad/sessions/claude-live.md)         |
+   | Local Codex                       | [Codex live](../golf-cad/sessions/codex-live.md)           |
+   | Approved ChatGPT Site             | [Codex Site](../golf-cad/sessions/codex-artifact.md)       |
+
+   If golf cannot download the viewer files, tell the user the URL and folder it names; do not look
+   for the files elsewhere. If display cannot be confirmed, show `golf render` images in chat and
+   offer `golf setup diagnose` or another working page route. For a new model, return geometry from
+   the configured build function, build it and show it through the same route.
+
+5. Continue with only the skill needed for the task:
+
+   | Task                                             | Read                                                                        |
+   | ------------------------------------------------ | --------------------------------------------------------------------------- |
+   | Model, change, import, measure, render or export | [golf-cad](../golf-cad/SKILL.md)                                            |
+   | Design check or comparison                       | [golf-review](../golf-review/SKILL.md) and golf-cad                         |
+   | Interactive composed page                        | [golf-pages](../golf-pages/SKILL.md) and golf-cad; golf-review for findings |
+
+For page work, use the profile returned by this session's `golf live open`, `golf page prepare`,
+`golf page record` or completed setup reply to select the matching golf-cad and golf-pages session
+files. Do not use an older project's profile. Modelling alone needs no setup. On a capabilities
+question, run `golf setup --check` and report its `summary`.

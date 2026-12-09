@@ -1,0 +1,13 @@
+{
+  "name": "design-once",
+  "owner": {
+    "name": "Design Once"
+  },
+  "plugins": [
+    {
+      "name": "design-once-beta",
+      "source": "./plugins/design-once",
+      "description": "CAD modelling, STEP import, measurement, review, and live 3D views with golf."
+    }
+  ]
+}

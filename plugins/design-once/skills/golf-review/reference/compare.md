@@ -1,0 +1,85 @@
+# Compare revisions and check features
+
+Choose only the checks that support the requested claim; for commands and geometry methods read
+[golf-cad](../../golf-cad/SKILL.md) and its [API](../../golf-cad/reference/api.md). Report
+incomplete evidence and unchecked regions or pairs. Copy supplied STEP files into the project,
+retaining names and provenance; use those project paths for both import and comparison. Use the
+original STEP files (not flattened or re-exported parts) for assembly identity and world movement.
+
+## What changed
+
+- For changed regions, check sections and hole axes in both revisions before naming a feature; added
+  material beside a hole is not necessarily a boss. Compare measured dimensions and the earlier
+  failure modes: fixed, still present or newly introduced. For a “what changed” question, classify
+  the regions relevant to the request; for a full review, classify them all.
+- For parts in an **independently established shared frame**, `diff(a, b)` shows material removed,
+  added and common. Return the numeric volumes from `d.totals()` in the analysis summary. Call
+  totals exact only when the method is exact; mesh-derived totals are estimates. Check the method,
+  fallback, deviation and ignored regions; a mesh can miss changes thinner than roughly twice the
+  deviation, and shallow regions can be ignored. A zero total is not proof of equal geometry.
+  [Differences](../../golf-cad/reference/api.md#differences) lists the fields.
+- `a.match_faces(b, tolerance)` compares faces **after** their frame is established; it does not
+  align parts. Use face matches for correspondence and the diff for material changes. Separate
+  placement from shape: movement in an assembly is not evidence of a locally changed part.
+- To measure a distance, angle or gap between placed parts without moving them, use
+  [`Inspection`](../../golf-cad/reference/api.md#measuring-with-inspection), not a diff.
+
+## Assembly identity and movement
+
+`golf compare-assemblies OLD NEW` takes two STEP files, not saved golf version numbers, and compares
+their definitions and occurrences without changing the current candidate. A definition is a part; an
+occurrence places it. Keep the original files and provenance. Names, boxes and IDs alone cannot
+identify repeated parts. The CLI report uses lowercase hex strings for snapshot `sha256`; the raw
+Python API `golf_py.compare_assemblies_json` returns a JSON string with byte-array hashes. The
+installed CLI converts report-derived hashes back for `--corrections`.
+
+- Inspect `automatic`, `effective`, `alternatives`, `work`, omissions and warnings. A score is not a
+  probability, and coverage is not Boolean equality. `truncated_search` means work limits ended the
+  search: raise the relevant limit and rerun before declaring the geometry changed or unchanged.
+  `symmetric_placement` allows more than one rotation: check neighbouring parts and locally aligned
+  geometry. If an occurrence moved or rotated with `geometry: modified`, read `effective.review` and
+  the definition's geometry evidence before describing it as a shape change.
+
+- Correct only against the **current** report. Supply version 1, both snapshot IDs and the complete
+  correction set on every request. For a report parsed as `report`, this marks one definition new:
+
+  ```python
+  corrections = {
+      "version": 1,
+      "old_snapshot": report["snapshots"][0]["id"],
+      "new_snapshot": report["snapshots"][1]["id"],
+      "corrections": [{"kind": "mark_new", "new": report["definitions"][1][0]["reference"]}],
+  }
+  empty_set = {**corrections, "corrections": []}
+  # Write either object to a JSON file for --corrections.
+  ```
+
+  Omit corrections or send `empty_set` to clear them; corrections do not persist between calls.
+  Rerun and compare `automatic` with `effective`: forced identity does not prove matching geometry.
+  Changed STEP bytes or reader tolerance need fresh references and snapshot IDs.
+
+- Pair options must be a **complete** object: start `pair-options.json` from
+  `report["configuration"]["pair"]`, change a relevant limit such as `max_verifications`, then pass
+  `--pair-options pair-options.json`. Other limits include `--max-candidates N`. Keep reader
+  tolerance unchanged when reusing correction references. Assembly and per-pair angle tolerances are
+  in radians (modelling rotation angles are degrees); position tolerances are in mm.
+  `--timeout-compare` covers the whole comparison including imports and reporting. Timeouts,
+  memory-limit failures and omitted detail are not no-change results.
+
+## Fit and features
+
+- Check overlaps on the requested interface or near a change in the new revision; on a full review
+  compare affected pairs in both revisions, including carried parts. A new clash differs from an old
+  one; the old one may be intentional or unresolved. `contacts` distinguishes exact, estimated and
+  unclear overlap; an intersection failure does not certify clearance. Label an estimated volume and
+  its uncertainty. See [golf-cad](../../golf-cad/SKILL.md) for contacts, `a.overlap(b)`, inspection
+  and rendering.
+- Run `part.features()` on both revisions when walls, holes, threads or pockets matter. Match hole
+  axes and wall measurement points, verify correspondence visually, and report fixed/new/unchanged
+  features and skipped diagnostics. An empty result is not proof of manufacturing safety; limited
+  nearest-point searches can overstate the thinnest wall found. Threads describe modelled geometry,
+  not cosmetic designations. See [Features](../../golf-cad/reference/api.md#features) for methods,
+  thresholds and measurement points.
+- After a requested proposal changes geometry, rerun only the relevant comparisons, measurements,
+  interference and feature checks. State what remains untested; neither a valid solid nor a clean
+  assembly match certifies fit or safety.
