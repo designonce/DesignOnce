@@ -102,13 +102,13 @@ pub(crate) fn kernel_shim(bindings: &str, base64: &str) -> String {
 
 impl Runtime {
     pub(crate) fn select(channel: Option<&str>, source: &str) -> Result<Self, RuntimeError> {
-        if !matches!(channel, Some("full" | "nightly")) {
+        if !matches!(channel, Some("full" | "beta")) {
             return Ok(Self::Bundled);
         }
         let version = npm_version(source)
             .filter(|version| match channel {
                 Some("full") => !version.contains('-'),
-                Some("nightly") => version.contains("-dev."),
+                Some("beta") => version.contains("-dev."),
                 _ => false,
             })
             .ok_or_else(|| RuntimeError::Identity {
@@ -124,7 +124,7 @@ impl Runtime {
 
     pub(crate) fn installed() -> Result<Self, RuntimeError> {
         let channel = crate::build_id::channel();
-        if !matches!(channel, Some("full" | "nightly")) {
+        if !matches!(channel, Some("full" | "beta")) {
             return Ok(Self::Bundled);
         }
         let exe = std::env::current_exe()?;
@@ -291,9 +291,9 @@ if (bytes.length !== 1 || bytes[0] !== 97) throw Error('base64 init');
             );
         }
         assert!(Runtime::select(Some("full"), "1.2.3").is_ok());
-        assert!(Runtime::select(Some("nightly"), "1.2.3.dev123").is_ok());
+        assert!(Runtime::select(Some("beta"), "1.2.3.dev123").is_ok());
         assert!(Runtime::select(Some("full"), "1.2.3.dev123").is_err());
-        assert!(Runtime::select(Some("nightly"), "1.2.3").is_err());
+        assert!(Runtime::select(Some("beta"), "1.2.3").is_err());
     }
 
     #[test]
@@ -349,7 +349,7 @@ if (bytes.length !== 1 || bytes[0] !== 97) throw Error('base64 init');
 
     #[test]
     fn shims_keep_the_real_module_on_the_exact_package_url() {
-        let runtime = Runtime::select(Some("nightly"), "1.2.3.dev123").expect("nightly identity");
+        let runtime = Runtime::select(Some("beta"), "1.2.3.dev123").expect("beta identity");
         assert_eq!(
             runtime.shim("cinema.js").expect("Cinema shim"),
             "export * from 'https://cdn.jsdelivr.net/npm/@design-once/cinema-js@1.2.3-dev.123/cinema.js';\n"

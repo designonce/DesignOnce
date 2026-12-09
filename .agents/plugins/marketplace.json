@@ -1,0 +1,33 @@
+{
+  "name": "design-once",
+  "plugins": [
+    {
+      "name": "design-once",
+      "source": {
+        "source": "git-subdir",
+        "url": "designonce/DesignOnce",
+        "path": "plugins/design-once",
+        "ref": "plugin/full"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    },
+    {
+      "name": "design-once-beta",
+      "source": {
+        "source": "git-subdir",
+        "url": "designonce/DesignOnce",
+        "path": "plugins/design-once",
+        "ref": "plugin/beta"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}

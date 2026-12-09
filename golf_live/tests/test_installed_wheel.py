@@ -90,7 +90,7 @@ def serve_simple_index(wheels: Path, root: Path) -> Iterator[tuple[str, list[str
     base = f"http://127.0.0.1:{server.server_port}/"
     links = [WheelLink(name, f"{base}files/{name}", digest, ">=3.11") for name, digest in hashes.items()]
     try:
-        pages = render_channel("nightly", links)
+        pages = render_channel("beta", links)
         for path, html in pages.items():
             page = root / path
             page.parent.mkdir(parents=True, exist_ok=True)
@@ -98,7 +98,7 @@ def serve_simple_index(wheels: Path, root: Path) -> Iterator[tuple[str, list[str
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            yield f"{base}nightly/simple/", requests
+            yield f"{base}beta/simple/", requests
         finally:
             server.shutdown()
             thread.join()
@@ -1309,7 +1309,7 @@ def index_install(pypi, python, installer, root, environment, tool):
             )
             target = Path(environment["UV_TOOL_DIR"]) / "design-once/bin/python"
             binary = Path(environment["UV_TOOL_BIN_DIR"]) / "golf"
-        assert "/nightly/simple/design-once/" in requests, requests
+        assert "/beta/simple/design-once/" in requests, requests
         assert {path for path in requests if path.startswith("/files/")} == {expected}, requests
     assert run([target, "--version"], cwd=root, env=environment) == run(
         [python, "--version"], cwd=root, env=environment
@@ -1338,13 +1338,13 @@ class SimpleIndexFixtureTest(unittest.TestCase):
                 hashes[name] = hashlib.sha256(content).hexdigest()
             with patch.object(sys.modules[__name__], "check_wheels", return_value=(version, hashes)):
                 with serve_simple_index(wheels, root / "index") as (index, requests):
-                    base = index.removesuffix("nightly/simple/")
+                    base = index.removesuffix("beta/simple/")
                     links = [WheelLink(name, f"{base}files/{name}", hashes[name], ">=3.11") for name in names]
-                    pages = render_channel("nightly", links)
+                    pages = render_channel("beta", links)
                     for path, html in pages.items():
                         with urllib.request.urlopen(base + path) as response:
                             self.assertEqual(response.read(), html.encode())
-                    self.assertEqual(requests, ["/nightly/simple/index.html", "/nightly/simple/design-once/index.html"])
+                    self.assertEqual(requests, ["/beta/simple/index.html", "/beta/simple/design-once/index.html"])
 
 
 class InstalledWheelFixture(unittest.TestCase):
@@ -1405,7 +1405,7 @@ class InstalledWheelTest(InstalledWheelFixture):
         installer = Path(os.environ["GOLF_PLUGIN_INSTALLER"])
         cache = runpy.run_path(str(installer))
         version, _ = check_wheels(self.wheels)
-        channel = "https://designonce.github.io/golf-live/nightly/simple"
+        channel = "https://designonce.github.io/golf-live/beta/simple"
         tag = "v" + version
         names = cache["split_names"](version)
         assets = {}
@@ -1449,8 +1449,8 @@ class InstalledWheelTest(InstalledWheelFixture):
         (fresh / "pyproject.toml").write_text(
             f'[project]\nname="stand"\nversion="1"\ndependencies=["design-once=={version}"]\n'
             '[tool.golf]\ndefault="stand.py:build"\n[tool.golf.models]\n"stand.py:build"="build/stand"\n'
-            '[tool.uv.sources]\ndesign-once={index="nightly"}\n'
-            f'[[tool.uv.index]]\nname="nightly"\nurl="{channel}"\nexplicit=true\n'
+            '[tool.uv.sources]\ndesign-once={index="beta"}\n'
+            f'[[tool.uv.index]]\nname="beta"\nurl="{channel}"\nexplicit=true\n'
         )
         lock = fresh / "uv.lock"
         lock.write_text(
@@ -1549,7 +1549,7 @@ class InstalledWheelTest(InstalledWheelFixture):
                     self.assertNotEqual(rejected.returncode, 0, rejected)
                     self.assertIn("No matching distribution found", rejected.stderr)
                     self.assertEqual(list(downloads.iterdir()), [])
-                    self.assertIn("/nightly/simple/design-once/", requests)
+                    self.assertIn("/beta/simple/design-once/", requests)
                     # Binary-only resolution cannot execute package code without fetching a wheel.
                     self.assertFalse(any(path.startswith("/files/") for path in requests), requests)
 

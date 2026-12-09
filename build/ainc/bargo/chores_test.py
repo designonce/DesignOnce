@@ -121,7 +121,7 @@ class Generators(unittest.TestCase):
 
 
 class Order(unittest.TestCase):
-    def test_generators_run_after_formatting(self):
+    def test_generators_run_around_formatting(self):
         saved = (chores.header_tool, chores.lint.checks, chores.cells.config_section, chores.cells.oss_root)
         chores.header_tool = lambda: Path("add_copyright_header.py")
         chores.lint.checks = lambda: {}
@@ -129,6 +129,8 @@ class Order(unittest.TestCase):
             {
                 "notes_fix": "true",
                 "notes_check": "true",
+                "design_once_plugin_fix": "true",
+                "design_once_plugin_check": "true",
             }
             if section == "ainc_generators"
             else {}
@@ -140,6 +142,8 @@ class Order(unittest.TestCase):
             chores.header_tool, chores.lint.checks, chores.cells.config_section, chores.cells.oss_root = saved
         self.assertLess(names.index("generated files"), names.index("notes"))
         self.assertLess(names.index("notes"), names.index("formatting and ruff lints"))
+        # It hashes files the formatter may rewrite.
+        self.assertLess(names.index("formatting and ruff lints"), names.index("design_once_plugin"))
 
 
 class ChangedFiles(unittest.TestCase):

@@ -144,7 +144,7 @@ def check_wheels(root: str | Path, *, layout: str = "split") -> tuple[str, dict[
             }
             assert {prefix + "live/" + name for name in page_files} <= set(names)
             channel = archive.read(prefix + "channel").decode().strip()
-            if channel in {"full", "nightly"}:
+            if channel in {"full", "beta"}:
                 manifest = json.loads(archive.read(prefix + "live/runtime.json"))
                 source = archive.read(prefix + "source-version").decode().strip()
                 assert source == metadata["Version"]

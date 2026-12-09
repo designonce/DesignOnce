@@ -165,7 +165,7 @@ pub(crate) struct Args {
     /// Legacy option; setup retires golf-owned project skill sets automatically.
     #[arg(long)]
     replace: bool,
-    /// full (PyPI), nightly or `branch-<name>` (GitHub). If omitted, reuse the project's channel,
+    /// full (PyPI), beta or `branch-<name>` (GitHub). If omitted, reuse the project's channel,
     /// else full. The design-once entry skill passes the channel chosen for this invocation.
     #[arg(long)]
     channel: Option<String>,
@@ -1372,12 +1372,12 @@ fn channel(given: Option<&str>, record: Option<&SetupRecord>) -> Result<String, 
     let name = given
         .or_else(|| record.map(|r| r.channel.as_str()))
         .unwrap_or("full");
-    let name = if name == "candidate" { "nightly" } else { name };
-    if name == "full" || name == "nightly" || branch_channel(name) {
+    let name = if name == "candidate" { "beta" } else { name };
+    if name == "full" || name == "beta" || branch_channel(name) {
         Ok(name.to_owned())
     } else {
         Err(refused(format!(
-            "there is no channel {name:?}; use full, nightly or branch-<name> (letters, digits, ., _ or -)"
+            "there is no channel {name:?}; use full, beta or branch-<name> (letters, digits, ., _ or -)"
         )))
     }
 }
@@ -2383,11 +2383,11 @@ fn newest_with(
         return None;
     }
     let channel = if channel == "candidate" {
-        "nightly"
+        "beta"
     } else {
         channel
     };
-    if channel != "full" && channel != "nightly" && !branch_channel(channel) {
+    if channel != "full" && channel != "beta" && !branch_channel(channel) {
         return None;
     }
     let field = if channel == "full" {
@@ -2498,7 +2498,7 @@ pub(crate) fn context(root: &Path, env: Env) -> Value {
         said.insert(
             "channel".into(),
             json!(if record.channel == "candidate" {
-                "nightly"
+                "beta"
             } else {
                 &record.channel
             }),
@@ -2514,26 +2514,30 @@ pub(crate) fn context(root: &Path, env: Env) -> Value {
 
 fn newer_message(channel: &str, latest: &str, own_build: Option<&str>) -> Option<String> {
     let channel = if channel == "candidate" {
-        "nightly"
+        "beta"
     } else {
         channel
+    };
+    let migration = |plugin: &str| {
+        format!(
+            " If the plugin came from the golf-live marketplace, which no longer gets updates, uninstall it, remove that marketplace, and install {plugin}@design-once from designonce/DesignOnce."
+        )
     };
     if channel == "full" {
         (version_key(latest) > version_key(env!("CARGO_PKG_VERSION"))).then(|| {
             format!(
-                "golf {latest} is out on the full channel; this is {}. When the user asks, update the design-once plugin, then ask its design-once skill to update golf (in Claude Code: /design-once:design-once update), then run golf setup.",
-                env!("CARGO_PKG_VERSION")
+                "golf {latest} is out on the full channel; this is {}. When the user asks, update the design-once plugin, then ask its design-once skill to update golf (in Claude Code: /design-once:design-once update), then run golf setup.{}",
+                env!("CARGO_PKG_VERSION"),
+                migration("design-once")
             )
         })
     } else {
         own_build.filter(|build| *build != latest).map(|_| {
-            let (plugin, migration) = if channel == "nightly" {
-                (
-                    "design-once-nightly",
-                    " If the installed plugin is design-once on the nightly channel, uninstall it and install design-once-nightly@golf-live from the same marketplace.",
-                )
+            // A branch release is installed from its own plugin/branch-<name> registration.
+            let (plugin, migration) = if channel == "beta" {
+                ("design-once-beta", migration("design-once-beta"))
             } else {
-                ("design-once", "")
+                ("design-once", String::new())
             };
             format!(
                 "A newer build is out on the {channel} channel. To upgrade, update the installed plugin, then ask its design-once skill to update golf (in Claude Code: /{plugin}:design-once update), then run golf setup.{migration}"

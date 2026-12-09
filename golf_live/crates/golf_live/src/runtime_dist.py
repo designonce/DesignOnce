@@ -26,10 +26,10 @@ NPM_FILES = (
 
 def stage(assets: Path, out: Path, version: str, channel: str) -> None:
     shutil.copytree(assets, out, dirs_exist_ok=True)
-    if channel not in {"full", "nightly"}:
+    if channel not in {"full", "beta"}:
         return
     npm = codex_version(version)
-    if (channel == "full" and "-" in npm) or (channel == "nightly" and "-dev." not in npm):
+    if (channel == "full" and "-" in npm) or (channel == "beta" and "-dev." not in npm):
         raise ValueError(f"Invalid release channel/version pair: {channel} {version}")
     hashes = {name: hashlib.sha256((assets / name).read_bytes()).hexdigest() for name in NPM_FILES}
     (out / "runtime.json").write_text(json.dumps({"version": npm, "sha256": hashes}, indent=2) + "\n")

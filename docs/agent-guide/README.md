@@ -3,7 +3,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0 -->
 
 # Agent guide
 
-This static page explains golf_live and Cinema JS for agents using the full or nightly plugin. The
+This static page explains golf_live and Cinema JS for agents using the full or beta plugin. The
 source links point to public main. The publishing job stamps the published page with its source
 revision. The local source shows a preview label. Keep the two `data-publication` markers for the
 publisher.

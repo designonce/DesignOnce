@@ -1,6 +1,7 @@
 # Copyright (C) 2026 Admix Pty. Ltd.
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
+import os
 import subprocess
 import sys
 import unittest
@@ -18,6 +19,44 @@ import publish_moving
 import publish_pypi
 import urllib.error
 import delete_branch_release
+
+
+DESCRIPTION = "CAD modelling, STEP import, measurement, review, and live 3D views with golf."
+
+
+def make_oss(oss: Path) -> Path:
+    """A minimal oss/ tree with the plugin and the files the publisher copies. Returns the plugin."""
+    plugin = oss / "golf_live" / "plugins" / "design-once"
+    (plugin / ".claude-plugin").mkdir(parents=True)
+    (plugin / ".codex-plugin").mkdir()
+    (plugin / ".codex-plugin/plugin.json").write_text(
+        json.dumps(
+            {
+                "name": "design-once",
+                "version": "0.1.4",
+                "description": DESCRIPTION,
+                "skills": "./skills/",
+                "interface": {"defaultPrompt": "Make a model"},
+            }
+        )
+    )
+    (plugin / "skills" / "design-once").mkdir(parents=True)
+    (plugin / "skills" / "design-once" / "SKILL.md").write_text("skill")
+    (plugin / "README.md").write_text("plugin readme")
+    (plugin / ".claude-plugin" / "plugin.json").write_text(
+        json.dumps(
+            {"name": "design-once", "version": "0.1.4", "description": DESCRIPTION, "displayName": "Design once"}
+        )
+    )
+    (oss / "golf_live" / "release").mkdir(parents=True)
+    (oss / "golf_live" / "release" / "marketplace-README.md").write_text("readme")
+    (oss / "golf_live" / "release" / "marketplace-AGENTS.md").write_text("agent instructions")
+    (oss / "LICENSE-MIT").write_text("mit")
+    (oss / "LICENSE-APACHE").write_text("apache")
+    protocol_file = oss / "golf_live/crates/golf_live_protocol/src/protocol_version.txt"
+    protocol_file.parent.mkdir(parents=True)
+    protocol_file.write_text("7\n")
+    return plugin
 
 
 class ReleaseTest(unittest.TestCase):
@@ -69,7 +108,7 @@ class ReleaseTest(unittest.TestCase):
         for call in run.call_args_list:
             self.assertIn("golf.cadmpeg=false", call.args[0])
 
-    def test_nightly_wheels_receive_the_channel(self):
+    def test_beta_wheels_receive_the_channel(self):
         moment = datetime(2026, 11, 26, tzinfo=timezone.utc)
         with (
             patch.object(publish_moving, "commit_info", return_value=("a" * 40, moment)),
@@ -77,10 +116,10 @@ class ReleaseTest(unittest.TestCase):
             patch.object(publish_moving, "subject", return_value="ordinary commit"),
             patch.object(publish_moving.subprocess, "run") as run,
         ):
-            publish_moving.publish("nightly", now=moment)
+            publish_moving.publish("beta", now=moment)
         self.assertEqual(run.call_count, 2)
         for call in run.call_args_list:
-            self.assertIn("golf_live.channel=nightly", call.args[0])
+            self.assertIn("golf_live.channel=beta", call.args[0])
             self.assertIn("golf.cadmpeg=false", call.args[0])
 
     def test_jj_bookmark_and_git_fallback(self):
@@ -162,9 +201,11 @@ class ReleaseTest(unittest.TestCase):
         with (
             patch.object(subprocess, "run", side_effect=[missing, missing_ref, missing, missing_ref]) as run,
             patch.object(delete_branch_release, "update_pages", return_value=False) as pages,
+            patch.object(delete_branch_release, "delete_marketplace_branch") as branches,
         ):
             delete_branch_release.delete("topic/foo")
             delete_branch_release.delete("topic/foo")
+        branches.assert_called_with(publish_branch.tag_for("topic/foo"))
         self.assertEqual(run.call_count, 4)
         self.assertEqual(pages.call_count, 2)
         pages.assert_called_with("designonce/golf-live", "gh-pages", publish_branch.tag_for("topic/foo"))
@@ -185,9 +226,28 @@ class ReleaseTest(unittest.TestCase):
             patch.object(subprocess, "run", side_effect=run),
             patch.object(delete_branch_release, "recorded_branch", return_value="foo"),
             patch.object(delete_branch_release, "update_pages", side_effect=pages) as update,
+            patch.object(delete_branch_release, "delete_marketplace_branch") as branch,
         ):
             delete_branch_release.delete("foo")
+        branch.assert_called_once_with("branch-foo")
         update.assert_called_once_with("designonce/golf-live", "gh-pages", "branch-foo")
+
+    def test_cleanup_deletes_the_plugin_branch_only_if_present(self):
+        found = subprocess.CompletedProcess([], 0, "", "")
+        missing = subprocess.CompletedProcess([], 1, "", "HTTP 404 Not Found")
+        failed = subprocess.CompletedProcess([], 1, "", "HTTP 403 Forbidden")
+        repo = "repos/designonce/DesignOnce/git"
+        with patch.object(subprocess, "run", side_effect=[found, found]) as run:
+            delete_branch_release.delete_marketplace_branch("branch-foo")
+        self.assertEqual(run.call_args_list[0].args[0], ["gh", "api", f"{repo}/ref/heads/plugin/branch-foo"])
+        self.assertEqual(
+            run.call_args_list[1].args[0], ["gh", "api", "-X", "DELETE", f"{repo}/refs/heads/plugin/branch-foo"]
+        )
+        with patch.object(subprocess, "run", side_effect=[missing]) as run:
+            delete_branch_release.delete_marketplace_branch("branch-foo")
+        self.assertEqual(run.call_count, 1)
+        with patch.object(subprocess, "run", side_effect=[failed]), self.assertRaisesRegex(RuntimeError, "403"):
+            delete_branch_release.delete_marketplace_branch("branch-foo")
 
     def test_cleanup_api_errors_leave_pages_untouched(self):
         found = subprocess.CompletedProcess([], 0, "", "")
@@ -226,51 +286,17 @@ class ReleaseTest(unittest.TestCase):
     def test_the_marketplace_copy_has_channel_version_and_build(self):
         with tempfile.TemporaryDirectory() as temp:
             oss, clone = Path(temp, "oss"), Path(temp, "clone")
-            plugin = oss / "golf_live" / "plugins" / "design-once"
-            (plugin / ".claude-plugin").mkdir(parents=True)
-            (plugin / ".codex-plugin").mkdir()
-            description = "CAD modelling, STEP import, measurement, review, and live 3D views with golf."
-            (plugin / ".codex-plugin/plugin.json").write_text(
-                json.dumps(
-                    {
-                        "name": "design-once",
-                        "version": "0.1.4",
-                        "description": description,
-                        "skills": "./skills/",
-                        "interface": {"defaultPrompt": "Make a model"},
-                    }
-                )
-            )
-            (plugin / "skills" / "design-once").mkdir(parents=True)
-            (plugin / "skills" / "design-once" / "SKILL.md").write_text("skill")
-            (plugin / "README.md").write_text("plugin readme")
-            (plugin / ".claude-plugin" / "plugin.json").write_text(
-                json.dumps(
-                    {
-                        "name": "design-once",
-                        "version": "0.1.4",
-                        "description": description,
-                        "displayName": "Design once",
-                    }
-                )
-            )
-            (oss / "golf_live" / "release").mkdir(parents=True)
-            (oss / "golf_live" / "release" / "golf-live-README.md").write_text("readme")
-            (oss / "golf_live" / "release" / "golf-live-AGENTS.md").write_text("agent instructions")
-            (oss / "LICENSE-MIT").write_text("mit")
-            (oss / "LICENSE-APACHE").write_text("apache")
-            protocol_file = oss / "golf_live/crates/golf_live_protocol/src/protocol_version.txt"
-            protocol_file.parent.mkdir(parents=True)
-            protocol_file.write_text("7\n")
+            plugin = make_oss(oss)
+            description = DESCRIPTION
             (clone / "plugins" / "design-once" / "old").mkdir(parents=True)
             commit = "a" * 40
             builds = {"linux": "linux-id", "windows": "windows-id"}
-            nightly_version = "0.2.0.dev20261126091213"
-            nightly_url = (
-                f"https://github.com/designonce/golf-live/releases/download/v{nightly_version}/"
-                f"design_once-{nightly_version}-py3-none-any.whl"
+            beta_version = "0.2.0.dev20261126091213"
+            beta_url = (
+                f"https://github.com/designonce/golf-live/releases/download/v{beta_version}/"
+                f"design_once-{beta_version}-py3-none-any.whl"
             )
-            publish_marketplace.write_tree(oss, clone, "nightly", nightly_version, builds, commit, nightly_url)
+            publish_marketplace.write_tree(oss, clone, "beta", beta_version, builds, commit, beta_url)
             self.assertEqual((clone / "README.md").read_text(), "readme")
             self.assertEqual((clone / "AGENTS.md").read_text(), "agent instructions")
             self.assertEqual((clone / "LICENSE-MIT").read_text(), "mit")
@@ -280,42 +306,40 @@ class ReleaseTest(unittest.TestCase):
             self.assertFalse((clone / "plugins/design-once/old").exists())
             manifest = json.loads((clone / "plugins/design-once/.claude-plugin/plugin.json").read_text())
             self.assertEqual(manifest["version"], "0.2.0.dev20261126091213")
-            self.assertEqual(manifest["name"], "design-once-nightly")
-            self.assertEqual(manifest["displayName"], "Design once (nightly)")
+            self.assertEqual(manifest["name"], "design-once-beta")
+            self.assertEqual(manifest["displayName"], "Design once (beta)")
             self.assertEqual(manifest["description"], description)
             codex = json.loads((clone / "plugins/design-once/.codex-plugin/plugin.json").read_text())
             self.assertEqual(codex["version"], "0.2.0-dev.20261126091213")
-            self.assertEqual(codex["name"], "design-once-nightly")
-            self.assertEqual(
-                codex["interface"], {"defaultPrompt": "Make a model", "displayName": "Design once (nightly)"}
-            )
+            self.assertEqual(codex["name"], "design-once-beta")
+            self.assertEqual(codex["interface"], {"defaultPrompt": "Make a model", "displayName": "Design once (beta)"})
             self.assertEqual(codex["description"], description)
             self.assertEqual(codex["skills"], "./skills/")
             self.assertNotIn("hooks", codex)
             golf = json.loads((clone / "plugins/design-once/skills/design-once/golf.json").read_text())
             self.assertEqual(golf["version"], manifest["version"])
             self.assertEqual(golf["build_id"], builds)
-            self.assertEqual(golf["channel"], "nightly")
+            self.assertEqual(golf["channel"], "beta")
             self.assertEqual(golf["protocol"], "7")
             self.assertEqual(golf["commit"], commit)
             self.assertEqual(
                 golf["install"],
-                "python scripts/wheel_cache.py 0.2.0.dev20261126091213 --install --index https://designonce.github.io/golf-live/nightly/simple/",
+                "python scripts/wheel_cache.py 0.2.0.dev20261126091213 --install --index https://designonce.github.io/golf-live/beta/simple/",
             )
             self.assertEqual(
                 golf["fallback_release"],
-                f"https://api.github.com/repos/designonce/golf-live/releases/tags/v{nightly_version}",
+                f"https://api.github.com/repos/designonce/golf-live/releases/tags/v{beta_version}",
             )
             self.assertFalse((plugin / "skills/design-once/golf.json").exists())
             market = json.loads((clone / ".claude-plugin/marketplace.json").read_text())
-            self.assertEqual(market["name"], "golf-live")
+            self.assertEqual(market["name"], "design-once")
             self.assertEqual(
                 market["plugins"],
-                [{"name": "design-once-nightly", "source": "./plugins/design-once", "description": description}],
+                [{"name": "design-once-beta", "source": "./plugins/design-once", "description": description}],
             )
             codex_market = json.loads((clone / ".agents/plugins/marketplace.json").read_text())
             entry = codex_market["plugins"][0]
-            self.assertEqual(entry["name"], "design-once-nightly")
+            self.assertEqual(entry["name"], "design-once-beta")
             self.assertEqual(entry["source"], {"source": "local", "path": "./plugins/design-once"})
             self.assertTrue((clone / entry["source"]["path"] / ".codex-plugin/plugin.json").is_file())
             self.assertEqual(entry["policy"], {"installation": "AVAILABLE", "authentication": "ON_INSTALL"})
@@ -355,43 +379,20 @@ class ReleaseTest(unittest.TestCase):
             self.assertEqual(full_golf["install"], "python scripts/wheel_cache.py 0.2.0 --install")
             self.assertNotIn("fallback_release", full_golf)
             self.assertEqual(full_golf["channel"], "full")
+            # Each channel's branch lists only its own plugin; the default branch lists both.
             self.assertEqual(
                 json.loads((clone / ".claude-plugin/marketplace.json").read_text())["plugins"],
-                [
-                    {"name": "design-once", "source": "./plugins/design-once", "description": description},
-                    {
-                        "name": "design-once-nightly",
-                        "source": {
-                            "source": "git-subdir",
-                            "url": "designonce/golf-live",
-                            "path": "plugins/design-once",
-                            "ref": "nightly",
-                        },
-                        "description": description,
-                    },
-                ],
+                [{"name": "design-once", "source": "./plugins/design-once", "description": description}],
             )
             self.assertEqual(
                 json.loads((clone / ".agents/plugins/marketplace.json").read_text())["plugins"],
                 [
                     {
-                        "name": name,
-                        "source": source,
+                        "name": "design-once",
+                        "source": {"source": "local", "path": "./plugins/design-once"},
                         "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"},
                         "category": "Productivity",
                     }
-                    for name, source in (
-                        ("design-once", {"source": "local", "path": "./plugins/design-once"}),
-                        (
-                            "design-once-nightly",
-                            {
-                                "source": "git-subdir",
-                                "url": "designonce/golf-live",
-                                "path": "plugins/design-once",
-                                "ref": "nightly",
-                            },
-                        ),
-                    )
                 ],
             )
             for kind in (".claude-plugin", ".codex-plugin"):
@@ -411,12 +412,12 @@ class ReleaseTest(unittest.TestCase):
                 },
             )
             self.assertNotIn("npm", branch_golf)
-            publish_marketplace.write_tree(oss, clone, "nightly", nightly_version, builds, commit, nightly_url, True)
-            nightly_golf = json.loads((clone / "plugins/design-once/skills/design-once/golf.json").read_text())
-            self.assertEqual(nightly_golf["npm"]["version"], "0.2.0-dev.20261126091213")
+            publish_marketplace.write_tree(oss, clone, "beta", beta_version, builds, commit, beta_url, True)
+            beta_golf = json.loads((clone / "plugins/design-once/skills/design-once/golf.json").read_text())
+            self.assertEqual(beta_golf["npm"]["version"], "0.2.0-dev.20261126091213")
             second_version = "0.2.0.dev20261127091213"
             second_url = f"https://github.com/designonce/golf-live/releases/download/v{second_version}/design_once-{second_version}-py3-none-any.whl"
-            publish_marketplace.write_tree(oss, clone, "nightly", second_version, builds, commit, second_url)
+            publish_marketplace.write_tree(oss, clone, "beta", second_version, builds, commit, second_url)
             self.assertEqual(
                 json.loads((clone / "plugins/design-once/.claude-plugin/plugin.json").read_text())["version"],
                 second_version,
@@ -427,7 +428,7 @@ class ReleaseTest(unittest.TestCase):
             )
             self.assertEqual(
                 json.loads((clone / ".claude-plugin/marketplace.json").read_text())["plugins"][0]["name"],
-                "design-once-nightly",
+                "design-once-beta",
             )
             self.assertEqual(
                 json.loads((clone / "plugins/design-once/skills/design-once/golf.json").read_text())["version"],
@@ -441,9 +442,80 @@ class ReleaseTest(unittest.TestCase):
                 {"defaultPrompt": "Make a model"},
             )
 
+    def test_the_default_branch_lists_full_and_beta_from_their_branches(self):
+        with tempfile.TemporaryDirectory() as temp:
+            oss = Path(temp)
+            manifest = oss / "golf_live/plugins/design-once/.claude-plugin/plugin.json"
+            manifest.parent.mkdir(parents=True)
+            manifest.write_text(json.dumps({"description": "CAD"}))
+            catalogs = publish_marketplace.main_catalogs(oss)
+        sources = [
+            {"source": "git-subdir", "url": "designonce/DesignOnce", "path": "plugins/design-once", "ref": ref}
+            for ref in ("plugin/full", "plugin/beta")
+        ]
+        claude = catalogs[".claude-plugin/marketplace.json"]
+        self.assertEqual(claude["name"], "design-once")
+        self.assertEqual(
+            [(p["name"], p["source"], p["description"]) for p in claude["plugins"]],
+            [("design-once", sources[0], "CAD"), ("design-once-beta", sources[1], "CAD")],
+        )
+        codex = catalogs[".agents/plugins/marketplace.json"]
+        self.assertEqual(codex["name"], "design-once")
+        self.assertEqual(
+            [(p["name"], p["source"]) for p in codex["plugins"]],
+            [("design-once", sources[0]), ("design-once-beta", sources[1])],
+        )
+
+    def test_a_new_channel_branch_holds_only_the_plugin(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            oss = root / "oss"
+            make_oss(oss)
+            remote = root / "remote.git"
+            subprocess.run(["git", "init", "--quiet", "--bare", "--initial-branch", "main", str(remote)], check=True)
+            env = {
+                **os.environ,
+                "GIT_AUTHOR_NAME": "t",
+                "GIT_AUTHOR_EMAIL": "t@example.invalid",
+                "GIT_COMMITTER_NAME": "t",
+                "GIT_COMMITTER_EMAIL": "t@example.invalid",
+            }
+            # The default branch holds the source, which a channel branch must not inherit.
+            source = root / "source"
+            subprocess.run(["git", "init", "--quiet", "--initial-branch", "main", str(source)], check=True)
+            (source / "Cargo.toml").write_text("[workspace]")
+            subprocess.run(["git", "-C", str(source), "add", "--all"], check=True)
+            subprocess.run(["git", "-C", str(source), "commit", "--quiet", "-m", "source"], check=True, env=env)
+            subprocess.run(["git", "-C", str(source), "push", "--quiet", str(remote), "main"], check=True)
+
+            def git(*args):
+                return subprocess.check_output(["git", "-C", str(remote), *args], text=True)
+
+            builds = {"linux": "linux-id"}
+            with patch.object(publish_marketplace, "oss_root", return_value=oss):
+                self.assertTrue(
+                    publish_marketplace.push_channel(remote.as_uri(), env, "full", "0.2.0", builds, "a" * 40)
+                )
+                self.assertEqual(git("rev-list", "--count", "plugin/full").strip(), "1")
+                files = git("ls-tree", "-r", "--name-only", "plugin/full").split()
+                self.assertNotIn("Cargo.toml", files)
+                self.assertIn("plugins/design-once/skills/design-once/golf.json", files)
+                self.assertIn(".claude-plugin/marketplace.json", files)
+                # The same release again changes nothing; a newer one adds a commit on the branch.
+                self.assertFalse(
+                    publish_marketplace.push_channel(remote.as_uri(), env, "full", "0.2.0", builds, "a" * 40)
+                )
+                self.assertTrue(
+                    publish_marketplace.push_channel(remote.as_uri(), env, "full", "0.2.1", builds, "b" * 40)
+                )
+                self.assertEqual(git("rev-list", "--count", "plugin/full").strip(), "2")
+                with self.assertRaisesRegex(SystemExit, "newer marketplace version"):
+                    publish_marketplace.push_channel(remote.as_uri(), env, "full", "0.2.0", builds, "c" * 40)
+            self.assertEqual(git("rev-list", "--count", "main").strip(), "1")
+
     def test_channel_branches_and_version_order(self):
-        self.assertIsNone(publish_marketplace.branch_for("full"))
-        self.assertEqual(publish_marketplace.branch_for("nightly"), "nightly")
+        self.assertEqual(publish_marketplace.branch_for("full"), "plugin/full")
+        self.assertEqual(publish_marketplace.branch_for("beta"), "plugin/beta")
         self.assertEqual(publish_marketplace.branch_for("branch-feature-foo"), "plugin/branch-feature-foo")
         for channel in ["branch-a/b", "branch-", "latest"]:
             with self.assertRaisesRegex(SystemExit, "invalid channel"):
@@ -516,7 +588,7 @@ class ReleaseTest(unittest.TestCase):
 
     def test_a_pypi_release_comes_from_one_build_of_main(self):
         self.assertEqual(publish_pypi.pypi_version("0.1.0.dev20261127031500"), "0.1.0")
-        for tag in ["nightly", "latest", "branch-foo"]:
+        for tag in ["beta", "latest", "branch-foo"]:
             with self.assertRaisesRegex(SystemExit, "moves"):
                 publish_pypi.release_index(tag)
         index = {"version": "0.1.0.dev1", "commit": "b" * 40}
@@ -532,8 +604,8 @@ class ReleaseTest(unittest.TestCase):
 
     def test_the_merge_title_names_the_branch_and_pull_request(self):
         self.assertEqual(
-            publish_moving.merge_label("Merge pull request #214 from designonce/golf-live-nightly"),
-            ("golf-live-nightly", "214"),
+            publish_moving.merge_label("Merge pull request #214 from designonce/golf-live-beta"),
+            ("golf-live-beta", "214"),
         )
         self.assertEqual(publish_moving.merge_label("Fix a typo"), (None, None))
 

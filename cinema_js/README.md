@@ -357,7 +357,7 @@ this machine, and CI does not run them. Run the `browser_*` targets after a chan
 Cinema JS is published on npm as `@design-once/cinema-js`, and golf's kernel as
 `@design-once/golf-js`. Both are staged from `oss//cinema_js:shipping_dist`, the build golf-live's
 wheel also carries. A full release has the wheel's version and the `latest` dist-tag; each merge to
-main publishes an `x.y.z-dev.<UTC time>` version with the `nightly` dist-tag. "npm packages" in
+main publishes an `x.y.z-dev.<UTC time>` version with the `beta` dist-tag. "npm packages" in
 `golf_live/README.md` tells how they are staged, checked and published. The `designonce/cinema-web`
 Pages site and the `@design-once/cinema-web` package hold the releases of the earlier Bevy viewer,
 the last of which is 0.2.6; they are not this library.

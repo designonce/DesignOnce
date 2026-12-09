@@ -54,21 +54,21 @@ def registry_tag(name: str, tag: str, fetch=urllib.request.urlopen) -> str | Non
     return tags.get(tag)
 
 
-def nightly_order(version: str) -> tuple[int, int, int, int]:
+def beta_order(version: str) -> tuple[int, int, int, int]:
     match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)-dev\.(\d+)", version)
     if not match:
-        raise ValueError(f"invalid nightly version: {version}")
+        raise ValueError(f"invalid beta version: {version}")
     return tuple(map(int, match.groups()))
 
 
 def update_tag(name: str, version: str, tag: str, *, fetch=urllib.request.urlopen, run=None) -> str:
-    # npm publishes before the nightly wheels, so the nightly index does not name this version yet.
+    # npm publishes before the beta wheels, so the beta index does not name this version yet.
     # The tag only moves forward: a stale run's older version leaves it in place.
     found = registry_tag(name, tag, fetch)
     if found == version:
         return "current"
-    if tag == "nightly" and found is not None and nightly_order(found) > nightly_order(version):
-        print(f"{name}@{version}: nightly already points to newer {found}")
+    if tag == "beta" and found is not None and beta_order(found) > beta_order(version):
+        print(f"{name}@{version}: beta already points to newer {found}")
         return "newer"
     (run or subprocess.run)(
         ["npm", "dist-tag", "add", f"{name}@{version}", tag, "--registry", REGISTRY, "--ignore-scripts"],
@@ -151,7 +151,7 @@ def publish_one(
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
-    parser.add_argument("--tag", choices=("latest", "nightly"), required=True)
+    parser.add_argument("--tag", choices=("latest", "beta"), required=True)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--publish", action="store_true", help="Actually publish (CI only)")
     mode.add_argument("--dry-run", action="store_true", help="Check registry and run npm publish --dry-run")
@@ -166,7 +166,7 @@ def main() -> None:
         publish_one(args.root / name, args.tag, dry_run=args.dry_run)
     if not args.dry_run:
         # Both immutable versions must exist before any moving tag is changed. Re-read the
-        # nightly index and each registry tag immediately before updating it, including retries.
+        # beta index and each registry tag immediately before updating it, including retries.
         version = json.loads((args.root / "golf-js/package.json").read_text())["version"]
         for name in names:
             update_tag(f"@design-once/{name}", version, args.tag)

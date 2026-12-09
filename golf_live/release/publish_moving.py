@@ -3,12 +3,12 @@
 
 """Build and publish golf-live from a commit.
 
-`--tag nightly` publishes an immutable release, `v<version>`, and points the `nightly` release at it.
+`--tag beta` publishes an immutable release, `v<version>`, and points the `beta` release at it.
 `--tag branch-<name>` replaces that branch's moving release.
 
-CI publishes the npm packages before a nightly's wheels, so no nightly names npm versions that do not
-exist. It first runs `--plan`, which prints the next nightly version without building, then
-publishes the npm packages at that version, and then runs `--tag nightly --version <version>`.
+CI publishes the npm packages before a beta's wheels, so no beta names npm versions that do not
+exist. It first runs `--plan`, which prints the next beta version without building, then
+publishes the npm packages at that version, and then runs `--tag beta --version <version>`.
 """
 
 import argparse
@@ -80,7 +80,7 @@ def base_version():
 
 
 def publish(tag, commit=None, note=None, branch=None, now=None, pr=None, merged_branch=None, version=None):
-    if not re.fullmatch(r"(?:nightly|branch-[A-Za-z0-9._-]+)", tag):
+    if not re.fullmatch(r"(?:beta|branch-[A-Za-z0-9._-]+)", tag):
         raise ValueError("invalid moving tag")
     sha, committed = commit_info(commit)
     # The publish time, not the commit time: a second publish of one commit gets new wheel names, so
@@ -90,8 +90,8 @@ def publish(tag, commit=None, note=None, branch=None, now=None, pr=None, merged_
     else:
         version = dev_version(base_version(), now or datetime.now(timezone.utc))
     target = "oss//golf_live:wheels" if Path("oss/golf_live/BUCK").exists() else "//golf_live:wheels"
-    if tag == "nightly":
-        # An immutable release, v<version>, which nightly then names.
+    if tag == "beta":
+        # An immutable release, v<version>, which beta then names.
         options = ["-m", "release", "-c", f"golf_live.version={version}", "-c", f"golf_live.channel={tag}"]
         # CI gives the pull request from GitHub's API; a merge commit's title is the fallback, since
         # squash and rebase merges do not name the branch.
@@ -102,7 +102,7 @@ def publish(tag, commit=None, note=None, branch=None, now=None, pr=None, merged_
             "--commit",
             sha,
             "--pointer-tag",
-            "nightly",
+            "beta",
             "--title",
             f"{version} · {label}",
             "--committed",
@@ -140,8 +140,8 @@ def main():
     parser.add_argument("--tag", required=True)
     parser.add_argument("--commit")
     parser.add_argument("--note")
-    parser.add_argument("--pr", help="The pull request whose merge this is (nightly).")
-    parser.add_argument("--merged-branch", help="That pull request's branch (nightly).")
+    parser.add_argument("--pr", help="The pull request whose merge this is (beta).")
+    parser.add_argument("--merged-branch", help="That pull request's branch (beta).")
     parser.add_argument("--version", help="Publish at this version, from an earlier --plan, not the current time.")
     parser.add_argument("--plan", action="store_true", help="Only print the version a publish now would use.")
     args = parser.parse_args()

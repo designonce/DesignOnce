@@ -188,6 +188,10 @@ def fmt(level: Level) -> StepResult:
     return StepResult(passed, "" if passed else "".join(output))
 
 
+# Generators that read files the formatter writes: the plugin version hashes the plugin's files.
+AFTER_FORMATTING = {"golf_guidance", "design_once_plugin"}
+
+
 def generators(section: dict[str, str]) -> list[Chore]:
     """A chore for each generator in `[ainc_generators]`: `<name>_fix` is the command that writes
     its files, `<name>_check` the one that compares them and changes nothing."""
@@ -220,7 +224,7 @@ def chores() -> list[Chore]:
     else:
         tty.pwarn("add_copyright_header.py not found; not checking copyright headers.")
     generator_chores = generators(cells.config_section("ainc_generators"))
-    guidance_chores = [chore for chore in generator_chores if chore.name == "golf_guidance"]
+    after_formatting = [chore for chore in generator_chores if chore.name in AFTER_FORMATTING]
     checks = lint.checks()
     if test_targets := checks.pop("test_targets", None):
         result.append(
@@ -233,10 +237,10 @@ def chores() -> list[Chore]:
     result += [
         Chore("generated files", check=sync, fix=sync),
         # Other generated files, from [ainc_generators] in .buckconfig, before formatting.
-        *[chore for chore in generator_chores if chore.name != "golf_guidance"],
+        *[chore for chore in generator_chores if chore.name not in AFTER_FORMATTING],
         Chore("compiler and clippy suggestions", check=None, fix=suggestions, fix_level=Level.FIX),
         Chore("formatting and ruff lints", check=fmt, fix=fmt),
-        *guidance_chores,
+        *after_formatting,
         *[Chore(name, check=command(*argv)) for name, argv in checks.items()],
         Chore(
             "compiler warnings, clippy, rustdoc and Python types",

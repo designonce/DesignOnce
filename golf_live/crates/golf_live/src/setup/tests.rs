@@ -2404,7 +2404,7 @@ fn the_channel_is_kept_and_checked() {
     let record = read_record(&folders.root)
         .expect("the project file")
         .expect("the record");
-    assert_eq!(record.channel, "nightly");
+    assert_eq!(record.channel, "beta");
     let branch = setup_once(
         &folders,
         &pairs,
@@ -2442,7 +2442,7 @@ fn the_channel_is_kept_and_checked() {
             })
         )
         .unwrap(),
-        "nightly"
+        "beta"
     );
     assert!(channel(Some("branch-"), None).is_err());
 }
@@ -2895,7 +2895,7 @@ fn versions_compare_in_release_order() {
     assert!(key("0.2.0a1") > key("0.1.9"));
     assert_eq!(key("0.1.0-rc.3"), key("0.1.0rc3"));
     assert!(version_key("latest").is_none());
-    // A nightly build is older than its final release and newer than the one before.
+    // A beta build is older than its final release and newer than the one before.
     assert!(key("0.1.0.dev20261126000000") < key("0.1.0a1"));
     assert!(key("0.1.0.dev20261126000000") < key("0.1.0"));
     assert!(key("0.1.0.dev20261126000000") > key("0.0.9"));
@@ -2909,8 +2909,8 @@ fn newest_uses_the_channel_index_and_compares_build_ids() {
     let env = environment(&pairs);
     let old = "0123456789abcdef0123456789abcdef";
     let new = "fedcba9876543210fedcba9876543210";
-    let migration = "If the installed plugin is design-once on the nightly channel, uninstall it and install design-once-nightly@golf-live from the same marketplace.";
-    for channel in ["nightly", "branch-feature-123"] {
+    let migration = "If the plugin came from the golf-live marketplace, which no longer gets updates, uninstall it, remove that marketplace, and install design-once-beta@design-once from designonce/DesignOnce.";
+    for channel in ["beta", "branch-feature-123"] {
         let url = format!(
             "https://github.com/designonce/golf-live/releases/download/{channel}/{channel}.json"
         );
@@ -2920,8 +2920,8 @@ fn newest_uses_the_channel_index_and_compares_build_ids() {
                 let mut builds = serde_json::Map::new();
                 builds.insert(std::env::consts::OS.to_owned(), json!(new));
                 builds.insert("other-os".to_owned(), json!(old));
-                // nightly's index is a pointer: it also names the release it points at.
-                let release = if channel == "nightly" {
+                // beta's index is a pointer: it also names the release it points at.
+                let release = if channel == "beta" {
                     "v0.2.0.dev20261126000000"
                 } else {
                     channel
@@ -2940,29 +2940,28 @@ fn newest_uses_the_channel_index_and_compares_build_ids() {
         );
         let message = newer_message(channel, new, Some(old)).unwrap();
         assert!(message.contains("newer build"));
-        let plugin = if channel == "nightly" {
-            "design-once-nightly"
+        let plugin = if channel == "beta" {
+            "design-once-beta"
         } else {
             "design-once"
         };
         assert!(message.contains(&format!("/{plugin}:design-once update")));
-        assert_eq!(message.contains(migration), channel == "nightly");
+        assert_eq!(message.contains("golf-live marketplace"), channel == "beta");
+        assert_eq!(message.contains(migration), channel == "beta");
         assert_eq!(newer_message(channel, new, Some(new)), None);
         assert_eq!(newer_message(channel, new, None), None);
     }
     assert_eq!(
-        newest_with("candidate", &env, |_| panic!("same cache as nightly")),
+        newest_with("candidate", &env, |_| panic!("same cache as beta")),
         Some(new.to_owned())
     );
     let candidate =
-        newer_message("candidate", new, Some(old)).expect("candidate has a newer nightly build");
-    assert!(candidate.contains("/design-once-nightly:design-once update"));
+        newer_message("candidate", new, Some(old)).expect("candidate has a newer beta build");
+    assert!(candidate.contains("/design-once-beta:design-once update"));
     assert!(candidate.contains(migration));
-    assert!(
-        newer_message("full", "999.0.0", Some(old))
-            .expect("full has a newer version")
-            .contains("/design-once:design-once update")
-    );
+    let full = newer_message("full", "999.0.0", Some(old)).expect("full has a newer version");
+    assert!(full.contains("/design-once:design-once update"));
+    assert!(full.contains("install design-once@design-once from designonce/DesignOnce."));
     assert_eq!(newer_message("full", "0.0.0", Some(old)), None);
 }
 
@@ -2983,7 +2982,7 @@ fn no_update_check_makes_no_request_and_reads_no_cached_version() {
     let off = with("1");
     let off = environment(&off);
     assert_eq!(newest_with("full", &off, |_| panic!("no request")), None);
-    assert_eq!(newest_with("nightly", &off, |_| panic!("no request")), None);
+    assert_eq!(newest_with("beta", &off, |_| panic!("no request")), None);
     let zero = with("0");
     assert_eq!(
         newest_with("full", &environment(&zero), |_| panic!("cached")).as_deref(),

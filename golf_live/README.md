@@ -6,16 +6,12 @@ the `golf` command. Buck builds the source executable as `golf-live`.
 Agents start with the plugin's [golf entry skill](plugins/design-once/skills/golf/SKILL.md). Its
 five skills cover installation, CAD, reviews and pages. With the plugin installed, a CAD request,
 `/design-once`, or “use golf” installs missing golf after a one-line notice through
-[design-once](plugins/design-once/skills/design-once/SKILL.md). Full is `design-once@golf-live`;
-nightly is `design-once-nightly@golf-live`, installed from the registered `golf-live` marketplace.
-If it does not list nightly, replace its registration with `designonce/golf-live#nightly` in Claude
-Code or `designonce/golf-live@nightly` in Codex; that registration lists only nightly. On an old
-nightly registration, uninstall `design-once`, refresh it, and install
-`design-once-nightly@golf-live` from the same registration. Moving to the default marketplace is
-optional once it lists both. Install only one plugin at a time. Replacing a working golf or changing
-its channel (full, nightly or a developer branch) needs the user's choice. When given a model, the
-agent shows it in the renderer before reviewing it. `golf setup --check` is optional session
-diagnostics. The plugin supplies the skills. Run `golf init` in the project repository.
+[design-once](plugins/design-once/skills/design-once/SKILL.md). Full is `design-once@design-once`;
+beta is `design-once-beta@design-once`, both from the `design-once` marketplace registered from
+`designonce/DesignOnce`. Install only one plugin at a time. Replacing a working golf or changing its
+channel (full, beta or a developer branch) needs the user's choice. When given a model, the agent
+shows it in the renderer before reviewing it. `golf setup --check` is optional session diagnostics.
+The plugin supplies the skills. Run `golf init` in the project repository.
 
 | Session                                          | What golf gives                                            |
 | ------------------------------------------------ | ---------------------------------------------------------- |
@@ -390,16 +386,29 @@ shared comment thread. The publishing agent must read the database and write pan
 ## The design-once plugin
 
 `plugins/design-once/` provides five skills for Claude and Codex, including the `golf` entry skill.
-Anyone can install it from the public `designonce/golf-live` marketplace. Its default branch lists
-`design-once` for full (PyPI) and, once published, `design-once-nightly` from the `nightly` branch.
-The nightly registration lists only `design-once-nightly`. Developer releases use a separate
-`plugin/branch-<name>` marketplace branch with `design-once`. Each installed plugin has a
-`golf.json` naming its golf build. The marketplace also has a Codex catalog at
-`.agents/plugins/marketplace.json`. To switch full and nightly, uninstall the other plugin before
-installing the selected one from a marketplace that lists it. To enter or leave a branch release,
-replace the marketplace registration. Ask before replacing a working golf. Auto-update is off by
-default; refresh the marketplace and update the selected plugin manually. See the
-[published README](release/golf-live-README.md) for installation steps.
+Anyone can install it from the `design-once` marketplace in the public `designonce/DesignOnce`
+repository:
+
+| Branch                 | What it has                                                                                    | Written by                                       |
+| ---------------------- | ---------------------------------------------------------------------------------------------- | ------------------------------------------------ |
+| default (`main`)       | `.claude-plugin/marketplace.json` and `.agents/plugins/marketplace.json`, listing both plugins | the Copybara export of `oss/`                    |
+| `plugin/full`          | the full plugin, as `design-once`, and catalogs that list only it                              | `publish-marketplace` in the PyPI release        |
+| `plugin/beta`          | the beta plugin, as `design-once-beta`, and catalogs that list only it                         | `publish-marketplace` in the beta workflow       |
+| `plugin/branch-<name>` | a developer branch release, as `design-once`                                                   | `publish-branch`; deleted when the branch merges |
+
+The default branch's catalogs install each plugin from its branch with a `git-subdir` source, so
+users register `designonce/DesignOnce` once and choose full or beta by plugin ID. The `plugin/*`
+branches hold only the published files, with no history in common with `main`; the publisher starts
+a new one with no parent. Each published plugin has a `golf.json` naming its golf build. The
+releases and the package index it installs from are still in `designonce/golf-live`.
+
+To switch full and beta, uninstall the other plugin before installing the selected one. To enter or
+leave a branch release, replace the marketplace registration. Ask before replacing a working golf.
+Auto-update is off by default; refresh the marketplace and update the selected plugin manually. See
+the [published README](release/marketplace-README.md) for installation steps.
+
+`publish_marketplace.main_catalogs()` defines the default branch's catalogs. Change it and the files
+in `oss/` together; the marketplace check fails if they differ.
 
 Each change to the plugin raises its version: `bargo chores` raises the patch number in
 `plugin.json` whenever the plugin's files change (`plugins/plugin_version.py`, with the hash it
@@ -407,10 +416,10 @@ recorded in `plugins/design-once.lock.json`), and `bargo chores --check` in CI f
 run.
 
 `bargo chores`, CI, and the marketplace publisher check the generated files with pinned Codex and
-Claude CLI versions. The check renders full, nightly, and branch releases from the source plugin.
-Codex discovers both full entries, then resolves the nightly version on install. Claude checks the
-marketplace and plugin manifests. Both clients must reject deliberately malformed marketplace
-fields.
+Claude CLI versions. The check renders full, beta, and branch releases from the source plugin into a
+local repository laid out like `designonce/DesignOnce`. Claude and Codex install both plugins from
+its default branch's catalogs. Claude checks the marketplace and plugin manifests. Both clients must
+reject deliberately malformed marketplace fields.
 
 To run this check alone:
 
@@ -458,7 +467,7 @@ wheels alongside the self-contained pair. GitHub releases in `designonce/golf-li
 | Release                | What                                                                                             |
 | ---------------------- | ------------------------------------------------------------------------------------------------ |
 | `v<version>.dev<time>` | One for each merge to main whose checks pass; retained unchanged. Five wheels and `release.json` |
-| `nightly`              | `nightly.txt` and `nightly.json`, naming the newest of those releases                            |
+| `beta`                 | `beta.txt` and `beta.json`, naming the newest of those releases                                  |
 | `branch-<name>`        | A developer's build of one branch: its wheels (and the build before), `<tag>.txt`, `<tag>.json`  |
 
 A build's version is `golf_live.version` with `.dev` and the UTC publish time, such as
@@ -467,9 +476,9 @@ indexes give the version, the build id for each platform and the commit it was b
 release title names them too. The moving `.json` pointers include `install`, an exact-version
 command using the channel's simple index, and `install_fallback`, the exact backup launcher command.
 The matching `.txt` contains the complete `install` command and one newline, not a wheel URL. For
-example, read `https://github.com/designonce/golf-live/releases/download/nightly/nightly.txt` and
-run that command. GitHub Pages hosts each channel's simple index, as HTML only, at
-`https://designonce.github.io/golf-live/nightly/simple/` and
+example, read `https://github.com/designonce/golf-live/releases/download/beta/beta.txt` and run that
+command. GitHub Pages hosts each channel's simple index, as HTML only, at
+`https://designonce.github.io/golf-live/beta/simple/` and
 `https://designonce.github.io/golf-live/branch-<name>/simple/`. Its project pages link to the wheels
 in the GitHub releases, with their hashes.
 
@@ -490,7 +499,7 @@ The same optimized `oss//cinema_js:shipping_dist` build stages two public packag
 Three.js licence, **not** the kernel. Both include the Golf licences, and golf-js the licences of
 the third-party crates in its WebAssembly, `THIRD_PARTY_LICENSES.txt`. Full releases use the same
 final version as the PyPI wheels and the `latest` npm dist-tag. Merges to main use the wheel's
-`x.y.z.dev<UTC time>` version as npm `x.y.z-dev.<UTC time>`, with the `nightly` dist-tag. Branch
+`x.y.z.dev<UTC time>` version as npm `x.y.z-dev.<UTC time>`, with the `beta` dist-tag. Branch
 releases are not published to npm. Exact-version jsDelivr URLs include
 `https://cdn.jsdelivr.net/npm/@design-once/cinema-js@0.2.0/cinema.js` and
 `https://cdn.jsdelivr.net/npm/@design-once/golf-js@0.2.0/golf_js.js`; replace `0.2.0` with the

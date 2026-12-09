@@ -17,11 +17,11 @@ CODEX_VERSION = "0.172.0"
 CLAUDE_VERSION = "2.1.333"
 CODEX = ["npm", "exec", "--yes", f"--package=@openai/codex@{CODEX_VERSION}", "--", "codex"]
 CLAUDE = ["npm", "exec", "--yes", f"--package=@anthropic-ai/claude-code@{CLAUDE_VERSION}", "--", "claude"]
-NIGHTLY_SOURCE = {
-    "source": "git-subdir",
-    "url": "designonce/golf-live",
-    "path": "plugins/design-once",
-    "ref": "nightly",
+GIT_IDENTITY = {
+    "GIT_AUTHOR_NAME": "Marketplace check",
+    "GIT_COMMITTER_NAME": "Marketplace check",
+    "GIT_AUTHOR_EMAIL": "check@example.invalid",
+    "GIT_COMMITTER_EMAIL": "check@example.invalid",
 }
 
 
@@ -38,18 +38,76 @@ def run(command: list[str], cwd: Path, env: dict[str, str], *, valid: bool = Tru
 
 def render(oss: Path, tree: Path, channel: str) -> tuple[str, str]:
     version = "0.2.0" if channel == "full" else "0.2.0.dev20261127000000"
-    tag = f"v{version}" if channel == "nightly" else channel
-    launcher = f"https://github.com/designonce/golf-live/releases/download/{tag}/design_once-{version}-py3-none-any.whl"
+    tag = f"v{version}" if channel == "beta" else channel
+    launcher = (
+        f"https://github.com/{publish_marketplace.RELEASE_REPO}/releases/download/{tag}/"
+        f"design_once-{version}-py3-none-any.whl"
+    )
     tree.mkdir(exist_ok=True)
     publish_marketplace.write_tree(oss, tree, channel, version, {"linux": "schema-check"}, "a" * 40, launcher)
     return version, publish_marketplace.codex_version(version)
 
 
+def git(folder: Path, env: dict[str, str], *args: str) -> None:
+    subprocess.run(["git", "-C", str(folder), *args], check=True, env=env, capture_output=True)
+
+
+def commit_all(folder: Path, env: dict[str, str], branch: str, message: str) -> None:
+    git(folder, env, "init", "--initial-branch", branch)
+    git(folder, env, "add", "--all")
+    git(folder, env, "commit", "-m", message)
+
+
+def check_main_catalogs(oss: Path) -> None:
+    """The default branch's checked-in catalogs must be what the publisher expects."""
+    for relative, expected in publish_marketplace.main_catalogs(oss).items():
+        path = oss / relative
+        if not path.is_file() or json.loads(path.read_text()) != expected:
+            raise ValueError(
+                f"{path} differs from publish_marketplace.main_catalogs(); write its output there:\n"
+                + json.dumps(expected, indent=2)
+            )
+
+
+def validate_claude(paths: list[Path], root: Path, env: dict[str, str]) -> None:
+    for manifest in paths:
+        report = run([*CLAUDE, "plugin", "validate", str(manifest), "--json"], root, env)
+        if not report["success"]:
+            raise ValueError(f"Claude rejected {manifest}: {report}")
+
+
+def check_names(folder: Path, channel: str, expected_name: str) -> None:
+    for kind in (".claude-plugin", ".codex-plugin"):
+        manifest = json.loads((folder / "plugins/design-once" / kind / "plugin.json").read_text())
+        if manifest["name"] != expected_name:
+            raise ValueError(f"{channel} {kind} manifest has the wrong name")
+        if channel == "beta":
+            label = (
+                manifest.get("interface", {}).get("displayName")
+                if kind == ".codex-plugin"
+                else manifest.get("displayName")
+            )
+            if label != "Design once (beta)":
+                raise ValueError(f"{channel} {kind} manifest has the wrong display name")
+    for kind, catalog_path in (
+        ("claude", folder / ".claude-plugin/marketplace.json"),
+        ("codex", folder / ".agents/plugins/marketplace.json"),
+    ):
+        catalog = json.loads(catalog_path.read_text())
+        if catalog["name"] != publish_marketplace.MARKETPLACE or [p["name"] for p in catalog["plugins"]] != [
+            expected_name
+        ]:
+            raise ValueError(f"{channel} {kind} branch catalog does not list only {expected_name}: {catalog}")
+
+
 def check(oss: Path) -> None:
+    check_main_catalogs(oss)
+    market = publish_marketplace.MARKETPLACE
     with tempfile.TemporaryDirectory(prefix="golf-marketplace-check-") as temporary:
         root = Path(temporary)
         env = {
             **os.environ,
+            **GIT_IDENTITY,
             "HOME": str(root / "home"),
             "XDG_CONFIG_HOME": str(root / "config"),
             "CODEX_HOME": str(root / "codex"),
@@ -65,131 +123,101 @@ def check(oss: Path) -> None:
             if result.stdout.strip() != expected:
                 raise ValueError(f"Expected {expected}, got {result.stdout!r}")
 
-        # The fixture uses a local git repository only. The publisher still writes the production URL.
-        tree = root / "marketplace"
-        nightly = root / "nightly"
-        nightly_version, nightly_codex = render(oss, nightly, "nightly")
-        subprocess.run(["git", "-C", str(nightly), "init", "-b", "nightly"], check=True, capture_output=True)
-        git_env = {
-            **env,
-            "GIT_AUTHOR_NAME": "Marketplace check",
-            "GIT_COMMITTER_NAME": "Marketplace check",
-            "GIT_AUTHOR_EMAIL": "check@example.invalid",
-            "GIT_COMMITTER_EMAIL": "check@example.invalid",
+        # A local repository stands in for designonce/DesignOnce: its main branch has the checked-in
+        # catalogs, pointed at itself, and plugin/full and plugin/beta have rendered plugins.
+        channels = {"full": root / "full", "beta": root / "beta"}
+        versions = {}
+        for channel, folder in channels.items():
+            _, versions[channel] = render(oss, folder, channel)
+            check_names(folder, channel, publish_marketplace.plugin_name(channel))
+            validate_claude(
+                [folder / ".claude-plugin/marketplace.json", folder / "plugins/design-once/.claude-plugin/plugin.json"],
+                root,
+                env,
+            )
+            commit_all(folder, env, publish_marketplace.branch_for(channel), f"{channel} fixture")
+        repo = root / "repo"
+        for relative in publish_marketplace.MAIN_CATALOGS:
+            catalog = json.loads((oss / relative).read_text())
+            for entry in catalog["plugins"]:
+                entry["source"]["url"] = repo.as_uri()
+            (repo / relative).parent.mkdir(parents=True, exist_ok=True)
+            (repo / relative).write_text(json.dumps(catalog))
+        commit_all(repo, env, "main", "main fixture")
+        for channel, folder in channels.items():
+            branch = publish_marketplace.branch_for(channel)
+            git(repo, env, "fetch", str(folder), f"{branch}:{branch}")
+        validate_claude([repo / ".claude-plugin/marketplace.json"], root, env)
+
+        # Claude installs each channel's plugin from the default branch's catalog.
+        run([*CLAUDE, "plugin", "marketplace", "add", str(repo), "--json"], root, env)
+        for channel in channels:
+            name = publish_marketplace.plugin_name(channel)
+            run([*CLAUDE, "plugin", "install", f"{name}@{market}", "--json"], root, env)
+        installed = run([*CLAUDE, "plugin", "list", "--json"], root, env)
+        found = {(p["id"], p["version"]) for p in installed if p["id"].endswith(f"@{market}")}
+        expected = {
+            (f"{publish_marketplace.plugin_name(channel)}@{market}", version)
+            for channel, version in (("full", "0.2.0"), ("beta", "0.2.0.dev20261127000000"))
         }
-        subprocess.run(["git", "-C", str(nightly), "add", "--all"], check=True, env=git_env, capture_output=True)
-        subprocess.run(
-            ["git", "-C", str(nightly), "commit", "-m", "Nightly fixture"], check=True, env=git_env, capture_output=True
-        )
-        _, full_codex = render(oss, tree, "full")
-        for path in (tree / ".claude-plugin/marketplace.json", tree / ".agents/plugins/marketplace.json"):
-            catalog = json.loads(path.read_text())
-            entries = catalog["plugins"]
-            if [entry["name"] for entry in entries] != ["design-once", "design-once-nightly"] or entries[1][
-                "source"
-            ] != NIGHTLY_SOURCE:
-                raise ValueError(f"Incorrect production nightly source in {path}: {entries}")
-        # The main working tree is the marketplace source; nightly is a ref in the same repository.
-        subprocess.run(["git", "-C", str(tree), "init", "-b", "main"], check=True, capture_output=True)
-        subprocess.run(
-            ["git", "-C", str(tree), "remote", "add", "fixture", str(nightly)], check=True, capture_output=True
-        )
-        subprocess.run(
-            ["git", "-C", str(tree), "fetch", "fixture", "nightly:nightly"],
-            check=True,
-            env=git_env,
-            capture_output=True,
-        )
-        # Point the fixture at its own repository, not the separate nightly working tree.
-        for path in (tree / ".claude-plugin/marketplace.json", tree / ".agents/plugins/marketplace.json"):
-            catalog = json.loads(path.read_text())
-            catalog["plugins"][1]["source"]["url"] = tree.as_uri()
-            path.write_text(json.dumps(catalog))
-        subprocess.run(["git", "-C", str(tree), "add", "--all"], check=True, env=git_env, capture_output=True)
-        subprocess.run(
-            ["git", "-C", str(tree), "commit", "-m", "Full fixture"], check=True, env=git_env, capture_output=True
-        )
+        if found != expected:
+            raise ValueError(f"Claude installed {found}, not {expected}")
 
-        for channel, folder, expected_name in (
-            ("full", tree, "design-once"),
-            ("nightly", nightly, "design-once-nightly"),
-        ):
-            for kind in (".claude-plugin", ".codex-plugin"):
-                manifest = json.loads((folder / "plugins/design-once" / kind / "plugin.json").read_text())
-                if manifest["name"] != expected_name:
-                    raise ValueError(f"{channel} {kind} manifest has the wrong name")
-                if channel == "nightly":
-                    label = (
-                        manifest.get("interface", {}).get("displayName")
-                        if kind == ".codex-plugin"
-                        else manifest.get("displayName")
-                    )
-                    if label != "Design once (nightly)":
-                        raise ValueError(f"{channel} {kind} manifest has the wrong display name")
-            for manifest in (
-                folder / ".claude-plugin/marketplace.json",
-                folder / "plugins/design-once/.claude-plugin/plugin.json",
-            ):
-                report = run([*CLAUDE, "plugin", "validate", str(manifest), "--json"], root, env)
-                if not report["success"]:
-                    raise ValueError(f"Claude rejected {manifest}: {report}")
-
-        run([*CODEX, "plugin", "marketplace", "add", str(tree), "--json"], root, env)
-        listing = run([*CODEX, "plugin", "list", "--marketplace", "golf-live", "--available", "--json"], root, env)
-        if [(p["pluginId"], p["version"]) for p in listing["available"]] != [
-            ("design-once@golf-live", full_codex),
-            ("design-once-nightly@golf-live", None),
-        ] or listing["available"][1]["source"] != {**NIGHTLY_SOURCE, "url": tree.as_uri()}:
+        # Codex lists both entries from the default branch and resolves each version on install.
+        run([*CODEX, "plugin", "marketplace", "add", str(repo), "--json"], root, env)
+        listing = run([*CODEX, "plugin", "list", "--marketplace", market, "--available", "--json"], root, env)
+        expected_listing = [
+            (
+                f"{publish_marketplace.plugin_name(channel)}@{market}",
+                None,
+                {**publish_marketplace.branch_source(channel), "url": repo.as_uri()},
+            )
+            for channel in channels
+        ]
+        if [(p["pluginId"], p["version"], p["source"]) for p in listing["available"]] != expected_listing:
             raise ValueError(f"Codex did not discover both entries: {listing}")
-        installed = run([*CODEX, "plugin", "add", "design-once-nightly@golf-live", "--json"], root, env)
-        if installed["version"] != nightly_codex or installed["pluginId"] != "design-once-nightly@golf-live":
-            raise ValueError(f"Codex installed the wrong nightly plugin: {installed}")
+        for channel in channels:
+            name = publish_marketplace.plugin_name(channel)
+            installed = run([*CODEX, "plugin", "add", f"{name}@{market}", "--json"], root, env)
+            if installed["version"] != versions[channel] or installed["pluginId"] != f"{name}@{market}":
+                raise ValueError(f"Codex installed the wrong {channel} plugin: {installed}")
         installed_path = Path(installed["installedPath"])
         if (
             json.loads((installed_path / ".codex-plugin/plugin.json").read_text())["interface"]["displayName"]
-            != "Design once (nightly)"
+            != "Design once (beta)"
         ):
-            raise ValueError("Codex did not install the nightly display name")
-        print("PASS full: both entries; nightly: installed Codex version; Claude manifests", flush=True)
+            raise ValueError("Codex did not install the beta display name")
+        print("PASS default branch: Claude and Codex install full and beta from their branches", flush=True)
 
-        (root / "codex-nightly").mkdir()
-        nightly_env = {**env, "CODEX_HOME": str(root / "codex-nightly")}
-        run([*CODEX, "plugin", "marketplace", "add", str(nightly), "--json"], root, nightly_env)
-        listing = run(
-            [*CODEX, "plugin", "list", "--marketplace", "golf-live", "--available", "--json"], root, nightly_env
-        )
-        if [(p["pluginId"], p["version"]) for p in listing["available"]] != [
-            ("design-once-nightly@golf-live", nightly_codex)
-        ]:
-            raise ValueError(f"Codex did not discover the nightly catalog: {listing}")
+        # A channel branch registered on its own lists only its plugin.
+        for channel, folder in channels.items():
+            home = root / f"codex-{channel}"
+            home.mkdir()
+            channel_env = {**env, "CODEX_HOME": str(home)}
+            run([*CODEX, "plugin", "marketplace", "add", str(folder), "--json"], root, channel_env)
+            listing = run(
+                [*CODEX, "plugin", "list", "--marketplace", market, "--available", "--json"], root, channel_env
+            )
+            if [(p["pluginId"], p["version"]) for p in listing["available"]] != [
+                (f"{publish_marketplace.plugin_name(channel)}@{market}", versions[channel])
+            ]:
+                raise ValueError(f"Codex did not discover the {channel} branch catalog: {listing}")
+        print("PASS full and beta branches", flush=True)
 
         branch = root / "branch"
         render(oss, branch, "branch-schema-check")
-        for kind in (".claude-plugin", ".codex-plugin"):
-            if json.loads((branch / "plugins/design-once" / kind / "plugin.json").read_text())["name"] != "design-once":
-                raise ValueError(f"Branch {kind} manifest has the wrong name")
-        for kind, catalog_path in (
-            ("claude", branch / ".claude-plugin/marketplace.json"),
-            ("codex", branch / ".agents/plugins/marketplace.json"),
-        ):
-            catalog = json.loads(catalog_path.read_text())
-            if [p["name"] for p in catalog["plugins"]] != ["design-once"]:
-                raise ValueError(f"{kind} branch catalog is not single-entry")
-        for manifest in (
-            branch / ".claude-plugin/marketplace.json",
-            branch / "plugins/design-once/.claude-plugin/plugin.json",
-        ):
-            report = run([*CLAUDE, "plugin", "validate", str(manifest), "--json"], root, env)
-            if not report["success"]:
-                raise ValueError(f"Claude rejected {manifest}: {report}")
+        check_names(branch, "branch-schema-check", "design-once")
+        validate_claude(
+            [branch / ".claude-plugin/marketplace.json", branch / "plugins/design-once/.claude-plugin/plugin.json"],
+            root,
+            env,
+        )
         (root / "codex-branch").mkdir()
         branch_env = {**env, "CODEX_HOME": str(root / "codex-branch")}
         run([*CODEX, "plugin", "marketplace", "add", str(branch), "--json"], root, branch_env)
-        listing = run(
-            [*CODEX, "plugin", "list", "--marketplace", "golf-live", "--available", "--json"], root, branch_env
-        )
+        listing = run([*CODEX, "plugin", "list", "--marketplace", market, "--available", "--json"], root, branch_env)
         if [(p["pluginId"], p["version"]) for p in listing["available"]] != [
-            ("design-once@golf-live", "0.2.0-dev.20261127000000")
+            (f"design-once@{market}", "0.2.0-dev.20261127000000")
         ]:
             raise ValueError(f"Codex did not discover the branch plugin: {listing}")
 

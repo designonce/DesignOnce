@@ -40,7 +40,7 @@ fn parse_channel(text: &str) -> Option<String> {
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
     });
-    (matches!(name, "full" | "nightly" | "dev") || valid_branch).then(|| name.to_owned())
+    (matches!(name, "full" | "beta" | "dev") || valid_branch).then(|| name.to_owned())
 }
 
 pub fn parse(text: &str) -> Option<String> {
@@ -67,7 +67,7 @@ mod tests {
 
     #[test]
     fn parses_release_channels() {
-        for name in ["full", "nightly", "dev", "branch-feature-foo"] {
+        for name in ["full", "beta", "dev", "branch-feature-foo"] {
             assert_eq!(parse_channel(&format!("{name}\n")).as_deref(), Some(name));
         }
         for name in [
@@ -75,7 +75,7 @@ mod tests {
             "branch-",
             "branch-feature/foo",
             "full extra",
-            "full\nnightly",
+            "full\nbeta",
         ] {
             assert_eq!(parse_channel(name), None);
         }

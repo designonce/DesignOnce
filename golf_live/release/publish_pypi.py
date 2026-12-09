@@ -74,7 +74,7 @@ def check(version: str, fetch=urllib.request.urlopen) -> None:
 
 def release_index(tag: str, fetch=urllib.request.urlopen) -> dict:
     """The release's `release.json`: its version and the commit it was built from."""
-    if tag in ("nightly", "latest") or tag.startswith("branch-"):
+    if tag in ("beta", "latest") or tag.startswith("branch-"):
         raise SystemExit(f"{tag} moves; name a release of one build, such as v0.1.0.dev20261127031500")
     url = f"https://github.com/{RELEASES}/releases/download/{tag}/release.json"
     try:

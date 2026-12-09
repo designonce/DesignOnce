@@ -5,7 +5,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0 -->
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="What golf_live and Cinema JS can do, and how agents use them through the full or nightly design-once plugin.">
+  <meta name="description" content="What golf_live and Cinema JS can do, and how agents use them through the full or beta design-once plugin.">
   <title>Design once · CAD for agents</title>
   <link rel="stylesheet" href="style.css">
 </head>
@@ -18,7 +18,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0 -->
         <p class="nav-label">GET ORIENTED</p>
         <a href="#overview">Overview</a>
         <a href="#capabilities">What you can do</a>
-        <a href="#start">Start with nightly</a>
+        <a href="#start">Start with beta</a>
         <p class="nav-label">DO THE WORK</p>
         <a href="#workflow">The modelling loop</a>
         <a href="#sessions">Choose the right session</a>
@@ -35,7 +35,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0 -->
       <div class="eyebrow">GOLF_LIVE + CINEMA_JS</div>
       <h1>Design, check, and<br>explain a CAD model.</h1>
       <p class="intro">Give an agent a design task. It writes a model, checks the geometry, and shows the result in a page you can inspect.</p>
-      <div class="start-line"><a class="primary" href="#start">Install the nightly plugin</a><a href="#capabilities">Explore the capabilities</a></div>
+      <div class="start-line"><a class="primary" href="#start">Install the beta plugin</a><a href="#capabilities">Explore the capabilities</a></div>
       <div class="roles">
         <article><span class="kicker">THE AGENT'S WORKSPACE</span><h2>golf_live</h2><p>The <code>golf</code> command runs Python CAD scripts, records versions, checks parts, and exports models. Its live page connects the work to the user.</p></article>
         <article><span class="kicker">THE USER'S VIEW</span><h2>cinema_js</h2><p>The browser viewer shows parts, faces, measurements, sections, and changes. It powers the live page and custom review pages.</p></article>
@@ -44,7 +44,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0 -->
 
       <section id="capabilities">
         <div class="eyebrow">WHAT YOU CAN DO</div><h2>From a part to a reviewable decision.</h2>
-        <p>The same workflow supports new designs and existing STEP, Parasolid and native CAD files. Each task combines geometry, numerical evidence, and a view of the result. The design-once plugin installs an exact golf build from full, nightly or a developer branch, with a platform build ID to verify it.</p>
+        <p>The same workflow supports new designs and existing STEP, Parasolid and native CAD files. Each task combines geometry, numerical evidence, and a view of the result. The design-once plugin installs an exact golf build from full, beta or a developer branch, with a platform build ID to verify it.</p>
         <div class="capabilities">
           <article><span class="number">01</span><h3>Build and change parts</h3><p>Write a Python definition, import STEP with <code>import_step_file</code>, or read Parasolid, SolidWorks, Solid Edge and NX files with <code>import_cad_file</code>. Give a modifier the saved model and write its result to a named output. Keep the Python source in Git. Mark faces with lines or circles that bound nothing, such as layout lines; later edits keep them on their faces.</p><p class="example">“Adapt this bracket to the new mounting pattern.”</p><code>golf build bracket.model:build --param width=36</code></article>
           <article><span class="number">02</span><h3>Check fit and clearances</h3><p>Inspect faces, holes, and thin walls. Measure gaps and find touching or overlapping parts. Save repeatable checks as analyses.</p><p class="example">“Find where the cover interferes with this assembly.”</p><code>golf contacts --within 0.5</code></article>
@@ -54,11 +54,10 @@ SPDX-License-Identifier: MIT OR Apache-2.0 -->
       </section>
 
       <section id="start">
-        <div class="eyebrow">START WITH NIGHTLY</div><h2>Show the model first.</h2>
-        <p>Install nightly as <code>design-once-nightly@golf-live</code> from the registered <code>golf-live</code> marketplace. For full, install <code>design-once@golf-live</code>. Uninstall the other plugin first: both contain a <code>golf</code> skill.</p>
-        <p>If the marketplace does not list nightly, replace its registration with <code>designonce/golf-live#nightly</code> in Claude Code or <code>designonce/golf-live@nightly</code> in Codex. Add the source with <code>/plugin marketplace add</code> or <code>codex plugin marketplace add</code>, respectively. This registration lists only nightly. Install with <code>/plugin install design-once-nightly@golf-live</code> in Claude Code or <code>codex plugin add design-once-nightly@golf-live</code> in Codex.</p>
-        <p>If you installed <code>design-once</code> from the old nightly registration, uninstall it and refresh the marketplace. Then install <code>design-once-nightly@golf-live</code> from the same registration. Moving to the default marketplace is optional once it lists both plugins. Keep a working golf unless you choose to replace it.</p>
-        <p>Give the agent a CAD task. The installed plugin's <code>golf</code> skill opens a supplied model before review or optional setup. A CAD request or “use golf” installs missing golf with a one-line notice. Read the selected plugin's adjacent <code>golf.json</code> for the exact build and platform build ID. Nightly uses the <code>https://designonce.github.io/golf-live/nightly/simple/</code> package index; developer branches use <code>branch-&lt;name&gt;/simple/</code>. These Pages indexes contain HTML links, not wheels.</p>
+        <div class="eyebrow">START WITH BETA</div><h2>Show the model first.</h2>
+        <p>Register the <code>design-once</code> marketplace from <code>designonce/DesignOnce</code> with <code>/plugin marketplace add designonce/DesignOnce</code> in Claude Code or <code>codex plugin marketplace add designonce/DesignOnce</code> in Codex. Install beta as <code>design-once-beta@design-once</code>, or full as <code>design-once@design-once</code>. Uninstall the other plugin first: both contain a <code>golf</code> skill.</p>
+        <p>A plugin from the old <code>golf-live</code> marketplace gets no updates. Uninstall it and remove that marketplace, then install from <code>designonce/DesignOnce</code>. Keep a working golf unless you choose to replace it.</p>
+        <p>Give the agent a CAD task. The installed plugin's <code>golf</code> skill opens a supplied model before review or optional setup. A CAD request or “use golf” installs missing golf with a one-line notice. Read the selected plugin's adjacent <code>golf.json</code> for the exact build and platform build ID. Beta uses the <code>https://designonce.github.io/golf-live/beta/simple/</code> package index; developer branches use <code>branch-&lt;name&gt;/simple/</code>. These Pages indexes contain HTML links, not wheels.</p>
         <ol class="steps">
           <li><strong>Use the main agent session.</strong><p>A live page can wake that session. A subagent cannot own this interaction.</p></li>
           <li><strong>Open the renderer first.</strong><p>For a hosted Site, obtain the approved Site checkout first. In the project repository run <code>golf init bracket.step</code>, then <code>golf build</code>. Open the local stage or publish the project page. Without a model, open an empty stage only when about to model. An unopened empty stage is not a load failure: continue modelling. <code>golf live status</code> gives <code>last_displayed_models</code>, the fingerprints the user's page shows; <code>null</code> means the user has not opened a page yet, not that renders cannot be drawn. If the model fails to load, give an image first, then offer <code>golf setup diagnose</code>.</p></li>
@@ -66,7 +65,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0 -->
           <li><strong>Give the agent a concrete task.</strong><p>Include the source files, required dimensions, and decisions that need your input.</p></li>
         </ol>
         <p>For a manual moving-channel install, fetch both <code>https://github.com/designonce/golf-live/releases/download/&lt;tag&gt;/&lt;tag&gt;.json</code> and the matching <code>&lt;tag&gt;.txt</code> with <code>curl -fsSL</code> or PowerShell <code>irm</code>. Check the JSON's <code>tag</code>, <code>version</code> and <code>install</code> against the requested channel and <code>.txt</code> command, then run that command directly, without <code>eval</code>, <code>Invoke-Expression</code> or another install wrapper. The JSON's <code>install_fallback</code> is the exact GitHub release backup. Use it only if <code>designonce.github.io</code> is blocked or unreachable (DNS or connection failure), and tell the developer. A reachable 404, missing version, incompatible wheel, bad hash or invalid metadata must stop installation without fallback.</p>
-        <div class="note"><strong>Main and nightly are different references.</strong><p>The published guide identifies its source revision at the top of the page. Nightly follows successful release publication and can lag behind main. Use <code>golf --version</code> and the installed plugin's skills for the build in use; <code>golf docs</code> is a fallback reference lookup.</p></div>
+        <div class="note"><strong>Main and beta are different references.</strong><p>The published guide identifies its source revision at the top of the page. Beta follows successful release publication and can lag behind main. Use <code>golf --version</code> and the installed plugin's skills for the build in use; <code>golf docs</code> is a fallback reference lookup.</p></div>
         <details><summary>What the entry skill checks</summary><p><code>golf --version</code> prints version, build, protocol and channel; <code>golf context</code> and <code>golf.json</code> include channel. The same build continues; a different build with matching channel and protocol continues with a one-line notice. Different channel or protocol, or an older version line without channel, stops for the user's choice.</p><p>Golf requires CPython 3.11 or newer and runs on Linux x86_64 (glibc 2.34 or later) and Windows x64. macOS is not supported. The <a href="https://github.com/designonce/DesignOnce/blob/main/golf_live/plugins/design-once/skills/design-once/SKILL.md">design-once skill</a> handles installation and links to PATH troubleshooting when needed.</p><p>Read the <a href="https://github.com/designonce/DesignOnce/blob/main/golf_live/plugins/design-once/skills/golf/SKILL.md">golf entry skill</a> for the first-frame route.</p></details>
       </section>
 
@@ -163,7 +162,7 @@ const model = await viewer.load(saved.path);
 viewer.camera.fit(model);</code></pre>
         <p>The page needs a sized <code>#stage</code> element and an HTTP host for its files. Golf prepares the matching kernel for measurements and model removal. A page calling the modelling API directly can use <code>import init, * as golf from './golf_js.js'; await init();</code>; this initializes a separate page kernel, not Cinema's worker. The prepared init uses the matching base64 module when external WASM fetch is unavailable.</p>
         <details><summary>Offline bundle examples</summary><p>A review presents findings and evidence. A CAD spin presents changes and decisions around the model. Both use the installed examples and their preparation script.</p><p>Preparation uses Golf to check the bundled transfer against the saved model. It also checks the analysis and workflow data. It writes the page, supporting files, and a publication manifest.</p><p>Keep the default WASM choice, <code>both</code>, unless the host's capabilities are known. Use <code>--wasm binary</code> for a host that serves WASM, or <code>--wasm base64</code> otherwise. Measurements work on artifacts and Sites without extra files. A published page needs internet access to load the viewer; for a handoff that must work offline, use <code>golf bundle --runtime bundled</code>.</p><p>Packaging does not establish that the engineering evidence is correct. Inspect the published page and report what remains unchecked.</p></details>
-        <p class="note">Cinema JS and the browser kernel are published as <code>@design-once/cinema-js</code> and <code>@design-once/golf-js</code> at matching exact versions. Full and nightly wheels keep the page's own files and download hash-verified runtime files into a per-user cache when local serving needs them. <code>GOLF_LIVE_ASSETS</code> overrides that cache. Models, feeds, posts and credentials stay on the page's own host, never npm. The older <code>@designonce/cinema-web</code> package is a different viewer.</p>
+        <p class="note">Cinema JS and the browser kernel are published as <code>@design-once/cinema-js</code> and <code>@design-once/golf-js</code> at matching exact versions. Full and beta wheels keep the page's own files and download hash-verified runtime files into a per-user cache when local serving needs them. <code>GOLF_LIVE_ASSETS</code> overrides that cache. Models, feeds, posts and credentials stay on the page's own host, never npm. The older <code>@designonce/cinema-web</code> package is a different viewer.</p>
       </section>
 
       <section id="limits">
@@ -182,7 +181,7 @@ viewer.camera.fit(model);</code></pre>
 
       <section id="reference">
         <div class="eyebrow">REFERENCE</div><h2>Get the exact contract when you need it.</h2>
-        <p>Read the <a href="https://github.com/designonce/DesignOnce/tree/main/golf_live/plugins/design-once/skills">plugin skills</a> directly for the task. <code>golf docs</code> is an optional lookup for the same references, including before setup. The source links open the public repository's main branch, not the installed nightly plugin. For exact-version instructions, read the installed plugin's own skills and adjacent <code>golf.json</code>.</p>
+        <p>Read the <a href="https://github.com/designonce/DesignOnce/tree/main/golf_live/plugins/design-once/skills">plugin skills</a> directly for the task. <code>golf docs</code> is an optional lookup for the same references, including before setup. The source links open the public repository's main branch, not the installed beta plugin. For exact-version instructions, read the installed plugin's own skills and adjacent <code>golf.json</code>.</p>
         <div class="reference-grid"><article><h3>For the agent</h3><pre><code>golf docs golf-cad/reference/api.md</code></pre><p><a href="https://github.com/designonce/DesignOnce/blob/main/golf_live/plugins/design-once/skills/design-once/SKILL.md">Design-once entry skill</a></p><p><a href="https://github.com/designonce/DesignOnce/tree/main/golf_live/plugins/design-once/skills">Plugin agent skills</a></p></article><article><h3>For an integration</h3><p><a href="https://github.com/designonce/DesignOnce/blob/main/golf_live/README.md">golf_live behavior and commands</a></p><p><a href="https://github.com/designonce/DesignOnce/blob/main/cinema_js/README.md">Cinema JS capabilities and examples</a></p><p><a href="https://github.com/designonce/DesignOnce/blob/main/cinema_js/DESIGN.md">Cinema JS API design</a></p><p><a href="https://github.com/designonce/DesignOnce/blob/main/golf_simulation/README.md">Simulation recording and playback</a></p></article></div>
       </section>
       <footer>Design once · Agent guide<br><span data-publication="footer">Local preview. The published guide identifies its source revision here.</span></footer>

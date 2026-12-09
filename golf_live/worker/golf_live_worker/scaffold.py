@@ -126,7 +126,7 @@ def project_text(existing, package, version, channel, entries, default):
     sections.append(
         "[tool.golf.models]\n" + "\n".join(f"{json.dumps(k)} = {json.dumps(v)}" for k, v in entries.items())
     )
-    if channel == "nightly" or channel.startswith("branch-"):
+    if channel == "beta" or channel.startswith("branch-"):
         url = "https://designonce.github.io/golf-live/" + channel + "/simple/"
         sections.append(f'[[tool.uv.index]]\nname = "golf-channel"\nurl = {json.dumps(url)}\nexplicit = true')
         if "sources" in config.get("tool", {}).get("uv", {}):

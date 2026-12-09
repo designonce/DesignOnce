@@ -28,7 +28,7 @@ def package_files(package: str) -> tuple[str, ...]:
 def stage(shipping: Path, out: Path, version: str, types_dir: Path | None = None) -> None:
     npm_version = codex_version(version)
     if npm_version != version and not npm_version.startswith(version.split(".dev")[0] + "-dev."):
-        raise ValueError("npm supports only final and nightly versions")
+        raise ValueError("npm supports only final and beta versions")
     if out.exists():
         if any(out.iterdir()):
             raise ValueError(f"output directory is not empty: {out}")

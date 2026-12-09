@@ -25,10 +25,15 @@ golf is early software. Its APIs change often.
 
 ### With Claude or Codex
 
-Add the design-once plugin. The steps for each app are in the
-[golf-live README](golf_live/release/golf-live-README.md), which is also published at
-[designonce/golf-live](https://github.com/designonce/golf-live). Then ask the agent, for example:
-"Use golf to make a mounting plate, 100 × 60 × 5 mm, with a screw hole in each corner." The plugin
+Add the design-once plugin from this repository's `design-once` marketplace. In Claude Code:
+
+```sh
+claude plugin marketplace add designonce/DesignOnce && claude plugin install design-once@design-once
+```
+
+The steps for other apps, and for the beta plugin, are in the
+[marketplace README](golf_live/release/marketplace-README.md). Then ask the agent, for example: "Use
+golf to make a mounting plate, 100 × 60 × 5 mm, with a screw hole in each corner." The plugin
 installs the `golf` command when it is needed, after it asks you.
 
 ### The `golf` command
@@ -119,14 +124,14 @@ golf has no telemetry, analytics or crash reporting. The kernel crates, `golf_py
 `golf_simulation` make no network requests. The `golf` command makes these:
 
 - **Update check.** `golf context` asks whether a newer golf is out on its release channel: one GET
-  request to `pypi.org` (for releases from PyPI) or to `github.com/designonce/golf-live` (for
-  nightly and branch builds). It sends no identifiers. The answer is kept for 24 hours, so golf asks
-  at most once a day. Set `GOLF_NO_UPDATE_CHECK=1` to turn the check off.
+  request to `pypi.org` (for releases from PyPI) or to `github.com/designonce/golf-live` (for beta
+  and branch builds). It sends no identifiers. The answer is kept for 24 hours, so golf asks at most
+  once a day. Set `GOLF_NO_UPDATE_CHECK=1` to turn the check off.
 - **ChatGPT Sites.** golf sends model data and progress to a ChatGPT Site only after you connect one
   with `golf live site-connect`, and only to the Site you give.
 - **Installs.** Installing golf, and `golf init`, download packages from PyPI or from
-  `designonce/golf-live` on GitHub, as `uv` and the plugin's install script do. For nightly and
-  branch channels, `golf init` writes the package index
+  `designonce/golf-live` on GitHub, as `uv` and the plugin's install script do. For beta and branch
+  channels, `golf init` writes the package index
   `https://designonce.github.io/golf-live/<channel>/simple/` into the project's `pyproject.toml` and
   runs `uv sync`, which gets the `design-once` package from that index.
 

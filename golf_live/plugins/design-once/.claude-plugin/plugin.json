@@ -1,13 +1,14 @@
 {
   "name": "design-once",
-  "version": "0.1.48",
+  "version": "0.1.50",
   "displayName": "Design once",
   "description": "CAD modelling, STEP import, measurement, review, and live 3D views with golf.",
+  "icon": "./assets/icon.png",
   "author": {
     "name": "Design Once"
   },
-  "homepage": "https://github.com/designonce/golf-live",
-  "repository": "https://github.com/designonce/golf-live",
+  "homepage": "https://github.com/designonce/DesignOnce",
+  "repository": "https://github.com/designonce/DesignOnce",
   "license": "MIT OR Apache-2.0",
   "keywords": [
     "cad",

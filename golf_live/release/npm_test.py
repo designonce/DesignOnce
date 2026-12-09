@@ -137,21 +137,21 @@ class NpmTest(unittest.TestCase):
                 patch.object(publish_npm, "registry_integrity", return_value="sha512-correct"),
                 patch.object(publish_npm.subprocess, "run") as publish,
             ):
-                self.assertEqual(publish_npm.publish_one(self.out / "golf-js", "nightly"), "skipped")
+                self.assertEqual(publish_npm.publish_one(self.out / "golf-js", "beta"), "skipped")
                 publish.assert_not_called()
             with (
                 patch.object(publish_npm, "registry_integrity", return_value="sha512-other"),
                 patch.object(publish_npm.subprocess, "run") as publish,
             ):
                 with self.assertRaisesRegex(ValueError, "different integrity"):
-                    publish_npm.publish_one(self.out / "golf-js", "nightly")
+                    publish_npm.publish_one(self.out / "golf-js", "beta")
                 publish.assert_not_called()
             done = subprocess.CompletedProcess([], 0, "+ @design-once/golf-js\n", "")
             with (
                 patch.object(publish_npm, "registry_integrity", side_effect=[None, "sha512-correct"]),
                 patch.object(publish_npm.subprocess, "run", return_value=done) as publish,
             ):
-                self.assertEqual(publish_npm.publish_one(self.out / "golf-js", "nightly"), "published")
+                self.assertEqual(publish_npm.publish_one(self.out / "golf-js", "beta"), "published")
                 self.assertEqual(
                     publish.call_args.args[0],
                     [
@@ -179,7 +179,7 @@ class NpmTest(unittest.TestCase):
                 patch.object(publish_npm.subprocess, "run", return_value=done),
             ):
                 self.assertEqual(
-                    publish_npm.publish_one(self.out / "golf-js", "nightly", sleep=clock.sleep, clock=clock.now),
+                    publish_npm.publish_one(self.out / "golf-js", "beta", sleep=clock.sleep, clock=clock.now),
                     "published",
                 )
                 self.assertEqual(clock.slept, [30, 30])
@@ -189,7 +189,7 @@ class NpmTest(unittest.TestCase):
                 patch.object(publish_npm.subprocess, "run", return_value=done),
             ):
                 with self.assertRaisesRegex(ValueError, "did not serve it within 1800s"):
-                    publish_npm.publish_one(self.out / "golf-js", "nightly", sleep=clock.sleep, clock=clock.now)
+                    publish_npm.publish_one(self.out / "golf-js", "beta", sleep=clock.sleep, clock=clock.now)
                 self.assertEqual(sum(clock.slept), 1800)
             # A retry of a version npm accepted but does not serve yet waits for it.
             refused = subprocess.CompletedProcess(
@@ -201,7 +201,7 @@ class NpmTest(unittest.TestCase):
                 patch.object(publish_npm.subprocess, "run", return_value=refused),
             ):
                 self.assertEqual(
-                    publish_npm.publish_one(self.out / "golf-js", "nightly", sleep=clock.sleep, clock=clock.now),
+                    publish_npm.publish_one(self.out / "golf-js", "beta", sleep=clock.sleep, clock=clock.now),
                     "published",
                 )
             failed = subprocess.CompletedProcess([], 1, "", "npm error code ENEEDAUTH\n")
@@ -210,7 +210,7 @@ class NpmTest(unittest.TestCase):
                 patch.object(publish_npm.subprocess, "run", return_value=failed),
             ):
                 with self.assertRaises(subprocess.CalledProcessError):
-                    publish_npm.publish_one(self.out / "golf-js", "nightly")
+                    publish_npm.publish_one(self.out / "golf-js", "beta")
             for found, expected in ((None, "absent"), ("sha512-correct", "skipped")):
                 with (
                     patch.object(publish_npm, "registry_integrity", return_value=found),
@@ -240,25 +240,25 @@ class NpmTest(unittest.TestCase):
                 [call.args[0] for call in update.call_args_list], ["@design-once/golf-js", "@design-once/cinema-js"]
             )
 
-    def test_dist_tags_repair_and_nightly_forward_only(self):
+    def test_dist_tags_repair_and_beta_forward_only(self):
         name, version = "@design-once/golf-js", "0.2.0-dev.20261207000000"
         with (
             patch.object(publish_npm, "registry_tag", side_effect=["0.2.0-dev.20261206000000", version]),
             patch.object(publish_npm.subprocess, "run") as run,
         ):
-            self.assertEqual(publish_npm.update_tag(name, version, "nightly", run=run), "updated")
+            self.assertEqual(publish_npm.update_tag(name, version, "beta", run=run), "updated")
             self.assertEqual(run.call_args.args[0][:4], ["npm", "dist-tag", "add", f"{name}@{version}"])
         with (
             patch.object(publish_npm, "registry_tag", return_value="0.2.0-dev.20261208000000"),
             patch.object(publish_npm.subprocess, "run") as run,
         ):
-            self.assertEqual(publish_npm.update_tag(name, version, "nightly", run=run), "newer")
+            self.assertEqual(publish_npm.update_tag(name, version, "beta", run=run), "newer")
             run.assert_not_called()
         with (
             patch.object(publish_npm, "registry_tag", return_value=version),
             patch.object(publish_npm.subprocess, "run") as run,
         ):
-            self.assertEqual(publish_npm.update_tag(name, version, "nightly", run=run), "current")
+            self.assertEqual(publish_npm.update_tag(name, version, "beta", run=run), "current")
             run.assert_not_called()
         with (
             patch.object(publish_npm, "registry_tag", side_effect=["0.1.0", "0.2.0"]),

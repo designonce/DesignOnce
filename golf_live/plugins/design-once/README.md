@@ -10,30 +10,27 @@ interactive pages. The plugin runs nothing when a session starts; commands run o
 used.
 
 When a CAD task needs golf, the installer skill downloads the exact `design-once` wheel with its
-bundled `scripts/wheel_cache.py`. Full releases use PyPI; nightly and branch releases use the Design
+bundled `scripts/wheel_cache.py`. Full releases use PyPI; beta and branch releases use the Design
 Once package index and can fall back to the matching GitHub release. The installer verifies wheel
 hashes before installing the `golf` CLI with `uv`.
 
-In Claude Code, install from the marketplace:
+In Claude Code, install from the `design-once` marketplace in `designonce/DesignOnce`:
 
 ```text
-/plugin marketplace add designonce/golf-live
-/plugin install design-once@golf-live
+/plugin marketplace add designonce/DesignOnce
+/plugin install design-once@design-once
 ```
 
-For nightly, install `/plugin install design-once-nightly@golf-live` from the registered `golf-live`
-marketplace. If it does not list nightly, replace its registration with
-`designonce/golf-live#nightly` in Claude Code or `designonce/golf-live@nightly` in Codex; that
-registration lists only nightly. Uninstall the other plugin first: both provide a `golf` skill. On
-an old nightly registration, uninstall `design-once`, refresh the marketplace, and install
-`design-once-nightly@golf-live` from that registration. Moving to the default marketplace is
-optional once it lists both plugins.
+For beta, install `design-once-beta@design-once` instead. In Codex, run
+`codex plugin marketplace add designonce/DesignOnce`, then `codex plugin add` with the same ID.
+Uninstall the other plugin first: both provide a `golf` skill. A plugin from the old `golf-live`
+marketplace gets no updates: uninstall it and remove that marketplace first.
 
 A CAD request, `/design-once`, or “use golf” installs missing golf after a one-line notice;
 replacing a working golf or changing its channel needs the user's choice.
 
-To update, refresh the `golf-live` marketplace and update this plugin in the host's plugin manager.
-To remove it, remove the selected plugin in that manager; remove the CLI separately with
+To update, refresh the `design-once` marketplace and update this plugin in the host's plugin
+manager. To remove it, remove the selected plugin in that manager; remove the CLI separately with
 `uv tool uninstall design-once` if it is no longer needed. See the
 [marketplace README](../../README.md) for human installation and first-use instructions. The plugin
 is licensed under MIT OR Apache-2.0.

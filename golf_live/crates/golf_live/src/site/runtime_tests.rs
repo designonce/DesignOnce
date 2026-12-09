@@ -25,7 +25,7 @@ fn npm_upgrade_cleans_owned_files_in_both_layouts_and_refuses_modified_files() {
                 install.apply()
             };
             install(&Runtime::Bundled).expect("bundled install");
-            let npm = Runtime::select(Some("nightly"), "1.2.3.dev123").expect("identity");
+            let npm = Runtime::select(Some("beta"), "1.2.3.dev123").expect("identity");
             let base = checkout
                 .join(root)
                 .join(if authored { "" } else { "viewer" });

@@ -39,7 +39,7 @@ pub struct ProjectFile {
 /// The release channel and, for each harness `golf setup` has run in, the skills it installed.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SetupRecord {
-    /// `full` (PyPI), `nightly` or `branch-<name>` (GitHub); reinstalls stay on it.
+    /// `full` (PyPI), `beta` or `branch-<name>` (GitHub); reinstalls stay on it.
     pub channel: String,
     #[serde(default)]
     pub harnesses: BTreeMap<String, InstalledSkills>,

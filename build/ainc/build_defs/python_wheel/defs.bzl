@@ -342,7 +342,7 @@ def _binary_wheels_impl(ctx: AnalysisContext) -> list[Provider]:
             publish.add("--index-base-url", ctx.attrs.index_base_url)
         if ctx.attrs.index_channel:
             publish.add("--index-channel", ctx.attrs.index_channel)
-        if ctx.attrs.latest_tag and not (ctx.attrs.release_tag == "nightly" or ctx.attrs.release_tag.startswith("branch-")):
+        if ctx.attrs.latest_tag and not (ctx.attrs.release_tag == "beta" or ctx.attrs.release_tag.startswith("branch-")):
             publish.add("--latest-tag", ctx.attrs.latest_tag)
     sub_targets["publish"] = [DefaultInfo(release_dir), RunInfo(args = publish)]
     sub_targets["publish-pypi"] = [DefaultInfo(pypi_dir), RunInfo(args = publish_pypi)]

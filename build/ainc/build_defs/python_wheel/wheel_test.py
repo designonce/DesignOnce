@@ -299,7 +299,7 @@ class MovingPublishTest(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
-    def publish(self, version, fail=False, fail_check=None, fail_pages=False, fail_serve=False, nightly=False):
+    def publish(self, version, fail=False, fail_check=None, fail_pages=False, fail_serve=False, beta=False):
         tag = "branch-topic"
         names = [
             f"design_once-{version}-py3-none-any.whl",
@@ -323,13 +323,13 @@ class MovingPublishTest(unittest.TestCase):
         args = SimpleNamespace(
             directory=str(build),
             repo="example/golf",
-            tag=f"v{version}" if nightly else tag,
+            tag=f"v{version}" if beta else tag,
             title="test release",
-            moving_tag=None if nightly else tag,
-            pointer_tag="nightly" if nightly else None,
+            moving_tag=None if beta else tag,
+            pointer_tag="beta" if beta else None,
             pages_branch="gh-pages",
             index_base_url="https://designonce.github.io/golf-live",
-            index_channel="nightly" if nightly else tag,
+            index_channel="beta" if beta else tag,
             commit="a" * 40,
             branch=None,
             latest_tag=None,
@@ -383,7 +383,7 @@ class MovingPublishTest(unittest.TestCase):
             self.calls.append(("pointer",))
             self.assertEqual(
                 index["install"],
-                f"uv tool install --force --index-url https://designonce.github.io/golf-live/nightly/simple/ 'design-once=={version}'",
+                f"uv tool install --force --index-url https://designonce.github.io/golf-live/beta/simple/ 'design-once=={version}'",
             )
             self.assertEqual(index["install_fallback"], f"uv tool install --force '{index['launcher']}'")
 
@@ -413,9 +413,9 @@ class MovingPublishTest(unittest.TestCase):
 
     def test_unserved_index_prevents_pointer_and_plugin_files(self):
         with self.assertRaisesRegex(RuntimeError, "did not serve"):
-            self.publish("0.1.0.dev1", fail_serve=True, nightly=True)
+            self.publish("0.1.0.dev1", fail_serve=True, beta=True)
         self.assertNotIn(("pointer",), self.calls)
-        self.assertFalse(any("nightly.txt" in str(call) or "nightly.json" in str(call) for call in self.calls))
+        self.assertFalse(any("beta.txt" in str(call) or "beta.json" in str(call) for call in self.calls))
         self.calls.clear()
         with self.assertRaisesRegex(RuntimeError, "did not serve"):
             self.publish("0.1.0.dev2", fail_serve=True)
@@ -463,10 +463,10 @@ class MovingPublishTest(unittest.TestCase):
         self.assertEqual(self.assets["branch-topic.txt"].decode(), index["install"] + "\n")
 
     def test_pages_and_pointers_wait_for_all_asset_checks(self):
-        for nightly in (False, True):
-            with self.subTest(nightly=nightly):
+        for beta in (False, True):
+            with self.subTest(beta=beta):
                 self.assets, self.calls, self.exists = {}, [], False
-                names = self.publish("0.1.0.dev10", nightly=nightly)
+                names = self.publish("0.1.0.dev10", beta=beta)
                 pages_at = next(i for i, call in enumerate(self.calls) if call[0] == "pages")
                 checks = [(i, call[1]) for i, call in enumerate(self.calls) if call[0] == "check"]
                 self.assertEqual({name for _, name in checks}, set(names) | {"release.json"})
@@ -485,7 +485,7 @@ class MovingPublishTest(unittest.TestCase):
                 for failure in ("wheel", "release.json"):
                     self.assets, self.calls, self.exists = {}, [], False
                     with self.assertRaisesRegex(SystemExit, "asset check failed"):
-                        self.publish("0.1.0.dev11", nightly=nightly, fail_check=failure)
+                        self.publish("0.1.0.dev11", beta=beta, fail_check=failure)
                     self.assertFalse(any(call[0] in ("pages", "pointer") for call in self.calls))
                     self.assertNotIn("branch-topic.json", self.assets)
 
@@ -498,7 +498,7 @@ class MovingPublishTest(unittest.TestCase):
         self.assertNotIn("install", json.loads(self.assets["release.json"]))
         self.assets, self.calls, self.exists = {}, [], False
         with self.assertRaisesRegex(RuntimeError, "Pages failed"):
-            self.publish("0.1.0.dev3", fail_pages=True, nightly=True)
+            self.publish("0.1.0.dev3", fail_pages=True, beta=True)
         self.assertNotIn(("pointer",), self.calls)
         self.assertNotIn("install", json.loads(self.assets["release.json"]))
 
@@ -534,24 +534,24 @@ class MovingPublishTest(unittest.TestCase):
 
 
 class PointerTest(unittest.TestCase):
-    """nightly names an immutable release; wheels it once held itself go once no index names them."""
+    """beta names an immutable release; wheels it once held itself go once no index names them."""
 
     def test_the_pointer_names_the_release_and_drops_its_own_old_wheels(self):
         assets = {
             "golf-0.1.0.dev1-py3-none-any.whl": b"w",
-            "nightly.json": json.dumps({"tag": "nightly", "wheels": ["golf-0.1.0.dev1-py3-none-any.whl"]}).encode(),
+            "beta.json": json.dumps({"tag": "beta", "wheels": ["golf-0.1.0.dev1-py3-none-any.whl"]}).encode(),
         }
         calls = []
 
         def state(repo, tag):
-            index = json.loads(assets["nightly.json"]) if "nightly.json" in assets else None
+            index = json.loads(assets["beta.json"]) if "beta.json" in assets else None
             return set(assets), index
 
         def gh(*command):
             calls.append(command)
             if command[:2] == ("release", "upload"):
                 assets[Path(command[3]).name] = Path(command[3]).read_bytes()
-            elif command[:2] == ("api", "repos/example/golf/releases/tags/nightly"):
+            elif command[:2] == ("api", "repos/example/golf/releases/tags/beta"):
                 return json.dumps({"assets": [{"name": n, "id": n} for n in assets]})
             elif command[:3] == ("api", "-X", "DELETE"):
                 assets.pop(command[3].split("/")[-1])
@@ -562,33 +562,33 @@ class PointerTest(unittest.TestCase):
                 "tag": release,
                 "commit": "a" * 40,
                 "launcher": f"https://x/{release}/golf.whl",
-                "install": f"uv tool install --force --index-url https://designonce.github.io/golf-live/nightly/simple/ 'design-once=={release[1:]}'",
+                "install": f"uv tool install --force --index-url https://designonce.github.io/golf-live/beta/simple/ 'design-once=={release[1:]}'",
                 "install_fallback": f"uv tool install --force 'https://x/{release}/golf.whl'",
                 "builds": {"linux": "l"},
                 "wheels": ["golf.whl"],
             }
-            args = SimpleNamespace(repo="example/golf", pointer_tag="nightly")
+            args = SimpleNamespace(repo="example/golf", pointer_tag="beta")
             with patch.object(wheel, "_moving_state", side_effect=state), patch.object(wheel, "_gh", side_effect=gh):
                 wheel._update_pointer(args, index)
 
         point("v0.1.0.dev2")
-        pointer = json.loads(assets["nightly.json"])
+        pointer = json.loads(assets["beta.json"])
         self.assertEqual(pointer["release"], "v0.1.0.dev2")
-        self.assertEqual(pointer["tag"], "nightly")
-        self.assertEqual(assets["nightly.txt"].decode(), pointer["install"] + "\n")
+        self.assertEqual(pointer["tag"], "beta")
+        self.assertEqual(assets["beta.txt"].decode(), pointer["install"] + "\n")
         self.assertEqual(pointer["install_fallback"], "uv tool install --force 'https://x/v0.1.0.dev2/golf.whl'")
         uploads = [Path(c[3]).name for c in calls if c[:2] == ("release", "upload")]
-        self.assertEqual(uploads, ["nightly.txt", "nightly.json"])
-        # The old index named a wheel nightly held, so it stays for one more publish.
+        self.assertEqual(uploads, ["beta.txt", "beta.json"])
+        # The old index named a wheel beta held, so it stays for one more publish.
         self.assertIn("golf-0.1.0.dev1-py3-none-any.whl", assets)
         point("v0.1.0.dev3")
         self.assertNotIn("golf-0.1.0.dev1-py3-none-any.whl", assets)
-        self.assertEqual(set(assets), {"nightly.txt", "nightly.json"})
-        self.assertEqual(json.loads(assets["nightly.json"])["release"], "v0.1.0.dev3")
+        self.assertEqual(set(assets), {"beta.txt", "beta.json"})
+        self.assertEqual(json.loads(assets["beta.json"])["release"], "v0.1.0.dev3")
 
     def test_same_commit_cannot_replace_a_later_publication(self):
         committed = "2026-11-26T09:12:13Z"
-        args = SimpleNamespace(repo="example/golf", pointer_tag="nightly")
+        args = SimpleNamespace(repo="example/golf", pointer_tag="beta")
 
         def build(version):
             return {
@@ -600,27 +600,27 @@ class PointerTest(unittest.TestCase):
             }
 
         newer = build("0.1.0.dev20261127000000")
-        current = {**newer, "tag": "nightly", "release": newer["tag"]}
+        current = {**newer, "tag": "beta", "release": newer["tag"]}
         writes = []
         with (
-            patch.object(wheel, "_moving_state", return_value=({"nightly.txt", "nightly.json"}, current)),
+            patch.object(wheel, "_moving_state", return_value=({"beta.txt", "beta.json"}, current)),
             patch.object(wheel, "_upload_text", side_effect=lambda *args: writes.append(args)),
         ):
             wheel._update_pointer(args, build("0.1.0.dev20261126000000"))
         self.assertEqual(writes, [])
 
         older = build("0.1.0.dev20261125000000")
-        current = {**older, "tag": "nightly", "release": older["tag"]}
+        current = {**older, "tag": "beta", "release": older["tag"]}
         with (
-            patch.object(wheel, "_moving_state", return_value=({"nightly.txt", "nightly.json"}, current)),
+            patch.object(wheel, "_moving_state", return_value=({"beta.txt", "beta.json"}, current)),
             patch.object(wheel, "_upload_text", side_effect=lambda *args: writes.append(args)),
             patch.object(wheel, "_gh"),
         ):
             wheel._update_pointer(args, newer)
-        self.assertEqual([list(files) for _, _, files in writes], [["nightly.txt"], ["nightly.json"]])
+        self.assertEqual([list(files) for _, _, files in writes], [["beta.txt"], ["beta.json"]])
 
     def test_concurrent_pointer_change_after_text_upload_stops_json_upload(self):
-        args = SimpleNamespace(repo="example/golf", pointer_tag="nightly")
+        args = SimpleNamespace(repo="example/golf", pointer_tag="beta")
         before = {"version": "0.1.0.dev1", "committed": "2026-11-25T00:00:00Z"}
         changed = {"version": "0.1.0.dev3", "committed": "2026-11-27T00:00:00Z"}
         index = {
@@ -636,7 +636,7 @@ class PointerTest(unittest.TestCase):
             self.assertRaisesRegex(SystemExit, "another publish"),
         ):
             wheel._update_pointer(args, index)
-        self.assertEqual([list(files) for _, _, files in writes], [["nightly.txt"]])
+        self.assertEqual([list(files) for _, _, files in writes], [["beta.txt"]])
 
 
 class SingleWheelTest(unittest.TestCase):
@@ -655,7 +655,7 @@ class SingleWheelTest(unittest.TestCase):
             (data / "live").mkdir()
             (data / "live/cinema.js").write_bytes(b"runtime\n")
             (data / "build-id").write_bytes(b"build-id\n")
-            (data / "channel").write_bytes(b"nightly\n")
+            (data / "channel").write_bytes(b"beta\n")
             tags = ["cp311-abi3-manylinux_2_34_x86_64", "cp311-abi3-win_amd64"]
             expected_names = {f"design_once-1.0.0-{tag}.whl" for tag in tags}
             for tag in tags:

@@ -34,36 +34,34 @@ ChatGPT Chat cannot install golf: suggest Codex or ChatGPT Work.
    missing, or golf reports `build none`, do not claim a match: offer the same choices.
 
 3. Each plugin's `golf.json` names its own channel's build, so the installed plugin needs no channel
-   argument. A requested channel (`full`, `nightly`, or `branch-<name>`) only changes which plugin
-   is installed: select the matching plugin before changing golf. Full is `design-once@golf-live`;
-   nightly is `design-once-nightly@golf-live`. Install from the registered `golf-live` marketplace.
-   If it does not list nightly, replace its registration with `designonce/golf-live#nightly` in
-   Claude Code or `designonce/golf-live@nightly` in Codex; that registration lists only nightly.
-   Uninstall the other plugin first: both provide a `golf` skill. In Claude Code, use `/plugin` →
-   Installed to uninstall, `/plugin marketplace add` to register the source, then
-   `/plugin install design-once-nightly@golf-live` or `/plugin install design-once@golf-live`. In
+   argument. A requested channel (`full`, `beta`, or `branch-<name>`) only changes which plugin is
+   installed: select the matching plugin before changing golf. Full is `design-once@design-once`;
+   beta is `design-once-beta@design-once`. Both are in the `design-once` marketplace, registered
+   from `designonce/DesignOnce`. Uninstall the other plugin first: both provide a `golf` skill. In
+   Claude Code, use `/plugin` → Installed to uninstall,
+   `/plugin marketplace add designonce/DesignOnce` if it is not registered, then
+   `/plugin install design-once-beta@design-once` or `/plugin install design-once@design-once`. In
    the Claude app, use Customize → Plugins to remove the other plugin and add the selected one. In
-   Codex, use `codex plugin marketplace add` to register the source, then
-   `codex plugin add design-once-nightly@golf-live` or `codex plugin add design-once@golf-live`. For
-   an old nightly registration with `design-once`, uninstall `design-once`, refresh the marketplace,
-   then install `design-once-nightly@golf-live` from the same registration. Moving to the default
-   marketplace is optional and works only once it lists both plugins. Keep the working golf until
-   the user chooses a replacement. For a branch release, replace the `golf-live` marketplace with
-   `designonce/golf-live#plugin/branch-<name>` in Claude or
-   `designonce/golf-live@plugin/branch-<name>` in Codex, and install `design-once@golf-live`.
-   Replace that marketplace with the default one when leaving the branch. Read **the selected
-   installed plugin's** adjacent `golf.json`; install its build without asking only if golf is
-   missing. Ask before replacing a working golf. If the channel already matches, keep the plugin and
-   golf unless the user requests an update.
+   Codex, use `codex plugin marketplace add designonce/DesignOnce`, then
+   `codex plugin add design-once-beta@design-once` or `codex plugin add design-once@design-once`. A
+   plugin from the old `golf-live` marketplace gets no updates: uninstall it, remove that
+   marketplace, and install from `designonce/DesignOnce`. For a branch release, replace the
+   `design-once` marketplace registration with `designonce/DesignOnce#plugin/branch-<name>` in
+   Claude or `designonce/DesignOnce@plugin/branch-<name>` in Codex, and install
+   `design-once@design-once`. Replace it with `designonce/DesignOnce` when leaving the branch. Keep
+   the working golf until the user chooses a replacement. Read **the selected installed plugin's**
+   adjacent `golf.json`; install its build without asking only if golf is missing. Ask before
+   replacing a working golf. If the channel already matches, keep the plugin and golf unless the
+   user requests an update.
 
-4. Marketplace auto-update is off by default. For a same-channel update, refresh the `golf-live`
-   marketplace first. In Claude Code, use `/plugin marketplace update golf-live`, then
-   `/plugin update design-once-nightly@golf-live` or `/plugin update design-once@golf-live` for the
+4. Marketplace auto-update is off by default. For a same-channel update, refresh the `design-once`
+   marketplace first. In Claude Code, use `/plugin marketplace update design-once`, then
+   `/plugin update design-once-beta@design-once` or `/plugin update design-once@design-once` for the
    selected plugin. In the Claude app, use the marketplace and plugin update controls. In Codex, run
-   `codex plugin marketplace upgrade golf-live` for a Git marketplace, then repeat
+   `codex plugin marketplace upgrade design-once` for a Git marketplace, then repeat
    `codex plugin add` for the selected plugin. Read its updated `golf.json`. Install golf without
    asking if missing; ask before replacing a working golf. If an exact branch build is unavailable,
-   say so and offer a plugin update or a switch to nightly. Do not install another branch pointer
+   say so and offer a plugin update or a switch to beta. Do not install another branch pointer
    without the user's choice.
 
 5. When golf is missing, install the exact build in this plugin's `golf.json` without another

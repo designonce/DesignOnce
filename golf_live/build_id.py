@@ -53,9 +53,9 @@ def main() -> None:
     parser.add_argument("--worker", type=Path, required=True, help="the folder that holds golf_live_worker")
     parser.add_argument("--bootstrap", type=Path, help="shared project launcher sources, by installed path")
     parser.add_argument("--protocol", type=Path, required=True, help="the protocol version's file")
-    parser.add_argument("--channel", default="dev", help="full, nightly, branch-<name>, or dev")
+    parser.add_argument("--channel", default="dev", help="full, beta, branch-<name>, or dev")
     args = parser.parse_args()
-    if not (args.channel in ("full", "nightly", "dev") or re.fullmatch(r"branch-[A-Za-z0-9._-]+", args.channel)):
+    if not (args.channel in ("full", "beta", "dev") or re.fullmatch(r"branch-[A-Za-z0-9._-]+", args.channel)):
         parser.error("invalid release channel")
     ident = build_id(
         args.executable.read_bytes(),

@@ -20,7 +20,7 @@ class RuntimeDistributionTest(unittest.TestCase):
                 (source / name).write_bytes(name.encode())
             for channel, version, npm in [
                 ("full", "1.2.3", "1.2.3"),
-                ("nightly", "1.2.3.dev123", "1.2.3-dev.123"),
+                ("beta", "1.2.3.dev123", "1.2.3-dev.123"),
                 ("dev", "1.2.3", None),
                 ("branch-feature", "1.2.3.dev123", None),
             ]:
@@ -44,7 +44,7 @@ class RuntimeDistributionTest(unittest.TestCase):
     def test_mismatched_channel_version_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            for channel, version in [("full", "1.2.3.dev1"), ("nightly", "1.2.3")]:
+            for channel, version in [("full", "1.2.3.dev1"), ("beta", "1.2.3")]:
                 source = root / "source"
                 source.mkdir(exist_ok=True)
                 with self.assertRaises(ValueError):

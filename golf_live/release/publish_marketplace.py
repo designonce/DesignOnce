@@ -3,8 +3,12 @@
 
 """Publish the design-once plugin for a golf release to its channel's marketplace branch.
 
-GH_TOKEN must be able to push to designonce/golf-live. Source files must come from the exact
-build commit (the workflows check it out before invoking this command).
+Each channel has a branch of designonce/DesignOnce that holds only the plugin and its marketplace
+files: `plugin/full`, `plugin/beta` and `plugin/branch-<name>`. The default branch, which
+Copybara owns, lists the full and beta plugins from `oss/.claude-plugin/marketplace.json` and
+`oss/.agents/plugins/marketplace.json`. The releases the plugins install from are in
+designonce/golf-live. GH_TOKEN must be able to push to designonce/DesignOnce. Source files must
+come from the exact build commit (the workflows check it out before invoking this command).
 """
 
 import argparse
@@ -27,10 +31,15 @@ try:
 except ImportError:
     from publish_moving import to_repository_root
 
-REPO = "designonce/golf-live"
+# The releases and the Pages index that the published plugins install golf from.
+RELEASE_REPO = "designonce/golf-live"
+# The repository whose `plugin/<channel>` branches hold the published plugins.
+MARKETPLACE_REPO = "designonce/DesignOnce"
+MARKETPLACE = "design-once"
 PLUGIN = "design-once"
-NIGHTLY_PLUGIN = "design-once-nightly"
-NIGHTLY_SOURCE = {"source": "git-subdir", "url": REPO, "path": f"plugins/{PLUGIN}", "ref": "nightly"}
+BETA_PLUGIN = "design-once-beta"
+# The catalogs on MARKETPLACE_REPO's default branch, relative to oss/.
+MAIN_CATALOGS = (".claude-plugin/marketplace.json", ".agents/plugins/marketplace.json")
 VERSION = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:(a|b|rc|\.dev)(0|[1-9]\d*))?$")
 
 
@@ -39,12 +48,8 @@ def oss_root() -> Path:
     return root / "oss" if (root / "oss" / "golf_live").is_dir() else root
 
 
-def branch_for(channel: str) -> str | None:
-    if channel == "full":
-        return None
-    if channel == "nightly":
-        return "nightly"
-    if re.fullmatch(r"branch-[A-Za-z0-9._-]+", channel):
+def branch_for(channel: str) -> str:
+    if channel in ("full", "beta") or re.fullmatch(r"branch-[A-Za-z0-9._-]+", channel):
         return "plugin/" + channel
     raise SystemExit(f"invalid channel: {channel}")
 
@@ -58,28 +63,65 @@ def version_key(version: str) -> tuple:
     return (int(major), int(minor), int(patch), order[phase], int(number or 0))
 
 
+def plugin_name(channel: str) -> str:
+    return BETA_PLUGIN if channel == "beta" else PLUGIN
+
+
+def branch_source(channel: str) -> dict:
+    """The catalog source of a channel's published plugin, read from its branch."""
+    return {"source": "git-subdir", "url": MARKETPLACE_REPO, "path": f"plugins/{PLUGIN}", "ref": branch_for(channel)}
+
+
+def codex_entry(name: str, source: dict) -> dict:
+    return {
+        "name": name,
+        "source": source,
+        "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"},
+        "category": "Productivity",
+    }
+
+
 def marketplace(plugin: Path, channel: str) -> dict:
+    """The Claude catalog on a channel's branch: that channel's plugin only."""
     manifest = json.loads((plugin / ".claude-plugin" / "plugin.json").read_text())
-    name = NIGHTLY_PLUGIN if channel == "nightly" else PLUGIN
-    plugins = [{"name": name, "source": f"./plugins/{PLUGIN}", "description": manifest["description"]}]
-    if channel == "full":
-        plugins.append({"name": NIGHTLY_PLUGIN, "source": NIGHTLY_SOURCE, "description": manifest["description"]})
-    return {"name": "golf-live", "owner": {"name": "Design Once"}, "plugins": plugins}
+    entry = {"name": plugin_name(channel), "source": f"./plugins/{PLUGIN}", "description": manifest["description"]}
+    return {"name": MARKETPLACE, "owner": {"name": "Design Once"}, "plugins": [entry]}
 
 
 def codex_marketplace(channel: str) -> dict:
-    name = NIGHTLY_PLUGIN if channel == "nightly" else PLUGIN
-    plugins = [
-        {
-            "name": name,
-            "source": {"source": "local", "path": f"./plugins/{PLUGIN}"},
-            "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"},
-            "category": "Productivity",
-        }
-    ]
-    if channel == "full":
-        plugins.append({**plugins[0], "name": NIGHTLY_PLUGIN, "source": NIGHTLY_SOURCE})
-    return {"name": "golf-live", "plugins": plugins}
+    """The Codex catalog on a channel's branch: that channel's plugin only."""
+    source = {"source": "local", "path": f"./plugins/{PLUGIN}"}
+    return {"name": MARKETPLACE, "plugins": [codex_entry(plugin_name(channel), source)]}
+
+
+def main_marketplace(plugin: Path) -> dict:
+    """The Claude catalog on the default branch: full and beta, each from its branch."""
+    manifest = json.loads((plugin / ".claude-plugin" / "plugin.json").read_text())
+    return {
+        "name": MARKETPLACE,
+        "owner": {"name": "Design Once"},
+        "metadata": {
+            "description": "CAD with golf for Claude: design-once is the full release, design-once-beta the beta."
+        },
+        "plugins": [
+            {"name": plugin_name(channel), "source": branch_source(channel), "description": manifest["description"]}
+            for channel in ("full", "beta")
+        ],
+    }
+
+
+def main_codex_marketplace() -> dict:
+    """The Codex catalog on the default branch: full and beta, each from its branch."""
+    return {
+        "name": MARKETPLACE,
+        "plugins": [codex_entry(plugin_name(channel), branch_source(channel)) for channel in ("full", "beta")],
+    }
+
+
+def main_catalogs(oss: Path) -> dict[str, dict]:
+    """The default branch's catalogs, by path relative to oss/, as the publisher expects them."""
+    plugin = oss / "golf_live" / "plugins" / PLUGIN
+    return dict(zip(MAIN_CATALOGS, (main_marketplace(plugin), main_codex_marketplace())))
 
 
 def plugin_files(plugin: Path) -> list[Path]:
@@ -116,19 +158,19 @@ def write_tree(
     for manifest_path in [target / ".claude-plugin/plugin.json", target / ".codex-plugin/plugin.json"]:
         manifest = json.loads(manifest_path.read_text())
         manifest["version"] = codex_version(version) if manifest_path.parent.name == ".codex-plugin" else version
-        if channel == "nightly":
-            manifest["name"] = NIGHTLY_PLUGIN
+        if channel == "beta":
+            manifest["name"] = plugin_name(channel)
             if manifest_path.parent.name == ".codex-plugin":
-                manifest.setdefault("interface", {})["displayName"] = "Design once (nightly)"
+                manifest.setdefault("interface", {})["displayName"] = "Design once (beta)"
             else:
-                manifest["displayName"] = "Design once (nightly)"
+                manifest["displayName"] = "Design once (beta)"
         manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
     install = plugin_install_command(INDEX_BASE, channel, version)
     fallback = {}
     if channel != "full":
         # Preserve the exact launcher named by the release index as the Pages backup.
-        prefix = f"https://github.com/{REPO}/releases/download/"
-        tag = f"v{version}" if channel == "nightly" else channel
+        prefix = f"https://github.com/{RELEASE_REPO}/releases/download/"
+        tag = f"v{version}" if channel == "beta" else channel
         if (
             not launcher_url
             or not launcher_url.startswith(prefix + tag + "/")
@@ -136,7 +178,7 @@ def write_tree(
             or f"-{version}-" not in launcher_url
         ):
             raise SystemExit("moving channels require the exact launcher URL from their release index")
-        fallback = {"fallback_release": f"https://api.github.com/repos/{REPO}/releases/tags/{tag}"}
+        fallback = {"fallback_release": f"https://api.github.com/repos/{RELEASE_REPO}/releases/tags/{tag}"}
     protocol = (oss / "golf_live/crates/golf_live_protocol/src/protocol_version.txt").read_text().strip()
     (target / "skills/design-once/golf.json").write_text(
         json.dumps(
@@ -168,8 +210,8 @@ def write_tree(
     (clone / ".claude-plugin/marketplace.json").write_text(json.dumps(marketplace(plugin, channel), indent=2) + "\n")
     (clone / ".agents/plugins").mkdir(parents=True, exist_ok=True)
     (clone / ".agents/plugins/marketplace.json").write_text(json.dumps(codex_marketplace(channel), indent=2) + "\n")
-    shutil.copyfile(oss / "golf_live/release/golf-live-README.md", clone / "README.md")
-    shutil.copyfile(oss / "golf_live/release/golf-live-AGENTS.md", clone / "AGENTS.md")
+    shutil.copyfile(oss / "golf_live/release/marketplace-README.md", clone / "README.md")
+    shutil.copyfile(oss / "golf_live/release/marketplace-AGENTS.md", clone / "AGENTS.md")
     for licence in ["LICENSE-MIT", "LICENSE-APACHE"]:
         shutil.copyfile(oss / licence, clone / licence)
 
@@ -214,7 +256,7 @@ def publish(
     npm_published: bool = False,
 ) -> bool:
     """Return whether a commit was made. A concurrent push retries against its new head."""
-    branch = branch_for(channel)
+    branch_for(channel)
     version_key(version)
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise SystemExit("commit must be a full SHA")
@@ -240,32 +282,46 @@ def publish(
     if not token:
         raise SystemExit("GH_TOKEN is not set")
     subprocess.run(["buck2", "run", "oss//golf_live/release:check-marketplaces"], check=True)
-    env = auth_env(token)
+    url = f"https://github.com/{MARKETPLACE_REPO}.git"
+    return push_channel(url, auth_env(token), channel, version, build_id, commit, launcher_url, npm_published)
+
+
+def push_channel(
+    url: str,
+    env: dict,
+    channel: str,
+    version: str,
+    build_id: dict,
+    commit: str,
+    launcher_url: str | None = None,
+    npm_published: bool = False,
+) -> bool:
+    """Commit the rendered plugin to the channel's branch at url. Return whether a commit was made."""
+    branch = branch_for(channel)
     for attempt in range(3):
         with tempfile.TemporaryDirectory() as tmp:
-            clone = Path(tmp) / "golf-live"
-            command = ["git", "clone", "--depth", "1"]
-            if branch:
-                command += ["--branch", branch]
-            command += [f"https://github.com/{REPO}.git", str(clone)]
-            result = subprocess.run(command, env=env, capture_output=True, text=True)
-            new_branch = bool(result.returncode and branch and "not found in upstream" in result.stderr)
+            clone = Path(tmp) / "marketplace"
+            result = subprocess.run(
+                ["git", "clone", "--depth", "1", "--branch", branch, url, str(clone)],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            new_branch = bool(result.returncode and "not found in upstream" in result.stderr)
             if new_branch:
-                # Create this channel's marketplace from the repository's default branch.
-                subprocess.run(
-                    ["git", "clone", "--depth", "1", f"https://github.com/{REPO}.git", str(clone)],
-                    check=True,
-                    env=env,
-                )
-                git(clone, "checkout", "-b", branch)
+                # A channel branch holds only the plugin: start it with no parent, never from the
+                # default branch, which holds the source.
+                clone.mkdir()
+                git(clone, "init", "--quiet", "--initial-branch", branch)
+                git(clone, "remote", "add", "origin", url)
             elif result.returncode:
-                raise SystemExit(f"could not clone {REPO}: {result.stderr}")
-            if not new_branch:
+                raise SystemExit(f"could not clone {branch} of {url}: {result.stderr}")
+            else:
                 check_version(clone, version)
             write_tree(oss_root(), clone, channel, version, build_id, commit, launcher_url, npm_published)
             git(clone, "add", "--all")
             if not git(clone, "status", "--porcelain").strip():
-                print(f"{REPO} already has this plugin")
+                print(f"{branch} already has this plugin")
                 return False
             git(
                 clone,
@@ -277,17 +333,17 @@ def publish(
                 "-m",
                 f"Sync the design-once plugin ({commit[:12]})",
             )
-            destination = f"HEAD:refs/heads/{branch}" if branch else "HEAD"
-            if subprocess.run(["git", "-C", str(clone), "push", "origin", destination], env=env).returncode == 0:
-                print(f"pushed the design-once plugin to {REPO} ({branch or 'default'})")
+            push = ["git", "-C", str(clone), "push", "origin", f"HEAD:refs/heads/{branch}"]
+            if subprocess.run(push, env=env).returncode == 0:
+                print(f"pushed the design-once plugin to {branch}")
                 return True
-        print(f"the push to {REPO} was refused; trying again from its new head")
-    raise SystemExit(f"could not push to {REPO} after 3 attempts")
+        print(f"the push to {branch} was refused; trying again from its new head")
+    raise SystemExit(f"could not push to {branch} after 3 attempts")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--channel", required=True, help="full, nightly or branch-<name>")
+    parser.add_argument("--channel", required=True, help="full, beta or branch-<name>")
     parser.add_argument("--golf-version", required=True)
     parser.add_argument("--build-id", required=True, help="JSON map of platform to build id")
     parser.add_argument("--commit", required=True, help="Exact build source commit")

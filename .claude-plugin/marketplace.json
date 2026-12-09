@@ -1,0 +1,31 @@
+{
+  "name": "design-once",
+  "owner": {
+    "name": "Design Once"
+  },
+  "metadata": {
+    "description": "CAD with golf for Claude: design-once is the full release, design-once-beta the beta."
+  },
+  "plugins": [
+    {
+      "name": "design-once",
+      "source": {
+        "source": "git-subdir",
+        "url": "designonce/DesignOnce",
+        "path": "plugins/design-once",
+        "ref": "plugin/full"
+      },
+      "description": "CAD modelling, STEP import, measurement, review, and live 3D views with golf."
+    },
+    {
+      "name": "design-once-beta",
+      "source": {
+        "source": "git-subdir",
+        "url": "designonce/DesignOnce",
+        "path": "plugins/design-once",
+        "ref": "plugin/beta"
+      },
+      "description": "CAD modelling, STEP import, measurement, review, and live 3D views with golf."
+    }
+  ]
+}

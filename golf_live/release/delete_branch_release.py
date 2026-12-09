@@ -1,7 +1,7 @@
 # Copyright (C) 2026 Admix Pty. Ltd.
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Remove a merged branch's moving release and its tag, if present."""
+"""Remove a merged branch's moving release, its tag and its plugin marketplace branch, if present."""
 
 import argparse
 import json
@@ -16,6 +16,7 @@ except ImportError:
     from publish_branch import tag_for
 
 REPO = "designonce/golf-live"
+MARKETPLACE_REPO = "designonce/DesignOnce"
 
 
 def recorded_branch(tag):
@@ -50,6 +51,17 @@ def delete(branch):
     elif "404" not in result.stderr and "Not Found" not in result.stderr:
         raise RuntimeError(result.stderr)
     update_pages(REPO, "gh-pages", tag)
+    delete_marketplace_branch(tag)
+
+
+def delete_marketplace_branch(tag):
+    """Delete the `plugin/<tag>` branch that holds the release's plugin, if present."""
+    name = f"heads/plugin/{tag}"
+    result = subprocess.run(["gh", "api", f"repos/{MARKETPLACE_REPO}/git/ref/{name}"], capture_output=True, text=True)
+    if result.returncode == 0:
+        subprocess.run(["gh", "api", "-X", "DELETE", f"repos/{MARKETPLACE_REPO}/git/refs/{name}"], check=True)
+    elif "404" not in result.stderr and "Not Found" not in result.stderr:
+        raise RuntimeError(result.stderr)
 
 
 def main():

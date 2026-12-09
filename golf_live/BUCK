@@ -153,9 +153,9 @@ binary_wheels(
     }),
     release_repo = "designonce/golf-live",
     release_tag = RELEASE_TAG,
-    pages_branch = "gh-pages" if CHANNEL == "nightly" or CHANNEL.startswith("branch-") else None,
-    index_base_url = "https://designonce.github.io/golf-live" if CHANNEL == "nightly" or CHANNEL.startswith("branch-") else None,
-    index_channel = CHANNEL if CHANNEL == "nightly" or CHANNEL.startswith("branch-") else None,
+    pages_branch = "gh-pages" if CHANNEL == "beta" or CHANNEL.startswith("branch-") else None,
+    index_base_url = "https://designonce.github.io/golf-live" if CHANNEL == "beta" or CHANNEL.startswith("branch-") else None,
+    index_channel = CHANNEL if CHANNEL == "beta" or CHANNEL.startswith("branch-") else None,
 )
 
 # The entry skill, which installs golf and runs golf setup, and the README that links it.

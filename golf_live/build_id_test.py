@@ -58,7 +58,7 @@ class BuildIdTest(unittest.TestCase):
                 "--protocol",
                 str(root / "protocol"),
             ]
-            for channel in ["dev", "full", "nightly", "branch-feature-foo"]:
+            for channel in ["dev", "full", "beta", "branch-feature-foo"]:
                 with patch("sys.argv", args + ["--channel", channel]):
                     main()
                 self.assertEqual((root / "data/channel").read_text(), channel + "\n")

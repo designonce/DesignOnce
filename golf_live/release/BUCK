@@ -1,7 +1,7 @@
 # Copyright (C) 2026 Admix Pty. Ltd.
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-# Nightly and branch releases of golf-live. Each command builds the wheels itself, with the version
+# Beta and branch releases of golf-live. Each command builds the wheels itself, with the version
 # of this publish, then runs `oss//golf_live:wheels[publish]`; see the README's "Release wheels".
 
 python_library(
@@ -37,7 +37,7 @@ python_binary(
     deps = [":release"],
 )
 
-# `buck2 run oss//golf_live/release:publish-moving -- --tag nightly [--commit <sha>]`, as CI runs it.
+# `buck2 run oss//golf_live/release:publish-moving -- --tag beta [--commit <sha>]`, as CI runs it.
 python_binary(
     name = "publish-moving",
     main_module = "publish_moving",
@@ -51,7 +51,7 @@ python_binary(
     deps = [":release"],
 )
 
-# `buck2 run oss//golf_live/release:publish-marketplace -- --channel nightly --golf-version <v>
+# `buck2 run oss//golf_live/release:publish-marketplace -- --channel beta --golf-version <v>
 #  --build-id <json> --commit <sha> --launcher-url <url>`: channel plugin and README in golf-live.
 python_binary(
     name = "publish-marketplace",
@@ -74,7 +74,7 @@ python_test(
     deps = [":release"],
 )
 
-# The same Buck version as the wheels; nightly uses the version returned by publish-moving.
+# The same Buck version as the wheels; beta uses the version returned by publish-moving.
 # --version on the local command overrides this default without rebuilding the runtime.
 python_binary(
     name = "stage-npm-tool",

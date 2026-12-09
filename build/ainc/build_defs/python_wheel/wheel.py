@@ -523,13 +523,13 @@ def _upload_text(repo, tag, files):
 
 
 def _update_pointer(args, index):
-    """Point a moving release, such as nightly, at an immutable release's wheels.
+    """Point a moving release, such as beta, at an immutable release's wheels.
 
     The pointer holds only `<tag>.txt` and `<tag>.json`; its index names the release it points at.
     Wheels it held itself, from before it only pointed, are deleted once no index names them.
     """
     tag = args.pointer_tag
-    if not re.fullmatch(r"nightly", tag):
+    if not re.fullmatch(r"beta", tag):
         sys.exit(f"invalid pointer tag: {tag}")
     old, before = _moving_state(args.repo, tag)
     if old is None:
@@ -579,10 +579,10 @@ def _update_pointer(args, index):
 
 
 def _dev_version_key(version):
-    """Compare the numeric publication time of two nightly versions of one commit."""
+    """Compare the numeric publication time of two beta versions of one commit."""
     match = re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.dev(0|[1-9][0-9]*)", version)
     if not match:
-        sys.exit(f"unsupported nightly version: {version!r}")
+        sys.exit(f"unsupported beta version: {version!r}")
     return tuple(int(part) for part in match.groups())
 
 
@@ -594,7 +594,7 @@ def _publish_moving(args, names):
     kept until the next publish, for an install that read that index just before.
     """
     tag = args.moving_tag
-    if tag == "latest" or tag.startswith("v") or not re.fullmatch(r"(?:nightly|branch-[A-Za-z0-9._-]+)", tag):
+    if tag == "latest" or tag.startswith("v") or not re.fullmatch(r"(?:beta|branch-[A-Za-z0-9._-]+)", tag):
         sys.exit(f"invalid moving tag: {tag}")
     if not re.fullmatch(r"[0-9a-fA-F]{40}", args.commit):
         sys.exit("commit must be a full SHA")
@@ -999,7 +999,7 @@ def main():
     p.add_argument("--commit", help="Full commit SHA for a moving prerelease.")
     p.add_argument("--branch", help="The branch a release was built from, recorded in its index.")
     p.add_argument("--pr", help="The pull request whose merge was built, recorded in the release's index.")
-    p.add_argument("--pointer-tag", help="After an immutable publish, point this moving release (nightly) at it.")
+    p.add_argument("--pointer-tag", help="After an immutable publish, point this moving release (beta) at it.")
     p.add_argument("--committed", help="The commit's UTC time (RFC 3339); a pointer never moves to an older commit.")
     p.add_argument("--pages-branch", help="Branch containing channel simple-index pages.")
     p.add_argument("--index-base-url", help="Public base URL of the Pages site.")
