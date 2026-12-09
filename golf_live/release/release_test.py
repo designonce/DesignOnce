@@ -646,12 +646,12 @@ class ReleaseTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             oss, stage, dist = root / "oss", root / "stage", root / "dist"
-            source = make_oss(oss)
-            (source / "assets").mkdir()
-            (source / "assets/icon.png").write_bytes(b"test icon")
+            make_oss(oss)
+            icon = root / "icon.png"
+            icon.write_bytes(b"test icon")
             publish_marketplace.write_tree(oss, stage, "full", "0.2.0", {"linux": "id"}, "a" * 40)
             plugin = stage / "plugins/design-once"
-            output = package_chatgpt.package(plugin, dist)
+            output = package_chatgpt.package(plugin, dist, icon=icon)
             self.assertEqual(output.name, "design-once-chatgpt-0.2.0.zip")
             with ZipFile(output) as archive:
                 self.assertIsNone(archive.testzip())
@@ -685,36 +685,39 @@ class ReleaseTest(unittest.TestCase):
                 self.assertEqual(golf, (plugin / "skills/design-once/golf.json").read_bytes())
                 self.assertEqual(json.loads(golf)["build_id"], {"linux": "id"})
 
-            output = package_chatgpt.package(plugin, dist, terms_of_service_url="https://example.com/terms")
+            output = package_chatgpt.package(plugin, dist, terms_of_service_url="https://example.com/terms", icon=icon)
             with ZipFile(output) as archive:
                 interface = json.loads(archive.read("plugin.json"))["extensions"]["com.openai"]["interface"]
                 self.assertEqual(interface["termsOfServiceURL"], "https://example.com/terms")
                 self.assertEqual(interface["privacyPolicyURL"], package_chatgpt.PRIVACY_POLICY_URL)
 
             with self.assertRaisesRegex(ValueError, "https|HTTPS"):
-                package_chatgpt.package(plugin, dist, privacy_policy_url="http://example.com/privacy")
+                package_chatgpt.package(plugin, dist, privacy_policy_url="http://example.com/privacy", icon=icon)
             for change in ({"channel": "beta"}, {"version": "0.2.1"}):
                 (plugin / "skills/design-once/golf.json").write_text(json.dumps({**json.loads(golf), **change}))
                 with self.assertRaisesRegex(ValueError, "match the full release version"):
-                    package_chatgpt.package(plugin, dist)
+                    package_chatgpt.package(plugin, dist, icon=icon)
             (plugin / ".codex-plugin/plugin.json").write_text(
                 json.dumps({"name": "design-once-beta", "version": "0.2.0-dev.20261127000000"})
             )
             with self.assertRaisesRegex(ValueError, "final design-once plugin"):
-                package_chatgpt.package(plugin, dist)
+                package_chatgpt.package(plugin, dist, icon=icon)
 
-    def test_chatgpt_package_uses_the_claude_icon_in_a_script_free_full_release(self):
+    def test_chatgpt_package_ships_a_png_icon(self):
+        self.assertTrue(package_chatgpt.SOURCE_ICON.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
+
+    def test_chatgpt_package_adds_its_icon_to_a_script_free_full_release(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             oss, stage, dist = root / "oss", root / "stage", root / "dist"
-            source = make_oss(oss)
-            (source / ".claude-plugin/icon.png").write_bytes(b"directory icon")
+            make_oss(oss)
+            icon = root / "icon.png"
+            icon.write_bytes(b"listing icon")
             publish_marketplace.write_tree(oss, stage, "full", "0.2.0", {"linux": "id"}, "a" * 40)
             plugin = stage / "plugins/design-once"
-            self.assertFalse((plugin / "assets").exists())
-            with ZipFile(package_chatgpt.package(plugin, dist)) as archive:
-                self.assertEqual(archive.read("assets/icon.png"), b"directory icon")
-                self.assertNotIn(".claude-plugin/icon.png", archive.namelist())
+            self.assertEqual([path for path in plugin.rglob("*.png")], [])
+            with ZipFile(package_chatgpt.package(plugin, dist, icon=icon)) as archive:
+                self.assertEqual(archive.read("assets/icon.png"), b"listing icon")
                 self.assertNotIn("skills/design-once/scripts/wheel_cache.py", archive.namelist())
                 golf = json.loads(archive.read("skills/design-once/golf.json"))
                 self.assertEqual(golf["install"], "uv tool install --force 'design-once==0.2.0'")

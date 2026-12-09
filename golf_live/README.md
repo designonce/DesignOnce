@@ -5,13 +5,16 @@ the `golf` command. Buck builds the source executable as `golf-live`.
 
 Agents start with the plugin's [golf entry skill](plugins/design-once/skills/golf/SKILL.md). Its
 five skills cover installation, CAD, reviews and pages. With the plugin installed, a CAD request,
-`/design-once`, or “use golf” installs missing golf after a one-line notice through
-[design-once](plugins/design-once/skills/design-once/SKILL.md). Full is `design-once@design-once`;
-beta is `design-once-beta@design-once`, both from the `design-once` marketplace registered from
-`designonce/DesignOnce`. Install only one plugin at a time. Replacing a working golf or changing its
-channel (full, beta or a developer branch) needs the user's choice. When given a model, the agent
-shows it in the renderer before reviewing it. `golf setup --check` is optional session diagnostics.
-The plugin supplies the skills. Run `golf init` in the project repository.
+`/design-once`, or “use golf” sets up golf through
+[design-once](plugins/design-once/skills/design-once/SKILL.md). On the user's own computer the agent
+first asks one question naming the install, `golf init`'s project files and, in Claude Code, the
+live page's `Stop` and `UserPromptSubmit` hooks; in a hosted workspace it gives a one-line notice.
+Full is `design-once@design-once`; beta is `design-once-beta@design-once`, both from the
+`design-once` marketplace registered from `designonce/DesignOnce`. Install only one plugin at a
+time. Replacing a working golf or changing its channel (full, beta or a developer branch) needs the
+user's choice. When given a model, the agent shows it in the renderer before reviewing it.
+`golf setup --check` is optional session diagnostics. The plugin supplies the skills. Run
+`golf init` in the project repository.
 
 | Session                                          | What golf gives                                            |
 | ------------------------------------------------ | ---------------------------------------------------------- |
@@ -416,10 +419,12 @@ the [published README](release/marketplace-README.md) for installation steps.
 `publish_marketplace.main_catalogs()` defines the default branch's catalogs. Change it and the files
 in `oss/` together; the marketplace check fails if they differ.
 
-Each change to the plugin raises its version: `bargo chores` raises the patch number in
-`plugin.json` whenever the plugin's files change (`plugins/plugin_version.py`, with the hash it
-recorded in `plugins/design-once.lock.json`), and `bargo chores --check` in CI fails if it was not
-run.
+Each change to the plugin raises its version: when the plugin's files differ from main's,
+`bargo chores` sets `plugin.json`'s version to main's plus one patch (`plugins/plugin_version.py`),
+and `bargo chores --check` in a pull request's CI fails if it was not run. Two pull requests that
+change the plugin from the same main write the same version, so they merge without a conflict; the
+second then fails its check against the new main until `bargo chores` raises it again. Without
+main's history, as in an export, nothing is checked.
 
 `bargo chores`, CI, and the marketplace publisher check the generated files with pinned Codex and
 Claude CLI versions. The check renders full, beta, and branch releases from the source plugin into a

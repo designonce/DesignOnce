@@ -1,6 +1,13 @@
 {
   "name": "design-once",
-  "version": "0.1.55",
+  "version": "0.1.56",
   "description": "CAD modelling, STEP import, measurement, review, and live 3D views with golf.",
-  "skills": "./skills/"
+  "skills": "./skills/",
+  "interface": {
+    "developerName": "Design Once",
+    "websiteURL": "https://github.com/designonce/DesignOnce",
+    "supportURL": "https://github.com/designonce/DesignOnce/issues",
+    "privacyPolicyURL": "https://github.com/designonce/DesignOnce/blob/main/PRIVACY.md",
+    "termsOfServiceURL": "https://github.com/designonce/DesignOnce/blob/main/TERMS.md"
+  }
 }

@@ -17,7 +17,9 @@ PRIVACY_POLICY_URL = f"{REPO}/blob/main/PRIVACY.md"
 TERMS_OF_SERVICE_URL = f"{REPO}/blob/main/TERMS.md"
 SCHEMA = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
 ICON = "assets/icon.png"
-SOURCE_ICONS = (".claude-plugin/icon.png", ICON)
+# The Claude plugin ships no images: the Anthropic directory holds a new plugin with any image for a
+# person to review. The ChatGPT listing's icon is kept here instead.
+SOURCE_ICON = Path(__file__).with_name("chatgpt-icon.png")
 LICENSES = ("LICENSE-MIT", "LICENSE-APACHE")
 
 
@@ -29,16 +31,6 @@ def read_file(path: Path) -> bytes:
     if path.is_symlink() or not path.is_file():
         raise ValueError(f"{path} must be a regular file")
     return path.read_bytes()
-
-
-def read_icon(plugin: Path) -> bytes:
-    for location in SOURCE_ICONS:
-        path = plugin / location
-        if path.parent.is_symlink():
-            raise ValueError(f"{path.parent} must be a directory, not a link")
-        if path.exists() or path.is_symlink():
-            return read_file(path)
-    raise ValueError(f"{plugin} is missing an icon. Expected {' or '.join(SOURCE_ICONS)}")
 
 
 def listing(version: str, privacy_policy_url: str, terms_of_service_url: str) -> dict:
@@ -92,6 +84,7 @@ def package(
     output_dir: Path,
     privacy_policy_url: str = PRIVACY_POLICY_URL,
     terms_of_service_url: str = TERMS_OF_SERVICE_URL,
+    icon: Path = SOURCE_ICON,
 ) -> Path:
     plugin = plugin.resolve()
     output_dir = output_dir.resolve()
@@ -110,7 +103,7 @@ def package(
 
     marketplace = plugin.parent.parent
     files = {name: read_file(marketplace / name) for name in LICENSES}
-    files[ICON] = read_icon(plugin)
+    files[ICON] = read_file(icon)
     skills = plugin / "skills"
     for path in sorted(skills.rglob("*")):
         if path.is_dir() and not path.is_symlink():

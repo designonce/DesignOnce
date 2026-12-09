@@ -90,6 +90,14 @@ class PluginSkillsTest(unittest.TestCase):
         self.assertEqual(claude["description"], codex["description"])
         self.assertIn("golf", claude["description"])
         self.assertEqual(codex["skills"], "./skills/")
+        # Both directories list these links; the policy pages are on the public repo's main branch.
+        for claude_field, codex_field in (
+            ("supportUrl", "supportURL"),
+            ("privacyPolicyUrl", "privacyPolicyURL"),
+            ("termsOfServiceUrl", "termsOfServiceURL"),
+        ):
+            self.assertEqual(claude[claude_field], codex["interface"][codex_field])
+            self.assertTrue(claude[claude_field].startswith("https://github.com/designonce/DesignOnce/"))
         self.assertNotIn("hooks", codex)
         for name in expected:
             self.assertTrue((root / codex["skills"] / name / "SKILL.md").is_file())
@@ -125,6 +133,25 @@ class PluginSkillsTest(unittest.TestCase):
             "A reachable 404, missing version, incompatible wheel, bad hash or invalid metadata stops installation",
             guidance,
         )
+
+    def test_setup_asks_once_and_the_listing_names_its_changes(self):
+        # The plugin directories refuse a plugin that changes the user's files or hooks unasked or
+        # unlisted.
+        plugin = Path(os.environ["PLUGIN_SKILLS"]) / "plugins/design-once"
+        golf = " ".join((plugin / "skills/golf/SKILL.md").read_text().split())
+        design_once = " ".join((plugin / "skills/design-once/SKILL.md").read_text().split())
+        readme = " ".join((plugin / "README.md").read_text().split())
+        self.assertIn("first ask one question that names each change that applies", golf)
+        for change in ("uv", "`golf init`", "`.claude/settings.local.json`", "`Stop`", "`UserPromptSubmit`"):
+            with self.subTest(change=change):
+                self.assertIn(change, golf)
+                self.assertIn(change, readme)
+        self.assertIn("`golf live hook --remove`", readme)
+        self.assertIn("`uv tool uninstall design-once`", readme)
+        self.assertIn("Plugins and marketplaces change only by the user's choice", design_once)
+        for text in (golf, design_once):
+            self.assertNotIn("without asking", text)
+            self.assertNotIn("without another question", text)
 
     def test_only_the_render_reference_mentions_cpu_fallback(self):
         # Agents run plain `golf render`; they learn of --cpu-fallback from the error that offers it.

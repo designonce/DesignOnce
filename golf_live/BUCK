@@ -242,6 +242,7 @@ filegroup(
     srcs = glob(["plugins/design-once/skills/**"]) + [
         "plugins/design-once/.claude-plugin/plugin.json",
         "plugins/design-once/.codex-plugin/plugin.json",
+        "plugins/design-once/README.md",
     ],
 )
 

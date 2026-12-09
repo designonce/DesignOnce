@@ -7,6 +7,8 @@ python_library(
     name = "release",
     srcs = ["publish_moving.py", "beta_wheels.py", "publish_branch.py", "delete_branch_release.py", "publish_marketplace.py", "check_marketplaces.py", "publish_pypi.py", "package_chatgpt.py", "stage_npm.py", "check_npm.py", "publish_npm.py", "npm_version.py"],
     base_module = "",
+    # The ChatGPT listing's icon, read from beside package_chatgpt.py.
+    resources = ["chatgpt-icon.png"],
     deps = ["oss//build/ainc/build_defs/python_wheel:simple-index-lib", "oss//build/ainc/build_defs/python_wheel:wheel-lib"],
     visibility = ["PUBLIC"],
 )
