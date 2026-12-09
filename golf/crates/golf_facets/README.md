@@ -1,8 +1,8 @@
 # golf_facets
 
 Mesh bodies: triangles over shared points, with measurement, closest points and distance, read from
-STL and OBJ, Booleans, and convex hulls. Depends only on `golf_bvh`, `boolmesh` and `robust`, so it
-can be used without the rest of the kernel.
+STL and OBJ, Booleans, and convex hulls. Depends only on `golf_bvh`, `golf_boolmesh` (boolmesh) and
+`robust`, so it can be used without the rest of the kernel.
 
 `golf_facets` is part of [golf](https://crates.io/crates/golf), a CAD kernel written in Rust. `golf`
 re-exports it as `golf::facets`: depend on `golf`, and start with `golf::modelling_api`. API

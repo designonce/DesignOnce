@@ -178,9 +178,10 @@ Licensed under either of
 
 at your option. See also [NOTICE](NOTICE).
 
-The build downloads boolmesh, which is under the Mozilla Public License 2.0, from
-[a fork](https://github.com/tom-ainc/boolmesh) with the changes of
-[komietty/boolmesh#21](https://github.com/komietty/boolmesh/pull/21), until a release has them.
+The build downloads boolmesh, which is under the Mozilla Public License 2.0, from crates.io as
+[golf_boolmesh](https://crates.io/crates/golf_boolmesh): boolmesh with the changes of
+[komietty/boolmesh#21](https://github.com/komietty/boolmesh/pull/21), until a boolmesh release has
+them.
 
 ### Contribution
 

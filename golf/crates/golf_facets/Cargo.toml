@@ -22,7 +22,7 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(buck_build)'] }
 
 [dependencies]
 # Third party
-boolmesh = { workspace = true }
+golf_boolmesh = { workspace = true }
 robust = { workspace = true }
 thiserror = { workspace = true }
 

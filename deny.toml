@@ -45,10 +45,11 @@ confidence-threshold = 0.9
 # Allowed licences that no crate uses yet are fine.
 unused-allowed-license = "allow"
 
-# boolmesh, which golf_facets uses unchanged. MPL-2.0 applies to its own files only.
+# golf_boolmesh (boolmesh with komietty/boolmesh#21), which golf_facets uses unchanged. MPL-2.0
+# applies to its own files only.
 [[licenses.exceptions]]
 allow = ["MPL-2.0"]
-crate = "boolmesh"
+crate = "golf_boolmesh"
 
 # A build dependency of pyo3: Apache-2.0 with the LLVM exception, which only grants more.
 [[licenses.exceptions]]
@@ -90,12 +91,8 @@ wildcards = "deny"
 allow-wildcard-paths = true
 
 [sources]
-# Crates only from crates.io, cadmpeg from its repository, and boolmesh from a fork.
+# Crates only from crates.io, and cadmpeg from its repository.
 unknown-git = "deny"
 unknown-registry = "deny"
-# cadmpeg's crates on crates.io are older than the reader golf_cadmpeg_io is written for. The fork
-# of boolmesh has komietty/boolmesh#21, which no release has yet.
-allow-git = [
-  "https://github.com/cadmpeg/cadmpeg",
-  "https://github.com/tom-ainc/boolmesh",
-]
+# cadmpeg's crates on crates.io are older than the reader golf_cadmpeg_io is written for.
+allow-git = ["https://github.com/cadmpeg/cadmpeg"]

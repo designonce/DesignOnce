@@ -242,14 +242,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "boolmesh"
-version = "0.2.3"
-source = "git+https://github.com/tom-ainc/boolmesh?rev=0bb5567459b8f9e04fa7d06aa68a7c0506b78caf#0bb5567459b8f9e04fa7d06aa68a7c0506b78caf"
-dependencies = [
- "glam 0.32.1",
-]
-
-[[package]]
 name = "borrow-or-share"
 version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1320,6 +1312,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "golf_boolmesh"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b27f3e8ed504a9609899aa38b70bbe5bbd650f2d03afba063445b3e1d0895470"
+dependencies = [
+ "glam 0.32.1",
+]
+
+[[package]]
 name = "golf_bvh"
 version = "0.2.0"
 dependencies = [
@@ -1377,7 +1378,7 @@ dependencies = [
 name = "golf_facets"
 version = "0.2.0"
 dependencies = [
- "boolmesh",
+ "golf_boolmesh",
  "golf_bvh",
  "golf_spaces",
  "robust",
@@ -2529,7 +2530,6 @@ dependencies = [
  "base64 0.22.1",
  "bitcode",
  "blake3",
- "boolmesh",
  "cadmpeg-container",
  "cadmpeg-core",
  "cadmpeg-ir",
@@ -2539,6 +2539,7 @@ dependencies = [
  "getrandom 0.4.3",
  "glam 0.33.12",
  "glamx",
+ "golf_boolmesh",
  "itertools",
  "js-sys",
  "jsonschema",

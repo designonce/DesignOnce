@@ -18,7 +18,7 @@ rust_library(
     deps = [
         "oss//golf/crates/golf_bvh:golf_bvh",
         "oss//golf/crates/golf_spaces:golf_spaces",
-        "third_party//rust:boolmesh",
+        "third_party//rust:golf_boolmesh",
         "third_party//rust:robust",
         "third_party//rust:thiserror",
     ],

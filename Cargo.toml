@@ -47,6 +47,9 @@ anyhow = "1.0.104"
 golf = { path = "golf", version = "0.2.0" }
 golf_bind = { path = "bindings/golf_bind" }
 golf_bind_macro = { path = "bindings/golf_bind_macro" }
+# komietty/boolmesh with the changes of komietty/boolmesh#21, published as golf_boolmesh until a
+# boolmesh release has them. The same source; the library is named golf_boolmesh.
+golf_boolmesh = "0.3.0"
 golf_bvh = { path = "golf/crates/golf_bvh", version = "0.2.0" }
 golf_cadmpeg_io = { path = "golf/crates/golf_cadmpeg_io" }
 golf_clearance = { path = "golf/crates/golf_clearance", version = "0.2.0" }
@@ -93,8 +96,6 @@ bitcode = { version = "0.6.9", default-features = false, features = [
   "serde",
 ] }
 blake3 = "1.8.6"
-# boolmesh from the branch of komietty/boolmesh#21, until a release on crates.io has its changes.
-boolmesh = { version = "0.2.3", git = "https://github.com/tom-ainc/boolmesh", rev = "0bb5567459b8f9e04fa7d06aa68a7c0506b78caf" }
 cadmpeg-container = { version = "0.6.12", git = "https://github.com/cadmpeg/cadmpeg", rev = "47e96208289bb0ef42d7f1a12f6adc7c61c5c818" }
 cadmpeg-core = { version = "0.6.12", git = "https://github.com/cadmpeg/cadmpeg", rev = "47e96208289bb0ef42d7f1a12f6adc7c61c5c818" }
 cadmpeg-ir = { version = "0.6.12", git = "https://github.com/cadmpeg/cadmpeg", rev = "47e96208289bb0ef42d7f1a12f6adc7c61c5c818" }

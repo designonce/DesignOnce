@@ -6,8 +6,9 @@ This product includes software developed by Admix Pty. Ltd.
 Third-party material in this repository
 
 - boolmesh (https://github.com/komietty/boolmesh), copyright Saki Komikado, under the Mozilla Public
-  License 2.0. The build downloads it from https://github.com/tom-ainc/boolmesh, at the commit
-  Cargo.toml names: boolmesh 0.2.3 with the changes of https://github.com/komietty/boolmesh/pull/21.
+  License 2.0. The build downloads it from crates.io as golf_boolmesh 0.3.0: boolmesh 0.2.3 with the
+  changes of https://github.com/komietty/boolmesh/pull/21. Its source is at
+  https://github.com/tom-ainc/boolmesh.
 - gauss-quad (https://github.com/domidre/gauss-quad), copyright Dominique Dresen and Johanna
   Sörngård, under MIT OR Apache-2.0: the Bogaert algorithm and its tables in
   golf/crates/golf_spaces/src/quadrature/bogaert.rs and bogaert/data.rs, with changes.

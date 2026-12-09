@@ -36,13 +36,6 @@ _wbgcli_crate = "wasm-bindgen-cli-{}.crate".format(_wbgcli_version)
 ]
 
 git_fetch(
-    name = "boolmesh-489df18fa4a06a90.git",
-    repo = "https://github.com/tom-ainc/boolmesh",
-    rev = "0bb5567459b8f9e04fa7d06aa68a7c0506b78caf",
-    visibility = [],
-)
-
-git_fetch(
     name = "cadmpeg-285d207163798027.git",
     repo = "https://github.com/cadmpeg/cadmpeg",
     rev = "47e96208289bb0ef42d7f1a12f6adc7c61c5c818",
@@ -773,23 +766,6 @@ cargo.rust_library(
     edition = "2024",
     visibility = [],
     deps = [":hybrid-array-0.4"],
-)
-
-alias(
-    name = "boolmesh",
-    actual = ":boolmesh-0.2",
-    visibility = ["PUBLIC"],
-)
-
-cargo.rust_library(
-    name = "boolmesh-0.2",
-    srcs = [":boolmesh-489df18fa4a06a90.git"],
-    crate = "boolmesh",
-    crate_root = "boolmesh-489df18fa4a06a90/src/lib.rs",
-    edition = "2024",
-    features = ["default"],
-    visibility = [],
-    deps = [":glam-0.32"],
 )
 
 http_archive(
@@ -3448,6 +3424,32 @@ cargo.rust_library(
         ":num-traits-0.2",
         ":simba-0.10",
     ],
+)
+
+alias(
+    name = "golf_boolmesh",
+    actual = ":golf_boolmesh-0.3",
+    visibility = ["PUBLIC"],
+)
+
+http_archive(
+    name = "golf_boolmesh-0.3.0.crate",
+    sha256 = "b27f3e8ed504a9609899aa38b70bbe5bbd650f2d03afba063445b3e1d0895470",
+    size_bytes = 86051,
+    strip_prefix = "golf_boolmesh-0.3.0",
+    urls = ["https://static.crates.io/crates/golf_boolmesh/0.3.0/download"],
+    visibility = [],
+)
+
+cargo.rust_library(
+    name = "golf_boolmesh-0.3",
+    srcs = [":golf_boolmesh-0.3.0.crate"],
+    crate = "golf_boolmesh",
+    crate_root = "golf_boolmesh-0.3.0.crate/src/lib.rs",
+    edition = "2024",
+    features = ["default"],
+    visibility = [],
+    deps = [":glam-0.32"],
 )
 
 http_archive(

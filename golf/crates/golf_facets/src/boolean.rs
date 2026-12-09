@@ -6,9 +6,9 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 
 use std::panic::AssertUnwindSafe;
 
-use boolmesh::prelude::BooleanError;
-use boolmesh::prelude::Manifold;
-use boolmesh::prelude::OpType;
+use golf_boolmesh::prelude::BooleanError;
+use golf_boolmesh::prelude::Manifold;
+use golf_boolmesh::prelude::OpType;
 use golf_spaces::Coords;
 use golf_spaces::Point3;
 use golf_spaces::rounding;
@@ -202,12 +202,13 @@ fn run(
         FacetOp::Cut => OpType::Subtract,
         FacetOp::Common => OpType::Intersect,
     };
-    let (result, from) = match guarded(|| boolmesh::compute_boolean_with_sources(&ma, &mb, kind))? {
-        Ok(r) => r,
-        Err(BooleanError::Empty) if op == FacetOp::Fuse => return Err(FacetError::EmptyResult),
-        Err(BooleanError::Empty) => return empty(),
-        Err(BooleanError::Failed(e)) => return Err(result_error(e)),
-    };
+    let (result, from) =
+        match guarded(|| golf_boolmesh::compute_boolean_with_sources(&ma, &mb, kind))? {
+            Ok(r) => r,
+            Err(BooleanError::Empty) if op == FacetOp::Fuse => return Err(FacetError::EmptyResult),
+            Err(BooleanError::Empty) => return empty(),
+            Err(BooleanError::Failed(e)) => return Err(result_error(e)),
+        };
     let points = result
         .ps
         .iter()
