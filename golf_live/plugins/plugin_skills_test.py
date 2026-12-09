@@ -113,7 +113,8 @@ class PluginSkillsTest(unittest.TestCase):
     def test_install_guidance_limits_fallback_to_pages_reachability(self):
         skill = Path(os.environ["PLUGIN_SKILLS"]) / "plugins/design-once/skills/design-once/SKILL.md"
         guidance = " ".join(skill.read_text().split())
-        self.assertIn("scripts/wheel_cache.py", guidance)
+        self.assertIn("A full release installs from PyPI with `uv tool install`", guidance)
+        self.assertNotIn("scripts/", guidance)
         self.assertIn("fallback_release", guidance)
         self.assertIn("DNS, a connection failure or a host block", guidance)
         self.assertIn("designonce.github.io", guidance)

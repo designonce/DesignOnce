@@ -126,6 +126,11 @@ def main_catalogs(oss: Path) -> dict[str, dict]:
     return dict(zip(MAIN_CATALOGS, (main_marketplace(plugin), main_codex_marketplace())))
 
 
+# Only moving channels ship the installer script. The full plugin installs from PyPI with uv, because
+# the Anthropic directory accepts programs only from Verified organizations.
+INSTALLER_SCRIPTS = Path("skills/design-once/scripts")
+
+
 def plugin_files(plugin: Path) -> list[Path]:
     """Reject links and special files before copying anything into the public repository."""
     files = []
@@ -154,6 +159,8 @@ def write_tree(
     if target.exists():
         shutil.rmtree(target)
     for path in files:
+        if channel == "full" and path.relative_to(plugin).is_relative_to(INSTALLER_SCRIPTS):
+            continue
         destination = target / path.relative_to(plugin)
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(path, destination)

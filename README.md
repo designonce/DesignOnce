@@ -137,6 +137,9 @@ golf has no telemetry, analytics or crash reporting. The kernel crates, `golf_py
 
 The live page is served on `127.0.0.1` only.
 
+The [Privacy Policy](PRIVACY.md) and [Terms of Use](TERMS.md) cover the repository, golf tools,
+plugins, and skills.
+
 ## Reporting problems
 
 Report bugs and ask for features in

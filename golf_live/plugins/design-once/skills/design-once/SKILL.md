@@ -66,16 +66,16 @@ ChatGPT Chat cannot install golf: suggest Codex or ChatGPT Work.
 
 5. When golf is missing, install the exact build in this plugin's `golf.json` without another
    question. For a working golf, ask before replacement or a channel change. Then run the `install`
-   command from the directory containing this skill's `golf.json`. Use a CPython 3.11 or newer
-   interpreter and uv. The bundled `scripts/wheel_cache.py` checks the registry's SHA-256 digest,
-   retains the original wheel for project environments and installs it. Verify `golf --version`
-   against the recorded platform build ID. Linux x86_64 requires glibc 2.34 or newer. Windows x64 is
-   also supported.
+   command from the directory containing this skill's `golf.json`; it needs uv. A full release
+   installs from PyPI with `uv tool install`. Beta and branch releases run their bundled installer
+   script with CPython 3.11 or newer: it checks the index's SHA-256 digest, retains the original
+   wheel for project environments and installs it. Verify `golf --version` against the recorded
+   platform build ID. Linux x86_64 requires glibc 2.34 or newer. Windows x64 is also supported.
 
-   If DNS, a connection failure or a host block prevents access to designonce.github.io, the
-   installer tries the moving channel's exact GitHub release. It verifies both the launcher and the
-   platform wheel. Report when this fallback runs. A reachable 404, missing version, incompatible
-   wheel, bad hash or invalid metadata stops installation.
+   If DNS, a connection failure or a host block prevents access to designonce.github.io, the beta or
+   branch installer tries the moving channel's exact GitHub release. It verifies both the launcher
+   and the platform wheel. Report when this fallback runs. A reachable 404, missing version,
+   incompatible wheel, bad hash or invalid metadata stops installation.
 
 6. If called by [golf](../golf/SKILL.md), return to its next step after installation. If called
    directly, read golf for the first-model steps. Read

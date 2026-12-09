@@ -6,7 +6,7 @@
 
 python_library(
     name = "release",
-    srcs = ["publish_moving.py", "publish_branch.py", "delete_branch_release.py", "publish_marketplace.py", "publish_pypi.py", "stage_npm.py", "check_npm.py", "publish_npm.py", "npm_version.py"],
+    srcs = ["publish_moving.py", "publish_branch.py", "delete_branch_release.py", "publish_marketplace.py", "publish_pypi.py", "package_chatgpt.py", "stage_npm.py", "check_npm.py", "publish_npm.py", "npm_version.py"],
     base_module = "",
     deps = ["oss//build/ainc/build_defs/python_wheel:simple-index-lib"],
     visibility = ["PUBLIC"],

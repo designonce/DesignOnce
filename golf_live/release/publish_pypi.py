@@ -14,13 +14,14 @@ import argparse
 import json
 import re
 import subprocess
-import time
 import urllib.error
 import urllib.request
 
 try:
+    from .package_chatgpt import artifact_name
     from .publish_moving import to_repository_root
 except ImportError:
+    from package_chatgpt import artifact_name
     from publish_moving import to_repository_root
 
 # The repository whose workflow publishes to PyPI.
@@ -92,46 +93,43 @@ def pypi_version(release_version: str) -> str:
     return re.sub(r"\.dev\d+$", "", release_version)
 
 
-def runs() -> list:
-    return json.loads(
-        subprocess.check_output(
-            ["gh", "run", "list", "--repo", REPO, "--workflow", WORKFLOW, "--limit", "5", "--json", "databaseId,url"],
-            text=True,
-        )
-    )
-
-
-def start(tag: str, commit: str, version: str) -> None:
-    before = {run["databaseId"] for run in runs()}
-    subprocess.run(
+def start(tag: str, commit: str, version: str) -> int:
+    dispatch = subprocess.run(
         [
             "gh",
-            "workflow",
-            "run",
-            WORKFLOW,
-            "--repo",
-            REPO,
-            "--ref",
-            "main",
-            "-f",
-            f"release={tag}",
-            "-f",
-            f"commit={commit}",
-            "-f",
-            f"version={version}",
+            "api",
+            f"repos/{REPO}/actions/workflows/{WORKFLOW}/dispatches",
+            "--method",
+            "POST",
+            "--header",
+            "X-GitHub-Api-Version: 2026-03-10",
+            "--input",
+            "-",
         ],
+        input=json.dumps({"ref": "main", "inputs": {"release": tag, "commit": commit, "version": version}}),
+        stdout=subprocess.PIPE,
+        text=True,
         check=True,
     )
-    for _ in range(30):
-        new = [run for run in runs() if run["databaseId"] not in before]
-        if new:
-            print(f"started {new[0]['url']}")
-            subprocess.run(
-                ["gh", "run", "watch", str(new[0]["databaseId"]), "--repo", REPO, "--exit-status"], check=True
-            )
-            return
-        time.sleep(2)
-    raise SystemExit(f"the {WORKFLOW} run did not appear; look at the repository's Actions page")
+    run = json.loads(dispatch.stdout)
+    run_id = run["workflow_run_id"]
+    print(f"started {run['html_url']}", flush=True)
+    subprocess.run(["gh", "run", "watch", str(run_id), "--repo", REPO, "--exit-status"], check=True)
+    return run_id
+
+
+def chatgpt_zip_url(run_id: int, version: str) -> str | None:
+    name = artifact_name(version)
+    try:
+        response = subprocess.check_output(
+            ["gh", "api", f"repos/{REPO}/actions/runs/{run_id}/artifacts?name={name}"], text=True
+        )
+    except subprocess.CalledProcessError:
+        return None
+    for artifact in json.loads(response)["artifacts"]:
+        if artifact["name"] == name and not artifact["expired"]:
+            return f"https://github.com/{REPO}/actions/runs/{run_id}/artifacts/{artifact['id']}"
+    return None
 
 
 def main() -> None:
@@ -144,8 +142,12 @@ def main() -> None:
     version = args.version or pypi_version(index["version"])
     check(version)
     print(f"releasing {PROJECT} {version} to PyPI from {args.release} (commit {index['commit'][:12]})")
-    start(args.release, index["commit"], version)
+    run_id = start(args.release, index["commit"], version)
     print(f"https://pypi.org/project/{PROJECT}/{version}/")
+    if url := chatgpt_zip_url(run_id, version):
+        print(f"Download the ChatGPT plugin ZIP: {url}")
+    else:
+        print(f"No ChatGPT ZIP link returned. Check https://github.com/{REPO}/actions/runs/{run_id}")
 
 
 if __name__ == "__main__":

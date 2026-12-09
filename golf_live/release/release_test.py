@@ -8,11 +8,13 @@ import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
+from zipfile import ZipFile
 
 import io
 import json
 import tempfile
 
+import package_chatgpt
 import publish_branch
 import publish_marketplace
 import publish_moving
@@ -42,6 +44,8 @@ def make_oss(oss: Path) -> Path:
     )
     (plugin / "skills" / "design-once").mkdir(parents=True)
     (plugin / "skills" / "design-once" / "SKILL.md").write_text("skill")
+    (plugin / "skills" / "design-once" / "scripts").mkdir()
+    (plugin / "skills" / "design-once" / "scripts" / "wheel_cache.py").write_text("installer")
     (plugin / "README.md").write_text("plugin readme")
     (plugin / ".claude-plugin" / "plugin.json").write_text(
         json.dumps(
@@ -320,6 +324,7 @@ class ReleaseTest(unittest.TestCase):
             self.assertEqual(golf["version"], manifest["version"])
             self.assertEqual(golf["build_id"], builds)
             self.assertEqual(golf["channel"], "beta")
+            self.assertTrue((clone / "plugins/design-once/skills/design-once/scripts/wheel_cache.py").is_file())
             self.assertEqual(golf["protocol"], "7")
             self.assertEqual(golf["commit"], commit)
             self.assertEqual(
@@ -376,7 +381,8 @@ class ReleaseTest(unittest.TestCase):
             self.assertEqual(branch_golf["protocol"], "7")
             publish_marketplace.write_tree(oss, clone, "full", "0.2.0", builds, commit, npm_published=True)
             full_golf = json.loads((clone / "plugins/design-once/skills/design-once/golf.json").read_text())
-            self.assertEqual(full_golf["install"], "python scripts/wheel_cache.py 0.2.0 --install")
+            self.assertEqual(full_golf["install"], "uv tool install --force 'design-once==0.2.0'")
+            self.assertFalse((clone / "plugins/design-once/skills/design-once/scripts").exists())
             self.assertNotIn("fallback_release", full_golf)
             self.assertEqual(full_golf["channel"], "full")
             # Each channel's branch lists only its own plugin; the default branch lists both.
@@ -564,6 +570,107 @@ class ReleaseTest(unittest.TestCase):
         for version in ["0.1.0rc1", "0.1.0.dev20261126000000", "0.1.0-rc.1"]:
             with self.assertRaisesRegex(SystemExit, "not a final version"):
                 publish_pypi.check(version, self.pypi_fetch([]))
+
+    def test_pypi_watches_the_dispatched_run_and_links_its_zip(self):
+        version = "0.2.0"
+        repo = publish_pypi.REPO
+        run = {"workflow_run_id": 12, "html_url": f"https://github.com/{repo}/actions/runs/12"}
+        dispatch = subprocess.CompletedProcess([], 0, stdout=json.dumps(run))
+        artifact = {"id": 34, "name": "design-once-chatgpt-0.2.0.zip", "expired": False}
+        with (
+            patch.object(subprocess, "run", side_effect=[dispatch, subprocess.CompletedProcess([], 0)]) as gh,
+            patch.object(subprocess, "check_output", return_value=json.dumps({"artifacts": [artifact]})) as api,
+        ):
+            self.assertEqual(publish_pypi.start("v0.2.0.dev1", "a" * 40, version), 12)
+            self.assertEqual(
+                json.loads(gh.call_args_list[0].kwargs["input"]),
+                {"ref": "main", "inputs": {"release": "v0.2.0.dev1", "commit": "a" * 40, "version": version}},
+            )
+            self.assertEqual(gh.call_args.args[0], ["gh", "run", "watch", "12", "--repo", repo, "--exit-status"])
+            self.assertEqual(publish_pypi.chatgpt_zip_url(12, version), f"{run['html_url']}/artifacts/34")
+            api.assert_called_once_with(
+                ["gh", "api", f"repos/{repo}/actions/runs/12/artifacts?name={artifact['name']}"], text=True
+            )
+
+        with patch.object(subprocess, "check_output", return_value='{"artifacts": []}'):
+            self.assertIsNone(publish_pypi.chatgpt_zip_url(12, version))
+
+    def test_chatgpt_package_keeps_the_full_release_skills_and_omits_marketplace_metadata(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            oss, stage, dist = root / "oss", root / "stage", root / "dist"
+            source = make_oss(oss)
+            (source / "assets").mkdir()
+            (source / "assets/icon.png").write_bytes(b"test icon")
+            publish_marketplace.write_tree(oss, stage, "full", "0.2.0", {"linux": "id"}, "a" * 40)
+            plugin = stage / "plugins/design-once"
+            output = package_chatgpt.package(plugin, dist)
+            self.assertEqual(output.name, "design-once-chatgpt-0.2.0.zip")
+            with ZipFile(output) as archive:
+                self.assertIsNone(archive.testzip())
+                self.assertCountEqual(
+                    archive.namelist(),
+                    [
+                        "plugin.json",
+                        "assets/icon.png",
+                        "skills/design-once/SKILL.md",
+                        "skills/design-once/golf.json",
+                        "LICENSE-MIT",
+                        "LICENSE-APACHE",
+                    ],
+                )
+                self.assertEqual(archive.read("LICENSE-MIT"), b"mit")
+                self.assertEqual(archive.read("LICENSE-APACHE"), b"apache")
+                manifest = json.loads(archive.read("plugin.json"))
+                self.assertEqual(manifest["$schema"], package_chatgpt.SCHEMA)
+                self.assertEqual((manifest["name"], manifest["version"]), ("design-once", "0.2.0"))
+                interface = manifest["extensions"]["com.openai"]["interface"]
+                self.assertEqual(interface["category"], "Productivity")
+                self.assertEqual(
+                    interface["privacyPolicyURL"], "https://github.com/designonce/DesignOnce/blob/main/PRIVACY.md"
+                )
+                self.assertEqual(
+                    interface["termsOfServiceURL"], "https://github.com/designonce/DesignOnce/blob/main/TERMS.md"
+                )
+                self.assertEqual(archive.read(interface["logo"].removeprefix("./")), b"test icon")
+                self.assertEqual(interface["logo"], interface["composerIcon"])
+                golf = archive.read("skills/design-once/golf.json")
+                self.assertEqual(golf, (plugin / "skills/design-once/golf.json").read_bytes())
+                self.assertEqual(json.loads(golf)["build_id"], {"linux": "id"})
+
+            output = package_chatgpt.package(plugin, dist, terms_of_service_url="https://example.com/terms")
+            with ZipFile(output) as archive:
+                interface = json.loads(archive.read("plugin.json"))["extensions"]["com.openai"]["interface"]
+                self.assertEqual(interface["termsOfServiceURL"], "https://example.com/terms")
+                self.assertEqual(interface["privacyPolicyURL"], package_chatgpt.PRIVACY_POLICY_URL)
+
+            with self.assertRaisesRegex(ValueError, "https|HTTPS"):
+                package_chatgpt.package(plugin, dist, privacy_policy_url="http://example.com/privacy")
+            for change in ({"channel": "beta"}, {"version": "0.2.1"}):
+                (plugin / "skills/design-once/golf.json").write_text(json.dumps({**json.loads(golf), **change}))
+                with self.assertRaisesRegex(ValueError, "match the full release version"):
+                    package_chatgpt.package(plugin, dist)
+            (plugin / ".codex-plugin/plugin.json").write_text(
+                json.dumps({"name": "design-once-beta", "version": "0.2.0-dev.20261127000000"})
+            )
+            with self.assertRaisesRegex(ValueError, "final design-once plugin"):
+                package_chatgpt.package(plugin, dist)
+
+    def test_chatgpt_package_uses_the_claude_icon_in_a_script_free_full_release(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            oss, stage, dist = root / "oss", root / "stage", root / "dist"
+            source = make_oss(oss)
+            (source / ".claude-plugin/icon.png").write_bytes(b"directory icon")
+            publish_marketplace.write_tree(oss, stage, "full", "0.2.0", {"linux": "id"}, "a" * 40)
+            plugin = stage / "plugins/design-once"
+            self.assertFalse((plugin / "assets").exists())
+            with ZipFile(package_chatgpt.package(plugin, dist)) as archive:
+                self.assertEqual(archive.read("assets/icon.png"), b"directory icon")
+                self.assertNotIn(".claude-plugin/icon.png", archive.namelist())
+                self.assertNotIn("skills/design-once/scripts/wheel_cache.py", archive.namelist())
+                golf = json.loads(archive.read("skills/design-once/golf.json"))
+                self.assertEqual(golf["install"], "uv tool install --force 'design-once==0.2.0'")
 
     def test_pypi_complete_files_refuse_reuse(self):
         names = publish_pypi.expected_wheels("0.1.0")

@@ -123,9 +123,10 @@ def wait_for_pages(
 
 def plugin_install_command(index_base, channel, version):
     """Run from the installed plugin's design-once skill directory."""
-    command = f"python scripts/wheel_cache.py {version} --install"
     if channel == "full":
-        return command
+        _version_key(version)
+        return f"uv tool install --force 'design-once=={version}'"
+    command = f"python scripts/wheel_cache.py {version} --install"
     if not CHANNEL.fullmatch(channel):
         raise ValueError(f"invalid channel: {channel}")
     _version_key(version)
