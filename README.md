@@ -109,3 +109,8 @@ Claude Code or `designonce/DesignOnce@plugin/branch-<name>` in Codex, and instal
 `designonce/DesignOnce` when you leave the branch.
 
 [Agent instructions](AGENTS.md)
+
+The project-wide [Privacy Policy] and [Terms of Use] apply to all Design Once plugins and skills.
+
+[privacy policy]: https://github.com/designonce/DesignOnce/blob/main/PRIVACY.md
+[terms of use]: https://github.com/designonce/DesignOnce/blob/main/TERMS.md

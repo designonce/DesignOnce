@@ -10,13 +10,14 @@ chat. Neither URL contains a token. Never give a loopback URL to a remote user. 
 when the user asks for history, simulation or selection. Read
 [live commands](../reference/live-commands.md) for status, messages, replies and recovery.
 
-After the page server starts, `golf live open` installs or checks the Stop hook in the Claude Code
-start folder's `.claude/settings.local.json`, scoped to this golf project. Read `hook_setup` for the
-result, tell the user in one line if installed, and remove it on request with
-`golf live hook --remove`. `golf live check` or `golf live status` reports hook health. The hook may
-wait after a turn for a page event, but **do not promise page replies** until `golf live status`
-reports `agent.confirmed: true`. Otherwise ask for replies in chat. In Claude Code print or SDK
-mode, read `golf live status` or chat rather than waiting for page events. Remote Claude Code
+After the page server starts, `golf live open` installs or checks the Stop and `UserPromptSubmit`
+hooks in the Claude Code start folder's `.claude/settings.local.json`, scoped to this golf project.
+Read `hook_setup` for the result, tell the user in one line if installed, and remove it on request
+with `golf live hook --remove`. The `UserPromptSubmit` hook adds a changed format 2 selection to the
+next prompt. `golf live check` or `golf live status` reports hook health. The Stop hook may wait
+after a turn for a page event, but **do not promise page replies** until `golf live status` reports
+`agent.confirmed: true`. Otherwise ask for replies in chat. In Claude Code print or SDK mode, read
+`golf live status` or chat rather than waiting for page events. Remote Claude Code
 (`CLAUDE_CODE_REMOTE`) cannot use the Stop hook for page events; use chat and `golf render` images
 if the page cannot be opened.
 

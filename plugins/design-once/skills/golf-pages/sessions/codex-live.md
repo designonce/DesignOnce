@@ -19,7 +19,7 @@ permitted origin. `python3 -m http.server` alone has **no** feed or agent wake r
 
 Ask and answer in chat unless `golf live status` confirms `agent.confirmed == true` for local page
 questions/wake. A custom page's comments do not automatically wake Codex. For a local geometry
-selection, use the verified live event route and
-[golf-cad's live commands](../../golf-cad/reference/live-commands.md); if unavailable, request a
-description in chat. Check the current version and IDs before changing a model. Offline review/spin
-starters are [optional](../reference/offline-review-spin.md), not the default for a composed page.
+selection, run `golf live selection` when the user refers to the page or its geometry. If it gives
+no current record, request a description in chat. Check the current version and IDs before changing
+a model. Offline review/spin starters are [optional](../reference/offline-review-spin.md), not the
+default for a composed page.

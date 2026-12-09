@@ -20,6 +20,10 @@ and run its analysis. A connected Site receives saved geometry, report summaries
 overlays without another deployment. Open the deployed page and verify the result before reporting
 it as visible.
 
+When the user refers to the Site page or its geometry, run `golf live selection`. It reads the
+format 2 record through `golf live site-connect`. A static snapshot has only Copy selection, so ask
+the user to paste it in chat.
+
 For static viewing, run `golf site init . --snapshot` and deploy. For each later snapshot, run
 `golf site snapshot .` and deploy again. Individual static assets must fit the Site's 25 MiB limit.
 Use the Worker connection for larger geometry. Tell the user when they are viewing a snapshot. Keep

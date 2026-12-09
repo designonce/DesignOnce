@@ -22,6 +22,13 @@ answers in chat. See [golf-pages](../../golf-pages/SKILL.md) for page compositio
 - `golf live status` also gives `last_displayed_models`: each model entry the user's stage or full
   page shows, with its fingerprint, as `golf build` reports it. A matching fingerprint confirms the
   user sees that build. `null` means the user has not opened a page yet; renders do not need one.
+- `golf live selection` prints the latest format 2 selection as `{ "golf_selection": ... }`. Run it
+  when the user refers to the live page or its geometry. It reads a connected Site through
+  `golf live site-connect`. It prints null when there is no selection. A stale generation prints
+  null with `stale: true`.
+- `golf live hook --prompt` is the Claude Code `UserPromptSubmit` hook command. It reads hook JSON
+  from standard input. It adds a changed page selection to the prompt context. Do not run it in
+  normal agent work. `golf live hook --install` and `--remove` manage both this hook and Stop.
 - `golf live open` starts command routes, then the page. Its reply includes `stage_url` (default
   `url`), `full_page_url` (`--full` selects this as `url`), `browser_reachable`, `profile`,
   `hook_setup` when applicable, `command_routes`, `page_access`, `wake` and `next`. The local

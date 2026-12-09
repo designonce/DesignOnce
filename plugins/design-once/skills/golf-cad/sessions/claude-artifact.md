@@ -77,13 +77,14 @@ first and offer `golf setup diagnose` or another working page route.
 
 - Use a selection only for a message about the page or geometry. Claude Code tools read it with
   `ArtifactData {action:"get", url, collection:"golf_context", doc_id:"selection"}`; Claude chat
-  uses `mcp__claude-artifacts__db_get {slug, path:"golf_context/selection"}`. If the message
-  includes a selection, use that instead. A refused read looks like a missing document. Check
-  generation, artifact and fingerprint against the catalog. State occurrence path and entity IDs
-  before editing; for stale, omitted or unsupported picks ask for a fresh selection. Inspect with
-  `golf inspect --model build/stand base --id 'Face(3v1)'`. If sharing fails, ask for a new pick or
-  a description in chat. A page without selection support needs one structural republish with all
-  capabilities, not a republish for every selection.
+  uses `mcp__claude-artifacts__db_get {slug, path:"golf_context/selection"}`. The document holds
+  `{ golf_selection: <format 2 record> }`. Read `golf_selection` to get the groups of faces and
+  references. If the message includes a selection, use that instead. A refused read looks like a
+  missing document. Check generation, artifact and fingerprint against the catalog. State occurrence
+  path and entity IDs before editing; for stale, omitted or unsupported picks ask for a fresh
+  selection. Inspect with `golf inspect --model build/stand base --id 'Face(3v1)'`. If sharing
+  fails, ask for a new pick or a description in chat. A page without selection support needs one
+  structural republish with all capabilities, not a republish for every selection.
 - Everyone with access to a shared page sees the whole run and posts. For chat updates to an
   approved shared artifact, pass its actual audience as `shared_live` where accepted. On refusal,
   stop; do not lower the audience or bypass it. Signed-out visitors see saved state from the last
