@@ -1,0 +1,5 @@
+/build/
+/.venv/
+/.golf/
+__pycache__/
+.pytest_cache/

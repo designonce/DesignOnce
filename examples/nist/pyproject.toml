@@ -1,0 +1,29 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+[project]
+dependencies = ["design-once==0.3.2"]
+description = "Parts from NIST's test cases and design model repository, modelled in golf"
+name = "nist-examples"
+requires-python = ">=3.11"
+version = "0.1.0"
+
+[build-system]
+build-backend = "hatchling.build"
+requires = ["hatchling"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/nist"]
+
+[tool.golf]
+default = "nist.ctc_04:build"
+reports = "build/reports"
+schema = 1
+src = "src"
+
+[tool.golf.models]
+"nist.allied_part03:build" = "build/allied_part03"
+"nist.allied_part11:build" = "build/allied_part11"
+"nist.ctc_01:build" = "build/ctc_01"
+"nist.ctc_04:build" = "build/ctc_04"
+"nist.spectrometer_flange:build" = "build/spectrometer_flange"

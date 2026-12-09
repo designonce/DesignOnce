@@ -1,0 +1,23 @@
+version = 1
+revision = 5
+requires-python = ">=3.11"
+
+[[package]]
+name = "design-once"
+version = "0.3.2"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/6a/89/4c49c208179605651a0f0559f091040d0ccf7ed1f8a76d2035e6a3ca3716/design_once-0.3.2-cp311-abi3-manylinux_2_34_x86_64.whl", hash = "sha256:adbb0f23c45b24013811b60ddc173d118d6969747b62a3226d6900be5335deac", size = 28341146, upload-time = "2026-12-09T02:45:24.4Z" },
+    { url = "https://files.pythonhosted.org/packages/f8/ca/cb5fdc9762414c1343544af952f088ef41ebf94fbfaaee3d2632d31d9bc7/design_once-0.3.2-cp311-abi3-win_amd64.whl", hash = "sha256:bed4c7016e28779df32e739c947971ac6b53de240ce63536a865970eb6d83909", size = 25697316, upload-time = "2026-12-09T02:45:27.945Z" },
+]
+
+[[package]]
+name = "nist-examples"
+version = "0.1.0"
+source = { editable = "." }
+dependencies = [
+    { name = "design-once" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "design-once", specifier = "==0.3.2" }]
