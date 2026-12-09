@@ -95,7 +95,7 @@ class BundleTest(unittest.TestCase):
         self.model.write_bytes(base64.b64encode(self.transfer))
         self.descriptor = {
             "schema": 2,
-            "transfer_version": 14,
+            "transfer_version": 15,
             "model": {
                 "path": path,
                 "fingerprint": FINGERPRINT,
@@ -229,7 +229,7 @@ class BundleTest(unittest.TestCase):
                 (self.bundle / name).write_bytes(name.encode())
 
     def test_bundle_refuses_an_older_transfer_version(self):
-        for old in [8, 11, 12, 13]:
+        for old in [8, 12, 13, 14]:
             with self.subTest(old=old):
                 self.descriptor["transfer_version"] = old
                 with self.assertRaisesRegex(ValueError, "transfer version"):
@@ -327,7 +327,7 @@ class PreparationTest(unittest.TestCase):
             json.dumps(
                 {
                     "schema": 2,
-                    "transfer_version": 14,
+                    "transfer_version": 15,
                     "wasm": getattr(self, "wasm", "both"),
                     "runtime": getattr(self, "runtime", {"mode": "bundled"}),
                     "model": {

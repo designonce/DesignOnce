@@ -87,14 +87,14 @@ pub fn canonical_rotation<const N: usize>(components: [f64; N]) -> [f64; N] {
 /// `placement` with its rotation as [`canonical_rotation2`] gives it, where the translation is
 /// finite and glam's `is_normalized` allowance accepts the rotation; `None` otherwise. The 2D form
 /// of [`canonical_rigid`].
-pub fn canonical_rigid2(mut placement: Isometry2) -> Option<Isometry2> {
+pub(crate) fn canonical_rigid2(mut placement: Isometry2) -> Option<Isometry2> {
     placement.rotation = canonical_rotation2(placement.rotation)?;
     placement.translation.is_finite().then_some(placement)
 }
 
 /// `rotation` with its cosine and sine as [`canonical_rotation`] gives them, where glam's
 /// `is_normalized` allowance accepts it; `None` otherwise.
-pub fn canonical_rotation2(rotation: Rotation2) -> Option<Rotation2> {
+pub(crate) fn canonical_rotation2(rotation: Rotation2) -> Option<Rotation2> {
     rotation.is_normalized().then(|| {
         let [cos, sin] = canonical_rotation([rotation.cos(), rotation.sin()]);
         Rotation2::from_cos_sin_unchecked(cos, sin)

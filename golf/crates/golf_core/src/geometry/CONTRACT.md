@@ -941,7 +941,9 @@ parameter-space values and refreshes their boundary bindings.
 
 - Geometry built on other geometry is one deeper than its parts (`Depth`), and refused past
   `MAX_DEPTH`: mapped curves, lofts, revolutions and extrusions check when built, and a placed
-  geometry is as deep as its geometry.
+  geometry is as deep as its geometry. A curve on a surface given its depth
+  (`SpaceCurve::on_surface_at_depth`) is refused past `MAX_DEPTH`, and refused as `ShallowDepth`
+  where the depth is not more than the surface's.
 
 - `collapsed(tolerance, v_range)` turns a cone steep enough over the range into a cylinder.
 
@@ -1123,6 +1125,8 @@ parameter-space values and refreshes their boundary bindings.
   not cross. `loop_crossings` gives each such place: `LoopCrossing::At` the point where two cross,
   and `LoopCrossing::Along` 17 points evenly along the stretch where two run along each other, end
   to end.
+
+- `centre` is `None`, and a face's `centre` a `NoArea` error, where the area is zero.
 
 - `area`, `centre` and `measure` are integrated round the boundary (Green's theorem). A gap along
   `v` between the end of a pcurve and the start of the next in its loop is closed by a line, so the

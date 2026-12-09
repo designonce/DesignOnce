@@ -35,6 +35,7 @@ use crate::network::NetStage;
 use crate::network::NetworkLayout;
 use crate::spec::ActionSpec;
 use crate::spec::ChangeClass;
+use crate::spec::ComponentSpec;
 use crate::spec::Direction;
 use crate::spec::Expr;
 use crate::spec::ModelSpec;
@@ -79,10 +80,11 @@ pub enum VarKind {
     ElementPower,
     /// A friction element's slip flag (`.slip`): 1 while it slips, 0 while it sticks.
     ElementSlip,
-    /// A friction element's presliding displacement (`.z`).
+    /// A friction element's presliding displacement (`.z`), in m or rad, or the unit of its terms'
+    /// ratio times position.
     ElementState,
-    /// A stop element's distance past its nearer limit (`.penetration`), in m or rad; 0 between
-    /// the limits.
+    /// A stop element's distance past its nearer limit (`.penetration`), in m or rad, or the unit
+    /// of its terms' ratio times position; 0 between the limits.
     Penetration,
 }
 
@@ -361,6 +363,58 @@ fn check_setting(
     }
 }
 
+/// Checks that component paths are unique and that each parent is a listed component.
+fn check_component_paths(components: &[ComponentSpec]) -> Result<()> {
+    let origin = |c: &ComponentSpec| Origin {
+        component: Some(c.path.clone()),
+        source: c.source.clone(),
+    };
+    let mut first = HashMap::new();
+    for c in components {
+        if let Some(earlier) = first.insert(c.path.as_str(), c) {
+            return Err(Error::from(DuplicateDetails {
+                id: c.path.clone(),
+                first: origin(earlier),
+                second: origin(c),
+            }));
+        }
+    }
+    components.iter().enumerate().try_for_each(|(i, c)| {
+        match c.parent.as_deref().filter(|p| !first.contains_key(p)) {
+            Some(parent) => Err(Error::from(UnknownDetails {
+                variable: c.path.clone(),
+                path: format!("components[{i}].parent"),
+                origin: origin(c),
+                kind: "component",
+                id: parent.to_string(),
+            })),
+            None => Ok(()),
+        }
+    })
+}
+
+/// Checks that each port's variable exists.
+fn check_ports(components: &[ComponentSpec], names: &Names) -> Result<()> {
+    components.iter().enumerate().try_for_each(|(i, c)| {
+        c.ports
+            .iter()
+            .enumerate()
+            .try_for_each(|(j, port)| match names.find(&port.var) {
+                Some(_) => Ok(()),
+                None => Err(Error::from(UnknownDetails {
+                    variable: c.path.clone(),
+                    path: format!("components[{i}].ports[{j}].var"),
+                    origin: Origin {
+                        component: Some(c.path.clone()),
+                        source: c.source.clone(),
+                    },
+                    kind: "variable",
+                    id: port.var.clone(),
+                })),
+            })
+    })
+}
+
 fn validate_settings(s: &Settings) -> Result<()> {
     check_setting("timestep", s.timestep, s.timestep > 0., "positive")?;
     check_setting(
@@ -534,10 +588,11 @@ impl Model {
     ///
     /// - [`Error::Schema`] when [`spec.schema`](ModelSpec::schema) is not [`SCHEMA`].
     /// - [`Error::Setting`] when a [`Settings`] value is out of range.
-    /// - [`Error::Duplicate`] when two definitions have the same id.
+    /// - [`Error::Duplicate`] when two definitions have the same id, or two components the same
+    ///   path.
     /// - [`Error::Unit`] when a unit's text cannot be read.
-    /// - [`Error::Unknown`] when an item refers to a variable, clock, table or node that does not
-    ///   exist.
+    /// - [`Error::Unknown`] when an item refers to a variable, clock, table, node or component
+    ///   that does not exist, such as a port's variable or a component's parent.
     /// - [`Error::DeclaredUnit`], [`Error::ExprUnits`] or [`Error::Expression`] when an
     ///   expression has the wrong dimension or another problem.
     /// - [`Error::AlgebraicLoop`] when signals depend on each other in a cycle.
@@ -551,6 +606,7 @@ impl Model {
             });
         }
         validate_settings(&spec.settings)?;
+        check_component_paths(&spec.components)?;
         let component_sources = spec
             .components
             .iter()
@@ -1414,9 +1470,8 @@ impl Model {
                 })
             })
             .transpose()?;
-        spec.bodies.iter().enumerate().try_for_each(|(i, b)| {
-            find_var(&b.coordinate, &format!("bodies[{i}].coordinate")).map(|_| ())
-        })?;
+
+        check_ports(&spec.components, &names)?;
 
         let digests = crate::metadata::digests(&spec)?;
         let mut model = Model {

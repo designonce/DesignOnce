@@ -11,7 +11,9 @@ use golf_spaces::Coords;
 use golf_spaces::Vector3;
 use golf_spaces::rounding;
 
+use crate::InvalidInput;
 use crate::SurfacingError;
+use crate::UnsupportedInput;
 
 /// The most times the intervals are halved before the frame is `FrameUnsettled`.
 const MAX_REFINEMENTS: usize = 24;
@@ -129,9 +131,7 @@ pub fn rotation_minimizing_frame(
         && options.max_intervals > 0
         && initial_x.is_finite())
     {
-        return Err(SurfacingError::Invalid(
-            "finite positive frame radius, tolerance and interval limit are required",
-        ));
+        return Err(SurfacingError::Invalid(InvalidInput::FrameOptions));
     }
     let breaks = path.geometry.derivative_breaks();
     if breaks.iter().any(|(_, continuity)| *continuity < 2) {
@@ -141,7 +141,7 @@ pub fn rotation_minimizing_frame(
         let span = path.geometry.span();
         span > period || rounding::is_whole_period(0., span, period)
     }) {
-        return Err(SurfacingError::Unsupported("closed-path frame transport"));
+        return Err(SurfacingError::Unsupported(UnsupportedInput::ClosedPath));
     }
     let speed_bounds = match path.as_geometry() {
         Curve::Nurbs(n) => n
@@ -177,7 +177,7 @@ pub fn rotation_minimizing_frame(
     let mut first = node_at(Umm(0.))?;
     let last = node_at(Umm(path.geometry.span()))?;
     if first.point == last.point {
-        return Err(SurfacingError::Unsupported("closed-path frame transport"));
+        return Err(SurfacingError::Unsupported(UnsupportedInput::ClosedPath));
     }
     let initial_x = path.isometry.rotation().inverse()
         * initial_x
@@ -337,7 +337,7 @@ mod tests {
         };
         assert!(matches!(
             frame(period * (1. - 0.5e-12), Rotation3::IDENTITY),
-            Err(SurfacingError::Unsupported("closed-path frame transport"))
+            Err(SurfacingError::Unsupported(UnsupportedInput::ClosedPath))
         ));
         assert!(frame(period * (1. - 2e-12), Rotation3::IDENTITY).is_ok());
         let scaled = |delta| Rotation3::from_xyzw(0., 0., 0., 1. + delta);

@@ -126,7 +126,7 @@ fn a_box_top_split_along_its_diagonal_is_two_triangles_whose_areas_add_up() {
         top,
         &[line(Point3::new(0., 0., 2.), Point3::new(2., 2., 2.))],
     );
-    assert_eq!(part.validate_solid(), vec![]);
+    assert_eq!(part.validate(), vec![]);
     assert_eq!(part.bodies().count(), 1);
     assert_eq!(part.faces().count(), 7);
     let triangles = pieces(&record);
@@ -161,7 +161,7 @@ fn two_diagonals_that_cross_split_a_box_top_into_four_triangles() {
             line(Point3::new(2., 0., 2.), Point3::new(0., 2., 2.)),
         ],
     );
-    assert_eq!(part.validate_solid(), vec![]);
+    assert_eq!(part.validate(), vec![]);
     let triangles = pieces(&record);
     assert_eq!(triangles.len(), 4);
     for &t in triangles {
@@ -179,7 +179,7 @@ fn a_line_across_a_box_top_splits_two_of_its_edges() {
         top,
         &[line(Point3::new(0.5, -1., 2.), Point3::new(0.5, 3., 2.))],
     );
-    assert_eq!(part.validate_solid(), vec![]);
+    assert_eq!(part.validate(), vec![]);
     assert_eq!(part.edges().count(), 12 + 2 + 1);
     let areas = pieces(&record)
         .iter()
@@ -197,7 +197,7 @@ fn a_circle_inside_a_face_gives_a_disc_and_a_face_with_a_hole() {
     let (mut part, _) = golf_ops::cuboid(2., 2., 2.).expect("a box");
     let top = face_at(&part, 2.);
     let record = split(&mut part, top, &[circle(Point3::new(1., 1., 2.), 0.5)]);
-    assert_eq!(part.validate_solid(), vec![]);
+    assert_eq!(part.validate(), vec![]);
     let mut loops = pieces(&record)
         .iter()
         .map(|&f| part.face(f).expect("a piece").loops().len())
@@ -217,7 +217,7 @@ fn a_cylinder_side_splits_along_a_circle_across_its_seam() {
     let (mut part, _) = golf_ops::cylinder(1., 2.).expect("a cylinder");
     let side = side_of(&part);
     let record = split(&mut part, side, &[circle(Point3::new(0., 0., 1.), 1.)]);
-    assert_eq!(part.validate_solid(), vec![]);
+    assert_eq!(part.validate(), vec![]);
     assert_eq!(part.bodies().count(), 1);
     let bands = pieces(&record);
     assert_eq!(bands.len(), 2);
@@ -394,7 +394,7 @@ fn a_face_no_cut_reaches_is_named_with_itself() {
         .collect::<Result<Vec<_>, _>>()
         .expect("the curves lie on the faces' surfaces");
     let record = split_faces(&mut part, &cuts, TOLERANCE).expect("the top splits");
-    assert_eq!(part.validate_solid(), vec![]);
+    assert_eq!(part.validate(), vec![]);
     assert_eq!(part.faces().count(), 13);
     let named = |face: FaceKey| {
         record
@@ -439,7 +439,7 @@ fn a_piece_split_again_keeps_the_first_cut() {
         left,
         &[line(Point3::new(0.5, -1., 2.), Point3::new(0.5, 3., 2.))],
     );
-    assert_eq!(part.validate_solid(), vec![]);
+    assert_eq!(part.validate(), vec![]);
     assert_eq!(part.faces().count(), 8);
     assert!(has_edge(
         &part,
@@ -468,7 +468,7 @@ fn a_cut_that_ends_on_an_earlier_cut_keeps_both() {
         left,
         &[line(Point3::new(-1., 1., 2.), Point3::new(1., 1., 2.))],
     );
-    assert_eq!(part.validate_solid(), vec![]);
+    assert_eq!(part.validate(), vec![]);
     assert_eq!(part.faces().count(), 8);
     // The first cut is split where the second ends on it.
     assert!(has_edge(
@@ -523,7 +523,7 @@ fn a_face_of_either_of_two_placed_bodies_splits_in_the_part_coordinates() {
             top,
             &[line(Point3::new(x, -1., 2.), Point3::new(x, 3., 2.))],
         );
-        assert_eq!(part.validate_solid(), vec![]);
+        assert_eq!(part.validate(), vec![]);
         assert_eq!(part.bodies().count(), 2);
         assert_eq!(part.faces().count(), faces);
         let pieces = pieces(&record);
@@ -606,7 +606,7 @@ fn the_default_tolerance_splits_as_the_base_tolerance_does_on_a_small_part() {
     let mut split = fork(&part);
     let record =
         split_faces(&mut split, &[cut], golf_spaces::Tolerance::Default).expect("the face splits");
-    assert_eq!(split.validate_solid(), vec![]);
+    assert_eq!(split.validate(), vec![]);
     let pieces = pieces(&record);
     assert_eq!(pieces.len(), 2);
     for &piece in pieces {

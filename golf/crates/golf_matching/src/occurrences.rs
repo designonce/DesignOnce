@@ -553,7 +553,7 @@ impl<'a> OccurrenceMatcher<'a> {
             .classify_at(
                 &golf_ops::PartMatcher::new(target),
                 pose,
-                self.options.pair.tolerance,
+                self.options.pair.position_slack,
             )
             .ok();
         if alignment.is_some() {
@@ -938,5 +938,5 @@ pub(crate) fn consistent(alignment: &Alignment, baseline: &Alignment) -> bool {
             .coverage
             .iter()
             .zip(&baseline.coverage)
-            .all(|(a, b)| a.edges[0] >= b.edges[0] && a.faces[0] >= b.faces[0])
+            .all(|(a, b)| a.edges.matched >= b.edges.matched && a.faces.matched >= b.faces.matched)
 }

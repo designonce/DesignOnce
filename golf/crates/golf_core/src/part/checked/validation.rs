@@ -26,10 +26,6 @@ impl Part {
     pub fn validate(&self) -> Vec<Issue> {
         self.validate_bodies().0
     }
-    /// The same as [`Self::validate`]: every body is closed.
-    pub fn validate_solid(&self) -> Vec<Issue> {
-        self.validate_bodies().0
-    }
     /// The issues [`Self::validate`] finds, and a [`ValidationWarning`] for each shell orientation
     /// or containment check it could not decide.
     pub fn validate_with_warnings(&self) -> (Vec<Issue>, Vec<ValidationWarning>) {

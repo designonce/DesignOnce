@@ -270,7 +270,7 @@ fn an_open_mesh_has_edges_used_once_round_its_hole() {
         .collect::<Vec<_>>();
     assert_eq!(rim.len(), 4);
     assert_eq!((part.bodies().count(), part.sheets().count()), (0, 1));
-    assert_eq!(part.validate_solid(), vec![]);
+    assert_eq!(part.validate(), vec![]);
     assert_eq!(part.validate(), vec![]);
 }
 

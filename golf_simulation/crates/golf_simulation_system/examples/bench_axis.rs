@@ -289,7 +289,7 @@ fn spec() -> Value {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let model = Arc::new(Model::from_json(&spec().to_string())?);
-    let mut run = Run::new(model.clone())?;
+    let mut run = Run::new(model.clone());
     let start = Instant::now();
     let progress = run.advance(SECONDS, &AtomicBool::new(false))?;
     let elapsed = start.elapsed().as_secs_f64();

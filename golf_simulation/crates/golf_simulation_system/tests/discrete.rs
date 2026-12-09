@@ -12,7 +12,7 @@ use serde_json::json;
 
 fn run(spec: Value) -> Run {
     let model = Model::from_json(&spec.to_string()).expect("the spec is valid");
-    Run::new(Arc::new(model)).expect("the run starts")
+    Run::new(Arc::new(model))
 }
 
 fn sampled_time() -> Run {

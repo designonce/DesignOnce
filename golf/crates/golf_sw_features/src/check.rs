@@ -78,10 +78,10 @@ pub struct Checks {
     pub sketch_lines_checked: usize,
     /// Checked lines whose length a line edge of the partition has.
     pub sketch_lines_on_edges: usize,
-    /// Arcs of the sketches counted while the partition has line edges.
+    /// Arcs of the sketches.
     pub sketch_arcs: usize,
     /// Profile arcs with a radius over 1e-7 metres, checked against the partition's circles when
-    /// it has line edges.
+    /// it has any.
     pub sketch_arcs_checked: usize,
     /// Checked arcs whose radius a circle of the partition has.
     pub sketch_arcs_on_circles: usize,
@@ -314,6 +314,11 @@ fn sketches(c: &mut Checks, doc: &Document, tree: &FeatureTree) {
         .as_ref()
         .map(|p| p.line_edge_lengths.as_slice())
         .unwrap_or_default();
+    let radii = doc
+        .partition
+        .as_ref()
+        .map(|p| p.circle_radii.as_slice())
+        .unwrap_or_default();
     for r in &tree.records {
         if !r
             .class_name
@@ -327,19 +332,16 @@ fn sketches(c: &mut Checks, doc: &Document, tree: &FeatureTree) {
         c.sketches_decoded += usize::from(!s.points.is_empty());
         c.sketch_points += s.points.len();
         c.sketch_lines += s.lines.len();
+        c.sketch_arcs += s.arcs.len();
+        if !radii.is_empty() {
+            for radius in s.arc_radii().into_iter().filter(|r| *r > LENGTH_MATCH) {
+                c.sketch_arcs_checked += 1;
+                c.sketch_arcs_on_circles +=
+                    usize::from(radii.iter().any(|e| (e - radius).abs() <= LENGTH_MATCH));
+            }
+        }
         if edges.is_empty() {
             continue;
-        }
-        c.sketch_arcs += s.arcs.len();
-        let radii = doc
-            .partition
-            .as_ref()
-            .map(|p| p.circle_radii.as_slice())
-            .unwrap_or_default();
-        for radius in s.arc_radii().into_iter().filter(|r| *r > LENGTH_MATCH) {
-            c.sketch_arcs_checked += 1;
-            c.sketch_arcs_on_circles +=
-                usize::from(radii.iter().any(|e| (e - radius).abs() <= LENGTH_MATCH));
         }
         for length in s.line_lengths().into_iter().filter(|l| *l > LENGTH_MATCH) {
             c.sketch_lines_checked += 1;
@@ -351,7 +353,7 @@ fn sketches(c: &mut Checks, doc: &Document, tree: &FeatureTree) {
 
 fn faces(c: &mut Checks, doc: &Document, tree: &FeatureTree) {
     let ids: BTreeSet<i32> = tree.records.iter().filter_map(|r| r.id).collect();
-    for (i, r) in tree.records.iter().enumerate() {
+    for r in &tree.records {
         for part in r.face_refs.iter().flat_map(|f| f.parts.iter()) {
             c.face_ref_parts += 1;
             c.face_ref_parts_known_feature += usize::from(ids.contains(&part.feature_id));
@@ -385,7 +387,6 @@ fn faces(c: &mut Checks, doc: &Document, tree: &FeatureTree) {
         if profile_ids.is_empty() || named.is_empty() {
             continue;
         }
-        let _ = i;
         let consistent = named.iter().all(|e| profile_ids.contains(e));
         c.profiles_checked += 1;
         c.profiles_consistent += usize::from(consistent);

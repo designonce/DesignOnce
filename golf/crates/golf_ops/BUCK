@@ -43,7 +43,7 @@ rust_library(
         "fillet_between",
         "fillet_caps",
         "fillet_cut",
-        "fillet_general",
+        "fillet_seams",
         "imprint",
         "loft",
         "marks",

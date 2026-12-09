@@ -57,9 +57,6 @@ fn apply_remove_faces_local(operation: &mut Operation, faces: &[FaceKey]) -> Res
             return Err(OpError::Invalid("no faces to remove"));
         }
         let removed = faces.iter().copied().collect::<BTreeSet<_>>();
-        if removed.iter().any(|&f| part.face_record(f).is_err()) {
-            return Err(OpError::Invalid("a face to remove that is not of the part"));
-        }
         // Each edge of the removed faces either has all its faces removed, or is a boundary of the
         // feature with one face on each side.
         let mut boundary = BTreeSet::<EdgeKey>::new();

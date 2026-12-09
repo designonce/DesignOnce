@@ -40,7 +40,7 @@ fn solid_volume(file: TestData, face_count: usize, void_count: usize) -> f64 {
     );
     let part = parts[0];
     assert_eq!(part.faces().count(), face_count, "{}", file.label);
-    assert_eq!(part.validate_solid(), vec![], "{}", file.label);
+    assert_eq!(part.validate(), vec![], "{}", file.label);
     let voids = part
         .shells()
         .filter(|&(key, _)| {

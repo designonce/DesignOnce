@@ -36,7 +36,6 @@ use crate::model::nurbs::NurbsSurface;
 use crate::model::topology::*;
 use crate::model::vec::Vec3;
 use crate::value::Array;
-use crate::value::NULL_INT;
 use crate::value::Value;
 
 const CURVE_TYPES: [&str; 8] = [
@@ -248,13 +247,27 @@ impl<'a> Builder<'a> {
         self.required(node, field, node.real(field))
     }
 
-    /// An integer field, `None` when absent or unset.
-    fn int(node: NodeRef<'a>, field: &str) -> Option<i64> {
-        node.int(field).filter(|&v| v != i64::from(NULL_INT))
+    fn node_id(node: NodeRef<'a>) -> Option<i64> {
+        node.int("node_id")
     }
 
-    fn node_id(node: NodeRef<'a>) -> Option<i64> {
-        Self::int(node, "node_id")
+    /// A helix form's `hand`: `None` when it is missing or unset (`?`), and for any other byte
+    /// but `+` or `-`, which also gives a [`BadValue`](IssueKind::BadValue) issue.
+    fn hand(&mut self, node: NodeRef<'a>) -> Option<Sense> {
+        let c = node.char("hand").filter(|&c| c != b'?')?;
+        let hand = Sense::from_char(c);
+        if hand.is_none() {
+            self.issue(
+                IssueKind::BadValue,
+                node.index(),
+                format!(
+                    "{} {}: hand is not + or -; left unset",
+                    node.type_name(),
+                    node.index()
+                ),
+            );
+        }
+        hand
     }
 
     fn sense(&mut self, node: NodeRef<'a>, field: &str) -> Sense {
@@ -491,7 +504,7 @@ impl<'a> Builder<'a> {
             rotation,
             translation: self.vector(node, "translation_vector")?,
             scale: node.real("scale").unwrap_or(1.0),
-            flag: Self::int(node, "flag"),
+            flag: node.int("flag"),
             perspective: node.vector("perspective_vector"),
         })
     }
@@ -694,7 +707,7 @@ impl<'a> Builder<'a> {
         self.required(
             owner,
             field,
-            Self::int(owner, field).and_then(|n| usize::try_from(n).ok()),
+            owner.int(field).and_then(|n| usize::try_from(n).ok()),
         )
     }
 
@@ -737,7 +750,7 @@ impl<'a> Builder<'a> {
         let values = self.vertex_values(nurbs, Some(count), vertex_dim)?;
         let knots = self.knots(
             nurbs,
-            Self::int(nurbs, "degree"),
+            nurbs.int("degree"),
             ["n_knots", "knots", "knot_mult"],
             count,
             periodic,
@@ -752,8 +765,8 @@ impl<'a> Builder<'a> {
             })
             .ok()?;
         curve.closed = nurbs.logical("closed").unwrap_or(false);
-        curve.knot_type = Self::int(nurbs, "knot_type");
-        curve.curve_form = Self::int(nurbs, "curve_form");
+        curve.knot_type = nurbs.int("knot_type");
+        curve.curve_form = nurbs.int("curve_form");
         let data = self.target(node, "data", &["CURVE_DATA"]);
         let helix = data
             .and_then(|d| d.target("analytic_form"))
@@ -763,7 +776,7 @@ impl<'a> Builder<'a> {
                     axis_point: h.vector("axis_pt")?,
                     axis_direction: h.vector("axis_dir")?,
                     point: h.vector("point")?,
-                    hand: h.char("hand").and_then(Sense::from_char),
+                    hand: self.hand(h),
                     turns: h.field("turns").and_then(Value::as_interval),
                     pitch: h.real("pitch"),
                     tol: h.real("tol"),
@@ -771,7 +784,7 @@ impl<'a> Builder<'a> {
             });
         Some(BCurve {
             nurbs: curve,
-            self_int: data.and_then(|d| Self::int(d, "self_int")),
+            self_int: data.and_then(|d| d.int("self_int")),
             helix,
         })
     }
@@ -797,7 +810,7 @@ impl<'a> Builder<'a> {
         PeGeometry {
             pe_type: node.char("type"),
             data: data.map(|d| d.index()),
-            geom_type: data.and_then(|d| Self::int(d, "geom_type")),
+            geom_type: data.and_then(|d| d.int("geom_type")),
             key,
             reals,
             ints,
@@ -876,7 +889,7 @@ impl<'a> Builder<'a> {
                 })
             }
             "BLEND_BOUND" => SurfaceKind::BlendBound(BlendBound {
-                boundary: Self::int(node, "boundary"),
+                boundary: node.int("boundary"),
                 blend: self.surface_ref(node, "blend"),
             }),
             "OFFSET_SURF" => SurfaceKind::Offset(OffsetSurface {
@@ -941,14 +954,14 @@ impl<'a> Builder<'a> {
         let values = self.vertex_values(nurbs, n_u.checked_mul(n_v), vertex_dim)?;
         let u_knots = self.knots(
             nurbs,
-            Self::int(nurbs, "u_degree"),
+            nurbs.int("u_degree"),
             ["n_u_knots", "u_knots", "u_knot_mult"],
             n_u,
             nurbs.logical("u_periodic").unwrap_or(false),
         )?;
         let v_knots = self.knots(
             nurbs,
-            Self::int(nurbs, "v_degree"),
+            nurbs.int("v_degree"),
             ["n_v_knots", "v_knots", "v_knot_mult"],
             n_v,
             nurbs.logical("v_periodic").unwrap_or(false),
@@ -964,9 +977,9 @@ impl<'a> Builder<'a> {
             .ok()?;
         surface.u_closed = nurbs.logical("u_closed").unwrap_or(false);
         surface.v_closed = nurbs.logical("v_closed").unwrap_or(false);
-        surface.surface_form = Self::int(nurbs, "surface_form");
-        surface.u_knot_type = Self::int(nurbs, "u_knot_type");
-        surface.v_knot_type = Self::int(nurbs, "v_knot_type");
+        surface.surface_form = nurbs.int("surface_form");
+        surface.u_knot_type = nurbs.int("u_knot_type");
+        surface.v_knot_type = nurbs.int("v_knot_type");
         let data = self.target(node, "data", &["SURFACE_DATA"]).map(|d| {
             let interval = |f: &str| d.field(f).and_then(Value::as_interval);
             let kinds = [
@@ -987,7 +1000,7 @@ impl<'a> Builder<'a> {
                     Some(HelixSurfaceForm {
                         axis_point: h.vector("axis_pt")?,
                         axis_direction: h.vector("axis_dir")?,
-                        hand: h.char("hand").and_then(Sense::from_char),
+                        hand: self.hand(h),
                         turns: h.field("turns").and_then(Value::as_interval),
                         pitch: h.real("pitch"),
                         gap: h.real("gap"),
@@ -999,7 +1012,7 @@ impl<'a> Builder<'a> {
                 original_v: interval("original_vint"),
                 extended_u: interval("extended_uint"),
                 extended_v: interval("extended_vint"),
-                self_int: Self::int(d, "self_int"),
+                self_int: d.int("self_int"),
                 boundary_kinds: kinds,
                 analytic_form_type: d.char("analytic_form_type"),
                 helix,
@@ -1233,7 +1246,7 @@ impl<'a> Builder<'a> {
         Some(Instance {
             id: InstanceId(node.index()),
             node_id: Self::node_id(node),
-            instance_type: Self::int(node, "type"),
+            instance_type: node.int("type"),
             part,
             transform: self
                 .target_index(node, "transform", &["TRANSFORM"])
@@ -1254,10 +1267,10 @@ impl<'a> Builder<'a> {
         };
         Some(Assembly {
             id: AssemblyId(node.index()),
-            highest_node_id: Self::int(node, "highest_node_id"),
+            highest_node_id: node.int("highest_node_id"),
             res_linear: node.real("res_linear"),
             res_size: node.real("res_size"),
-            assembly_type: Self::int(node, "type"),
+            assembly_type: node.int("type"),
             instances: instances(self, "sub_instance", "next_in_part"),
             references: instances(self, "ref_instance", "next_of_part"),
             construction_surfaces: self
@@ -1291,7 +1304,7 @@ impl<'a> Builder<'a> {
             .into_iter()
             .map(BodyId)
             .collect();
-        let body_type = match Self::int(node, "body_type") {
+        let body_type = match node.int("body_type") {
             Some(code) => BodyType::from_code(code),
             None => {
                 self.issue(
@@ -1305,10 +1318,10 @@ impl<'a> Builder<'a> {
         Some(Body {
             id: BodyId(node.index()),
             body_type,
-            highest_node_id: Self::int(node, "highest_node_id"),
+            highest_node_id: node.int("highest_node_id"),
             res_linear: node.real("res_linear"),
             res_size: node.real("res_size"),
-            state: Self::int(node, "state"),
+            state: node.int("state"),
             regions,
             construction_surfaces: self
                 .geometry_chain(node, "surface")
@@ -1479,7 +1492,8 @@ impl<'a> Builder<'a> {
                         break;
                     }
                     let entries = block.field("entries").and_then(Value::as_pointers);
-                    let count = Self::int(block, "n_entries")
+                    let count = block
+                        .int("n_entries")
                         .and_then(|n| usize::try_from(n).ok())
                         .unwrap_or(usize::MAX);
                     parts.extend(
@@ -1509,8 +1523,8 @@ impl<'a> Builder<'a> {
         Partition {
             world: world.index(),
             alive: world.logical("alive"),
-            highest_id: Self::int(world, "highest_id"),
-            current_id: Self::int(world, "current_id"),
+            highest_id: world.int("highest_id"),
+            current_id: world.int("current_id"),
             bodies: bodies.into_iter().map(BodyId).collect(),
             assemblies: assemblies.into_iter().map(AssemblyId).collect(),
             transforms: transforms.into_iter().map(TransformId).collect(),

@@ -156,12 +156,12 @@ impl FacetBody {
         self.groups.as_deref()
     }
 
-    /// The corners of triangle `t`.
+    /// The corners of triangle `t`, in its order.
     ///
     /// # Panics
     ///
     /// When `t` is not the index of a triangle.
-    pub fn triangle(&self, t: usize) -> Triangle {
+    pub fn triangle(&self, t: usize) -> [Point3; 3] {
         self.triangles[t].map(|i| self.points[i as usize])
     }
 

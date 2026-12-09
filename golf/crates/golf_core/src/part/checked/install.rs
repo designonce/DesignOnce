@@ -214,10 +214,10 @@ impl Batch<'_> {
         };
         let cache = Arc::make_mut(&mut part.cache);
         cache.get_or_init(|| part.geometry.prepare_cache());
-        let cache = cache.get_mut().ok_or(ContextError::Failed)?;
+        let cache = cache.get_mut().ok_or(ContextError::Inconsistent)?;
         let derived = Arc::make_mut(&mut part.derived)
             .get_mut()
-            .ok_or(ContextError::Failed)?;
+            .ok_or(ContextError::Inconsistent)?;
         let geometry = Arc::make_mut(&mut part.geometry);
         let resolved = install_records(
             &mut geometry.vertices,
@@ -273,18 +273,6 @@ impl Batch<'_> {
                                     resolve_handle(surface.id, &surfaces, &geometry.surfaces)?;
                                 let depth =
                                     depth.unwrap_or_else(|| surface.depth().saturating_add(1));
-                                if depth > crate::geometry::MAX_DEPTH {
-                                    return Err(crate::part::PartError::Geometry(
-                                        crate::geometry::GeometryError::Depth(depth),
-                                    )
-                                    .into());
-                                }
-                                if pcurve.origin() != 0. {
-                                    return Err(crate::part::PartError::Geometry(
-                                        crate::geometry::GeometryError::Start(pcurve.origin()),
-                                    )
-                                    .into());
-                                }
                                 StoredCurve::on_surface_at_depth(surface, pcurve, depth)
                                     .map_err(crate::part::PartError::Geometry)?
                             }
@@ -537,7 +525,7 @@ impl Batch<'_> {
         let unprepared = unprepared
             .into_iter()
             .map(|key| {
-                let face = geometry.faces.get(key).ok_or(ContextError::Failed)?;
+                let face = geometry.faces.get(key).ok_or(ContextError::Inconsistent)?;
                 Ok((key, face.as_ref()))
             })
             .collect::<Result<Vec<_>, ContextError>>()?;
@@ -823,7 +811,7 @@ fn owner_installations<R: OwnerKind>(
     {
         let id = DraftId::Existing(key.cast());
         if let std::collections::btree_map::Entry::Vacant(slot) = records.entry(id) {
-            let original = table.get(key).ok_or(ContextError::Failed)?;
+            let original = table.get(key).ok_or(ContextError::Inconsistent)?;
             let resolve = |shell: ShellKey| {
                 resolve_shell(DraftId::Existing(shell.cast())).map_err(|error| match error {
                     OperationError::Removed => OperationError::RemovedMember(R::entity(key)),
@@ -907,7 +895,7 @@ fn install_owners<R: OwnerKind>(
         if id.existing() == Some(key) {
             continue;
         }
-        let record = table.get(key).ok_or(ContextError::Failed)?;
+        let record = table.get(key).ok_or(ContextError::Inconsistent)?;
         let first = record.first_key().unwrap_or(key);
         if first.index() != key.index() {
             Arc::make_mut(retired).insert(R::owner(first), key.index());
@@ -997,7 +985,7 @@ fn install_placements<R: OwnerKind>(
             let first = R::table(part)
                 .get(key)
                 .and_then(|record| record.first_key())
-                .ok_or(ContextError::Failed)?;
+                .ok_or(ContextError::Inconsistent)?;
             Arc::make_mut(&mut part.retired_slots).insert(R::owner(first), key.index());
         }
     }

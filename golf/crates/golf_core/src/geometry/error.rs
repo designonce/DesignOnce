@@ -15,10 +15,13 @@ pub enum ContextError {
     #[error("the originating operation was aborted")]
     Aborted,
     /// The operation is no longer working: it has committed or failed, or the operation it was
-    /// made inside did not commit. Also given when one of the part's internal tables lacks an
-    /// entry it should hold.
+    /// made inside did not commit.
     #[error("the editing operation has failed")]
     Failed,
+    /// One of the part's internal tables lacks an entry it should hold, or cannot be built from
+    /// the part's records. This is a fault in golf, not in the caller's input.
+    #[error("the part's internal tables do not match its records")]
+    Inconsistent,
     /// No more part keys, versions or internal ids can be given out.
     #[error("part identities are exhausted")]
     Exhausted,
@@ -30,8 +33,9 @@ pub enum ContextError {
 /// The error of a read of a part's records.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum AccessError {
-    /// The part's operation cannot be read: [`ContextError::Aborted`] when it was aborted, and
-    /// [`ContextError::Failed`] when it is no longer working or a table lacks an entry.
+    /// The part's operation cannot be read: [`ContextError::Aborted`] when it was aborted,
+    /// [`ContextError::Failed`] when it is no longer working, and [`ContextError::Inconsistent`]
+    /// when an internal table lacks an entry.
     #[error(transparent)]
     Context(#[from] ContextError),
     /// A placement given to place a part or view is not finite or not rigid.
@@ -172,7 +176,8 @@ pub enum GeometryError {
     /// There are no points to fit a curve through.
     #[error("there are no points to fit")]
     NoPoints,
-    /// The tolerance, in millimetres, is not finite and positive.
+    /// The tolerance, in millimetres, is not finite, or is not above zero (below zero for a
+    /// [`Mark`](crate::geometry::Mark)).
     #[error("tolerance {0} is not finite and positive")]
     Tolerance(f64),
     /// A point on the curve that is fitted or checked is not finite.
@@ -197,6 +202,14 @@ pub enum GeometryError {
     /// The geometry is built on other geometry more than [`MAX_DEPTH`] levels deep.
     #[error("geometry {0} deep is past the limit of {MAX_DEPTH}; approximate it instead")]
     Depth(u8),
+    /// A curve on a surface is given a depth that is not more than the surface's.
+    #[error("a curve on a surface of depth {} cannot have depth {depth}", least - 1)]
+    ShallowDepth {
+        /// The depth given.
+        depth: u8,
+        /// The least depth the curve can have: one more than the surface's.
+        least: u8,
+    },
     /// A canal surface record has numbers that are not finite, directions that are not unit, or
     /// pieces that are empty or do not join end to end.
     #[error(

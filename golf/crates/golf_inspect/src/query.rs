@@ -130,7 +130,8 @@ pub(crate) struct Resolved<'a> {
     pub selection: Selection,
     pub part: Option<&'a Part>,
     pub placement: golf_spaces::Rigid<Isometry3>,
-    part_from_local: golf_spaces::Rigid<Isometry3>,
+    /// The selection's body placement in its part: from the body's coordinates to the part's.
+    pub part_from_local: golf_spaces::Rigid<Isometry3>,
     pub trusted: bool,
     pub primitives: Vec<Primitive<'a>>,
     pub complete: bool,

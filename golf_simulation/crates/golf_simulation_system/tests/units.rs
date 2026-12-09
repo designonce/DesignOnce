@@ -36,6 +36,9 @@ fn compound_units_have_their_si_dimensions() {
 fn scaled_units_convert_to_si() {
     assert_eq!(parse("mm").to_si(250.), 0.25);
     assert_eq!(parse("rpm").scale, 2. * PI / 60.);
+    // Hz is 1/s as in SI, so 1/f is the period; 60 rpm is 2π rad/s, which reads as 2π Hz.
+    assert_eq!(parse("Hz").to_si(50.), 50.);
+    assert_eq!(parse("Hz").dim, parse("1/s").dim);
     assert_eq!(parse("deg").scale, PI / 180.);
     assert_eq!(parse("rev").scale, 2. * PI);
     assert_eq!(parse("%").to_si(50.), 0.5);

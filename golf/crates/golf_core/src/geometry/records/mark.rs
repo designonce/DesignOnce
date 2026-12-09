@@ -24,15 +24,20 @@ pub struct Mark {
 }
 
 impl Mark {
-    /// The part of `pcurve` over `range`, rebased to origin 0. Refuses a range that does not
-    /// increase inside the pcurve's domain, or a tolerance that is not a finite length.
+    /// The part of `pcurve` over `range`, rebased to origin 0.
+    ///
+    /// # Errors
+    ///
+    /// The error of [`check_parameter_range`](crate::geometry::check_parameter_range) where
+    /// `range` does not increase inside the pcurve's domain, and [`GeometryError::Tolerance`]
+    /// where `tolerance` is not finite or is below zero.
     pub fn new(pcurve: Pcurve, range: (Umm, Umm), tolerance: f64) -> Result<Self, GeometryError> {
         let origin = pcurve.origin();
         let range = (Umm(range.0.0 - origin), Umm(range.1.0 - origin));
         let pcurve = pcurve.rebased();
         crate::geometry::check_parameter_range(pcurve.span(), pcurve.curve().period(), range)?;
         if !(tolerance.is_finite() && tolerance >= 0.) {
-            return Err(GeometryError::Coefficient);
+            return Err(GeometryError::Tolerance(tolerance));
         }
         Ok(Self {
             pcurve: Arc::new(pcurve),

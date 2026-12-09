@@ -4,6 +4,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 //! Booleans of closed mesh bodies by `boolmesh`, each result triangle with the input triangle
 //! `boolmesh` made it from.
 
+use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
 
 use golf_boolmesh::prelude::BooleanError;
@@ -66,9 +67,38 @@ impl FacetBoolean {
 /// plane for it to lie on it exactly.
 const EXACT: f64 = 1e-9;
 
-/// The text of `boolmesh`'s error for a mesh with an edge that more than two triangles share. It
-/// checks an operand and a result with the same code, so both give this text.
+/// The text of `boolmesh`'s error for a result with an edge that more than two triangles share.
+/// `boolmesh` gives no other way to tell this error from the rest; [`shares_an_edge`] finds it in
+/// an operand before `boolmesh` sees the operand.
 const SHARED_EDGE: &str = "Input mesh has an edge shared by more than two faces.";
+
+/// Whether more than two triangles of `body` share an edge, with points at the same place counted
+/// as one, as `boolmesh` counts them: points with the same coordinate bits are one point, and a
+/// triangle with two corners at one point is left out.
+fn shares_an_edge(body: &FacetBody) -> bool {
+    let mut welded = HashMap::new();
+    let point = body
+        .points()
+        .iter()
+        .map(|p| {
+            let next = welded.len();
+            *welded
+                .entry([p.x, p.y, p.z].map(f64::to_bits))
+                .or_insert(next)
+        })
+        .collect::<Vec<_>>();
+    let mut uses = HashMap::<(usize, usize), u8>::new();
+    body.triangles()
+        .iter()
+        .map(|t| t.map(|i| point[i as usize]))
+        .filter(|[a, b, c]| a != b && b != c && c != a)
+        .flat_map(|[a, b, c]| [(a, b), (b, c), (c, a)])
+        .any(|(a, b)| {
+            let count = uses.entry((a.min(b), a.max(b))).or_default();
+            *count += 1;
+            *count > 2
+        })
+}
 
 /// `f`, with a panic in `boolmesh`, which keeps its asserts in release builds, as an error. The
 /// panic hook still reports the panic. On wasm a panic aborts, so this cannot catch it there.
@@ -95,10 +125,10 @@ fn manifold(body: &FacetBody, operand: usize) -> Result<Manifold, FacetError> {
         .iter()
         .flat_map(|t| t.map(|i| i as usize))
         .collect::<Vec<_>>();
-    guarded(|| Manifold::new(&points, &indices))?.map_err(|e| match e == SHARED_EDGE {
-        true => FacetError::SharedEdge(operand),
-        false => FacetError::Boolean(e),
-    })
+    if shares_an_edge(body) {
+        return Err(FacetError::SharedEdge(operand));
+    }
+    guarded(|| Manifold::new(&points, &indices))?.map_err(FacetError::Boolean)
 }
 
 /// `body` as a result of its own, each triangle its own source in operand `operand`.
@@ -301,6 +331,15 @@ mod tests {
             boolean(&other, &both, FacetOp::Fuse).map(|r| r.body.triangles().len()),
             Err(FacetError::SharedEdge(1))
         );
+    }
+
+    #[test]
+    fn an_edge_of_more_than_two_triangles_is_found_with_equal_points_as_one() {
+        // The two tetrahedra share no point index: their edge from the origin to z = 1 has two
+        // points of each, at the same places.
+        assert!(shares_an_edge(&body(touching_as_one())));
+        let [a, _] = touching().map(body);
+        assert!(!shares_an_edge(&a));
     }
 
     #[test]

@@ -48,7 +48,7 @@ pub use chords::LeafLimits;
 pub use chords::NURBS_LIMITS;
 pub use chords::bezier_split;
 pub use chords::middle;
-pub use chords::too_narrow;
+pub(crate) use chords::too_narrow;
 pub use curve::BezierSegment;
 pub use curve::NurbsCurve;
 pub use edit::EndEdit;
@@ -72,7 +72,7 @@ pub use project::Ending;
 pub use project::ProjectionRequest;
 pub use project::ProjectionStop;
 pub use project::SurfaceProjection;
-pub use project::settles_within;
+pub(crate) use project::settles_within;
 pub use quads::LeafData;
 pub use quads::LeafNet;
 pub use quads::NURBS_SURFACE_LIMITS;
@@ -82,10 +82,10 @@ pub use quads::QuadLimits;
 pub use quads::SurfaceBounds;
 pub use quads::SurfaceHierarchy;
 pub use quads::cone;
-pub use quads::cut_to_limits;
+pub(crate) use quads::cut_to_limits;
 pub use quads::halved;
 pub use quads::quartered;
-pub use quads::rectangle_corners;
+pub(crate) use quads::rectangle_corners;
 pub use standard::MIN_DOMAIN_SHARE;
 pub use stationary::NormalSign;
 pub use stationary::StationaryBoxes;
@@ -188,12 +188,6 @@ pub enum NurbsError {
         from: f64,
         /// The end of the segment asked for.
         to: f64,
-    },
-    /// A point is too far from the curve.
-    #[error("the point is {distance} from the curve")]
-    NotOnCurve {
-        /// The distance from the point to the curve.
-        distance: f64,
     },
     /// The knots are not clamped at an end where the change needs the curve to end at a control
     /// point.

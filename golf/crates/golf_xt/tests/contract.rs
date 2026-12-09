@@ -394,6 +394,12 @@ fn unset_integers_and_unicode_values_read() {
             .and_then(|n| n.field("values").and_then(Value::as_ints)),
         Some(&[0, NULL_INT, i32::MAX][..])
     );
+    assert_eq!(Value::Int(NULL_INT).as_int(), None);
+    assert_eq!(Value::Short(NULL_INT as i16).as_int(), None);
+    assert_eq!(
+        Value::Int(NULL_INT + 1).as_int(),
+        Some(i64::from(NULL_INT) + 1)
+    );
     assert_eq!(
         file.node(2)
             .and_then(|n| n.field("values").and_then(Value::as_unicode_string)),

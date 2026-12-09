@@ -8,7 +8,7 @@ use golf_transfer::Model;
 
 fn empty() -> File {
     File::Model {
-        model: Model::default(),
+        model: Box::new(Model::default()),
     }
 }
 
@@ -21,7 +21,7 @@ fn header(version: u16) -> Vec<u8> {
 #[test]
 fn header_and_version_are_written() {
     let bytes = empty().to_bytes().expect("encode");
-    assert_eq!(bytes[..10], header(14));
+    assert_eq!(bytes[..10], header(15));
 }
 
 #[test]
@@ -32,7 +32,7 @@ fn empty_model_round_trips() {
 
 #[test]
 fn older_versions_require_a_rerun() {
-    for version in 2..=13 {
+    for version in 2..=14 {
         let error = File::from_bytes(&header(version))
             .expect_err("old headers are refused before decoding");
         assert!(matches!(error, Error::OlderVersion(v) if v == version));
@@ -48,7 +48,7 @@ fn older_versions_require_a_rerun() {
 
 #[test]
 fn unsupported_versions_are_rejected() {
-    for version in [0, 1, 15, u16::MAX] {
+    for version in [0, 1, 16, u16::MAX] {
         assert!(
             matches!(File::from_bytes(&header(version)), Err(Error::Version(v)) if v == version)
         );
@@ -66,7 +66,10 @@ fn truncated_file_is_rejected() {
 fn trailing_bytes_are_rejected() {
     let mut bytes = empty().to_bytes().expect("encode");
     bytes.push(0);
-    assert!(matches!(File::from_bytes(&bytes), Err(Error::Invalid(_))));
+    assert!(matches!(
+        File::from_bytes(&bytes),
+        Err(Error::TrailingBytes)
+    ));
 }
 
 #[test]
@@ -85,16 +88,16 @@ fn a_record_with_a_field_this_reader_does_not_know_is_rejected() {
         &model.script_slots,
         &model.layout,
     );
-    let mut known = header(14);
+    let mut known = header(golf_transfer::VERSION);
     known.extend(rmp_serde::to_vec(&("model", fields)).expect("encode"));
     assert_eq!(
         File::from_bytes(&known).expect("a model with every field"),
         File::Model {
-            model: model.clone()
+            model: Box::new(model.clone())
         }
     );
     let (parts, warnings, display, assembly, script_uses, script_slots, layout) = fields;
-    let mut newer = header(14);
+    let mut newer = header(golf_transfer::VERSION);
     newer.extend(
         rmp_serde::to_vec(&(
             "model",
@@ -117,8 +120,13 @@ fn a_record_with_a_field_this_reader_does_not_know_is_rejected() {
 #[test]
 fn script_slots_need_script_uses_and_one_row_per_part() {
     let refused = |model: Model| {
-        let file = File::Model { model };
-        assert!(matches!(file.to_bytes(), Err(Error::Invalid(_))));
+        let file = File::Model {
+            model: Box::new(model),
+        };
+        assert!(matches!(
+            file.to_bytes(),
+            Err(Error::Tree(golf_transfer::TreeError::ScriptSlots))
+        ));
     };
     refused(Model {
         script_slots: Some(Vec::new()),
@@ -135,13 +143,15 @@ fn script_slots_need_script_uses_and_one_row_per_part() {
         ..Model::default()
     };
     let bytes = File::Model {
-        model: model.clone(),
+        model: Box::new(model.clone()),
     }
     .to_bytes()
     .expect("encode slots");
     assert_eq!(
         File::from_bytes(&bytes).expect("decode slots"),
-        File::Model { model }
+        File::Model {
+            model: Box::new(model)
+        }
     );
 }
 
@@ -189,10 +199,10 @@ fn triangle_indices_of_either_width_come_back_from_the_bytes() {
             }),
         };
         let file = File::Model {
-            model: Model {
+            model: Box::new(Model {
                 parts: vec![part_of(vec![face])],
                 ..Default::default()
-            },
+            }),
         };
         let bytes = file.to_bytes().expect("encode");
         assert_eq!(File::from_bytes(&bytes).expect("decode"), file, "{largest}");

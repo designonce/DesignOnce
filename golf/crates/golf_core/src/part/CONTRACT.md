@@ -34,14 +34,14 @@ The tests in `golf_core/tests/` whose names start with `part_` check this contra
   resulting child against the installed tables. After changing a dependency, call
   `operation.part()?.validate_structure()` to check the resulting edge ranges and loop joins before
   committing. A low-level commit checks complete ownership before publishing.
-- `validate` and `validate_solid` give the same issues, checking each owner by its kind. Every body
-  is closed: each edge of a body is used exactly twice (`Unpaired`), each of its shells is closed
-  (`OpenBody`, reported where nothing else is wrong) and faces out of it, as `shell_faces_out` finds
-  from that shell's faces alone. A sheet is one face shell with at least one face (`SheetShell`),
-  its faces joined through edges or vertices they share (`DisconnectedSheet`, and `joined_faces`
-  gives the sets of faces that join), each edge used at most twice and the two uses running opposite
-  ways; it may be open or closed. A wireframe holds a wire or point shell (`WireframeShell`). An
-  edge of a sheet or wireframe may be used fewer than twice.
+- `validate` gives the issues of the records, checking each owner by its kind. Every body is closed:
+  each edge of a body is used exactly twice (`Unpaired`), each of its shells is closed (`OpenBody`,
+  reported where nothing else is wrong) and faces out of it, as `shell_faces_out` finds from that
+  shell's faces alone. A sheet is one face shell with at least one face (`SheetShell`), its faces
+  joined through edges or vertices they share (`DisconnectedSheet`, and `joined_faces` gives the
+  sets of faces that join), each edge used at most twice and the two uses running opposite ways; it
+  may be open or closed. A wireframe holds a wire or point shell (`WireframeShell`). An edge of a
+  sheet or wireframe may be used fewer than twice.
 - No edge of a valid part has more than two uses, and there is no record of an edge or face that two
   solids share. Solids that touch along an edge or at a point are separate shells or owners, each
   with its own edges and vertices there.

@@ -94,7 +94,7 @@ pub struct PartitionTopology {
 pub struct EntityAttributes {
     /// The node's index in the XT stream.
     pub node: u32,
-    /// The node's `node_id` field.
+    /// The node's `node_id` field; `None` when it is unset.
     pub node_id: Option<i64>,
     /// Its attributes, in stream order.
     pub attributes: Vec<XtAttribute>,

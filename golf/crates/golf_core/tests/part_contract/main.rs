@@ -1266,7 +1266,7 @@ fn a_cube_s_faces_measure_to_their_closed_form_and_keep_it() {
                 Ok(&measure),
                 "a second read gives the kept value"
             );
-            measure.centre()
+            measure.centre().expect("a side has area")
         })
         .collect::<Vec<_>>();
     // One face on each side of the unit cube, each centred on its side.

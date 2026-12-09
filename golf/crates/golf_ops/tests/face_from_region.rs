@@ -90,7 +90,7 @@ fn a_rectangle_is_one_sheet_of_its_area_that_is_no_body() {
         face_from_region(&rectangle(), &Isometry3::IDENTITY).expect("a rectangle is a region");
     assert_eq!(part.bodies().count(), 0);
     assert_eq!(part.validate(), []);
-    assert_eq!(part.validate_solid(), []);
+    assert_eq!(part.validate(), []);
     assert_area(&part, 12., RECTANGLE_PERIMETER);
     assert_eq!((part.edges().count(), part.vertices().count()), (4, 4));
     assert_eq!(
@@ -120,7 +120,7 @@ fn a_rectangle_is_one_sheet_of_its_area_that_is_no_body() {
         batch.materialize().map(|_| ())
     })
     .expect("a body of one open shell is structurally whole");
-    let issues = body.validate_solid();
+    let issues = body.validate();
     assert_eq!(issues.len(), 4);
     assert!(
         issues

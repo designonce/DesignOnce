@@ -20,6 +20,9 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 //! loops along the same curve bound the whole surface. Such a face's area is therefore
 //! positive by construction; its orientation shows only in the volume of its solid.
 
+use std::collections::HashSet;
+
+use crate::model::Body;
 use crate::model::BodyId;
 use crate::model::BodyType;
 use crate::model::CurveId;
@@ -79,13 +82,27 @@ pub enum Measure {
     ChartOnSurface,
 }
 
+/// The entity a [`Measurement`] or [`Failure`] is about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Entity {
+    /// A vertex, for [`VertexOnCurve`](Measure::VertexOnCurve) and
+    /// [`VertexOnSurface`](Measure::VertexOnSurface).
+    Vertex(VertexId),
+    /// An edge, for [`EdgeOnSurface`](Measure::EdgeOnSurface).
+    Edge(EdgeId),
+    /// A fin of a tolerant edge, for [`FinCurves`](Measure::FinCurves).
+    Fin(FinId),
+    /// An intersection curve, for [`ChartOnSurface`](Measure::ChartOnSurface).
+    Curve(CurveId),
+}
+
 /// One distance, in metres, with the tolerance it is held to.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Measurement {
     /// What was measured.
     pub measure: Measure,
     /// The vertex, edge, fin or intersection curve measured.
-    pub entity: u32,
+    pub entity: Entity,
     /// The curve measured against: the edge's or fin's curve, the other fin's curve, or the
     /// intersection curve; `None` for [`VertexOnSurface`](Measure::VertexOnSurface).
     pub curve: Option<CurveId>,
@@ -112,7 +129,7 @@ pub struct Failure {
     /// What was to be measured.
     pub measure: Measure,
     /// The vertex, edge, fin or intersection curve whose measurement failed.
-    pub entity: u32,
+    pub entity: Entity,
     /// Why evaluation or projection failed.
     pub error: EvalError,
 }
@@ -122,7 +139,7 @@ pub struct Failure {
 pub struct BodyCheck {
     /// The body checked.
     pub body: BodyId,
-    /// The body's type; [`Other(0)`](BodyType::Other) when the model has no such body.
+    /// The body's type.
     pub body_type: BodyType,
     /// Whether the body is a solid whose every edge has two fins.
     pub closed: bool,
@@ -167,7 +184,7 @@ pub struct Report {
     pub loops: usize,
     /// Loops in which a fin's end vertex is not the next fin's start vertex.
     pub open_loops: Vec<LoopId>,
-    /// The number of edges checked for their fins: every edge of every body.
+    /// The number of edges checked for their fins: every edge of every body, each counted once.
     pub edges: usize,
     /// Edges whose fins do not suit their body's type: a solid's edge needs two fins of opposite
     /// senses, a sheet's one or two, a wire's none.
@@ -226,7 +243,7 @@ pub fn check(model: &Model<'_>, options: &CheckOptions) -> Report {
                 report.cut_short = true;
                 return report;
             }
-            let check = check_body(model, body.id, options);
+            let check = check_body(model, body, options);
             report.bodies.push(check);
             report.cut_short |= late();
         }
@@ -260,8 +277,12 @@ fn check_loops(model: &Model<'_>, report: &mut Report) {
 }
 
 fn check_fins(model: &Model<'_>, report: &mut Report) {
+    let mut seen = HashSet::new();
     for body in model.bodies() {
         for &e in &body.edges {
+            if !seen.insert(e) {
+                continue;
+            }
             report.edges += 1;
             let fins: Vec<Sense> = model.edge_fins(e).map(|f| f.sense).collect();
             let opposite = |f: &[Sense]| f.len() == 2 && f[0] != f[1];
@@ -306,7 +327,7 @@ fn check_edge(
         Err(error) => {
             report.failures.push(Failure {
                 measure: Measure::EdgeOnSurface,
-                entity: edge.0,
+                entity: Entity::Edge(edge),
                 error,
             });
             return;
@@ -333,7 +354,7 @@ fn check_edge(
                 Err(error) => {
                     report.failures.push(Failure {
                         measure: Measure::EdgeOnSurface,
-                        entity: edge.0,
+                        entity: Entity::Edge(edge),
                         error: error.clone(),
                     });
                     continue;
@@ -344,7 +365,7 @@ fn check_edge(
                     hint = Some(uv);
                     report.measurements.push(Measurement {
                         measure: Measure::EdgeOnSurface,
-                        entity: edge.0,
+                        entity: Entity::Edge(edge),
                         curve: Some(curve),
                         surface: Some(surface),
                         distance,
@@ -353,7 +374,7 @@ fn check_edge(
                 }
                 Err(error) => report.failures.push(Failure {
                     measure: Measure::EdgeOnSurface,
-                    entity: edge.0,
+                    entity: Entity::Edge(edge),
                     error,
                 }),
             }
@@ -398,7 +419,7 @@ fn measure_vertex_on_curve(
     match model.curve_project(curve, point, None) {
         Ok(found) => report.measurements.push(Measurement {
             measure: Measure::VertexOnCurve,
-            entity: v.0,
+            entity: Entity::Vertex(v),
             curve: Some(curve),
             surface: None,
             distance: found.distance,
@@ -406,7 +427,7 @@ fn measure_vertex_on_curve(
         }),
         Err(error) => report.failures.push(Failure {
             measure: Measure::VertexOnCurve,
-            entity: v.0,
+            entity: Entity::Vertex(v),
             error,
         }),
     }
@@ -460,7 +481,7 @@ fn check_fin_curves(
                 match model.curve_project(other, p, None) {
                     Ok(found) => report.measurements.push(Measurement {
                         measure: Measure::FinCurves,
-                        entity: fin.0,
+                        entity: Entity::Fin(fin),
                         curve: Some(other),
                         surface: None,
                         distance: found.distance,
@@ -468,7 +489,7 @@ fn check_fin_curves(
                     }),
                     Err(error) => report.failures.push(Failure {
                         measure: Measure::FinCurves,
-                        entity: fin.0,
+                        entity: Entity::Fin(fin),
                         error,
                     }),
                 }
@@ -500,7 +521,7 @@ fn check_face_vertices(
         match project_surface(model, surface, point, None, tolerance) {
             Ok((_, distance)) => report.measurements.push(Measurement {
                 measure: Measure::VertexOnSurface,
-                entity: v.0,
+                entity: Entity::Vertex(v),
                 curve: None,
                 surface: Some(surface),
                 distance,
@@ -508,7 +529,7 @@ fn check_face_vertices(
             }),
             Err(error) => report.failures.push(Failure {
                 measure: Measure::VertexOnSurface,
-                entity: v.0,
+                entity: Entity::Vertex(v),
                 error,
             }),
         }
@@ -521,7 +542,7 @@ fn check_chart(model: &Model<'_>, curve: CurveId, precision: f64, report: &mut R
         Err(error) => {
             report.failures.push(Failure {
                 measure: Measure::ChartOnSurface,
-                entity: curve.0,
+                entity: Entity::Curve(curve),
                 error,
             });
             return;
@@ -535,7 +556,7 @@ fn check_chart(model: &Model<'_>, curve: CurveId, precision: f64, report: &mut R
         for d in &fit.distances {
             report.measurements.push(Measurement {
                 measure: Measure::ChartOnSurface,
-                entity: curve.0,
+                entity: Entity::Curve(curve),
                 curve: Some(curve),
                 surface: Some(surface),
                 distance: d[k],
@@ -556,17 +577,7 @@ fn check_chart(model: &Model<'_>, curve: CurveId, precision: f64, report: &mut R
     }
 }
 
-fn check_body(model: &Model<'_>, body: BodyId, options: &CheckOptions) -> BodyCheck {
-    let Some(b) = model.body(body) else {
-        return BodyCheck {
-            body,
-            body_type: BodyType::Other(0),
-            closed: false,
-            faces: 0,
-            face_areas: Vec::new(),
-            volume: None,
-        };
-    };
+fn check_body(model: &Model<'_>, b: &Body, options: &CheckOptions) -> BodyCheck {
     let closed = b.body_type == BodyType::Solid
         && !b.faces.is_empty()
         && b.edges.iter().all(|&e| model.edge_fins(e).count() == 2);
@@ -598,7 +609,7 @@ fn check_body(model: &Model<'_>, body: BodyId, options: &CheckOptions) -> BodyCh
         face_areas.push((f, result.map(|i| i.area)));
     }
     BodyCheck {
-        body,
+        body: b.id,
         body_type: b.body_type,
         closed,
         faces: b.faces.len(),

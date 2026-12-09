@@ -7,9 +7,9 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 use serde::Deserialize;
 use serde::Serialize;
 
-use crate::geometry::Pcurve;
-use crate::geometry::StoredCurve;
-use crate::geometry::Surface;
+use crate::geometry::PcurveRecord;
+use crate::geometry::StoredCurveRecord;
+use crate::geometry::SurfaceRecord;
 use crate::geometry::Transform;
 use crate::snapshot::snapshot_record;
 
@@ -20,12 +20,12 @@ pub enum File {
     /// A whole model.
     Model {
         /// The model.
-        model: Model,
+        model: Box<Model>,
     },
     /// A change to apply to a model read before, with [`Model::apply`].
     Change {
         /// The change.
-        change: Change,
+        change: Box<Change>,
     },
 }
 
@@ -313,7 +313,7 @@ snapshot_record! {
     #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
     pub struct FaceMark as SnapshotFaceMark {
         /// The mark's curve in the face's surface's parameters, with origin 0.
-        pub pcurve: Pcurve,
+        pub pcurve: PcurveRecord,
         /// The range of the mark in the pcurve's `u`, increasing.
         pub range: [f64; 2],
         /// How far the mark may be from where it should be, in millimetres.
@@ -422,7 +422,7 @@ snapshot_record! {
         /// The curve's key.
         pub id: Id,
         /// The curve.
-        pub curve: StoredCurve,
+        pub curve: StoredCurveRecord,
     }
 }
 
@@ -433,7 +433,7 @@ snapshot_record! {
         /// The surface's key.
         pub id: Id,
         /// The surface.
-        pub surface: Surface,
+        pub surface: SurfaceRecord,
     }
 }
 
@@ -547,7 +547,7 @@ snapshot_record! {
         pub reversed: bool,
         /// The edge as a curve in the face's surface's parameters, where the part has one.
         #[serde(default)]
-        pub pcurve: Option<Pcurve>,
+        pub pcurve: Option<PcurveRecord>,
     }
 }
 
@@ -595,10 +595,6 @@ pub struct FaceMesh {
     /// The triangles, each three indices into [`positions`](Self::positions).
     #[serde(with = "crate::packed::indices")]
     pub triangles: Vec<[u32; 3]>,
-    /// How far the mesh may be from the face, in millimetres, where the writer gives it.
-    /// [`Part::from_part`] leaves it `None`.
-    #[serde(default)]
-    pub deviation: Option<f64>,
 }
 
 /// An edge drawn as a line through these points, in the part's frame.

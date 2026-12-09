@@ -466,14 +466,14 @@ impl From<&golf_features::HoleSection> for HoleSection {
                     .map(|faces| faces.iter().copied().map(EntityId::from).collect());
             }
             S::Undercut {
+                length,
                 min_diameter,
                 max_diameter,
-                depth,
                 ..
             } => {
                 section.min_diameter = Some(*min_diameter);
                 section.max_diameter = Some(*max_diameter);
-                section.depth = Some(*depth);
+                section.depth = Some(*length);
             }
             S::Counterbore {
                 diameter,
@@ -543,7 +543,6 @@ mod tests {
                 length: 0.75,
                 min_diameter: 3.25,
                 max_diameter: 7.5,
-                depth: 0.75,
                 faces: f.clone(),
             },
             source::HoleSection::Counterbore {

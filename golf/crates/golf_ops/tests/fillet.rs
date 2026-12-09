@@ -2692,6 +2692,20 @@ fn law(knots: &[f64], radii: &[f64]) -> golf_ops::RadiusLaw {
 }
 
 #[test]
+fn a_varying_law_with_no_edges_is_refused() {
+    let (part, _, _, _) = law_edge();
+    let varying = law(&[0., 0., 1., 1.], &[1., 3.]);
+    assert_eq!(
+        edit_fork(&part, |target| golf_ops::fillet_law(target, &[], &varying)).map(|_| ()),
+        Err(OpError::Invalid("no edges to blend"))
+    );
+    assert_eq!(
+        edit_fork(&part, |target| golf_ops::chamfer_law(target, &[], &varying)).map(|_| ()),
+        Err(OpError::Invalid("no edges to blend"))
+    );
+}
+
+#[test]
 fn a_law_of_one_linear_span_is_the_varying_fillet() {
     let (part, edge, _, _) = law_edge();
     let (linear, _) = edit_fork(&part, |target| {

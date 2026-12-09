@@ -10,6 +10,7 @@ use golf_spaces::typed::Isometry;
 use crate::Assembly;
 use crate::AssemblyNode;
 use crate::AssemblyRead;
+use crate::ChangeError;
 use crate::Child;
 use crate::Colour;
 use crate::Error;
@@ -17,6 +18,7 @@ use crate::Id;
 use crate::Leaf;
 use crate::LeafId;
 use crate::Part;
+use crate::TreeError;
 use crate::geometry::Transform;
 
 impl Assembly {
@@ -88,16 +90,14 @@ impl Assembly {
         let mut nodes = indexed(self.nodes.iter().map(|node| (node.id, node)))?;
         let mut leaves: HashMap<_, _> = self.leaves.iter().map(|leaf| (leaf.id, leaf)).collect();
         if leaves.len() != self.leaves.len() {
-            return Err(Error::Invalid("repeated leaf id"));
+            return Err(Error::Tree(TreeError::Leaf));
         }
         let root = result.assembly.root_key();
         let mut pending = vec![(None, Child::Node(self.root))];
         while let Some((parent, child)) = pending.pop() {
             match child {
                 Child::Node(id) => {
-                    let row = nodes
-                        .remove(&id)
-                        .ok_or(Error::Invalid("missing or repeated child node"))?;
+                    let row = nodes.remove(&id).ok_or(Error::Tree(TreeError::Node))?;
                     let pose = Isometry::from_rigid(row.placement.to_kernel()?);
                     let colour = row.colour.map(Colour::to_kernel).transpose()?;
                     let key = match parent {
@@ -119,17 +119,15 @@ impl Assembly {
                     pending.extend(row.children.iter().rev().map(|child| (Some(key), *child)));
                 }
                 Child::Leaf(id) => {
-                    let parent = parent.ok_or(Error::Invalid("leaf outside a node"))?;
-                    let leaf = leaves
-                        .remove(&id)
-                        .ok_or(Error::Invalid("missing or repeated child leaf"))?;
+                    let parent = parent.ok_or(Error::Tree(TreeError::LeafOutsideNode))?;
+                    let leaf = leaves.remove(&id).ok_or(Error::Tree(TreeError::Leaf))?;
                     let part = parts
                         .get(&leaf.part)
-                        .ok_or(Error::Invalid("missing leaf part version"))?;
+                        .ok_or(Error::Tree(TreeError::MissingLeafPart))?;
                     let owner = *part
                         .owners
                         .get(&leaf.owner)
-                        .ok_or(Error::Invalid("missing leaf body"))?;
+                        .ok_or(Error::Tree(TreeError::MissingLeafOwner))?;
                     let row = kernel::PlacedBody {
                         part: part.part.key(),
                         owner,
@@ -151,7 +149,7 @@ impl Assembly {
             }
         }
         if !nodes.is_empty() || !leaves.is_empty() {
-            return Err(Error::Invalid("unreachable assembly node or leaf"));
+            return Err(Error::Tree(TreeError::Unreachable));
         }
         result.assembly.install_retired_leaves(
             self.retired
@@ -177,9 +175,9 @@ fn leaf_key(key: LeafId) -> Result<kernel::LeafKey, Error> {
         && id.index < u32::MAX
         && id.version % 2 == 1
     {
-        kernel::LeafKey::from_parts(id.index, id.version).ok_or(Error::Invalid("invalid leaf id"))
+        kernel::LeafKey::from_parts(id.index, id.version).ok_or(Error::Tree(TreeError::LeafId))
     } else {
-        Err(Error::Invalid("invalid assembly leaf id"))
+        Err(Error::Tree(TreeError::LeafId))
     }
 }
 
@@ -187,7 +185,7 @@ fn indexed<T>(rows: impl IntoIterator<Item = (Id, T)>) -> Result<HashMap<Id, T>,
     let mut out = HashMap::new();
     for (key, value) in rows {
         if key.index == u32::MAX || key.version % 2 == 0 || out.insert(key, value).is_some() {
-            return Err(Error::Invalid("invalid or repeated assembly id"));
+            return Err(Error::Tree(TreeError::AssemblyId));
         }
     }
     Ok(out)
@@ -202,7 +200,7 @@ impl crate::PartVersions {
     ) -> Result<Vec<(crate::OwnerId, Vec<crate::OwnerId>)>, Error> {
         let mut terminal: Vec<_> = owner.owners().map(|(id, _)| (id, vec![id])).collect();
         if self.steps.is_empty() {
-            return Err(Error::Invalid("missing successor step"));
+            return Err(Error::Change(ChangeError::MissingSuccessorStep));
         }
         for step in &self.steps {
             let rules: std::collections::BTreeMap<_, _> = step
@@ -227,7 +225,7 @@ impl crate::PartVersions {
                 || created.len() != step.created.len()
                 || created != step.created.iter().copied().collect()
             {
-                return Err(Error::Invalid("invalid body successor step"));
+                return Err(Error::Change(ChangeError::SuccessorStep));
             }
             for (_, next) in &mut terminal {
                 *next = next
@@ -245,7 +243,7 @@ impl crate::PartVersions {
                 .flat_map(|(_, next)| next)
                 .any(|id| !bodies.contains(id))
         {
-            return Err(Error::Invalid("missing terminal body"));
+            return Err(Error::Change(ChangeError::MissingTerminalBody));
         }
         Ok(terminal)
     }
@@ -290,7 +288,7 @@ impl Assembly {
     ) -> Result<Vec<(LeafId, Vec<LeafId>)>, Error> {
         let successors: HashMap<_, _> = rules.iter().map(|(old, next)| (*old, next)).collect();
         if successors.len() != rules.len() {
-            return Err(Error::Invalid("duplicate body successor rule"));
+            return Err(Error::Change(ChangeError::RepeatedSuccessorRule));
         }
         let mut next_index = self
             .leaves
@@ -313,7 +311,7 @@ impl Assembly {
             }
             let targets = successors
                 .get(&leaf.owner)
-                .ok_or(Error::Invalid("missing body successor rule"))?;
+                .ok_or(Error::Change(ChangeError::MissingSuccessorRule))?;
             let mut ids = Vec::new();
             for (i, &owner) in targets.iter().enumerate() {
                 let id = match leaf.id {
@@ -323,7 +321,7 @@ impl Assembly {
                             .ownership
                             .owners()
                             .find(|(id, _)| *id == owner)
-                            .ok_or(Error::Invalid("missing successor body"))?;
+                            .ok_or(Error::Change(ChangeError::MissingSuccessorBody))?;
                         LeafId::Script(scope, first_key)
                     }
                     LeafId::Assembly(key) if targets.len() == 1 => LeafId::Assembly(key),
@@ -332,12 +330,12 @@ impl Assembly {
                         version: key
                             .version
                             .checked_add(2)
-                            .ok_or(Error::Invalid("leaf version overflow"))?,
+                            .ok_or(Error::Change(ChangeError::LeafIdOverflow))?,
                     }),
                     LeafId::Assembly(_) => {
                         next_index = next_index
                             .checked_add(1)
-                            .ok_or(Error::Invalid("leaf index overflow"))?;
+                            .ok_or(Error::Change(ChangeError::LeafIdOverflow))?;
                         LeafId::Assembly(Id {
                             index: next_index,
                             version: 1,
@@ -405,7 +403,7 @@ impl Assembly {
                 || owner.part.version.is_multiple_of(2)
                 || bodies.insert(owner.part, keys).is_some()
             {
-                return Err(Error::Invalid("invalid or repeated assembly id"));
+                return Err(Error::Tree(TreeError::AssemblyId));
             }
         }
         for leaf in &self.leaves {
@@ -413,7 +411,7 @@ impl Assembly {
                 .get(&leaf.part)
                 .is_some_and(|keys| keys.contains(&leaf.owner))
             {
-                return Err(Error::Invalid("changed leaf names a missing body"));
+                return Err(Error::Tree(TreeError::MissingLeafOwner));
             }
             leaf.colour.map(Colour::to_kernel).transpose()?;
             leaf.placement.to_kernel()?;
@@ -441,7 +439,7 @@ impl Assembly {
                 .difference(&live)
                 .any(|id| matches!(id, LeafId::Assembly(_)) && !retired.contains_key(id))
         {
-            return Err(Error::Invalid("missing leaf retirement"));
+            return Err(Error::Tree(TreeError::MissingRetirement));
         }
         for (_, next) in self
             .retired
@@ -452,7 +450,7 @@ impl Assembly {
                 .iter()
                 .any(|child| previous.contains(child) || history.contains_key(child))
             {
-                return Err(Error::Invalid("replacement reuses an existing leaf"));
+                return Err(Error::Tree(TreeError::ReusedLeaf));
             }
         }
         Ok(())
@@ -463,11 +461,11 @@ impl Assembly {
         if live.keys().any(|id| matches!(id, LeafId::Script(..)))
             && (!retired.is_empty() || live.keys().any(|id| matches!(id, LeafId::Assembly(_))))
         {
-            return Err(Error::Invalid("mixed script and assembly leaf ids"));
+            return Err(Error::Tree(TreeError::MixedLeafIds));
         }
         let mut children = std::collections::HashSet::new();
         if retired.len() != self.retired.len() {
-            return Err(Error::Invalid("repeated retired leaf"));
+            return Err(Error::Tree(TreeError::RepeatedRetired));
         }
         let slots: HashMap<_, _> = live
             .keys()
@@ -479,7 +477,7 @@ impl Assembly {
         for (&id, next) in &retired {
             let key = leaf_key(id)?;
             if slots.get(&key.index()).is_some_and(|v| *v <= key.version()) || next.len() == 1 {
-                return Err(Error::Invalid("invalid retired leaf"));
+                return Err(Error::Tree(TreeError::RetiredLeaf));
             }
             for &child in next.iter() {
                 leaf_key(child)?;
@@ -487,7 +485,7 @@ impl Assembly {
                     || !children.insert(child)
                     || !(live.contains_key(&child) || retired.contains_key(&child))
                 {
-                    return Err(Error::Invalid("invalid replacement chain"));
+                    return Err(Error::Tree(TreeError::ReplacementChain));
                 }
             }
         }
@@ -504,7 +502,7 @@ impl Assembly {
         let mut slots = std::collections::HashSet::new();
         for &id in leaves.keys() {
             if matches!(id, LeafId::Assembly(_)) && !slots.insert(leaf_key(id)?.index()) {
-                return Err(Error::Invalid("repeated live leaf slot"));
+                return Err(Error::Tree(TreeError::RepeatedLeafSlot));
             }
         }
         let mut pending = vec![Child::Node(self.root)];
@@ -515,12 +513,12 @@ impl Assembly {
             match child {
                 Child::Node(key) => {
                     if !visited.insert(key) {
-                        return Err(Error::Invalid("repeated assembly node"));
+                        return Err(Error::Tree(TreeError::Node));
                     }
                     pending.extend(
                         nodes
                             .get(&key)
-                            .ok_or(Error::Invalid("missing assembly node"))?
+                            .ok_or(Error::Tree(TreeError::Node))?
                             .children
                             .iter()
                             .rev()
@@ -528,9 +526,7 @@ impl Assembly {
                     );
                 }
                 Child::Leaf(key) => {
-                    let leaf = leaves
-                        .get(&key)
-                        .ok_or(Error::Invalid("missing assembly leaf"))?;
+                    let leaf = leaves.get(&key).ok_or(Error::Tree(TreeError::Leaf))?;
                     let base = if leaf.name.is_empty() {
                         format!("part-{}", names.len() + 1)
                     } else {
@@ -543,13 +539,13 @@ impl Assembly {
                         i += 1
                     }
                     if names.insert(key, name).is_some() {
-                        return Err(Error::Invalid("repeated assembly leaf"));
+                        return Err(Error::Tree(TreeError::Leaf));
                     }
                 }
             }
         }
         if visited.len() != self.nodes.len() || names.len() != self.leaves.len() {
-            return Err(Error::Invalid("unreachable assembly node or leaf"));
+            return Err(Error::Tree(TreeError::Unreachable));
         }
         self.check_retired(&names)?;
         if let Some(before) = before {
@@ -572,11 +568,11 @@ impl crate::Change {
                 layout: model
                     .layout
                     .clone()
-                    .ok_or(Error::Invalid("missing assembly definitions"))?,
+                    .ok_or(Error::Change(ChangeError::NotAuthored))?,
                 uses: model
                     .script_uses
                     .clone()
-                    .ok_or(Error::Invalid("missing script uses"))?,
+                    .ok_or(Error::Change(ChangeError::NotAuthored))?,
             })
         };
         let authoring = [tables(before)?, tables(after)?];
@@ -584,9 +580,7 @@ impl crate::Change {
             || !before.assembly.retired.is_empty()
             || !after.assembly.retired.is_empty()
         {
-            return Err(Error::Invalid(
-                "changed assembly root or native history; refresh the full model",
-            ));
+            return Err(Error::Change(ChangeError::ChangedRoot));
         }
         let source_parts: Vec<_> = before.parts.iter().map(|p| p.ownership.part).collect();
         let known: HashSet<_> = source_parts.iter().copied().collect();
@@ -653,7 +647,7 @@ impl crate::Change {
             _ => {
                 let steps = occurrence_steps(&old, &new);
                 if replay_occurrence_steps(&old, &new.leaves, &steps)? != new.retired {
-                    return Err(Error::Invalid("missing occurrence history"));
+                    return Err(Error::Change(ChangeError::MissingOccurrenceHistory));
                 }
                 steps
             }
@@ -741,12 +735,12 @@ fn replay_occurrence_steps(
         for (id, next) in &step.successors {
             let old = leaf_key(*id)?;
             if !live.remove(id) || history.insert(*id, next.clone()).is_some() || next.len() == 1 {
-                return Err(Error::Invalid("replacement has no source leaf"));
+                return Err(Error::Change(ChangeError::ReplacementSource));
             }
             for child in next {
                 let k = leaf_key(*child)?;
                 if !step.created.contains(child) {
-                    return Err(Error::Invalid("replacement reuses an existing leaf"));
+                    return Err(Error::Tree(TreeError::ReusedLeaf));
                 }
                 if k.index() == old.index() && old.version().checked_add(2) == Some(k.version()) {
                     revisions.insert(*child);
@@ -759,13 +753,13 @@ fn replay_occurrence_steps(
                 || history.contains_key(&id)
                 || !live.insert(id)
             {
-                return Err(Error::Invalid("invalid leaf creation"));
+                return Err(Error::Change(ChangeError::LeafCreation));
             }
             highest_slot = highest_slot.max(k.index());
         }
     }
     if live != after.iter().map(|l| l.id).collect() {
-        return Err(Error::Invalid("missing leaf retirement or creation"));
+        return Err(Error::Change(ChangeError::StepsMismatch));
     }
     Ok(history.into_iter().collect())
 }
@@ -811,12 +805,12 @@ fn edit_rows<T: Clone + PartialEq, K: Ord + Copy + std::hash::Hash>(
         let id = key(old
             .as_ref()
             .or(new.as_ref())
-            .ok_or(Error::Invalid("empty occurrence change"))?);
+            .ok_or(Error::Change(ChangeError::EmptyRow))?);
         if !seen.insert(id)
             || by_id.get(&id) != old.as_ref().map(&canonical).transpose()?.as_ref()
             || new.as_ref().is_some_and(|row| key(row) != id)
         {
-            return Err(Error::Invalid("stale or repeated occurrence change"));
+            return Err(Error::Change(ChangeError::StaleRow));
         }
         match new {
             Some(row) => {
@@ -838,7 +832,7 @@ impl crate::OccurrenceChange {
             .map(|part| part.ownership.part)
             .collect::<Vec<_>>();
         if source != self.source_parts {
-            return Err(Error::Invalid("stale assembly part versions"));
+            return Err(Error::Change(ChangeError::StaleParts));
         }
         let mut rows = indexed(
             before
@@ -849,7 +843,7 @@ impl crate::OccurrenceChange {
         )?;
         for part in &self.added_parts {
             if rows.insert(part.ownership.part, part).is_some() {
-                return Err(Error::Invalid("repeated added part"));
+                return Err(Error::Change(ChangeError::RepeatedAddedPart));
             }
             part.to_part()?;
         }
@@ -859,7 +853,7 @@ impl crate::OccurrenceChange {
             .map(|id| {
                 rows.remove(id)
                     .cloned()
-                    .ok_or(Error::Invalid("missing target part"))
+                    .ok_or(Error::Change(ChangeError::MissingTargetPart))
             })
             .collect::<Result<Vec<_>, _>>()?;
         let old = &before.assembly;
@@ -874,21 +868,15 @@ impl crate::OccurrenceChange {
                 if before.layout.as_ref() != Some(&source.layout)
                     || before.script_uses.as_ref() != Some(&source.uses)
                 {
-                    return Err(Error::Invalid(
-                        "stale assembly definitions; refresh the full model",
-                    ));
+                    return Err(Error::Change(ChangeError::StaleDefinitions));
                 }
                 if !self.steps.is_empty() || !old.retired.is_empty() {
-                    return Err(Error::Invalid(
-                        "native leaf history in a scripted assembly change",
-                    ));
+                    return Err(Error::Change(ChangeError::NativeHistory));
                 }
                 Vec::new()
             }
             None if before.layout.is_some() || before.script_uses.is_some() => {
-                return Err(Error::Invalid(
-                    "missing assembly definitions; refresh the full model",
-                ));
+                return Err(Error::Change(ChangeError::NativeChange));
             }
             None => replay_occurrence_steps(old, &leaves, &self.steps)?,
         };
@@ -932,10 +920,10 @@ impl crate::Model {
         for leaf in &mut tree.leaves {
             let scope = *scopes
                 .get(&leaf.id)
-                .ok_or(Error::Invalid("missing script part use"))?;
+                .ok_or(Error::Tree(TreeError::MissingScriptUse))?;
             let first = *origins
                 .get(&(leaf.part, leaf.owner))
-                .ok_or(Error::Invalid("missing script body"))?;
+                .ok_or(Error::Tree(TreeError::MissingScriptBody))?;
             let id = LeafId::Script(scope, first);
             remap.insert(leaf.id, id);
             leaf.id = id;
@@ -943,7 +931,9 @@ impl crate::Model {
         for node in &mut tree.nodes {
             for child in &mut node.children {
                 if let Child::Leaf(id) = child {
-                    *id = *remap.get(id).ok_or(Error::Invalid("missing script leaf"))?;
+                    *id = *remap
+                        .get(id)
+                        .ok_or(Error::Tree(TreeError::MissingScriptLeaf))?;
                 }
             }
         }
@@ -1008,7 +998,7 @@ impl Assembly {
                     .nodes
                     .iter()
                     .find(|n| n.id == member.parent)
-                    .ok_or(Error::Invalid("missing script use parent"))?;
+                    .ok_or(Error::Tree(TreeError::MissingScriptParent))?;
                 node.children
                     .iter()
                     .copied()
@@ -1021,7 +1011,7 @@ impl Assembly {
                 .insert(member.position, ids)
                 .is_some()
             {
-                return Err(Error::Invalid("duplicate script member position"));
+                return Err(Error::Tree(TreeError::ScriptPosition));
             }
         }
         for node in &mut self.nodes {
@@ -1042,14 +1032,14 @@ impl Assembly {
                     None => children.push(
                         groups
                             .next()
-                            .ok_or(Error::Invalid("invalid script member position"))?,
+                            .ok_or(Error::Tree(TreeError::ScriptPosition))?,
                     ),
                 }
             }
             node.children = children;
         }
         if !members.is_empty() {
-            return Err(Error::Invalid("missing script member parent"));
+            return Err(Error::Tree(TreeError::MissingScriptParent));
         }
         self.leaves.sort_by_key(|l| l.id);
         Ok(())

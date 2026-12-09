@@ -69,7 +69,7 @@ fn from_triples(
         .zip(points[1])
         .map(|(&p, q)| (transform * p).distance(q))
         .fold(0., f64::max);
-    let slack = options.tolerance + edges[0].uncertainty + edges[1].uncertainty;
+    let slack = options.position_slack + edges[0].uncertainty + edges[1].uncertainty;
     let round = rounding(&points.concat());
     if residual > slack + round {
         return None;
@@ -163,7 +163,7 @@ pub(super) fn proposals(
             let Some(b) = neighbor(prepared[1], pair[1], target_end, options) else {
                 continue;
             };
-            if a.count != b.count || (a.angle - b.angle).abs() > options.angular_tolerance {
+            if a.count != b.count || (a.angle - b.angle).abs() > options.angle_slack {
                 continue;
             }
             let Some((transform, conditioning, residual)) =

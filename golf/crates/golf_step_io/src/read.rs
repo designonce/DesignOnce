@@ -39,9 +39,10 @@ const MAX_DEPTH: usize = 64;
 /// How to read a file, and the limits that stop a file with absurd sizes from taking hours.
 #[derive(Clone, Copy, Debug)]
 pub struct ReadOptions {
-    /// The tolerance of a representation that gives no uncertainty, in millimetres. Where `None`,
-    /// it is a billionth of the diagonal of the box around the file's `CARTESIAN_POINT`s, and at
-    /// least [`BASE_TOLERANCE`](golf_core::part::BASE_TOLERANCE).
+    /// The tolerance of a representation that gives no uncertainty, in millimetres. It is raised
+    /// to [`BASE_TOLERANCE`](golf_core::part::BASE_TOLERANCE) and lowered to [`MAX_TOLERANCE`],
+    /// as a stated uncertainty is. Where `None` or NaN, it is a billionth of the diagonal of the
+    /// box around the file's `CARTESIAN_POINT`s, and at least `BASE_TOLERANCE`.
     pub default_tolerance: Option<f64>,
     /// The largest length, radius or coordinate read, in millimetres after the file's units are
     /// applied; [`MAX_LENGTH`] by default. Geometry with a larger one is left out with a
@@ -73,9 +74,10 @@ pub const MAX_LENGTH: f64 = 1e7;
 
 /// The share of the size of a file's points taken as the tolerance of a representation that
 /// gives none: a millionth of a millimetre for a part a metre across.
-pub const DEFAULT_SHARE: f64 = 1e-9;
+const DEFAULT_SHARE: f64 = 1e-9;
 
-/// The largest tolerance a representation's uncertainty gives a part, in millimetres.
+/// The largest tolerance a representation's uncertainty or
+/// [`ReadOptions::default_tolerance`] gives a part, in millimetres.
 pub const MAX_TOLERANCE: f64 = 1e-3;
 
 /// The tolerance a part's records are made at where the file's is larger, in millimetres; each is
@@ -664,8 +666,8 @@ fn load_part(
     let units = rep.map_or_else(Units::default, |rep| representation_units(data, rep));
     let stated = rep.and_then(|rep| representation_uncertainty(data, rep));
     let tolerance = stated
-        .map(|t| t.min(MAX_TOLERANCE))
-        .or(options.default_tolerance)
+        .or(options.default_tolerance.filter(|t| !t.is_nan()))
+        .map(|t| t.clamp(golf_core::part::BASE_TOLERANCE, MAX_TOLERANCE))
         .unwrap_or_else(|| match defaults.get(&units.length.to_bits()) {
             Some(&tolerance) => tolerance,
             None => default_tolerance(data, units.length, options.max_length),

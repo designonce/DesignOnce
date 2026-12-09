@@ -87,7 +87,7 @@ pub struct Bodies {
 pub struct BodyFaces {
     /// The node's index in the stream.
     pub index: u32,
-    /// `body_type` as written: 1 solid, 2 wire, 3 sheet, 6 general.
+    /// `body_type` as written: 1 solid, 2 wire, 3 sheet, 6 general; `None` when it is unset.
     pub body_type: Option<i64>,
     /// Faces whose shell belongs to this body.
     pub faces: usize,

@@ -112,9 +112,9 @@ pub fn read(bytes: &[u8], options: &ReadOptions) -> Result<XtRead, ReadError> {
 ///
 /// # Errors
 ///
-/// - [`ReadError::Convert`] when the file cannot be read from disk (see
-///   [`is_file_error`](ReadError::is_file_error)), holds no part, or no assembly component could
-///   be placed.
+/// - [`ReadError::Convert`] when the file cannot be read from disk
+///   ([`ConvertError::File`](golf_xt_step::ConvertError::File)), holds no part, or no assembly
+///   component could be placed.
 /// - [`ReadError::Step`] when the STEP reader refuses the converted data.
 pub fn read_path(path: &Path, options: &ReadOptions) -> Result<XtRead, ReadError> {
     let converted = golf_xt_step::convert_path(path, &options.convert)?;
@@ -146,13 +146,6 @@ pub fn opens(path: &Path) -> bool {
     std::fs::File::open(path)
         .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut start))
         .is_ok_and(|()| start == OLE || &start == b"SPLMSSTR")
-}
-
-impl ReadError {
-    /// Whether the file could not be read from disk, as opposed to read and refused.
-    pub fn is_file_error(&self) -> bool {
-        matches!(self, Self::Convert(golf_xt_step::ConvertError::File { .. }))
-    }
 }
 
 fn read_converted(

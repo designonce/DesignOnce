@@ -9,7 +9,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 //!
 //! A body is meshed in three levels: [`EdgePlans`] plans each edge's points once, [`mesh_face`]
 //! meshes each face on its own, and [`stitch_partial`] joins the faces; [`mesh_scope`] runs the
-//! last two. Each face is a [`TriMesh`] in its surface's parameters, which may be periodic in one
+//! last two. Each face is a triangle mesh in its surface's parameters, which may be periodic in one
 //! or both, refined by splitting edges and flipping diagonals.
 //!
 //! How closely a mesh follows its surfaces is a [`Tolerance`], which is
@@ -22,7 +22,7 @@ mod earcut;
 mod output;
 mod part;
 mod predicates;
-pub mod refine;
+mod refine;
 mod sag;
 mod start;
 mod surface;
@@ -62,6 +62,7 @@ pub use earcut::EarError;
 pub use output::Mesh;
 pub use output::MeshError;
 pub use output::MeshIssue;
+pub use output::StitchReason;
 pub use output::Triangle;
 pub use output::TriangulationError;
 pub use part::FacesMeshed;
@@ -75,7 +76,6 @@ pub use part::mesh_faces;
 pub use part::mesh_local;
 pub use part::mesh_local_with_provenance;
 pub use part::size;
-pub use predicates::incircle;
 pub use predicates::orient;
 pub(in crate::mesh) use sag::Sag;
 pub use sag::Tolerance;
@@ -84,10 +84,10 @@ pub use start::Place;
 pub use start::StartError;
 pub use tri_mesh::AssembleError;
 pub use tri_mesh::EdgeId;
-pub use tri_mesh::EditError;
+pub(crate) use tri_mesh::EditError;
 pub use tri_mesh::InvalidMesh;
 pub use tri_mesh::Quad;
 pub use tri_mesh::Split;
 pub use tri_mesh::TriId;
-pub use tri_mesh::TriMesh;
+pub(crate) use tri_mesh::TriMesh;
 pub use tri_mesh::VertexId;

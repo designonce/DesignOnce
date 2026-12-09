@@ -2268,8 +2268,14 @@ fn records_by_place(part: &golf_core::part::Part) -> Records {
 /// A [`square_with_a_short_side`] read at `MAX_TOLERANCE`, with no warnings: its records, and the
 /// number of edges the report counts as lowered.
 fn read_short_side(short: f64) -> (Records, usize) {
+    read_short_side_at(short, golf_step_io::MAX_TOLERANCE)
+}
+
+/// A [`square_with_a_short_side`] read with `tolerance` as the default, with no warnings: its
+/// records, and the number of edges the report counts as lowered.
+fn read_short_side_at(short: f64, tolerance: f64) -> (Records, usize) {
     let options = ReadOptions {
-        default_tolerance: Some(golf_step_io::MAX_TOLERANCE),
+        default_tolerance: Some(tolerance),
         ..Default::default()
     };
     let text = square_with_a_short_side(short);
@@ -2277,6 +2283,19 @@ fn read_short_side(short: f64) -> (Records, usize) {
     assert_eq!(read.warnings, vec![]);
     let (_, entry) = read.assembly.parts().next().expect("the file has its part");
     (records_by_place(entry), read.report.edges_lowered)
+}
+
+#[test]
+fn a_given_default_tolerance_is_limited_as_a_stated_one_is() {
+    // Longer than `MAX_TOLERANCE`, so the edge is short only at a larger tolerance.
+    const SHORT: f64 = 1. / 512.;
+    let at_most = read_short_side_at(SHORT, golf_step_io::MAX_TOLERANCE);
+    assert_eq!(at_most.1, 0);
+    assert_eq!(read_short_side_at(SHORT, 1e-2), at_most);
+    assert_eq!(
+        read_short_side_at(SHORT, 1e-12),
+        read_short_side_at(SHORT, golf_core::part::BASE_TOLERANCE)
+    );
 }
 
 #[test]
@@ -4924,4 +4943,29 @@ fn a_solid_whose_search_passes_the_limit_is_left_out_with_a_warning() {
     };
     assert_eq!(read.warnings, vec![warning]);
     assert_eq!(read.assembly.parts().count(), 0);
+}
+
+#[test]
+fn write_products_names_a_cycle_and_a_missing_definition_by_variant() {
+    let cyclic = [golf_step_io::ProductDefinition::Assembly {
+        name: "loop",
+        uses: vec![golf_step_io::ProductUse {
+            definition: 0,
+            name: "itself".into(),
+            placement: golf_spaces::Rigid::IDENTITY,
+            colour: None,
+        }],
+    }];
+    let error = golf_step_io::write_products(&cyclic, 0, &Default::default())
+        .expect_err("an assembly that uses itself has no form in STEP");
+    assert!(matches!(
+        error,
+        golf_step_io::WriteError::Unsupported(golf_step_io::Unsupported::CyclicAssembly)
+    ));
+    let error = golf_step_io::write_products(&cyclic, 1, &Default::default())
+        .expect_err("there is no second definition");
+    assert!(matches!(
+        error,
+        golf_step_io::WriteError::Missing(golf_step_io::Missing::ProductDefinition)
+    ));
 }

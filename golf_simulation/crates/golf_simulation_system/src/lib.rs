@@ -53,7 +53,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 //!         "monitors": [{"id": "lowest", "kind": "min", "expr": {"ref": "x"}}]
 //!     }"#,
 //! )?;
-//! let mut run = Run::new(Arc::new(model))?;
+//! let mut run = Run::new(Arc::new(model));
 //! let progress = run.advance(2., &AtomicBool::new(false))?;
 //! assert!(progress.complete);
 //! // x = 100 mm · e^(-0.5 · 2); RK4's error at this step is far below 1e-6 mm.
@@ -86,9 +86,16 @@ pub use compile::VarKind;
 pub use events::ActionRecord;
 pub use events::EventRecord;
 pub use metadata::Digests;
+pub use metadata::ElementMeta;
+pub use metadata::EventMeta;
 pub use metadata::GroupKind;
 pub use metadata::GroupMeta;
 pub use metadata::Metadata;
+pub use metadata::MonitorMeta;
+pub use metadata::NodeMeta;
+pub use metadata::ParameterMeta;
+pub use metadata::TermMeta;
+pub use metadata::VariableMeta;
 pub use monitor::MonitorResult;
 pub use network::Energy;
 pub use operating_point::OperatingPoint;
@@ -105,6 +112,7 @@ pub use record::MeasureView;
 pub use record::Motion;
 pub use record::MotionKind;
 pub use record::RECORDING_FILE_FORMAT;
+pub use record::RECORDING_FILE_PLAIN_VERSION;
 pub use record::RECORDING_FILE_VERSION;
 pub use record::Recording;
 pub use record::RecordingBody;
@@ -118,7 +126,10 @@ pub use record::Series;
 pub use record::SystemRecordingFile;
 pub use record::TraceView;
 pub use record::Views;
+pub use run::CHECKPOINT_SCHEMA;
 pub use run::Checkpoint;
+pub use run::CheckpointMismatch;
+pub use run::Diagnostics;
 pub use run::ParameterChange;
 pub use run::Progress;
 pub use run::Run;
@@ -220,7 +231,7 @@ pub enum Error {
     /// Two definitions have the same id.
     #[error(transparent)]
     Duplicate(Box<DuplicateDetails>),
-    /// An item refers to a variable, clock, table or node that does not exist.
+    /// An item refers to a variable, clock, table, node or component that does not exist.
     #[error(transparent)]
     Unknown(Box<UnknownDetails>),
     /// An expression's dimension is not that of its variable's declared unit.
@@ -255,13 +266,19 @@ pub enum Error {
         /// The kind the operation needs.
         expected: &'static str,
     },
-    /// A value given to a run is not finite, or a time to advance by is negative.
+    /// A value given to a run is not finite.
     #[error("value {value} for {id} is not finite")]
     NotFinite {
         /// The variable's id, or the argument's name.
         id: String,
         /// The value given.
         value: f64,
+    },
+    /// [`Run::advance`] was asked to advance by a negative time.
+    #[error("cannot advance by a negative time, {seconds} s")]
+    NegativeTime {
+        /// The time given, in seconds.
+        seconds: f64,
     },
     /// A parameter of [`ChangeClass::Rebuild`] cannot change in a run: change the spec and
     /// compile a new model.
@@ -289,14 +306,22 @@ pub enum Error {
         /// The action's message.
         message: String,
     },
-    /// A [`Checkpoint`] or [`OperatingPoint`] does not fit the run's model.
-    #[error("checkpoint {what} {found} does not match the model's {expected}")]
+    /// A [`Checkpoint`] does not fit the run's model, or is not consistent in itself.
+    #[error("checkpoint {what} {found} does not match {expected}")]
     Checkpoint {
-        /// What differs, such as "model digest" or "length".
-        what: &'static str,
-        /// The model's value.
+        /// What differs.
+        what: CheckpointMismatch,
+        /// The value the run needs.
         expected: String,
         /// The checkpoint's value.
+        found: String,
+    },
+    /// An [`OperatingPoint`] was solved for another model.
+    #[error("the operating point's model digest {found} is not the model's {expected}")]
+    OperatingPointModel {
+        /// The model's [`Digests::model`].
+        expected: String,
+        /// The operating point's [`model_digest`](OperatingPoint::model_digest).
         found: String,
     },
     /// An [`ExportSpec`] does not fit the run's recording.
@@ -319,7 +344,7 @@ pub struct DuplicateDetails {
     pub second: Origin,
 }
 
-/// A reference to a variable, clock, table or node that does not exist.
+/// A reference to a variable, clock, table, node or component that does not exist.
 #[derive(Debug, thiserror::Error)]
 #[error("{variable} ({path}, {origin}) refers to unknown {kind} {id:?}")]
 pub struct UnknownDetails {
@@ -329,7 +354,7 @@ pub struct UnknownDetails {
     pub path: String,
     /// Where the item is defined.
     pub origin: Origin,
-    /// What the reference names: `"variable"`, `"clock"`, `"table"` or `"node"`.
+    /// What the reference names: `"variable"`, `"clock"`, `"table"`, `"node"` or `"component"`.
     pub kind: &'static str,
     /// The id that does not exist.
     pub id: String,
@@ -550,7 +575,8 @@ pub enum Problem {
     /// The named node has an initial position but is not mechanical.
     #[error("node {0} is not mechanical and has no position")]
     NoPosition(String),
-    /// A reference node is given the named element, such as a storage, that it cannot hold.
+    /// A reference node is given what it cannot hold, such as a storage element or an initial
+    /// value; the text names it.
     #[error("a reference node cannot hold {0}")]
     ReferenceNode(String),
     /// A discrete variable has an update without a clock, or a clock without an update.

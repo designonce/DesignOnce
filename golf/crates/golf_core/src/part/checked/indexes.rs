@@ -59,7 +59,7 @@ impl<C, P: 'static> Links<C, P> {
     fn add_parent(&mut self, child: Key<C>, parent: Key<P>) -> Result<(), ContextError> {
         self.parents
             .entry(child)
-            .ok_or(ContextError::Failed)?
+            .ok_or(ContextError::Inconsistent)?
             .or_default()
             .insert(parent);
         Ok(())
@@ -84,7 +84,10 @@ impl<C, P: 'static> Links<C, P> {
                 continue;
             };
             for &parent in &parents {
-                let children = self.children.get_mut(parent).ok_or(ContextError::Failed)?;
+                let children = self
+                    .children
+                    .get_mut(parent)
+                    .ok_or(ContextError::Inconsistent)?;
                 children.remove(&old);
                 if let Some(new) = new {
                     children.insert(new);
@@ -156,7 +159,10 @@ impl<C, P: 'static> Links<C, P> {
         old: Key<P>,
         new: Key<P>,
     ) -> Result<(), ContextError> {
-        let parents = self.parents.get_mut(child).ok_or(ContextError::Failed)?;
+        let parents = self
+            .parents
+            .get_mut(child)
+            .ok_or(ContextError::Inconsistent)?;
         parents.remove(&old);
         parents.insert(new);
         Ok(())

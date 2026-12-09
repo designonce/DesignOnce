@@ -71,9 +71,7 @@ pub use math::Vector2;
 pub use math::Vector3;
 pub use math::canonical_if_rigid;
 pub use math::canonical_rigid;
-pub use math::canonical_rigid2;
 pub use math::canonical_rotation;
-pub use math::canonical_rotation2;
 pub use math::is_rigid;
 pub use math::is_unit_rotation;
 pub use math::rotation_distance;
@@ -111,15 +109,4 @@ pub mod typed {
     pub use crate::isometry::Isometry;
     pub use crate::point::Point;
     pub use crate::point::Vector;
-    use crate::space::Part;
-    use crate::space::UVmm;
-
-    /// A position in a part's frame, in millimetres.
-    pub type PartPoint = Point<Part, 3>;
-    /// A displacement in a part's frame, in millimetres.
-    pub type PartVector = Vector<Part, 3>;
-    /// A point in a surface's parameters, in [`UVmm`].
-    pub type UvPoint = Point<UVmm, 2>;
-    /// A step in a surface's parameters, in [`UVmm`].
-    pub type UvVector = Vector<UVmm, 2>;
 }

@@ -31,9 +31,10 @@ use crate::planar::meet;
 use crate::planar::run;
 use crate::planar::segment;
 
-/// A radius that follows a B-spline of the distance along an edge: `radii` are its control values
-/// over the clamped, non-decreasing `knots`. The first knot is at the edge's start vertex, the last
-/// at its end vertex, and the knots between are placed in proportion to length along the edge.
+/// A radius that follows a B-spline along an edge: `radii` are its control values over the
+/// clamped, non-decreasing `knots`. The knots have no unit: the first is at the edge's start
+/// vertex, the last at its end vertex, and each knot between is at the same share of the edge's
+/// length as of the range from the first knot to the last.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RadiusLaw {
     /// The knots: finite, never decreasing, repeated the degree plus one times at each end. There

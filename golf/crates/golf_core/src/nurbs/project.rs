@@ -152,8 +152,8 @@ impl ProjectionRequest {
 /// The stopping rule for one projection.
 #[derive(Clone, Copy)]
 pub enum ProjectionStop {
-    /// Stop within [`settles_within`] of this tolerance, as [`NurbsCurve::refine`] does with the
-    /// tolerance a curve or surface is stored with.
+    /// Stop within a tenth of this tolerance, or rounding near the point if that is larger, as
+    /// [`NurbsCurve::refine`] does with the tolerance a curve or surface is stored with.
     Stored(f64),
     /// Stop once the accuracy the request asks for is reached, or rounding allows no more.
     Requested(ProjectionRequest),
@@ -645,7 +645,7 @@ fn stored_floor(size: f64) -> f64 {
 
 /// Newton iteration stops once it is this close to `p`, or once a step moves this little: a tenth
 /// of `tolerance`, but no less than rounding near `p` allows.
-pub fn settles_within<V: Coords>(p: &V, tolerance: f64) -> f64 {
+pub(crate) fn settles_within<V: Coords>(p: &V, tolerance: f64) -> f64 {
     (tolerance / 10.).max(stored_floor(rounding::size_of([*p])))
 }
 

@@ -61,11 +61,16 @@ impl Derived {
         prepared: impl Fn(FaceKey) -> Option<&'a crate::geometry::FacePrepared>,
     ) -> Result<Self, ContextError> {
         let (indexes, registration) =
-            Self::build_tables(geometry).map_err(|_| ContextError::Failed)?;
+            Self::build_tables(geometry).map_err(|_| ContextError::Inconsistent)?;
         let faces = geometry
             .faces
             .keys()
-            .map(|key| Ok((key, prepared(key).ok_or(ContextError::Failed)?.clone())))
+            .map(|key| {
+                Ok((
+                    key,
+                    prepared(key).ok_or(ContextError::Inconsistent)?.clone(),
+                ))
+            })
             .collect::<Result<_, ContextError>>()?;
         Ok(Self {
             indexes,

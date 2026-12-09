@@ -20,14 +20,16 @@ use crate::FaceMesh;
 use crate::Id;
 use crate::Model;
 use crate::Part;
+use crate::RecordError;
 use crate::Reference;
 use crate::SurfaceEntry;
+use crate::Table;
 use crate::Vertex;
-use crate::geometry::Curve;
-use crate::geometry::Pcurve;
-use crate::geometry::PlacedCurve;
-use crate::geometry::StoredCurve;
-use crate::geometry::Surface;
+use crate::geometry::CurveRecord;
+use crate::geometry::PcurveRecord;
+use crate::geometry::PlacedCurveRecord;
+use crate::geometry::StoredCurveRecord;
+use crate::geometry::SurfaceRecord;
 use crate::geometry::Transform;
 
 /// How [`Model::from_assembly`] and [`Part::from_part`] write parts. The default writes no meshes.
@@ -59,7 +61,7 @@ impl Model {
     ///
     /// # Errors
     ///
-    /// The errors of [`Part::from_part`], and [`Error::Assembly`] or [`Error::Invalid`] when
+    /// The errors of [`Part::from_part`], and [`Error::Assembly`] or [`Error::Tree`] when
     /// the tree can't be written.
     pub fn from_assembly(assembly: &b::Assembly, options: &Options) -> Result<Self, Error> {
         Self::assembly_parts(assembly, options, false)
@@ -141,9 +143,7 @@ impl Colour {
 
 impl Vertex {
     pub(crate) fn check_point(&self) -> Result<(), Error> {
-        crate::geometry::finite(self.point)
-            .map(|_| ())
-            .map_err(|_| Error::Invalid("vertex point"))
+        crate::geometry::finite(self.point).map(|_| ())
     }
 }
 
@@ -159,12 +159,12 @@ fn indices<K: Copy + Eq + std::hash::Hash>(
 fn index<K: Eq + std::hash::Hash>(
     table: &HashMap<K, u32>,
     key: &K,
-    kind: &'static str,
+    kind: Table,
 ) -> Result<Reference, Error> {
     table
         .get(key)
         .map(|&i| Reference::Index(i))
-        .ok_or(Error::Invalid(kind))
+        .ok_or(Error::Records(RecordError::Missing(kind)))
 }
 
 fn f32s(p: Point3) -> [f32; 3] {
@@ -223,7 +223,7 @@ impl Part {
                     .map(|(key, surface)| {
                         Ok(SurfaceEntry {
                             id: Id::from(*key),
-                            surface: Surface::from_kernel(surface)?,
+                            surface: SurfaceRecord::from_kernel(surface)?,
                         })
                     })
                     .collect::<Result<_, Error>>()?,
@@ -246,12 +246,12 @@ impl Part {
                         let [start, end] = e.ends();
                         Ok(Edge {
                             id: Id::from(*key),
-                            curve: index(&curve_index, &e.curve.key, "edge curve")?,
+                            curve: index(&curve_index, &e.curve.key, Table::Curves)?,
                             placement: Transform::from_kernel(e.placement_local),
                             range: [e.range.0.0, e.range.1.0],
                             ends: [
-                                index(&vertex_index, &start, "edge vertex")?,
-                                index(&vertex_index, &end, "edge vertex")?,
+                                index(&vertex_index, &start, Table::Vertices)?,
+                                index(&vertex_index, &end, Table::Vertices)?,
                             ],
                             tolerance: e.tolerance,
                             maximum: e.maximum,
@@ -266,7 +266,7 @@ impl Part {
                     .map(|(key, f)| {
                         Ok(Face {
                             id: Id::from(*key),
-                            surface: index(&surface_index, &f.surface.key, "face surface")?,
+                            surface: index(&surface_index, &f.surface.key, Table::Surfaces)?,
                             placement: Transform::from_kernel(f.placement_local),
                             same_sense: f.same_sense,
                             loops: f
@@ -279,13 +279,13 @@ impl Part {
                                                 edge: index(
                                                     &edge_index,
                                                     &c.edge.key,
-                                                    "coedge edge",
+                                                    Table::Edges,
                                                 )?,
                                                 reversed: c.reversed,
                                                 pcurve: c
                                                     .pcurve
                                                     .as_deref()
-                                                    .map(Pcurve::from_kernel)
+                                                    .map(PcurveRecord::from_kernel)
                                                     .transpose()?,
                                             })
                                         })
@@ -311,7 +311,7 @@ impl Part {
                     .map(|(face, marks)| {
                         let surface = part.face_record(face)?.owned_surface_local();
                         Ok(FaceMarks {
-                            face: index(&face_index, &face, "mark face")?,
+                            face: index(&face_index, &face, Table::Faces)?,
                             marks: marks
                                 .iter()
                                 .map(|mark| face_mark(mark, &surface, options))
@@ -348,7 +348,7 @@ fn face_mark(
         })
         .transpose()?;
     Ok(FaceMark {
-        pcurve: Pcurve::from_kernel(mark.pcurve())?,
+        pcurve: PcurveRecord::from_kernel(mark.pcurve())?,
         range: [from.0, to.0],
         tolerance: mark.tolerance,
         line,
@@ -358,10 +358,10 @@ fn face_mark(
 fn stored_curve(
     curve: &g::StoredCurve,
     surfaces: &HashMap<g::SurfaceKey, u32>,
-) -> Result<StoredCurve, Error> {
+) -> Result<StoredCurveRecord, Error> {
     Ok(match curve {
-        g::StoredCurve::Free(curve) => StoredCurve::Free {
-            curve: Curve::from_kernel(curve)?,
+        g::StoredCurve::Free(curve) => StoredCurveRecord::Free {
+            curve: CurveRecord::from_kernel(curve)?,
         },
         g::StoredCurve::OnSurface {
             surface,
@@ -369,15 +369,15 @@ fn stored_curve(
             depth,
             free,
             ..
-        } => StoredCurve::OnSurface {
-            surface: index(surfaces, &surface.key, "curve surface")?,
-            pcurve: Pcurve::from_kernel(pcurve)?,
+        } => StoredCurveRecord::OnSurface {
+            surface: index(surfaces, &surface.key, Table::Surfaces)?,
+            pcurve: PcurveRecord::from_kernel(pcurve)?,
             depth: *depth,
             free: free
                 .as_deref()
                 .map(|placed| {
-                    Ok::<_, Error>(Box::new(PlacedCurve {
-                        curve: Curve::from_kernel(&placed.geometry)?,
+                    Ok::<_, Error>(Box::new(PlacedCurveRecord {
+                        curve: CurveRecord::from_kernel(&placed.geometry)?,
                         placement: Transform::from_kernel(placed.isometry),
                     }))
                 })

@@ -1,7 +1,7 @@
 /* Copyright (C) 2026 Admix Pty. Ltd.
 SPDX-License-Identifier: MIT OR Apache-2.0 */
 
-//! A face's domain (level 2): its loops closed inside one period of its parameters,
+//! A face's domain: its loops closed inside one period of its parameters,
 //! each coedge with its pcurve, and the coedges along the limits of the parameters where no edge
 //! runs. Store-free: edges and vertices are named by the caller's own identifiers.
 
@@ -233,6 +233,8 @@ pub struct Domain {
 /// [`Domain::snapshot_cache`] saves them for [`Domain::restore_cache`].
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct DomainCacheSnapshot {
+    /// A hash of the loops the values were computed from.
+    loops: u64,
     ends: Cached<Option<(Vector2, Vector2)>>,
     interior: Cached<Option<face::Interior>>,
     boundary: Option<Box<query::Boundary>>,
@@ -261,18 +263,55 @@ impl Domain {
     /// The values this domain has computed from its loops so far, to save.
     pub fn snapshot_cache(&self) -> DomainCacheSnapshot {
         DomainCacheSnapshot {
+            loops: self.fingerprint(),
             ends: Cached::capture(&self.ends_box),
             interior: Cached::capture(&self.interior),
             boundary: self.boundary.get().cloned(),
         }
     }
 
-    /// Replaces the values this domain has computed with `snapshot`, which must come from
+    /// Replaces the values this domain has computed with `snapshot`, from
     /// [`Self::snapshot_cache`] on a domain with the same loops.
-    pub fn restore_cache(&mut self, snapshot: DomainCacheSnapshot) {
+    ///
+    /// # Errors
+    ///
+    /// [`ContextError::Inconsistent`](crate::geometry::ContextError::Inconsistent), with the
+    /// values left as they were, where the snapshot was taken from other loops: loops of other
+    /// kinds, or coedges with other edges or starts.
+    pub fn restore_cache(
+        &mut self,
+        snapshot: DomainCacheSnapshot,
+    ) -> Result<(), crate::geometry::ContextError> {
+        if snapshot.loops != self.fingerprint() {
+            return Err(crate::geometry::ContextError::Inconsistent);
+        }
         self.ends_box = snapshot.ends.restore();
         self.interior = snapshot.interior.restore();
         self.boundary = snapshot.boundary.map(Into::into).unwrap_or_default();
+        Ok(())
+    }
+
+    /// A hash, the same on every target, of each loop's kind and each coedge's start and edge.
+    fn fingerprint(&self) -> u64 {
+        // FNV-1a over the words' little-endian bytes.
+        let mix = |hash: u64, word: u64| {
+            word.to_le_bytes().iter().fold(hash, |hash, byte| {
+                (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+            })
+        };
+        self.loops.iter().fold(0xcbf2_9ce4_8422_2325, |hash, l| {
+            let hash = mix(hash, u64::from(l.kind == LoopKind::Outer));
+            let hash = mix(hash, l.coedges.len() as u64);
+            l.coedges.iter().fold(hash, |hash, c| {
+                let hash = mix(mix(hash, c.start.uv.x.to_bits()), c.start.uv.y.to_bits());
+                match c.kind {
+                    CoedgeKind::Edge { edge, reversed, .. } => {
+                        mix(mix(hash, edge.0), u64::from(reversed))
+                    }
+                    CoedgeKind::Limit(_) => mix(hash, u64::MAX),
+                }
+            })
+        })
     }
 }
 
@@ -312,6 +351,24 @@ impl Domain {
     }
 }
 
+/// One end of the range of a surface parameter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ParameterEnd {
+    /// The lowest value.
+    Low,
+    /// The highest value.
+    High,
+}
+
+impl std::fmt::Display for ParameterEnd {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            ParameterEnd::Low => "low",
+            ParameterEnd::High => "high",
+        })
+    }
+}
+
 /// Why a face's [`Domain`] cannot be made or read.
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum DomainError {
@@ -332,15 +389,22 @@ pub enum DomainError {
     /// A loop reaches a side of the parameters where the surface neither wraps round nor
     /// collapses to a point, so it cannot be closed along that side.
     #[error(
-        "a loop leaves the face's parameters where it cannot be closed: along parameter {axis} \
-         beyond {side}"
+        "a loop leaves the face's parameters where it cannot be closed: beyond the {end} end of \
+         parameter {axis}"
     )]
     Unbounded {
         /// The parameter the loop goes beyond: 0 for `u`, 1 for `v`.
         axis: usize,
-        /// Words for the side the loop goes beyond, for the message.
-        side: &'static str,
+        /// The end of that parameter's range the loop goes beyond.
+        end: ParameterEnd,
     },
+    /// A piece of a loop leaves the face's parameters, and no piece comes back in along any of
+    /// their sides to continue it.
+    #[error("a loop leaves the face's parameters and nothing continues it along their sides")]
+    NoReturn,
+    /// The face's area is zero, so it has no centre of area.
+    #[error("the face has no area, so it has no centre")]
+    NoArea,
     /// The face has no outer loop, and its surface's parameters have no bounds to make one from.
     #[error("the face has no outer loop, and its surface's parameters are not bounded")]
     NoOuterLoop,

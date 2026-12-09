@@ -208,10 +208,17 @@ impl FlatPattern {
     /// The flat pattern of `sheet`, the sheet metal found on `part`, laid onto the plane of the
     /// flange with the most bends.
     ///
-    /// Returns `None` when `sheet` has no stock or no flange has a plane frame, or when the
-    /// chosen flange's first face gives no plane frame.
-    pub fn build(part: &Part, sheet: &SheetMetal, options: &SheetOptions) -> Option<Self> {
-        let stock = sheet.stock.as_ref()?;
+    /// # Errors
+    ///
+    /// [`FeatureError::NoStock`] when `sheet` has no stock. [`FeatureError::NoFlatFlange`] when no
+    /// flange's first face is a plane with a bounding box on each side. Other variants when a face
+    /// of the root flange or the part's bounding box cannot be read.
+    pub fn build(
+        part: &Part,
+        sheet: &SheetMetal,
+        options: &SheetOptions,
+    ) -> Result<Self, FeatureError> {
+        let stock = sheet.stock.as_ref().ok_or(FeatureError::NoStock)?;
         let mut skipped = Vec::new();
         let slabs = sheet
             .flanges
@@ -220,13 +227,13 @@ impl FlatPattern {
             .collect::<Vec<_>>();
         let root = (0..sheet.flanges.len())
             .filter(|&i| slabs[i].is_some())
-            .max_by_key(|&i| (sheet.flanges[i].bends.len(), core::cmp::Reverse(i)))?;
+            .max_by_key(|&i| (sheet.flanges[i].bends.len(), core::cmp::Reverse(i)))
+            .ok_or(FeatureError::NoFlatFlange)?;
         let plane = part
-            .face(sheet.flanges[root].sides[0][0])
-            .ok()?
-            .plane_frame()
-            .map(|frame| frame.map(golf_core::geometry::typed::PlaneFrame::raw))
-            .ok()??;
+            .face(sheet.flanges[root].sides[0][0])?
+            .plane_frame()?
+            .map(golf_core::geometry::typed::PlaneFrame::raw)
+            .ok_or(FeatureError::NoFlatFlange)?;
         let mut placements = vec![None; sheet.flanges.len()];
         placements[root] = Some(Isometry3::IDENTITY);
         let mut folds = Vec::new();
@@ -300,9 +307,9 @@ impl FlatPattern {
             thickness: stock.thickness,
             slabs,
         };
-        found.draw(part, sheet, part.bounds().ok()?);
+        found.draw(part, sheet, part.bounds()?);
         found.clashes = found.find_clashes(sheet, options);
-        Some(found)
+        Ok(found)
     }
 
     /// Places a part point on the flattened sheet, preferring paired flange sides to outside

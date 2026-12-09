@@ -1019,6 +1019,38 @@ fn occurrence(id: usize, part: &golf_core::part::Part, placement: Isometry3) -> 
 }
 
 #[test]
+fn relation_witnesses_are_in_part_coordinates_for_a_placed_body() {
+    let (mut part, _) = golf_ops::sphere(1.).expect("unit sphere builds");
+    part.edit(|op| op.move_by(&Isometry3::translation(0., 0., 5.)))
+        .expect("the movement is rigid");
+    let sphere = face_where(&part, |s| {
+        matches!(s, golf_core::geometry::Surface::Sphere(_))
+    });
+    let placement = Isometry3::translation(10., 0., 0.);
+    let report = inspect(
+        &[occurrence(0, &part, placement)],
+        &[
+            selection(0, Some(0), Target::Face(sphere)),
+            selection(1, None, Target::Point(Point3::new(10., 0., 8.))),
+        ],
+        &Options {
+            properties: false,
+            ..Options::default()
+        },
+    )
+    .expect("request valid");
+    let centres = report.pairs[0]
+        .measurements
+        .iter()
+        .find(|m| m.field == Field::CentreDistance)
+        .expect("a sphere and a point have a centre distance");
+    assert_eq!(centres.value, Some(3.));
+    let witness = &centres.witnesses[0];
+    assert_eq!(witness.local, Point3::new(0., 0., 5.));
+    assert_eq!(witness.point, Point3::new(10., 0., 5.));
+}
+
+#[test]
 fn nearly_touching_spheres_measure_their_gap() {
     const GAP: f64 = 0.002;
     let (part, _) = golf_ops::sphere(1.).expect("unit sphere builds");

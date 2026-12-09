@@ -46,7 +46,7 @@ impl Description {
                 .is_none_or(|axis| {
                     let altitude = axis.cross(edge.points[1] - edge.points[0]).length();
                     !altitude.is_finite()
-                        || altitude <= options.tolerance + edge.uncertainty + rounding
+                        || altitude <= options.position_slack + edge.uncertainty + rounding
                 });
         }
         if edge.full(options) {
@@ -78,13 +78,13 @@ impl Description {
     fn width(&self, axis: usize, options: MatchOptions) -> f64 {
         if axis < DISTANCES {
             let candidate = if axis == 0 {
-                options.candidate_tolerance
+                options.chord_slack
             } else {
-                ENDPOINTS * options.candidate_tolerance
+                ENDPOINTS * options.chord_slack
             };
             candidate + self.error_at(axis)
         } else {
-            options.dimension_tolerance
+            options.radius_slack
         }
     }
 
@@ -330,8 +330,8 @@ mod tests {
         let index = Index::new((0..ITEMS).collect(), &descriptions);
         for slack in [0., 1. / 64., 100.] {
             let options = MatchOptions {
-                candidate_tolerance: slack,
-                dimension_tolerance: slack,
+                chord_slack: slack,
+                radius_slack: slack,
                 ..MatchOptions::default()
             };
             for query in descriptions.iter().step_by(7) {

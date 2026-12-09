@@ -77,7 +77,10 @@ fn an_applied_change_gives_the_new_model() -> Result {
         record: None,
         ..Default::default()
     };
-    let bytes = File::Change { change }.to_bytes()?;
+    let bytes = File::Change {
+        change: Box::new(change),
+    }
+    .to_bytes()?;
     let File::Change { change } = File::from_bytes(&bytes)? else {
         panic!("a change was written");
     };
@@ -143,12 +146,12 @@ fn assembly_changes_keep_actual_leaf_ids_and_stale_changes_roll_back() -> Result
     let mut replayed = model.clone();
     replayed.apply(&change)?;
     let expected = File::Model {
-        model: Model::from_assembly(&after, &options)?,
+        model: Box::new(Model::from_assembly(&after, &options)?),
     }
     .to_bytes()?;
     assert_eq!(
         File::Model {
-            model: replayed.clone()
+            model: Box::new(replayed.clone())
         }
         .to_bytes()?,
         expected
@@ -176,9 +179,12 @@ fn assembly_changes_keep_actual_leaf_ids_and_stale_changes_roll_back() -> Result
     let mut replayed = model;
     replayed.apply(&change)?;
     assert_eq!(
-        File::Model { model: replayed }.to_bytes()?,
         File::Model {
-            model: Model::from_assembly(&moved, &options)?
+            model: Box::new(replayed)
+        }
+        .to_bytes()?,
+        File::Model {
+            model: Box::new(Model::from_assembly(&moved, &options)?)
         }
         .to_bytes()?
     );
@@ -221,8 +227,8 @@ fn a_native_placement_keeps_an_empty_group_unchanged() -> Result {
 
     assert!(matches!(
         model.apply(&change),
-        Err(golf_transfer::Error::Invalid(
-            "missing assembly definitions; refresh the full model"
+        Err(golf_transfer::Error::Change(
+            golf_transfer::ChangeError::NativeChange
         ))
     ));
     assert_eq!(File::Model { model }.to_bytes()?, bytes);
@@ -405,11 +411,11 @@ fn successive_splits_replay_and_restore_every_retired_id() -> Result {
     placed_then_split.apply(&Change::between_assemblies(&empty, &after, &options)?)?;
     assert_eq!(
         File::Model {
-            model: placed_then_split
+            model: Box::new(placed_then_split)
         }
         .to_bytes()?,
         File::Model {
-            model: Model::from_assembly(&after, &options)?
+            model: Box::new(Model::from_assembly(&after, &options)?)
         }
         .to_bytes()?
     );
@@ -420,10 +426,13 @@ fn successive_splits_replay_and_restore_every_retired_id() -> Result {
     let expected = Model::from_assembly(&after, &options)?;
     assert_eq!(
         File::Model {
-            model: replay.clone()
+            model: Box::new(replay.clone())
         }
         .to_bytes()?,
-        File::Model { model: expected }.to_bytes()?
+        File::Model {
+            model: Box::new(expected)
+        }
+        .to_bytes()?
     );
     let loaded = replay.read_assembly()?.assembly;
     assert_eq!(loaded.split_replacements(leaf), Some(first.as_slice()));
@@ -615,9 +624,12 @@ fn one_tool_cutting_two_targets_preserves_both_placed_owners() -> Result {
     };
     model.apply(&change)?;
     assert_eq!(
-        File::Model { model }.to_bytes()?,
         File::Model {
-            model: Model::from_assembly(&fresh, &options)?
+            model: Box::new(model)
+        }
+        .to_bytes()?,
+        File::Model {
+            model: Box::new(Model::from_assembly(&fresh, &options)?)
         }
         .to_bytes()?
     );
@@ -675,7 +687,7 @@ fn removed_placement_stays_retired_across_reload_and_another_split() -> Result {
         else {
             return Err("expected delta".into());
         };
-        let changes = model.apply_with_leaf_map(&change)?;
+        let changes = model.apply(&change)?;
         if removed.is_none() {
             removed = changes
                 .iter()
@@ -683,11 +695,14 @@ fn removed_placement_stays_retired_across_reload_and_another_split() -> Result {
                 .map(|(id, _)| *id);
             assert!(removed.is_some());
         }
-        let bytes = File::Model { model }.to_bytes()?;
+        let bytes = File::Model {
+            model: Box::new(model),
+        }
+        .to_bytes()?;
         let File::Model { model: next } = File::from_bytes(&bytes)? else {
             return Err("expected model".into());
         };
-        model = next;
+        model = *next;
         let restored = model.read_assembly()?.assembly;
         let old = ids
             .iter()
@@ -722,7 +737,7 @@ fn renaming_the_part_preserves_a_single_independently_named_leaf() -> Result {
         meshes: Some(golf_core::mesh::Tolerance::new(0.1, 15_f64.to_radians())),
     };
     let bytes = File::Model {
-        model: Model::from_assembly(&assembly, &options)?,
+        model: Box::new(Model::from_assembly(&assembly, &options)?),
     }
     .to_bytes()?;
     part.set_name("stock")?;
@@ -732,7 +747,7 @@ fn renaming_the_part_preserves_a_single_independently_named_leaf() -> Result {
     let replay =
         api::apply_transfer_change(&bytes, &api::transfer_change(&before, &part, 0.1, 15.)?)?;
     let expected = File::Model {
-        model: Model::from_assembly(&assembly, &options)?,
+        model: Box::new(Model::from_assembly(&assembly, &options)?),
     }
     .to_bytes()?;
     assert_eq!(replay, expected);
@@ -772,7 +787,7 @@ fn a_split_and_a_rename_compose_for_each_placed_use() -> Result {
             );
         }
         let bytes = File::Model {
-            model: Model::from_assembly(&assembly, &options)?,
+            model: Box::new(Model::from_assembly(&assembly, &options)?),
         }
         .to_bytes()?;
         beam.cut(&api::Part::cuboid(1., 6., 6., None)?)?;
@@ -797,7 +812,7 @@ fn a_split_and_a_rename_compose_for_each_placed_use() -> Result {
             assembly.retarget_leaf(leaf, target, &successors)?;
         }
         let expected = File::Model {
-            model: Model::from_assembly(&assembly, &options)?,
+            model: Box::new(Model::from_assembly(&assembly, &options)?),
         }
         .to_bytes()?;
         assert_eq!(combined, staged);
@@ -859,7 +874,9 @@ fn occurrence_fixtures_reject_invalid_changes_before_installation() -> Result {
     };
     assert!(matches!(
         model.apply(&invalid),
-        Err(golf_transfer::Error::Invalid("missing terminal body"))
+        Err(golf_transfer::Error::Change(
+            golf_transfer::ChangeError::MissingTerminalBody
+        ))
     ));
     assert_eq!(model, original);
     let File::Change { change: valid } =
@@ -904,7 +921,7 @@ fn combined_cuts_preserve_every_intermediate_leaf_identity() -> Result {
         },
     )?;
     let source = File::Model {
-        model: Model::from_assembly(&assembly, &Options::default())?,
+        model: Box::new(Model::from_assembly(&assembly, &Options::default())?),
     }
     .to_bytes()?;
     beam.cut(&api::Part::cuboid(1., 6., 6., None)?)?;

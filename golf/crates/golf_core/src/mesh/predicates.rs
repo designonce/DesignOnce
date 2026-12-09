@@ -13,7 +13,7 @@ pub fn orient(a: Point2, b: Point2, c: Point2) -> f64 {
 }
 
 /// Positive when `d` is inside the circle through the anticlockwise triangle `a`, `b`, `c`. Exact.
-pub fn incircle(a: Point2, b: Point2, c: Point2, d: Point2) -> f64 {
+pub(crate) fn incircle(a: Point2, b: Point2, c: Point2, d: Point2) -> f64 {
     robust::incircle(coord(a), coord(b), coord(c), coord(d))
 }
 

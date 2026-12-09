@@ -82,12 +82,17 @@ fn occurrence_writer_bytes() -> Result {
     let options = Options::default();
     let export = |assembly: &Assembly| {
         File::Model {
-            model: Model::from_assembly(assembly, &options)?,
+            model: Box::new(Model::from_assembly(assembly, &options)?),
         }
         .to_bytes()
     };
     let diff = |a: &Assembly, b: &Assembly| Change::between_assemblies(a, b, &options);
-    let bytes = |change: Change| File::Change { change }.to_bytes();
+    let bytes = |change: Change| {
+        File::Change {
+            change: Box::new(change),
+        }
+        .to_bytes()
+    };
     let mut beam = api::Part::cuboid(8., 2., 2., None)?;
     let original = beam.snapshot();
     let mut initial = Assembly::new();
@@ -109,7 +114,10 @@ fn occurrence_writer_bytes() -> Result {
         let tree = &mut model.assembly;
         tree.leaves[0].id = key(slot, generation);
         tree.nodes[0].children[0] = Child::Leaf(key(slot, generation));
-        let data = File::Model { model }.to_bytes()?;
+        let data = File::Model {
+            model: Box::new(model),
+        }
+        .to_bytes()?;
         if name == "last-slot" {
             pin!("last-slot", data);
         } else {
@@ -271,7 +279,7 @@ fn occurrence_writer_bytes() -> Result {
             }
         }
     }
-    pin!("bad-terminal", bytes(change)?);
+    pin!("bad-terminal", bytes(*change)?);
     let mut target = start.clone();
     target.retarget_leaf(first, part, &bodies)?;
     add(&mut target)?;
@@ -287,7 +295,10 @@ fn occurrence_writer_bytes() -> Result {
     assert_eq!(replay.assembly, expected.assembly);
     pin!(
         "split-place-target",
-        File::Model { model: expected }.to_bytes()?
+        File::Model {
+            model: Box::new(expected)
+        }
+        .to_bytes()?
     );
     pin!("split-place", bytes(delta)?);
     let mut sheet = crate::owners::sheet_and_point()?;

@@ -32,6 +32,7 @@ use crate::geometry::Surface;
 use crate::geometry::meet::Track;
 use crate::intersect::Branch;
 use crate::intersect::IntersectError;
+use crate::intersect::UnresolvedSection;
 use crate::intersect::analytic::Analytic;
 use crate::intersect::analytic::across;
 use crate::intersect::face::Kept;
@@ -297,9 +298,7 @@ fn samples(
     };
     let count = ((b - a) / step).ceil().max(1.);
     if count.is_nan() || count > MOST_SAMPLES as f64 {
-        return Err(IntersectError::Unresolved(
-            "a section too long for the tolerance",
-        ));
+        return Err(IntersectError::Unresolved(UnresolvedSection::TooLong));
     }
     let count = count as usize;
     Ok((0..=count)
@@ -347,9 +346,7 @@ fn marched(
                 Some(p1 - p0),
                 tolerance,
             )
-            .map_err(|_| {
-                IntersectError::Unresolved("a marched section's point not found on both surfaces")
-            })?
+            .map_err(|_| IntersectError::Unresolved(UnresolvedSection::OffSurfaces))?
             .point;
             if (q - middle).length() > tolerance {
                 stack.push((q, p1));
@@ -359,9 +356,7 @@ fn marched(
         }
         out.push(p1);
         if out.len() > MOST_SAMPLES {
-            return Err(IntersectError::Unresolved(
-                "a section too long for the tolerance",
-            ));
+            return Err(IntersectError::Unresolved(UnresolvedSection::TooLong));
         }
     }
     Ok(out)
@@ -550,7 +545,7 @@ pub fn mesh_face(
         });
         if stopped {
             return Err(IntersectError::Unresolved(
-                "a section traced short of leaving a triangle or closing",
+                UnresolvedSection::StoppedInTriangle,
             ));
         }
         let corner_size = rounding::size_of(tri.map(|i| facets.points()[i as usize]))
@@ -730,7 +725,7 @@ fn section(
     }
     for p in &ring {
         let uv = other.uv(p).ok_or(IntersectError::Unresolved(
-            "a section point the other face's parameters do not reach",
+            UnresolvedSection::OutsideParameters,
         ))?;
         let uv = match uvs.last() {
             Some(last) => Vector2::from_fn(|i| match periods[i] {

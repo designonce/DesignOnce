@@ -173,10 +173,12 @@ pub enum OperationError {
     /// A placement is not finite or not rigid.
     #[error("a placement must be finite and rigid")]
     InvalidPlacement,
-    /// A batch with commands was dropped without being materialized, or another batch, a step
-    /// or a commit started while one was open.
-    #[error("a batch with submitted commands was not materialized")]
-    UnfinishedBatch,
+    /// A batch with commands was dropped without being materialized.
+    #[error("a batch with submitted commands was dropped without being materialized")]
+    UnmaterializedBatch,
+    /// Another batch, a step, a snapshot or a commit started while a batch was open.
+    #[error("a batch is still open")]
+    BatchOpen,
     /// A batch replaced or removed a surface but left a curve on it that it neither replaced nor
     /// removed.
     #[error(
@@ -538,7 +540,7 @@ impl Part {
     }
 
     fn derived(&self) -> Result<&Derived, ContextError> {
-        Derived::get(&self.derived, &self.geometry).map_err(|_| ContextError::Failed)
+        Derived::get(&self.derived, &self.geometry).map_err(|_| ContextError::Inconsistent)
     }
 
     pub(in crate::part) fn warm_derived_parallel(&self) -> Result<(), crate::part::Issue> {
@@ -657,6 +659,11 @@ impl Part {
 
     /// Restores cache rows from the same trusted snapshot as this part's geometry, reading the
     /// edge plans' events from `events`.
+    ///
+    /// # Errors
+    ///
+    /// [`ContextError::Inconsistent`] where the snapshot names a record the part does not have,
+    /// or a face domain that does not match the face's.
     pub fn restore_snapshot_caches(
         &mut self,
         mut snapshot: crate::part::PartCacheSnapshot,
@@ -668,15 +675,21 @@ impl Part {
         if let Some(domains) = domains {
             let mut derived = self.derived()?.clone();
             for ([index, version], saved) in domains {
-                let key = FaceKey::from_parts(index, version).ok_or(ContextError::Failed)?;
-                let face = derived.faces.get_mut(key).ok_or(ContextError::Failed)?;
-                let geometry = face.geometry.as_mut().map_err(|_| ContextError::Failed)?;
+                let key = FaceKey::from_parts(index, version).ok_or(ContextError::Inconsistent)?;
+                let face = derived
+                    .faces
+                    .get_mut(key)
+                    .ok_or(ContextError::Inconsistent)?;
+                let geometry = face
+                    .geometry
+                    .as_mut()
+                    .map_err(|_| ContextError::Inconsistent)?;
                 let crate::geometry::FaceDomain::Parametric(domain) =
                     Arc::make_mut(&mut geometry.domain)
                 else {
-                    return Err(ContextError::Failed.into());
+                    return Err(ContextError::Inconsistent.into());
                 };
-                Arc::make_mut(&mut domain.domain).restore_cache(saved);
+                Arc::make_mut(&mut domain.domain).restore_cache(saved)?;
             }
             self.derived = Arc::new(once_cell::sync::OnceCell::with_value(derived));
         } else {
@@ -1361,7 +1374,7 @@ impl Operation {
     ///
     /// # Errors
     ///
-    /// `step`'s error; [`OperationError::UnfinishedBatch`] where a batch is open before or after
+    /// `step`'s error; [`OperationError::BatchOpen`] where a batch is open before or after
     /// it; and the operation's earlier failure, if it has one.
     pub fn step<T, E: From<OperationError>>(
         &mut self,
@@ -1369,7 +1382,7 @@ impl Operation {
     ) -> Result<T, E> {
         self.part().map_err(E::from)?;
         if self.batch_open {
-            return self.fail(OperationError::UnfinishedBatch).map_err(E::from);
+            return self.fail(OperationError::BatchOpen).map_err(E::from);
         }
         self.callback_depth += 1;
         let mut guard = Step {
@@ -1387,7 +1400,7 @@ impl Operation {
         if guard.operation.batch_open {
             return guard
                 .operation
-                .fail(OperationError::UnfinishedBatch)
+                .fail(OperationError::BatchOpen)
                 .map_err(E::from);
         }
         guard.succeeded = result.is_ok();
@@ -1470,7 +1483,7 @@ impl Operation {
     /// Retains the current records and shares their cache under the operation’s validity.
     pub fn snapshot(&mut self) -> Result<Arc<Part>, OperationError> {
         if self.batch_open {
-            return self.fail(OperationError::UnfinishedBatch);
+            return self.fail(OperationError::BatchOpen);
         }
         Ok(Arc::new(self.part()?.snapshot()?))
     }
@@ -1494,12 +1507,12 @@ impl Operation {
     ///
     /// # Errors
     ///
-    /// [`OperationError::UnfinishedBatch`] where another batch is open, and the operation's
+    /// [`OperationError::BatchOpen`] where another batch is open, and the operation's
     /// earlier failure, if it has one.
     pub fn batch(&mut self) -> Result<Batch<'_>, OperationError> {
         self.part()?;
         if self.batch_open {
-            return self.fail(OperationError::UnfinishedBatch);
+            return self.fail(OperationError::BatchOpen);
         }
         let id = match BatchId::new() {
             Ok(id) => id,
@@ -1593,12 +1606,12 @@ impl Operation {
     ///
     /// # Errors
     ///
-    /// The operation's earlier failure, if it has one; [`OperationError::UnfinishedBatch`] where a
+    /// The operation's earlier failure, if it has one; [`OperationError::BatchOpen`] where a
     /// batch is open; and [`OperationError::IncompleteOwnership`] where a record has no owner.
     pub fn commit(mut self) -> Result<(Part, ChangeMap), OperationError> {
         self.part()?;
         if self.batch_open {
-            return self.fail(OperationError::UnfinishedBatch);
+            return self.fail(OperationError::BatchOpen);
         }
         if self.callback_depth != 0 {
             return self.fail(ContextError::Failed.into());
@@ -1794,7 +1807,7 @@ impl Drop for Batch<'_> {
     fn drop(&mut self) {
         self.operation.batch_open = false;
         if self.submitted && !self.materialized {
-            let _: Result<(), _> = self.operation.fail(OperationError::UnfinishedBatch);
+            let _: Result<(), _> = self.operation.fail(OperationError::UnmaterializedBatch);
         }
     }
 }

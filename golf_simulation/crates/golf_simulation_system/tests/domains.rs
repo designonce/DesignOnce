@@ -16,7 +16,7 @@ fn compile(spec: Value) -> golf_simulation_system::Result<Model> {
 }
 
 fn run(spec: Value) -> Run {
-    Run::new(Arc::new(compile(spec).expect("the spec is valid"))).expect("the run starts")
+    Run::new(Arc::new(compile(spec).expect("the spec is valid")))
 }
 
 fn advance(run: &mut Run, seconds: f64) {
@@ -61,8 +61,7 @@ fn two_capacitors_share_charge_through_resistors_with_the_analytic_time_constant
     // rk4 at h/τ = 3.75e-4 is exact to about (h/τ)⁴/120 per step; the bound covers rounding of
     // values of order 10 over 4000 steps.
     const TOLERANCE: f64 = 1e-11;
-    let mut run =
-        Run::new(Arc::new(rc_loop(vec![]).expect("the spec is valid"))).expect("the run starts");
+    let mut run = Run::new(Arc::new(rc_loop(vec![]).expect("the spec is valid")));
     let e0 = run.energy().stored;
     advance(&mut run, 0.04);
     let tau: f64 = 40. * 1e-3 * 2e-3 / 3e-3;

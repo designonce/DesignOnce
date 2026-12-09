@@ -268,7 +268,7 @@ function encodeValue(value: unknown, out: number[] = []): number[] {
   } else throw new Error('unsupported test value');
   return out;
 }
-const fileBytes = (value: unknown, version = 14) =>
+const fileBytes = (value: unknown, version = 15) =>
   new Uint8Array([
     ...new TextEncoder().encode('GOLFTRNS'),
     version & 255,
@@ -325,25 +325,25 @@ test('display slots default and preserve styles, named and directional views', (
 test('a saved model draws the same occurrences as its ordinary export', () => {
   const group = assembly();
   const snapshot = golf.export_transfer(group, 0.1, 15, true);
-  assert.equal(snapshot[8], 14);
+  assert.equal(snapshot[8], 15);
   assert.deepEqual(model(snapshot), model(golf.export_transfer(group, 0.1, 15)));
 });
 
 test('older versions ask for a rerun, and other versions and malformed files are refused', () => {
   const bytes = fileBytes(['model', [[], [], null, emptyAssembly]]);
   assert.equal(readTransfer(bytes).kind, 'model');
-  for (const version of [2, 5, 6, 12, 13]) {
+  for (const version of [2, 5, 6, 13, 14]) {
     bytes[8] = version;
     assert.throws(
       () => readTransfer(bytes),
       new RegExp(`version ${version} came from an older golf-live; rerun the script`),
     );
   }
-  for (const version of [0, 1, 15]) {
+  for (const version of [0, 1, 16]) {
     bytes[8] = version;
     assert.throws(
       () => readTransfer(bytes),
-      new RegExp(`version ${version}; this viewer reads version 14$`),
+      new RegExp(`version ${version}; this viewer reads version 15$`),
     );
   }
   assert.throws(() => readTransfer(new Uint8Array([1, 2, 3])), /not a transfer file/);
@@ -426,12 +426,7 @@ test('malformed packed positions, normals and triangle widths are rejected', () 
     [[], [], [2, 0]],
     [[], [], [4, 0]],
   ]) {
-    const mesh = [
-      new Uint8Array(positions),
-      new Uint8Array(normals),
-      new Uint8Array(triangles),
-      null,
-    ];
+    const mesh = [new Uint8Array(positions), new Uint8Array(normals), new Uint8Array(triangles)];
     const face = [
       [1, 1],
       0,

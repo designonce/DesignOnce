@@ -140,13 +140,9 @@ pub enum ConvertError {
     NoPart,
 }
 
-/// The STEP data of the bodies and assemblies of one XT stream.
-///
-/// # Errors
-///
-/// Always returns `Ok`: a body or face that cannot be written is counted in the [`Report`]
-/// instead.
-pub fn convert(file: &XtFile, options: &Options) -> Result<Converted, ConvertError> {
+/// The STEP data of the bodies and assemblies of one XT stream. A body or face that cannot be
+/// written is counted in the [`Report`].
+pub fn convert(file: &XtFile, options: &Options) -> Converted {
     let mut writer = writer::Writer::new(&options.name);
     let mut report = Report::default();
     convert::stream(
@@ -157,10 +153,10 @@ pub fn convert(file: &XtFile, options: &Options) -> Result<Converted, ConvertErr
         &mut writer,
         &mut report,
     );
-    Ok(Converted {
+    Converted {
         step: writer.finish(),
         report,
-    })
+    }
 }
 
 /// The STEP data of a Parasolid file, or of the streams of a SolidWorks, Solid Edge or NX file
@@ -203,20 +199,6 @@ pub fn convert_path(path: &Path, options: &Options) -> Result<Converted, Convert
         return solidworks::convert_assembly(path, &extracted, options);
     }
     convert_extracted(&extracted, options)
-}
-
-/// The STEP text and [`Report`] of the SolidWorks assembly at `path`, converted as
-/// [`convert_path`] converts it, whatever the file's extension.
-///
-/// # Errors
-///
-/// - [`ConvertError::File`] or [`ConvertError::Extract`] when the file cannot be read.
-/// - [`ConvertError::NoComponentTree`] or [`ConvertError::EmptyAssembly`] as for
-///   [`convert_path`].
-/// - [`ConvertError::Write`] when the STEP data cannot be written as text.
-pub fn convert_assembly(path: &Path, options: &Options) -> Result<(String, Report), ConvertError> {
-    let converted = solidworks::convert_assembly(path, &extract_path(path)?, options)?;
-    Ok((converted.step.write()?, converted.report))
 }
 
 fn extract_path(path: &Path) -> Result<Extracted, ConvertError> {

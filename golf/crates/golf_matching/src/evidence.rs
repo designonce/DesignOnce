@@ -73,12 +73,16 @@ impl<'a, 'part> GroupComparisons<'a, 'part> {
             None => {
                 let comparison = if ai == bi && options.max_verifications > 0 {
                     self.prepared[ai]
-                        .classify_at(&self.prepared[bi], Isometry3::IDENTITY, options.tolerance)
+                        .classify_at(
+                            &self.prepared[bi],
+                            Isometry3::IDENTITY,
+                            options.position_slack,
+                        )
                         .map(|alignment| {
                             let supported = alignment.coverage.iter().all(|coverage| {
-                                coverage.edges[0] > 0
+                                coverage.edges.matched > 0
                                     || coverage.partial_edges > 0
-                                    || coverage.faces[0] > 0
+                                    || coverage.faces.matched > 0
                             });
                             PartComparison {
                                 parts: [self.maps[0][a].parts()[0], self.maps[1][b].parts()[0]],

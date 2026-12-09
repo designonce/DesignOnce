@@ -29,7 +29,9 @@ use golf_spaces::real;
 use golf_spaces::rounding;
 use nalgebra::DMatrix;
 
+use crate::InvalidInput;
 use crate::SurfacingError;
+use crate::UnsupportedInput;
 
 /// Gauss–Legendre steps along a curve when measuring its length.
 const LENGTH_STEPS: usize = 32;
@@ -377,15 +379,13 @@ pub fn compatible(
     tolerance: f64,
 ) -> Result<Vec<Vec<Piece>>, SurfacingError> {
     if sections.len() < 2 {
-        return Err(SurfacingError::Invalid("a loft needs two or more sections"));
+        return Err(SurfacingError::Invalid(InvalidInput::LoftSections));
     }
     if sections.iter().any(Vec::is_empty) {
-        return Err(SurfacingError::Invalid("a loft section with no curves"));
+        return Err(SurfacingError::Invalid(InvalidInput::EmptySection));
     }
     if matching == LoftMatching::Curves && sections.iter().any(|s| s.len() != sections[0].len()) {
-        return Err(SurfacingError::Invalid(
-            "a loft matched curve to curve whose sections have different numbers of curves",
-        ));
+        return Err(SurfacingError::Invalid(InvalidInput::SectionCurveCounts));
     }
     let mut runs: Vec<Run> = Vec::new();
     // The last run's turning and centre.
@@ -434,9 +434,7 @@ pub fn compatible(
                     (true, false) => direct >= 0.,
                     (false, _) if direct_decided => direct > 0.,
                     (false, _) => {
-                        return Err(SurfacingError::Unsupported(
-                            "a loft between sections out of a plane whose ways round cannot be told",
-                        ));
+                        return Err(SurfacingError::Unsupported(UnsupportedInput::LoftDirection));
                     }
                 };
                 let (way, turned) = match agree {
@@ -474,15 +472,13 @@ pub fn compatible_open(
     tolerance: f64,
 ) -> Result<Vec<Vec<Piece>>, SurfacingError> {
     if sections.len() < 2 {
-        return Err(SurfacingError::Invalid("a loft needs two or more sections"));
+        return Err(SurfacingError::Invalid(InvalidInput::LoftSections));
     }
     if sections.iter().any(Vec::is_empty) {
-        return Err(SurfacingError::Invalid("a loft section with no curves"));
+        return Err(SurfacingError::Invalid(InvalidInput::EmptySection));
     }
     if matching == LoftMatching::Curves && sections.iter().any(|s| s.len() != sections[0].len()) {
-        return Err(SurfacingError::Invalid(
-            "a loft matched curve to curve whose sections have different numbers of curves",
-        ));
+        return Err(SurfacingError::Invalid(InvalidInput::SectionCurveCounts));
     }
     let ends = |run: &[(usize, LoftSection)]| match (run.first(), run.last()) {
         (Some((_, a)), Some((_, b))) => [point(a, a.range.0), point(b, b.range.1)],
@@ -577,7 +573,7 @@ pub fn spacing(sections: &[Vec<LoftSection>]) -> Vec<f64> {
 pub fn linear_pcurve((ta, tb): (f64, f64), a: Point2, b: Point2) -> Result<Pcurve, SurfacingError> {
     let end = ta.max(tb);
     if end.is_nan() || end <= 0. || ta == tb {
-        return Err(SurfacingError::Invalid("a pcurve needs a range past zero"));
+        return Err(SurfacingError::Invalid(InvalidInput::PcurveRange));
     }
     let at = |t: f64| a + (b - a) * ((t - ta) / (tb - ta));
     // `p` is found by running the line back from `a` to `u = 0`, which loses precision for a short
@@ -630,13 +626,11 @@ pub fn loft_spline(v: &[f64]) -> Result<Option<LoftSpline>, SurfacingError> {
         .iter()
         .map(|&at| golf_core::geometry::loft_basis(&knots, degree, n, at).map(|(values, _)| values))
         .collect::<Option<Vec<_>>>()
-        .ok_or(SurfacingError::Invalid(
-            "loft knots that do not fit the sections",
-        ))?;
+        .ok_or(SurfacingError::Invalid(InvalidInput::LoftKnots))?;
     let matrix = DMatrix::from_fn(n, n, |j, k| rows[j][k]);
     let inverse = matrix
         .try_inverse()
-        .ok_or(SurfacingError::Invalid("loft sections at the same v"))?;
+        .ok_or(SurfacingError::Invalid(InvalidInput::SectionsAtSameV))?;
     Ok(Some(LoftSpline {
         knots,
         degree,
@@ -683,7 +677,7 @@ fn face_through(
 ) -> Result<LoftFace, SurfacingError> {
     let first = pieces
         .first()
-        .ok_or(SurfacingError::Invalid("a loft face needs pieces"))?;
+        .ok_or(SurfacingError::Invalid(InvalidInput::NoLoftPieces))?;
     let length = (first.section.range.1 - first.section.range.0).abs();
     let surface = surface(pieces.iter().map(|p| p.section.clone()).collect(), length)?;
     let pcurves = pieces

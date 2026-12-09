@@ -18,6 +18,7 @@ use golf_spaces::Point3;
 use golf_spaces::Rotation3;
 use golf_spaces::Vector3;
 
+use super::MatchCount;
 use super::MatchOptions;
 use super::MatchStatus;
 use super::PartMatcher;
@@ -34,6 +35,10 @@ const POINT_ROUNDING: f64 = 1e-9;
 const ANGLE_ROUNDING: f64 = 1e-10;
 /// The fixtures' input curve/vertex tolerance, in millimetres.
 const INPUT_TOLERANCE: f64 = 1e-7;
+
+fn count(matched: usize, total: usize) -> MatchCount {
+    MatchCount { matched, total }
+}
 
 fn rigid(pose: Isometry3) -> golf_spaces::Rigid<Isometry3> {
     golf_spaces::Rigid::new(pose).expect("finite test placement")
@@ -171,8 +176,8 @@ fn asymmetric_straight_edges_recover_the_source_to_target_motion_and_its_inverse
         .expect("valid matching options");
     assert_eq!(forward.status, MatchStatus::Supported);
     assert!(has_transform(&forward, motion()));
-    assert_eq!(forward.alignments[0].coverage[0].edges, [3, 3]);
-    assert_eq!(forward.alignments[0].coverage[1].edges, [3, 3]);
+    assert_eq!(forward.alignments[0].coverage[0].edges, count(3, 3));
+    assert_eq!(forward.alignments[0].coverage[1].edges, count(3, 3));
     assert_eq!(forward.alignments[0].support.len(), 3);
     assert!(
         forward.alignments[0]
@@ -208,8 +213,8 @@ fn independently_built_and_edited_geometry_retains_the_unchanged_alignment() {
         .compare(&PartMatcher::new(&target), MatchOptions::default())
         .expect("the independent parts compare");
     assert!(has_transform(&result, motion()));
-    assert_eq!(result.alignments[0].coverage[0].edges, [3, 3]);
-    assert_eq!(result.alignments[0].coverage[1].edges, [3, 4]);
+    assert_eq!(result.alignments[0].coverage[0].edges, count(3, 3));
+    assert_eq!(result.alignments[0].coverage[1].edges, count(3, 4));
 }
 
 #[test]
@@ -227,7 +232,7 @@ fn curved_edges_use_their_trimmed_range_and_both_traversal_directions() {
             .iter()
             .any(|a| a.support.iter().any(|s| s.reversed))
     );
-    assert_eq!(result.alignments[0].coverage[0].edges, [1, 1]);
+    assert_eq!(result.alignments[0].coverage[0].edges, count(1, 1));
 }
 
 #[test]
@@ -240,8 +245,8 @@ fn full_circles_support_cylinders_without_seams_and_report_axial_freedom() {
         .compare(&PartMatcher::new(&target), MatchOptions::default())
         .expect("the cylinder compares");
     assert_eq!(result.status, MatchStatus::Ambiguous);
-    assert_eq!(result.alignments[0].coverage[0].edges, [2, 2]);
-    assert_eq!(result.alignments[0].coverage[0].faces, [3, 3]);
+    assert_eq!(result.alignments[0].coverage[0].edges, count(2, 2));
+    assert_eq!(result.alignments[0].coverage[0].faces, count(3, 3));
     assert!(result.alignments[0].underconstrained);
     assert_eq!(result.alignments[0].faces.len(), 3);
 }
@@ -256,7 +261,7 @@ fn a_changed_circle_phase_does_not_destroy_loop_correspondence() {
         .compare(&PartMatcher::new(&target), MatchOptions::default())
         .expect("wrapped circle ranges compare");
     assert_eq!(result.status, MatchStatus::Ambiguous);
-    assert_eq!(result.alignments[0].coverage[0].edges, [1, 1]);
+    assert_eq!(result.alignments[0].coverage[0].edges, count(1, 1));
     assert_eq!(
         result.alignments[0].support[0].method,
         ProposalMethod::Circle
@@ -473,13 +478,13 @@ fn prepared_reuse_and_fresh_preparation_agree_and_keep_face_domains() {
 #[test]
 fn invalid_options_are_errors_even_for_empty_parts() {
     let part = Arc::new(Part::new().expect("empty stream"));
-    for tolerance in [f64::NAN, f64::INFINITY, -1.] {
+    for position_slack in [f64::NAN, f64::INFINITY, -1.] {
         assert!(
             PartMatcher::new(&part)
                 .compare(
                     &PartMatcher::new(&part),
                     MatchOptions {
-                        tolerance,
+                        position_slack,
                         ..MatchOptions::default()
                     }
                 )
@@ -507,7 +512,7 @@ fn modified_edge_lengths_keep_partial_correspondence() {
         .compare(&PartMatcher::new(&target), MatchOptions::default())
         .expect("an extended edge compares");
     assert!(has_transform(&result, motion()));
-    assert_eq!(result.alignments[0].coverage[0].edges, [2, 3]);
+    assert_eq!(result.alignments[0].coverage[0].edges, count(2, 3));
     assert_eq!(result.alignments[0].coverage[0].partial_edges, 1);
     let extended = source.edges().last().expect("the z edge").0;
     assert!(
@@ -540,7 +545,7 @@ fn reversing_incident_edge_parameterizations_keeps_outward_neighbor_frames() {
         .compare(&PartMatcher::new(&target), MatchOptions::default())
         .expect("reversed parameterizations compare");
     assert!(has_transform(&result, motion()));
-    assert_eq!(result.alignments[0].coverage[0].edges, [3, 3]);
+    assert_eq!(result.alignments[0].coverage[0].edges, count(3, 3));
 }
 
 #[test]
@@ -574,7 +579,7 @@ fn canceled_aggregate_directions_use_individual_neighbors_and_keep_both_symmetri
         result
             .alignments
             .iter()
-            .all(|a| a.coverage[0].edges == [3, 3])
+            .all(|a| a.coverage[0].edges == count(3, 3))
     );
 }
 
@@ -783,7 +788,7 @@ fn distinctive_edges_are_tried_before_repeated_features_exhaust_the_pair_budget(
     assert_eq!(result.work.pairs, 3);
     assert!(result.work.pairs_limited);
     assert!(has_transform(&result, motion()));
-    assert_eq!(result.alignments[0].coverage[0].edges, [23, 23]);
+    assert_eq!(result.alignments[0].coverage[0].edges, count(23, 23));
 }
 
 #[test]
@@ -826,8 +831,8 @@ fn versions_in_one_stream_are_prepared_as_distinct_snapshots() {
     let result = a
         .compare(&b, MatchOptions::default())
         .expect("distinct borrowed snapshots");
-    assert_eq!(result.alignments[0].coverage[0].edges, [3, 3]);
-    assert_eq!(result.alignments[0].coverage[1].edges, [3, 4]);
+    assert_eq!(result.alignments[0].coverage[0].edges, count(3, 3));
+    assert_eq!(result.alignments[0].coverage[1].edges, count(3, 4));
 }
 
 #[test]
@@ -929,7 +934,7 @@ fn frame_recovery_uses_local_witnesses_under_a_large_shared_coordinate_offset() 
             .raw();
         assert!((best.source_to_target * p).distance(motion() * p) <= LARGE_ROUNDING);
     }
-    assert_eq!(best.coverage[0].edges, [3, 3]);
+    assert_eq!(best.coverage[0].edges, count(3, 3));
 }
 
 #[test]
@@ -955,7 +960,7 @@ fn reordered_records_and_a_half_turn_preserve_the_geometric_alignment() {
         .compare(&PartMatcher::new(&target), MatchOptions::default())
         .expect("reordered half-turn geometry compares");
     assert!(has_transform(&result, movement));
-    assert_eq!(result.alignments[0].coverage[0].edges, [3, 3]);
+    assert_eq!(result.alignments[0].coverage[0].edges, count(3, 3));
     assert_eq!(result.status, MatchStatus::Supported);
 }
 
@@ -990,7 +995,7 @@ fn reflections_and_scale_changes_do_not_gain_full_rigid_correspondence() {
             !result
                 .alignments
                 .iter()
-                .any(|a| a.coverage[0].edges == [3, 3] && a.coverage[1].edges == [3, 3])
+                .any(|a| a.coverage[0].edges == count(3, 3) && a.coverage[1].edges == count(3, 3))
         );
     }
 }
@@ -1045,7 +1050,7 @@ fn a_nominated_start_that_fails_its_witness_check_falls_through_to_the_other_end
     let a = Prepared::new(&source);
     let b = Prepared::new(&target);
     let options = MatchOptions {
-        angular_tolerance: 0.001,
+        angle_slack: 0.001,
         ..MatchOptions::default()
     };
     let proposals = frames::proposals([&a, &b], [0, 0], options, &mut super::MatchWork::default());
@@ -1103,7 +1108,7 @@ fn surface_defined_arcs_use_their_free_geometry_without_applying_placement_twice
         .compare(&PartMatcher::new(&target), MatchOptions::default())
         .expect("a surface-defined arc compares");
     assert!(has_transform(&result, motion()));
-    assert_eq!(result.alignments[0].coverage[0].edges, [1, 1]);
+    assert_eq!(result.alignments[0].coverage[0].edges, count(1, 1));
 }
 
 #[test]
@@ -1167,7 +1172,7 @@ fn repeated_edges_do_not_let_identity_starve_a_supported_motion() {
         .compare(&PartMatcher::new(&target), MatchOptions::default())
         .expect("repeated edges compare within bounded work");
     assert!(has_transform(&result, motion()));
-    assert_eq!(result.alignments[0].coverage[0].edges, [323, 323]);
+    assert_eq!(result.alignments[0].coverage[0].edges, count(323, 323));
 }
 
 fn circles(centres: &[Point3], phases: &[f64], movement: Isometry3) -> Arc<Part> {
@@ -1212,7 +1217,7 @@ fn circle_centres_recover_motion_despite_independent_parameter_origins() {
         .compare(&PartMatcher::new(&target), MatchOptions::default())
         .expect("circles with independently chosen parameter origins compare");
     assert!(has_transform(&result, motion()));
-    assert_eq!(result.alignments[0].coverage[0].edges, [3, 3]);
+    assert_eq!(result.alignments[0].coverage[0].edges, count(3, 3));
     assert!(!result.alignments[0].underconstrained);
 }
 
@@ -1225,7 +1230,7 @@ fn circle_normals_and_oblique_centre_displacement_determine_the_motion() {
         .compare(&PartMatcher::new(&target), MatchOptions::default())
         .expect("independent normal and displacement constrain rotation");
     assert!(has_transform(&result, motion()));
-    assert_eq!(result.alignments[0].coverage[0].edges, [2, 2]);
+    assert_eq!(result.alignments[0].coverage[0].edges, count(2, 2));
     assert!(!result.alignments[0].underconstrained);
     assert_eq!(result.status, MatchStatus::Supported);
 }
@@ -1252,13 +1257,13 @@ fn adding_and_removing_a_shared_vertex_branch_preserves_unchanged_edges() {
         .compare(&b, MatchOptions::default())
         .expect("an added incident edge");
     assert!(has_transform(&forward, motion()));
-    assert_eq!(forward.alignments[0].coverage[0].edges, [3, 3]);
-    assert_eq!(forward.alignments[0].coverage[1].edges, [3, 4]);
+    assert_eq!(forward.alignments[0].coverage[0].edges, count(3, 3));
+    assert_eq!(forward.alignments[0].coverage[1].edges, count(3, 4));
     let backward = b
         .compare(&a, MatchOptions::default())
         .expect("a removed incident edge");
     assert!(has_transform(&backward, motion().inverse()));
-    assert_eq!(backward.alignments[0].coverage[0].edges, [3, 4]);
+    assert_eq!(backward.alignments[0].coverage[0].edges, count(3, 4));
 }
 
 #[test]
@@ -1278,7 +1283,7 @@ fn a_cuboid_keeps_all_four_full_symmetries_without_exhausting_verification() {
         result
             .alignments
             .iter()
-            .all(|a| a.coverage[0].edges == [12, 12])
+            .all(|a| a.coverage[0].edges == count(12, 12))
     );
 }
 
@@ -1369,7 +1374,7 @@ fn perpendicular_circle_normals_fix_rotation_at_a_common_centre() {
         result
             .alignments
             .iter()
-            .filter(|a| a.coverage[0].edges == [2, 2])
+            .filter(|a| a.coverage[0].edges == count(2, 2))
             .count(),
         4
     );
@@ -1384,8 +1389,8 @@ fn projection_failures_belong_to_the_alignment_and_count_failed_queries() {
     );
     let prepared = Prepared::new(&source);
     let options = MatchOptions {
-        tolerance: 2.,
-        candidate_tolerance: 2.,
+        position_slack: 2.,
+        chord_slack: 2.,
         ..MatchOptions::default()
     };
     let mut result = PartMatcher::new(&source)
@@ -1446,7 +1451,7 @@ fn changed_neighbor_direction_keeps_the_motion_of_the_unchanged_edges() {
         .compare(&PartMatcher::new(&target), MatchOptions::default())
         .expect("unchanged neighbors remain usable despite an aggregate frame");
     assert!(has_transform(&result, motion()));
-    assert_eq!(result.alignments[0].coverage[0].edges, [2, 3]);
+    assert_eq!(result.alignments[0].coverage[0].edges, count(2, 3));
 }
 
 fn polygon_wire(sides: usize) -> Arc<Part> {
@@ -1486,7 +1491,7 @@ fn moved_octagonal_edges_finish_the_identity_and_symmetry_search() {
         result
             .alignments
             .iter()
-            .filter(|a| a.coverage[0].edges == [24, 24])
+            .filter(|a| a.coverage[0].edges == count(24, 24))
             .count(),
         16
     );
@@ -1512,7 +1517,7 @@ fn screening_symmetric_prisms_does_not_consume_the_witness_budget() {
         result
             .alignments
             .iter()
-            .all(|a| a.coverage[0].edges == [180, 180])
+            .all(|a| a.coverage[0].edges == count(180, 180))
     );
 }
 
@@ -1541,7 +1546,7 @@ fn ordinary_perforated_plates_complete_without_exhausting_search_limits() {
             .expect("a moved perforated plate");
         assert!(has_transform(&result, motion()));
         let edges = source.edges().count();
-        assert_eq!(result.alignments[0].coverage[0].edges, [edges, edges]);
+        assert_eq!(result.alignments[0].coverage[0].edges, count(edges, edges));
         assert!(!result.work.exhausted(), "{side}: {:?}", result.work);
     }
 }
@@ -1559,7 +1564,7 @@ fn indexed_identity_handles_independent_reversed_edge_records() {
         result.alignments[0].source_to_target,
         golf_spaces::Rigid::IDENTITY
     );
-    assert_eq!(result.alignments[0].coverage[0].edges, [1, 1]);
+    assert_eq!(result.alignments[0].coverage[0].edges, count(1, 1));
     assert!(!result.work.exhausted());
     let limited = PartMatcher::new(&source)
         .compare(
@@ -1595,7 +1600,7 @@ fn analytic_screening_keeps_whole_matches_accepted_by_mapping() {
             let moved = placed(&source, &movement);
             let mut mapping = crate::Mapping::new();
             mapping
-                .fill_within(&moved, &source, options.tolerance)
+                .fill_within(&moved, &source, options.position_slack)
                 .expect("valid mapping inputs");
             assert!(
                 moved
@@ -1641,7 +1646,7 @@ fn optional_screening_limits_do_not_limit_correspondence_search() {
         result
             .alignments
             .iter()
-            .filter(|a| a.coverage[0].edges == [12, 12])
+            .filter(|a| a.coverage[0].edges == count(12, 12))
             .count(),
         4
     );
@@ -1734,8 +1739,8 @@ fn verification_limits_report_deferred_circle_work() {
         .expect("the partial result keeps its unfinished-work flag");
     assert_eq!(result.work.verified, 1);
     assert!(result.work.verification_limited);
-    assert_eq!(result.alignments[0].coverage[0].edges, [20, 20]);
-    assert_eq!(result.alignments[0].coverage[1].edges, [20, 22]);
+    assert_eq!(result.alignments[0].coverage[0].edges, count(20, 20));
+    assert_eq!(result.alignments[0].coverage[1].edges, count(20, 22));
 }
 
 #[test]
@@ -1835,7 +1840,7 @@ fn straight_nurbs_keep_candidates_despite_changed_midpoint_and_quarter_samples()
         .edit(|op| op.move_by(&motion()))
         .expect("rigid fixture placement");
     mapping
-        .fill_within(&placed, &target, MatchOptions::default().tolerance)
+        .fill_within(&placed, &target, MatchOptions::default().position_slack)
         .expect("valid mapping inputs");
     assert!(
         mapping
@@ -1903,6 +1908,19 @@ fn nurbs_quarter_samples_rank_closer_shapes_without_excluding_alternatives() {
 }
 
 #[test]
+fn a_supplied_alignment_that_is_not_rigid_is_invalid() {
+    let source = crate::cuboid(2., 3., 4.).expect("positive box").0;
+    let a = PartMatcher::new(&source);
+    let nowhere = Isometry3::from_translation(Vector3::new(f64::NAN, 0., 0.));
+    assert_eq!(
+        a.classify_at(&a, nowhere, INPUT_TOLERANCE).map(|_| ()),
+        Err(crate::OpError::Invalid(
+            "classifying an alignment needs a rigid transform"
+        ))
+    );
+}
+
+#[test]
 fn supplied_alignment_classifies_one_frame_without_searching() {
     let source = crate::cuboid(2., 3., 4.).expect("positive box").0;
     let transform = motion();
@@ -1913,13 +1931,13 @@ fn supplied_alignment_classifies_one_frame_without_searching() {
         .classify_at(&b, transform, INPUT_TOLERANCE)
         .expect("known rigid alignment");
     assert!(matched.complete);
-    assert_eq!(matched.coverage[0].edges, [12, 12]);
-    assert_eq!(matched.coverage[1].faces, [6, 6]);
+    assert_eq!(matched.coverage[0].edges, count(12, 12));
+    assert_eq!(matched.coverage[1].faces, count(6, 6));
     let wrong = a
         .classify_at(&b, Isometry3::IDENTITY, INPUT_TOLERANCE)
         .expect("different frame classifies");
-    assert_eq!(wrong.coverage[0].edges, [0, 12]);
-    assert_eq!(wrong.coverage[1].faces, [0, 6]);
+    assert_eq!(wrong.coverage[0].edges, count(0, 12));
+    assert_eq!(wrong.coverage[1].faces, count(0, 6));
 }
 
 #[test]
@@ -2042,7 +2060,7 @@ fn filling_a_mapping_reads_each_part_with_its_body_placement() {
         .expect("the records take the body placement");
     let mut mapping = crate::Mapping::new();
     mapping
-        .fill_within(&moved, &baked, MatchOptions::default().tolerance)
+        .fill_within(&moved, &baked, MatchOptions::default().position_slack)
         .expect("valid mapping inputs");
     let same = |face| {
         [crate::SharedFace {
@@ -2069,8 +2087,8 @@ fn supplied_alignment_checks_edge_free_geometry_without_fabricating_a_frame() {
         .expect("known frame");
     assert!(aligned.complete);
     assert!(aligned.underconstrained);
-    assert_eq!(aligned.coverage[0].edges, [0, 0]);
-    assert_eq!(aligned.coverage[0].faces, [1, 1]);
+    assert_eq!(aligned.coverage[0].edges, count(0, 0));
+    assert_eq!(aligned.coverage[0].faces, count(1, 1));
     assert_eq!(aligned.faces[0].change, crate::FaceChange::Identical);
 }
 
@@ -2111,7 +2129,7 @@ fn exact_reuse_remaps_independent_part_keys_and_local_origins() {
         first.source_to_target.translation(),
         Vector3::new(20., 0., 0.)
     );
-    assert_eq!(first.coverage[0].edges, [12, 12]);
+    assert_eq!(first.coverage[0].edges, count(12, 12));
     assert!(
         left.edges().all(
             |(key, _)| first.mapping.edge(0, key).is_some_and(|found| found
@@ -2244,8 +2262,8 @@ fn classification_in_another_frame_reads_a_snapshot_of_a_source_edited_since() {
         .classify_at(&PartMatcher::new(&target), motion(), INPUT_TOLERANCE)
         .expect("analysis reads the source snapshot");
     assert!(alignment.complete);
-    assert_eq!(alignment.coverage[0].edges, [12, 12]);
-    assert_eq!(alignment.coverage[1].edges, [12, 12]);
+    assert_eq!(alignment.coverage[0].edges, count(12, 12));
+    assert_eq!(alignment.coverage[1].edges, count(12, 12));
     assert_eq!(alignment.faces.len(), 6);
     assert_ne!(live_source.key(), source.key());
 }

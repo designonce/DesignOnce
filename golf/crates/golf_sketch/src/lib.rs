@@ -118,8 +118,8 @@ pub enum SketchError {
     /// it.
     #[error("no arc of the radius fits the corner at {0}")]
     TooLarge(golf_spaces::Point2),
-    /// The input needs something golf does not do yet, which the text names, such as rounding a
-    /// corner beside a curve that is not a line or an arc.
-    #[error("{0} is not supported yet")]
-    Unsupported(&'static str),
+    /// The corner at the point is beside a curve that is not a line or an arc, which
+    /// [`fillet_corners`] cannot round yet.
+    #[error("the corner at {0} is beside a curve that is not a line or an arc")]
+    CornerCurve(golf_spaces::Point2),
 }

@@ -16,6 +16,8 @@ use serde::Deserialize;
 use serde::Serialize;
 
 use crate::Error;
+use crate::Unsupported;
+use crate::ValueError;
 use crate::snapshot::snapshot_enum;
 use crate::snapshot::snapshot_record;
 
@@ -46,13 +48,13 @@ impl Transform {
     ///
     /// # Errors
     ///
-    /// [`Error::Invalid`] when a value is not finite or the rotation is not
-    /// a unit quaternion.
+    /// [`ValueError::Placement`] when a value is not finite or the
+    /// rotation is not a unit quaternion.
     pub fn to_kernel(&self) -> Result<golf_spaces::Rigid<Isometry3>, Error> {
         let translation = Vector3::from_array(self.translation);
         let rotation = Rotation3::from_array(self.rotation);
         golf_spaces::Rigid::new(Isometry3::from_parts(translation, rotation))
-            .map_err(|_| Error::Invalid("non-finite translation or non-unit rotation"))
+            .map_err(|_| Error::Value(ValueError::Placement))
     }
 }
 
@@ -60,9 +62,9 @@ snapshot_record! {
     /// A curve in a surface's parameters, as a [`Pcurve`](golf_core::geometry::Pcurve): a
     /// 2-D curve placed by a rotation and a translation.
     #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-    pub struct Pcurve as SnapshotPcurve {
+    pub struct PcurveRecord as SnapshotPcurve {
         /// The 2-D curve, in its own frame.
-        pub curve: Curve,
+        pub curve: CurveRecord,
         /// The translation, in the surface's parameters.
         pub translation: [f64; 2],
         /// The rotation, as its cosine and sine.
@@ -71,16 +73,16 @@ snapshot_record! {
         pub origin: f64,
     }
 }
-impl Pcurve {
+impl PcurveRecord {
     pub(crate) fn from_kernel(p: &g::Pcurve) -> Result<Self, Error> {
         let isometry = p.isometry();
         let rotation = isometry.rotation();
         let origin = p.origin();
         if !origin.is_finite() {
-            return Err(Error::Invalid("non-finite pcurve origin"));
+            return Err(Error::Value(ValueError::PcurveOrigin));
         }
         Ok(Self {
-            curve: Curve::from_kernel(p.curve())?,
+            curve: CurveRecord::from_kernel(p.curve())?,
             translation: isometry.translation().to_array(),
             rotation: [rotation.cos(), rotation.sin()],
             origin: if origin == 0. { 0. } else { origin },
@@ -95,8 +97,8 @@ impl Pcurve {
             Vector2::from_array(self.translation),
             Rotation2::from_cos_sin_unchecked(cos, sin),
         );
-        let isometry = golf_spaces::Rigid::new(pose)
-            .map_err(|_| Error::Invalid("non-unit pcurve rotation"))?;
+        let isometry =
+            golf_spaces::Rigid::new(pose).map_err(|_| Error::Value(ValueError::PcurveRotation))?;
         Ok(g::Pcurve::at_origin(
             self.curve.to_kernel()?,
             isometry,
@@ -137,7 +139,7 @@ impl Knots {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WeightedPoint {
     /// The point's coordinates multiplied by its weight: two for a 2-D curve, three in space, one
-    /// for a [`Map`].
+    /// for a [`MapRecord`].
     pub weighted: Vec<f64>,
     /// The weight.
     pub weight: f64,
@@ -163,7 +165,7 @@ snapshot_enum! {
     /// in a surface's parameters and three in space. Lengths are in millimetres.
     #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
     #[serde(tag = "kind", rename_all = "snake_case")]
-    pub enum Curve as SnapshotCurve {
+    pub enum CurveRecord as SnapshotCurve {
         /// A [`Line`](golf_core::geometry::Line) from the origin along the first axis.
         Line {
             /// The line's length.
@@ -237,15 +239,15 @@ snapshot_enum! {
         /// `map(u)`.
         Mapped {
             /// The curve the points lie on.
-            shape: Box<Curve>,
+            shape: Box<CurveRecord>,
             /// How the curve's `u` is taken to `shape`'s.
-            map: Map,
+            map: MapRecord,
         },
         /// A curve whose each coordinate is a map of `u`
         /// ([`Coordinates`](golf_core::geometry::Coordinates)).
         Coordinates {
             /// One map per coordinate.
-            maps: Vec<Map>,
+            maps: Vec<MapRecord>,
         },
     }
 }
@@ -254,14 +256,12 @@ fn check_sinusoid_scale(omega: f64, span: f64) -> Result<(), Error> {
     if !span.powi(2).is_normal()
         || (omega != 0. && !(omega.powi(2).is_normal() && (omega * span).powi(2).is_normal()))
     {
-        return Err(Error::Invalid(
-            "sinusoid parameter scale exceeds the finite range for squared steps",
-        ));
+        return Err(Error::Value(ValueError::SinusoidScale));
     }
     Ok(())
 }
 
-impl Curve {
+impl CurveRecord {
     pub(crate) fn from_kernel<V: Coords>(curve: &g::Curve<V>) -> Result<Self, Error> {
         Ok(match curve {
             g::Curve::Line(c) => Self::Line { length: c.length() },
@@ -304,13 +304,13 @@ impl Curve {
             },
             g::Curve::Mapped(c) => Self::Mapped {
                 shape: Box::new(Self::from_kernel(c.shape())?),
-                map: Map::from_kernel(c.map())?,
+                map: MapRecord::from_kernel(c.map())?,
             },
             g::Curve::Coordinates(c) => Self::Coordinates {
                 maps: c
                     .maps()
                     .iter()
-                    .map(Map::from_kernel)
+                    .map(MapRecord::from_kernel)
                     .collect::<Result<_, _>>()?,
             },
             g::Curve::Spiral(c) => {
@@ -333,7 +333,9 @@ impl Curve {
                 g::Curve::Mapped(g::Mapped::with_map(shape.to_kernel()?, map.to_kernel()?)?)
             }
             Self::Coordinates { maps } => g::Curve::Coordinates(g::Coordinates::new(
-                maps.iter().map(Map::to_kernel).collect::<Result<_, _>>()?,
+                maps.iter()
+                    .map(MapRecord::to_kernel)
+                    .collect::<Result<_, _>>()?,
             )?),
             Self::Line { length } => g::Curve::Line(g::Line::new(*length)?),
             Self::Circle { radius, arc } => g::Curve::Circle(g::Circle::new(*radius, *arc)?),
@@ -399,18 +401,18 @@ snapshot_enum! {
     /// A free curve in its own frame, or a curve on a surface named by its table index.
     #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
     #[serde(tag = "kind", rename_all = "snake_case")]
-    pub enum StoredCurve as SnapshotStoredCurve {
+    pub enum StoredCurveRecord as SnapshotStoredCurve {
         /// A curve in space in its own frame.
         Free {
             /// The curve.
-            curve: Curve,
+            curve: CurveRecord,
         },
         /// A curve that lies on a surface of the same part.
         OnSurface {
             /// The surface.
             surface: crate::Reference,
             /// The curve in the surface's parameters.
-            pcurve: Pcurve,
+            pcurve: PcurveRecord,
             /// How many levels of geometry the curve is built on: zero for geometry built from
             /// numbers alone. Reading keeps it.
             #[serde(default)]
@@ -418,7 +420,7 @@ snapshot_enum! {
             /// The same curve over the pcurve's span, with the same `u`, where the kernel holds
             /// one.
             #[serde(default)]
-            free: Option<Box<PlacedCurve>>,
+            free: Option<Box<PlacedCurveRecord>>,
         },
     }
 }
@@ -426,9 +428,9 @@ snapshot_enum! {
 snapshot_record! {
     /// A curve in space, placed.
     #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-    pub struct PlacedCurve as SnapshotPlacedCurve {
+    pub struct PlacedCurveRecord as SnapshotPlacedCurve {
         /// The curve, in its own frame.
-        pub curve: Curve,
+        pub curve: CurveRecord,
         /// The rigid placement of the curve's own frame.
         pub placement: Transform,
     }
@@ -439,22 +441,22 @@ snapshot_enum! {
     /// Lengths are in millimetres and angles in radians.
     #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
     #[serde(tag = "kind", rename_all = "snake_case")]
-    pub enum Surface as SnapshotSurface {
+    pub enum SurfaceRecord as SnapshotSurface {
         /// The xy [`Plane`](golf_core::geometry::Plane).
         Plane,
         /// A profile carried along a path ([`Sweep`](golf_core::geometry::Sweep)).
         Sweep {
             /// The profile, in the frame's x and y plane, with origin 0.
-            profile: Pcurve,
+            profile: PcurveRecord,
             /// The frame that carries the profile.
-            frame: SweepFrame,
+            frame: SweepFrameRecord,
             /// The range of the path's `u` the surface covers.
             range: [f64; 2],
         },
         /// A [`Loft`](golf_core::geometry::Loft) through sections.
         Loft {
             /// The sections, in order.
-            sections: Vec<LoftSection>,
+            sections: Vec<LoftSectionRecord>,
             /// Each section's `v`, increasing.
             v: Vec<f64>,
             /// The end of `u`, which runs from 0.
@@ -463,7 +465,7 @@ snapshot_enum! {
             closed: bool,
             /// The spline through the sections, which three or more sections need; `None` for
             /// two.
-            spline: Option<LoftSpline>,
+            spline: Option<LoftSplineRecord>,
         },
         /// A [`Cylinder`](golf_core::geometry::Cylinder) about z.
         Cylinder {
@@ -494,13 +496,13 @@ snapshot_enum! {
         /// ([`Extrusion`](golf_core::geometry::Extrusion)).
         Extrusion {
             /// The curve, with origin 0.
-            section: Pcurve,
+            section: PcurveRecord,
         },
         /// A profile turned about z ([`Revolution`](golf_core::geometry::Revolution)).
         Revolution {
             /// The profile, in the plane of distance from the axis and height along it, with
             /// origin 0.
-            profile: Pcurve,
+            profile: PcurveRecord,
             /// Whether the surface's `u` scale comes from the profile's largest distance from the
             /// axis, as the kernel's
             /// [`uses_extent_scale`](golf_core::geometry::Revolution::uses_extent_scale) gives.
@@ -527,7 +529,7 @@ snapshot_enum! {
             /// The control points.
             net: Vec<WeightedPoint>,
             /// The balls the surface is built from.
-            canal: CanalRecord,
+            canal: CanalSurfaceRecord,
         },
         /// Triangles over shared points ([`MeshPatch`](golf_core::geometry::MeshPatch)).
         Mesh {
@@ -540,7 +542,7 @@ snapshot_enum! {
         /// A surface moved along its normal ([`Offset`](golf_core::geometry::Offset)).
         Offset {
             /// The surface moved.
-            base: Box<Surface>,
+            base: Box<SurfaceRecord>,
             /// How far it is moved along its normal `S_u × S_v`.
             distance: f64,
             /// The rectangle of `base`'s parameters the offset covers, as its lowest `[u, v]`
@@ -549,7 +551,7 @@ snapshot_enum! {
         },
     }
 }
-impl Surface {
+impl SurfaceRecord {
     pub(crate) fn from_kernel(s: &g::Surface) -> Result<Self, Error> {
         Ok(match s {
             g::Surface::Plane(_) => Self::Plane,
@@ -564,11 +566,17 @@ impl Surface {
                 minor_radius: s.minor_radius(),
             },
             g::Surface::Extrusion(s) => Self::Extrusion {
-                section: Pcurve::from_kernel(&g::Pcurve::new(s.section().clone(), s.placed()))?,
+                section: PcurveRecord::from_kernel(&g::Pcurve::new(
+                    s.section().clone(),
+                    s.placed(),
+                ))?,
             },
             g::Surface::Revolution(s) => Self::Revolution {
                 extent_scale: s.uses_extent_scale(),
-                profile: Pcurve::from_kernel(&g::Pcurve::new(s.profile().clone(), s.placed()))?,
+                profile: PcurveRecord::from_kernel(&g::Pcurve::new(
+                    s.profile().clone(),
+                    s.placed(),
+                ))?,
             },
             g::Surface::Nurbs(s) => {
                 let u = Knots::from_kernel(s.nurbs().u_knots());
@@ -584,7 +592,7 @@ impl Surface {
                         u,
                         v,
                         net,
-                        canal: CanalRecord::from_kernel(canal)?,
+                        canal: CanalSurfaceRecord::from_kernel(canal)?,
                     },
                     None => Self::Nurbs { u, v, net },
                 }
@@ -596,9 +604,7 @@ impl Surface {
             g::Surface::Offset(s)
                 if s.required_patches() > g::OffsetOptions::default().max_patches =>
             {
-                return Err(Error::Unsupported(
-                    "offset exceeds the transfer reader's patch budget",
-                ));
+                return Err(Error::Unsupported(Unsupported::OffsetPatches));
             }
             g::Surface::Offset(s) => Self::Offset {
                 base: Box::new(Self::from_kernel(s.base())?),
@@ -611,8 +617,8 @@ impl Surface {
                     .iter()
                     .map(|section| {
                         section.validate_range()?;
-                        Ok(LoftSection {
-                            curve: Curve::from_kernel(&section.curve)?,
+                        Ok(LoftSectionRecord {
+                            curve: CurveRecord::from_kernel(&section.curve)?,
                             placement: Transform::from_kernel(section.isometry),
                             range: finite([section.range.0, section.range.1])?,
                         })
@@ -624,7 +630,7 @@ impl Surface {
                 spline: s
                     .v_spline()
                     .map(|(knots, degree, inverse)| {
-                        Ok::<_, Error>(LoftSpline {
+                        Ok::<_, Error>(LoftSplineRecord {
                             knots: finite(knots)?.to_vec(),
                             degree,
                             inverse: finite(inverse.as_slice())?.to_vec(),
@@ -633,8 +639,8 @@ impl Surface {
                     .transpose()?,
             },
             g::Surface::Sweep(s) => Self::Sweep {
-                profile: Pcurve::from_kernel(s.profile())?,
-                frame: SweepFrame::from_kernel(s.frame())?,
+                profile: PcurveRecord::from_kernel(s.profile())?,
+                frame: SweepFrameRecord::from_kernel(s.frame())?,
                 range: s.range().map(|u| u.0),
             },
         })
@@ -654,7 +660,7 @@ impl Surface {
                     .as_ref()
                     .map(|s| {
                         if count.checked_mul(count) != Some(s.inverse.len()) {
-                            return Err(Error::Invalid("loft inverse dimensions"));
+                            return Err(Error::Value(ValueError::LoftInverse));
                         }
                         let _ = n::KnotVector::new(s.knots.clone(), s.degree, false)?;
                         finite(&s.knots)?;
@@ -708,7 +714,7 @@ impl Surface {
             Self::Extrusion { section } => {
                 let p = section.to_kernel()?;
                 if p.origin() != 0. {
-                    return Err(Error::Invalid("shifted extrusion section"));
+                    return Err(Error::Value(ValueError::ShiftedExtrusion));
                 }
                 g::Surface::Extrusion(Box::new(g::Extrusion::from_placed(
                     p.curve().clone(),
@@ -721,11 +727,11 @@ impl Surface {
             } => {
                 let p = profile.to_kernel()?;
                 if p.origin() != 0. {
-                    return Err(Error::Invalid("shifted revolution profile"));
+                    return Err(Error::Value(ValueError::ShiftedRevolution));
                 }
                 let revolution = g::Revolution::from_placed(p.curve().clone(), p.isometry())?;
                 if revolution.uses_extent_scale() != *extent_scale {
-                    return Err(Error::Invalid("inconsistent revolution parameter scale"));
+                    return Err(Error::Value(ValueError::RevolutionScale));
                 }
                 g::Surface::Revolution(Box::new(revolution))
             }
@@ -773,7 +779,7 @@ fn nurbs_to_kernel(u: &Knots, v: &Knots, net: &[WeightedPoint]) -> Result<n::Nur
 /// between their contacts ([`CanalRecord`](golf_core::geometry::CanalRecord)). The ball at `s`,
 /// the surface's `u`, has its centre at `origin + along s + centre r(s)` and radius `r(s)`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct CanalRecord {
+pub struct CanalSurfaceRecord {
     /// A point of the line, in the surface's frame.
     pub origin: Vec<f64>,
     /// The line's unit direction.
@@ -783,13 +789,13 @@ pub struct CanalRecord {
     /// The unit directions from a ball's centre to where it touches each face.
     pub contacts: [Vec<f64>; 2],
     /// The radius over the surface's `u`, each piece starting where the one before ends.
-    pub pieces: Vec<CanalPiece>,
+    pub pieces: Vec<CanalPieceRecord>,
 }
 
 /// A piece of a canal's radius ([`CanalPiece`](golf_core::geometry::CanalPiece)):
 /// `r(s) = Σ coefficients[k] (s - start)^k` from `from` to `to`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct CanalPiece {
+pub struct CanalPieceRecord {
     /// Where the piece starts, in the surface's `u`.
     pub from: f64,
     /// Where the piece ends, in the surface's `u`.
@@ -800,7 +806,7 @@ pub struct CanalPiece {
     pub coefficients: Vec<f64>,
 }
 
-impl CanalRecord {
+impl CanalSurfaceRecord {
     fn from_kernel(c: &g::CanalRecord) -> Result<Self, Error> {
         Ok(Self {
             origin: coordinates(c.origin)?,
@@ -812,7 +818,7 @@ impl CanalRecord {
                 .iter()
                 .map(|p| {
                     finite([p.from, p.to, p.start])?;
-                    Ok(CanalPiece {
+                    Ok(CanalPieceRecord {
                         from: p.from,
                         to: p.to,
                         start: p.start,
@@ -847,7 +853,7 @@ pub(crate) fn finite<T: AsRef<[f64]>>(values: T) -> Result<T, Error> {
     if values.as_ref().iter().all(|v| v.is_finite()) {
         Ok(values)
     } else {
-        Err(Error::Invalid("non-finite coordinate"))
+        Err(Error::Value(ValueError::NotFinite))
     }
 }
 fn coordinates<V: Coords>(v: V) -> Result<Vec<f64>, Error> {
@@ -855,7 +861,7 @@ fn coordinates<V: Coords>(v: V) -> Result<Vec<f64>, Error> {
 }
 fn vector<V: Coords>(values: &[f64]) -> Result<V, Error> {
     if values.len() != V::DIM {
-        return Err(Error::Invalid("coordinate dimension"));
+        return Err(Error::Value(ValueError::Dimension));
     }
     finite(values)?;
     Ok(V::from_fn(|i| values[i]))
@@ -864,9 +870,9 @@ fn vector<V: Coords>(values: &[f64]) -> Result<V, Error> {
 snapshot_record! {
     /// One section of a loft ([`LoftSection`](golf_core::geometry::LoftSection)).
     #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-    pub struct LoftSection as SnapshotLoftSection {
+    pub struct LoftSectionRecord as SnapshotLoftSection {
         /// The section's curve, in space, in its own frame.
-        pub curve: Curve,
+        pub curve: CurveRecord,
         /// Where the curve is placed in the surface's frame.
         pub placement: Transform,
         /// The range of the curve's `u` the section covers, either way.
@@ -876,7 +882,7 @@ snapshot_record! {
 /// The spline a loft of three or more sections follows across them
 /// ([`LoftSpline`](golf_core::geometry::LoftSpline)).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct LoftSpline {
+pub struct LoftSplineRecord {
     /// The spline's knots.
     pub knots: Vec<f64>,
     /// The spline's degree.
@@ -886,9 +892,9 @@ pub struct LoftSpline {
     pub inverse: Vec<f64>,
 }
 
-/// One piece of a [`Map::Turning`] or [`Map::Angle`] ([`Piece`](golf_core::geometry::Piece)).
+/// One piece of a [`MapRecord::Turning`] or [`MapRecord::Angle`] ([`Piece`](golf_core::geometry::Piece)).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Piece {
+pub struct PieceRecord {
     /// The offset in the piece's function.
     pub offset: f64,
     /// The coefficient `a`.
@@ -898,7 +904,7 @@ pub struct Piece {
     /// The coefficient `c`.
     pub c: f64,
 }
-impl Piece {
+impl PieceRecord {
     fn from_kernel(p: &g::Piece) -> Result<Self, Error> {
         let piece = Self {
             offset: p.offset,
@@ -925,11 +931,11 @@ impl Piece {
     }
 }
 snapshot_enum! {
-    /// How a [`Curve::Mapped`] curve's `u` is taken to its shape's, or one coordinate of a
-    /// [`Curve::Coordinates`] curve ([`Map`](golf_core::geometry::Map)).
+    /// How a [`CurveRecord::Mapped`] curve's `u` is taken to its shape's, or one coordinate of a
+    /// [`CurveRecord::Coordinates`] curve ([`Map`](golf_core::geometry::Map)).
     #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
     #[serde(tag = "kind", rename_all = "snake_case")]
-    pub enum Map as SnapshotMap {
+    pub enum MapRecord as SnapshotMap {
         /// A NURBS of one coordinate.
         Nurbs {
             /// The knots.
@@ -945,7 +951,7 @@ snapshot_enum! {
             /// Where the pieces meet, increasing from zero: one more than the pieces.
             breaks: Vec<f64>,
             /// The pieces.
-            pieces: Vec<Piece>,
+            pieces: Vec<PieceRecord>,
         },
         /// Pieces each an angle whose half has a tangent linear fractional in `u`
         /// ([`Angle`](golf_core::geometry::Angle)).
@@ -955,11 +961,11 @@ snapshot_enum! {
             /// Where the pieces meet, increasing from zero: one more than the pieces.
             breaks: Vec<f64>,
             /// The pieces.
-            pieces: Vec<Piece>,
+            pieces: Vec<PieceRecord>,
         },
     }
 }
-impl Map {
+impl MapRecord {
     fn from_kernel(map: &g::Map) -> Result<Self, Error> {
         Ok(match map {
             g::Map::Nurbs(m) => Self::Nurbs {
@@ -977,7 +983,7 @@ impl Map {
                 pieces: m
                     .pieces()
                     .iter()
-                    .map(Piece::from_kernel)
+                    .map(PieceRecord::from_kernel)
                     .collect::<Result<_, _>>()?,
             },
             g::Map::Angle(m) => Self::Angle {
@@ -986,7 +992,7 @@ impl Map {
                 pieces: m
                     .pieces()
                     .iter()
-                    .map(Piece::from_kernel)
+                    .map(PieceRecord::from_kernel)
                     .collect::<Result<_, _>>()?,
             },
         })
@@ -1011,7 +1017,7 @@ impl Map {
                     breaks.clone(),
                     pieces
                         .iter()
-                        .map(Piece::to_kernel)
+                        .map(PieceRecord::to_kernel)
                         .collect::<Result<_, _>>()?,
                 )?)
             }
@@ -1026,7 +1032,7 @@ impl Map {
                     breaks.clone(),
                     pieces
                         .iter()
-                        .map(Piece::to_kernel)
+                        .map(PieceRecord::to_kernel)
                         .collect::<Result<_, _>>()?,
                 )?)
             }
@@ -1035,23 +1041,23 @@ impl Map {
 }
 
 snapshot_record! {
-    /// A frame carried along a path, which a [`Surface::Sweep`] carries its profile in
+    /// A frame carried along a path, which a [`SurfaceRecord::Sweep`] carries its profile in
     /// ([`SweepFrame`](golf_core::geometry::SweepFrame)).
     #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-    pub struct SweepFrame as SnapshotSweepFrame {
+    pub struct SweepFrameRecord as SnapshotSweepFrame {
         /// The path, in space, in its own frame.
-        pub path: Curve,
+        pub path: CurveRecord,
         /// Where the path is placed in the surface's frame.
         pub placement: Transform,
         /// How the frame turns along the path.
         pub orientation: FrameOrientation,
         /// Moves the origin along the frame's x and y at each of the path's parameters.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        pub offset: Option<Box<Pcurve>>,
+        pub offset: Option<Box<PcurveRecord>>,
     }
 }
 snapshot_enum! {
-    /// How a [`SweepFrame`] turns along its path.
+    /// How a [`SweepFrameRecord`] turns along its path.
     #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
     #[serde(tag = "kind", rename_all = "snake_case")]
     pub enum FrameOrientation as SnapshotFrameOrientation {
@@ -1079,11 +1085,11 @@ pub struct FrameSample {
     /// The frame's x direction there, in the path's frame.
     pub x: [f64; 3],
 }
-impl SweepFrame {
+impl SweepFrameRecord {
     fn from_kernel(frame: &g::SweepFrame) -> Result<Self, Error> {
         if let Some((base, offset)) = frame.shift() {
             return Ok(Self {
-                offset: Some(Box::new(Pcurve::from_kernel(offset)?)),
+                offset: Some(Box::new(PcurveRecord::from_kernel(offset)?)),
                 ..Self::from_kernel(base)?
             });
         }
@@ -1093,7 +1099,9 @@ impl SweepFrame {
                 frenet: frame.mode() == g::FrameMode::Frenet,
             }
         } else {
-            let hermite = frame.hermite().ok_or(Error::Unsupported("sweep frame"))?;
+            let hermite = frame
+                .hermite()
+                .ok_or(Error::Unsupported(Unsupported::SweepFrame))?;
             FrameOrientation::Hermite {
                 samples: hermite
                     .samples()
@@ -1106,7 +1114,7 @@ impl SweepFrame {
             }
         };
         Ok(Self {
-            path: Curve::from_kernel(&frame.path().geometry)?,
+            path: CurveRecord::from_kernel(&frame.path().geometry)?,
             placement: Transform::from_kernel(frame.path().isometry),
             orientation,
             offset: None,

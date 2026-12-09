@@ -21,6 +21,7 @@ use golf_xt_step::Omission;
 use golf_xt_step::Options;
 use golf_xt_step::convert;
 use golf_xt_step::convert_bytes;
+use golf_xt_step::convert_path;
 
 /// How far golf's volume of a part bounded by planes may be from its closed form, relative to
 /// it: the rounding of sums of products of millimetre coordinates.
@@ -1531,7 +1532,7 @@ fn an_intersection_that_misses_its_vertex_leaves_its_faces_out() {
 
 fn convert_text(text: &str) -> Converted {
     let file = XtFile::parse(text.as_bytes()).expect("the fixture reads to its terminator");
-    convert(&file, &Options::default()).expect("the fixture converts")
+    convert(&file, &Options::default())
 }
 
 fn convert_file(data: golf_test_data::TestData) -> Converted {
@@ -1556,7 +1557,7 @@ fn solid_volume(text: &str, faces: usize, voids: usize) -> f64 {
     assert_eq!(parts.len(), 1);
     let part = parts[0];
     assert_eq!(part.faces().count(), faces);
-    assert_eq!(part.validate_solid(), vec![]);
+    assert_eq!(part.validate(), vec![]);
     let void_shells = part
         .shells()
         .filter(|&(key, _)| part.shell_kind(key).ok().flatten() == Some(ShellKind::Void))
@@ -1690,7 +1691,7 @@ fn a_general_body_writes_both_regions_of_a_shared_boundary() {
         (parts[1], 12, 6000.0 - inner_volume),
     ] {
         assert_eq!(part.faces().count(), face_count);
-        assert_eq!(part.validate_solid(), vec![]);
+        assert_eq!(part.validate(), vec![]);
         let volume = part
             .mass_properties()
             .expect("every face has a domain")
@@ -2333,7 +2334,7 @@ fn placed_centres(text: &str) -> Vec<[f64; 3]> {
                 .assembly
                 .part(placed.part)
                 .expect("the body has its part");
-            assert_eq!(part.validate_solid(), vec![]);
+            assert_eq!(part.validate(), vec![]);
             let centre = part
                 .mass_properties()
                 .expect("every face has a domain")
@@ -2881,7 +2882,7 @@ fn a_blended_block_reads_as_a_solid_on_a_fitted_cylinder_in_either_sense() {
     {
         let xt = rounded_block_text(spine_sense, blend_sense, true);
         let file = XtFile::parse(xt.as_bytes()).expect("the block fixture parses");
-        let converted = convert(&file, &Options::default()).expect("the rounded block converts");
+        let converted = convert(&file, &Options::default());
         let report = &converted.report;
         assert_eq!(report.faces_left_out, BTreeMap::new());
         assert_eq!(report.faces_written, 7);
@@ -2976,7 +2977,7 @@ fn an_open_blend_can_use_more_control_points_than_an_edge_fit() {
         fit_tolerance: 1e-14,
         ..Options::default()
     };
-    let converted = convert(&file, &options).expect("the rounded block converts");
+    let converted = convert(&file, &options);
     let report = &converted.report;
     assert_eq!(report.faces_left_out, BTreeMap::new());
     assert_eq!(report.faces_written, 7);
@@ -3148,7 +3149,7 @@ fn solidworks_assembly_paths_place_shared_configured_parts_and_report_omissions(
     std::os::unix::fs::symlink(scratch.join("outside.sldprt"), root.join("outside.sldprt"))
         .expect("create an out-of-tree link");
 
-    let result = golf_xt_step::convert_assembly(&path, &Options::default());
+    let result = convert_path(&path, &Options::default());
     let imported = wide_xt.text();
     fs::write(
         root.join("parts/Pin.sldprt"),
@@ -3159,9 +3160,10 @@ fn solidworks_assembly_paths_place_shared_configured_parts_and_report_omissions(
         ]),
     )
     .expect("write the wide configuration as imported bodies");
-    let imported_result = golf_xt_step::convert_assembly(&path, &Options::default());
+    let imported_result = convert_path(&path, &Options::default());
     fs::remove_dir_all(&scratch).expect("remove the fixture files");
-    let (text, report) = result.expect("write the assembly");
+    let Converted { step, report } = result.expect("convert the assembly");
+    let text = step.write().expect("write the assembly");
     assert!(matches!(
         convert_bytes(&tree_file, &Options::default()),
         Err(ConvertError::AssemblyNeedsPath)
@@ -3190,7 +3192,11 @@ fn solidworks_assembly_paths_place_shared_configured_parts_and_report_omissions(
             [105.0, 10.0, 15.0],
         ],
     );
-    let (imported_text, imported_report) = imported_result.expect("write the imported bodies");
+    let Converted {
+        step: imported_step,
+        report: imported_report,
+    } = imported_result.expect("convert the imported bodies");
+    let imported_text = imported_step.write().expect("write the imported bodies");
     assert!(
         imported_text == text,
         "partition and feature-body geometry differ"

@@ -30,7 +30,7 @@ fn run(monitors: Value, record: Value) -> Run {
         "record": record
     });
     let model = Model::from_json(&spec.to_string()).expect("the spec is valid");
-    Run::new(Arc::new(model)).expect("the run starts")
+    Run::new(Arc::new(model))
 }
 
 fn monitor(run: &Run, id: &str) -> MonitorResult {
@@ -191,7 +191,7 @@ fn a_state_change_before_the_first_step_restarts_the_monitors() {
         .to_string(),
     )
     .expect("the spec is valid");
-    let mut run = Run::new(Arc::new(model)).expect("the run starts");
+    let mut run = Run::new(Arc::new(model));
     run.set_input("u", 2.).expect("u is an input");
     run.advance(0.5, &AtomicBool::new(false))
         .expect("the advance runs");
@@ -289,7 +289,7 @@ fn a_table_lookup_in_a_monitor_reports_its_fault() {
         "states": [{"id": "x", "initial": 0, "derivative": {"c": 8, "u": "s^-1"}}],
         "monitors": [{"id": "peak", "kind": "max", "expr": {"op": "lookup", "table": "limited", "args": [{"ref": "x"}]}}]
     }).to_string()).expect("the spec is valid");
-    let mut run = Run::new(Arc::new(model)).expect("the run starts");
+    let mut run = Run::new(Arc::new(model));
     run.advance_steps(1)
         .expect("the first sample is in the table");
     let error = run

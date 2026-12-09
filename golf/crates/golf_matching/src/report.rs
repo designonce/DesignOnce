@@ -796,8 +796,8 @@ fn candidate(
         .filter(|a| a.complete)
         .map(|a| {
             (
-                Evidence::fraction(a.coverage[0].faces[0], a.coverage[0].faces[1]),
-                Evidence::fraction(a.coverage[0].edges[0], a.coverage[0].edges[1]),
+                Evidence::fraction(a.coverage[0].faces.matched, a.coverage[0].faces.total),
+                Evidence::fraction(a.coverage[0].edges.matched, a.coverage[0].edges.total),
             )
         })
         .unwrap_or((missing, missing));
@@ -883,10 +883,10 @@ fn ordinary_geometry(alignment: &Alignment) -> bool {
     alignment.complete
         && alignment.coverage.iter().all(|coverage| {
             let categories = [coverage.edges, coverage.faces];
-            categories.iter().any(|[matched, _]| *matched > 0)
-                && categories.iter().all(|[matched, total]| {
-                    *total == 0 || *matched as f64 / *total as f64 >= GEOMETRY_FLOOR
-                })
+            categories.iter().any(|c| c.matched > 0)
+                && categories
+                    .iter()
+                    .all(|c| c.total == 0 || c.matched as f64 / c.total as f64 >= GEOMETRY_FLOOR)
         })
 }
 
@@ -945,10 +945,10 @@ fn reliable_extent(part: PartView<'_>) -> Option<[f64; 3]> {
 impl From<golf_ops::Coverage> for Counts {
     fn from(c: golf_ops::Coverage) -> Self {
         Self {
-            vertices: c.vertices,
-            whole_edges: c.edges,
+            vertices: [c.vertices.matched, c.vertices.total],
+            whole_edges: [c.edges.matched, c.edges.total],
             partial_edges: c.partial_edges,
-            faces: c.faces,
+            faces: [c.faces.matched, c.faces.total],
         }
     }
 }
@@ -960,12 +960,14 @@ pub(crate) fn alignment_change(alignment: &Alignment) -> GeometryChange {
     if alignment.same_bodies == Some(false) {
         return GeometryChange::Modified;
     }
-    let full = alignment.coverage.iter().all(|c| {
-        c.vertices[0] == c.vertices[1] && c.edges[0] == c.edges[1] && c.faces[0] == c.faces[1]
-    }) && alignment
+    let full = alignment
         .coverage
         .iter()
-        .any(|c| c.edges[0] > 0 || c.faces[0] > 0);
+        .all(|c| c.vertices.all() && c.edges.all() && c.faces.all())
+        && alignment
+            .coverage
+            .iter()
+            .any(|c| c.edges.matched > 0 || c.faces.matched > 0);
     if full
         && alignment
             .faces

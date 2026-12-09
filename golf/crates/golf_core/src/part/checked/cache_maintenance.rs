@@ -53,7 +53,7 @@ impl Part {
             }
             crate::part::Level::EdgePoints => {
                 let indexes = &Derived::get(&self.derived, &self.geometry)
-                    .map_err(|_| ContextError::Failed)?
+                    .map_err(|_| ContextError::Inconsistent)?
                     .indexes;
                 let edges = faces
                     .iter()

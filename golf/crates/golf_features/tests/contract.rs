@@ -1303,8 +1303,11 @@ fn a_counterbored_hole_through_a_block_is_a_through_hole_with_its_counterbore_fi
     assert_eq!(hole.kind, HoleKind::Through);
     assert!((hole.diameter - 2.).abs() <= ROUNDING);
     let floor = plane(&part, Vector3::Z, Vector3::new(6.5, 5., 3.));
-    let mut faces = cylinders_of(&part, 2.);
-    faces.push(floor);
+    let bore = cylinders_of(&part, 2.);
+    assert_eq!(
+        hole.sections[0].faces(),
+        bore.iter().copied().chain([floor]).collect::<Vec<_>>()
+    );
     assert_eq!(
         hole.sections,
         vec![
@@ -1312,7 +1315,7 @@ fn a_counterbored_hole_through_a_block_is_a_through_hole_with_its_counterbore_fi
                 start: 0.,
                 length: 2.,
                 diameter: 4.,
-                faces,
+                faces: bore,
                 fillet: None,
                 base: vec![floor],
             },
@@ -2499,6 +2502,24 @@ fn a_ball_has_no_stock() {
             flanges: vec![],
             skipped: vec![],
         }
+    );
+}
+
+#[test]
+fn a_flat_pattern_needs_stock_and_a_flat_flange() {
+    let part = golf_ops::sphere(2.).expect("a ball").0;
+    let options = SheetOptions::default();
+    let ball = sheet_metal(&part);
+    assert_eq!(
+        FlatPattern::build(&part, &ball, &options).map(|_| ()),
+        Err(FeatureError::NoStock)
+    );
+    let plate = block(20., 20., 1.);
+    let (mut sheet, _) = flat_pattern(&plate, &options);
+    sheet.flanges.clear();
+    assert_eq!(
+        FlatPattern::build(&plate, &sheet, &options).map(|_| ()),
+        Err(FeatureError::NoFlatFlange)
     );
 }
 

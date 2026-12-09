@@ -614,8 +614,8 @@ fn use_file_local_part_ids(
         })
         .collect::<std::result::Result<HashMap<_, _>, golf_transfer::Error>>()?;
     let remap = |id: &mut golf_transfer::Id| {
-        *id = ids.get(id).copied().ok_or(golf_transfer::Error::Invalid(
-            "missing script part definition",
+        *id = ids.get(id).copied().ok_or(golf_transfer::Error::Tree(
+            golf_transfer::TreeError::MissingLeafPart,
         ))?;
         Ok(())
     };
@@ -686,7 +686,9 @@ fn transfer_file(
         use_file_local_part_ids(&mut model).map_err(transfer_export_error)?;
     }
     model.display = display.map(Box::new);
-    Ok(golf_transfer::File::Model { model })
+    Ok(golf_transfer::File::Model {
+        model: Box::new(model),
+    })
 }
 
 /// The group that [`export_transfer`] wrote, with its nested groups and member order, and parts
@@ -888,9 +890,11 @@ pub fn transfer_change(before: &Part, after: &Part, chord: f64, angle: f64) -> R
         record: record.map(golf_transfer::Record::from_kernel),
         ..Default::default()
     };
-    golf_transfer::File::Change { change }
-        .to_bytes()
-        .map_err(failed)
+    golf_transfer::File::Change {
+        change: Box::new(change),
+    }
+    .to_bytes()
+    .map_err(failed)
 }
 
 /// The transfer file of a whole model with a change file applied.

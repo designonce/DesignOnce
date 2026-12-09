@@ -87,7 +87,7 @@ const MOST_HALVINGS: usize = 8;
 /// the way whose halves are flatter, by `limits`, until each meets `limits`, at most eight times,
 /// and only while halving makes it flatter. `halves` gives the two halves of a piece across an
 /// axis, with their leaves. In order along the halvings, low half first.
-pub fn cut_to_limits<P>(
+pub(crate) fn cut_to_limits<P>(
     first: (P, QuadLeaf),
     halves: impl Fn(&P, &QuadLeaf, usize) -> [(P, QuadLeaf); 2],
     limits: &QuadLimits,
@@ -132,7 +132,7 @@ pub fn halved(lo: Point2, hi: Point2, axis: usize) -> [(Point2, Point2); 2] {
 
 /// The corners of the rectangle from `lo` to `hi`, in the order of [`QuadLeaf::corners`].
 #[inline]
-pub fn rectangle_corners(lo: Point2, hi: Point2) -> [Point2; 4] {
+pub(crate) fn rectangle_corners(lo: Point2, hi: Point2) -> [Point2; 4] {
     [lo, Point2::new(hi.x, lo.y), Point2::new(lo.x, hi.y), hi]
 }
 

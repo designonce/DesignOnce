@@ -356,7 +356,7 @@ fn part_only_split_and_join_replay_against_each_receiving_group() -> Result {
             let File::Model { mut model } = File::from_bytes(&export(from)?)? else {
                 return Err("expected model".into());
             };
-            let map = model.apply_with_leaf_map(&change)?;
+            let map = model.apply(&change)?;
             assert_eq!(map.len(), count * from.bodies().len());
             for (old, new) in map {
                 assert_eq!(new.len(), to.bodies().len());

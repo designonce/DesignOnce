@@ -28,6 +28,7 @@ use super::DomainError;
 use super::EdgeId;
 use super::Limit;
 use super::LoopKind;
+use super::ParameterEnd;
 use super::VertexId;
 use crate::geometry::Curve;
 use crate::geometry::Line;
@@ -1436,10 +1437,7 @@ fn join(cell: &Cell, chains: Vec<Vec<CutPiece>>) -> Result<Vec<ClosedLoop>, Doma
     let mut after = Vec::with_capacity(chains.len());
     for chain in &chains {
         let last = &chain[chain.len() - 1];
-        let side = last.leaves.ok_or(DomainError::Unbounded {
-            axis: 0,
-            side: "a chain that does not leave",
-        })?;
+        let side = last.leaves.ok_or(DomainError::NoReturn)?;
         after.push(walk(
             cell,
             &entries,
@@ -1531,9 +1529,9 @@ fn walk(
         if !cell.exists(turned) {
             return Err(DomainError::Unbounded {
                 axis: 1 - side.axis(),
-                side: match side {
-                    Side::Bottom | Side::Left => "its low end",
-                    Side::Top | Side::Right => "its high end",
+                end: match side {
+                    Side::Bottom | Side::Left => ParameterEnd::Low,
+                    Side::Top | Side::Right => ParameterEnd::High,
                 },
             });
         }
@@ -1542,10 +1540,7 @@ fn walk(
         (side, point, vertex) = (turned, corner, None);
         from_corner = true;
     }
-    Err(DomainError::Unbounded {
-        axis: 0,
-        side: "every side",
-    })
+    Err(DomainError::NoReturn)
 }
 
 /// The point on `side` `at` along it, with the other parameter taken from `like`.

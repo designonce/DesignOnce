@@ -73,7 +73,7 @@ fn sheets_and_wireframes_round_trip() -> Result {
     let assembly = placed(Arc::new(part))?;
     let options = Options::default();
     let bytes = File::Model {
-        model: Model::from_assembly(&assembly, &options)?,
+        model: Box::new(Model::from_assembly(&assembly, &options)?),
     }
     .to_bytes()?;
     let File::Model { model } = File::from_bytes(&bytes)? else {
@@ -121,7 +121,10 @@ fn sheets_and_wireframes_round_trip() -> Result {
             golf_transfer::ShellOwner::Wireframe
         ]
     );
-    File::Model { model: again }.to_bytes()?;
+    File::Model {
+        model: Box::new(again),
+    }
+    .to_bytes()?;
     Ok(())
 }
 
@@ -141,7 +144,10 @@ fn a_face_from_a_sketch_round_trips_as_one_sheet_of_the_same_area() -> Result {
     let areas = face_areas(&part)?;
     assert_eq!(areas.len(), 1);
     let bytes = File::Model {
-        model: Model::from_assembly(&placed(Arc::new(part))?, &Options::default())?,
+        model: Box::new(Model::from_assembly(
+            &placed(Arc::new(part))?,
+            &Options::default(),
+        )?),
     }
     .to_bytes()?;
     let File::Model { model } = File::from_bytes(&bytes)? else {
@@ -184,7 +190,9 @@ fn as_bodies(part: golf_core::part::Part) -> std::result::Result<File, Box<dyn s
             leaf.owner = golf_transfer::OwnerId::Body(id);
         }
     }
-    Ok(File::Model { model })
+    Ok(File::Model {
+        model: Box::new(model),
+    })
 }
 
 /// The bytes `File::to_bytes` writes for `file`, without its checks.
@@ -235,9 +243,15 @@ fn files_with(
         ..Change::default()
     };
     Ok([
-        File::Model { model },
-        File::Change { change: part_only },
-        File::Change { change: occurrence },
+        File::Model {
+            model: Box::new(model),
+        },
+        File::Change {
+            change: Box::new(part_only),
+        },
+        File::Change {
+            change: Box::new(occurrence),
+        },
     ])
 }
 
@@ -246,8 +260,8 @@ fn a_body_whose_bounding_shell_is_open_a_wire_or_a_point_is_refused() -> Result 
     let refused = |result: std::result::Result<(), golf_transfer::Error>| {
         matches!(
             result,
-            Err(golf_transfer::Error::Invalid(
-                "a body whose bounding shell is open, a wire or a point"
+            Err(golf_transfer::Error::Records(
+                golf_transfer::RecordError::OpenBody
             ))
         )
     };
@@ -256,11 +270,16 @@ fn a_body_whose_bounding_shell_is_open_a_wire_or_a_point_is_refused() -> Result 
     for part in [open, cuboid_and_line()?, sheet_and_point()?] {
         let valid =
             Model::from_assembly(&placed(Arc::new(part.snapshot()?))?, &Options::default())?;
-        File::from_bytes(&File::Model { model: valid }.to_bytes()?)?;
+        File::from_bytes(
+            &File::Model {
+                model: Box::new(valid),
+            }
+            .to_bytes()?,
+        )?;
         let File::Model { model } = as_bodies(part)? else {
             panic!("as_bodies gives a model")
         };
-        malformed.push(model);
+        malformed.push(*model);
     }
     // A closed solid whose bounding shell's closed flag alone is false.
     let cuboid = api::Part::cuboid(2., 3., 4., None)?.part().fork()?.0;
@@ -297,7 +316,7 @@ fn a_change_moving_a_sheet_replays_its_successor() -> Result {
     let options = Options::default();
     let change = Change::between_assemblies(&before, &after, &options)?;
     let change_bytes = File::Change {
-        change: change.clone(),
+        change: Box::new(change.clone()),
     }
     .to_bytes()?;
     let File::Change { change } = File::from_bytes(&change_bytes)? else {
@@ -306,9 +325,12 @@ fn a_change_moving_a_sheet_replays_its_successor() -> Result {
     let mut replayed = Model::from_assembly(&before, &options)?;
     replayed.apply(&change)?;
     assert_eq!(
-        File::Model { model: replayed }.to_bytes()?,
         File::Model {
-            model: Model::from_assembly(&after, &options)?,
+            model: Box::new(replayed)
+        }
+        .to_bytes()?,
+        File::Model {
+            model: Box::new(Model::from_assembly(&after, &options)?),
         }
         .to_bytes()?
     );

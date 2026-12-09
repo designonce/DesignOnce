@@ -50,7 +50,7 @@ impl<'a> FaceQuery<'a> {
     /// # Errors
     ///
     /// A [`DomainError`] when the part cannot be read, the placement is missing, or the face's
-    /// loops do not make a domain.
+    /// loops do not make a domain, and [`DomainError::NoArea`] when the face's area is zero.
     pub fn centre(&self) -> Result<Point<Part, 3>, DomainError> {
         Ok(self.body_placement()? * Point::from_raw(self.centre_local()?))
     }

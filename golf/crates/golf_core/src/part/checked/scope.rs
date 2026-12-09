@@ -49,7 +49,7 @@ fn restore<K, V: Clone>(
             && !table.contains_key(key)
             && !table.restore_from(original, key)
         {
-            return Err(ContextError::Failed.into());
+            return Err(ContextError::Inconsistent.into());
         }
     }
     Ok(())
@@ -126,7 +126,7 @@ impl Operation {
             let part = &mut op.working;
             let scoped = part.derived.clone();
             let prepared = Derived::get(&scoped, &part.geometry)
-                .map_err(|_| OperationError::from(ContextError::Failed))?;
+                .map_err(|_| OperationError::from(ContextError::Inconsistent))?;
             let g = Arc::make_mut(&mut part.geometry);
             let old = &original.geometry;
             restore(
@@ -217,7 +217,8 @@ impl Operation {
 impl Part {
     fn restrict_to(&mut self, keep: &BTreeSet<Entity>) -> Result<(), ContextError> {
         let previous = self.derived.clone();
-        let prepared = Derived::get(&previous, &self.geometry).map_err(|_| ContextError::Failed)?;
+        let prepared =
+            Derived::get(&previous, &self.geometry).map_err(|_| ContextError::Inconsistent)?;
         let g = Arc::make_mut(&mut self.geometry);
         restrict(&mut g.vertices, Entity::Vertex, keep);
         restrict(&mut g.curves, Entity::Curve, keep);

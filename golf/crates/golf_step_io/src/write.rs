@@ -75,14 +75,12 @@ pub enum WriteError {
     /// A coordinate, length or other real that is not finite.
     #[error("a value is not finite")]
     NotFinite,
-    /// Something STEP has no form for, named by the value: a cyclic assembly, a wire or point
-    /// body, an open body, a mesh body that is open or has voids, a sheet of mesh faces, a
-    /// wireframe of faces, or a mesh face beside other faces.
-    #[error("a {0} has no form in STEP")]
-    Unsupported(&'static str),
-    /// An entry, face, edge or vertex the assembly or a part refers to and does not have.
-    #[error("a {0} that is referred to is missing")]
-    Missing(&'static str),
+    /// Something STEP has no form for.
+    #[error("{0} has no form in STEP")]
+    Unsupported(Unsupported),
+    /// An entry or record the assembly or a part refers to and does not have.
+    #[error("{0} that is referred to is missing")]
+    Missing(Missing),
     /// A node or placed body of the assembly could not be read: any
     /// [`AssemblyError`](golf_core::part::AssemblyError).
     #[error(transparent)]
@@ -103,6 +101,74 @@ pub enum WriteError {
     /// [`SurfacingError`](golf_surfacing::SurfacingError).
     #[error(transparent)]
     Surfacing(#[from] golf_surfacing::SurfacingError),
+}
+
+/// What [`WriteError::Unsupported`] found that STEP has no form for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum Unsupported {
+    /// An assembly that uses itself, directly or through its components.
+    #[error("a cyclic assembly")]
+    CyclicAssembly,
+    /// A body made of wires.
+    #[error("a wire body")]
+    WireBody,
+    /// A body made of points.
+    #[error("a point body")]
+    PointBody,
+    /// A body whose shells are not closed.
+    #[error("an open body")]
+    OpenBody,
+    /// A body with both mesh faces and faces on other surfaces.
+    #[error("a body mixing mesh and analytic faces")]
+    MixedMeshBody,
+    /// A body of mesh faces with voids.
+    #[error("a mesh body with voids")]
+    MeshBodyWithVoids,
+    /// A body of mesh faces whose shell is not closed.
+    #[error("an open mesh body")]
+    OpenMeshBody,
+    /// A sheet of mesh faces.
+    #[error("a sheet of mesh faces")]
+    MeshSheet,
+    /// A wireframe whose shell holds faces.
+    #[error("a wireframe of faces")]
+    FaceWireframe,
+    /// A mesh face in a shell with faces on other surfaces.
+    #[error("a mesh face beside other faces")]
+    MeshFaceBesideOthers,
+    /// A NURBS surface whose knots are not clamped.
+    #[error("a NURBS surface with unclamped knots")]
+    UnclampedNurbsSurface,
+}
+
+/// What [`WriteError::Missing`] found missing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum Missing {
+    /// A [`ProductDefinition`] that `root` or a [`ProductUse::definition`] names by an index that
+    /// is not in the list.
+    #[error("a product definition")]
+    ProductDefinition,
+    /// A part a placed body of the assembly names.
+    #[error("a part")]
+    Part,
+    /// The shape item of a part already written.
+    #[error("a shape item")]
+    ShapeItem,
+    /// A shell of a body.
+    #[error("a shell")]
+    Shell,
+    /// The outer shell of a body.
+    #[error("a bounding shell")]
+    BoundingShell,
+    /// A face of a shell.
+    #[error("a face")]
+    Face,
+    /// An edge of a face.
+    #[error("an edge")]
+    Edge,
+    /// A vertex of an edge.
+    #[error("a vertex")]
+    Vertex,
 }
 
 impl From<golf_core::geometry::AccessError> for WriteError {
@@ -206,7 +272,7 @@ pub fn write_products(
     while let Some((index, finish)) = stack.pop() {
         let definition = definitions
             .get(index)
-            .ok_or(WriteError::Missing("product definition"))?;
+            .ok_or(WriteError::Missing(Missing::ProductDefinition))?;
         if products[index].is_some() {
             continue;
         }
@@ -221,7 +287,7 @@ pub fn write_products(
                             .get(row.definition)
                             .copied()
                             .flatten()
-                            .ok_or(WriteError::Missing("component product"))?;
+                            .ok_or(WriteError::Missing(Missing::ProductDefinition))?;
                         Ok((product, row.name.to_owned(), row.placement, row.colour))
                     })
                     .collect::<Result<_>>()?;
@@ -244,7 +310,7 @@ pub fn write_products(
             }
             ProductDefinition::Assembly { uses, .. } => {
                 if visiting[index] {
-                    return Err(WriteError::Unsupported("cyclic assembly"));
+                    return Err(WriteError::Unsupported(Unsupported::CyclicAssembly));
                 }
                 visiting[index] = true;
                 stack.push((index, true));
@@ -264,17 +330,17 @@ fn uncertainty(part: &Part, members: impl IntoIterator<Item = FaceKey>) -> Resul
     for key in members {
         let face = part
             .face_record(key)
-            .map_err(|_| WriteError::Missing("face"))?;
+            .map_err(|_| WriteError::Missing(Missing::Face))?;
         smallest = smallest.min(face.tolerance());
         for key in face.edges_uncached() {
             let edge = part
                 .edge_record(key)
-                .map_err(|_| WriteError::Missing("edge"))?;
+                .map_err(|_| WriteError::Missing(Missing::Edge))?;
             smallest = smallest.min(edge.tolerance());
             for key in edge.ends() {
                 let vertex = part
                     .vertex(key)
-                    .map_err(|_| WriteError::Missing("vertex"))?;
+                    .map_err(|_| WriteError::Missing(Missing::Vertex))?;
                 smallest = smallest.min(vertex.tolerance());
             }
         }
@@ -529,7 +595,7 @@ impl<'a> File<'a> {
                 let part = self
                     .assembly
                     .part(leaf.part)
-                    .ok_or(WriteError::Missing("part"))?;
+                    .ok_or(WriteError::Missing(Missing::Part))?;
                 if leaf.colour.is_none()
                     && leaf.placement.rigid() == Rigid::IDENTITY
                     && part.owner_placement(leaf.owner)?.rigid() == Rigid::IDENTITY
@@ -577,7 +643,7 @@ impl<'a> File<'a> {
                     let part = self
                         .assembly
                         .part(leaf.part)
-                        .ok_or(WriteError::Missing("part"))?;
+                        .ok_or(WriteError::Missing(Missing::Part))?;
                     let placement = part.owner_placement(leaf.owner)?;
                     (
                         self.body_product(leaf)?,
@@ -607,7 +673,7 @@ impl<'a> File<'a> {
         let part = self
             .assembly
             .part(leaf.part)
-            .ok_or(WriteError::Missing("part"))?;
+            .ok_or(WriteError::Missing(Missing::Part))?;
         let (name, representation) = self.owner_representation(part, leaf.owner)?;
         let definition =
             self.product(part.name().filter(|name| !name.is_empty()).unwrap_or(name))?;
@@ -660,7 +726,7 @@ impl<'a> File<'a> {
                 *self
                     .shape_items
                     .get(&representation)
-                    .ok_or(WriteError::Missing("shape item"))?
+                    .ok_or(WriteError::Missing(Missing::ShapeItem))?
             } else {
                 let map = self.data.add(format_args!(
                     "REPRESENTATION_MAP({},{representation})",
@@ -807,10 +873,14 @@ impl<'a> File<'a> {
         for key in body.shells() {
             let shell = part
                 .shell_record(key)
-                .map_err(|_| WriteError::Missing("shell"))?;
+                .map_err(|_| WriteError::Missing(Missing::Shell))?;
             match shell.contents() {
-                ShellContents::Wire(_) => return Err(WriteError::Unsupported("wire body")),
-                ShellContents::Point(_) => return Err(WriteError::Unsupported("point body")),
+                ShellContents::Wire(_) => {
+                    return Err(WriteError::Unsupported(Unsupported::WireBody));
+                }
+                ShellContents::Point(_) => {
+                    return Err(WriteError::Unsupported(Unsupported::PointBody));
+                }
                 ShellContents::Faces(faces) => {
                     for face in faces {
                         if matches!(face.surface_local().as_geometry(), Surface::Mesh(_)) {
@@ -825,18 +895,16 @@ impl<'a> File<'a> {
         }
         let (outer, voids) = shells
             .split_first()
-            .ok_or(WriteError::Missing("bounding shell"))?;
+            .ok_or(WriteError::Missing(Missing::BoundingShell))?;
         if mesh > 0 {
             if analytic > 0 {
-                return Err(WriteError::Unsupported(
-                    "body mixing mesh and analytic faces",
-                ));
+                return Err(WriteError::Unsupported(Unsupported::MixedMeshBody));
             }
             if !voids.is_empty() {
-                return Err(WriteError::Unsupported("mesh body with voids"));
+                return Err(WriteError::Unsupported(Unsupported::MeshBodyWithVoids));
             }
             if !shells::is_closed(part, outer) {
-                return Err(WriteError::Unsupported("open mesh body"));
+                return Err(WriteError::Unsupported(Unsupported::OpenMeshBody));
             }
             let (item, representation, faces) = self.faceted(part, outer)?;
             self.shape_items.insert(representation, item);
@@ -847,7 +915,7 @@ impl<'a> File<'a> {
             return Ok(representation);
         }
         if !shells.iter().all(|faces| shells::is_closed(part, faces)) {
-            return Err(WriteError::Unsupported("open body"));
+            return Err(WriteError::Unsupported(Unsupported::OpenBody));
         }
         self.analytic(
             part,
@@ -866,12 +934,12 @@ impl<'a> File<'a> {
     ) -> Result<Ref> {
         let record = part
             .shell_record(shell)
-            .map_err(|_| WriteError::Missing("shell"))?;
+            .map_err(|_| WriteError::Missing(Missing::Shell))?;
         if record
             .face_records()
             .any(|face| matches!(face.surface_local().as_geometry(), Surface::Mesh(_)))
         {
-            return Err(WriteError::Unsupported("sheet of mesh faces"));
+            return Err(WriteError::Unsupported(Unsupported::MeshSheet));
         }
         self.analytic(part, &[record.face_keys().collect()], None, colour)
     }
@@ -885,7 +953,7 @@ impl<'a> File<'a> {
     ) -> Result<Ref> {
         let record = part
             .shell_record(shell)
-            .map_err(|_| WriteError::Missing("shell"))?;
+            .map_err(|_| WriteError::Missing(Missing::Shell))?;
         let mut brep = Brep {
             data: self.data,
             part,
@@ -923,7 +991,9 @@ impl<'a> File<'a> {
                     Vec::new(),
                 )
             }
-            ShellContents::Faces(_) => return Err(WriteError::Unsupported("wireframe of faces")),
+            ShellContents::Faces(_) => {
+                return Err(WriteError::Unsupported(Unsupported::FaceWireframe));
+            }
         };
         let tolerance = members
             .iter()
@@ -1097,7 +1167,7 @@ impl<'a> File<'a> {
         for (n, &key) in members.iter().enumerate() {
             let face = part
                 .face_record(key)
-                .map_err(|_| WriteError::Missing("face"))?;
+                .map_err(|_| WriteError::Missing(Missing::Face))?;
             let Surface::Mesh(patch) = face.surface_local().geometry.as_ref() else {
                 continue;
             };
@@ -1233,7 +1303,7 @@ impl Brep<'_, '_> {
 
     fn face(&mut self, f: FaceKey, flip: bool) -> Result<Ref> {
         let Ok(face) = self.part.face(f) else {
-            return Err(WriteError::Missing("face"));
+            return Err(WriteError::Missing(Missing::Face));
         };
         let surface = surface(self.data, face.surface_local(), face.tolerance())?;
         let is_plane = matches!(face.surface_local().as_geometry(), Surface::Plane(_));
@@ -1279,7 +1349,7 @@ impl Brep<'_, '_> {
         let p = self
             .part
             .vertex(v)
-            .map_err(|_| WriteError::Missing("vertex"))?
+            .map_err(|_| WriteError::Missing(Missing::Vertex))?
             .point_local();
         let p = point(self.data, &p)?;
         let written = self.data.add(format_args!("VERTEX_POINT('',{p})"));
@@ -1294,7 +1364,7 @@ impl Brep<'_, '_> {
         let rec = self
             .part
             .edge_record(e)
-            .map_err(|_| WriteError::Missing("edge"))?;
+            .map_err(|_| WriteError::Missing(Missing::Edge))?;
         let [a, b] = rec.ends();
         let (start, end) = (self.vertex(a)?, self.vertex(b)?);
         let curve = space_curve(self.data, rec.curve_local(), rec.range(), rec.tolerance())?;
@@ -1556,7 +1626,7 @@ fn surface<'a>(
                 "SURFACE_OF_LINEAR_EXTRUSION('',{curve},{vector})"
             )))
         }
-        Surface::Mesh(_) => Err(WriteError::Unsupported("a mesh face beside other faces")),
+        Surface::Mesh(_) => Err(WriteError::Unsupported(Unsupported::MeshFaceBesideOthers)),
         Surface::Sweep(s) => {
             fitted_surface(data, placed.geometry, s.rectangle(), isometry, tolerance)
         }
@@ -1734,9 +1804,7 @@ fn b_spline_surface(
     let (u_knots, v_knots) = (surface.u_knots(), surface.v_knots());
     let (p, q) = (u_knots.degree(), v_knots.degree());
     if u_knots.knots().len() != u_count + p + 1 || v_knots.knots().len() != v_count + q + 1 {
-        return Err(WriteError::Unsupported(
-            "NURBS surface with unclamped knots",
-        ));
+        return Err(WriteError::Unsupported(Unsupported::UnclampedNurbsSurface));
     }
     let mut rows = Vec::with_capacity(u_count);
     for i in 0..u_count {

@@ -88,12 +88,15 @@ fn line_tail(start: u16, end: u16) -> Vec<u8> {
     t
 }
 
-fn arc_tail(start: u16, end: u16, center: u16) -> Vec<u8> {
+/// An arc's tail; `kind` is 1 for counterclockwise and 0xFFFF for clockwise, and the u16 after it
+/// is 0.
+fn arc_tail(start: u16, end: u16, kind: u16, center: u16) -> Vec<u8> {
     let mut t = start.to_le_bytes().to_vec();
     t.extend(end.to_le_bytes());
     t.extend(1u32.to_le_bytes());
     t.extend((-1.0f64).to_le_bytes());
-    t.extend(1i32.to_le_bytes());
+    t.extend(kind.to_le_bytes());
+    t.extend(0u16.to_le_bytes());
     t.extend(center.to_le_bytes());
     (0..4).for_each(|_| t.extend((-2i32).to_le_bytes()));
     t
@@ -127,7 +130,7 @@ fn features_stream() -> Vec<u8> {
     entity(&mut r, 3, &point_tail(0.05, 0.02));
     r.extend(0u32.to_le_bytes());
     entity(&mut r, 4, &line_tail(0, 1));
-    entity(&mut r, 5, &arc_tail(2, 2, 1));
+    entity(&mut r, 5, &arc_tail(2, 2, 0xFFFF, 1));
     // moExtrusion_c 11, object 12, name 13; one input: the sketch, object 7
     new_class(&mut r, "moExtrusion_c");
     name(&mut r, 4, "Boss-Extrude1", 33);
@@ -319,7 +322,7 @@ fn parameters_sketches_and_inputs_decode() {
         .iter()
         .map(|a| (a.id, a.start, a.end, a.center, a.sense))
         .collect();
-    assert_eq!(arcs, vec![(5, 2, 2, 1, 1)]);
+    assert_eq!(arcs, vec![(5, 2, 2, 1, -1)]);
     assert_eq!(s.line_lengths(), vec![0.05]);
     assert_eq!(s.arc_radii(), vec![0.02]);
     let extrude = record(&doc, "Boss-Extrude1");
@@ -347,6 +350,8 @@ fn keywords_join_and_dimensions_match() {
     // The sketch's D1 (50) has no parameter here; the extrude's has.
     assert_eq!((c.dimensions, c.dimensions_matched), (2, 1));
     assert_eq!(c.length_unit, Some("mm"));
+    // Arcs count without a partition to check them against.
+    assert_eq!((c.sketch_lines, c.sketch_arcs), (1, 1));
 }
 
 #[test]

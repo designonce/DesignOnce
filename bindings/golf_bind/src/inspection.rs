@@ -57,7 +57,6 @@ impl Inspection {
         length_increment: Option<f64>,
         area_increment: Option<f64>,
         volume_increment: Option<f64>,
-        angle_increment: Option<f64>,
     ) {
         let options = &mut self.options;
         options.significant_figures = significant_figures;
@@ -65,7 +64,6 @@ impl Inspection {
             (&mut options.length_increment, length_increment),
             (&mut options.area_increment, area_increment),
             (&mut options.volume_increment, volume_increment),
-            (&mut options.angle_increment, angle_increment),
         ]
         .into_iter()
         .for_each(|(slot, value)| {

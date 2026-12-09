@@ -922,6 +922,10 @@ class System(_Scope):
                 continue
             keep = next(n for n in spec["network"]["nodes"] if n["id"] == target)
             for key in ("initial_across", "initial_position"):
+                if key in node and keep.get("reference"):
+                    raise ValueError(
+                        f"node {node['id']} has {key} but is connected to reference node {target}, whose values are fixed"
+                    )
                 if key in node:
                     if key in keep and keep[key] != node[key]:
                         raise ValueError(f"connected nodes {node['id']} and {target} have different {key}")

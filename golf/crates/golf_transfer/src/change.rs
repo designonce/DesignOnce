@@ -6,6 +6,7 @@ use std::collections::HashSet;
 
 use golf_core::part as b;
 
+use crate::ChangeError;
 use crate::Error;
 use crate::FaceMark;
 use crate::FaceMarks;
@@ -18,7 +19,8 @@ use crate::Record;
 use crate::RecordSource;
 use crate::Reference;
 use crate::Removed;
-use crate::geometry::StoredCurve;
+use crate::Table;
+use crate::geometry::StoredCurveRecord;
 
 impl PartChange {
     /// The change from `before` to `after`, a later edit of the same part: the records of `before`
@@ -30,8 +32,9 @@ impl PartChange {
     ///
     /// # Errors
     ///
-    /// [`Error::Invalid`] when `after` is not a later version of `before` with a known history of
-    /// bodies, and the errors of [`Part::from_part`].
+    /// [`ChangeError::NoSuccessorHistory`] when `after` is
+    /// not a later version of `before` with a known history of bodies, and the errors of
+    /// [`Part::from_part`].
     pub fn between(
         before: &b::Part,
         after: &b::Part,
@@ -98,9 +101,9 @@ impl PartChange {
             }
             (successors, Vec::new())
         } else {
-            after.successor_history_since(before).ok_or(Error::Invalid(
-                "missing body successor history for the requested versions",
-            ))?
+            after
+                .successor_history_since(before)
+                .ok_or(Error::Change(ChangeError::NoSuccessorHistory))?
         };
         let old_ids = old.ids();
         let new_ids = new.ids();
@@ -203,7 +206,7 @@ fn changed_marks(
             .iter()
             .map(|row| {
                 let index = crate::read::at(row.face)?;
-                let id = crate::read::get(faces, index, "mark face")?;
+                let id = crate::read::get(faces, index, Table::Faces)?;
                 Ok((*id, &row.marks))
             })
             .collect()
@@ -279,24 +282,16 @@ fn gone(old: &[Id], new: &[Id]) -> Vec<Id> {
 }
 
 impl Model {
-    /// Applies a change to the model's parts or its assembly tree. The model's mesh warnings
-    /// follow the change, and its display options follow renamed leaves.
+    /// Applies a change to the model's parts or its assembly tree, and returns each leaf the change
+    /// replaced, with the leaves that replace it. The model's mesh warnings follow the change, and
+    /// its display options follow renamed leaves.
     ///
     /// # Errors
     ///
-    /// [`Error::Invalid`] when the change does not fit the model, such as a part change from a
-    /// version the model does not have, or a change with both part and assembly changes.
-    pub fn apply(&mut self, change: &crate::Change) -> Result<(), Error> {
-        self.apply_with_leaf_map(change).map(|_| ())
-    }
-
-    /// Applies a change as [`apply`](Self::apply) does, and returns each leaf the change replaced,
-    /// with the leaves that replace it.
-    ///
-    /// # Errors
-    ///
-    /// Those of [`apply`](Self::apply).
-    pub fn apply_with_leaf_map(
+    /// [`Error::Change`] when the change does not fit the model, such as a part change from a
+    /// version the model does not have, or a change with both part and assembly changes, and
+    /// [`Error::Tree`] or [`Error::Records`] when the changed model breaks a rule of the format.
+    pub fn apply(
         &mut self,
         change: &crate::Change,
     ) -> Result<Vec<(crate::LeafId, Vec<crate::LeafId>)>, Error> {
@@ -307,7 +302,7 @@ impl Model {
         };
         if let Some(edits) = &change.occurrences {
             if !change.parts.is_empty() {
-                return Err(Error::Invalid("mixed assembly and part-only changes"));
+                return Err(Error::Change(ChangeError::Mixed));
             }
             let (parts, assembly) = edits.apply(self)?;
             // The slot table has a row for each part, in the part order. `apply` has checked the
@@ -358,7 +353,7 @@ impl Model {
             };
             let index = find(c.versions.source)
                 .or_else(|| c.versions.origin.and_then(find))
-                .ok_or(Error::Invalid("part change version mismatch"))?;
+                .ok_or(Error::Change(ChangeError::PartVersion))?;
             let part = parts.get(&index).unwrap_or(&self.parts[index]);
             let source = part.ownership.part;
             replacements.extend(assembly.advance(c, &part.ownership)?);
@@ -373,9 +368,7 @@ impl Model {
             if self.parts.iter().enumerate().any(|(i, original)| {
                 !versions.insert(parts.get(&i).unwrap_or(original).ownership.part)
             }) {
-                return Err(Error::Invalid(
-                    "merged assembly definitions; refresh the full model",
-                ));
+                return Err(Error::Change(ChangeError::MergedDefinitions));
             }
         }
         let next = assembly.names()?;
@@ -445,18 +438,18 @@ impl Part {
         if !(own == versions.source || Some(own) == versions.origin)
             || change.added.ownership.part != versions.target
         {
-            return Err(Error::Invalid("part change version mismatch"));
+            return Err(Error::Change(ChangeError::PartVersion));
         }
         let mut part = self.by_id()?;
         let removed = &change.removed;
         let out = |ids: &[Id], removed: &[Id]| -> Result<Vec<bool>, Error> {
             let mut remaining = removed.iter().copied().collect::<HashSet<_>>();
             if remaining.len() != removed.len() {
-                return Err(Error::Invalid("repeated removed id"));
+                return Err(Error::Change(ChangeError::RepeatedRemoved));
             }
             let keep = ids.iter().map(|id| !remaining.remove(id)).collect();
             if !remaining.is_empty() {
-                return Err(Error::Invalid("removed a missing record"));
+                return Err(Error::Change(ChangeError::RemovedMissing));
             }
             Ok(keep)
         };
@@ -491,7 +484,7 @@ impl Part {
             .collect::<HashSet<_>>();
         let id = |row: &FaceMarks| match row.face {
             Reference::Id { id } => Ok(id),
-            Reference::Index(_) => Err(Error::Invalid("a mark face by index after by_id")),
+            Reference::Index(_) => Err(Error::Change(ChangeError::MarkByIndex)),
         };
         let mut marks = part
             .marks
@@ -502,7 +495,7 @@ impl Part {
         added.marks.iter().try_for_each(|row| {
             let face = id(row)?;
             if !faces.contains(&face) {
-                return Err(Error::Invalid("marks refer to a missing face"));
+                return Err(Error::Change(ChangeError::MarksMissingFace));
             }
             marks.insert(face, row.marks.clone());
             Ok(())
@@ -522,7 +515,7 @@ impl Part {
             }
         }
         if !colours.is_empty() {
-            return Err(Error::Invalid("colour refers to a missing face"));
+            return Err(Error::Change(ChangeError::ColourMissingFace));
         }
         let result = part.to_indices()?;
         result.to_part()?;
@@ -554,25 +547,24 @@ impl Part {
     /// The part with every reference given by id.
     fn by_id(&self) -> Result<Self, Error> {
         let ids = self.ids();
-        let id = |table: &[Id], kind: &'static str, r: Reference| match r {
+        let id = |ids: &[Id], table: Table, r: Reference| match r {
             Reference::Index(i) => {
-                table
-                    .get(i as usize)
+                ids.get(i as usize)
                     .map(|&id| Reference::Id { id })
                     .ok_or(Error::Reference {
-                        kind,
+                        table,
                         index: i,
-                        len: table.len(),
+                        len: ids.len(),
                     })
             }
             Reference::Id { .. } => Ok(r),
         };
         self.mapped(
-            |r| id(&ids.curves, "curve", r),
-            |r| id(&ids.surfaces, "surface", r),
-            |r| id(&ids.vertices, "vertex", r),
-            |r| id(&ids.edges, "edge", r),
-            |r| id(&ids.faces, "face", r),
+            |r| id(&ids.curves, Table::Curves, r),
+            |r| id(&ids.surfaces, Table::Surfaces, r),
+            |r| id(&ids.vertices, Table::Vertices, r),
+            |r| id(&ids.edges, Table::Edges, r),
+            |r| id(&ids.faces, Table::Faces, r),
         )
     }
 
@@ -618,7 +610,7 @@ impl Part {
     ) -> Result<Self, Error> {
         let mut part = self.clone();
         part.curves.iter_mut().try_for_each(|c| {
-            if let StoredCurve::OnSurface { surface: s, .. } = &mut c.curve {
+            if let StoredCurveRecord::OnSurface { surface: s, .. } = &mut c.curve {
                 *s = surface(*s)?;
             }
             Ok::<_, Error>(())

@@ -110,7 +110,8 @@ pub enum FacetError {
         /// The first issue found.
         issue: FacetIssue,
     },
-    /// The Boolean library refused the bodies or panicked; the value is its message.
+    /// The Boolean library refused the bodies or panicked in a way no other variant names; the
+    /// value is its message, for people to read.
     #[error("the Boolean failed: {0}")]
     Boolean(String),
     /// An operand of a Boolean, the value (0 or 1), has an edge that more than two triangles

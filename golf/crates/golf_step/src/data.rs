@@ -89,14 +89,18 @@ impl StepData {
         self.entities.is_empty()
     }
 
-    /// The schema names from `FILE_SCHEMA`, e.g. `AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF`.
-    pub fn schemas(&self) -> Vec<&str> {
+    /// The schema names from the header's `FILE_SCHEMA`, e.g.
+    /// `AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF`, or none when the header has no
+    /// `FILE_SCHEMA`.
+    ///
+    /// # Errors
+    ///
+    /// [`DecodeError::MissingParameter`] or [`DecodeError::WrongValue`] when `FILE_SCHEMA`'s first
+    /// parameter is not a list of strings.
+    pub fn schemas(&self) -> Result<Vec<&str>, DecodeError> {
         self.header
             .iter()
             .find(|r| r.name == "FILE_SCHEMA")
-            .and_then(|r| r.params.first())
-            .and_then(|v| v.as_list())
-            .map(|items| items.iter().filter_map(|v| v.as_str()).collect())
-            .unwrap_or_default()
+            .map_or(Ok(Vec::new()), |r| r.strings(0))
     }
 }

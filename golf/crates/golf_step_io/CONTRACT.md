@@ -30,12 +30,12 @@
 - The colour of a solid or shell becomes its part's, and a face's colour its own where it is styled
   itself, a mesh face's where the faces of all its triangles are styled in one colour; an opacity is
   kept where the file gives a transparency. A style element that can't be read is passed over.
-- A part's tolerance is its representation's length uncertainty, but no more than `MAX_TOLERANCE` (a
-  thousandth of a millimetre). Where the file gives none, it is the default given in `ReadOptions`,
-  or else a billionth of the size of the file's points and at least the base tolerance. The report
-  keeps the largest uncertainty given and counts the parts read at `MAX_TOLERANCE` instead. The
-  part's tolerance decides what is recognised, split or left out below. It is not the tolerance of
-  the records.
+- A part's tolerance is its representation's length uncertainty, or where the file gives none, the
+  default given in `ReadOptions`, at least the base tolerance and no more than `MAX_TOLERANCE` (a
+  thousandth of a millimetre). With neither, it is a billionth of the size of the file's points and
+  at least the base tolerance. The report keeps the largest uncertainty given and counts the parts
+  read at `MAX_TOLERANCE` instead. The part's tolerance decides what is recognised, split or left
+  out below. It is not the tolerance of the records.
 - Every record is made at `PRECISE_TOLERANCE` (a millionth of a millimetre), or at the part's
   tolerance where that is less, and at least the base tolerance. The rules below lower it beside
   short edges and kept strips, and raise it where geometry was moved or a gap is measured.

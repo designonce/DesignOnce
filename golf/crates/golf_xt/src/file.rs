@@ -219,8 +219,8 @@ impl<'a> NodeRef<'a> {
         self.file.node(self.pointer(name)?)
     }
 
-    /// A byte, short, Unicode or integer field as an `i64`, as [`Value::as_int`] gives it: an
-    /// unset integer is [`NULL_INT`](crate::NULL_INT), not `None`.
+    /// A byte, short, Unicode or integer field as an `i64`; `None` when it is unset, missing or not
+    /// an integer.
     pub fn int(&self, name: &str) -> Option<i64> {
         self.field(name)?.as_int()
     }

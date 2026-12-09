@@ -1550,7 +1550,10 @@ impl SketchCurve {
 fn sketch_error(operation: &'static str, e: golf_sketch::SketchError) -> ModelError {
     use golf_sketch::SketchError as E;
     match e {
-        E::Unsupported(what) => ModelError::unsupported(operation, what),
+        E::CornerCurve(_) => ModelError::unsupported(
+            operation,
+            "rounding a corner beside a curve other than a line or an arc",
+        ),
         E::Geometry(GeometryError::UnsupportedCurve) => {
             ModelError::unsupported(operation, "these curves")
         }

@@ -21,7 +21,8 @@ use crate::model::vec::Vec3;
 pub struct Curve {
     /// The curve's node index.
     pub id: CurveId,
-    /// The node's `node_id` field; `None` when unset.
+    /// The file's `node_id` field, an identifier apart from the node index [`id`](Self::id);
+    /// `None` when unset.
     pub node_id: Option<i64>,
     /// Whether an edge on the curve runs with its parameter ([`Positive`](Sense::Positive)) or
     /// against it.
@@ -148,7 +149,9 @@ pub struct HelixCurveForm {
     pub axis_direction: Vec3,
     /// The helix point at turn position 0.
     pub point: Vec3,
-    /// [`Positive`](Sense::Positive) for a right-handed helix; `None` when unset.
+    /// [`Positive`](Sense::Positive) for a right-handed helix; `None` when unset, and when the
+    /// file writes another byte than `+` or `-`, which also gives a
+    /// [`BadValue`](crate::model::IssueKind::BadValue) issue.
     pub hand: Option<Sense>,
     /// The helix's extent in turns from `point`.
     pub turns: Option<[f64; 2]>,
@@ -165,7 +168,9 @@ pub struct HelixSurfaceForm {
     pub axis_point: Vec3,
     /// The direction of the helix's axis.
     pub axis_direction: Vec3,
-    /// [`Positive`](Sense::Positive) for a right-handed helix; `None` when unset.
+    /// [`Positive`](Sense::Positive) for a right-handed helix; `None` when unset, and when the
+    /// file writes another byte than `+` or `-`, which also gives a
+    /// [`BadValue`](crate::model::IssueKind::BadValue) issue.
     pub hand: Option<Sense>,
     /// The sweep's extent in turns.
     pub turns: Option<[f64; 2]>,
@@ -290,7 +295,8 @@ pub struct PeGeometry {
 pub struct Surface {
     /// The surface's node index.
     pub id: SurfaceId,
-    /// The node's `node_id` field; `None` when unset.
+    /// The file's `node_id` field, an identifier apart from the node index [`id`](Self::id);
+    /// `None` when unset.
     pub node_id: Option<i64>,
     /// [`Negative`](Sense::Negative) reverses the natural normal, the direction of
     /// `dR/du x dR/dv`.
@@ -552,7 +558,8 @@ pub struct SpunSurface {
 pub struct Point {
     /// The point's node index.
     pub id: PointId,
-    /// The node's `node_id` field; `None` when unset.
+    /// The file's `node_id` field, an identifier apart from the node index [`id`](Self::id);
+    /// `None` when unset.
     pub node_id: Option<i64>,
     /// The position.
     pub position: Vec3,
@@ -563,7 +570,8 @@ pub struct Point {
 pub struct Transform {
     /// The transform's node index.
     pub id: TransformId,
-    /// The node's `node_id` field; `None` when unset.
+    /// The file's `node_id` field, an identifier apart from the node index [`id`](Self::id);
+    /// `None` when unset.
     pub node_id: Option<i64>,
     /// By rows.
     pub rotation: [[f64; 3]; 3],

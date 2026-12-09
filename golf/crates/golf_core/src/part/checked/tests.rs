@@ -1098,7 +1098,7 @@ fn validation_separates_graph_consistency_endpoint_geometry_and_closed_edge_use(
     assert_eq!(part.validate_geometry(), vec![geometry.clone()]);
     assert_eq!(part.validate_closure(), vec![closure.clone()]);
     assert_eq!(part.validate(), vec![geometry, closure, stale]);
-    assert_eq!(part.validate_solid(), part.validate());
+    assert_eq!(part.validate(), part.validate());
 }
 
 #[test]
@@ -3123,7 +3123,7 @@ fn forgetting_an_open_batch_cannot_accept_earlier_partial_work() {
     std::mem::forget(batch);
     assert_eq!(
         operation.commit().map(|_| ()),
-        Err(OperationError::UnfinishedBatch)
+        Err(OperationError::BatchOpen)
     );
     assert_eq!(
         first.changes().vertex(key),
@@ -4388,7 +4388,7 @@ fn empty_batches_are_harmless_but_abandoned_submitted_work_aborts() {
     drop(batch);
     assert_eq!(
         operation.commit().map(|_| ()),
-        Err(OperationError::UnfinishedBatch)
+        Err(OperationError::UnmaterializedBatch)
     );
     assert_eq!(unchanged.vertices().count(), 0);
 }

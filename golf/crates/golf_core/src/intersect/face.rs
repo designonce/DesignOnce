@@ -44,6 +44,7 @@ use crate::geometry::meet::Track;
 use crate::geometry::placed_leaf;
 use crate::intersect::Branch;
 use crate::intersect::IntersectError;
+use crate::intersect::UnresolvedSection;
 use crate::intersect::band;
 use crate::intersect::closed::MOST_SAME_TURN;
 use crate::intersect::closed::SAME_GRID;
@@ -1756,9 +1757,7 @@ const CROSSING_HALVINGS: usize = 60;
 fn resolved(branch: &Branch, found: Vec<Segment>) -> Result<Vec<Segment>, IntersectError> {
     let stopped = matches!(branch, Branch::Points { stopped, .. } if stopped.iter().any(crate::intersect::Stop::short));
     match found.is_empty() && stopped {
-        true => Err(IntersectError::Unresolved(
-            "a traced branch stopped short and gave no piece",
-        )),
+        true => Err(IntersectError::Unresolved(UnresolvedSection::StoppedShort)),
         false => Ok(found),
     }
 }

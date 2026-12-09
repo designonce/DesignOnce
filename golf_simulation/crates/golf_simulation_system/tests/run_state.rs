@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use golf_simulation_system::Checkpoint;
+use golf_simulation_system::CheckpointMismatch;
 use golf_simulation_system::Error;
 use golf_simulation_system::Model;
 use golf_simulation_system::ParameterChange;
@@ -67,7 +68,7 @@ fn servo_spec(name: &str) -> Value {
 
 fn servo() -> Run {
     let model = Model::from_json(&servo_spec("servo").to_string()).expect("the spec is valid");
-    Run::new(Arc::new(model)).expect("the run starts")
+    Run::new(Arc::new(model))
 }
 
 fn state(run: &Run) -> Checkpoint {
@@ -110,14 +111,14 @@ fn continuing_from_a_checkpoint_reproduces_the_run_bit_for_bit() {
 #[test]
 fn a_checkpoint_of_another_model_is_rejected() {
     let other = Model::from_json(&servo_spec("other").to_string()).expect("the spec is valid");
-    let other = Run::new(Arc::new(other)).expect("the run starts");
+    let other = Run::new(Arc::new(other));
     let error = servo()
         .restore(&state(&other))
         .expect_err("the models differ");
     assert!(matches!(
         error,
         Error::Checkpoint {
-            what: "model digest",
+            what: CheckpointMismatch::ModelDigest,
             ..
         }
     ));
@@ -164,7 +165,7 @@ fn a_non_finite_value_rejects_the_step_and_fails_the_run() {
         .to_string(),
     )
     .expect("the spec is valid");
-    let mut run = Run::new(Arc::new(model)).expect("the run starts");
+    let mut run = Run::new(Arc::new(model));
     let error = run
         .advance(1., &AtomicBool::new(false))
         .expect_err("ln(0) is not finite");
@@ -236,7 +237,7 @@ fn off_grid_events() -> Run {
         .to_string(),
     )
     .expect("the spec is valid");
-    Run::new(Arc::new(model)).expect("the run starts")
+    Run::new(Arc::new(model))
 }
 
 #[test]
@@ -293,7 +294,7 @@ fn restoring_a_checkpoint_discards_the_abandoned_recording_and_events() {
         "record": {"vars": ["u"], "interval": 0.5, "full_rate": ["u"]}
     });
     let model = Arc::new(Model::from_json(&spec.to_string()).expect("the spec is valid"));
-    let mut run = Run::new(model.clone()).expect("the run starts");
+    let mut run = Run::new(model.clone());
     run.advance_steps(1).expect("the step runs");
     let cp = state(&run);
     let text = cp.to_json().expect("the checkpoint serializes");
@@ -302,7 +303,7 @@ fn restoring_a_checkpoint_discards_the_abandoned_recording_and_events() {
     assert_eq!(run.events().len(), 1);
     run.restore(&cp).expect("the checkpoint restores");
     assert_eq!(state(&run), cp);
-    let mut fresh = Run::new(model).expect("the run starts");
+    let mut fresh = Run::new(model);
     fresh
         .restore(&Checkpoint::from_json(&text).expect("the checkpoint parses"))
         .expect("the checkpoint restores in a fresh run");
@@ -344,7 +345,10 @@ fn older_checkpoint_schema_is_reported_on_restore() {
     let cp = Checkpoint::from_json(&old.to_string()).expect("the old checkpoint parses");
     assert!(matches!(
         run.restore(&cp),
-        Err(Error::Checkpoint { what: "schema", .. })
+        Err(Error::Checkpoint {
+            what: CheckpointMismatch::Schema,
+            ..
+        })
     ));
 }
 
@@ -357,7 +361,7 @@ fn a_nan_derivative_cannot_be_hidden_by_a_state_bound() {
         "states": [{"id": "s", "initial": 1, "min": 0,
             "derivative": {"op": "mul", "args": [{"op": "div", "args": [{"ref": "x"}, {"ref": "x"}]}, {"c": 1, "u": "s^-1"}]}}]
     }).to_string()).expect("the model compiles");
-    let mut run = Run::new(Arc::new(model)).expect("the run starts");
+    let mut run = Run::new(Arc::new(model));
     assert!(matches!(run.advance_steps(1), Err(Error::Failed { .. })));
     assert_eq!(run.time(), 0.);
     assert_eq!(run.value("s").expect("s exists"), 1.);
@@ -371,10 +375,10 @@ fn invalid_recording_histories_do_not_change_the_receiving_run() {
         "record": {"vars": ["time"], "full_rate": ["time"], "interval": 0.125}
     });
     let model = Arc::new(Model::from_json(&spec.to_string()).expect("the spec is valid"));
-    let mut source = Run::new(model.clone()).expect("the run starts");
+    let mut source = Run::new(model.clone());
     source.advance_steps(2).expect("the steps run");
     let valid = serde_json::to_value(state(&source)).expect("the checkpoint serializes");
-    let mut target = Run::new(model).expect("the run starts");
+    let mut target = Run::new(model);
     target.advance_steps(4).expect("the steps run");
     let before = state(&target);
     let corruptions: [fn(&mut Value); 7] = [
@@ -399,7 +403,7 @@ fn invalid_recording_histories_do_not_change_the_receiving_run() {
         assert!(matches!(
             target.restore(&cp),
             Err(Error::Checkpoint {
-                what: "recording history",
+                what: CheckpointMismatch::History,
                 ..
             })
         ));
@@ -409,4 +413,39 @@ fn invalid_recording_histories_do_not_change_the_receiving_run() {
         .restore(&state(&source))
         .expect("a valid checkpoint restores");
     assert_eq!(state(&target), state(&source));
+}
+
+#[test]
+fn a_checkpoint_whose_parameters_do_not_match_its_digest_is_rejected() {
+    let mut source = servo();
+    source
+        .advance(0.1, &AtomicBool::new(false))
+        .expect("the advance runs");
+    let mut changed = serde_json::to_value(state(&source)).expect("the checkpoint serializes");
+    changed["parameters"][0] = json!(41.);
+    let cp = Checkpoint::from_json(&changed.to_string()).expect("the checkpoint parses");
+    let mut target = servo();
+    let before = state(&target);
+    assert!(matches!(
+        target.restore(&cp),
+        Err(Error::Checkpoint {
+            what: CheckpointMismatch::ParameterDigest,
+            ..
+        })
+    ));
+    assert_eq!(state(&target), before);
+}
+
+#[test]
+fn advancing_by_a_negative_time_is_refused_as_negative() {
+    let mut run = servo();
+    assert!(matches!(
+        run.advance(-0.5, &AtomicBool::new(false)),
+        Err(Error::NegativeTime { seconds }) if seconds == -0.5
+    ));
+    assert!(matches!(
+        run.advance(f64::NAN, &AtomicBool::new(false)),
+        Err(Error::NotFinite { .. })
+    ));
+    assert_eq!(run.time(), 0.);
 }

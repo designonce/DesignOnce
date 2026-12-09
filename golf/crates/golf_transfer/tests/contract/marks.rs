@@ -53,7 +53,7 @@ fn a_marked_part_reads_back_with_the_same_marks() -> Result {
     let mut part = cuboid();
     mark_top(&mut part);
     let bytes = File::Model {
-        model: model(part.part(), &meshed())?,
+        model: Box::new(model(part.part(), &meshed())?),
     }
     .to_bytes()?;
     let File::Model { model } = File::from_bytes(&bytes)? else {
@@ -86,10 +86,10 @@ fn a_change_that_adds_a_mark_gives_the_marked_model() -> Result {
     assert!(change.added.faces.is_empty());
     assert_eq!(change.added.marks.len(), 1);
     let bytes = File::Change {
-        change: Change {
+        change: Box::new(Change {
             parts: vec![change],
             ..Default::default()
-        },
+        }),
     }
     .to_bytes()?;
     let File::Change { change } = File::from_bytes(&bytes)? else {

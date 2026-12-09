@@ -278,7 +278,7 @@ impl Batch<'_> {
                 let first = part
                     .owner_tables()
                     .first_key(key)
-                    .ok_or(ContextError::Failed)?;
+                    .ok_or(ContextError::Inconsistent)?;
                 self.operation.bound_frames.insert(frame, first);
             }
         }

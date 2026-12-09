@@ -276,14 +276,15 @@ fn draft_face(
 ///
 /// # Errors
 ///
-/// [`OpError::Invalid`] when `distance` is zero or not finite, moved faces pass each other, or a
-/// face moves past its axis or centre. The same when a move leaves a law fillet's radius not
-/// positive. [`OpError::Unsupported`] when a face is a mesh of triangles, or moved faces meet along
-/// a curve that is not a line or circle. [`OpError::FaceNotMoved`], in [`OpError::Context`], when a
-/// face's surface cannot be moved. [`OpError::InvalidResult`], [`OpError::InsideOut`],
-/// [`OpError::CrossingLoops`] or [`OpError::NotPositive`] when the result is not valid; the first
-/// three come in [`OpError::Context`]. [`OpError::Opened`] when the result would leave a body open.
-/// Other errors when an opened edge cannot be rounded or a record cannot be read.
+/// [`OpError::Invalid`] when `distance` is zero or not finite, the part has no body or sheet, moved
+/// faces pass each other, or a face moves past its axis or centre. The same when a move leaves a
+/// law fillet's radius not positive. [`OpError::Unsupported`] when a face is a mesh of triangles,
+/// or moved faces meet along a curve that is not a line or circle. [`OpError::FaceNotMoved`], in
+/// [`OpError::Context`], when a face's surface cannot be moved. [`OpError::InvalidResult`],
+/// [`OpError::InsideOut`], [`OpError::CrossingLoops`] or [`OpError::NotPositive`] when the result
+/// is not valid; the first three come in [`OpError::Context`]. [`OpError::Opened`] when the result
+/// would leave a body open. Other errors when an opened edge cannot be rounded or a record cannot
+/// be read.
 pub fn offset(target: &mut Part, distance: f64) -> Result<OperationRecord, OpError> {
     target.edit_with_report(|operation| apply_offset(operation, distance))
 }
@@ -293,14 +294,15 @@ pub fn offset(target: &mut Part, distance: f64) -> Result<OperationRecord, OpErr
 ///
 /// # Errors
 ///
-/// [`OpError::Invalid`] when `distance` is zero or not finite, moved faces pass each other, or a
-/// face moves past its axis or centre. The same when a move leaves a law fillet's radius not
-/// positive. [`OpError::Unsupported`] when a face is a mesh of triangles, or moved faces meet along
-/// a curve that is not a line or circle. [`OpError::FaceNotMoved`], in [`OpError::Context`], when a
-/// face's surface cannot be moved. [`OpError::InvalidResult`], [`OpError::InsideOut`],
-/// [`OpError::CrossingLoops`] or [`OpError::NotPositive`] when the result is not valid; the first
-/// three come in [`OpError::Context`]. [`OpError::Opened`] when the result would leave a body open.
-/// Other errors when an opened edge cannot be rounded or a record cannot be read.
+/// [`OpError::Invalid`] when `distance` is zero or not finite, the part has no body or sheet, moved
+/// faces pass each other, or a face moves past its axis or centre. The same when a move leaves a
+/// law fillet's radius not positive. [`OpError::Unsupported`] when a face is a mesh of triangles,
+/// or moved faces meet along a curve that is not a line or circle. [`OpError::FaceNotMoved`], in
+/// [`OpError::Context`], when a face's surface cannot be moved. [`OpError::InvalidResult`],
+/// [`OpError::InsideOut`], [`OpError::CrossingLoops`] or [`OpError::NotPositive`] when the result
+/// is not valid; the first three come in [`OpError::Context`]. [`OpError::Opened`] when the result
+/// would leave a body open. Other errors when an opened edge cannot be rounded or a record cannot
+/// be read.
 pub fn apply_offset(operation: &mut Operation, distance: f64) -> Result<(), OpError> {
     apply_offset_with(operation, distance, Opened::Rounded)
 }
@@ -312,16 +314,16 @@ pub fn apply_offset(operation: &mut Operation, distance: f64) -> Result<(), OpEr
 ///
 /// # Errors
 ///
-/// [`OpError::Invalid`] when `distance` is zero or not finite, moved faces pass each other, or a
-/// face moves past its axis or centre. The same when a move leaves a law fillet's radius not
-/// positive. [`OpError::Unsupported`] when a face is a mesh of triangles, or moved faces meet along
-/// a curve that is not a line or circle. [`OpError::FaceNotMoved`], in [`OpError::Context`], when a
-/// face's surface cannot be moved. [`OpError::InvalidResult`], [`OpError::InsideOut`],
-/// [`OpError::CrossingLoops`] or [`OpError::NotPositive`] when the result is not valid; the first
-/// three come in [`OpError::Context`]. [`OpError::Opened`] when the result would leave a body open.
-/// [`OpError::Invalid`] or [`OpError::Unsupported`] when the moved faces at a vertex do not meet in
-/// one point. [`OpError::Unsupported`] when a sheet's faces move apart at a crease. Other errors
-/// when a record cannot be read.
+/// [`OpError::Invalid`] when `distance` is zero or not finite, the part has no body or sheet, moved
+/// faces pass each other, or a face moves past its axis or centre. The same when a move leaves a
+/// law fillet's radius not positive. [`OpError::Unsupported`] when a face is a mesh of triangles,
+/// or moved faces meet along a curve that is not a line or circle. [`OpError::FaceNotMoved`], in
+/// [`OpError::Context`], when a face's surface cannot be moved. [`OpError::InvalidResult`],
+/// [`OpError::InsideOut`], [`OpError::CrossingLoops`] or [`OpError::NotPositive`] when the result
+/// is not valid; the first three come in [`OpError::Context`]. [`OpError::Opened`] when the result
+/// would leave a body open. [`OpError::Invalid`] or [`OpError::Unsupported`] when the moved faces
+/// at a vertex do not meet in one point. [`OpError::Unsupported`] when a sheet's faces move apart
+/// at a crease. Other errors when a record cannot be read.
 pub fn offset_sharp(target: &mut Part, distance: f64) -> Result<OperationRecord, OpError> {
     target.edit_with_report(|operation| apply_offset_sharp(operation, distance))
 }
@@ -331,16 +333,16 @@ pub fn offset_sharp(target: &mut Part, distance: f64) -> Result<OperationRecord,
 ///
 /// # Errors
 ///
-/// [`OpError::Invalid`] when `distance` is zero or not finite, moved faces pass each other, or a
-/// face moves past its axis or centre. The same when a move leaves a law fillet's radius not
-/// positive. [`OpError::Unsupported`] when a face is a mesh of triangles, or moved faces meet along
-/// a curve that is not a line or circle. [`OpError::FaceNotMoved`], in [`OpError::Context`], when a
-/// face's surface cannot be moved. [`OpError::InvalidResult`], [`OpError::InsideOut`],
-/// [`OpError::CrossingLoops`] or [`OpError::NotPositive`] when the result is not valid; the first
-/// three come in [`OpError::Context`]. [`OpError::Opened`] when the result would leave a body open.
-/// [`OpError::Invalid`] or [`OpError::Unsupported`] when the moved faces at a vertex do not meet in
-/// one point. [`OpError::Unsupported`] when a sheet's faces move apart at a crease. Other errors
-/// when a record cannot be read.
+/// [`OpError::Invalid`] when `distance` is zero or not finite, the part has no body or sheet, moved
+/// faces pass each other, or a face moves past its axis or centre. The same when a move leaves a
+/// law fillet's radius not positive. [`OpError::Unsupported`] when a face is a mesh of triangles,
+/// or moved faces meet along a curve that is not a line or circle. [`OpError::FaceNotMoved`], in
+/// [`OpError::Context`], when a face's surface cannot be moved. [`OpError::InvalidResult`],
+/// [`OpError::InsideOut`], [`OpError::CrossingLoops`] or [`OpError::NotPositive`] when the result
+/// is not valid; the first three come in [`OpError::Context`]. [`OpError::Opened`] when the result
+/// would leave a body open. [`OpError::Invalid`] or [`OpError::Unsupported`] when the moved faces
+/// at a vertex do not meet in one point. [`OpError::Unsupported`] when a sheet's faces move apart
+/// at a crease. Other errors when a record cannot be read.
 pub fn apply_offset_sharp(operation: &mut Operation, distance: f64) -> Result<(), OpError> {
     apply_offset_with(operation, distance, Opened::Sharp)
 }
@@ -359,6 +361,13 @@ fn apply_offset_with(
     distance: f64,
     opened: Opened,
 ) -> Result<(), OpError> {
+    if !distance.is_finite() || distance == 0. {
+        return Err(OpError::Invalid("an offset needs a non-zero distance"));
+    }
+    let part = operation.part()?;
+    if part.bodies().next().is_none() && part.sheets().next().is_none() {
+        return Err(OpError::Invalid("an offset needs a body or sheet"));
+    }
     operation.step(|operation| {
         crate::sheets::apply_offset_sheets(operation, distance, opened)?;
         crate::solids::each_owner(operation, crate::solids::Owners::Bodies, |op| {
@@ -375,9 +384,6 @@ fn apply_offset_local(
     operation.step(|operation| {
         crate::seams::remove_seams(operation)?;
         let part = operation.part()?;
-        if !distance.is_finite() || distance == 0. {
-            return Err(OpError::Invalid("an offset needs a non-zero distance"));
-        }
         let planes_only = of_planes(part);
         let mut opening = Vec::new();
         if opened == Opened::Rounded {
@@ -797,8 +803,10 @@ fn shell_local(
     validate(operation, Empty::Refused)
 }
 
-/// `part`, a part made of planes, with `faces` turned by `angle` radians about where they meet the
-/// neutral plane, so that a positive angle leans them in along the plane's direction.
+/// `part` with `faces` turned by `angle` radians about where they meet the neutral plane, so that a
+/// positive angle leans them in along the plane's direction. A plane stays a plane, and a cylinder
+/// whose axis is along the plane's direction becomes a cone about that axis, with the cylinder's
+/// radius where it meets the neutral plane.
 ///
 /// # Errors
 ///
@@ -821,7 +829,7 @@ pub fn draft(
 }
 
 /// Turns `faces` by `angle` radians about where they meet `neutral`, as [`draft`] does, in the
-/// caller's operation.
+/// caller's operation: a plane stays a plane, and a cylinder becomes a cone.
 ///
 /// # Errors
 ///

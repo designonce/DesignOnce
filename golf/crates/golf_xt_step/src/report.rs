@@ -283,11 +283,6 @@ impl Report {
             counts
         })
     }
-
-    /// The number of faces not written, for any reason.
-    pub fn faces_left_out_total(&self) -> usize {
-        self.faces_left_out.values().sum()
-    }
 }
 
 impl fmt::Display for BodyForm {

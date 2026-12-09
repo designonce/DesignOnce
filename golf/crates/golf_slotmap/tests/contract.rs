@@ -121,6 +121,10 @@ fn bits_give_back_the_key_and_a_zero_version_gives_none() {
     let mut secondary = SecondaryMap::<kind::Face, u8>::new();
     assert_eq!(secondary.insert(FaceKey::null(), 1), None);
     assert_eq!(secondary.get(FaceKey::null()), None);
+    let last_index = FaceKey::from_parts(u32::MAX, 3).expect("the version is nonzero");
+    assert_eq!(secondary.insert(last_index, 1), None);
+    assert_eq!(secondary.get(last_index), None);
+    assert!(secondary.is_empty());
 }
 
 #[test]

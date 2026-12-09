@@ -109,8 +109,21 @@ fn a_band_round_a_cylinder_closes_in_one_period_with_no_seam_edge() {
         2. * PI * RADIUS * HEIGHT,
         1e-9
     ));
-    let middle = centre(&band.surface, &golf_spaces::Rigid::IDENTITY, &domain);
+    let middle =
+        centre(&band.surface, &golf_spaces::Rigid::IDENTITY, &domain).expect("the band has area");
     assert!((middle - Point3::new(0., 0., HEIGHT / 2.)).length() <= 1e-9);
+    let mut empty = golf_core::geometry::Domain::new(Vec::new());
+    assert_eq!(area(&band.surface, &empty), 0.);
+    assert_eq!(
+        centre(&band.surface, &golf_spaces::Rigid::IDENTITY, &empty),
+        None
+    );
+    assert_eq!(
+        empty.restore_cache(domain.snapshot_cache()),
+        Err(golf_core::geometry::ContextError::Inconsistent)
+    );
+    let own = empty.snapshot_cache();
+    assert_eq!(empty.restore_cache(own), Ok(()));
 }
 
 #[test]
@@ -214,7 +227,8 @@ fn a_disc_s_area_and_centre_come_from_its_boundary() {
         &plane,
         &golf_spaces::Rigid::new(isometry).expect("finite placement"),
         &domain,
-    );
+    )
+    .expect("the disc has area");
     assert!((middle - Point3::new(1., 2., 3.)).length() <= 1e-12);
     // Between two of the circle's samples, where their chord passes inside the circle: a point just
     // inside the circle is beyond the chord, but is still in the disc.
@@ -1020,7 +1034,7 @@ fn a_cap_of_an_ellipse_with_a_huge_major_radius_measures_to_its_closed_form() {
         close_to(measured.area, area, AREA_AGREEMENT),
         "{measured:?} against {area}"
     );
-    let found = measured.centre();
+    let found = measured.centre().expect("the cap has area");
     assert!(
         (found.x - centre).abs() <= CENTRE_ROUNDING && found.y.abs() <= CENTRE_ROUNDING,
         "{found:?} against {centre}"

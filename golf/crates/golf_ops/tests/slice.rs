@@ -115,7 +115,7 @@ fn sliced(target: &Part, tool: &Part) -> (Part, Sides) {
         part.edit(|op| golf_ops::apply_slice(op, tool))
     })
     .expect("the tool slices the target");
-    assert_eq!(part.validate_solid(), vec![]);
+    assert_eq!(part.validate(), vec![]);
     (part, sides)
 }
 
@@ -324,7 +324,7 @@ fn slicing_by_a_surface_covers_the_part() {
         part.edit(|op| golf_ops::apply_slice_by_surface(op, plane, true))
     })
     .expect("the plane slices the box");
-    assert_eq!(part.validate_solid(), vec![]);
+    assert_eq!(part.validate(), vec![]);
     assert_near(measured(&part, &sides.above)[0].0, 6.);
     assert_near(measured(&part, &sides.below)[0].0, 2.);
     // A cylinder about the box's vertical middle cuts out its plug.
@@ -392,7 +392,7 @@ fn a_plane_that_cuts_a_body_and_touches_it_along_an_edge_slices_it() {
         part.edit(|op| golf_ops::apply_slice_by_surface(op, plane, true))
     })
     .expect("the plane slices the body");
-    assert_eq!(part.validate_solid(), vec![]);
+    assert_eq!(part.validate(), vec![]);
     let above_box = placed_box(10., 10., 10., [-5., -5., 1.]);
     let mut below = fork(&target);
     golf_ops::boolean(&mut below, &above_box, BooleanOp::Cut).expect("the part below");
@@ -465,7 +465,7 @@ fn two_sheets_facing_the_same_way_slice_a_box_into_three() {
     let tool = level_sheets(&[(0.5, true), (1.5, true)]);
     let mut part = fork(&target);
     golf_ops::slice(&mut part, &tool).expect("the sheets slice the box");
-    assert_eq!(part.validate_solid(), vec![]);
+    assert_eq!(part.validate(), vec![]);
     let keys = part.bodies().map(|(k, _)| k).collect::<Vec<_>>();
     let mut volumes = measured(&part, &keys);
     volumes.sort_by(|a, b| a.0.total_cmp(&b.0));

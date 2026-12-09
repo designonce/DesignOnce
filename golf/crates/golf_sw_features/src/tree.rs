@@ -373,7 +373,7 @@ fn read_tree(
         .collect();
     let mut records = Vec::new();
     for s in &streams {
-        records.extend(stream_records(s, &table, info.name_class, version));
+        records.extend(stream_records(s, &table, info.name_class));
     }
     resolve_owners(&mut records);
     join_keywords(&mut records, keywords);
@@ -425,16 +425,10 @@ fn name_class_in(data: &[u8], from: usize) -> Option<u32> {
     counts.into_iter().max_by_key(|(_, n)| *n).map(|(c, _)| c)
 }
 
-fn stream_records(
-    s: &StreamScan<'_>,
-    table: &ClassTable,
-    name_class: Option<u32>,
-    version: Option<u32>,
-) -> Vec<Record> {
+fn stream_records(s: &StreamScan<'_>, table: &ClassTable, name_class: Option<u32>) -> Vec<Record> {
     let Some(name_class) = name_class else {
         return Vec::new();
     };
-    let _ = version;
     let objects = &s.scan.objects;
     let mut out: Vec<Record> = objects
         .iter()

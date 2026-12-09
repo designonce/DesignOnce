@@ -17,7 +17,7 @@ const TOLERANCE: f64 = 1e-9;
 
 fn run(spec: Value) -> Run {
     let model = Model::from_json(&spec.to_string()).expect("the spec is valid");
-    Run::new(Arc::new(model)).expect("the run starts")
+    Run::new(Arc::new(model))
 }
 
 fn event_times(run: &Run, id: &str) -> Vec<f64> {
@@ -285,7 +285,7 @@ fn timed_stop_observes_the_values_set_by_its_actions() {
     )
     .expect("the spec is valid");
     let model = Arc::new(model);
-    let mut run = Run::new(model.clone()).expect("the run starts");
+    let mut run = Run::new(model.clone());
     let progress = run.advance_steps(4).expect("the run stops");
     assert_eq!(progress.stopped.as_deref(), Some("done"));
     assert_eq!(run.value("twice").expect("twice exists"), 16.);
@@ -302,7 +302,7 @@ fn timed_stop_observes_the_values_set_by_its_actions() {
     );
     assert_eq!(run.monitors()[0].value, Some(16.));
     assert_eq!(rec.events.len(), 1);
-    let mut restored = Run::new(model).expect("the run starts");
+    let mut restored = Run::new(model);
     restored
         .restore(&run.checkpoint().expect("the checkpoint is taken"))
         .expect("the checkpoint restores");

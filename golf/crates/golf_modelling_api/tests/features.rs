@@ -127,16 +127,16 @@ fn assert_matches(part: &Part, chord: f64, angle: f64) {
                     None,
                 ),
                 S::Undercut {
+                    length,
                     min_diameter,
                     max_diameter,
-                    depth,
                     ..
                 } => (
                     HoleSectionKind::Undercut,
                     None,
                     Some(*min_diameter),
                     Some(*max_diameter),
-                    Some(*depth),
+                    Some(*length),
                     None,
                     None,
                     None,

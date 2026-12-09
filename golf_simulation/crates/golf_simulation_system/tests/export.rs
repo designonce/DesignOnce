@@ -69,7 +69,7 @@ fn run_with_windows(windows: &[[f64; 2]]) -> Run {
                    "windows": windows}
     });
     let model = Model::from_json(&spec.to_string()).expect("the spec is valid");
-    let mut run = Run::new(Arc::new(model)).expect("the run starts");
+    let mut run = Run::new(Arc::new(model));
     run.advance(0.5, &AtomicBool::new(false))
         .expect("the advance runs");
     run
@@ -234,6 +234,28 @@ fn an_export_reads_back_from_json_unchanged() {
     let text = serde_json::to_string(&file).expect("the file serializes");
     let back = serde_json::from_str::<SystemRecordingFile>(&text).expect("the file reads back");
     assert_eq!(back, file);
+}
+
+#[test]
+fn another_format_or_version_is_refused_when_writing_and_reading() {
+    let file = run().export(spec()).expect("the spec matches the run");
+    let valid = serde_json::to_value(&file).expect("the file serializes");
+    let mut newer = file.clone();
+    newer.version = RECORDING_FILE_VERSION + 1;
+    let mut other = file.clone();
+    other.format = "other".to_string();
+    for broken in [newer, other] {
+        serde_json::to_string(&broken).expect_err("only known formats and versions are written");
+    }
+    for (key, value) in [
+        ("version", json!(RECORDING_FILE_VERSION + 1)),
+        ("format", json!("other")),
+    ] {
+        let mut broken = valid.clone();
+        broken[key] = value;
+        serde_json::from_value::<SystemRecordingFile>(broken)
+            .expect_err("only known formats and versions are read");
+    }
 }
 
 #[test]
@@ -632,7 +654,7 @@ fn a_monitor_and_event_run_without_a_record_spec_exports_a_positive_interval() {
         .to_string(),
     )
     .expect("the spec is valid");
-    let mut run = Run::new(Arc::new(model)).expect("the run starts");
+    let mut run = Run::new(Arc::new(model));
     run.advance_steps(3).expect("the steps run");
     let file = run.export(ExportSpec::default()).expect("the run exports");
     assert_eq!(file.recording.interval, 0.125);

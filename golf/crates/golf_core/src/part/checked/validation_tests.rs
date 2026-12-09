@@ -154,7 +154,7 @@ fn unpaired(edges: &[EdgeKey], uses: usize) -> Vec<Issue> {
 fn validating_compares_the_index_of_faces_by_edge_with_the_loops() {
     let (mut part, _, edges, face) = triangle();
     let unpaired = unpaired(&edges, 1);
-    assert_eq!(part.validate_solid(), unpaired);
+    assert_eq!(part.validate(), unpaired);
 
     Arc::make_mut(&mut part.derived)
         .get_mut()
@@ -163,7 +163,7 @@ fn validating_compares_the_index_of_faces_by_edge_with_the_loops() {
         .edge_faces
         .unlink(edges[1], face);
     assert_eq!(
-        part.validate_solid(),
+        part.validate(),
         vec![
             unpaired[0].clone(),
             Issue::Index { edge: edges[1] },
@@ -177,12 +177,12 @@ fn validating_compares_the_index_of_faces_by_edge_with_the_loops() {
 fn validating_compares_the_index_of_edges_by_vertex_with_the_edges() {
     let (mut part, vertices, edges, _) = triangle();
     let unpaired = unpaired(&edges, 1);
-    assert_eq!(part.validate_solid(), unpaired);
+    assert_eq!(part.validate(), unpaired);
     assert_eq!(
         part.vertex_edges(vertices[1]).expect("indexed vertex"),
         &BTreeSet::from([edges[0], edges[1]])
     );
-    assert_eq!(part.validate_solid(), unpaired);
+    assert_eq!(part.validate(), unpaired);
 
     Arc::make_mut(&mut part.derived)
         .get_mut()
@@ -194,7 +194,7 @@ fn validating_compares_the_index_of_edges_by_vertex_with_the_edges() {
     expected.push(Issue::VertexIndex {
         vertex: vertices[1],
     });
-    assert_eq!(part.validate_solid(), expected);
+    assert_eq!(part.validate(), expected);
 }
 
 #[test]
@@ -215,7 +215,7 @@ fn validating_finds_missing_records_ranges_off_their_curves_and_unjoined_loops()
     ];
     expected.extend(unpaired(&edges, 1));
     expected.push(Issue::FaceCacheReferences { face });
-    assert_eq!(part.validate_solid(), expected);
+    assert_eq!(part.validate(), expected);
 
     let (mut part, vertices, edges, face) = triangle();
     Arc::make_mut(&mut part.geometry).edges.remove(edges[1]);
@@ -234,7 +234,7 @@ fn validating_finds_missing_records_ranges_off_their_curves_and_unjoined_loops()
             vertex: vertices[2],
         },
     ]);
-    assert_eq!(part.validate_solid(), expected);
+    assert_eq!(part.validate(), expected);
 
     let (mut part, _, edges, face) = triangle();
     if let Some(edge) = Arc::make_mut(&mut part.geometry)
@@ -250,7 +250,7 @@ fn validating_finds_missing_records_ranges_off_their_curves_and_unjoined_loops()
     ];
     expected.extend(unpaired(&edges, 1));
     expected.push(Issue::FaceCacheReferences { face });
-    assert_eq!(part.validate_solid(), expected);
+    assert_eq!(part.validate(), expected);
 
     let (mut part, _, edges, face) = triangle();
     if let Some(rec) = Arc::make_mut(&mut part.geometry)
@@ -269,7 +269,7 @@ fn validating_finds_missing_records_ranges_off_their_curves_and_unjoined_loops()
     expected.push(Issue::StaleShellHandle {
         shell: part.shells().next().expect("triangle shell").0,
     });
-    assert_eq!(part.validate_solid(), expected);
+    assert_eq!(part.validate(), expected);
 }
 
 #[test]
@@ -283,7 +283,7 @@ fn validating_compares_plural_shell_membership_with_the_records() {
         .copied()
         .collect_array::<1>()
         .expect("one shell")[0];
-    let before = part.validate_solid();
+    let before = part.validate();
     Arc::make_mut(&mut part.derived)
         .get_mut()
         .expect("fixture has tables")
@@ -292,14 +292,14 @@ fn validating_compares_plural_shell_membership_with_the_records() {
         .unlink(face, shell);
     let mut expected = before.clone();
     expected.push(Issue::ShellIndex { face });
-    assert_eq!(part.validate_solid(), expected);
+    assert_eq!(part.validate(), expected);
     Arc::make_mut(&mut part.derived)
         .get_mut()
         .expect("fixture has tables")
         .indexes
         .face_shells
         .link(face, shell);
-    assert_eq!(part.validate_solid(), before);
+    assert_eq!(part.validate(), before);
 }
 
 #[test]
@@ -319,7 +319,7 @@ fn validating_detects_shell_handles_to_replaced_face_owners() {
         .copied()
         .collect_array::<1>()
         .expect("one shell")[0];
-    let before = part.validate_solid();
+    let before = part.validate();
     let original = part
         .geometry
         .faces
@@ -332,15 +332,15 @@ fn validating_detects_shell_handles_to_replaced_face_owners() {
         .expect("the face exists") = Arc::new(original.as_ref().clone());
     let mut expected = before.clone();
     expected.push(Issue::StaleShellHandle { shell });
-    assert_eq!(part.validate_solid(), expected);
+    assert_eq!(part.validate(), expected);
     part.release(crate::part::Level::FaceMesh, &[face])
         .expect("cache eviction leaves structural corruption visible");
-    assert_eq!(part.validate_solid(), expected);
+    assert_eq!(part.validate(), expected);
     *Arc::make_mut(&mut part.geometry)
         .faces
         .get_mut(face)
         .expect("the face remains") = original;
-    assert_eq!(part.validate_solid(), before);
+    assert_eq!(part.validate(), before);
 }
 
 #[test]
@@ -351,7 +351,7 @@ fn validating_finds_edges_used_twice_one_way_and_shells_naming_missing_faces() {
         .iter()
         .map(|&edge| Issue::SameWay { edge })
         .collect::<Vec<_>>();
-    assert_eq!(part.validate_solid(), same_way);
+    assert_eq!(part.validate(), same_way);
 
     let (part, _, edges, face) = triangle();
     let mut part = part;
@@ -369,7 +369,7 @@ fn validating_finds_edges_used_twice_one_way_and_shells_naming_missing_faces() {
         .collect::<Vec<_>>();
     expected.push(Issue::NoFace { shell, face });
     expected.push(Issue::PreparedRow { face });
-    assert_eq!(part.validate_solid(), expected);
+    assert_eq!(part.validate(), expected);
 }
 #[test]
 fn validating_reports_dead_geometry_without_resolving_invalid_views() {
@@ -398,7 +398,7 @@ fn validating_reports_dead_geometry_without_resolving_invalid_views() {
         Issue::NoSurface { face, surface },
     ];
     expected.extend(unpaired(&edges, 1));
-    assert_eq!(part.validate_solid(), expected);
+    assert_eq!(part.validate(), expected);
 }
 #[test]
 fn validating_checks_stored_support_keys_and_owners() {
@@ -420,7 +420,7 @@ fn validating_checks_stored_support_keys_and_owners() {
     let surface = result.surface(surface).expect("surface key");
     let curve = result.curve(curve).expect("curve key");
     let (mut part, _) = operation.commit().expect("fixture accepts");
-    assert_eq!(part.validate_solid(), vec![]);
+    assert_eq!(part.validate(), vec![]);
     let mut missing = part.snapshot().expect("complete part snapshot");
     Arc::make_mut(&mut missing.geometry)
         .surfaces
@@ -436,7 +436,7 @@ fn validating_checks_stored_support_keys_and_owners() {
         .surfaces
         .get_mut(surface)
         .expect("fixture surface") = Arc::new(Surface::Plane(Plane));
-    assert_eq!(part.validate_solid(), vec![Issue::CurveSupport { curve }]);
+    assert_eq!(part.validate(), vec![Issue::CurveSupport { curve }]);
 }
 
 #[test]
@@ -453,7 +453,7 @@ fn validating_detects_vertex_handles_to_another_record_under_the_same_key() {
     ];
     expected.extend(unpaired(&edges, 1));
     expected.push(Issue::FaceCacheReferences { face });
-    assert_eq!(part.validate_solid(), expected);
+    assert_eq!(part.validate(), expected);
 }
 #[test]
 fn validating_finds_cached_bindings_to_replaced_draft_records() {
@@ -475,7 +475,7 @@ fn validating_finds_cached_bindings_to_replaced_draft_records() {
     .chain(unpaired(&edges, 1))
     .chain([Issue::FaceCacheReferences { face }])
     .collect::<Vec<_>>();
-    assert_eq!(part.validate_solid(), expected);
+    assert_eq!(part.validate(), expected);
 }
 
 #[test]
@@ -526,7 +526,7 @@ fn validating_reports_a_missing_or_orphaned_prepared_row() {
         .expect("the duplicate face");
     assert!(part.face_record(orphan).is_err());
     let baseline = unpaired(&edges, 1);
-    assert_eq!(part.validate_solid(), baseline);
+    assert_eq!(part.validate(), baseline);
 
     let mut missing = part.snapshot().expect("complete part snapshot");
     let row = Arc::make_mut(&mut missing.derived)
@@ -537,7 +537,7 @@ fn validating_reports_a_missing_or_orphaned_prepared_row() {
         .expect("the face has a row");
     let mut expected = baseline.clone();
     expected.push(Issue::PreparedRow { face });
-    assert_eq!(missing.validate_solid(), expected);
+    assert_eq!(missing.validate(), expected);
 
     let mut orphaned = part.snapshot().expect("complete part snapshot");
     Arc::make_mut(&mut orphaned.derived)
@@ -547,7 +547,7 @@ fn validating_reports_a_missing_or_orphaned_prepared_row() {
         .insert(orphan, row);
     let mut expected = baseline;
     expected.push(Issue::PreparedRow { face: orphan });
-    assert_eq!(orphaned.validate_solid(), expected);
+    assert_eq!(orphaned.validate(), expected);
 }
 
 #[test]
@@ -574,7 +574,7 @@ fn validating_reports_a_domain_binding_left_out_with_the_lazy_cache_empty() {
     geometry.bindings = Ok(Arc::new(bindings));
     let mut expected = baseline;
     expected.push(Issue::FaceCacheReferences { face });
-    assert_eq!(missing.validate_solid(), expected);
+    assert_eq!(missing.validate(), expected);
 }
 
 #[test]
@@ -631,7 +631,10 @@ fn a_face_read_fails_where_the_derived_tables_cannot_be_rebuilt() {
     let (mut part, _, edges, face) = triangle();
     Arc::make_mut(&mut part.geometry).edges.remove(edges[1]);
     part.derived = Arc::default();
-    assert_eq!(part.face(face).err(), Some(ContextError::Failed.into()),);
+    assert_eq!(
+        part.face(face).err(),
+        Some(ContextError::Inconsistent.into()),
+    );
     let edge = part
         .edge(edges[0])
         .expect("an edge read needs no derived tables");
@@ -725,11 +728,11 @@ fn a_failed_face_read_leaves_the_shell_tree_to_be_built_by_the_next_call() {
         assert_eq!(query.holds_face_tree(), Ok(false));
         assert_eq!(
             query.face_tree_local().err(),
-            Some(ContextError::Failed.into())
+            Some(ContextError::Inconsistent.into())
         );
         assert_eq!(
             query.walls_local(BASE_TOLERANCE).err(),
-            Some(ContextError::Failed.into())
+            Some(ContextError::Inconsistent.into())
         );
         assert_eq!(query.holds_face_tree(), Ok(false));
     }
@@ -1031,7 +1034,7 @@ fn parallel_mass_properties_reports_structural_corruption_without_caching_derive
     assert_eq!(
         part.mass_properties(),
         Err(crate::geometry::DomainError::Access(
-            crate::geometry::AccessError::Context(ContextError::Failed),
+            crate::geometry::AccessError::Context(ContextError::Inconsistent),
         )),
     );
     assert!(part.derived.get().is_none());
@@ -1124,7 +1127,7 @@ fn an_open_sheet_is_valid_and_its_free_edges_form_loops() {
         [sheet]
     );
     assert_eq!(part.validate(), []);
-    assert_eq!(part.validate_solid(), []);
+    assert_eq!(part.validate(), []);
     let ends = free_edge_ends(&part);
     assert_eq!(ends.len(), 3);
     assert!(ends.values().all(|&n| n == 2), "{ends:?}");
@@ -1163,7 +1166,7 @@ fn a_closed_sheet_is_valid_and_stays_a_sheet() {
             .closed_by_face_uses()
     );
     assert_eq!(part.validate(), []);
-    assert_eq!(part.validate_solid(), []);
+    assert_eq!(part.validate(), []);
     assert_eq!(free_edge_ends(&part), BTreeMap::new());
     assert_eq!(part.bodies().count(), 0);
 }
@@ -1172,7 +1175,7 @@ fn a_closed_sheet_is_valid_and_stays_a_sheet() {
 fn a_sheet_with_an_edge_used_three_times_is_refused() {
     let (part, _, edges) = triangle_sheet(&[true, false], false);
     assert_eq!(part.validate(), unpaired(&edges, 3));
-    assert_eq!(part.validate_solid(), unpaired(&edges, 3));
+    assert_eq!(part.validate(), unpaired(&edges, 3));
 }
 
 #[test]
@@ -1264,9 +1267,9 @@ fn a_sheet_whose_faces_do_not_join_is_refused() {
 fn an_open_body_is_refused_where_the_same_sheet_is_valid() {
     let (part, _, edges, _) = triangle();
     assert_eq!(part.validate(), unpaired(&edges, 1));
-    assert_eq!(part.validate_solid(), unpaired(&edges, 1));
+    assert_eq!(part.validate(), unpaired(&edges, 1));
     let (part, _, _) = triangle_sheet(&[], false);
-    assert_eq!(part.validate_solid(), []);
+    assert_eq!(part.validate(), []);
 }
 
 #[test]

@@ -223,6 +223,13 @@ pub enum FeatureError {
     /// no [`Bend`].
     #[error("no edge or round lies across the sheet from the sharp fold")]
     NoOuterFold,
+    /// The sheet has no stock, so its thickness is unknown and a [`FlatPattern`] cannot be built.
+    #[error("the sheet has no stock")]
+    NoStock,
+    /// No flange's first face is a plane with a bounding box on each of its sides, so a
+    /// [`FlatPattern`] has no flange to lay the others onto.
+    #[error("no flange is flat")]
+    NoFlatFlange,
     /// A bend meets a number of flanges other than two, so a [`FlatPattern`] cannot unfold it.
     #[error("the bend runs into {count} flanges, not two")]
     NotTwoFlanges {

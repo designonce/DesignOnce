@@ -194,7 +194,9 @@
   plane a `FlatBase`; a torus followed by a plane a `FlatBase` with a fillet. Anything else is
   `Other`, neighbouring `Other` sections one. Each section's start is its distance from the entry
   along the hole axis; its length is its extent along that axis, including cone tips and sinks. A
-  flat base has zero length, and an undercut's length equals its depth.
+  flat base has zero length, and an undercut's length is its own cylinder's. A section's `faces()`
+  are all its faces: a flat base's `faces` field holds its planes, and a counterbore's its wider
+  cylinder, each with its round and base in their own fields.
 - A hole is `Through` where it has a cylinder with at most one countersink, counterbore or other
   section before it and at most one after; `BlindFlat` or `BlindCone` where that one after is a flat
   base or a cone tip; and `Complex` otherwise, as a hole counterbored at both ends is, its far
@@ -281,11 +283,12 @@
 
 ## Flat patterns
 
-- `FlatPattern::build(part, sheet, options)` lays the sheet flat; `None` where it has no stock or no
-  flange whose first face has a plane frame, or when the part bounds query fails. The root is the
-  flange running into the most bends, the first of those that tie, of those whose first face has a
-  frame. From it a walk crosses each of a flange's bends in order to the flange on its far side,
-  breadth first. A bend that runs into other than two flanges, that reaches a flange already
+- `FlatPattern::build(part, sheet, options)` lays the sheet flat. It fails with `NoStock` where the
+  sheet has no stock, `NoFlatFlange` where no flange's first face has a plane frame, and with the
+  read's error where a face of the root flange or the part's bounding box cannot be read. The root
+  is the flange running into the most bends, the first of those that tie, of those whose first face
+  has a frame. From it a walk crosses each of a flange's bends in order to the flange on its far
+  side, breadth first. A bend that runs into other than two flanges, that reaches a flange already
   reached, that joins a flange whose first face has no frame or a face no box, whose parent's first
   face has no point inside it, or whose angle does not turn one flange's side onto the other's
   within 1e-3 radians, is no fold and is in `skipped`, as is each flange the walk does not reach.

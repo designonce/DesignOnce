@@ -28,7 +28,6 @@ use std::sync::OnceLock;
 pub use attributes::Attribute;
 pub use attributes::AttributeDefinition;
 pub use attributes::AttributeValue;
-pub use attributes::Group;
 pub use attributes::system;
 pub use eval::CurveDomain;
 pub use eval::CurvePoint;
@@ -86,7 +85,6 @@ pub use topology::Region;
 pub use topology::RegionKind;
 pub use topology::Shell;
 pub use topology::Vertex;
-pub use topology::VertexOwner;
 pub use vec::Vec3;
 
 use crate::file::NodeRef;
@@ -151,7 +149,7 @@ pub enum Sense {
 
 impl Sense {
     /// The sense a `+` or `-` byte gives; `None` for any other byte.
-    pub fn from_char(c: u8) -> Option<Self> {
+    pub(crate) fn from_char(c: u8) -> Option<Self> {
         match c {
             b'+' => Some(Self::Positive),
             b'-' => Some(Self::Negative),
@@ -164,14 +162,6 @@ impl Sense {
         match self {
             Self::Positive => 1.0,
             Self::Negative => -1.0,
-        }
-    }
-
-    /// The other sense.
-    pub fn reversed(self) -> Self {
-        match self {
-            Self::Positive => Self::Negative,
-            Self::Negative => Self::Positive,
         }
     }
 

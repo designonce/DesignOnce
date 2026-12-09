@@ -126,7 +126,7 @@ impl PartMatcher<'_> {
             prepared
                 .edges
                 .iter()
-                .any(|edge| rounding(&edge.points) > options.tolerance + edge.uncertainty)
+                .any(|edge| rounding(&edge.points) > options.position_slack + edge.uncertainty)
         }) {
             return Ok(None);
         }

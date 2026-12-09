@@ -23,6 +23,8 @@ use golf_xt::model::Sense;
 use golf_xt::model::SurfaceId;
 use golf_xt::model::consistency;
 use golf_xt::model::consistency::CheckOptions;
+use golf_xt::model::consistency::Entity;
+use golf_xt::model::consistency::Measure;
 
 /// How far a point evaluated in closed form at unit size may be from its expected value.
 const ROUNDING: f64 = 1e-14;
@@ -550,6 +552,14 @@ fn a_box_is_consistent_with_an_exact_volume() {
         // 24 vertex-on-curve, 24 vertex-on-surface, 12 edges x 2 faces x 7 samples.
         assert_eq!(report.measurements.len(), 24 + 24 + 168);
         assert!(report.measurements.iter().all(|m| m.within()));
+        assert!(report.measurements.iter().all(|m| matches!(
+            (m.measure, m.entity),
+            (
+                Measure::VertexOnCurve | Measure::VertexOnSurface,
+                Entity::Vertex(_)
+            ) | (Measure::EdgeOnSurface, Entity::Edge(_))
+        )));
+        assert_eq!(report.edges, 12);
         let body = &report.bodies[0];
         assert!(body.closed);
         let volume = body.volume.expect("the box's volume");

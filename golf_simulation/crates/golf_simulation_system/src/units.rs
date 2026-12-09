@@ -172,7 +172,11 @@ impl Unit {
     /// to right. A factor is a symbol with an optional power: `^n`, `^(n)`, or a superscript from
     /// `⁻³` to `⁴`. Empty text and `"1"` are [`Unit::NONE`]. The symbols are SI units with common
     /// prefixes (`mm`, `kN`, `MPa`, `µF`), `min`, `h`, `bar`, `%`, and the angles `rad`, `deg`,
-    /// `°` and `rev`, which have no dimension. `rpm` is `rev/min`; `Hz` is 1/s.
+    /// `°` and `rev`, which have no dimension. `rpm` is `rev/min`, 2π/60 rad/s.
+    ///
+    /// `Hz` is 1/s, as in SI: a frequency `f` in Hz has the period 1/`f` and the angular speed
+    /// 2π·`f` in rad/s. Because angles have no dimension, a speed in rad/s or rpm read in Hz
+    /// gives radians per second, not cycles: 60 rpm reads as 2π Hz.
     ///
     /// # Errors
     ///

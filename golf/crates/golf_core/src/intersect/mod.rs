@@ -49,7 +49,6 @@ pub use mesh::mesh_face;
 pub use projected::ProjectedCurve;
 pub use projected::ProjectedCurveError;
 pub use projected::Projection;
-pub use projected::RUN_SAMPLES;
 pub use projected::label_runs;
 pub use projected::line_surface_nearest;
 pub use projected::resolution;
@@ -93,8 +92,31 @@ pub enum IntersectError {
     Fit(#[from] crate::geometry::FitError),
     /// The section could not be found to the tolerance, or a point of it could not be placed.
     #[error("the section is not resolved: {0}")]
-    Unresolved(&'static str),
+    Unresolved(UnresolvedSection),
     /// The tolerance given is not finite and above zero.
     #[error(transparent)]
     Tolerance(#[from] golf_spaces::ToleranceError),
+}
+
+/// Why the section where surfaces meet could not be found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum UnresolvedSection {
+    /// The section needs more points than the most allowed for the tolerance.
+    #[error("a section too long for the tolerance")]
+    TooLong,
+    /// A point of a marched section could not be found on both surfaces.
+    #[error("a marched section's point not found on both surfaces")]
+    OffSurfaces,
+    /// A section traced through a mesh triangle stopped before leaving it or closing.
+    #[error("a section traced short of leaving a triangle or closing")]
+    StoppedInTriangle,
+    /// A point of the section has no place in the other face's parameters.
+    #[error("a section point the other face's parameters do not reach")]
+    OutsideParameters,
+    /// A traced branch stopped short and gave no piece of the section.
+    #[error("a traced branch stopped short and gave no piece")]
+    StoppedShort,
+    /// The part has an edge inside the faces, where they are one surface, and no curve was traced along it.
+    #[error("the edge of a part where faces are one")]
+    CoincidentEdge,
 }

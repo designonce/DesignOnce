@@ -93,9 +93,12 @@ impl Array {
 }
 
 impl Value {
-    /// A byte, short, Unicode character or integer as an `i64`; `None` for any other type. An unset
-    /// integer gives [`NULL_INT`], not `None`.
+    /// A byte, short, Unicode character or integer as an `i64`, or `None` for any other type and
+    /// for [`NULL_INT`].
     pub fn as_int(&self) -> Option<i64> {
+        if self.is_null() {
+            return None;
+        }
         match *self {
             Self::Byte(value) => Some(value.into()),
             Self::Short(value) => Some(value.into()),

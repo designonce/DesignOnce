@@ -26,7 +26,9 @@ use golf_spaces::Vector1;
 use golf_spaces::Vector3;
 use golf_spaces::rounding;
 
+use crate::InvalidInput;
 use crate::SurfacingError;
+use crate::UnsupportedInput;
 
 mod curves;
 
@@ -221,7 +223,7 @@ impl Canal {
         };
         let turn = along.dot(contacts[0].cross(contacts[1]));
         if rounding::sign(turn, rounding::of(1.)) == rounding::Sign::Zero {
-            return Err(SurfacingError::Invalid("an edge between parallel faces"));
+            return Err(SurfacingError::Invalid(InvalidInput::ParallelFaces));
         }
         Ok(Self {
             origin,
@@ -264,9 +266,7 @@ impl Canal {
             .along
             .dot(record.contacts[0].cross(record.contacts[1]));
         if rounding::sign(turn, rounding::of(1.)) == rounding::Sign::Zero {
-            return Err(SurfacingError::Invalid(
-                "a canal whose contacts are parallel",
-            ));
+            return Err(SurfacingError::Invalid(InvalidInput::ParallelContacts));
         }
         let canal = Self {
             origin: record.origin,
@@ -355,7 +355,7 @@ impl Canal {
             .iter()
             .map(|(_, _, r)| r.coefficients.len().saturating_sub(1).max(1))
             .max()
-            .ok_or(SurfacingError::Invalid("a canal of no pieces"))?;
+            .ok_or(SurfacingError::Invalid(InvalidInput::NoCanalPieces))?;
         let step = self.centre + self.contacts[i];
         let mut points = Vec::new();
         let mut knots = vec![pieces[0].0; degree + 1];
@@ -402,18 +402,18 @@ impl Canal {
             .iter()
             .map(|(_, _, r)| r.coefficients.len().saturating_sub(1).max(1))
             .max()
-            .ok_or(SurfacingError::Invalid("a canal of no pieces"))?;
+            .ok_or(SurfacingError::Invalid(InvalidInput::NoCanalPieces))?;
         let p = 3 * degree - 2;
         if p > golf_core::nurbs::MAX_DEGREE {
             return Err(SurfacingError::Unsupported(
-                "a canal whose radius is of this degree",
+                UnsupportedInput::CanalRadiusDegree,
             ));
         }
         let mut patches = Vec::new();
         let mut sign = None;
         for &(from, to, radius) in pieces {
             if to.partial_cmp(&from) != Some(core::cmp::Ordering::Greater) {
-                return Err(SurfacingError::Invalid("a canal piece of no length"));
+                return Err(SurfacingError::Invalid(InvalidInput::CanalPieceLength));
             }
             self.split_piece(from, to, radius, degree, p, 0, &mut patches, &mut sign)?;
         }
@@ -463,9 +463,7 @@ impl Canal {
                     == rounding::Sign::Positive
             });
             if !ends_positive || depth >= MOST_HALVINGS {
-                return Err(SurfacingError::Invalid(
-                    "a canal whose radius is not positive all along it",
-                ));
+                return Err(SurfacingError::Invalid(InvalidInput::CanalRadius));
             }
             let middle = (from + to) / 2.;
             self.split_piece(from, middle, radius, degree, p, depth + 1, patches, sign)?;
@@ -485,11 +483,8 @@ impl Canal {
         let Some(turns) = turns else {
             if depth >= MOST_HALVINGS {
                 return Err(match positive {
-                    true => SurfacingError::Invalid(
-                        "a radius law that bends too sharply for its fillet, whose balls' \
-                         envelope may fold",
-                    ),
-                    false => SurfacingError::Unsupported("a canal whose weights stay negative"),
+                    true => SurfacingError::Invalid(InvalidInput::RadiusLawBend),
+                    false => SurfacingError::Unsupported(UnsupportedInput::NegativeWeights),
                 });
             }
             self.split_piece(from, middle, radius, degree, p, depth + 1, patches, sign)?;
@@ -497,9 +492,7 @@ impl Canal {
         };
         match sign {
             Some(s) if *s != turns => {
-                return Err(SurfacingError::Invalid(
-                    "a radius law whose fillet turns over along the edge",
-                ));
+                return Err(SurfacingError::Invalid(InvalidInput::FilletTurnsOver));
             }
             _ => *sign = Some(turns),
         }
@@ -555,17 +548,20 @@ const CROSSING_HALVINGS: usize = 60;
 const CUT_ITERATIONS: usize = 60;
 
 impl Canal {
-    /// Where the plane through `point` with unit `normal` cuts the canal of the pieces, each
-    /// `(from, to, radius)` and each starting where the one before ends with its value and slope,
-    /// whose contacts cross it at `crossings`: a cubic through points of the cut at equal steps of
-    /// `t`, with as many steps as bring its proven error within `need`, in parts joined where the
-    /// cut crosses from one piece to the next, its knot repeated three times there. Past the
-    /// pieces, the first or last piece's radius runs on.
+    /// Where the plane through `point` with unit `normal` cuts the canal of the pieces, as a cubic
+    /// B-spline from the first contact to the second, which cross the plane at `crossings`. Its
+    /// [`PlaneCut::error`] bounds its distance from both the plane and the canal, and is within
+    /// `need`.
     ///
-    /// The error is the larger of the curve's distance from the plane, from its control points,
-    /// and its distance from the canal, bounded over each of its pieces from polynomials that
-    /// vanish on the canal, split where the balls they are measured to cross from one piece of
-    /// radius to the next.
+    /// Each piece is `(from, to, radius)` and starts where the one before ends, with the same
+    /// value and slope. Past the pieces, the first or last piece's radius continues. The curve's
+    /// knot is repeated three times where the cut crosses from one piece to the next.
+    ///
+    /// # Errors
+    ///
+    /// [`Unsupported`](SurfacingError::Unsupported) where the cut runs along the plane, a point
+    /// of it cannot be solved, the radius may not be above zero along it, or no fit within `need`
+    /// is found. [`Invalid`](SurfacingError::Invalid) where `pieces` is empty.
     pub fn plane_cut(
         &self,
         pieces: &[(f64, f64, &Radius)],
@@ -601,9 +597,7 @@ impl Canal {
             let (mut s0, mut g0) = (guess, off(guess, t)?);
             let first = rate(s0, t)?;
             if rounding::sign(first, rounding::of(1.)) == rounding::Sign::Zero {
-                return Err(SurfacingError::Unsupported(
-                    "a plane cut of a canal that runs along the plane",
-                ));
+                return Err(SurfacingError::Unsupported(UnsupportedInput::CutAlongPlane));
             }
             let mut s1 = s0 - g0 / first;
             let mut g1 = off(s1, t)?;
@@ -619,9 +613,7 @@ impl Canal {
                 s1 = s2;
                 g1 = off(s1, t)?;
             }
-            Err(SurfacingError::Unsupported(
-                "a plane cut of a canal whose points could not be solved",
-            ))
+            Err(SurfacingError::Unsupported(UnsupportedInput::CutUnsolved))
         };
         // Where the cut crosses from one piece of radius to the next, the fit is split, so that
         // each part interpolates a cut whose curvature does not jump.
@@ -734,9 +726,7 @@ impl Canal {
                 });
             }
             if steps >= MOST_CUT_STEPS {
-                return Err(SurfacingError::Unsupported(
-                    "a plane cut of a canal that could not be fitted within its need",
-                ));
+                return Err(SurfacingError::Unsupported(UnsupportedInput::CutFit));
             }
             steps *= 2;
         }
@@ -785,14 +775,14 @@ impl Canal {
         -(dv * k + v * dk)
     }
 
-    /// How far the Bézier piece with control points `x` may be from the canal of the pieces, where
-    /// `s`, the control values of a Bézier polynomial of the same parameter and degree, gives the
-    /// ball each of its points is measured to; `size` is the size of the coordinates.
+    /// A proven bound on how far the Bézier piece with control points `x` may be from the canal
+    /// of the pieces. `s` holds the control values, of the same parameter and degree, of the `s`
+    /// of the ball each point is measured to; `size` is the size of the coordinates.
     ///
-    /// Where the control values of `s` stay over one piece of radius, the error is bounded from
-    /// polynomials that vanish on that piece's canal. Otherwise the piece of curve is split where
-    /// `s` crosses an end of a piece of radius, each part is bounded against the piece of radius
-    /// its middle is over, and the rounding of the splitting is added.
+    /// # Errors
+    ///
+    /// [`Unsupported`](SurfacingError::Unsupported) where the radius may not be above zero over
+    /// the balls measured to, and [`Invalid`](SurfacingError::Invalid) where `pieces` is empty.
     pub fn segment_error(
         &self,
         pieces: &[(f64, f64, &Radius)],
@@ -886,9 +876,7 @@ impl Canal {
         let slope = radius.derivative();
         let (least, most) = radius.hull(low, high);
         if rounding::sign(least, rounding::over(4, most)) != rounding::Sign::Positive {
-            return Err(SurfacingError::Unsupported(
-                "a plane cut of a canal where its radius may not be positive",
-            ));
+            return Err(SurfacingError::Unsupported(UnsupportedInput::CutRadius));
         }
         let (slope_least, slope_most) = slope.hull(low, high);
         let steepest = slope_least.abs().max(slope_most.abs());
@@ -934,7 +922,7 @@ fn joined<V: golf_spaces::Coords>(
     let mut parts = parts.into_iter();
     let first = parts
         .next()
-        .ok_or(SurfacingError::Invalid("a cut of no parts"))?;
+        .ok_or(SurfacingError::Invalid(InvalidInput::NoCutParts))?;
     let mut knots = first.knots().knots().to_vec();
     let mut points = first.control_points().collect::<Vec<_>>();
     for part in parts {
@@ -953,7 +941,7 @@ pub fn radius_at<'a>(
     s: f64,
 ) -> Result<&'a Radius, SurfacingError> {
     let (Some(first), Some(last)) = (pieces.first(), pieces.last()) else {
-        return Err(SurfacingError::Invalid("a canal of no pieces"));
+        return Err(SurfacingError::Invalid(InvalidInput::NoCanalPieces));
     };
     Ok(pieces
         .iter()
@@ -1472,10 +1460,7 @@ mod tests {
         };
         assert_eq!(
             canal().surface(&[(1., 3., &sharp)]).map(|_| ()),
-            Err(SurfacingError::Invalid(
-                "a radius law that bends too sharply for its fillet, whose balls' envelope may \
-                 fold"
-            ))
+            Err(SurfacingError::Invalid(InvalidInput::RadiusLawBend))
         );
     }
 
@@ -1642,9 +1627,7 @@ mod tests {
         };
         assert_eq!(
             canal().surface(&[(-1.07, 20., &radius)]).map(|_| ()),
-            Err(SurfacingError::Invalid(
-                "a canal whose radius is not positive all along it"
-            ))
+            Err(SurfacingError::Invalid(InvalidInput::CanalRadius))
         );
         assert!(canal().surface(&[(-0.2, 20., &radius)]).is_ok());
     }

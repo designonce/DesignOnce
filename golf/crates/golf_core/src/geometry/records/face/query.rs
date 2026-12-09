@@ -613,9 +613,10 @@ impl<'a> FaceQuery<'a> {
     ///
     /// # Errors
     ///
-    /// A [`DomainError`] when the part cannot be read or the face's loops do not make a domain.
+    /// A [`DomainError`] when the part cannot be read or the face's loops do not make a domain,
+    /// and [`DomainError::NoArea`] when the face's area is zero.
     pub fn centre_local(&self) -> Result<Point3, DomainError> {
-        self.measure_local().map(|measure| measure.centre())
+        self.measure_local()?.centre().ok_or(DomainError::NoArea)
     }
 
     /// A point inside the face, with its surface parameters. `None` for a mesh face, a face with

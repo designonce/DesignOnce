@@ -225,7 +225,7 @@ pub(crate) fn measure(
                         selection: r.selection.id,
                         occurrence: r.selection.occurrence,
                         entity: r.selection.target.entity(),
-                        local: work_from_local.inverse_transform_point(point),
+                        local: r.part_from_local * work_from_local.inverse_transform_point(point),
                         point: a.placement * point,
                         parameter: Parameter::Datum,
                         tolerance: r.tolerance(),

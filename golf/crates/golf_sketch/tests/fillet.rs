@@ -187,10 +187,10 @@ fn a_radius_too_large_for_the_sides_or_not_positive_and_a_spline_corner_are_refu
                 .expect("a quadratic"),
         ));
     });
-    assert!(matches!(
-        fillet_corners(&arch, 0.1, TOLERANCE),
-        Err(SketchError::Unsupported(_))
-    ));
+    assert_eq!(
+        fillet_corners(&arch, 0.1, TOLERANCE).map(|_| ()),
+        Err(SketchError::CornerCurve(p(0., 0.)))
+    );
 }
 
 #[test]

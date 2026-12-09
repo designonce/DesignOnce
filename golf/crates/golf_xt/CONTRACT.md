@@ -13,9 +13,10 @@
 - Each node holds one value per transmitted field of its type, in order: a scalar for element count
   0, an `Array` of the node's variable length for count 1 and of n for count n. Values are the
   numbers in the file: an unset integer is `NULL_INT`, an unset real `NULL_REAL`, and a text `?`
-  vector three `NULL_REAL`s, so text and binary read the same. A pointer is a node index, 0 for
-  null; `XtFile::node` and `NodeRef::target` give `None` for an index no node has, which the format
-  reads as null.
+  vector three `NULL_REAL`s, so text and binary read the same. The typed readers (`Value::as_int`,
+  `as_real`, `NodeRef::int`, `real` and others) give `None` for an unset value. A pointer is a node
+  index, 0 for null; `XtFile::node` and `NodeRef::target` give `None` for an index no node has,
+  which the format reads as null.
 - Text: line breaks, carriage returns and the spaces that end each line are not part of the data, so
   a number or string split across lines reads whole. In files from Parasolid 12.1 on, `\\`, `\n`,
   `\r` and `\0` are a backslash, LF, CR and NUL, and `\9` nine spaces; a backslash before anything

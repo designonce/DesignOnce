@@ -9,7 +9,6 @@ use crate::file::NodeRef;
 use crate::model::Model;
 use crate::model::build::int_array;
 use crate::model::vec::Vec3;
-use crate::value::NULL_INT;
 use crate::value::Value;
 
 /// The identifiers of Parasolid's system attribute definitions this model reads.
@@ -91,7 +90,8 @@ pub enum AttributeValue {
 pub struct Attribute {
     /// The ATTRIBUTE node's index.
     pub index: u32,
-    /// `node_id` as written; an unset one is [`NULL_INT`].
+    /// The file's `node_id` field, an identifier apart from the node index
+    /// [`index`](Self::index); `None` when unset.
     pub node_id: Option<i64>,
     /// The index of the node the attribute is attached to.
     pub owner: Option<u32>,
@@ -132,31 +132,7 @@ impl Attribute {
     }
 }
 
-/// A GROUP and its members.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Group {
-    /// The GROUP node's index.
-    pub index: u32,
-    /// `node_id` as written; an unset one is [`NULL_INT`].
-    pub node_id: Option<i64>,
-    /// The index of the node the group's `owner` field names.
-    pub owner: Option<u32>,
-    /// `type`: 1 instance, 2 face, 3 loop, 4 edge, 5 vertex, 6 surface, 7 curve, 8 point, 9
-    /// mixed, 10 region.
-    pub group_type: Option<i64>,
-    /// The member nodes, in chain order.
-    pub members: Vec<u32>,
-}
-
 impl Model<'_> {
-    /// Every ATTRIB_DEF in the file.
-    pub fn attribute_definitions(&self) -> Vec<AttributeDefinition> {
-        self.file()
-            .nodes_named("ATTRIB_DEF")
-            .map(definition)
-            .collect()
-    }
-
     /// The attributes of an entity, in its attribute chain's order.
     pub fn attributes(&self, entity: impl Into<u32>) -> Vec<Attribute> {
         self.attribute_chain(entity.into())
@@ -171,24 +147,6 @@ impl Model<'_> {
         self.attributes(entity)
             .into_iter()
             .filter(|a| a.name() == Some(name))
-            .collect()
-    }
-
-    /// The groups an entity is a member of.
-    pub fn groups_of(&self, entity: impl Into<u32>) -> Vec<Group> {
-        self.attribute_chain(entity.into())
-            .into_iter()
-            .filter(|n| n.type_name() == "MEMBER_OF_GROUP")
-            .filter_map(|m| m.target("owning_group"))
-            .map(|g| self.group(g))
-            .collect()
-    }
-
-    /// Every GROUP in the file.
-    pub fn groups(&self) -> Vec<Group> {
-        self.file()
-            .nodes_named("GROUP")
-            .map(|g| self.group(g))
             .collect()
     }
 
@@ -241,11 +199,10 @@ impl Model<'_> {
             .find_map(|a| a.reals()?.first().copied())
     }
 
-    /// The entity's `node_id`; `None` for nodes without one, such as fins and bodies.
+    /// The entity's `node_id`; `None` when it is unset and for nodes without one, such as fins and
+    /// bodies.
     pub fn node_id(&self, entity: impl Into<u32>) -> Option<i64> {
-        self.node(entity)?
-            .int("node_id")
-            .filter(|&v| v != i64::from(NULL_INT))
+        self.node(entity)?.int("node_id")
     }
 
     /// The nodes of an entity's `attributes_groups` chain.
@@ -264,28 +221,6 @@ impl Model<'_> {
             at = n.target("next");
         }
         out
-    }
-
-    fn group(&self, node: NodeRef<'_>) -> Group {
-        let mut members = Vec::new();
-        let mut seen = HashSet::new();
-        let mut at = node.target("first_member");
-        while let Some(m) = at {
-            if !seen.insert(m.index()) {
-                break;
-            }
-            if let Some(owner) = m.pointer("owner") {
-                members.push(owner);
-            }
-            at = m.target("next_member");
-        }
-        Group {
-            index: node.index(),
-            node_id: node.int("node_id"),
-            owner: node.pointer("owner"),
-            group_type: node.int("type"),
-            members,
-        }
     }
 }
 

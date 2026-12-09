@@ -115,11 +115,9 @@ pub use fillet::apply_fillet_linear;
 pub use fillet::chamfer;
 pub use fillet::chamfer_law;
 pub use fillet::chamfer_offsets;
-pub use fillet::chamfer_offsets_by_general_step;
 pub use fillet::chamfer_two_distances;
 pub use fillet::fillet;
 pub use fillet::fillet_between;
-pub use fillet::fillet_by_general_step;
 pub use fillet::fillet_cut;
 pub use fillet::fillet_law;
 pub use fillet::fillet_linear;
@@ -139,6 +137,7 @@ pub use marks::settle_marks;
 pub use matching::Alignment;
 pub use matching::CandidateParts;
 pub use matching::Coverage;
+pub use matching::MatchCount;
 pub use matching::MatchIssue;
 pub use matching::MatchIssueKind;
 pub use matching::MatchOptions;
@@ -272,7 +271,10 @@ pub(crate) fn entities(part: &golf_core::part::Part) -> Vec<golf_core::part::Ent
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum OpError {
     /// An error found in one part, given with that part's key. The part is an input or the
-    /// result, so the key says which one the error is in.
+    /// result, so the key says which one the error is in. It holds an
+    /// [`InvalidResult`](Self::InvalidResult), [`FaceNotMoved`](Self::FaceNotMoved),
+    /// [`CrossingLoops`](Self::CrossingLoops), [`OpenRegion`](Self::OpenRegion),
+    /// [`InsideOut`](Self::InsideOut) or [`Part`](Self::Part).
     #[error("part {part}: {source}")]
     Context {
         /// The version of the part the error is in.
@@ -290,7 +292,8 @@ pub enum OpError {
     #[error(transparent)]
     Geometry(#[from] golf_core::geometry::GeometryError),
     /// A record of the part could not be read or written: a
-    /// [`PartError`](golf_core::part::PartError).
+    /// [`PartError`](golf_core::part::PartError). When checking the result finds it, it comes in a
+    /// [`Context`](Self::Context).
     #[error(transparent)]
     Part(#[from] golf_core::part::PartError),
     /// A profile or region could not be made into faces: a
@@ -323,25 +326,27 @@ pub enum OpError {
     /// The result has no faces, and the operation does not allow an empty result.
     #[error("the result is empty")]
     EmptyResult,
-    /// The result fails [`Part::validate_solid`](golf_core::part::Part::validate_solid), with
-    /// the issues it found.
+    /// The result fails [`Part::validate`](golf_core::part::Part::validate), with
+    /// the issues it found. It always comes in a [`Context`](Self::Context).
     #[error("the result's records disagree: {0:?}")]
     InvalidResult(Vec<golf_core::part::Issue>),
     /// The surface of the face could not be moved to its offset, with the error that stopped it.
+    /// It always comes in a [`Context`](Self::Context).
     #[error("the surface of face {0:?} could not be moved: {1}")]
     FaceNotMoved(golf_core::part::FaceKey, golf_core::geometry::GeometryError),
     /// A loop of a face the operation made or changed crosses itself or another loop, where the
-    /// face it came from had no such crossing.
+    /// face it came from had no such crossing. It always comes in a [`Context`](Self::Context).
     #[error("a loop of face {0:?} of the result crosses itself or another loop")]
     CrossingLoops(golf_core::part::FaceKey),
     /// A Boolean could not close the regions of a face: the operand's index, from 0, and the
-    /// face of that operand.
+    /// face of that operand. It always comes in a [`Context`](Self::Context).
     #[error("the edges and sections of face {1:?} of operand {0} do not close round its regions")]
     OpenRegion(usize, golf_core::part::FaceKey),
     /// The result's volume, in cubic millimetres, is zero, negative or NaN.
     #[error("the result's volume is {0}, not positive")]
     NotPositive(f64),
-    /// The only issue with the result is that this shell's faces point into the solid.
+    /// The only issue with the result is that this shell's faces point into the solid. It always
+    /// comes in a [`Context`](Self::Context).
     #[error("shell {0:?} of the result faces into the solid")]
     InsideOut(golf_core::part::ShellKey),
     /// The result would leave a body open. The result is returned with each such body turned

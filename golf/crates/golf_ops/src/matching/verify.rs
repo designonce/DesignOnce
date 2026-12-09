@@ -9,6 +9,7 @@ use golf_spaces::Point3;
 
 use super::Alignment;
 use super::Coverage;
+use super::MatchCount;
 use super::MatchIssue;
 use super::MatchIssueKind;
 use super::MatchOptions;
@@ -68,35 +69,41 @@ fn residual(
 }
 
 fn coverage(mapping: &Mapping, part: PartView<'_>, side: usize) -> Coverage {
-    let vertices = part.vertices().fold([0, 0], |mut counts, (key, _)| {
-        counts[1] += 1;
-        if mapping
-            .vertex(side, key)
-            .is_some_and(|m| m != VertexMatch::New)
-        {
-            counts[0] += 1;
-        }
-        counts
-    });
-    let mut partial_edges = 0;
-    let edges = part.edges().fold([0, 0], |mut counts, (key, _)| {
-        counts[1] += 1;
-        if let Some(found) = mapping.edge(side, key) {
-            if found.has_whole() {
-                counts[0] += 1;
-            } else if !found.along.is_empty() {
-                partial_edges += 1;
+    let vertices = part
+        .vertices()
+        .fold(MatchCount::default(), |mut counts, (key, _)| {
+            counts.total += 1;
+            if mapping
+                .vertex(side, key)
+                .is_some_and(|m| m != VertexMatch::New)
+            {
+                counts.matched += 1;
             }
-        }
-        counts
-    });
-    let faces = part.faces().fold([0, 0], |mut counts, (key, _)| {
-        counts[1] += 1;
-        if mapping.face(side, key).is_some_and(|m| !m.is_empty()) {
-            counts[0] += 1;
-        }
-        counts
-    });
+            counts
+        });
+    let mut partial_edges = 0;
+    let edges = part
+        .edges()
+        .fold(MatchCount::default(), |mut counts, (key, _)| {
+            counts.total += 1;
+            if let Some(found) = mapping.edge(side, key) {
+                if found.has_whole() {
+                    counts.matched += 1;
+                } else if !found.along.is_empty() {
+                    partial_edges += 1;
+                }
+            }
+            counts
+        });
+    let faces = part
+        .faces()
+        .fold(MatchCount::default(), |mut counts, (key, _)| {
+            counts.total += 1;
+            if mapping.face(side, key).is_some_and(|m| !m.is_empty()) {
+                counts.matched += 1;
+            }
+            counts
+        });
     Coverage {
         vertices,
         edges,
@@ -110,7 +117,7 @@ fn score(alignment: &Alignment) -> f64 {
         .coverage
         .iter()
         .flat_map(|c| [c.edges, c.faces])
-        .map(|[matched, total]| {
+        .map(|MatchCount { matched, total }| {
             if total == 0 {
                 0.
             } else {
@@ -217,7 +224,7 @@ pub(super) fn classify(
     let faces = if !allow_face_only
         && coverage
             .iter()
-            .any(|c| c.edges[0] == 0 && c.partial_edges == 0)
+            .any(|c| c.edges.matched == 0 && c.partial_edges == 0)
     {
         Vec::new()
     } else {
@@ -288,7 +295,7 @@ pub(super) fn alignments(
             if identity_scan && !super::candidates::eligible(a, b, options) {
                 continue;
             }
-            let slack = options.tolerance
+            let slack = options.position_slack
                 + a.uncertainty
                 + b.uncertainty
                 + rounding(&a.points)
@@ -353,7 +360,7 @@ pub(super) fn alignments(
         let classified = classify(
             [moved.view(), target.view()],
             cluster.transform,
-            options.tolerance,
+            options.position_slack,
             complete,
             issues,
             false,
@@ -370,7 +377,7 @@ pub(super) fn alignments(
         } = classified;
         if coverage
             .iter()
-            .any(|c| c.edges[0] == 0 && c.partial_edges == 0)
+            .any(|c| c.edges.matched == 0 && c.partial_edges == 0)
         {
             continue;
         }

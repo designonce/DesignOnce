@@ -196,7 +196,8 @@ pub fn decode(data: &[u8], start: usize, end: usize, version: Option<u32>) -> Op
                 0 if a != b => Some((a, b, None)),
                 1 | 0xFFFF if arc => {
                     let center = usize::from(u16_at(data, tail + 20)?);
-                    (center < n).then_some((a, b, Some((center, i32_at(data, tail + 16)?))))
+                    let sense = if kind == 1 { 1 } else { -1 };
+                    (center < n).then_some((a, b, Some((center, sense))))
                 }
                 _ => None,
             }

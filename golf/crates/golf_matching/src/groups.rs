@@ -434,7 +434,7 @@ pub(crate) fn analyze(
                 alignment.is_some_and(|alignment| alignment.complete) && footprint.is_some();
             all_full &= alignment.is_some_and(|alignment| {
                 let coverage = alignment.coverage[parent_side];
-                coverage.edges[0] == coverage.edges[1] && coverage.faces[0] == coverage.faces[1]
+                coverage.edges.all() && coverage.faces.all()
             });
             if footprint.is_none() && *remaining == 0 {
                 group_limited = true;

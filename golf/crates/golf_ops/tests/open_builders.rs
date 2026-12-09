@@ -70,7 +70,7 @@ fn boundary(part: &Part) -> usize {
 /// which `edges` edges have one face.
 fn check_sheet(part: &Part, faces: usize, edges: usize) {
     assert_eq!(part.validate(), Vec::<Issue>::new());
-    assert_eq!(part.validate_solid(), Vec::<Issue>::new());
+    assert_eq!(part.validate(), Vec::<Issue>::new());
     assert_eq!((part.bodies().count(), part.sheets().count()), (0, 1));
     assert_eq!((part.faces().count(), boundary(part)), (faces, edges));
 }
@@ -146,7 +146,7 @@ fn an_open_extrusion_of_a_square_is_its_four_sides() {
 fn a_capped_extrusion_is_the_open_one_and_two_caps_with_the_same_keys() {
     let (capped, record) =
         golf_ops::extrude(&square(3.), &Isometry3::IDENTITY, 5.).expect("it extrudes");
-    assert_eq!(capped.validate_solid(), Vec::<Issue>::new());
+    assert_eq!(capped.validate(), Vec::<Issue>::new());
     assert_eq!((capped.bodies().count(), capped.sheets().count()), (1, 0));
     assert_eq!(boundary(&capped), 0);
     assert_eq!(
@@ -175,7 +175,7 @@ fn an_open_extrusion_of_a_square_with_a_hole_is_two_sheets() {
     sketch.circle(Point2::new(2., 2.), 1.);
     let (part, _) = golf_ops::extrude_open((&region(&sketch)).into(), &Isometry3::IDENTITY, 2.)
         .expect("it extrudes");
-    assert_eq!(part.validate_solid(), Vec::<Issue>::new());
+    assert_eq!(part.validate(), Vec::<Issue>::new());
     assert_eq!((part.bodies().count(), part.sheets().count()), (0, 2));
     assert_eq!((part.faces().count(), boundary(&part)), (5, 10));
     check_area(&part, 2. * (16. + TAU), 2. * (16. + TAU) + 20.);
@@ -907,7 +907,7 @@ fn an_open_sweep_of_a_region_with_a_hole_along_several_pieces_is_two_sheets() {
     )
     .expect("the region sweeps");
     assert_eq!(part.validate(), Vec::<Issue>::new());
-    assert_eq!(part.validate_solid(), Vec::<Issue>::new());
+    assert_eq!(part.validate(), Vec::<Issue>::new());
     assert_eq!((part.bodies().count(), part.sheets().count()), (0, 2));
     // The square's eight faces as without the hole, and the hole's cylinder, torus and cylinder;
     // the square's four sides and the circle bound them at each end.

@@ -488,9 +488,9 @@ impl FaceMeasure {
         }
     }
 
-    /// The face's centre of area. Not finite when the area is zero.
-    pub fn centre(&self) -> Point3 {
-        self.area_moment / self.area
+    /// The face's centre of area; `None` when the area is zero.
+    pub fn centre(&self) -> Option<Point3> {
+        (self.area != 0.).then(|| self.area_moment / self.area)
     }
 }
 
@@ -588,12 +588,12 @@ pub fn area(surface: &Surface, domain: &Domain) -> f64 {
 }
 
 /// The face's centre of area, in the part frame where `isometry` places the surface, integrated to
-/// [`MEASURE_AGREEMENT`].
+/// [`MEASURE_AGREEMENT`]; `None` when the area is zero.
 pub fn centre(
     surface: &Surface,
     isometry: &golf_spaces::Rigid<Isometry<3>>,
     domain: &Domain,
-) -> Point3 {
+) -> Option<Point3> {
     measure(surface, isometry, true, domain, MEASURE_AGREEMENT).centre()
 }
 

@@ -34,7 +34,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 //! END-ISO-10303-21;
 //! ";
 //! let data = StepData::parse(text)?;
-//! assert_eq!(data.schemas(), ["CONFIG_CONTROL_DESIGN"]);
+//! assert_eq!(data.schemas()?, ["CONFIG_CONTROL_DESIGN"]);
 //! let point = data.record(Id(1), "CARTESIAN_POINT")?;
 //! assert_eq!(point.string(0)?, "origin");
 //! assert_eq!(point.reals(1)?, [0., 0., 1.5]);

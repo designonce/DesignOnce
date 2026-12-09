@@ -10,7 +10,7 @@ and [THREE-COMPARISON.md](THREE-COMPARISON.md) compares its API with Three.js.
 
 `createViewer(element, options)` gives a viewer of golf models in a web page. It can:
 
-- load transfer files (`.golf-transfer`, version 14 only; an older file asks for its script to run
+- load transfer files (`.golf-transfer`, version 15 only; an older file asks for its script to run
   again) and draw their meshes without waiting for golf WASM, each body, sheet and wireframe as an
   instance of its own; by default the kernel reads them in the background, and requests wait for
   that read. Set `preloadKernel: false` to defer it until the first kernel request.

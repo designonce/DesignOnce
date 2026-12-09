@@ -41,6 +41,7 @@ use crate::mesh::EdgeId as TriEdge;
 use crate::mesh::EditError;
 use crate::mesh::Mesh;
 use crate::mesh::Sag;
+use crate::mesh::StitchReason;
 use crate::mesh::Tolerance;
 use crate::mesh::Triangle;
 use crate::mesh::VertexId;
@@ -419,15 +420,13 @@ fn insert_shared(
             let inserted = data
                 .uses
                 .uv(prepared, edge, s.t, middle)
-                .ok_or("the point has no place in the face's parameters")
+                .ok_or(StitchReason::NoParameters)
                 .and_then(|uv| {
                     data.mesh
                         .insert_on_boundary(current, uv, Corner::Extra(k))
                         .map_err(|error| match error {
-                            EditError::Blocked(_) => {
-                                "the point cannot be joined to the chord's ends inside the face"
-                            }
-                            _ => "splitting the chord there would fold a triangle",
+                            EditError::Blocked(_) => StitchReason::Blocked,
+                            _ => StitchReason::Fold,
                         })
                 });
             // The face keeps the chord across a point it cannot take.
@@ -866,7 +865,7 @@ mod tests {
     const STITCH: &Tolerance = &test_parts::TOLERANCE;
 
     /// The face, edge and reason of the first point `stitched` could not join.
-    fn first_left(stitched: &Stitched) -> Option<(FaceKey, EdgeKey, &'static str)> {
+    fn first_left(stitched: &Stitched) -> Option<(FaceKey, EdgeKey, StitchReason)> {
         let n = stitched.not_joined.first()?;
         Some((n.face, n.edge, n.reason))
     }
@@ -879,11 +878,7 @@ mod tests {
         let stitched = stitch_partial(&lost(&body, 1), &plans, owned(faces), LEAST, STITCH, false);
         assert_eq!(
             first_left(&stitched),
-            Some((
-                body.faces[1],
-                body.edges[0],
-                "the point has no place in the face's parameters"
-            ))
+            Some((body.faces[1], body.edges[0], StitchReason::NoParameters))
         );
     }
 
@@ -914,11 +909,7 @@ mod tests {
             .collect::<BTreeSet<_>>();
         assert_eq!(
             left,
-            BTreeSet::from([(
-                bottom,
-                bottom_circle,
-                "the point has no place in the face's parameters"
-            )])
+            BTreeSet::from([(bottom, bottom_circle, StitchReason::NoParameters)])
         );
         let mut ts = not_joined.iter().map(|n| n.t).collect::<Vec<_>>();
         ts.sort_by(f64::total_cmp);
@@ -967,11 +958,7 @@ mod tests {
         let stitched = stitch_partial(&strayed, &plans, owned(faces), LEAST, STITCH, false);
         assert_eq!(
             first_left(&stitched),
-            Some((
-                bottom,
-                hole,
-                "the point cannot be joined to the chord's ends inside the face"
-            ))
+            Some((bottom, hole, StitchReason::Blocked))
         );
     }
 

@@ -14,6 +14,7 @@ use golf_spaces::Point3;
 use golf_spaces::Vector3;
 use golf_spaces::real;
 
+use crate::InvalidInput;
 use crate::SurfacingError;
 
 /// How far, as a share of the tolerance, an ellipse's radii may differ for it to be taken as a
@@ -53,7 +54,7 @@ pub fn fillet_axis(
     let s = if convex { -radius } else { radius };
     let m = Matrix3::from_cols(*n_a, *n_b, *along).transpose();
     let x = solve(m, Vector3::new(s, s, 0.), tolerance)
-        .ok_or(SurfacingError::Invalid("an edge between parallel faces"))?;
+        .ok_or(SurfacingError::Invalid(InvalidInput::ParallelFaces))?;
     Ok(*p + x)
 }
 
@@ -69,9 +70,8 @@ pub fn corner_centre(
 ) -> Result<Point3, SurfacingError> {
     let s = if convex { -radius } else { radius };
     let m = Matrix3::from_cols(*normals[0], *normals[1], *normals[2]).transpose();
-    let x = solve(m, Vector3::splat(s), tolerance).ok_or(SurfacingError::Invalid(
-        "a corner of faces that do not meet in a point",
-    ))?;
+    let x = solve(m, Vector3::splat(s), tolerance)
+        .ok_or(SurfacingError::Invalid(InvalidInput::CornerNotAPoint))?;
     Ok(*p + x)
 }
 
@@ -99,13 +99,13 @@ pub fn circle_arc(
     let radius = (from - centre).length();
     let x = (from - centre)
         .try_normalize_over(f64::MIN_POSITIVE)
-        .ok_or(SurfacingError::Invalid("an arc of no radius"))?;
+        .ok_or(SurfacingError::Invalid(InvalidInput::ArcRadius))?;
     let y = normal
         .try_normalize_over(f64::MIN_POSITIVE)
-        .ok_or(SurfacingError::Invalid("an arc's normal of no length"))?
+        .ok_or(SurfacingError::Invalid(InvalidInput::ArcNormal))?
         .cross(x)
         .try_normalize_over(f64::MIN_POSITIVE)
-        .ok_or(SurfacingError::Invalid("an arc's normal along its radius"))?;
+        .ok_or(SurfacingError::Invalid(InvalidInput::ArcNormalAlongRadius))?;
     let d = to - centre;
     let angle = real::atan2(d.dot(y), d.dot(x));
     let turn = way(
@@ -165,14 +165,14 @@ pub fn cylinder_plane_arc(
     let a = axis
         .direction
         .try_normalize_over(f64::MIN_POSITIVE)
-        .ok_or(SurfacingError::Invalid("a cylinder's axis of no length"))?;
+        .ok_or(SurfacingError::Invalid(InvalidInput::CylinderAxis))?;
     let n = plane
         .direction
         .try_normalize_over(f64::MIN_POSITIVE)
-        .ok_or(SurfacingError::Invalid("a plane's normal of no length"))?;
+        .ok_or(SurfacingError::Invalid(InvalidInput::PlaneNormal))?;
     let along = a.dot(n);
     if along.abs() <= f64::MIN_POSITIVE {
-        return Err(SurfacingError::Invalid("a plane along a cylinder's axis"));
+        return Err(SurfacingError::Invalid(InvalidInput::PlaneAlongAxis));
     }
     let centre = c + a * ((q - c).dot(n) / along);
     // Both the ellipse and a circle about its centre through `from` lie between its radii. Square

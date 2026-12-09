@@ -54,79 +54,6 @@ impl<T, V> SlotMap<T, V> {
         }
     }
 
-    /// The versions of the empty slots, in index order. A slot that is never used again has
-    /// version 0. With [`keys`](Self::keys) they are what
-    /// [`with_key_order`](Self::with_key_order) needs to make a map that gives the same keys.
-    pub fn vacant_versions(&self) -> Vec<u32> {
-        self.slots
-            .iter()
-            .skip(1)
-            .filter_map(|slot| match slot {
-                Slot::Vacant { version, .. } => Some(*version),
-                Slot::Occupied { .. } => None,
-            })
-            .collect()
-    }
-
-    /// An empty map whose first insertions get `keys`, in order. Every other slot is empty, with
-    /// the next version from `vacancies` in index order, so keys a map gave before for those slots
-    /// find nothing.
-    ///
-    /// `vacancies` is as [`vacant_versions`](Self::vacant_versions) gives it. Returns `None` when
-    /// a key has index 0, an even version or an index past `keys.len() + vacancies.len()`, two keys
-    /// share an index, a vacancy version is odd, or `vacancies` is too short.
-    pub fn with_key_order(keys: &[Key<T>], vacancies: &[u32]) -> Option<Self> {
-        let end = u32::try_from(keys.len().checked_add(vacancies.len())?.checked_add(1)?).ok()?;
-        let mut map = Self::with_capacity(end as usize - 1);
-        map.slots.resize_with(end as usize, || Slot::Vacant {
-            version: 0,
-            next_free: 0,
-        });
-        map.free_head = end;
-        // next_free is nonzero on every slot reserved for a restored key.
-        for key in keys.iter().rev() {
-            let index = key.index();
-            if index == 0 || key.version() % 2 == 0 {
-                return None;
-            }
-            let slot = map.slots.get_mut(index as usize)?;
-            if !matches!(slot, Slot::Vacant { next_free: 0, .. }) {
-                return None;
-            }
-            *slot = Slot::Vacant {
-                version: key.version() - 1,
-                next_free: map.free_head,
-            };
-            map.free_head = index;
-        }
-        let mut generations = vacancies.iter().copied();
-        let mut next_vacant = end;
-        for (index, slot) in map.slots.iter_mut().enumerate().skip(1) {
-            if matches!(slot, Slot::Vacant { next_free: 0, .. }) {
-                let version = generations.next()?;
-                if version % 2 != 0 {
-                    return None;
-                }
-                // A removed slot at maximum generation is retired permanently.
-                if version != 0 {
-                    *slot = Slot::Vacant {
-                        version,
-                        next_free: next_vacant,
-                    };
-                    next_vacant = index as u32;
-                }
-            }
-        }
-        if let Some(last) = keys.last() {
-            if let Slot::Vacant { next_free, .. } = &mut map.slots[last.index() as usize] {
-                *next_free = next_vacant;
-            }
-        } else {
-            map.free_head = next_vacant;
-        }
-        Some(map)
-    }
-
     /// The number of values stored.
     pub fn len(&self) -> usize {
         self.len
@@ -186,15 +113,6 @@ impl<T, V> SlotMap<T, V> {
         self.get(key).is_some()
     }
 
-    /// The key and value at the slot `index`, or `None` when it is empty. The slot may hold another
-    /// value than when its index was read: check the value when that matters.
-    pub fn occupied_at(&self, index: u32) -> Option<(Key<T>, &V)> {
-        match self.slots.get(index as usize)? {
-            Slot::Occupied { version, value } => Some((Key::new(index, *version), value)),
-            _ => None,
-        }
-    }
-
     /// The value stored under `key`, or `None` when there is none.
     pub fn get(&self, key: Key<T>) -> Option<&V> {
         match self.slots.get(key.index() as usize)? {
@@ -221,52 +139,6 @@ impl<T, V> SlotMap<T, V> {
             }
             _ => None,
         }
-    }
-
-    /// Removes the value stored under `key` and keeps its slot for that key: insertions do not
-    /// use it, and [`restore_from`](Self::restore_from) can put a value back. Returns `None` when
-    /// no value is stored under `key`.
-    pub fn reserve(&mut self, key: Key<T>) -> Option<V> {
-        let slot = self.slots.get_mut(key.index() as usize)?;
-        if !matches!(slot, Slot::Occupied { version, .. } if *version == key.nonzero_version()) {
-            return None;
-        }
-        let Slot::Occupied { value, .. } = std::mem::replace(
-            slot,
-            Slot::Vacant {
-                version: 0,
-                next_free: key.nonzero_version().get(),
-            },
-        ) else {
-            return None;
-        };
-        self.len -= 1;
-        Some(value)
-    }
-
-    /// Stores `original`'s value for `key` back under `key`, in a slot kept by
-    /// [`reserve`](Self::reserve). Returns `false`, and changes nothing, when `original` has no
-    /// value under `key` or this map did not reserve the slot for `key`.
-    pub fn restore_from(&mut self, original: &Self, key: Key<T>) -> bool
-    where
-        V: Clone,
-    {
-        let Some(value) = original.get(key) else {
-            return false;
-        };
-        let Some(slot) = self.slots.get_mut(key.index() as usize) else {
-            return false;
-        };
-        if !matches!(slot, Slot::Vacant { version: 0, next_free } if *next_free == key.nonzero_version().get())
-        {
-            return false;
-        }
-        *slot = Slot::Occupied {
-            version: key.nonzero_version(),
-            value: value.clone(),
-        };
-        self.len += 1;
-        true
     }
 
     /// Empties the slot at `index` and puts it at the head of the free list, unless its version
@@ -385,6 +257,140 @@ impl<T, V> SlotMap<T, V> {
             Ok(mapped) => mapped,
             Err(never) => match never {},
         }
+    }
+}
+
+/// Keeping keys across copies of a map and reading slots by index.
+///
+/// golf's part history uses these so that an edited copy of a part gives the same keys as the part
+/// it came from. A map used on its own rarely needs them.
+impl<T, V> SlotMap<T, V> {
+    /// The key and value at the slot `index`, or `None` when it is empty. The slot may hold another
+    /// value than when its index was read: check the value when that matters.
+    pub fn occupied_at(&self, index: u32) -> Option<(Key<T>, &V)> {
+        match self.slots.get(index as usize)? {
+            Slot::Occupied { version, value } => Some((Key::new(index, *version), value)),
+            _ => None,
+        }
+    }
+
+    /// The versions of the empty slots, in index order. A slot that is never used again has
+    /// version 0. With [`keys`](Self::keys) they are what
+    /// [`with_key_order`](Self::with_key_order) needs to make a map that gives the same keys.
+    pub fn vacant_versions(&self) -> Vec<u32> {
+        self.slots
+            .iter()
+            .skip(1)
+            .filter_map(|slot| match slot {
+                Slot::Vacant { version, .. } => Some(*version),
+                Slot::Occupied { .. } => None,
+            })
+            .collect()
+    }
+
+    /// An empty map whose first insertions get `keys`, in order. Every other slot is empty, with
+    /// the next version from `vacancies` in index order, so keys a map gave before for those slots
+    /// find nothing.
+    ///
+    /// `vacancies` is as [`vacant_versions`](Self::vacant_versions) gives it. Returns `None` when
+    /// a key has index 0, an even version or an index past `keys.len() + vacancies.len()`, two keys
+    /// share an index, a vacancy version is odd, or `vacancies` is too short.
+    pub fn with_key_order(keys: &[Key<T>], vacancies: &[u32]) -> Option<Self> {
+        let end = u32::try_from(keys.len().checked_add(vacancies.len())?.checked_add(1)?).ok()?;
+        let mut map = Self::with_capacity(end as usize - 1);
+        map.slots.resize_with(end as usize, || Slot::Vacant {
+            version: 0,
+            next_free: 0,
+        });
+        map.free_head = end;
+        // next_free is nonzero on every slot reserved for a restored key.
+        for key in keys.iter().rev() {
+            let index = key.index();
+            if index == 0 || key.version() % 2 == 0 {
+                return None;
+            }
+            let slot = map.slots.get_mut(index as usize)?;
+            if !matches!(slot, Slot::Vacant { next_free: 0, .. }) {
+                return None;
+            }
+            *slot = Slot::Vacant {
+                version: key.version() - 1,
+                next_free: map.free_head,
+            };
+            map.free_head = index;
+        }
+        let mut generations = vacancies.iter().copied();
+        let mut next_vacant = end;
+        for (index, slot) in map.slots.iter_mut().enumerate().skip(1) {
+            if matches!(slot, Slot::Vacant { next_free: 0, .. }) {
+                let version = generations.next()?;
+                if version % 2 != 0 {
+                    return None;
+                }
+                // A removed slot at maximum generation is retired permanently.
+                if version != 0 {
+                    *slot = Slot::Vacant {
+                        version,
+                        next_free: next_vacant,
+                    };
+                    next_vacant = index as u32;
+                }
+            }
+        }
+        if let Some(last) = keys.last() {
+            if let Slot::Vacant { next_free, .. } = &mut map.slots[last.index() as usize] {
+                *next_free = next_vacant;
+            }
+        } else {
+            map.free_head = next_vacant;
+        }
+        Some(map)
+    }
+
+    /// Removes the value stored under `key` and keeps its slot for that key: insertions do not
+    /// use it, and [`restore_from`](Self::restore_from) can put a value back. Returns `None` when
+    /// no value is stored under `key`.
+    pub fn reserve(&mut self, key: Key<T>) -> Option<V> {
+        let slot = self.slots.get_mut(key.index() as usize)?;
+        if !matches!(slot, Slot::Occupied { version, .. } if *version == key.nonzero_version()) {
+            return None;
+        }
+        let Slot::Occupied { value, .. } = std::mem::replace(
+            slot,
+            Slot::Vacant {
+                version: 0,
+                next_free: key.nonzero_version().get(),
+            },
+        ) else {
+            return None;
+        };
+        self.len -= 1;
+        Some(value)
+    }
+
+    /// Stores `original`'s value for `key` back under `key`, in a slot kept by
+    /// [`reserve`](Self::reserve). Returns `false`, and changes nothing, when `original` has no
+    /// value under `key` or this map did not reserve the slot for `key`.
+    pub fn restore_from(&mut self, original: &Self, key: Key<T>) -> bool
+    where
+        V: Clone,
+    {
+        let Some(value) = original.get(key) else {
+            return false;
+        };
+        let Some(slot) = self.slots.get_mut(key.index() as usize) else {
+            return false;
+        };
+        if !matches!(slot, Slot::Vacant { version: 0, next_free } if *next_free == key.nonzero_version().get())
+        {
+            return false;
+        }
+        *slot = Slot::Occupied {
+            version: key.nonzero_version(),
+            value: value.clone(),
+        };
+        self.len += 1;
+        true
     }
 }
 

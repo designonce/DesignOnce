@@ -147,7 +147,7 @@ fn signals_declared_before_what_they_read_see_current_values() {
             {"id": "a", "unit": "s", "expr": {"ref": "time"}}
         ]
     });
-    let mut run = Run::new(Arc::new(compile(spec).expect("valid spec"))).expect("run starts");
+    let mut run = Run::new(Arc::new(compile(spec).expect("valid spec")));
     run.advance_steps(5).expect("steps run");
     assert_eq!(run.time(), 5. * STEP);
     assert_eq!(run.value("c").expect("c exists"), 5. * STEP + 2.);
@@ -187,4 +187,39 @@ fn signals_are_assigned_to_the_earliest_stage() {
     assert_eq!(stage("before").as_deref(), Some("a"));
     assert_eq!(stage("after_springs").as_deref(), Some("c"));
     assert_eq!(stage("after_solve").as_deref(), Some("f"));
+}
+
+#[test]
+fn components_name_existing_parents_and_port_variables() {
+    let spec = |components: Value| {
+        json!({
+            "schema": 1, "name": "t",
+            "signals": [{"id": "s", "expr": 1}],
+            "components": components
+        })
+    };
+    compile(spec(json!([
+        {"path": "A", "kind": "test"},
+        {"path": "A.B", "kind": "test", "parent": "A",
+         "ports": [{"name": "out", "var": "s", "dir": "out"}]}
+    ])))
+    .expect("the parent and the port's variable exist");
+    assert_eq!(
+        error_text(spec(
+            json!([{"path": "A.B", "kind": "test", "parent": "A"}])
+        )),
+        "A.B (components[0].parent, component A.B) refers to unknown component \"A\""
+    );
+    assert_eq!(
+        error_text(spec(json!([{"path": "A", "kind": "test",
+                                "ports": [{"name": "in", "var": "missing", "dir": "in"}]}]))),
+        "A (components[0].ports[0].var, component A) refers to unknown variable \"missing\""
+    );
+    assert_eq!(
+        error_text(spec(
+            json!([{"path": "A", "kind": "test", "source": "a.py:1"},
+                               {"path": "A", "kind": "test", "source": "a.py:2"}])
+        )),
+        "A is defined twice: by component A, a.py:1 and by component A, a.py:2"
+    );
 }

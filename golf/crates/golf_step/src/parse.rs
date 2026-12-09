@@ -536,7 +536,9 @@ END-ISO-10303-21;
         assert_eq!(data.len(), 7);
         assert_eq!(data.header.len(), 3);
         assert_eq!(
-            data.schemas()[0].split(' ').next(),
+            data.schemas().expect("the schemas are a list of strings")[0]
+                .split(' ')
+                .next(),
             Some("AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF")
         );
 
@@ -590,6 +592,27 @@ END-ISO-10303-21;
         assert_eq!(data.issues.len(), 1);
         assert_eq!(data.issues[0].id, Some(Id(20)));
         assert!(data.get(Id(21)).is_some());
+    }
+
+    #[test]
+    fn a_file_schema_that_is_not_a_list_of_strings_is_an_error() {
+        let file = |schema: &str| {
+            format!(
+                "ISO-10303-21;HEADER;FILE_SCHEMA({schema});ENDSEC;DATA;ENDSEC;END-ISO-10303-21;"
+            )
+        };
+        let data = StepData::parse(file("'AP214'").as_bytes()).expect("the file parses");
+        assert_eq!(
+            data.schemas().unwrap_err().to_string(),
+            "FILE_SCHEMA parameter 0: expected a list, found 'AP214'"
+        );
+        let data = StepData::parse(file("(1)").as_bytes()).expect("the file parses");
+        assert!(matches!(
+            data.schemas(),
+            Err(crate::DecodeError::WrongValue { index: 0, .. })
+        ));
+        let data = StepData::parse(file("()").as_bytes()).expect("the file parses");
+        assert_eq!(data.schemas(), Ok(Vec::new()));
     }
 
     #[test]

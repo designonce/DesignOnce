@@ -89,11 +89,11 @@ pub(crate) fn validate_from(
                 Empty::Refused => Err(OpError::EmptyResult),
             };
         }
-        let issues = part.validate_solid();
+        let issues = part.validate();
         if let Some(bodies) = left_open(part, &issues)? {
             let sheets = crate::sheets::as_sheets(operation, &bodies)?;
             let part = operation.part()?;
-            if !part.validate_solid().is_empty() {
+            if !part.validate().is_empty() {
                 return Err(OpError::InvalidResult(issues).in_part(part.key()));
             }
             // A detached copy outlives this operation, which the error fails, and keeps its keys.
@@ -360,7 +360,7 @@ mod tests {
             batch
                 .materialize()
                 .expect("open shell is structurally valid");
-            let issues = operation.part().expect("candidate").validate_solid();
+            let issues = operation.part().expect("candidate").validate();
             assert_eq!(issues.len(), 4);
             assert!(
                 issues
@@ -377,7 +377,7 @@ mod tests {
         };
         let result = &opened.part;
         assert_eq!(result.bodies().count(), 0);
-        assert_eq!(result.validate_solid(), []);
+        assert_eq!(result.validate(), []);
         let shell = result.sheet(sheet).expect("the sheet").shell;
         assert_eq!(
             result.shell(shell).expect("its shell").face_keys().count(),

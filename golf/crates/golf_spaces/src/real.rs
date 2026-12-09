@@ -100,34 +100,9 @@ pub fn cbrt(x: f64) -> f64 {
     libm::cbrt(x)
 }
 
-/// The hyperbolic sine of `x`.
-pub fn sinh(x: f64) -> f64 {
-    libm::sinh(x)
-}
-
-/// The hyperbolic cosine of `x`.
-pub fn cosh(x: f64) -> f64 {
-    libm::cosh(x)
-}
-
-/// The hyperbolic tangent of `x`.
-pub fn tanh(x: f64) -> f64 {
-    libm::tanh(x)
-}
-
 /// The inverse hyperbolic sine of `x`.
 pub fn asinh(x: f64) -> f64 {
     libm::asinh(x)
-}
-
-/// The inverse hyperbolic cosine of `x`; NaN below 1.
-pub fn acosh(x: f64) -> f64 {
-    libm::acosh(x)
-}
-
-/// The inverse hyperbolic tangent of `x`; NaN outside `[-1, 1]`.
-pub fn atanh(x: f64) -> f64 {
-    libm::atanh(x)
 }
 
 /// The turn by `angle` radians, built from [`sin_cos`].
@@ -174,8 +149,6 @@ mod tests {
         assert!((ln_1p(exp_m1(0.7)) - 0.7).abs() <= ROUNDING);
         assert!((powf(cbrt(27.), 3.) - 27.).abs() <= 1e-13);
         assert!((log10(1000.) - 3.).abs() <= ROUNDING);
-        assert!((atanh(tanh(0.5)) - 0.5).abs() <= ROUNDING);
-        assert!((asinh(sinh(0.5)) - 0.5).abs() <= ROUNDING);
-        assert!((acosh(cosh(0.5)) - 0.5).abs() <= ROUNDING);
+        assert!((asinh(libm::sinh(0.5)) - 0.5).abs() <= ROUNDING);
     }
 }

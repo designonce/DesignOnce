@@ -13,6 +13,7 @@ pub fn edit_fork<T, E: From<OperationError>>(
     Ok((part, report))
 }
 
+#[allow(dead_code, reason = "not every test places parts")]
 pub fn placed(source: &Part, at: &golf_spaces::Isometry3) -> Part {
     edit_fork(source, |part| part.edit(|op| op.move_by(at)))
         .expect("the fixture movement is rigid")

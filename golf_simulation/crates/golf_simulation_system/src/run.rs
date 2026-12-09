@@ -1,6 +1,7 @@
 /* Copyright (C) 2026 Admix Pty. Ltd.
 SPDX-License-Identifier: MIT OR Apache-2.0 */
 
+use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
@@ -33,6 +34,7 @@ use crate::network::Stored;
 use crate::record::ExportSpec;
 use crate::record::FullRateSeries;
 use crate::record::RECORDING_FILE_FORMAT;
+use crate::record::RECORDING_FILE_PLAIN_VERSION;
 use crate::record::RECORDING_FILE_VERSION;
 use crate::record::Recording;
 use crate::record::Series;
@@ -44,7 +46,41 @@ use crate::spec::Method;
 /// design value well above the rounding of times built from sums of steps, not a rounding bound.
 const TIME_SNAP: f64 = 1e-6;
 
+/// The [`schema`](Checkpoint::schema) of the checkpoints this crate writes and restores.
 pub const CHECKPOINT_SCHEMA: u32 = 3;
+
+/// What part of a [`Checkpoint`] does not fit a run, in [`Error::Checkpoint`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CheckpointMismatch {
+    /// The [`schema`](Checkpoint::schema) is not [`CHECKPOINT_SCHEMA`].
+    Schema,
+    /// The [`model_digest`](Checkpoint::model_digest) is not the run's model's.
+    ModelDigest,
+    /// The [`parameter_digest`](Checkpoint::parameter_digest) is not the digest of the
+    /// checkpoint's parameter values.
+    ParameterDigest,
+    /// A list of values has a length that does not fit the model.
+    Length,
+    /// The recording, the full-rate samples or the event log are out of order, not finite, or
+    /// name other variables than the model records.
+    History,
+    /// The initial operating point names a variable the model does not have, or has a value
+    /// that is not finite.
+    InitialPoint,
+}
+
+impl fmt::Display for CheckpointMismatch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            CheckpointMismatch::Schema => "schema",
+            CheckpointMismatch::ModelDigest => "model digest",
+            CheckpointMismatch::ParameterDigest => "parameter digest",
+            CheckpointMismatch::Length => "length",
+            CheckpointMismatch::History => "recording history",
+            CheckpointMismatch::InitialPoint => "initial operating point",
+        })
+    }
+}
 
 /// Whether a [`Run`] can still advance.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -614,9 +650,8 @@ pub struct Run {
 impl Run {
     /// A run of `model` at time 0, with the spec's parameter and input values.
     ///
-    /// The result is always `Ok`. A failure while evaluating the start sets the
-    /// [`Status::Failed`] status.
-    pub fn new(model: Arc<Model>) -> Result<Run> {
+    /// A failure while evaluating the start sets the [`Status::Failed`] status.
+    pub fn new(model: Arc<Model>) -> Run {
         let n = model.states.len();
         let mut run = Run {
             ws: Workspace {
@@ -658,7 +693,7 @@ impl Run {
             .map(|(i, &var)| run.model.names.vars[var].unit.to_si(i.value))
             .collect::<Vec<_>>();
         run.reset_with(&inputs);
-        Ok(run)
+        run
     }
 
     /// The model this run simulates.
@@ -966,16 +1001,20 @@ impl Run {
     /// # Errors
     ///
     /// - [`Error::Stopped`] or [`Error::Failed`] when the run had already stopped or failed.
-    /// - [`Error::NotFinite`] when `seconds` is negative or not finite.
+    /// - [`Error::NotFinite`] when `seconds` is not finite.
+    /// - [`Error::NegativeTime`] when `seconds` is negative.
     /// - [`Error::Failed`] when a step fails; the run's [`Status`] is then
     ///   [`Failed`](Status::Failed).
     pub fn advance(&mut self, seconds: f64, cancel: &AtomicBool) -> Result<Progress> {
         self.check_status()?;
-        if !(seconds.is_finite() && seconds >= 0.) {
+        if !seconds.is_finite() {
             return Err(Error::NotFinite {
                 id: "seconds".to_string(),
                 value: seconds,
             });
+        }
+        if seconds < 0. {
+            return Err(Error::NegativeTime { seconds });
         }
         let end = self.time + seconds;
         let snap = self.model.snap();
@@ -1735,12 +1774,11 @@ impl Run {
         })
     }
 
-    /// The system recording file of the run so far, with the spec's parts, bodies and views.
     /// The run's recording file: the model's [`Metadata`](crate::Metadata), the recording, the
     /// monitors and the energy, with the parts, bodies and views of `spec`.
     ///
-    /// The file is [`RECORDING_FILE_VERSION`] when [`ExportSpec::compact`] is set, version 1
-    /// otherwise.
+    /// The file is [`RECORDING_FILE_VERSION`] when [`ExportSpec::compact`] is set,
+    /// [`RECORDING_FILE_PLAIN_VERSION`] otherwise.
     ///
     /// # Errors
     ///
@@ -1762,7 +1800,7 @@ impl Run {
             version: if spec.compact {
                 RECORDING_FILE_VERSION
             } else {
-                1
+                RECORDING_FILE_PLAIN_VERSION
             },
             metadata: self.model.metadata().clone(),
             recording,
@@ -1877,12 +1915,15 @@ impl Run {
     ///
     /// # Errors
     ///
-    /// [`Error::Checkpoint`] when `cp` has another [`schema`](Checkpoint::schema), another
-    /// model's digest, lengths that do not fit the model, or an inconsistent history. The run is
-    /// then unchanged.
+    /// - [`Error::Checkpoint`] when `cp` has another [`schema`](Checkpoint::schema), another
+    ///   model's digest, a parameter digest that is not that of its parameter values, lengths
+    ///   that do not fit the model, or an inconsistent history.
+    /// - [`Error::Json`] when its parameter values cannot be written in canonical JSON.
+    ///
+    /// The run is unchanged on an error.
     pub fn restore(&mut self, cp: &Checkpoint) -> Result<()> {
         let model = self.model.clone();
-        let mismatch = |what: &'static str, expected: String, found: String| {
+        let mismatch = |what: CheckpointMismatch, expected: String, found: String| {
             Err(Error::Checkpoint {
                 what,
                 expected,
@@ -1891,14 +1932,14 @@ impl Run {
         };
         if cp.schema != CHECKPOINT_SCHEMA {
             return mismatch(
-                "schema",
+                CheckpointMismatch::Schema,
                 CHECKPOINT_SCHEMA.to_string(),
                 cp.schema.to_string(),
             );
         }
         if cp.model_digest != model.digests.model {
             return mismatch(
-                "model digest",
+                CheckpointMismatch::ModelDigest,
                 model.digests.model.clone(),
                 cp.model_digest.clone(),
             );
@@ -1928,11 +1969,30 @@ impl Run {
             (cp.network.elastic.len(), model.network.elastic.len()),
         ];
         if let Some((found, expected)) = shapes.iter().find(|(f, e)| f != e) {
-            return mismatch("length", expected.to_string(), found.to_string());
+            return mismatch(
+                CheckpointMismatch::Length,
+                expected.to_string(),
+                found.to_string(),
+            );
+        }
+        let digest = parameter_digest(
+            model
+                .spec
+                .parameters
+                .iter()
+                .zip(&cp.parameters)
+                .map(|(p, &v)| (p.id.as_str(), v)),
+        )?;
+        if cp.parameter_digest != digest {
+            return mismatch(
+                CheckpointMismatch::ParameterDigest,
+                digest,
+                cp.parameter_digest.clone(),
+            );
         }
         if !cp.valid_history(&model) {
             return mismatch(
-                "recording history",
+                CheckpointMismatch::History,
                 "ordered samples and matching recorded variables".into(),
                 "inconsistent history".into(),
             );
@@ -1943,7 +2003,7 @@ impl Run {
                 .any(|&(var, value)| var >= model.names.len() || !value.is_finite())
         }) {
             return mismatch(
-                "initial operating point",
+                CheckpointMismatch::InitialPoint,
                 "valid variable indices and finite values".into(),
                 "invalid operating point".into(),
             );

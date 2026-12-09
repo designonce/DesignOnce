@@ -30,7 +30,7 @@ pub(super) struct EdgeIndex<'a, 'part> {
 
 impl<'a, 'part> EdgeIndex<'a, 'part> {
     pub fn new(target: &'a Prepared<'part>, options: MatchOptions) -> Self {
-        let tolerances = Tolerances::new(options.tolerance.max(BASE_TOLERANCE));
+        let tolerances = Tolerances::new(options.position_slack.max(BASE_TOLERANCE));
         let boxes = target
             .edges
             .iter()
@@ -73,7 +73,7 @@ impl<'a, 'part> EdgeIndex<'a, 'part> {
                 .iter()
                 .map(|&(i, p)| {
                     Aabb { min: p, max: p }.grown(
-                        options.tolerance
+                        options.position_slack
                             + target.edges[i].uncertainty
                             + rounding(&target.edges[i].points),
                     )
@@ -123,7 +123,7 @@ impl<'a, 'part> EdgeIndex<'a, 'part> {
         if !self.known || work.screen_limited {
             return false;
         }
-        let tolerances = Tolerances::new(options.tolerance.max(BASE_TOLERANCE));
+        let tolerances = Tolerances::new(options.position_slack.max(BASE_TOLERANCE));
         for a in &source.edges {
             let points = a.points.map(|p| transform * p);
             if !points.iter().all(|p| p.is_finite()) {

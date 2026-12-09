@@ -408,7 +408,7 @@ impl<'a> AssemblyMatcher<'a> {
                 let result = self.prepared[key.0].classify_at(
                     &self.prepared[key.1],
                     transform,
-                    self.options.pair.tolerance,
+                    self.options.pair.position_slack,
                 );
                 self.known_cache.insert(key, result.clone());
                 result

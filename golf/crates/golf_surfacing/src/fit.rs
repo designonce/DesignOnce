@@ -8,7 +8,9 @@ use golf_core::nurbs::KnotVector;
 use golf_core::nurbs::NurbsSurface;
 use golf_spaces::Vector3;
 
+use crate::InvalidInput;
 use crate::SurfacingError;
+use crate::UnsupportedInput;
 
 /// Degree of each Hermite patch in both parameters.
 const DEGREE: usize = 5;
@@ -68,7 +70,7 @@ pub fn fit_surface(
 ) -> Result<(NurbsSurface, f64), SurfacingError> {
     let [lo, hi] = range;
     if !options.tolerance.is_finite() || options.tolerance <= 0. || options.max_patches == 0 {
-        return Err(SurfacingError::Invalid("surface fitting options"));
+        return Err(SurfacingError::Invalid(InvalidInput::FitOptions));
     }
     if !lo.0.is_finite()
         || !hi.0.is_finite()
@@ -76,12 +78,16 @@ pub fn fit_surface(
         || lo.u() >= hi.u()
         || lo.v() >= hi.v()
     {
-        return Err(SurfacingError::Invalid("surface fitting rectangle"));
+        return Err(SurfacingError::Invalid(InvalidInput::FitRectangle));
     }
     let breaks = match source {
         Surface::Sweep(s) => s.derivative_breaks(),
         Surface::Offset(s) => s.derivative_breaks(),
-        _ => return Err(SurfacingError::Unsupported("fitting this surface kind")),
+        _ => {
+            return Err(SurfacingError::Unsupported(
+                UnsupportedInput::FitSurfaceKind,
+            ));
+        }
     };
     let mut axes = [Vec::new(), Vec::new()];
     for (axis, breaks) in breaks.into_iter().enumerate() {

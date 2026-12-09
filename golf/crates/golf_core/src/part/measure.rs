@@ -167,7 +167,7 @@ impl Part {
         if faces.len() >= PARALLEL_FACES {
             self.warm_derived_parallel().map_err(|_| {
                 DomainError::from(crate::geometry::AccessError::Context(
-                    crate::geometry::ContextError::Failed,
+                    crate::geometry::ContextError::Inconsistent,
                 ))
             })?;
         }

@@ -133,14 +133,12 @@ pub enum HoleSection {
     Undercut {
         /// Distance from the hole's entry along its axis, in mm.
         start: f64,
-        /// Extent along the hole's axis, in mm.
+        /// Extent along the hole's axis, in mm: the length of the undercut's own cylinder.
         length: f64,
         /// The diameter of the wider of the openings in the two planes, in mm.
         min_diameter: f64,
         /// The diameter of the undercut's own cylinder, in mm.
         max_diameter: f64,
-        /// Its length along the axis, in mm; the same as `length`.
-        depth: f64,
         /// The faces of the plane, the cylinder and the plane.
         faces: Vec<FaceKey>,
     },
@@ -152,7 +150,7 @@ pub enum HoleSection {
         length: f64,
         /// The wider cylinder's diameter, in mm.
         diameter: f64,
-        /// Its cylinder's, its round's and its base's.
+        /// The wider cylinder's faces.
         faces: Vec<FaceKey>,
         /// The round between the cylinder and the base, if there is one.
         fillet: Option<Vec<FaceKey>>,
@@ -197,18 +195,29 @@ impl HoleSection {
         }
     }
 
-    /// The section's faces; for a flat base, its round's too.
+    /// The section's faces. For a flat base, its round's too; for a counterbore, its cylinder's,
+    /// then its round's and its base's.
     pub fn faces(&self) -> Vec<FaceKey> {
         match self {
             Self::Cylinder { faces, .. }
             | Self::ConeTip { faces, .. }
             | Self::Countersink { faces, .. }
             | Self::Undercut { faces, .. }
-            | Self::Counterbore { faces, .. }
             | Self::Other { faces, .. } => faces.clone(),
             Self::FlatBase { faces, fillet, .. } => faces
                 .iter()
                 .chain(fillet.iter().flatten())
+                .copied()
+                .collect(),
+            Self::Counterbore {
+                faces,
+                fillet,
+                base,
+                ..
+            } => faces
+                .iter()
+                .chain(fillet.iter().flatten())
+                .chain(base)
                 .copied()
                 .collect(),
         }
@@ -629,7 +638,7 @@ fn sections(steps: &[Step], radius: f64, flip: bool) -> Vec<HoleSection> {
                         start,
                         length: interval(3).1,
                         diameter: 2. * r,
-                        faces: faces(3),
+                        faces: faces(1),
                         fillet: Some(steps[i + 1].faces.clone()),
                         base: steps[i + 2].faces.clone(),
                     },
@@ -646,7 +655,7 @@ fn sections(steps: &[Step], radius: f64, flip: bool) -> Vec<HoleSection> {
                         start,
                         length: interval(2).1,
                         diameter: 2. * r,
-                        faces: faces(2),
+                        faces: faces(1),
                         fillet: None,
                         base: steps[i + 1].faces.clone(),
                     },
@@ -666,20 +675,16 @@ fn sections(steps: &[Step], radius: f64, flip: bool) -> Vec<HoleSection> {
                 Shape::Plane { radii: a },
                 Some(Shape::Cylinder { radius: r }),
                 Some(Shape::Plane { radii: b }),
-            ) if a.0 < r && b.0 < r && r > radius + RADIUS_TOLERANCE && i > 0 => {
-                let depth = steps[i + 1].span.1 - steps[i + 1].span.0;
-                (
-                    HoleSection::Undercut {
-                        start,
-                        length: depth,
-                        min_diameter: 2. * a.0.max(b.0),
-                        max_diameter: 2. * r,
-                        depth,
-                        faces: faces(3),
-                    },
-                    3,
-                )
-            }
+            ) if a.0 < r && b.0 < r && r > radius + RADIUS_TOLERANCE && i > 0 => (
+                HoleSection::Undercut {
+                    start,
+                    length: steps[i + 1].span.1 - steps[i + 1].span.0,
+                    min_diameter: 2. * a.0.max(b.0),
+                    max_diameter: 2. * r,
+                    faces: faces(3),
+                },
+                3,
+            ),
             (Shape::Plane { radii }, _, _) => (
                 HoleSection::FlatBase {
                     start,
@@ -819,13 +824,10 @@ mod tests {
             ..half(5)
         };
         let sections = sections(&[near, plane(2, 1.), wide, plane(4, 3.), far], 1., true);
-        let HoleSection::Undercut { depth, .. } = &sections[1] else {
+        let HoleSection::Undercut { .. } = &sections[1] else {
             panic!("one undercut: {sections:?}");
         };
-        assert_eq!(
-            (sections[1].start(), sections[1].length(), *depth),
-            (1., 2., 2.)
-        );
+        assert_eq!((sections[1].start(), sections[1].length()), (1., 2.));
     }
 
     #[test]

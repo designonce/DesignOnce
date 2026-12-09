@@ -113,7 +113,9 @@ fn a_loft_needs_two_sections_each_with_curves() {
             golf_surfacing::LoftMatching::Length,
             TOLERANCE
         ),
-        Err(SurfacingError::Invalid("a loft needs two or more sections"))
+        Err(SurfacingError::Invalid(
+            golf_surfacing::InvalidInput::LoftSections
+        ))
     );
     assert_eq!(
         golf_surfacing::compatible(
@@ -121,7 +123,9 @@ fn a_loft_needs_two_sections_each_with_curves() {
             golf_surfacing::LoftMatching::Length,
             TOLERANCE
         ),
-        Err(SurfacingError::Invalid("a loft section with no curves"))
+        Err(SurfacingError::Invalid(
+            golf_surfacing::InvalidInput::EmptySection
+        ))
     );
 }
 
@@ -194,7 +198,7 @@ fn sections_matched_curve_to_curve_are_their_curves_started_alike() {
             TOLERANCE
         ),
         Err(SurfacingError::Invalid(
-            "a loft matched curve to curve whose sections have different numbers of curves"
+            golf_surfacing::InvalidInput::SectionCurveCounts
         ))
     );
 }
@@ -576,7 +580,9 @@ fn a_profile_moves_along_a_line_and_turns_round_an_arc() {
     ];
     assert_eq!(
         golf_surfacing::stations(&turned, TOLERANCE),
-        Err(SurfacingError::Unsupported("a path with a corner"))
+        Err(SurfacingError::Unsupported(
+            golf_surfacing::UnsupportedInput::PathCorner
+        ))
     );
     let apart = [
         path[0],
@@ -587,7 +593,9 @@ fn a_profile_moves_along_a_line_and_turns_round_an_arc() {
     ];
     assert_eq!(
         golf_surfacing::stations(&apart, TOLERANCE),
-        Err(SurfacingError::Invalid("a path whose pieces do not meet"))
+        Err(SurfacingError::Invalid(
+            golf_surfacing::InvalidInput::PathGap
+        ))
     );
 }
 
@@ -610,12 +618,16 @@ fn a_path_meets_and_runs_on_smoothly_within_the_tolerance() {
     let apart = [path[0], line([10. + 10. * gap, 0., 0.], [20., 0., 0.])];
     assert_eq!(
         golf_surfacing::stations(&apart, TOLERANCE),
-        Err(SurfacingError::Invalid("a path whose pieces do not meet"))
+        Err(SurfacingError::Invalid(
+            golf_surfacing::InvalidInput::PathGap
+        ))
     );
     let turned = [path[0], line([10., 0., 0.], [20., 100. * turn, 0.])];
     assert_eq!(
         golf_surfacing::stations(&turned, TOLERANCE),
-        Err(SurfacingError::Unsupported("a path with a corner"))
+        Err(SurfacingError::Unsupported(
+            golf_surfacing::UnsupportedInput::PathCorner
+        ))
     );
 }
 
@@ -631,7 +643,9 @@ fn an_arc_whose_angle_is_zero_or_not_finite_is_a_piece_of_no_length() {
         assert_eq!(arc.directions(), None, "{angle}");
         assert_eq!(
             golf_surfacing::stations(&[arc], TOLERANCE),
-            Err(SurfacingError::Invalid("a path piece of no length")),
+            Err(SurfacingError::Invalid(
+                golf_surfacing::InvalidInput::PathPieceLength
+            )),
             "{angle}"
         );
     }
@@ -663,13 +677,17 @@ fn faces_so_near_parallel_that_rounding_moves_the_ball_past_the_tolerance_are_re
     let (top, along, p) = (Vector3::Z, Vector3::X, Point3::ZERO);
     assert_eq!(
         golf_surfacing::fillet_axis(&p, &along, &top, &-top, 1., true, TOLERANCE),
-        Err(SurfacingError::Invalid("an edge between parallel faces"))
+        Err(SurfacingError::Invalid(
+            golf_surfacing::InvalidInput::ParallelFaces
+        ))
     );
     // A thin wedge, its faces 1e-9 rad from parallel.
     let under = -Vector3::new(0., (1e-9_f64).sin(), (1e-9_f64).cos());
     assert_eq!(
         golf_surfacing::fillet_axis(&p, &along, &top, &under, 1., true, TOLERANCE),
-        Err(SurfacingError::Invalid("an edge between parallel faces"))
+        Err(SurfacingError::Invalid(
+            golf_surfacing::InvalidInput::ParallelFaces
+        ))
     );
     // Three planes, two of them 1e-9 rad from each other.
     let front = -Vector3::Y;
@@ -677,7 +695,7 @@ fn faces_so_near_parallel_that_rounding_moves_the_ball_past_the_tolerance_are_re
     assert_eq!(
         golf_surfacing::corner_centre(&p, [&top, &front, &tilted], 1., true, TOLERANCE),
         Err(SurfacingError::Invalid(
-            "a corner of faces that do not meet in a point"
+            golf_surfacing::InvalidInput::CornerNotAPoint
         ))
     );
 }
@@ -691,12 +709,16 @@ fn an_arc_from_its_centre_or_a_cut_by_a_plane_of_no_normal_is_refused() {
     );
     assert_eq!(
         golf_surfacing::circle_arc(&centre, &Vector3::Z, &centre, &to, &near),
-        Err(SurfacingError::Invalid("an arc of no radius"))
+        Err(SurfacingError::Invalid(
+            golf_surfacing::InvalidInput::ArcRadius
+        ))
     );
     let from = Point3::new(1., 0., 0.);
     assert_eq!(
         golf_surfacing::circle_arc(&centre, &Vector3::ZERO, &from, &to, &near),
-        Err(SurfacingError::Invalid("an arc's normal of no length"))
+        Err(SurfacingError::Invalid(
+            golf_surfacing::InvalidInput::ArcNormal
+        ))
     );
     let axis = golf_surfacing::Through {
         point: Point3::ZERO,
@@ -708,7 +730,9 @@ fn an_arc_from_its_centre_or_a_cut_by_a_plane_of_no_normal_is_refused() {
     };
     assert_eq!(
         golf_surfacing::cylinder_plane_arc(&axis, 1., &plane, [&from, &to], &near, TOLERANCE),
-        Err(SurfacingError::Invalid("a plane's normal of no length"))
+        Err(SurfacingError::Invalid(
+            golf_surfacing::InvalidInput::PlaneNormal
+        ))
     );
 }
 
@@ -1020,7 +1044,9 @@ fn frame_transport_refuses_closed_nonperiodic_splines() {
             Vector3::Z,
             &FrameOptions::default()
         ),
-        Err(SurfacingError::Unsupported("closed-path frame transport"))
+        Err(SurfacingError::Unsupported(
+            golf_surfacing::UnsupportedInput::ClosedPath
+        ))
     ));
 }
 

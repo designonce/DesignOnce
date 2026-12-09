@@ -135,7 +135,8 @@ pub enum RegionKind {
 pub struct Region {
     /// The node's index.
     pub id: RegionId,
-    /// `node_id`; `None` when unset.
+    /// The file's `node_id` field, an identifier apart from the node index [`id`](Self::id);
+    /// `None` when unset.
     pub node_id: Option<i64>,
     /// The body the region's `body` field names.
     pub body: Option<BodyId>,
@@ -161,7 +162,8 @@ pub enum FaceSide {
 pub struct Shell {
     /// The node's index.
     pub id: ShellId,
-    /// `node_id`; `None` when unset.
+    /// The file's `node_id` field, an identifier apart from the node index [`id`](Self::id);
+    /// `None` when unset.
     pub node_id: Option<i64>,
     /// The region the shell bounds.
     pub region: Option<RegionId>,
@@ -193,11 +195,14 @@ impl Shell {
 pub struct Face {
     /// The node's index.
     pub id: FaceId,
-    /// `node_id`; `None` when unset.
+    /// The file's `node_id` field, an identifier apart from the node index [`id`](Self::id);
+    /// `None` when unset.
     pub node_id: Option<i64>,
     /// `None` for a face without a surface.
     pub surface: Option<SurfaceId>,
-    /// Whether the face normal agrees with the surface's natural normal times its sense.
+    /// Whether the face normal agrees with the surface's natural normal times its sense. A missing
+    /// or bad `sense` field reads as [`Sense::Positive`], with a
+    /// [`BadValue`](super::IssueKind::BadValue) issue.
     pub sense: Sense,
     /// The loops of the face's `loop` chain, in order; empty for a face with no boundary.
     pub loops: Vec<LoopId>,
@@ -223,7 +228,8 @@ pub enum LoopKind {
 pub struct Loop {
     /// The node's index.
     pub id: LoopId,
-    /// `node_id`; `None` when unset.
+    /// The file's `node_id` field, an identifier apart from the node index [`id`](Self::id);
+    /// `None` when unset.
     pub node_id: Option<i64>,
     /// The face the loop bounds.
     pub face: Option<FaceId>,
@@ -243,7 +249,8 @@ pub struct Fin {
     pub loop_: Option<LoopId>,
     /// The edge the fin uses; `None` for the fin of an isolated loop.
     pub edge: Option<EdgeId>,
-    /// Whether the fin runs the same way as its edge.
+    /// Whether the fin runs the same way as its edge. A missing or bad `sense` field reads as
+    /// [`Sense::Positive`], with a [`BadValue`](super::IssueKind::BadValue) issue.
     pub sense: Sense,
     /// The vertex at the fin's end, in the fin's direction.
     pub vertex: Option<VertexId>,
@@ -275,15 +282,13 @@ pub enum EdgeOwner {
     Shell(ShellId),
 }
 
-/// What owns a vertex: the same choices as an edge's owner, [`EdgeOwner`].
-pub type VertexOwner = EdgeOwner;
-
 /// An EDGE node: a bounded piece of a curve, or of each fin's curve when the edge is tolerant.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Edge {
     /// The node's index.
     pub id: EdgeId,
-    /// `node_id`; `None` when unset.
+    /// The file's `node_id` field, an identifier apart from the node index [`id`](Self::id);
+    /// `None` when unset.
     pub node_id: Option<i64>,
     /// `None` for a tolerant edge, whose fins carry curves, and for an edge without geometry.
     pub curve: Option<CurveId>,
@@ -306,7 +311,8 @@ pub struct Edge {
 pub struct Vertex {
     /// The node's index.
     pub id: VertexId,
-    /// `node_id`; `None` when unset.
+    /// The file's `node_id` field, an identifier apart from the node index [`id`](Self::id);
+    /// `None` when unset.
     pub node_id: Option<i64>,
     /// The position of [`point_id`](Self::point_id), in metres; `None` when the vertex has no
     /// usable POINT.
@@ -316,7 +322,7 @@ pub struct Vertex {
     /// The tolerance, in metres; `None` for an accurate vertex.
     pub tolerance: Option<f64>,
     /// The vertex's `owner`, when it is a body or a shell.
-    pub owner: Option<VertexOwner>,
+    pub owner: Option<EdgeOwner>,
     /// Every fin that starts or ends at the vertex, and the fin of an isolated loop at it.
     pub fins: Vec<FinId>,
 }
@@ -351,7 +357,8 @@ pub struct Assembly {
 pub struct Instance {
     /// The node's index.
     pub id: InstanceId,
-    /// `node_id`; `None` when unset.
+    /// The file's `node_id` field, an identifier apart from the node index [`id`](Self::id);
+    /// `None` when unset.
     pub node_id: Option<i64>,
     /// `type`: 1 positive, 2 negative.
     pub instance_type: Option<i64>,

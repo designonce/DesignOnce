@@ -653,7 +653,7 @@ mod tests {
             .map(|(f, _)| f)
             .next()
             .expect("a box has faces");
-        let reason = "the point cannot be joined to the chord's ends inside the face";
+        let reason = golf_core::mesh::StitchReason::Blocked;
         let meshed = PartMesh {
             mesh: Mesh::default(),
             deviation: None,

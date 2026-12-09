@@ -2,30 +2,62 @@
 SPDX-License-Identifier: MIT OR Apache-2.0 */
 #![allow(clippy::disallowed_methods, reason = "tests use the system math")]
 
-//! `fillet` of edges between faces that are not planes, from the fillets part of the contract in
-//! CONTRACT.md: against closed forms, and against the steps for planes, circles and chains through
-//! `fillet_by_general_step`.
-
-mod common;
+//! Rounds and bevels of edges between faces that are not planes: against closed forms, and the
+//! step that takes any two faces against the steps for planes, circles, chains and rims, through
+//! [`fillet_by_general_step`] and [`chamfer_offsets_by_general_step`].
 
 use core::f64::consts::PI;
 
-use common::edit_fork;
 use golf_core::mesh::Tolerance;
 use golf_core::part::EdgeKey;
 use golf_core::part::Issue;
+use golf_core::part::OperationError;
 use golf_core::part::Part;
-use golf_ops::BooleanOp;
-use golf_ops::OpError;
 use golf_spaces::Isometry3;
 use golf_spaces::Point2;
 use golf_spaces::Point3;
 use golf_spaces::Rotation3;
 use golf_spaces::Vector3;
 
+use crate::BooleanOp;
+use crate::OpError;
+use crate::fillet::chamfer_offsets_by_general_step;
+use crate::fillet::fillet_by_general_step;
+
+pub(super) fn edit_fork<T, E: From<OperationError>>(
+    source: &Part,
+    edit: impl FnOnce(&mut Part) -> Result<T, E>,
+) -> Result<(Part, T), E> {
+    let (mut part, _) = source.fork()?;
+    let report = edit(&mut part)?;
+    Ok((part, report))
+}
+
+pub(super) fn placed(source: &Part, at: &Isometry3) -> Part {
+    edit_fork(source, |part| part.edit(|op| op.move_by(at)))
+        .expect("the fixture movement is rigid")
+        .0
+}
+
+/// The mesh of each owner of `part`, where each is whole, joined in the order of the owners; else
+/// the first error.
+fn whole_mesh(
+    part: &Part,
+    tolerance: &Tolerance,
+) -> Result<golf_core::mesh::PartMesh, golf_core::mesh::MeshError> {
+    let owners = part.owners().map(|owner| {
+        let meshed =
+            golf_core::mesh::mesh(part, owner, tolerance, golf_core::mesh::UvSource::Pcurve)?;
+        meshed.whole()?;
+        Ok(meshed)
+    });
+    golf_core::mesh::join_owners(owners, tolerance)
+}
+
 /// How near a result's volume, integrated over its faces, must be to the true volume, relative to
 /// it.
 const VOLUME: f64 = 1e-9;
+
 /// How far apart two points picked from a part may be and still be one, in its records.
 const PICK: f64 = 1e-9;
 
@@ -34,15 +66,14 @@ fn two_concave_rounds_at_a_planar_ledge_keep_the_underside_closed() {
     for (scale, offset, angle) in [(1., 0., 0.), (0.5, 1000., 0.37), (2., -1000., -0.63)] {
         for side in [5., 15.] {
             let (mut part, _) =
-                golf_ops::cuboid(20. * scale, 10. * scale, 10. * scale).expect("the slab is a box");
-            let (block, _) = golf_ops::cuboid(10. * scale, 6. * scale, 10. * scale)
-                .expect("the overhang is a box");
-            let block = common::placed(
+                crate::cuboid(20. * scale, 10. * scale, 10. * scale).expect("the slab is a box");
+            let (block, _) =
+                crate::cuboid(10. * scale, 6. * scale, 10. * scale).expect("the overhang is a box");
+            let block = placed(
                 &block,
                 &Isometry3::from_translation(Vector3::new(5., -2., 10.) * scale),
             );
-            golf_ops::boolean(&mut part, &block, BooleanOp::Fuse)
-                .expect("the block joins the slab");
+            crate::boolean(&mut part, &block, BooleanOp::Fuse).expect("the block joins the slab");
             let chosen = edges(&part, |a, b| {
                 a.z == 10. * scale
                     && b.z == 10. * scale
@@ -52,8 +83,8 @@ fn two_concave_rounds_at_a_planar_ledge_keep_the_underside_closed() {
             assert_eq!(chosen.len(), 2);
             let at =
                 Isometry3::from_parts(Vector3::splat(offset), Rotation3::from_rotation_x(angle));
-            part = common::placed(&part, &at);
-            golf_ops::fillet(&mut part, &chosen, scale).unwrap_or_else(|error| {
+            part = placed(&part, &at);
+            crate::fillet(&mut part, &chosen, scale).unwrap_or_else(|error| {
                 panic!("the inside edges round at {side}, {scale}, {offset}: {error}")
             });
             assert_eq!(part.validate(), Vec::<Issue>::new());
@@ -97,15 +128,14 @@ fn a_convex_round_on_a_concave_round_ends_at_the_crossing_on_its_face() {
     for (scale, offset, angle) in [(1., 0., 0.), (0.5, 1000., 0.37), (2., -1000., -0.63)] {
         for side in [5., 15.] {
             let (mut part, _) =
-                golf_ops::cuboid(20. * scale, 10. * scale, 10. * scale).expect("the slab is a box");
-            let (block, _) = golf_ops::cuboid(10. * scale, 6. * scale, 10. * scale)
-                .expect("the overhang is a box");
-            let block = common::placed(
+                crate::cuboid(20. * scale, 10. * scale, 10. * scale).expect("the slab is a box");
+            let (block, _) =
+                crate::cuboid(10. * scale, 6. * scale, 10. * scale).expect("the overhang is a box");
+            let block = placed(
                 &block,
                 &Isometry3::from_translation(Vector3::new(5., -2., 10.) * scale),
             );
-            golf_ops::boolean(&mut part, &block, BooleanOp::Fuse)
-                .expect("the block joins the slab");
+            crate::boolean(&mut part, &block, BooleanOp::Fuse).expect("the block joins the slab");
             let chosen = edges(&part, |a, b| {
                 a.y == 4. * scale
                     && b.y == 4. * scale
@@ -115,8 +145,8 @@ fn a_convex_round_on_a_concave_round_ends_at_the_crossing_on_its_face() {
             assert_eq!(chosen.len(), 2);
             let at =
                 Isometry3::from_parts(Vector3::splat(offset), Rotation3::from_rotation_x(angle));
-            part = common::placed(&part, &at);
-            golf_ops::fillet(&mut part, &chosen, scale).unwrap_or_else(|error| {
+            part = placed(&part, &at);
+            crate::fillet(&mut part, &chosen, scale).unwrap_or_else(|error| {
                 panic!("the mixed edges round at {side}, {scale}, {offset}: {error}")
             });
             assert_eq!(part.validate(), Vec::<Issue>::new());
@@ -141,7 +171,7 @@ fn a_convex_round_on_a_concave_round_ends_at_the_crossing_on_its_face() {
 }
 
 fn mesh_closed(part: &Part) {
-    let mesh = common::whole_mesh(part, &Tolerance::new(0.05, 0.3)).expect("the part meshes");
+    let mesh = whole_mesh(part, &Tolerance::new(0.05, 0.3)).expect("the part meshes");
     assert_eq!(mesh.mesh.open_edges(), Vec::<[u32; 2]>::new());
 }
 
@@ -269,13 +299,13 @@ fn fillet_region(corner: Point2, centre: Point2, r: f64, discs: [(Point2, f64); 
 
 /// A 10 box with a groove of radius 3 along x, its axis on the middle of the top.
 fn grooved() -> Part {
-    let mut part = golf_ops::cuboid(10., 10., 10.).expect("the box is valid").0;
+    let mut part = crate::cuboid(10., 10., 10.).expect("the box is valid").0;
     let at = Isometry3::from_parts(
         Vector3::new(-1., 5., 10.),
         Rotation3::from_rotation_y(PI / 2.),
     );
-    let pin = common::placed(&golf_ops::cylinder(3., 12.).expect("a cylinder").0, &at);
-    golf_ops::boolean(&mut part, &pin, BooleanOp::Cut).expect("the groove is cut");
+    let pin = placed(&crate::cylinder(3., 12.).expect("a cylinder").0, &at);
+    crate::boolean(&mut part, &pin, BooleanOp::Cut).expect("the groove is cut");
     part
 }
 
@@ -290,7 +320,7 @@ fn rounding_a_line_between_a_plane_and_a_cylinder_runs_a_cylinder_along_it() {
     assert_eq!(edge.len(), 1);
     let r = 1.;
     let (round, _) =
-        edit_fork(&part, |target| golf_ops::fillet(target, &edge, r)).expect("the edge rounds");
+        edit_fork(&part, |target| crate::fillet(target, &edge, r)).expect("the edge rounds");
     // Across the groove: the top is the line z = 10, the groove the circle of 3 about (5, 10).
     let axis = Point2::new(5., 10.);
     let centre = Point2::new(5. - (9. + 6. * r).sqrt(), 10. - r);
@@ -314,11 +344,11 @@ fn rounding_a_line_between_a_plane_and_a_cylinder_runs_a_cylinder_along_it() {
 fn a_round_that_would_cut_another_face_of_the_part_is_refused() {
     // A thin blind hole up from the bottom ends inside the corner the round takes off.
     let mut part = grooved();
-    let pin = common::placed(
-        &golf_ops::cylinder(0.05, 10.95).expect("a cylinder").0,
+    let pin = placed(
+        &crate::cylinder(0.05, 10.95).expect("a cylinder").0,
         &Isometry3::from_translation(Vector3::new(5., 1.9, -1.)),
     );
-    golf_ops::boolean(&mut part, &pin, BooleanOp::Cut).expect("the hole is cut");
+    crate::boolean(&mut part, &pin, BooleanOp::Cut).expect("the hole is cut");
     let edge = edges(&part, |a, b| {
         [a, b]
             .iter()
@@ -326,7 +356,7 @@ fn a_round_that_would_cut_another_face_of_the_part_is_refused() {
     });
     assert_eq!(edge.len(), 1);
     assert_eq!(
-        edit_fork(&part, |target| golf_ops::fillet(target, &edge, 1.)).err(),
+        edit_fork(&part, |target| crate::fillet(target, &edge, 1.)).err(),
         Some(OpError::Unsupported(
             "a fillet that cuts another face of the part"
         ))
@@ -406,7 +436,7 @@ fn a_round_beside_faces_of_a_larger_tolerance_meets_their_edges_within_it() {
     });
     assert_eq!(edge.len(), 1);
     let (round, _) =
-        edit_fork(&part, |target| golf_ops::fillet(target, &edge, 1.)).expect("the edge rounds");
+        edit_fork(&part, |target| crate::fillet(target, &edge, 1.)).expect("the edge rounds");
     assert_eq!(round.validate(), Vec::<Issue>::new());
 }
 
@@ -478,11 +508,11 @@ fn a_round_ending_on_a_face_whose_edges_are_off_it_within_their_tolerance_meets_
     let part = groove_off_its_edges(tolerance, lift);
     assert_eq!(part.validate(), Vec::<Issue>::new());
     assert_eq!(end(&part).len(), 1);
-    let (round, _) = edit_fork(&part, |target| golf_ops::fillet(target, &end(&part), 1.))
-        .expect("the edge rounds");
+    let (round, _) =
+        edit_fork(&part, |target| crate::fillet(target, &end(&part), 1.)).expect("the edge rounds");
     assert_eq!(round.validate(), Vec::<Issue>::new());
     mesh_closed(&round);
-    let (expected, _) = edit_fork(&clean, |target| golf_ops::fillet(target, &end(&clean), 1.))
+    let (expected, _) = edit_fork(&clean, |target| crate::fillet(target, &end(&clean), 1.))
         .expect("the edge of the part as made rounds");
     // The lifted groove changes the volume by at most its area times the lift, and the round,
     // about 2 long and π/2 across, is within the tolerance of the other.
@@ -497,13 +527,13 @@ fn a_round_ending_on_a_face_whose_edges_are_off_it_within_their_tolerance_meets_
 /// A 10 box with a groove of radius 3 whose axis runs down from (−1, 5, 10.5) with a fall of 1
 /// in 10 along x: the groove meets the top in arcs of ellipses.
 fn sloping_groove() -> Part {
-    let mut part = golf_ops::cuboid(10., 10., 10.).expect("the box is valid").0;
+    let mut part = crate::cuboid(10., 10., 10.).expect("the box is valid").0;
     let at = Isometry3::from_parts(
         Vector3::new(-1., 5., 10.5),
         Rotation3::from_rotation_y(PI / 2. + 0.1_f64.atan()),
     );
-    let pin = common::placed(&golf_ops::cylinder(3., 14.).expect("a cylinder").0, &at);
-    golf_ops::boolean(&mut part, &pin, BooleanOp::Cut).expect("the groove is cut");
+    let pin = placed(&crate::cylinder(3., 14.).expect("a cylinder").0, &at);
+    crate::boolean(&mut part, &pin, BooleanOp::Cut).expect("the groove is cut");
     part
 }
 
@@ -540,7 +570,7 @@ fn rounding_an_arc_of_an_ellipse_runs_a_pipe_cut_by_the_end_faces_within_toleran
     });
     assert_eq!(edge.len(), 1);
     let (round, _) =
-        edit_fork(&part, |target| golf_ops::fillet(target, &edge, 1.)).expect("the edge rounds");
+        edit_fork(&part, |target| crate::fillet(target, &edge, 1.)).expect("the edge rounds");
     assert_eq!(round.validate(), Vec::<Issue>::new());
     mesh_closed(&round);
     assert!(volume(&round) < volume(&part));
@@ -578,12 +608,12 @@ fn rounding_an_arc_of_an_ellipse_runs_a_pipe_cut_by_the_end_faces_within_toleran
 /// Two cylinders 10 high, of radii 4 about z and 3 about x = 5, fused: their walls meet at right
 /// angles along two upright lines.
 fn two_cylinders() -> Part {
-    let mut part = golf_ops::cylinder(4., 10.).expect("a cylinder").0;
-    let other = common::placed(
-        &golf_ops::cylinder(3., 10.).expect("a cylinder").0,
+    let mut part = crate::cylinder(4., 10.).expect("a cylinder").0;
+    let other = placed(
+        &crate::cylinder(3., 10.).expect("a cylinder").0,
         &Isometry3::from_translation(Vector3::new(5., 0., 0.)),
     );
-    golf_ops::boolean(&mut part, &other, BooleanOp::Fuse).expect("the cylinders fuse");
+    crate::boolean(&mut part, &other, BooleanOp::Fuse).expect("the cylinders fuse");
     part
 }
 
@@ -598,7 +628,7 @@ fn rounding_where_two_cylinders_meet_at_right_angles_adds_a_cylinder_between_the
     assert_eq!(edge.len(), 1);
     let r = 1.;
     let (round, _) =
-        edit_fork(&part, |target| golf_ops::fillet(target, &edge, r)).expect("the edge rounds");
+        edit_fork(&part, |target| crate::fillet(target, &edge, r)).expect("the edge rounds");
     // The ball is 5 from the first axis and 4 from the second.
     let (a, b, d) = (4., 3., 5.);
     let x = ((a + r) * (a + r) - (b + r) * (b + r) + d * d) / (2. * d);
@@ -618,17 +648,15 @@ fn rounding_where_two_cylinders_meet_at_right_angles_adds_a_cylinder_between_the
 
 #[test]
 fn a_box_edge_through_the_general_step_is_the_same_as_through_the_planes_step() {
-    let part = golf_ops::cuboid(10., 10., 10.).expect("the box is valid").0;
+    let part = crate::cuboid(10., 10., 10.).expect("the box is valid").0;
     let edge = edges(&part, |a, b| {
         a.x == 0. && b.x == 0. && a.y == 0. && b.y == 0.
     });
     assert_eq!(edge.len(), 1);
     let (old, _) =
-        edit_fork(&part, |target| golf_ops::fillet(target, &edge, 2.)).expect("the edge rounds");
-    let (new, _) = edit_fork(&part, |target| {
-        golf_ops::fillet_by_general_step(target, &edge, 2.)
-    })
-    .expect("the edge rounds through the general step");
+        edit_fork(&part, |target| crate::fillet(target, &edge, 2.)).expect("the edge rounds");
+    let (new, _) = edit_fork(&part, |target| fillet_by_general_step(target, &edge, 2.))
+        .expect("the edge rounds through the general step");
     check(&new, 1000. - 10. * (4. - PI), 7, 15);
     assert_eq!(kinds(&new), kinds(&old));
     same_vertices(&old, &new);
@@ -636,14 +664,12 @@ fn a_box_edge_through_the_general_step_is_the_same_as_through_the_planes_step() 
 
 /// A plate 40 × 30 × 10 with a hole of radius 6 through its middle.
 fn plate_with_hole() -> Part {
-    let mut plate = golf_ops::cuboid(40., 30., 10.)
-        .expect("the plate is valid")
-        .0;
-    let pin = common::placed(
-        &golf_ops::cylinder(6., 20.).expect("the pin is valid").0,
+    let mut plate = crate::cuboid(40., 30., 10.).expect("the plate is valid").0;
+    let pin = placed(
+        &crate::cylinder(6., 20.).expect("the pin is valid").0,
         &Isometry3::from_translation(Vector3::new(20., 15., -5.)),
     );
-    golf_ops::boolean(&mut plate, &pin, BooleanOp::Cut).expect("the hole is cut");
+    crate::boolean(&mut plate, &pin, BooleanOp::Cut).expect("the hole is cut");
     plate
 }
 
@@ -653,11 +679,9 @@ fn a_hole_rim_through_the_general_step_is_the_same_as_through_the_circles_step()
     let rim = edges(&part, |a, b| a == b && a.z == 10.);
     assert_eq!(rim.len(), 1);
     let (old, _) =
-        edit_fork(&part, |target| golf_ops::fillet(target, &rim, 1.5)).expect("the rim rounds");
-    let (new, _) = edit_fork(&part, |target| {
-        golf_ops::fillet_by_general_step(target, &rim, 1.5)
-    })
-    .expect("the rim rounds through the general step");
+        edit_fork(&part, |target| crate::fillet(target, &rim, 1.5)).expect("the rim rounds");
+    let (new, _) = edit_fork(&part, |target| fillet_by_general_step(target, &rim, 1.5))
+        .expect("the rim rounds through the general step");
     assert_eq!(new.validate(), Vec::<Issue>::new());
     assert_eq!(kinds(&new), kinds(&old));
     let (v_old, v_new) = (volume(&old), volume(&new));
@@ -669,12 +693,12 @@ fn a_hole_rim_through_the_general_step_is_the_same_as_through_the_circles_step()
 /// from z by a run of 1 to a rise of 2: its top is that plane, its rim one closed edge, an ellipse.
 fn cut_cylinder() -> Part {
     let n = Vector3::new(-1., 0., 2.).normalize();
-    let mut cylinder = golf_ops::cylinder(5., 40.).expect("a cylinder").0;
+    let mut cylinder = crate::cylinder(5., 40.).expect("a cylinder").0;
     let turn = Rotation3::from_rotation_y(n.x.atan2(n.z));
     let at = Isometry3::from_parts(n * 20., turn)
         * Isometry3::from_translation(Vector3::new(-50., -50., 0.));
-    let block = common::placed(&golf_ops::cuboid(100., 100., 40.).expect("a box").0, &at);
-    golf_ops::boolean(&mut cylinder, &block, BooleanOp::Cut).expect("the box cuts the cylinder");
+    let block = placed(&crate::cuboid(100., 100., 40.).expect("a box").0, &at);
+    crate::boolean(&mut cylinder, &block, BooleanOp::Cut).expect("the box cuts the cylinder");
     cylinder
 }
 
@@ -685,7 +709,7 @@ fn rounding_an_aslant_rim_runs_a_pipe_round_it() {
     let rim = edges(&part, |a, b| a == b && (a.dot(n) - 20.).abs() <= PICK);
     assert_eq!(rim.len(), 1);
     let (round, _) =
-        edit_fork(&part, |target| golf_ops::fillet(target, &rim, 1.)).expect("the rim rounds");
+        edit_fork(&part, |target| crate::fillet(target, &rim, 1.)).expect("the rim rounds");
     assert_eq!(round.validate(), Vec::<Issue>::new());
     mesh_closed(&round);
     assert!(volume(&round) < volume(&part));
@@ -698,9 +722,9 @@ fn rounding_an_aslant_rim_runs_a_pipe_round_it() {
 /// A ball of radius 5 about the origin fused with a cylinder of radius 3 up z from 0 to 8: they
 /// meet in a circle of radius 3 at z = 4.
 fn ball_and_pin() -> Part {
-    let mut part = golf_ops::sphere(5.).expect("a ball").0;
-    let pin = golf_ops::cylinder(3., 8.).expect("a cylinder").0;
-    golf_ops::boolean(&mut part, &pin, BooleanOp::Fuse).expect("the pin fuses");
+    let mut part = crate::sphere(5.).expect("a ball").0;
+    let pin = crate::cylinder(3., 8.).expect("a cylinder").0;
+    crate::boolean(&mut part, &pin, BooleanOp::Fuse).expect("the pin fuses");
     part
 }
 
@@ -711,7 +735,7 @@ fn rounding_where_a_ball_meets_a_pin_about_its_axis_turns_the_ball_round_the_axi
     assert_eq!(ring.len(), 1);
     let r = 1.;
     let (round, _) =
-        edit_fork(&part, |target| golf_ops::fillet(target, &ring, r)).expect("the ring rounds");
+        edit_fork(&part, |target| crate::fillet(target, &ring, r)).expect("the ring rounds");
     // In the half plane through the axis, the ball's centre is 4 from the axis and 6 from the
     // origin; by Pappus, the region it adds turns through 2π times its moment about the axis.
     let centre = Point2::new(4., 20_f64.sqrt());
@@ -730,7 +754,7 @@ fn rounding_where_a_ball_meets_a_pin_about_its_axis_turns_the_ball_round_the_axi
 /// face, so that the face uses the whole patch.
 fn box_with_a_patch_top() -> Part {
     with_a_patch_top(
-        golf_ops::cuboid(10., 10., 10.).expect("the box is valid").0,
+        crate::cuboid(10., 10., 10.).expect("the box is valid").0,
         10.,
         [0., 10.],
     )
@@ -795,21 +819,21 @@ fn rounding_a_box_edge_beside_a_flat_patch_carries_the_patch_on_past_its_ends() 
     });
     assert_eq!(edge.len(), 1);
     let (round, _) =
-        edit_fork(&part, |target| golf_ops::fillet(target, &edge, 2.)).expect("the edge rounds");
+        edit_fork(&part, |target| crate::fillet(target, &edge, 2.)).expect("the edge rounds");
     check(&round, 1000. - 10. * (4. - PI), 7, 15);
 }
 
 #[test]
 fn rounding_a_cylinders_rim_beside_a_flat_patch_is_the_circles_round_within_its_tolerance() {
-    let cylinder = golf_ops::cylinder(5., 10.).expect("a cylinder").0;
+    let cylinder = crate::cylinder(5., 10.).expect("a cylinder").0;
     let part = with_a_patch_top(cylinder.fork().expect("a fork").0, 10., [-6., 6.]);
     assert_eq!(part.validate(), Vec::<Issue>::new());
     let rim = |part: &Part| edges(part, |a, b| a == b && a.z == 10.);
     let (old, _) = edit_fork(&cylinder, |target| {
-        golf_ops::fillet(target, &rim(&cylinder), 1.)
+        crate::fillet(target, &rim(&cylinder), 1.)
     })
     .expect("the plane's rim rounds");
-    let (new, _) = edit_fork(&part, |target| golf_ops::fillet(target, &rim(&part), 1.))
+    let (new, _) = edit_fork(&part, |target| crate::fillet(target, &rim(&part), 1.))
         .expect("the patch's rim rounds");
     assert_eq!(new.validate(), Vec::<Issue>::new());
     mesh_closed(&new);
@@ -829,12 +853,12 @@ fn rounding_a_cylinders_rim_beside_a_flat_patch_is_the_circles_round_within_its_
 
 /// A 10 box less what is above the plane through (0, 0, 10) that rises 1 along y for 4 along x.
 fn slanted_box() -> Part {
-    let mut part = golf_ops::cuboid(10., 10., 10.).expect("the box is valid").0;
+    let mut part = crate::cuboid(10., 10., 10.).expect("the box is valid").0;
     let turn = Rotation3::from_rotation_y(-(1_f64 / 4.).atan());
     let at = Isometry3::from_parts(Vector3::new(0., 0., 10.), turn)
         * Isometry3::from_translation(Vector3::new(-20., -20., 0.));
-    let block = common::placed(&golf_ops::cuboid(60., 60., 20.).expect("a box").0, &at);
-    golf_ops::boolean(&mut part, &block, BooleanOp::Cut).expect("the slant is cut");
+    let block = placed(&crate::cuboid(60., 60., 20.).expect("a box").0, &at);
+    crate::boolean(&mut part, &block, BooleanOp::Cut).expect("the slant is cut");
     part
 }
 
@@ -846,11 +870,9 @@ fn an_edge_ending_on_a_slanted_face_through_the_general_step_is_as_through_the_p
     });
     assert_eq!(edge.len(), 1);
     let (old, _) =
-        edit_fork(&part, |target| golf_ops::fillet(target, &edge, 1.5)).expect("the edge rounds");
-    let (new, _) = edit_fork(&part, |target| {
-        golf_ops::fillet_by_general_step(target, &edge, 1.5)
-    })
-    .expect("the edge rounds through the general step");
+        edit_fork(&part, |target| crate::fillet(target, &edge, 1.5)).expect("the edge rounds");
+    let (new, _) = edit_fork(&part, |target| fillet_by_general_step(target, &edge, 1.5))
+        .expect("the edge rounds through the general step");
     assert_eq!(new.validate(), Vec::<Issue>::new());
     assert_eq!(kinds(&new), kinds(&old));
     same_vertices(&old, &new);
@@ -861,22 +883,20 @@ fn an_edge_ending_on_a_slanted_face_through_the_general_step_is_as_through_the_p
 
 #[test]
 fn an_inner_edge_through_the_general_step_is_as_through_the_planes_step() {
-    let mut part = golf_ops::cuboid(10., 10., 10.).expect("the box is valid").0;
-    let notch = common::placed(
-        &golf_ops::cuboid(6., 6., 12.).expect("a box").0,
+    let mut part = crate::cuboid(10., 10., 10.).expect("the box is valid").0;
+    let notch = placed(
+        &crate::cuboid(6., 6., 12.).expect("a box").0,
         &Isometry3::from_translation(Vector3::new(4., 4., -1.)),
     );
-    golf_ops::boolean(&mut part, &notch, BooleanOp::Cut).expect("the notch is cut");
+    crate::boolean(&mut part, &notch, BooleanOp::Cut).expect("the notch is cut");
     let inner = edges(&part, |a, b| {
         a.x == 4. && b.x == 4. && a.y == 4. && b.y == 4.
     });
     assert_eq!(inner.len(), 1);
     let (old, _) =
-        edit_fork(&part, |target| golf_ops::fillet(target, &inner, 2.)).expect("the edge rounds");
-    let (new, _) = edit_fork(&part, |target| {
-        golf_ops::fillet_by_general_step(target, &inner, 2.)
-    })
-    .expect("the edge rounds through the general step");
+        edit_fork(&part, |target| crate::fillet(target, &inner, 2.)).expect("the edge rounds");
+    let (new, _) = edit_fork(&part, |target| fillet_by_general_step(target, &inner, 2.))
+        .expect("the edge rounds through the general step");
     check(&new, 1000. - 360. + 10. * (4. - PI), 9, 21);
     assert_eq!(kinds(&new), kinds(&old));
     same_vertices(&old, &new);
@@ -889,7 +909,7 @@ fn rounds_too_large_for_a_face_or_reaching_past_it_are_refused() {
     let n = Vector3::new(-1., 0., 2.).normalize();
     let rim = edges(&part, |a, b| a == b && (a.dot(n) - 20.).abs() <= PICK);
     assert_eq!(
-        edit_fork(&part, |target| golf_ops::fillet(target, &rim, 6.)).err(),
+        edit_fork(&part, |target| crate::fillet(target, &rim, 6.)).err(),
         Some(OpError::Invalid(
             "a fillet's ball is too large for a face's curvature"
         ))
@@ -902,7 +922,7 @@ fn rounds_too_large_for_a_face_or_reaching_past_it_are_refused() {
             .all(|p| (p.y - 2.).abs() <= PICK && (p.z - 10.).abs() <= PICK)
     });
     assert_eq!(
-        edit_fork(&part, |target| golf_ops::fillet(target, &edge, 3.)).err(),
+        edit_fork(&part, |target| crate::fillet(target, &edge, 3.)).err(),
         Some(OpError::Unsupported(
             "a blend reaching another feature of the face"
         ))
@@ -913,12 +933,12 @@ fn rounds_too_large_for_a_face_or_reaching_past_it_are_refused() {
 /// top meets the two long sides along lines and the half cylinder along a half circle, which meet
 /// the lines tangentially.
 fn d_shape() -> Part {
-    let mut part = golf_ops::cuboid(20., 10., 10.).expect("the box is valid").0;
-    let end = common::placed(
-        &golf_ops::cylinder(5., 10.).expect("a cylinder").0,
+    let mut part = crate::cuboid(20., 10., 10.).expect("the box is valid").0;
+    let end = placed(
+        &crate::cylinder(5., 10.).expect("a cylinder").0,
         &Isometry3::from_translation(Vector3::new(20., 5., 0.)),
     );
-    golf_ops::boolean(&mut part, &end, BooleanOp::Fuse).expect("the end fuses");
+    crate::boolean(&mut part, &end, BooleanOp::Fuse).expect("the end fuses");
     part
 }
 
@@ -944,11 +964,9 @@ fn a_chain_of_lines_and_an_arc_through_the_general_step_is_as_through_the_chains
     let chain = d_chain(&part, 10.);
     let r = 1.;
     let (old, _) =
-        edit_fork(&part, |target| golf_ops::fillet(target, &chain, r)).expect("the chain rounds");
-    let (new, _) = edit_fork(&part, |target| {
-        golf_ops::fillet_by_general_step(target, &chain, r)
-    })
-    .expect("the chain rounds through the general step");
+        edit_fork(&part, |target| crate::fillet(target, &chain, r)).expect("the chain rounds");
+    let (new, _) = edit_fork(&part, |target| fillet_by_general_step(target, &chain, r))
+        .expect("the chain rounds through the general step");
     // Each straight side loses the section along its length; the half circle loses it turned
     // half way about the axis, its centroid inside the radius of 5 (Pappus).
     let (area, centroid) = corner_region();
@@ -969,10 +987,10 @@ fn a_chain_of_lines_and_an_arc_through_the_general_step_is_as_through_the_chains
 
 /// A box 20 × 10 × 10 with its upright edges rounded to a radius of 3.
 fn rounded_box() -> Part {
-    let part = golf_ops::cuboid(20., 10., 10.).expect("the box is valid").0;
+    let part = crate::cuboid(20., 10., 10.).expect("the box is valid").0;
     let upright = edges(&part, |a, b| a.x == b.x && a.y == b.y);
     assert_eq!(upright.len(), 4);
-    edit_fork(&part, |target| golf_ops::fillet(target, &upright, 3.))
+    edit_fork(&part, |target| crate::fillet(target, &upright, 3.))
         .expect("the upright edges round")
         .0
 }
@@ -993,11 +1011,9 @@ fn a_closed_chain_round_a_rounded_box_top_through_the_general_step_is_as_through
     });
     assert_eq!(top.len(), 8);
     let (old, _) =
-        edit_fork(&part, |target| golf_ops::fillet(target, &top, 1.)).expect("the top rounds");
-    let (new, _) = edit_fork(&part, |target| {
-        golf_ops::fillet_by_general_step(target, &top, 1.)
-    })
-    .expect("the top rounds through the general step");
+        edit_fork(&part, |target| crate::fillet(target, &top, 1.)).expect("the top rounds");
+    let (new, _) = edit_fork(&part, |target| fillet_by_general_step(target, &top, 1.))
+        .expect("the top rounds through the general step");
     check(&new, rounded_box_rounded(1.), 18, 40);
     assert_eq!(kinds(&new), kinds(&old));
     same_vertices(&old, &new);
@@ -1012,7 +1028,7 @@ fn a_closed_chain_round_a_rounded_box_top_that_is_a_patch_rounds_through_fillet(
     });
     assert_eq!(top.len(), 8);
     let (round, _) =
-        edit_fork(&part, |target| golf_ops::fillet(target, &top, 1.)).expect("the top rounds");
+        edit_fork(&part, |target| crate::fillet(target, &top, 1.)).expect("the top rounds");
     check(&round, rounded_box_rounded(1.), 18, 40);
 }
 
@@ -1023,8 +1039,8 @@ fn sloping_d() -> Part {
     let turn = Rotation3::from_rotation_y(-(1_f64 / 40.).atan());
     let at = Isometry3::from_parts(Vector3::new(0., 0., 9.), turn)
         * Isometry3::from_translation(Vector3::new(-20., -20., 0.));
-    let block = common::placed(&golf_ops::cuboid(80., 60., 20.).expect("a box").0, &at);
-    golf_ops::boolean(&mut part, &block, BooleanOp::Cut).expect("the slope is cut");
+    let block = placed(&crate::cuboid(80., 60., 20.).expect("a box").0, &at);
+    crate::boolean(&mut part, &block, BooleanOp::Cut).expect("the slope is cut");
     part
 }
 
@@ -1037,7 +1053,7 @@ fn a_chain_of_a_line_and_an_ellipse_runs_a_cylinder_and_a_pipe_joined_where_they
     });
     assert_eq!(chain.len(), 3);
     let (round, _) =
-        edit_fork(&part, |target| golf_ops::fillet(target, &chain, 1.)).expect("the chain rounds");
+        edit_fork(&part, |target| crate::fillet(target, &chain, 1.)).expect("the chain rounds");
     assert_eq!(round.validate(), Vec::<Issue>::new());
     mesh_closed(&round);
     assert!(volume(&round) < volume(&part));
@@ -1165,9 +1181,9 @@ fn a_rim_split_in_two_rounds_as_the_whole_rim_does() {
     let chain = rim(&halves);
     assert_eq!(chain.len(), 2);
     let (old, _) =
-        edit_fork(&part, |target| golf_ops::fillet(target, &whole, 1.5)).expect("the rim rounds");
-    let (new, _) = edit_fork(&halves, |target| golf_ops::fillet(target, &chain, 1.5))
-        .expect("the halves round");
+        edit_fork(&part, |target| crate::fillet(target, &whole, 1.5)).expect("the rim rounds");
+    let (new, _) =
+        edit_fork(&halves, |target| crate::fillet(target, &chain, 1.5)).expect("the halves round");
     assert_eq!(new.validate(), Vec::<Issue>::new());
     mesh_closed(&new);
     let (v_old, v_new) = (volume(&old), volume(&new));
@@ -1192,9 +1208,9 @@ fn an_aslant_rim_split_where_its_spine_does_not_close_rounds_as_the_whole_rim_do
     let chain = edges(&pieces, |a, b| a != b && on_top(a) && on_top(b));
     assert_eq!(chain.len(), 2);
     let (old, _) =
-        edit_fork(&part, |target| golf_ops::fillet(target, &whole, 1.)).expect("the rim rounds");
-    let (new, _) = edit_fork(&pieces, |target| golf_ops::fillet(target, &chain, 1.))
-        .expect("the pieces round");
+        edit_fork(&part, |target| crate::fillet(target, &whole, 1.)).expect("the rim rounds");
+    let (new, _) =
+        edit_fork(&pieces, |target| crate::fillet(target, &chain, 1.)).expect("the pieces round");
     assert_eq!(new.validate(), Vec::<Issue>::new());
     mesh_closed(&new);
     let tolerance = new
@@ -1312,10 +1328,10 @@ fn rounded_on(
     assert_eq!(replaced.validate(), Vec::<Issue>::new());
     let rims = |part: &Part| edges(part, |a, b| a == b && rim(a));
     assert_eq!(rims(part).len(), 1);
-    let (old, _) = edit_fork(part, |target| golf_ops::fillet(target, &rims(part), 1.))
-        .expect("the rim rounds");
+    let (old, _) =
+        edit_fork(part, |target| crate::fillet(target, &rims(part), 1.)).expect("the rim rounds");
     let (new, _) = edit_fork(&replaced, |target| {
-        golf_ops::fillet(target, &rims(&replaced), 1.)
+        crate::fillet(target, &rims(&replaced), 1.)
     })
     .expect("the rim beside the other surface rounds");
     assert_eq!(new.validate(), Vec::<Issue>::new());
@@ -1352,7 +1368,7 @@ fn rational_sector() -> Part {
     let region = golf_sketch::regions(&golf_sketch::wires(&sketch, 1e-9).expect("valid curves"))
         .pop()
         .expect("the curves bound a region");
-    let part = golf_ops::extrude(&region, &Isometry3::IDENTITY, 10.)
+    let part = crate::extrude(&region, &Isometry3::IDENTITY, 10.)
         .expect("it extrudes")
         .0;
     let wall = face_of(&part, |s| {
@@ -1398,7 +1414,7 @@ fn rounding_beside_a_rational_patch_carries_it_on_with_positive_weights() {
     assert_eq!(rim.len(), 1);
     let r = 2.;
     let (round, _) =
-        edit_fork(&part, |target| golf_ops::fillet(target, &rim, r)).expect("the rim rounds");
+        edit_fork(&part, |target| crate::fillet(target, &rim, r)).expect("the rim rounds");
     // The round's section turned through 150° about the axis, by Pappus.
     let turn = 150_f64.to_radians();
     let (area, centroid) = corner_region();
@@ -1430,7 +1446,7 @@ fn aslant_sector() -> Part {
     let region = golf_sketch::regions(&golf_sketch::wires(&sketch, 1e-9).expect("valid curves"))
         .pop()
         .expect("the curves bound a region");
-    golf_ops::extrude(&region, &Isometry3::IDENTITY, 10.)
+    crate::extrude(&region, &Isometry3::IDENTITY, 10.)
         .expect("it extrudes")
         .0
 }
@@ -1444,7 +1460,7 @@ fn an_arc_ending_on_planes_aslant_to_it_rounds_through_the_general_step() {
     assert_eq!(rim.len(), 1);
     let (radius, r) = (10., 2.);
     let (round, _) =
-        edit_fork(&part, |target| golf_ops::fillet(target, &rim, r)).expect("the rim rounds");
+        edit_fork(&part, |target| crate::fillet(target, &rim, r)).expect("the rim rounds");
     // The round takes off its section at each distance ρ from the axis, `h(ρ)` deep, through the
     // angle the sides leave there, which they cross aslant; ρ = 8 + 2 sin φ smooths `h`.
     let side = |rho: f64| {
@@ -1489,8 +1505,8 @@ fn an_arc_ending_on_planes_aslant_to_it_rounds_through_the_general_step() {
 /// A 10 box less what is past the planes x + y/2 = 10 and x - z/2 = 5, which meet along a line
 /// through (10, 0, 10), so that the top's edge along x at y = 0 ends at a vertex of four edges.
 fn box_with_a_crease_at_its_end() -> Part {
-    let mut part = golf_ops::cuboid(10., 10., 10.).expect("the box is valid").0;
-    let block = golf_ops::cuboid(100., 100., 100.).expect("a block").0;
+    let mut part = crate::cuboid(10., 10., 10.).expect("the box is valid").0;
+    let block = crate::cuboid(100., 100., 100.).expect("a block").0;
     // Each block's face x = 0 on the plane through `on` with normal `normal`, the block beyond.
     for (on, rotation) in [
         (
@@ -1503,7 +1519,7 @@ fn box_with_a_crease_at_its_end() -> Part {
         ),
     ] {
         let at = Isometry3::from_parts(on - rotation * Vector3::new(0., 50., 50.), rotation);
-        golf_ops::boolean(&mut part, &common::placed(&block, &at), BooleanOp::Cut)
+        crate::boolean(&mut part, &placed(&block, &at), BooleanOp::Cut)
             .expect("the block is cut off");
     }
     part
@@ -1527,7 +1543,7 @@ fn a_round_ending_at_a_vertex_of_four_edges_is_cut_by_both_faces_beyond_it() {
     assert_eq!(edge.len(), 1);
     let r = 1.;
     let (round, _) =
-        edit_fork(&part, |target| golf_ops::fillet(target, &edge, r)).expect("the edge rounds");
+        edit_fork(&part, |target| crate::fillet(target, &edge, r)).expect("the edge rounds");
     // The round takes off its section, the corner square less the quarter disc about (y, z) =
     // (1, 9), along x from 0 to the nearer of the two planes, in polar coordinates about that
     // centre on each side of the diagonal where the planes cross it.
@@ -1560,7 +1576,7 @@ fn a_round_ending_at_a_vertex_of_four_edges_is_cut_by_both_faces_beyond_it() {
 
 /// The bottom and front faces of a 10 cube, sewn into one sheet that meets along the x axis.
 fn bottom_and_front() -> Part {
-    let (cube, _) = golf_ops::cuboid(10., 10., 10.).expect("a cube");
+    let (cube, _) = crate::cuboid(10., 10., 10.).expect("a cube");
     let kept = cube
         .faces()
         .filter(|(f, _)| {
@@ -1571,7 +1587,7 @@ fn bottom_and_front() -> Part {
         })
         .map(|(f, _)| (&cube, f))
         .collect::<Vec<_>>();
-    golf_ops::sew(&kept, 1e-9).expect("the faces join").0
+    crate::sew(&kept, 1e-9).expect("the faces join").0
 }
 
 #[test]
@@ -1584,11 +1600,9 @@ fn rounding_an_edge_of_a_sheet_ends_the_round_where_the_sheet_ends() {
     assert_eq!(crease.len(), 1);
     let r = 1.;
     let (round, _) =
-        edit_fork(&part, |target| golf_ops::fillet(target, &crease, r)).expect("the crease rounds");
-    let (general, _) = edit_fork(&part, |target| {
-        golf_ops::fillet_by_general_step(target, &crease, r)
-    })
-    .expect("the sheet's crease rounds through the general step");
+        edit_fork(&part, |target| crate::fillet(target, &crease, r)).expect("the crease rounds");
+    let (general, _) = edit_fork(&part, |target| fillet_by_general_step(target, &crease, r))
+        .expect("the sheet's crease rounds through the general step");
     same_vertices(&round, &general);
     assert_eq!(general.validate(), Vec::<Issue>::new());
     assert_eq!((general.sheets().count(), general.bodies().count()), (1, 0));
@@ -1622,7 +1636,7 @@ fn ell_prism() -> Part {
     let region = golf_sketch::regions(&golf_sketch::wires(&sketch, 1e-9).expect("valid curves"))
         .pop()
         .expect("the sides bound a region");
-    golf_ops::extrude(&region, &Isometry3::IDENTITY, 10.)
+    crate::extrude(&region, &Isometry3::IDENTITY, 10.)
         .expect("it extrudes")
         .0
 }
@@ -1638,7 +1652,7 @@ fn a_concave_edge_and_the_convex_edges_meeting_it_round_the_concave_edge_first()
     assert_eq!(chosen.len(), 3);
     let r = 1.;
     let (round, _) =
-        edit_fork(&part, |target| golf_ops::fillet(target, &chosen, r)).expect("the edges round");
+        edit_fork(&part, |target| crate::fillet(target, &chosen, r)).expect("the edges round");
     // The concave edge's round adds its section along the height; the convex rounds then take
     // theirs off along the top's sides, 5 - r long each, and round the concave round's arc,
     // turned through a quarter about its axis, 2r from it less the section's centroid.
@@ -1668,7 +1682,7 @@ fn a_round_of_an_arc_running_on_smoothly_into_lines_ends_on_flat_ends_square_to_
     assert_eq!(arc.len(), 1);
     let r = 1.;
     let (round, _) =
-        edit_fork(&part, |target| golf_ops::fillet(target, &arc, r)).expect("the arc rounds");
+        edit_fork(&part, |target| crate::fillet(target, &arc, r)).expect("the arc rounds");
     // The flat ends lie on the planes through the corner's axis, so the round takes off its
     // section turned through a quarter about the axis, 3 less the centroid's distance from it.
     let (area, centroid) = corner_region();
@@ -1705,7 +1719,7 @@ fn a_round_of_a_line_running_on_smoothly_into_arcs_leaves_through_the_corners() 
     assert_eq!(line.len(), 1);
     let r = 1.;
     let (round, _) =
-        edit_fork(&part, |target| golf_ops::fillet(target, &line, r)).expect("the line rounds");
+        edit_fork(&part, |target| crate::fillet(target, &line, r)).expect("the line rounds");
     // Each point of the section, the corner square less the quarter disc about (y, z) = (1, 9),
     // is taken off along x out to where it leaves the corners' cylinders of radius 3 about
     // (3, 3) and (17, 3): 14 plus twice the square root of 9 less its distance from y = 3 squared.
@@ -1902,99 +1916,6 @@ fn an_aslant_rim_beside_an_offset_top_rounds_as_beside_the_plane() {
     );
 }
 
-/// A cylinder of radius 7.9375 and height 4 whose wall has a seam edge, as many files give one.
-const SEAMED_CYLINDER: &str = "ISO-10303-21;
-HEADER;FILE_DESCRIPTION((''),'2;1');FILE_NAME('','',(''),(''),'','','');FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));ENDSEC;
-DATA;
-#1=CARTESIAN_POINT('',(0.,0.,0.));
-#2=CARTESIAN_POINT('',(0.,0.,4.));
-#3=CARTESIAN_POINT('',(-7.9375,0.,0.));
-#4=CARTESIAN_POINT('',(-7.9375,0.,4.));
-#5=DIRECTION('',(0.,0.,1.));
-#6=DIRECTION('',(1.,0.,0.));
-#8=AXIS2_PLACEMENT_3D('',#1,#5,#6);
-#9=AXIS2_PLACEMENT_3D('',#2,#5,#6);
-#10=CYLINDRICAL_SURFACE('',#8,7.9375);
-#11=PLANE('',#8);
-#12=PLANE('',#9);
-#13=CIRCLE('',#8,7.9375);
-#14=CIRCLE('',#9,7.9375);
-#15=VECTOR('',#5,1.);
-#16=LINE('',#3,#15);
-#20=VERTEX_POINT('',#3);
-#21=VERTEX_POINT('',#4);
-#30=EDGE_CURVE('',#20,#20,#13,.T.);
-#31=EDGE_CURVE('',#21,#21,#14,.T.);
-#32=EDGE_CURVE('',#20,#21,#16,.T.);
-#40=ORIENTED_EDGE('',*,*,#30,.T.);
-#41=ORIENTED_EDGE('',*,*,#32,.T.);
-#42=ORIENTED_EDGE('',*,*,#31,.F.);
-#43=ORIENTED_EDGE('',*,*,#32,.F.);
-#44=ORIENTED_EDGE('',*,*,#30,.F.);
-#45=ORIENTED_EDGE('',*,*,#31,.T.);
-#50=EDGE_LOOP('',(#40,#41,#42,#43));
-#51=FACE_OUTER_BOUND('',#50,.T.);
-#52=ADVANCED_FACE('',(#51),#10,.T.);
-#53=EDGE_LOOP('',(#44));
-#54=FACE_OUTER_BOUND('',#53,.T.);
-#55=ADVANCED_FACE('',(#54),#11,.F.);
-#56=EDGE_LOOP('',(#45));
-#57=FACE_OUTER_BOUND('',#56,.T.);
-#58=ADVANCED_FACE('',(#57),#12,.T.);
-#60=CLOSED_SHELL('',(#52,#55,#58));
-#61=MANIFOLD_SOLID_BREP('',#60);
-#62=AXIS2_PLACEMENT_3D('',#1,$,$);
-#63=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
-#64=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#63))REPRESENTATION_CONTEXT('',''));
-#65=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#62,#61),#64);
-ENDSEC;
-END-ISO-10303-21;";
-
-/// [`SEAMED_CYLINDER`] as golf reads it.
-fn seamed_cylinder() -> Part {
-    let read = golf_step_io::read(SEAMED_CYLINDER.as_bytes(), &Default::default())
-        .expect("the file reads");
-    let (_, entry) = read.assembly.parts().next().expect("one part");
-    entry.fork().expect("an independent part").0
-}
-
-/// The volume of [`SEAMED_CYLINDER`] with `rims` of its rims rounded to radius `r`: each round
-/// takes off its section turned about the axis, by Pappus.
-fn seamed_cylinder_rounded(rims: f64, r: f64) -> f64 {
-    let radius = 7.9375;
-    let (area, centroid) = corner_region();
-    PI * radius * radius * 4. - rims * area * r * r * 2. * PI * (radius - centroid * r)
-}
-
-#[test]
-fn a_rim_whose_vertex_has_a_seam_on_it_rounds_and_the_seam_runs_to_the_round() {
-    let part = seamed_cylinder();
-    let top = edges(&part, |a, b| a == b && a.z > 2.);
-    assert_eq!(top.len(), 1);
-    let (round, _) =
-        edit_fork(&part, |target| golf_ops::fillet(target, &top, 1.)).expect("the rim rounds");
-    // The seam runs from the bottom rim to where the round touches the wall.
-    check(&round, seamed_cylinder_rounded(1., 1.), 4, 4);
-    has_vertex(&round, Point3::new(-7.9375, 0., 3.));
-}
-
-#[test]
-fn every_edge_of_a_cylinder_with_a_seam_rounds_its_rims_and_leaves_its_seam() {
-    let part = seamed_cylinder();
-    let all = part.edges().map(|(e, _)| e).collect::<Vec<_>>();
-    assert_eq!(all.len(), 3);
-    let (round, _) =
-        edit_fork(&part, |target| golf_ops::fillet(target, &all, 1.)).expect("the rims round");
-    check(&round, seamed_cylinder_rounded(2., 1.), 5, 5);
-    has_vertex(&round, Point3::new(-7.9375, 0., 1.));
-    has_vertex(&round, Point3::new(-7.9375, 0., 3.));
-    let seam = edges(&part, |a, b| a != b);
-    assert_eq!(
-        edit_fork(&part, |target| golf_ops::fillet(target, &seam, 1.)).err(),
-        Some(OpError::Invalid("no edges to blend"))
-    );
-}
-
 #[test]
 fn a_round_whose_top_runs_on_onto_one_plane_ends_on_a_flat_end() {
     // The box's front top edge, from x = 0 to 20: past x = 20 the front runs on smoothly into the
@@ -2006,7 +1927,7 @@ fn a_round_whose_top_runs_on_onto_one_plane_ends_on_a_flat_end() {
     });
     assert_eq!(side.len(), 1);
     let (round, _) =
-        edit_fork(&part, |target| golf_ops::fillet(target, &side, 1.)).expect("the side rounds");
+        edit_fork(&part, |target| crate::fillet(target, &side, 1.)).expect("the side rounds");
     let (area, _) = corner_region();
     let removed = area * 20.;
     let expected = volume(&part) - removed;
@@ -2023,22 +1944,19 @@ fn a_round_whose_top_runs_on_onto_one_plane_ends_on_a_flat_end() {
 fn a_round_whose_end_face_it_does_not_reach_is_refused() {
     // The front ends at x = 5 on a face turned 3° from it: the ball touching the top would cross
     // that face about 19 radii further on.
-    let mut part = golf_ops::cuboid(10., 10., 10.).expect("the box is valid").0;
+    let mut part = crate::cuboid(10., 10., 10.).expect("the box is valid").0;
     let at = Isometry3::from_parts(
         Vector3::new(5., 0., -5.),
         Rotation3::from_rotation_z(3_f64.to_radians()),
     ) * Isometry3::from_translation(Vector3::new(-20., -40., 0.));
-    let wedge = common::placed(&golf_ops::cuboid(40., 40., 40.).expect("a box").0, &at);
-    golf_ops::boolean(&mut part, &wedge, BooleanOp::Cut).expect("the wedge is cut");
+    let wedge = placed(&crate::cuboid(40., 40., 40.).expect("a box").0, &at);
+    crate::boolean(&mut part, &wedge, BooleanOp::Cut).expect("the wedge is cut");
     let edge = edges(&part, |a, b| {
         a.z == 10. && b.z == 10. && a.y == 0. && b.y == 0.
     });
     assert_eq!(edge.len(), 1);
     assert_eq!(
-        edit_fork(&part, |target| golf_ops::fillet_by_general_step(
-            target, &edge, 1.
-        ))
-        .err(),
+        edit_fork(&part, |target| fillet_by_general_step(target, &edge, 1.)).err(),
         Some(OpError::Unsupported(
             "a fillet's end that does not cross its end face"
         ))
@@ -2069,7 +1987,7 @@ fn arched_prism() -> Part {
     let region = golf_sketch::regions(&golf_sketch::wires(&sketch, 1e-9).expect("valid curves"))
         .pop()
         .expect("the curves bound a region");
-    golf_ops::extrude(&region, &Isometry3::IDENTITY, 10.)
+    crate::extrude(&region, &Isometry3::IDENTITY, 10.)
         .expect("it extrudes")
         .0
 }
@@ -2090,7 +2008,7 @@ fn a_round_that_needs_a_face_past_its_surface_is_refused() {
     });
     assert_eq!(arch.len(), 1);
     assert_eq!(
-        edit_fork(&part, |target| golf_ops::fillet(target, &arch, 1.)).err(),
+        edit_fork(&part, |target| crate::fillet(target, &arch, 1.)).err(),
         Some(OpError::Unsupported(
             "a fillet whose ball runs past a face's surface"
         ))
@@ -2114,15 +2032,13 @@ fn at_corner(part: &Part, corner: Point3) -> Vec<EdgeKey> {
 
 #[test]
 fn a_box_corner_through_the_general_step_is_as_through_the_planes_step() {
-    let part = golf_ops::cuboid(10., 10., 10.).expect("the box is valid").0;
+    let part = crate::cuboid(10., 10., 10.).expect("the box is valid").0;
     let corner = at_corner(&part, Point3::new(10., 10., 10.));
     assert_eq!(corner.len(), 3);
-    let (old, _) = edit_fork(&part, |target| golf_ops::fillet(target, &corner, 2.))
-        .expect("the corner rounds");
-    let (new, _) = edit_fork(&part, |target| {
-        golf_ops::fillet_by_general_step(target, &corner, 2.)
-    })
-    .expect("the corner rounds through the general step");
+    let (old, _) =
+        edit_fork(&part, |target| crate::fillet(target, &corner, 2.)).expect("the corner rounds");
+    let (new, _) = edit_fork(&part, |target| fillet_by_general_step(target, &corner, 2.))
+        .expect("the corner rounds through the general step");
     check(&new, 1000. - corner_removed(2.), 10, 21);
     assert_eq!(kinds(&new), kinds(&old));
     same_vertices(&old, &new);
@@ -2133,8 +2049,8 @@ fn a_box_corner_beside_a_flat_patch_rounds_with_a_ball() {
     let part = box_with_a_patch_top();
     let corner = at_corner(&part, Point3::new(10., 10., 10.));
     assert_eq!(corner.len(), 3);
-    let (round, _) = edit_fork(&part, |target| golf_ops::fillet(target, &corner, 2.))
-        .expect("the corner rounds");
+    let (round, _) =
+        edit_fork(&part, |target| crate::fillet(target, &corner, 2.)).expect("the corner rounds");
     check(&round, 1000. - corner_removed(2.), 10, 21);
     assert!(kinds(&round).contains(&"sphere"), "{:?}", kinds(&round));
 }
@@ -2144,8 +2060,8 @@ fn a_corner_of_a_groove_and_two_planes_rounds_with_a_ball() {
     let part = grooved();
     let corner = at_corner(&part, Point3::new(0., 2., 10.));
     assert_eq!(corner.len(), 3);
-    let (round, _) = edit_fork(&part, |target| golf_ops::fillet(target, &corner, 0.5))
-        .expect("the corner rounds");
+    let (round, _) =
+        edit_fork(&part, |target| crate::fillet(target, &corner, 0.5)).expect("the corner rounds");
     assert_eq!(round.validate(), Vec::<Issue>::new());
     mesh_closed(&round);
     assert!(volume(&round) < volume(&part));
@@ -2154,19 +2070,17 @@ fn a_corner_of_a_groove_and_two_planes_rounds_with_a_ball() {
 
 #[test]
 fn a_corner_of_convex_and_concave_rounds_through_the_general_step_rounds_the_concave_edge_first() {
-    let mut part = golf_ops::cuboid(10., 10., 10.).expect("the box is valid").0;
-    let notch = common::placed(
-        &golf_ops::cuboid(6., 6., 12.).expect("a box").0,
+    let mut part = crate::cuboid(10., 10., 10.).expect("the box is valid").0;
+    let notch = placed(
+        &crate::cuboid(6., 6., 12.).expect("a box").0,
         &Isometry3::from_translation(Vector3::new(4., 4., -1.)),
     );
-    golf_ops::boolean(&mut part, &notch, BooleanOp::Cut).expect("the notch is cut");
+    crate::boolean(&mut part, &notch, BooleanOp::Cut).expect("the notch is cut");
     let corner = at_corner(&part, Point3::new(4., 4., 10.));
     assert_eq!(corner.len(), 3);
     let r = 1.;
-    let (round, _) = edit_fork(&part, |target| {
-        golf_ops::fillet_by_general_step(target, &corner, r)
-    })
-    .expect("the corner rounds");
+    let (round, _) = edit_fork(&part, |target| fillet_by_general_step(target, &corner, r))
+        .expect("the corner rounds");
     // As the L prism's corner: the concave edge's round adds its section along the height, and
     // the convex rounds take theirs off along the top's sides, 6 - r long each, and round the
     // concave round's arc.
@@ -2184,7 +2098,7 @@ fn a_corner_of_convex_and_concave_rounds_through_the_general_step_rounds_the_con
 
 #[test]
 fn two_rounds_at_a_box_corner_through_the_general_step_are_as_through_the_planes_step() {
-    let part = golf_ops::cuboid(10., 10., 10.).expect("the box is valid").0;
+    let part = crate::cuboid(10., 10., 10.).expect("the box is valid").0;
     let two = edges(&part, |a, b| {
         let top = a.z == 10. && b.z == 10.;
         top && ((a.x == 10. && b.x == 10.) || (a.y == 10. && b.y == 10.))
@@ -2192,11 +2106,9 @@ fn two_rounds_at_a_box_corner_through_the_general_step_are_as_through_the_planes
     assert_eq!(two.len(), 2);
     let r = 2.;
     let (old, _) =
-        edit_fork(&part, |target| golf_ops::fillet(target, &two, r)).expect("the edges round");
-    let (new, _) = edit_fork(&part, |target| {
-        golf_ops::fillet_by_general_step(target, &two, r)
-    })
-    .expect("the edges round through the general step");
+        edit_fork(&part, |target| crate::fillet(target, &two, r)).expect("the edges round");
+    let (new, _) = edit_fork(&part, |target| fillet_by_general_step(target, &two, r))
+        .expect("the edges round through the general step");
     // Each edge loses its section along its length; where the two meet, the part both take is
     // counted once: the integral over the height w past the balls' centres of (r - √(r² - w²))².
     let (area, _) = corner_region();
@@ -2271,7 +2183,7 @@ fn two_rounds_at_a_corner_of_a_groove_reaching_its_end_apart_meet_and_one_runs_o
         at && (a.z - 10.).abs() <= PICK && (b.z - 10.).abs() <= PICK && (a.y - b.y).abs() < 5.
     });
     assert_eq!(two.len(), 2);
-    let round = rounded_corner(&part, &two, 0.5, golf_ops::fillet);
+    let round = rounded_corner(&part, &two, 0.5, crate::fillet);
     // The ball on the top, the end face and the groove: 0.5 below the top, 0.5 in from the end,
     // and 3.5 from the groove's axis; the rounds are tangent where it touches the top.
     let (r, y) = (0.5, 5. - 12_f64.sqrt());
@@ -2310,12 +2222,12 @@ fn has_vertex(part: &Part, p: Point3) {
 /// A 10 box less what is above the plane through (0, 10, 10) that falls 1 along y for 5 toward
 /// y = 0.
 fn sloping_box() -> Part {
-    let mut part = golf_ops::cuboid(10., 10., 10.).expect("the box is valid").0;
+    let mut part = crate::cuboid(10., 10., 10.).expect("the box is valid").0;
     let turn = Rotation3::from_rotation_x((0.2_f64).atan());
     let at = Isometry3::from_parts(Vector3::new(0., 10., 10.), turn)
         * Isometry3::from_translation(Vector3::new(-20., -40., 0.));
-    let block = common::placed(&golf_ops::cuboid(60., 60., 20.).expect("a box").0, &at);
-    golf_ops::boolean(&mut part, &block, BooleanOp::Cut).expect("the slope is cut");
+    let block = placed(&crate::cuboid(60., 60., 20.).expect("a box").0, &at);
+    crate::boolean(&mut part, &block, BooleanOp::Cut).expect("the slope is cut");
     part
 }
 
@@ -2328,18 +2240,18 @@ fn two_rounds_at_a_corner_of_a_sloping_box_reaching_its_edge_apart_meet_and_one_
         at && a.z > 5. && b.z > 5.
     });
     assert_eq!(two.len(), 2);
-    rounded_corner(&part, &two, 1., golf_ops::fillet_by_general_step);
+    rounded_corner(&part, &two, 1., fillet_by_general_step);
 }
 
 /// A 10 × 10 × 20 box less what is outside the ball of radius 15 about (10, 10, 0): its top is
 /// part of the ball, and its upright edge at (10, 10) runs through the ball's centre.
 fn domed_box() -> Part {
-    let mut part = golf_ops::cuboid(10., 10., 20.).expect("the box is valid").0;
-    let ball = common::placed(
-        &golf_ops::sphere(15.).expect("a ball").0,
+    let mut part = crate::cuboid(10., 10., 20.).expect("the box is valid").0;
+    let ball = placed(
+        &crate::sphere(15.).expect("a ball").0,
         &Isometry3::from_translation(Vector3::new(10., 10., 0.)),
     );
-    golf_ops::boolean(&mut part, &ball, BooleanOp::Common).expect("the dome is cut");
+    crate::boolean(&mut part, &ball, BooleanOp::Common).expect("the dome is cut");
     part
 }
 
@@ -2354,7 +2266,7 @@ fn two_rounds_at_a_corner_of_a_dome_meet_along_the_curve_where_they_cross() {
         at && (a.z > 4. && b.z > 4.) && (a.x - b.x).abs().max((a.y - b.y).abs()) > 1.
     });
     assert_eq!(two.len(), 2);
-    let round = rounded_corner(&part, &two, 1., golf_ops::fillet);
+    let round = rounded_corner(&part, &two, 1., crate::fillet);
     // The ball touching the dome and both sides is 14 from the dome's centre, at (9, 9, √194);
     // the rounds are tangent at its foot on the dome, and reach the upright edge at √195, where
     // the ball on the dome and either side touches it.
@@ -2369,22 +2281,20 @@ fn two_rounds_at_a_corner_of_a_dome_meet_along_the_curve_where_they_cross() {
 #[test]
 fn two_convex_rounds_at_an_inside_corner_meet_where_they_cross() {
     // The upright edge between the rounds' side faces is concave.
-    let mut part = golf_ops::cuboid(10., 10., 10.).expect("the box is valid").0;
-    let notch = common::placed(
-        &golf_ops::cuboid(6., 6., 12.).expect("a box").0,
+    let mut part = crate::cuboid(10., 10., 10.).expect("the box is valid").0;
+    let notch = placed(
+        &crate::cuboid(6., 6., 12.).expect("a box").0,
         &Isometry3::from_translation(Vector3::new(4., 4., -1.)),
     );
-    golf_ops::boolean(&mut part, &notch, BooleanOp::Cut).expect("the notch is cut");
+    crate::boolean(&mut part, &notch, BooleanOp::Cut).expect("the notch is cut");
     let corner = Point3::new(4., 4., 10.);
     let two = edges(&part, |a, b| {
         let at = (a - corner).length() <= PICK || (b - corner).length() <= PICK;
         at && (a.z - 10.).abs() <= PICK && (b.z - 10.).abs() <= PICK
     });
     assert_eq!(two.len(), 2);
-    let (round, _) = edit_fork(&part, |target| {
-        golf_ops::fillet_by_general_step(target, &two, 1.)
-    })
-    .expect("the edges round");
+    let (round, _) = edit_fork(&part, |target| fillet_by_general_step(target, &two, 1.))
+        .expect("the edges round");
     assert_eq!(round.validate(), Vec::<Issue>::new());
     mesh_closed(&round);
     edges_on_faces(&round);
@@ -2407,20 +2317,18 @@ fn a_groove_end_on_a_plane_just_off_its_axis_is_cut_as_traced() {
     // The groove's axis is just below the top and leans just off it, within the tolerance: the
     // round's end is not taken as the circle about the axis, but traced and bounded, or refused.
     let tolerance = golf_core::part::BASE_TOLERANCE;
-    let mut part = golf_ops::cuboid(10., 10., 10.).expect("the box is valid").0;
+    let mut part = crate::cuboid(10., 10., 10.).expect("the box is valid").0;
     let at = Isometry3::from_parts(
         Vector3::new(-1., 5., 10. - 0.9 * tolerance),
         Rotation3::from_rotation_y(PI / 2. + 0.9 * tolerance / 3.5),
     );
-    let pin = common::placed(&golf_ops::cylinder(3., 12.).expect("a cylinder").0, &at);
-    golf_ops::boolean(&mut part, &pin, BooleanOp::Cut).expect("the groove is cut");
+    let pin = placed(&crate::cylinder(3., 12.).expect("a cylinder").0, &at);
+    crate::boolean(&mut part, &pin, BooleanOp::Cut).expect("the groove is cut");
     let arc = edges(&part, |a, b| {
         a.x.abs() <= PICK && b.x.abs() <= PICK && (a.y - b.y).abs() > 5. && a.z > 9.
     });
     assert_eq!(arc.len(), 1);
-    match edit_fork(&part, |target| {
-        golf_ops::fillet_by_general_step(target, &arc, 0.5)
-    }) {
+    match edit_fork(&part, |target| fillet_by_general_step(target, &arc, 0.5)) {
         Ok((round, _)) => {
             assert_eq!(round.validate(), Vec::<Issue>::new());
             edges_on_faces(&round);
@@ -2442,11 +2350,9 @@ fn a_groove_end_through_the_general_step_is_as_through_the_chains_step() {
     });
     assert_eq!(arc.len(), 1);
     let (old, _) =
-        edit_fork(&part, |target| golf_ops::fillet(target, &arc, 0.5)).expect("the arc rounds");
-    let (new, _) = edit_fork(&part, |target| {
-        golf_ops::fillet_by_general_step(target, &arc, 0.5)
-    })
-    .expect("the arc rounds through the general step");
+        edit_fork(&part, |target| crate::fillet(target, &arc, 0.5)).expect("the arc rounds");
+    let (new, _) = edit_fork(&part, |target| fillet_by_general_step(target, &arc, 0.5))
+        .expect("the arc rounds through the general step");
     assert_eq!(new.validate(), Vec::<Issue>::new());
     mesh_closed(&new);
     assert_eq!(kinds(&new), kinds(&old));
@@ -2476,7 +2382,7 @@ fn chamfered(
     reference: Option<golf_core::part::FaceKey>,
 ) -> Result<Part, OpError> {
     edit_fork(part, |target| {
-        golf_ops::chamfer_offsets(target, edges, distances, reference)
+        crate::chamfer_offsets(target, edges, distances, reference)
     })
     .map(|(part, _)| part)
 }
@@ -2489,14 +2395,14 @@ fn chamfered_by_general_step(
     reference: Option<golf_core::part::FaceKey>,
 ) -> Result<Part, OpError> {
     edit_fork(part, |target| {
-        golf_ops::chamfer_offsets_by_general_step(target, edges, distances, reference)
+        chamfer_offsets_by_general_step(target, edges, distances, reference)
     })
     .map(|(part, _)| part)
 }
 
 #[test]
 fn a_box_edge_chamfered_through_the_general_step_is_as_through_the_planes_step() {
-    let part = golf_ops::cuboid(10., 10., 10.).expect("the box is valid").0;
+    let part = crate::cuboid(10., 10., 10.).expect("the box is valid").0;
     let edge = edges(&part, |a, b| {
         a.x == 0. && b.x == 0. && a.y == 0. && b.y == 0.
     });
@@ -2590,7 +2496,7 @@ fn cylinder_chamfered(d: f64) -> f64 {
 
 #[test]
 fn chamfering_a_cylinders_rim_beside_a_flat_patch_is_the_circles_cone_within_its_tolerance() {
-    let cylinder = golf_ops::cylinder(5., 10.).expect("a cylinder").0;
+    let cylinder = crate::cylinder(5., 10.).expect("a cylinder").0;
     let part = with_a_patch_top(cylinder, 10., [-6., 6.]);
     let rim = edges(&part, |a, b| a == b && a.z == 10.);
     assert_eq!(rim.len(), 1);
@@ -2661,7 +2567,7 @@ fn a_closed_chain_round_a_rounded_box_top_that_is_a_patch_chamfers_through_chamf
 
 #[test]
 fn a_box_corner_beside_a_flat_patch_chamfers_with_the_plane_through_the_feet() {
-    let plain = golf_ops::cuboid(10., 10., 10.).expect("the box is valid").0;
+    let plain = crate::cuboid(10., 10., 10.).expect("the box is valid").0;
     let patched = box_with_a_patch_top();
     let d = 2.;
     // The three edges' triangles of legs d, less the parts two or three of them share, and the
@@ -2679,7 +2585,7 @@ fn a_box_corner_beside_a_flat_patch_chamfers_with_the_plane_through_the_feet() {
 
 #[test]
 fn two_chamfers_at_a_box_corner_beside_a_flat_patch_meet_as_beside_the_plane() {
-    let plain = golf_ops::cuboid(10., 10., 10.).expect("the box is valid").0;
+    let plain = crate::cuboid(10., 10., 10.).expect("the box is valid").0;
     let patched = box_with_a_patch_top();
     let two = |part: &Part| {
         edges(part, |a, b| {
@@ -2714,7 +2620,7 @@ fn two_chamfers_at_a_corner_of_a_dome_meet_along_the_line_where_they_cross() {
     });
     assert_eq!(two.len(), 2);
     let bevel = rounded_corner(&part, &two, 1., |target, edges, d| {
-        golf_ops::chamfer_offsets(target, edges, [d; 2], None)
+        crate::chamfer_offsets(target, edges, [d; 2], None)
     });
     // The ball 1 from the dome and both sides is 14 from the dome's centre, at (9, 9, √194); the
     // chamfers meet at its foot on the dome, and reach the upright edge at √195.
@@ -2727,27 +2633,13 @@ fn two_chamfers_at_a_corner_of_a_dome_meet_along_the_line_where_they_cross() {
 }
 
 #[test]
-fn a_rim_whose_vertex_has_a_seam_on_it_chamfers_and_the_seam_runs_to_the_chamfer() {
-    let part = seamed_cylinder();
-    let top = edges(&part, |a, b| a == b && a.z > 2.);
-    assert_eq!(top.len(), 1);
-    let d = 1.;
-    let bevel = chamfered(&part, &top, [d; 2], None).expect("the rim bevels");
-    let radius = 7.9375;
-    let expected = PI * radius * radius * 4. - 2. * PI * (radius - d / 3.) * d * d / 2.;
-    check(&bevel, expected, 4, 4);
-    has_vertex(&bevel, Point3::new(-radius, 0., 3.));
-    assert!(kinds(&bevel).contains(&"cone"), "{:?}", kinds(&bevel));
-}
-
-#[test]
 fn an_inner_edge_chamfered_through_the_general_step_is_as_through_the_planes_step() {
-    let mut part = golf_ops::cuboid(10., 10., 10.).expect("the box is valid").0;
-    let notch = common::placed(
-        &golf_ops::cuboid(6., 6., 12.).expect("a box").0,
+    let mut part = crate::cuboid(10., 10., 10.).expect("the box is valid").0;
+    let notch = placed(
+        &crate::cuboid(6., 6., 12.).expect("a box").0,
         &Isometry3::from_translation(Vector3::new(4., 4., -1.)),
     );
-    golf_ops::boolean(&mut part, &notch, BooleanOp::Cut).expect("the notch is cut");
+    crate::boolean(&mut part, &notch, BooleanOp::Cut).expect("the notch is cut");
     let inner = edges(&part, |a, b| {
         a.x == 4. && b.x == 4. && a.y == 4. && b.y == 4.
     });
@@ -2862,7 +2754,7 @@ fn with_loose_edge(part: Part, edge: EdgeKey, tolerance: f64) -> Part {
 fn rounds_ending_near_each_other_beside_one_loose_edge_keep_their_own_vertices() {
     // A wall 3 thick whose two top edges round by 1: on the end face y = 0 the rounds' contacts
     // with the top end 1 apart, on that face's top edge, whose tolerance is a fifth of that.
-    let (wall, _) = golf_ops::cuboid(3., 10., 6.).expect("a box");
+    let (wall, _) = crate::cuboid(3., 10., 6.).expect("a box");
     let end_top = edges(&wall, |a, b| {
         a.y == 0. && b.y == 0. && a.z == 6. && b.z == 6.
     });
@@ -2871,10 +2763,8 @@ fn rounds_ending_near_each_other_beside_one_loose_edge_keep_their_own_vertices()
     let tops = edges(&part, |a, b| a.z == 6. && b.z == 6. && a.x == b.x);
     assert_eq!(tops.len(), 2);
     let r = 1.;
-    let (round, _) = edit_fork(&part, |target| {
-        golf_ops::fillet_by_general_step(target, &tops, r)
-    })
-    .expect("the edges round");
+    let (round, _) = edit_fork(&part, |target| fillet_by_general_step(target, &tops, r))
+        .expect("the edges round");
     // Each round takes off its section along the wall's length.
     let (area, _) = corner_region();
     check(&round, 3. * 10. * 6. - 2. * area * r * r * 10., 8, 18);
@@ -2900,15 +2790,13 @@ fn block_on_slab(front: f64) -> Part {
         .pop()
         .expect("the sides bound a region");
     let down = Isometry3::from_translation(Vector3::new(0., 0., -5.));
-    let mut slab = golf_ops::extrude(&region, &down, 5.)
-        .expect("it extrudes")
-        .0;
-    let (block, _) = golf_ops::cuboid(10., 20., 10.).expect("a box");
-    let block = common::placed(
+    let mut slab = crate::extrude(&region, &down, 5.).expect("it extrudes").0;
+    let (block, _) = crate::cuboid(10., 20., 10.).expect("a box");
+    let block = placed(
         &block,
         &Isometry3::from_translation(Vector3::new(0., 5., 0.)),
     );
-    golf_ops::boolean(&mut slab, &block, BooleanOp::Fuse).expect("the block joins the slab");
+    crate::boolean(&mut slab, &block, BooleanOp::Fuse).expect("the block joins the slab");
     slab
 }
 
@@ -2927,7 +2815,7 @@ fn a_concave_round_carrying_an_edge_on_past_another_edge_of_its_face_is_refused(
     let room = block_on_slab(12.);
     assert_eq!(concave(&room).len(), 1);
     let (round, _) = edit_fork(&room, |target| {
-        golf_ops::fillet_by_general_step(target, &concave(&room), r)
+        fillet_by_general_step(target, &concave(&room), r)
     })
     .expect("the edge rounds");
     assert_eq!(round.validate(), Vec::<Issue>::new());
@@ -2938,183 +2826,13 @@ fn a_concave_round_carrying_an_edge_on_past_another_edge_of_its_face_is_refused(
     assert_eq!(concave(&tight).len(), 1);
     assert_eq!(
         edit_fork(&tight, |target| {
-            golf_ops::fillet_by_general_step(target, &concave(&tight), r)
+            fillet_by_general_step(target, &concave(&tight), r)
         })
         .err(),
         Some(OpError::Unsupported(
             "a blend reaching another feature of the face"
         ))
     );
-}
-
-/// A prism 4 high on a closed quadratic B-spline through (0, 0) with control points (10, -8),
-/// (20, 0) and (10, 8), one face round its side whose seam, up from the origin, is a crease: its
-/// first and last spans leave the origin in different directions.
-const CREASED_SEAM: &str = "ISO-10303-21;
-HEADER;FILE_DESCRIPTION((''),'2;1');FILE_NAME('','',(''),(''),'','','');FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));ENDSEC;
-DATA;
-#1=CARTESIAN_POINT('',(0.,0.,0.));
-#2=CARTESIAN_POINT('',(0.,0.,4.));
-#3=CARTESIAN_POINT('',(10.,-8.,0.));
-#4=CARTESIAN_POINT('',(10.,-8.,4.));
-#5=CARTESIAN_POINT('',(20.,0.,0.));
-#6=CARTESIAN_POINT('',(20.,0.,4.));
-#7=CARTESIAN_POINT('',(10.,8.,0.));
-#8=CARTESIAN_POINT('',(10.,8.,4.));
-#9=DIRECTION('',(0.,0.,1.));
-#10=DIRECTION('',(1.,0.,0.));
-#11=AXIS2_PLACEMENT_3D('',#1,#9,#10);
-#12=AXIS2_PLACEMENT_3D('',#2,#9,#10);
-#13=B_SPLINE_SURFACE_WITH_KNOTS('',2,1,((#1,#2),(#3,#4),(#5,#6),(#7,#8),(#1,#2)),.UNSPECIFIED.,.T.,.F.,.F.,(3,1,1,3),(2,2),(0.,1.,2.,3.),(0.,4.),.UNSPECIFIED.);
-#14=PLANE('',#11);
-#15=PLANE('',#12);
-#16=B_SPLINE_CURVE_WITH_KNOTS('',2,(#1,#3,#5,#7,#1),.UNSPECIFIED.,.T.,.F.,(3,1,1,3),(0.,1.,2.,3.),.UNSPECIFIED.);
-#17=B_SPLINE_CURVE_WITH_KNOTS('',2,(#2,#4,#6,#8,#2),.UNSPECIFIED.,.T.,.F.,(3,1,1,3),(0.,1.,2.,3.),.UNSPECIFIED.);
-#18=VECTOR('',#9,1.);
-#19=LINE('',#1,#18);
-#20=VERTEX_POINT('',#1);
-#21=VERTEX_POINT('',#2);
-#30=EDGE_CURVE('',#20,#20,#16,.T.);
-#31=EDGE_CURVE('',#21,#21,#17,.T.);
-#32=EDGE_CURVE('',#20,#21,#19,.T.);
-#40=ORIENTED_EDGE('',*,*,#30,.T.);
-#41=ORIENTED_EDGE('',*,*,#32,.T.);
-#42=ORIENTED_EDGE('',*,*,#31,.F.);
-#43=ORIENTED_EDGE('',*,*,#32,.F.);
-#44=ORIENTED_EDGE('',*,*,#30,.F.);
-#45=ORIENTED_EDGE('',*,*,#31,.T.);
-#50=EDGE_LOOP('',(#40,#41,#42,#43));
-#51=FACE_OUTER_BOUND('',#50,.T.);
-#52=ADVANCED_FACE('',(#51),#13,.T.);
-#53=EDGE_LOOP('',(#44));
-#54=FACE_OUTER_BOUND('',#53,.T.);
-#55=ADVANCED_FACE('',(#54),#14,.F.);
-#56=EDGE_LOOP('',(#45));
-#57=FACE_OUTER_BOUND('',#56,.T.);
-#58=ADVANCED_FACE('',(#57),#15,.T.);
-#60=CLOSED_SHELL('',(#52,#55,#58));
-#61=MANIFOLD_SOLID_BREP('',#60);
-#62=AXIS2_PLACEMENT_3D('',#1,$,$);
-#63=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
-#64=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#63))REPRESENTATION_CONTEXT('',''));
-#65=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#62,#61),#64);
-ENDSEC;
-END-ISO-10303-21;";
-
-#[test]
-fn a_seam_along_which_its_face_meets_itself_at_a_crease_is_refused() {
-    let read =
-        golf_step_io::read(CREASED_SEAM.as_bytes(), &Default::default()).expect("the file reads");
-    let (_, entry) = read.assembly.parts().next().expect("one part");
-    let part = entry.fork().expect("an independent part").0;
-    let seam = edges(&part, |a, b| a != b);
-    assert_eq!(seam.len(), 1);
-    assert_eq!(
-        edit_fork(&part, |target| golf_ops::fillet(target, &seam, 1.)).err(),
-        Some(OpError::Unsupported(
-            "a blend of a seam along which its face meets itself at a crease"
-        ))
-    );
-}
-
-/// [`SEAMED_CYLINDER`] with its top split along y = 0 into two faces, and its top rim into two
-/// arcs, one on each side, which meet at the seam's top end and at (7.9375, 0, 4).
-const SEAMED_CYLINDER_SPLIT_TOP: &str = "ISO-10303-21;
-HEADER;FILE_DESCRIPTION((''),'2;1');FILE_NAME('','',(''),(''),'','','');FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));ENDSEC;
-DATA;
-#1=CARTESIAN_POINT('',(0.,0.,0.));
-#2=CARTESIAN_POINT('',(0.,0.,4.));
-#3=CARTESIAN_POINT('',(-7.9375,0.,0.));
-#4=CARTESIAN_POINT('',(-7.9375,0.,4.));
-#5=DIRECTION('',(0.,0.,1.));
-#6=DIRECTION('',(1.,0.,0.));
-#7=CARTESIAN_POINT('',(7.9375,0.,4.));
-#8=AXIS2_PLACEMENT_3D('',#1,#5,#6);
-#9=AXIS2_PLACEMENT_3D('',#2,#5,#6);
-#10=CYLINDRICAL_SURFACE('',#8,7.9375);
-#11=PLANE('',#8);
-#12=PLANE('',#9);
-#13=CIRCLE('',#8,7.9375);
-#14=CIRCLE('',#9,7.9375);
-#15=VECTOR('',#5,1.);
-#16=LINE('',#3,#15);
-#17=VECTOR('',#6,1.);
-#18=LINE('',#4,#17);
-#20=VERTEX_POINT('',#3);
-#21=VERTEX_POINT('',#4);
-#22=VERTEX_POINT('',#7);
-#30=EDGE_CURVE('',#20,#20,#13,.T.);
-#31=EDGE_CURVE('',#22,#21,#14,.T.);
-#33=EDGE_CURVE('',#21,#22,#14,.T.);
-#32=EDGE_CURVE('',#20,#21,#16,.T.);
-#34=EDGE_CURVE('',#21,#22,#18,.T.);
-#40=ORIENTED_EDGE('',*,*,#30,.T.);
-#41=ORIENTED_EDGE('',*,*,#32,.T.);
-#42=ORIENTED_EDGE('',*,*,#31,.F.);
-#46=ORIENTED_EDGE('',*,*,#33,.F.);
-#43=ORIENTED_EDGE('',*,*,#32,.F.);
-#44=ORIENTED_EDGE('',*,*,#30,.F.);
-#45=ORIENTED_EDGE('',*,*,#31,.T.);
-#47=ORIENTED_EDGE('',*,*,#34,.T.);
-#48=ORIENTED_EDGE('',*,*,#33,.T.);
-#49=ORIENTED_EDGE('',*,*,#34,.F.);
-#50=EDGE_LOOP('',(#40,#41,#42,#46,#43));
-#51=FACE_OUTER_BOUND('',#50,.T.);
-#52=ADVANCED_FACE('',(#51),#10,.T.);
-#53=EDGE_LOOP('',(#44));
-#54=FACE_OUTER_BOUND('',#53,.T.);
-#55=ADVANCED_FACE('',(#54),#11,.F.);
-#56=EDGE_LOOP('',(#45,#47));
-#57=FACE_OUTER_BOUND('',#56,.T.);
-#58=ADVANCED_FACE('',(#57),#12,.T.);
-#66=EDGE_LOOP('',(#48,#49));
-#67=FACE_OUTER_BOUND('',#66,.T.);
-#68=ADVANCED_FACE('',(#67),#12,.T.);
-#60=CLOSED_SHELL('',(#52,#55,#58,#68));
-#61=MANIFOLD_SOLID_BREP('',#60);
-#62=AXIS2_PLACEMENT_3D('',#1,$,$);
-#63=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
-#64=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#63))REPRESENTATION_CONTEXT('',''));
-#65=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#62,#61),#64);
-ENDSEC;
-END-ISO-10303-21;";
-
-#[test]
-fn half_a_rim_ending_where_its_top_runs_on_smoothly_at_the_seam_rounds_as_half_the_rim() {
-    let read = golf_step_io::read(SEAMED_CYLINDER_SPLIT_TOP.as_bytes(), &Default::default())
-        .expect("the file reads");
-    let (_, entry) = read.assembly.parts().next().expect("one part");
-    let part = entry.fork().expect("an independent part").0;
-    assert_eq!(part.validate(), Vec::<Issue>::new());
-    let r = 1.;
-    // Each arc rounds alone; its round ends at both ends on the plane y = 0 square to it, so it
-    // is half the round of the whole rim.
-    for side in [1., -1.] {
-        let arc = part
-            .edges()
-            .filter(|(_, rec)| {
-                let (from, to) = rec.range();
-                let middle = rec
-                    .curve_local()
-                    .point(golf_core::geometry::Umm((from.0 + to.0) / 2.));
-                middle.z == 4. && middle.y * side > 1.
-            })
-            .map(|(e, _)| e)
-            .collect::<Vec<_>>();
-        assert_eq!(arc.len(), 1);
-        let (round, _) =
-            edit_fork(&part, |target| golf_ops::fillet(target, &arc, r)).expect("the arc rounds");
-        assert_eq!(round.validate(), Vec::<Issue>::new());
-        mesh_closed(&round);
-        let expected = seamed_cylinder_rounded(0.5, r);
-        let found = volume(&round);
-        let tolerance = tolerance_of(&round);
-        assert!(
-            (found - expected).abs() <= 2. * PI * 7.9375 * r * tolerance + VOLUME * expected,
-            "{found} {expected}"
-        );
-        has_vertex(&round, Point3::new(-7.9375, 0., 4. - r));
-    }
 }
 
 #[test]
@@ -3137,7 +2855,7 @@ fn a_concave_edge_and_convex_edges_meeting_it_round_as_before_where_one_is_split
     assert_eq!(chosen.len(), 4);
     let r = 1.;
     let (round, _) =
-        edit_fork(&part, |target| golf_ops::fillet(target, &chosen, r)).expect("the edges round");
+        edit_fork(&part, |target| crate::fillet(target, &chosen, r)).expect("the edges round");
     let (area, centroid) = corner_region();
     let added = area * r * r * 10.;
     let removed = 2. * area * r * r * (5. - r) + PI / 2. * area * r * r * (r + centroid * r);
@@ -3155,12 +2873,12 @@ fn a_concave_edge_and_convex_edges_meeting_it_round_as_before_where_one_is_split
 /// The box of [`a_corner_of_convex_and_concave_rounds_through_the_general_step_rounds_the_concave_edge_first`]
 /// less its notch: an L prism 10 high whose inner upright edge at (4, 4) is concave.
 fn notched_box() -> Part {
-    let mut part = golf_ops::cuboid(10., 10., 10.).expect("the box is valid").0;
-    let notch = common::placed(
-        &golf_ops::cuboid(6., 6., 12.).expect("a box").0,
+    let mut part = crate::cuboid(10., 10., 10.).expect("the box is valid").0;
+    let notch = placed(
+        &crate::cuboid(6., 6., 12.).expect("a box").0,
         &Isometry3::from_translation(Vector3::new(4., 4., -1.)),
     );
-    golf_ops::boolean(&mut part, &notch, BooleanOp::Cut).expect("the notch is cut");
+    crate::boolean(&mut part, &notch, BooleanOp::Cut).expect("the notch is cut");
     part
 }
 

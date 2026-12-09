@@ -150,15 +150,17 @@ impl DieOpening {
     }
 }
 
-/// Which side of the bend a gooseneck punch's throat faces, across the bend's line.
+/// Which side of the bend a gooseneck punch's throat faces, across the bend's line. The side is
+/// as seen with the bend's [`axis`](crate::Bend::axis) pointing towards the viewer and the punch
+/// above the sheet.
 ///
 /// Each gooseneck is tried both ways round, so the hand a [`Punch`] is given with does not limit
 /// which bends it can make.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Hand {
-    /// The throat faces one side.
+    /// The throat faces left.
     Left,
-    /// The throat faces the other side.
+    /// The throat faces right.
     Right,
 }
 

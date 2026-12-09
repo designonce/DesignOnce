@@ -4,6 +4,8 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 use golf_core::part::ShellContents;
 
 use crate::Error;
+use crate::RecordError;
+use crate::Table;
 use crate::read::at;
 
 type Members = ShellContents<u32, u32, u32>;
@@ -23,13 +25,14 @@ pub(super) struct Frames {
 }
 
 fn assign(
+    kind: Table,
     table: &mut [Option<golf_core::part::BodyFrame>],
     index: u32,
     frame: golf_core::part::BodyFrame,
 ) -> Result<(), Error> {
     let len = table.len();
     let slot = table.get_mut(index as usize).ok_or(Error::Reference {
-        kind: "topology member",
+        table: kind,
         index,
         len,
     })?;
@@ -37,7 +40,7 @@ fn assign(
         .replace(frame)
         .is_some_and(|previous| previous != frame)
     {
-        return Err(Error::Invalid("topology shared between imported shells"));
+        return Err(Error::Records(RecordError::SharedTopology));
     }
     Ok(())
 }
@@ -47,7 +50,7 @@ fn complete(
 ) -> Result<Vec<golf_core::part::BodyFrame>, Error> {
     frames
         .into_iter()
-        .map(|frame| frame.ok_or(Error::Invalid("unowned topology in imported part")))
+        .map(|frame| frame.ok_or(Error::Records(RecordError::UnownedTopology)))
         .collect()
 }
 
@@ -67,27 +70,27 @@ impl Topology {
             match shell {
                 Members::Faces(members) => {
                     for &face in members {
-                        assign(&mut faces, face, frame)?;
+                        assign(Table::Faces, &mut faces, face, frame)?;
                     }
                 }
                 Members::Wire(members) => {
                     for &edge in members {
-                        assign(&mut edges, edge, frame)?;
+                        assign(Table::Edges, &mut edges, edge, frame)?;
                     }
                 }
-                Members::Point(vertex) => assign(&mut vertices, *vertex, frame)?,
+                Members::Point(vertex) => assign(Table::Vertices, &mut vertices, *vertex, frame)?,
             }
         }
         let faces = complete(faces)?;
         for (face, frame) in self.faces.iter().zip(&faces) {
             for coedge in face.loops.iter().flatten() {
-                assign(&mut edges, at(coedge.edge)?, *frame)?;
+                assign(Table::Edges, &mut edges, at(coedge.edge)?, *frame)?;
             }
         }
         let edges = complete(edges)?;
         for (edge, frame) in self.edges.iter().zip(&edges) {
             for vertex in edge.ends {
-                assign(&mut vertices, at(vertex)?, *frame)?;
+                assign(Table::Vertices, &mut vertices, at(vertex)?, *frame)?;
             }
         }
         Ok(Frames {

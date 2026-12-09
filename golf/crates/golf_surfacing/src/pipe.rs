@@ -10,7 +10,9 @@ use golf_spaces::Rotation3;
 use golf_spaces::Vector3;
 use golf_spaces::real;
 
+use crate::InvalidInput;
 use crate::SurfacingError;
+use crate::UnsupportedInput;
 
 /// A piece of a path: a line, or an arc turning by `angle` radians anticlockwise about `axis`
 /// through `centre`, from `from`.
@@ -125,18 +127,18 @@ pub fn stations(
     for (k, piece) in path.iter().enumerate() {
         let [start, _] = piece
             .directions()
-            .ok_or(SurfacingError::Invalid("a path piece of no length"))?;
+            .ok_or(SurfacingError::Invalid(InvalidInput::PathPieceLength))?;
         if k > 0 {
             let before = &path[k - 1];
             let [_, end] = before
                 .directions()
-                .ok_or(SurfacingError::Invalid("a path piece of no length"))?;
+                .ok_or(SurfacingError::Invalid(InvalidInput::PathPieceLength))?;
             if (before.end()? - piece.start()).length() > tolerance {
-                return Err(SurfacingError::Invalid("a path whose pieces do not meet"));
+                return Err(SurfacingError::Invalid(InvalidInput::PathGap));
             }
             let longer = before.length().max(piece.length());
             if end.cross(start).length() * longer > tolerance || end.dot(start) < 0. {
-                return Err(SurfacingError::Unsupported("a path with a corner"));
+                return Err(SurfacingError::Unsupported(UnsupportedInput::PathCorner));
             }
         }
         stations.push(at);

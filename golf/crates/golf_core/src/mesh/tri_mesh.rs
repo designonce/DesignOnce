@@ -22,7 +22,7 @@ macro_rules! id {
         pub struct $name(pub(in crate::mesh) u32);
 
         impl $name {
-            /// The index this names, from zero up to the count in its [`TriMesh`].
+            /// The index this names, from zero up to the count in its mesh.
             pub fn index(self) -> usize {
                 self.0 as usize
             }
@@ -31,15 +31,15 @@ macro_rules! id {
 }
 
 id!(
-    /// A vertex of a [`TriMesh`].
+    /// A vertex of a triangle mesh.
     VertexId
 );
 id!(
-    /// An edge of a [`TriMesh`]: both of its half-edges.
+    /// An edge of a triangle mesh: both of its half-edges.
     EdgeId
 );
 id!(
-    /// A triangle of a [`TriMesh`].
+    /// A triangle of a triangle mesh.
     TriId
 );
 
@@ -76,7 +76,7 @@ pub(in crate::mesh) struct Edge<E> {
 /// A triangulation of a region of a [`Domain`]. Every triangle is anticlockwise and inside the
 /// region; edges on the region's boundary have one triangle.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub struct TriMesh<V, E> {
+pub(crate) struct TriMesh<V, E> {
     pub(in crate::mesh) domain: Domain,
     pub(in crate::mesh) vertices: Vec<Vertex<V>>,
     pub(in crate::mesh) halves: Vec<Half>,
@@ -107,7 +107,7 @@ pub struct Split {
 
 /// Why a flip or split of a [`TriMesh`] edge was refused. Each variant holds the edge.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-pub enum EditError {
+pub(crate) enum EditError {
     /// The edge to flip is a constraint, which flips never change.
     #[error("edge {0:?} is a constraint")]
     Constraint(EdgeId),
@@ -129,7 +129,7 @@ pub enum EditError {
     Blocked(EdgeId),
 }
 
-/// An invariant of a [`TriMesh`] that [`TriMesh::validate`] found broken.
+/// An invariant of a triangle mesh that the mesh's check found broken.
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum InvalidMesh {
     /// The half-edge with this index and its twin do not name each other, the same edge, each
@@ -217,11 +217,6 @@ impl<V, E> TriMesh<V, E> {
     /// The data kept with vertex `v`.
     pub fn vertex(&self, v: VertexId) -> &V {
         &self.vertices[v.index()].data
-    }
-
-    /// The data kept with vertex `v`, to change.
-    pub fn vertex_mut(&mut self, v: VertexId) -> &mut V {
-        &mut self.vertices[v.index()].data
     }
 
     /// The vertex's parameters, inside the first period.
@@ -329,6 +324,7 @@ impl<V, E> TriMesh<V, E> {
     }
 
     /// The edges at a vertex, anticlockwise.
+    #[cfg(test)]
     pub fn edges_around(&self, v: VertexId) -> Vec<EdgeId> {
         let outgoing = self.outgoing(v.0);
         let mut edges = outgoing
@@ -470,6 +466,7 @@ impl<V, E> TriMesh<V, E> {
 
     /// Replaces the edge with the other diagonal of its quad, keeping its id. The edge then runs
     /// from the quad's `d` to its `c`.
+    #[cfg(test)]
     pub fn flip(&mut self, e: EdgeId) -> Result<(), EditError> {
         self.can_flip(e)?;
         self.flip_checked(e);
@@ -779,7 +776,7 @@ impl<V, E> TriMesh<V, E> {
 /// A triangle of [`assemble`]'s input: corners as (vertex, whole periods it is moved by).
 pub(in crate::mesh) type LiftedTriangle = [(u32, Offset); 3];
 
-/// Why the triangles of a region could not be joined into a [`TriMesh`]. Each variant holds the
+/// Why the triangles of a region could not be joined into a triangle mesh. Each variant holds the
 /// indices of the edge's start and end vertices.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum AssembleError {

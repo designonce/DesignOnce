@@ -197,6 +197,22 @@ impl Record {
             .collect()
     }
 
+    /// Parameter `index` as a list of strings.
+    ///
+    /// # Errors
+    ///
+    /// [`DecodeError::MissingParameter`] when there is no parameter `index`, and
+    /// [`DecodeError::WrongValue`] when it is not a list or holds a value that is not a string.
+    pub fn strings(&self, index: usize) -> Result<Vec<&str>, DecodeError> {
+        self.list(index)?
+            .iter()
+            .map(|v| {
+                v.as_str()
+                    .ok_or_else(|| self.wrong(index, "a list of strings"))
+            })
+            .collect()
+    }
+
     /// Parameter `index` as a list of numbers, reals or integers.
     pub fn reals(&self, index: usize) -> Result<Vec<f64>, DecodeError> {
         self.list(index)?

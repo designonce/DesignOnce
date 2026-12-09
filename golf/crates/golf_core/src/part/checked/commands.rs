@@ -61,7 +61,7 @@ impl Batch<'_> {
                 event.reason = Some(reason);
                 Ok(())
             }
-            None => self.operation.fail(ContextError::Failed.into()),
+            None => self.operation.fail(ContextError::Inconsistent.into()),
         }
     }
 
@@ -579,7 +579,7 @@ impl Batch<'_> {
     pub fn body(&mut self, key: BodyKey) -> Result<BatchRef<Body>, OperationError> {
         match self.owner(Owner::Body(key))? {
             owners::BatchOwner::Body(reference) => Ok(reference),
-            _ => self.operation.fail(ContextError::Failed.into()),
+            _ => self.operation.fail(ContextError::Inconsistent.into()),
         }
     }
 
@@ -1138,7 +1138,8 @@ impl Batch<'_> {
     }
 
     /// Adds `surface` and gives a reference to it. A surface this batch or the part already holds,
-    /// the same [`Arc`], gives the reference to the one held.
+    /// the same [`Arc`], gives the reference to the one held, and adds no record. An equal surface
+    /// in another [`Arc`] is a new record.
     ///
     /// # Errors
     ///
@@ -1235,7 +1236,8 @@ impl Batch<'_> {
     }
 
     /// Adds a curve that lies on no surface and gives a reference to it. A curve this batch or the
-    /// part already holds, the same [`Arc`], gives the reference to the one held.
+    /// part already holds, the same [`Arc`], gives the reference to the one held, and adds no
+    /// record. An equal curve in another [`Arc`] is a new record.
     ///
     /// # Errors
     ///
@@ -1253,7 +1255,7 @@ impl Batch<'_> {
 
     /// Adds a curve given by a pcurve on `surface` and gives a reference to it. A curve this batch
     /// or the part already holds with the same pcurve (the same [`Arc`]) on the same surface gives
-    /// the reference to the one held.
+    /// the reference to the one held, and adds no record.
     ///
     /// # Errors
     ///
@@ -1276,7 +1278,9 @@ impl Batch<'_> {
     ///
     /// # Errors
     ///
-    /// As [`add_surface_curve`](Self::add_surface_curve).
+    /// As [`add_surface_curve`](Self::add_surface_curve), and
+    /// [`PartError::Geometry`](crate::part::PartError::Geometry) where `depth` is not more than
+    /// the surface's.
     pub fn add_surface_curve_at_depth(
         &mut self,
         surface: BatchRef<Surface>,
@@ -1410,14 +1414,16 @@ impl Batch<'_> {
         depth: Option<u8>,
     ) -> Result<u8, OperationError> {
         let surface = self.surface_input(surface)?;
-        let depth = depth.unwrap_or_else(|| surface.depth().saturating_add(1));
-        if depth > crate::geometry::MAX_DEPTH {
-            return Err(
-                crate::part::PartError::Geometry(crate::geometry::GeometryError::Depth(depth))
-                    .into(),
-            );
-        }
-        Ok(depth)
+        let least = surface.depth().saturating_add(1);
+        let depth = depth.unwrap_or(least);
+        let error = match depth {
+            depth if depth > crate::geometry::MAX_DEPTH => {
+                crate::geometry::GeometryError::Depth(depth)
+            }
+            depth if depth < least => crate::geometry::GeometryError::ShallowDepth { depth, least },
+            depth => return Ok(depth),
+        };
+        Err(crate::part::PartError::Geometry(error).into())
     }
 
     /// Removes the curve when the batch is materialized.

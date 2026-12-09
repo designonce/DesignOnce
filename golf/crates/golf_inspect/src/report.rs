@@ -22,9 +22,11 @@ pub enum Status {
     /// target that [`Options::target`](crate::Options::target) gives for its value.
     EstimatedTargetMet,
     /// The request's search limit ([`Options::search_limit`](crate::Options::search_limit)) was
-    /// reached, so the value is the best found before it, or `None`.
+    /// reached, so the value is the best found before it, or `None` when none was found or it was
+    /// not finite.
     WorkLimit,
-    /// No value was found, or the value found was not finite.
+    /// No value was found, or the value found was not finite, with no search or integration limit
+    /// reached and no geometry missing.
     Unavailable,
     /// A maximum distance to a selection that has no end, such as an axis or a plane.
     Unbounded,
@@ -268,12 +270,15 @@ impl Measurement {
         }
     }
 
+    /// A non-finite `value` gives no value and [`Status::Unavailable`], unless `status` is
+    /// [`Status::WorkLimit`] or [`Status::Incomplete`], which say why it is missing.
     pub(crate) fn new(field: Field, value: f64, status: Status, sources: Vec<usize>) -> Self {
         Self {
             field,
             value: value.is_finite().then_some(value),
             estimated_error: None,
-            status: if value.is_finite() {
+            status: if value.is_finite() || matches!(status, Status::WorkLimit | Status::Incomplete)
+            {
                 status
             } else {
                 Status::Unavailable
@@ -383,4 +388,19 @@ pub struct Report {
     /// The face integrations made, of
     /// [`Options::integration_limit`](crate::Options::integration_limit).
     pub integrations: usize,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_non_finite_value_keeps_the_reason_it_is_missing() {
+        for status in [Status::WorkLimit, Status::Incomplete] {
+            let m = Measurement::new(Field::Area, f64::NAN, status, vec![0]);
+            assert_eq!((m.value, m.status), (None, status));
+        }
+        let m = Measurement::new(Field::Area, f64::INFINITY, Status::Estimated, vec![0]);
+        assert_eq!((m.value, m.status), (None, Status::Unavailable));
+    }
 }

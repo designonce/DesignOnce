@@ -1734,7 +1734,7 @@ fn split_diagnostics_preserve_partial_intervals_and_independent_fragment_frames(
             .classify_at(
                 &PartMatcher::new(&new.definition(pair.new).expect("fragment").part),
                 frames[pair.new],
-                GeometryOptions::default().pair.tolerance,
+                GeometryOptions::default().pair.position_slack,
             )
             .expect("known fragment frame");
         pair.comparison.as_mut().expect("compared").alignments = vec![alignment];
@@ -1965,7 +1965,7 @@ fn merge_diagnostics_use_new_parent_edge_parameters_and_all_old_fragments() {
             .classify_at(
                 &PartMatcher::new(&new.definition(pair.new).expect("parent").part),
                 Isometry3::IDENTITY,
-                GeometryOptions::default().pair.tolerance,
+                GeometryOptions::default().pair.position_slack,
             )
             .expect("known fragment location");
         pair.comparison.as_mut().expect("comparison").alignments = vec![alignment];

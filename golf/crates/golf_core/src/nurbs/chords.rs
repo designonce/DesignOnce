@@ -68,7 +68,7 @@ pub fn middle((lo, hi): (f64, f64)) -> f64 {
 /// Whether `lo` to `hi` is too narrow to halve: no number lies between its ends, so that its
 /// [`middle`] is one of them.
 #[inline]
-pub fn too_narrow((lo, hi): (f64, f64)) -> bool {
+pub(crate) fn too_narrow((lo, hi): (f64, f64)) -> bool {
     let middle = middle((lo, hi));
     !(lo < middle && middle < hi)
 }

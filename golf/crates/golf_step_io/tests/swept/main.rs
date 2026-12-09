@@ -26,7 +26,7 @@ fn round_trip(part: Arc<Part>, expected: [usize; 3], fitted: usize, closed: usiz
     let kinds = |part: &Part| (part.bodies().count(), part.sheets().count());
     let expected_kinds = if expected[2] == 1 { (0, 1) } else { (1, 0) };
     assert!(part.validate().is_empty());
-    assert_eq!(part.validate_solid(), Vec::<Issue>::new());
+    assert_eq!(part.validate(), Vec::<Issue>::new());
     assert_eq!(kinds(&part), expected_kinds);
     let tolerance = part
         .faces()
@@ -55,7 +55,7 @@ fn round_trip(part: Arc<Part>, expected: [usize; 3], fitted: usize, closed: usiz
         expected
     );
     assert!(part.validate().is_empty());
-    assert_eq!(part.validate_solid(), Vec::<Issue>::new());
+    assert_eq!(part.validate(), Vec::<Issue>::new());
     assert_eq!(kinds(part), expected_kinds);
     for (face, _) in part.faces() {
         assert!(
@@ -141,7 +141,12 @@ fn signed_polynomial_and_rational_offset_sheets_round_trip() {
                     .expect("imported area");
                 assert!(actual.converged);
                 assert!((actual.area - expected.area).abs() <= OFFSET_AGREEMENT);
-                assert!((actual.centre() - expected.centre()).length() <= OFFSET_AGREEMENT);
+                assert!(
+                    (actual.centre().expect("imported area")
+                        - expected.centre().expect("swept area"))
+                    .length()
+                        <= OFFSET_AGREEMENT
+                );
             }
         }
     }
@@ -171,7 +176,11 @@ fn closed_nurbs_offset_patches_round_trip_and_mesh() {
                 .expect("imported sheet measurement");
             assert!(actual.converged);
             assert!((actual.area - expected.area).abs() <= AREA_AND_CENTRE_MARGIN);
-            assert!((actual.centre() - expected.centre()).length() <= AREA_AND_CENTRE_MARGIN);
+            assert!(
+                (actual.centre().expect("imported area") - expected.centre().expect("swept area"))
+                    .length()
+                    <= AREA_AND_CENTRE_MARGIN
+            );
         }
     }
 }

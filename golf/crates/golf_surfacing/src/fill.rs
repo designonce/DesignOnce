@@ -15,7 +15,9 @@ use golf_spaces::Vector1;
 use golf_spaces::Vector3;
 use golf_spaces::rounding;
 
+use crate::InvalidInput;
 use crate::SurfacingError;
+use crate::UnsupportedInput;
 
 type H = Homogeneous<Vector3>;
 
@@ -68,9 +70,7 @@ pub fn fill(
         .collect::<Result<Vec<_>, _>>()?;
     let n = pieces.len();
     if joints.len() < 2 || joints.iter().any(|&j| j >= n) || !joints.is_sorted() {
-        return Err(SurfacingError::Invalid(
-            "a cap needs two or more joints, in order, among its curves",
-        ));
+        return Err(SurfacingError::Invalid(InvalidInput::CapJoints));
     }
     let corners = corners(&pieces, joints);
     let count = |s: usize| (corners[(s + 1) % corners.len()] + n - corners[s]) % n;
@@ -105,21 +105,19 @@ pub fn fill(
             let (surface, used) = coons([a.clone(), b.clone(), c.reversed(), d.reversed()])?;
             (surface, used.to_vec(), coons_lines())
         }
-        _ => return Err(SurfacingError::Invalid("a cap needs two to four sides")),
+        _ => return Err(SurfacingError::Invalid(InvalidInput::CapSides)),
     };
     let sides = (0..n)
         .map(|i| {
             used.iter()
                 .zip(&lines)
                 .find_map(|(side, line)| side.side_of(i, *line))
-                .ok_or(SurfacingError::Invalid("a cap's curve is on no side"))?
+                .ok_or(SurfacingError::Invalid(InvalidInput::CapCurveSide))?
         })
         .collect::<Result<Vec<_>, _>>()?;
     let sign = surface
         .normal_sign(normal)
-        .ok_or(SurfacingError::Unsupported(
-            "a cap across a loop that is not planar whose exact surface may fold",
-        ))?;
+        .ok_or(SurfacingError::Unsupported(UnsupportedInput::NonPlanarCap))?;
     Ok(Fill {
         surface,
         sign,
@@ -539,9 +537,7 @@ fn coons(
         })
         .collect::<Vec<_>>();
     if net.iter().any(|h| h.weight <= 0.) {
-        return Err(SurfacingError::Unsupported(
-            "a Coons cap whose control weights are not all positive",
-        ));
+        return Err(SurfacingError::Unsupported(UnsupportedInput::CoonsWeights));
     }
     Ok((NurbsSurface::from_homogeneous(u, v, net)?, used))
 }

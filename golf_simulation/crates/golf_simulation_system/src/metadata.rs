@@ -56,13 +56,20 @@ pub(crate) fn parameter_digest<'a>(values: impl Iterator<Item = (&'a str, f64)>)
     Ok(blake3::hash(&serde_jcs::to_vec(&map)?).to_hex().to_string())
 }
 
+/// One named variable of a [`Metadata`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct VariableMeta {
+    /// The variable's id.
     pub id: String,
+    /// What kind of variable it is.
     pub kind: VarKind,
+    /// The unit its values are read and set in.
     pub unit: String,
+    /// What computes or holds it.
     pub owner: Owner,
+    /// The [`path`](ComponentSpec::path) of the component it belongs to.
     pub component: Option<String>,
+    /// Where the host defined it, or its component's source.
     pub source: Option<String>,
     /// The defining expression, for signals, states (derivative), discrete updates and delays.
     pub expression: Option<String>,
@@ -72,53 +79,83 @@ pub struct VariableMeta {
     pub readers: Vec<String>,
 }
 
+/// One parameter of a [`Metadata`], as its spec gives it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ParameterMeta {
+    /// The parameter's id.
     pub id: String,
+    /// The unit of `value`.
     pub unit: String,
+    /// The spec's value, in `unit`.
     pub value: f64,
+    /// How a change to the value applies during a run.
     pub change: ChangeClass,
+    /// The [`path`](ComponentSpec::path) of the component it belongs to.
     pub component: Option<String>,
+    /// Where the value comes from, such as a datasheet.
     pub provenance: Option<String>,
 }
 
+/// One node of the network in a [`Metadata`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct NodeMeta {
+    /// The node's id.
     pub id: String,
+    /// The node's domain.
     pub domain: Domain,
+    /// Whether the node is a reference, with across value and position 0.
     pub reference: bool,
 }
 
+/// One node an element acts on, in an [`ElementMeta`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TermMeta {
+    /// The node's id.
     pub node: String,
+    /// The term's ratio as text, such as `"1"` or `"-r"`.
     pub ratio: String,
     /// False when the element's force does not act on the node.
     pub reaction: bool,
 }
 
+/// One element of the network in a [`Metadata`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ElementMeta {
+    /// The element's id.
     pub id: String,
+    /// The element's law as its JSON `kind`, such as `"spring_damper"`.
     pub kind: String,
+    /// The [`path`](ComponentSpec::path) of the component it belongs to.
     pub component: Option<String>,
+    /// The nodes it acts on, with their ratios: `a` then `b` when the spec gives no `terms`.
     pub terms: Vec<TermMeta>,
 }
 
+/// One event of a [`Metadata`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EventMeta {
+    /// The event's id.
     pub id: String,
+    /// The guard expression as text.
     pub guard: String,
+    /// Which zero crossings of the guard fire the event.
     pub direction: Direction,
+    /// The half-width of the band around zero the guard must pass, in the SI unit of the guard.
     pub hysteresis: f64,
+    /// Events that fire at the same time apply in increasing priority, then by id.
     pub priority: i64,
 }
 
+/// One monitor of a [`Metadata`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MonitorMeta {
+    /// The monitor's id.
     pub id: String,
+    /// What the monitor measures.
     pub kind: MonitorKind,
+    /// The unit of its result.
     pub unit: String,
+    /// The expression it reads, as text.
     pub expression: String,
 }
 

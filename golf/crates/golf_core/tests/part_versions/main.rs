@@ -2414,7 +2414,7 @@ fn snapshots_maps_and_sources_share_the_outcome_of_all_batches()
             }
             Finish::LeaveBatchOpen => {
                 std::mem::forget(op.batch()?);
-                assert_eq!(op.commit().err(), Some(OperationError::UnfinishedBatch));
+                assert_eq!(op.commit().err(), Some(OperationError::BatchOpen));
             }
         }
         let expected = if accepted {

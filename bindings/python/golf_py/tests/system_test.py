@@ -224,6 +224,13 @@ class ErrorTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "cannot connect translational"):
             s.connect(left["node"], s.ground("rotational"))
 
+    def test_a_node_with_initial_values_cannot_join_a_reference_node(self):
+        s = System("grounded")
+        mass = Mass(s, "mass", q(1, "kg"), velocity=q(1, "m/s"))
+        s.connect(mass["node"], s.ground("translational"))
+        with self.assertRaisesRegex(ValueError, "has initial_across but is connected to reference node"):
+            s.spec()
+
 
 class RunStateTest(unittest.TestCase):
     def test_chunked_advance_equals_one_advance_bit_for_bit(self):

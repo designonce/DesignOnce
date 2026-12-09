@@ -472,7 +472,7 @@ impl<'a> PartView<'a> {
     }
 
     /// The part's two rows of a face: its cache values and its row of the derived table, which is
-    /// built here if it is not yet. A missing row is `ContextError::Failed`.
+    /// built here if it is not yet. A missing row is `ContextError::Inconsistent`.
     fn part_row(self, key: FaceKey) -> Result<(&'a FaceValues, &'a FacePrepared), AccessError> {
         let values = self.part.cache().face_values(self.part.context(), key)?;
         let prepared = self
@@ -480,7 +480,7 @@ impl<'a> PartView<'a> {
             .derived()?
             .faces
             .get(key)
-            .ok_or(ContextError::Failed)?;
+            .ok_or(ContextError::Inconsistent)?;
         self.validate_read()?;
         Ok((values, prepared))
     }

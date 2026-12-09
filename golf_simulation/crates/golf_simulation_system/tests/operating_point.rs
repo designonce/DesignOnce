@@ -7,10 +7,12 @@ use std::sync::Arc;
 
 use golf_simulation_system::Error;
 use golf_simulation_system::Model;
+use golf_simulation_system::OperatingPoint;
 use golf_simulation_system::OperatingPointError;
 use golf_simulation_system::OperatingPointSpec;
 use golf_simulation_system::Residual;
 use golf_simulation_system::Run;
+use golf_simulation_system::SolvedValue;
 use serde_json::Value;
 use serde_json::json;
 
@@ -21,7 +23,7 @@ const WEIGHT: f64 = 2. * 9.80665;
 
 fn run(spec: Value) -> Run {
     let model = Model::from_json(&spec.to_string()).expect("the spec is valid");
-    Run::new(Arc::new(model)).expect("the run starts")
+    Run::new(Arc::new(model))
 }
 
 fn hanging(with_spring: bool) -> Run {
@@ -296,5 +298,47 @@ fn a_loaded_axis_converges_with_residuals_judged_against_the_terms_of_each_balan
             .find(|r| r.id == "rotor.across")
             .expect("balanced");
         assert!(rotor.value.abs() > 1e-10, "{rotor:?}");
+    }
+}
+
+#[test]
+fn an_operating_point_of_another_model_is_refused_and_leaves_the_run_unchanged() {
+    let mut run = hanging(true);
+    let mut op = run
+        .operating_point(&at_rest())
+        .expect("the operating point exists");
+    op.model_digest = "another model".to_string();
+    let before = run.checkpoint().expect("the checkpoint is taken");
+    assert!(matches!(
+        run.apply_operating_point(&op, false),
+        Err(Error::OperatingPointModel { found, .. }) if found == "another model"
+    ));
+    assert_eq!(run.checkpoint().expect("the checkpoint is taken"), before);
+}
+
+#[test]
+fn an_operating_point_with_a_value_that_is_not_finite_is_refused() {
+    let mut run = hanging(true);
+    let op = run
+        .operating_point(&at_rest())
+        .expect("the operating point exists");
+    let before = run.checkpoint().expect("the checkpoint is taken");
+    for edit in [
+        |op: &mut OperatingPoint| op.free[0].value = f64::NAN,
+        |op: &mut OperatingPoint| {
+            op.held.push(SolvedValue {
+                id: "body.across".to_string(),
+                value: f64::INFINITY,
+                unit: "m/s".to_string(),
+            })
+        },
+    ] {
+        let mut broken = op.clone();
+        edit(&mut broken);
+        assert!(matches!(
+            run.apply_operating_point(&broken, true),
+            Err(Error::NotFinite { .. })
+        ));
+        assert_eq!(run.checkpoint().expect("the checkpoint is taken"), before);
     }
 }

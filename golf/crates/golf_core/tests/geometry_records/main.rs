@@ -457,3 +457,31 @@ fn attached_queries_keep_their_versions_body_frame() -> Result<(), Box<dyn std::
     assert!(bounds.max.raw().cmpge(centre.raw()).all());
     Ok(())
 }
+
+#[test]
+fn a_mark_with_a_tolerance_below_zero_or_not_finite_is_a_tolerance_error() {
+    use golf_core::geometry::Curve;
+    use golf_core::geometry::GeometryError;
+    use golf_core::geometry::Line;
+    use golf_core::geometry::Mark;
+    use golf_core::geometry::Pcurve;
+    use golf_core::geometry::Umm;
+    let line = || {
+        Pcurve::new(
+            Curve::Line(Line::new(1.).expect("a positive span")),
+            golf_spaces::Rigid::IDENTITY,
+        )
+    };
+    for tolerance in [-1., f64::INFINITY] {
+        assert_eq!(
+            Mark::new(line(), (Umm(0.), Umm(1.)), tolerance).map(|_| ()),
+            Err(GeometryError::Tolerance(tolerance)),
+            "{tolerance}"
+        );
+    }
+    assert!(matches!(
+        Mark::new(line(), (Umm(0.), Umm(1.)), f64::NAN),
+        Err(GeometryError::Tolerance(t)) if t.is_nan()
+    ));
+    assert!(Mark::new(line(), (Umm(0.), Umm(1.)), 0.).is_ok());
+}

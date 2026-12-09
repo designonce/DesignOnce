@@ -19,7 +19,9 @@ use super::Radius;
 use super::bezier_part;
 use super::joined;
 use super::power;
+use crate::InvalidInput;
 use crate::SurfacingError;
+use crate::UnsupportedInput;
 
 /// A cubic through points of a curve at equal steps of its parameter, the `s` of the ball each of
 /// its points is measured to as a cubic of the same knots, and the curve's proven error.
@@ -34,13 +36,18 @@ pub struct BallFit {
 }
 
 /// A fit of the curve whose point and ball's `s` at `u` are `point(u)`, from the first of `nodes`
-/// to the last: in each stretch between nodes, a cubic through the points at equal steps of `u`,
-/// the stretches joined at the nodes with their knot repeated three times, and the balls' `s` the
-/// same way on the same knots. The steps double from 8 until `error`, given each Bézier piece's
-/// range of `u` and the control points of the curve and of the balls' `s` over it, bounds every
-/// piece within `need`; at 512 steps the fit is
-/// [`Unsupported`](crate::SurfacingError::Unsupported). The fit's error is the largest of
-/// those bounds.
+/// to the last: a cubic B-spline through points of the curve, with its knot repeated three times
+/// at each node, and the balls' `s` as a cubic on the same knots. `error` bounds a Bézier piece's
+/// distance from the curve, given its range of `u` and the control points of the piece and of the
+/// balls' `s` over it. Every piece of the fit is within `need` by that bound, and the fit's
+/// [`BallFit::error`] is the largest bound.
+///
+/// # Errors
+///
+/// [`Invalid`](crate::SurfacingError::Invalid) where `nodes` has fewer than two values or does
+/// not increase, and [`Unsupported`](crate::SurfacingError::Unsupported) where 512 steps between
+/// each pair of nodes do not bring every piece within `need`. Errors of `point` and `error` are
+/// passed on.
 pub fn fit_on_balls<E: From<SurfacingError>>(
     nodes: &[f64],
     point: impl Fn(f64) -> Result<(Point3, f64), E>,
@@ -52,7 +59,7 @@ pub fn fit_on_balls<E: From<SurfacingError>>(
             .windows(2)
             .any(|w| w[0].partial_cmp(&w[1]) != Some(core::cmp::Ordering::Less))
     {
-        return Err(SurfacingError::Invalid("a fit along a canal over no range").into());
+        return Err(SurfacingError::Invalid(InvalidInput::FitRange).into());
     }
     let mut steps = FIRST_CUT_STEPS;
     loop {
@@ -106,10 +113,7 @@ pub fn fit_on_balls<E: From<SurfacingError>>(
             });
         }
         if steps >= MOST_CUT_STEPS {
-            return Err(SurfacingError::Unsupported(
-                "a curve along a canal that could not be fitted within its need",
-            )
-            .into());
+            return Err(SurfacingError::Unsupported(UnsupportedInput::CanalCurveFit).into());
         }
         steps *= 2;
     }
@@ -135,13 +139,11 @@ pub fn tube_error(
     size: f64,
 ) -> Result<f64, SurfacingError> {
     if spine.is_rational() {
-        return Err(SurfacingError::Invalid("a pipe about a rational curve"));
+        return Err(SurfacingError::Invalid(InvalidInput::RationalPipeCurve));
     }
     let (start, end) = spine.domain();
     if u0 < start || u1 > end || u0.partial_cmp(&u1) != Some(core::cmp::Ordering::Less) {
-        return Err(SurfacingError::Invalid(
-            "a piece of curve outside its pipe's range",
-        ));
+        return Err(SurfacingError::Invalid(InvalidInput::OutsidePipeRange));
     }
     let local = |u: f64, (a, b): (f64, f64)| (u - a) / (b - a);
     let size_range = rounding::range_size(start, end);
@@ -473,9 +475,7 @@ mod tests {
                 }
                 false => assert_eq!(
                     fit.map(|_| ()),
-                    Err(SurfacingError::Unsupported(
-                        "a curve along a canal that could not be fitted within its need"
-                    ))
+                    Err(SurfacingError::Unsupported(UnsupportedInput::CanalCurveFit))
                 ),
             }
         }

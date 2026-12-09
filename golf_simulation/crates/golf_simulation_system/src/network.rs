@@ -538,6 +538,19 @@ impl NetworkLayout {
                         problem: Problem::NoPosition(n.id.clone()),
                     }));
                 }
+                let initial = [
+                    ("an initial across value", n.initial_across.is_some()),
+                    ("an initial position", n.initial_position.is_some()),
+                ];
+                if n.reference
+                    && let Some((what, _)) = initial.iter().find(|(_, given)| *given)
+                {
+                    return Err(Error::from(InvalidDetails {
+                        path,
+                        origin,
+                        problem: Problem::ReferenceNode(what.to_string()),
+                    }));
+                }
                 let (across, _) = domain_units(n.domain);
                 let mut declare = |suffix: &str, kind: VarKind, unit: &str| {
                     let id = format!("{}.{suffix}", n.id);
@@ -820,6 +833,9 @@ impl NetworkLayout {
             })?,
             ElementLaw::Lock { enabled } => {
                 let law = mech_only(Law::Lock { enabled: *enabled })?;
+                if ends.len() > 2 {
+                    return Err(terminals("one or two terms"));
+                }
                 if ends.iter().all(|&n| nodes[n].reference) {
                     return Err(terminals("a node that is not a reference"));
                 }
@@ -1502,7 +1518,7 @@ impl NetworkLayout {
             };
             let mut initial_value = |field: &str, e: &Option<Expr>, unit: &str| -> Result<u32> {
                 match e {
-                    Some(e) if !node.reference => {
+                    Some(e) => {
                         let site = ExprSite {
                             variable: &node.id,
                             path: format!("{path}.{field}"),
@@ -1518,7 +1534,7 @@ impl NetworkLayout {
                             .lower_declared(initial, &site, e, &Unit::si(u.dim), unit)?
                             .slot)
                     }
-                    _ => Ok(zero),
+                    None => Ok(zero),
                 }
             };
             node.initial_across_slot =

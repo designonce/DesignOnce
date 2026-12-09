@@ -15,6 +15,7 @@ use crate::OwnedShell;
 use crate::OwnerId;
 use crate::Ownership;
 use crate::Part;
+use crate::RecordError;
 use crate::SheetOrWireframe;
 use crate::ShellOwner;
 use crate::geometry::Transform;
@@ -161,11 +162,11 @@ impl Ownership {
         let row = |ids: &HashMap<Id, u32>, key: &Id| {
             ids.get(key)
                 .copied()
-                .ok_or(Error::Invalid("missing shell member"))
+                .ok_or(Error::Records(RecordError::MissingShellMember))
         };
         let mut owners = HashSet::new();
         if !self.owners().all(|(id, _)| owners.insert(id)) {
-            return Err(Error::Invalid("duplicate body, sheet or wireframe id"));
+            return Err(Error::Records(RecordError::RepeatedOwner));
         }
         let mut ids = HashSet::new();
         let mut shells = Vec::new();
@@ -176,7 +177,7 @@ impl Ownership {
             .chain(self.sheets_and_wireframes.iter().map(|row| &row.shell));
         for shell in owned {
             if !ids.insert(shell.id) {
-                return Err(Error::Invalid("duplicate shell id"));
+                return Err(Error::Records(RecordError::RepeatedShell));
             }
             let members = match &shell.contents {
                 Members::Faces(keys) => ShellContents::Faces(

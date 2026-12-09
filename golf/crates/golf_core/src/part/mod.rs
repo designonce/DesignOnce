@@ -137,9 +137,6 @@ pub enum PartError {
     /// The record's geometry could not be built or evaluated.
     #[error(transparent)]
     Geometry(#[from] crate::geometry::GeometryError),
-    /// A curve on a surface does not use the given surface record.
-    #[error("the curve does not use registered surface {0:?}")]
-    CurveSupport(crate::geometry::SurfaceKey),
     /// A face loop's coedges do not join end to end.
     #[error("loop {loop} does not continue after coedge {after}")]
     Unjoined {

@@ -23,7 +23,7 @@ fn compile(spec: Value) -> golf_simulation_system::Result<Model> {
 }
 
 fn run(spec: Value) -> Run {
-    Run::new(Arc::new(compile(spec).expect("the spec is valid"))).expect("the run starts")
+    Run::new(Arc::new(compile(spec).expect("the spec is valid")))
 }
 
 fn advance(run: &mut Run, seconds: f64) {
@@ -148,8 +148,7 @@ fn gear_loop(ratio_ac: f64) -> golf_simulation_system::Result<Model> {
 
 #[test]
 fn a_consistent_loop_of_transformers_is_accepted_and_reported_once() {
-    let mut run =
-        Run::new(Arc::new(gear_loop(6.).expect("the loop is consistent"))).expect("the run starts");
+    let mut run = Run::new(Arc::new(gear_loop(6.).expect("the loop is consistent")));
     assert_eq!(
         run.diagnostics().redundant_constraints,
         ["g_ab -> g_ac -> g_bc"]
@@ -555,4 +554,39 @@ fn a_grounded_lock_takes_the_load_on_its_own_node_regardless_of_node_order() {
         assert_eq!(value(&run, "a.accel"), 0.);
         assert_eq!(value(&run, "b.accel"), 0.);
     }
+}
+
+#[test]
+fn presliding_and_penetration_have_the_unit_of_their_displacement() {
+    let model = compile(json!({
+        "schema": 1, "name": "units",
+        "network": {
+            "nodes": [{"id": "ground", "domain": "translational", "reference": true},
+                      {"id": "body", "domain": "translational"},
+                      {"id": "frame", "domain": "rotational", "reference": true},
+                      {"id": "rotor", "domain": "rotational"}],
+            "elements": [
+                {"id": "m", "kind": "storage", "a": "body", "value": c(1., "kg")},
+                {"id": "rub", "kind": "friction", "a": "body", "b": "ground", "limit": c(10., "N"),
+                 "z_max": c(10., "µm")},
+                {"id": "end", "kind": "stop", "a": "body", "lo": c(-1., "m"), "hi": c(0., "m"),
+                 "k": c(1e6, "N/m"), "c": c(0., "N·s/m")},
+                {"id": "j", "kind": "storage", "a": "rotor", "value": c(1., "kg·m²")},
+                {"id": "brake", "kind": "friction", "a": "rotor", "b": "frame",
+                 "limit": c(1., "N·m"), "z_max": c(1e-3, "rad")},
+                {"id": "limit", "kind": "stop", "a": "rotor", "lo": c(-1., "rad"),
+                 "hi": c(1., "rad"), "k": c(1e3, "N·m/rad"), "c": c(0., "N·m·s/rad")}
+            ]
+        }
+    }))
+    .expect("the spec is valid");
+    let unit = |id: &str| {
+        let variables = &model.metadata().variables;
+        let variable = variables.iter().find(|v| v.id == id);
+        variable.expect("the variable exists").unit.clone()
+    };
+    assert_eq!(unit("rub.z"), "m");
+    assert_eq!(unit("end.penetration"), "m");
+    assert_eq!(unit("brake.z"), "rad");
+    assert_eq!(unit("limit.penetration"), "rad");
 }

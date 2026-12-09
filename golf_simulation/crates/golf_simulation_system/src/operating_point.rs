@@ -428,13 +428,15 @@ impl Run {
     ///
     /// # Errors
     ///
-    /// - [`Error::Checkpoint`] when `op` was solved for another model.
+    /// - [`Error::OperatingPointModel`] when `op` was solved for another model.
     /// - [`Error::UnknownVariable`] when `op` names a variable the model does not have.
+    /// - [`Error::NotFinite`] when a free or held value is not finite.
+    ///
+    /// The run is unchanged on an error.
     pub fn apply_operating_point(&mut self, op: &OperatingPoint, initial: bool) -> Result<()> {
         let model = self.model().clone();
         if op.model_digest != model.digests.model {
-            return Err(Error::Checkpoint {
-                what: "model digest",
+            return Err(Error::OperatingPointModel {
                 expected: model.digests.model.clone(),
                 found: op.model_digest.clone(),
             });
@@ -448,6 +450,12 @@ impl Run {
                     .names
                     .find(&value.id)
                     .ok_or_else(|| Error::UnknownVariable(value.id.clone()))?;
+                if !value.value.is_finite() {
+                    return Err(Error::NotFinite {
+                        id: value.id.clone(),
+                        value: value.value,
+                    });
+                }
                 Ok((var, model.names.vars[var].unit.to_si(value.value)))
             })
             .collect::<Result<Vec<_>>>()?;

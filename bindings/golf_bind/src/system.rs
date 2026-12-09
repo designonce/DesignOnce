@@ -62,8 +62,8 @@ impl SystemModel {
 #[class(wraps = types::SystemRun, mutable, python_only)]
 impl SystemRun {
     #[bind(constructor)]
-    fn new(model: &types::SystemModel) -> api::Result<types::SystemRun> {
-        sys::Run::new(model.clone()).map_err(error)
+    fn new(model: &types::SystemModel) -> types::SystemRun {
+        sys::Run::new(model.clone())
     }
     /// Advances by `seconds` of simulated time; returns the progress as JSON.
     fn advance(&mut self, seconds: f64) -> api::Result<String> {

@@ -5,6 +5,7 @@ use golf_core::geometry::SweepFrame;
 use golf_core::geometry::Umm;
 use golf_spaces::Vector3;
 
+use crate::InvalidInput;
 use crate::SurfacingError;
 
 /// The default most stretches of the path kept, those halved included.
@@ -65,14 +66,10 @@ fn validate(
     closed: bool,
 ) -> Result<(), SurfacingError> {
     if !(radius.is_finite() && radius > 0.) {
-        return Err(SurfacingError::Invalid(
-            "a finite positive sweep radius is required",
-        ));
+        return Err(SurfacingError::Invalid(InvalidInput::SweepRadius));
     }
     if options.max_spans == 0 || options.max_pairs == 0 {
-        return Err(SurfacingError::Invalid(
-            "separation limits must be positive",
-        ));
+        return Err(SurfacingError::Invalid(InvalidInput::SeparationLimits));
     }
     if !(range[0].0.is_finite()
         && 0. <= range[0].0
@@ -80,9 +77,7 @@ fn validate(
         && range[1].0.is_finite()
         && range[1].0 <= frame.path().geometry.span())
     {
-        return Err(SurfacingError::Invalid(
-            "a finite increasing path range is required",
-        ));
+        return Err(SurfacingError::Invalid(InvalidInput::PathRange));
     }
     let root = Span::new(frame, range, radius)?;
     let mut tree = Tree {

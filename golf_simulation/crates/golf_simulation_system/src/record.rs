@@ -289,16 +289,46 @@ fn round_decimals(value: f64, decimals: i32) -> f64 {
 /// The [`format`](SystemRecordingFile::format) of every system recording file.
 pub const RECORDING_FILE_FORMAT: &str = "golf-system-recording";
 /// The [`version`](SystemRecordingFile::version) of a file whose recording columns are compact
-/// blocks; version 1 writes them as plain arrays.
+/// blocks.
 pub const RECORDING_FILE_VERSION: u32 = 2;
+/// The [`version`](SystemRecordingFile::version) of a file whose recording columns are plain
+/// arrays.
+pub const RECORDING_FILE_PLAIN_VERSION: u32 = 1;
+
+fn read_format<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    let format = String::deserialize(deserializer)?;
+    match format == RECORDING_FILE_FORMAT {
+        true => Ok(format),
+        false => Err(serde::de::Error::custom(format!(
+            "format {format:?} is not {RECORDING_FILE_FORMAT:?}"
+        ))),
+    }
+}
+
+fn read_version<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+    let version = u32::deserialize(deserializer)?;
+    match version {
+        RECORDING_FILE_PLAIN_VERSION | RECORDING_FILE_VERSION => Ok(version),
+        _ => Err(serde::de::Error::custom(format!(
+            "system recording version {version} is not {RECORDING_FILE_PLAIN_VERSION} or \
+             {RECORDING_FILE_VERSION}"
+        ))),
+    }
+}
 
 /// A run's model, recording and results with the parts its variables move: the system recording
 /// file a viewer reads.
+///
+/// Reading it refuses another [`format`](Self::format) or [`version`](Self::version), and so does
+/// writing it.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct SystemRecordingFile {
     /// Always [`RECORDING_FILE_FORMAT`].
+    #[serde(deserialize_with = "read_format")]
     pub format: String,
-    /// [`RECORDING_FILE_VERSION`], or 1 for a file written without compact columns.
+    /// [`RECORDING_FILE_VERSION`], or [`RECORDING_FILE_PLAIN_VERSION`] for a file written without
+    /// compact columns.
+    #[serde(deserialize_with = "read_version")]
     pub version: u32,
     /// The model's description for viewers.
     pub metadata: Metadata,
@@ -318,19 +348,37 @@ pub struct SystemRecordingFile {
 }
 
 /// Writes the recording's numeric columns as compact blocks, or as plain arrays when `version`
-/// is 1. Reading takes either form.
+/// is [`RECORDING_FILE_PLAIN_VERSION`]. Fails on another format or version. Reading takes either
+/// form of column.
 impl Serialize for SystemRecordingFile {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::Error;
         use serde::ser::SerializeStruct;
 
+        if self.format != RECORDING_FILE_FORMAT {
+            return Err(S::Error::custom(format!(
+                "format {:?} is not {RECORDING_FILE_FORMAT:?}",
+                self.format
+            )));
+        }
+        let compact = match self.version {
+            RECORDING_FILE_PLAIN_VERSION => false,
+            RECORDING_FILE_VERSION => true,
+            version => {
+                return Err(S::Error::custom(format!(
+                    "system recording version {version} is not {RECORDING_FILE_PLAIN_VERSION} \
+                     or {RECORDING_FILE_VERSION}"
+                )));
+            }
+        };
         let mut out = serializer.serialize_struct("SystemRecordingFile", 9)?;
         out.serialize_field("format", &self.format)?;
         out.serialize_field("version", &self.version)?;
         out.serialize_field("metadata", &self.metadata)?;
-        if self.version == 1 {
-            out.serialize_field("recording", &self.recording)?;
-        } else {
+        if compact {
             out.serialize_field("recording", &column::CompactRecording(&self.recording))?;
+        } else {
+            out.serialize_field("recording", &self.recording)?;
         }
         out.serialize_field("monitors", &self.monitors)?;
         out.serialize_field("energy", &self.energy)?;

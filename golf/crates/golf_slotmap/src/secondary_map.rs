@@ -146,8 +146,9 @@ impl<T, V> SecondaryMap<T, V> {
         })
     }
 
-    /// Returns the value stored under `key` before. Inserts nothing, and returns `None`, when the
-    /// key is null or a value is stored under a newer key with the same index.
+    /// Stores `value` under `key` and returns the value stored under `key` before. Inserts
+    /// nothing, and returns `None`, when the key has index [`u32::MAX`], as the null key does, or a
+    /// value is stored under a newer key with the same index.
     pub fn insert(&mut self, key: Key<T>, value: V) -> Option<V> {
         let entry = self.entry(key)?;
         let current = matches!(entry.slot, Some((version, _)) if *version == entry.version);

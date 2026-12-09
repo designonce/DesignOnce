@@ -309,8 +309,8 @@ pub enum MeshError {
         face: FaceKey,
         /// The edge the point is on.
         edge: EdgeKey,
-        /// Why the face could not take it, as text for a person.
-        reason: &'static str,
+        /// Why the face could not take it.
+        reason: StitchReason,
     },
     /// A face has no triangles in the body's mesh, and is not one allowed to have none.
     #[error("face {face:?} has no triangles in the body's mesh")]
@@ -321,6 +321,20 @@ pub enum MeshError {
     /// The joined mesh is not a valid surface, for each of these reasons.
     #[error(fmt = fmt_mesherror_invalid)]
     Invalid(Vec<MeshIssue>),
+}
+
+/// Why a face could not take a point that a neighbouring face added on an edge they share.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, thiserror::Error)]
+pub enum StitchReason {
+    /// The point has no place in the face's parameters.
+    #[error("the point has no place in the face's parameters")]
+    NoParameters,
+    /// The point cannot be joined to the ends of the chord it splits without leaving the face.
+    #[error("the point cannot be joined to the chord's ends inside the face")]
+    Blocked,
+    /// Splitting the chord at the point would fold a triangle.
+    #[error("splitting the chord there would fold a triangle")]
+    Fold,
 }
 
 impl From<ContextError> for MeshError {

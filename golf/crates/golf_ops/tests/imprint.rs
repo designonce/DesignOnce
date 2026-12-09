@@ -86,7 +86,7 @@ fn a_box_imprinted_by_an_overlapping_box_has_each_crossed_face_cut_in_two() {
     let mut target = placed_box(2., 2., 2., [0., 0., 0.]);
     let tool = placed_box(2., 2., 2., [1., 1., 1.]);
     let record = imprint(&mut target, &tool).expect("the boxes imprint");
-    assert_eq!(target.validate_solid(), vec![]);
+    assert_eq!(target.validate(), vec![]);
     assert_eq!(target.bodies().count(), 1);
     // Three faces each cut in two by two lines, three edges split where they end, and three
     // corners where the lines on each face meet.
@@ -120,7 +120,7 @@ fn a_box_imprinted_by_a_cylinder_through_it_has_a_circle_on_its_top_and_bottom()
     let mut target = placed_box(2., 2., 2., [0., 0., 0.]);
     let tool = cylinder(0.5, 4., [1., 1., -1.]);
     let record = imprint(&mut target, &tool).expect("the cylinder imprints");
-    assert_eq!(target.validate_solid(), vec![]);
+    assert_eq!(target.validate(), vec![]);
     // A disc and a face with a hole at each end, each circle one edge with one vertex.
     assert_eq!(counts(&target), [8, 14, 10]);
     assert_near(volume(&target), 8.);
@@ -159,7 +159,7 @@ fn the_tool_does_not_change() {
         tool.faces().map(|(k, _)| k).collect::<Vec<_>>(),
         before.faces().map(|(k, _)| k).collect::<Vec<_>>()
     );
-    assert_eq!(tool.validate_solid(), vec![]);
+    assert_eq!(tool.validate(), vec![]);
     assert_near(volume(&tool), 8.);
 }
 
@@ -168,7 +168,7 @@ fn a_box_resting_on_a_face_imprints_its_outline() {
     let mut target = placed_box(2., 2., 2., [0., 0., 0.]);
     let tool = placed_box(1., 1., 1., [0.5, 0.5, 2.]);
     let record = imprint(&mut target, &tool).expect("the touching box imprints");
-    assert_eq!(target.validate_solid(), vec![]);
+    assert_eq!(target.validate(), vec![]);
     // The top gets a square hole and a square face in it.
     assert_eq!(counts(&target), [7, 16, 12]);
     assert_near(volume(&target), 8.);
@@ -260,7 +260,7 @@ fn a_box_imprinted_by_a_plane_sheet_through_its_middle_has_its_sides_cut_in_two(
     let mut target = placed_box(2., 2., 2., [0., 0., 0.]);
     let sheet = square_sheet(-1., 3., 1.);
     let record = imprint(&mut target, &sheet).expect("the sheet imprints");
-    assert_eq!(target.validate_solid(), vec![]);
+    assert_eq!(target.validate(), vec![]);
     assert_eq!(target.bodies().count(), 1);
     assert_eq!(target.sheets().count(), 0);
     // Each side cut in two, and each upright edge split at its middle.
@@ -280,7 +280,7 @@ fn a_box_imprinted_by_a_cylinder_sheet_has_a_circle_on_its_top_and_bottom() {
     let sheet = cylinder_sheet(0.5, 4., [1., 1., -1.]);
     assert_eq!(sheet.sheets().count(), 1);
     let record = imprint(&mut target, &sheet).expect("the cylinder sheet imprints");
-    assert_eq!(target.validate_solid(), vec![]);
+    assert_eq!(target.validate(), vec![]);
     // As the solid cylinder imprints: a disc and a face with a hole at each end.
     assert_eq!(counts(&target), [8, 14, 10]);
     assert_near(volume(&target), 8.);
@@ -293,7 +293,7 @@ fn a_cylinder_sheet_whose_rim_lies_on_the_bottom_imprints_it_and_its_crossing_of
     let mut target = placed_box(2., 2., 2., [0., 0., 0.]);
     let sheet = cylinder_sheet(0.5, 3., [1., 1., 0.]);
     let record = imprint(&mut target, &sheet).expect("the cylinder sheet imprints");
-    assert_eq!(target.validate_solid(), vec![]);
+    assert_eq!(target.validate(), vec![]);
     assert_eq!(counts(&target), [8, 14, 10]);
     assert_near(volume(&target), 8.);
     assert_eq!(record.edges.len(), 2);
@@ -304,7 +304,7 @@ fn a_sheet_imprinted_by_a_box_through_it_has_the_box_s_outline() {
     let mut target = square_sheet(-1., 3., 1.);
     let tool = placed_box(2., 2., 2., [0., 0., 0.]);
     let record = imprint(&mut target, &tool).expect("the box imprints on the sheet");
-    assert_eq!(target.validate_solid(), vec![]);
+    assert_eq!(target.validate(), vec![]);
     assert_eq!(target.sheets().count(), 1);
     assert_eq!(target.bodies().count(), 0);
     // A square face inside a face with a square hole.
@@ -327,7 +327,7 @@ fn a_sheet_imprinted_by_a_box_over_its_corner_is_cut_from_edge_to_edge() {
     let mut target = square_sheet(0., 2., 1.);
     let tool = placed_box(2., 2., 2., [1., 1., 0.]);
     let record = imprint(&mut target, &tool).expect("the box imprints on the sheet");
-    assert_eq!(target.validate_solid(), vec![]);
+    assert_eq!(target.validate(), vec![]);
     // Two pieces: two of the sheet's edges each split once, and a corner where the cuts meet.
     assert_eq!(counts(&target), [2, 8, 7]);
     assert_near(area(&target), 4.);
@@ -339,7 +339,7 @@ fn a_sheet_resting_on_a_face_imprints_its_outline() {
     let mut target = placed_box(2., 2., 2., [0., 0., 0.]);
     let sheet = square_sheet(0.5, 1.5, 2.);
     let record = imprint(&mut target, &sheet).expect("the touching sheet imprints");
-    assert_eq!(target.validate_solid(), vec![]);
+    assert_eq!(target.validate(), vec![]);
     // As a box resting there: the top gets a square hole and a square face in it.
     assert_eq!(counts(&target), [7, 16, 12]);
     assert_near(volume(&target), 8.);
@@ -481,7 +481,7 @@ fn a_second_imprint_keeps_the_first_imprint_s_edges() {
     let lines = new_edge_ends(&target, &first);
     let second =
         imprint(&mut target, &placed_box(2., 2., 2., [0.5, 0.5, 1.5])).expect("imprints again");
-    assert_eq!(target.validate_solid(), vec![]);
+    assert_eq!(target.validate(), vec![]);
     assert_near(volume(&target), 8.);
     // Each of the first imprint's lines, which run along an axis, still has an edge along it over
     // the point a third of the way along, where the second imprint's lines do not cross it.
@@ -567,7 +567,7 @@ fn a_part_of_two_placed_bodies_stays_in_place_and_records_the_faces_the_imprint_
     let record = imprint(&mut target, &placed_box(2., 2., 2., [6., 1., 1.])).expect("imprints");
     assert_eq!(target.owner_placement(owner).expect("same owner"), frame);
     assert!(sibling_faces.iter().all(|f| target.face(*f).is_ok()));
-    assert_eq!(target.validate_solid(), vec![]);
+    assert_eq!(target.validate(), vec![]);
     assert_eq!(target.bodies().count(), 2);
     assert_eq!(counts(&target)[0], 15);
     assert_eq!(record.faces.len(), 3);
@@ -591,7 +591,7 @@ fn an_imprint_that_turns_a_sphere_records_the_input_part_s_faces_as_sources() {
     let faces = target.faces().map(|(f, _)| f).collect::<Vec<_>>();
     // The face x = 0 of the box passes through the pole (0, 0, 2).
     let record = imprint(&mut target, &placed_box(2., 2., 2., [0., -1., 1.])).expect("imprints");
-    assert_eq!(target.validate_solid(), vec![]);
+    assert_eq!(target.validate(), vec![]);
     assert!(!record.edges.is_empty());
     assert!(!record.faces.is_empty(), "no faces recorded as cut");
     for (from, pieces) in &record.faces {

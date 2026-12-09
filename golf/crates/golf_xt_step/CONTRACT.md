@@ -41,8 +41,8 @@
   `convert/colour.rs`).
 - `convert_bytes` returns `ConvertError::NoBody` or `ConvertError::NoPart` when the file holds no
   body or no part, and converts a stream whose node data breaks as far as it reads.
-- `convert_path` and `xt-to-step` accept SolidWorks assemblies. `convert_assembly` returns the STEP
-  text and its report. `convert_bytes` asks for a path when it detects an assembly.
+- `convert_path` and `xt-to-step` accept SolidWorks assemblies. `convert_bytes` asks for a path when
+  it detects an assembly.
 - The converter looks for relative component paths inside the assembly's folder tree. It tries the
   exact path, the relative path without regard to case, then the filename without regard to case. It
   uses the part streams for the requested configuration and reports any fallback to the main

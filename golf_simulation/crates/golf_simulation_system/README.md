@@ -35,7 +35,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }]
         }"#,
     )?;
-    let mut run = Run::new(Arc::new(model))?;
+    let mut run = Run::new(Arc::new(model));
     run.advance(2., &AtomicBool::new(false))?;
     println!("x after 2 s: {} mm", run.value("x")?);
     Ok(())

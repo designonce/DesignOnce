@@ -6,6 +6,7 @@ use serde::Serialize;
 
 use crate::Colour;
 use crate::Error;
+use crate::TreeError;
 use crate::geometry::Transform;
 
 /// What a [`PlacementRecord`] places: a part or an assembly definition, by index.
@@ -64,14 +65,14 @@ impl AssemblyLayout {
     ///
     /// # Errors
     ///
-    /// [`Error::Invalid`] for a broken rule, and the errors of [`Transform::to_kernel`].
+    /// [`Error::Tree`] for a broken rule, and the errors of [`Transform::to_kernel`].
     pub fn validate(&self, parts: usize) -> Result<(), Error> {
         let count = self.assemblies.len();
         if parts > Self::MAX_OCCURRENCES
             || count > Self::MAX_OCCURRENCES
             || self.roots.len() > Self::MAX_OCCURRENCES
         {
-            return Err(Error::Invalid("too many assembly definitions or roots"));
+            return Err(Error::Tree(TreeError::TooManyDefinitions));
         }
         let mut parents = vec![Vec::new(); count];
         let mut pending = vec![0usize; count];
@@ -83,16 +84,14 @@ impl AssemblyLayout {
             match placement.target {
                 Definition::Part(index) if index < parts => Ok(()),
                 Definition::Assembly(index) if index < count => Ok(()),
-                _ => Err(Error::Invalid(
-                    "assembly placement refers to a missing definition",
-                )),
+                _ => Err(Error::Tree(TreeError::MissingDefinition)),
             }
         };
         let add = |size: &mut usize, n: usize| {
             *size = size
                 .checked_add(n)
                 .filter(|&sum| sum <= Self::MAX_OCCURRENCES)
-                .ok_or(Error::Invalid("assembly occurrence limit exceeded"))?;
+                .ok_or(Error::Tree(TreeError::OccurrenceLimit))?;
             Ok::<_, Error>(())
         };
         let mut edges = 0;
@@ -118,7 +117,7 @@ impl AssemblyLayout {
                 add(&mut sizes[parent], size)?;
                 depths[parent] = depths[parent].max(depths[child] + 1);
                 if depths[parent] > Self::MAX_DEPTH {
-                    return Err(Error::Invalid("assembly nesting limit exceeded"));
+                    return Err(Error::Tree(TreeError::NestingLimit));
                 }
                 pending[parent] -= 1;
                 if pending[parent] == 0 {
@@ -127,7 +126,7 @@ impl AssemblyLayout {
             }
         }
         if visited != count {
-            return Err(Error::Invalid("assembly definitions contain a cycle"));
+            return Err(Error::Tree(TreeError::DefinitionCycle));
         }
         let mut displayed = 0;
         self.roots.iter().try_for_each(|root| {
@@ -150,7 +149,7 @@ impl crate::Model {
     ///
     /// # Errors
     ///
-    /// [`Error::Invalid`] when they differ, a part version is listed twice, or the tree has
+    /// [`Error::Tree`] when they differ, a part version is listed twice, or the tree has
     /// removed leaves; and the errors of [`AssemblyLayout::validate`].
     pub fn validate_layout(&self) -> Result<(), Error> {
         use std::collections::HashMap;
@@ -169,12 +168,12 @@ impl crate::Model {
             .iter()
             .all(|part| versions.insert(part.ownership.part))
         {
-            return Err(Error::Invalid("duplicate authored part version"));
+            return Err(Error::Tree(TreeError::RepeatedAuthoredPart));
         }
         if !self.assembly.retired.is_empty() {
-            return Err(Error::Invalid("native leaf history in an authored model"));
+            return Err(Error::Tree(TreeError::NativeHistory));
         }
-        let invalid = || Error::Invalid("assembly layout differs from its occurrence tree");
+        let invalid = || Error::Tree(TreeError::LayoutMismatch);
         let uses = self.script_uses.as_deref().ok_or_else(invalid)?;
         let nodes: HashMap<_, _> = self.assembly.nodes.iter().map(|n| (n.id, n)).collect();
         let leaves: HashMap<_, _> = self.assembly.leaves.iter().map(|l| (l.id, l)).collect();

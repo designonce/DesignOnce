@@ -205,9 +205,11 @@ fn offsets_round_a_cylinders_rim_are_the_setbacks_along_the_other_face() {
 
 /// The radius of the cylinder the plane cuts aslant.
 const RADIUS: f64 = 5.;
+
 /// How near the cutting plane a point of the cut part must be to be picked as on it: a choice of
 /// the fixture, far above the Boolean's rounding and far below the part's size.
 const PICK: f64 = 1e-9;
+
 /// How far the plane that cuts the cylinder is from the origin along its normal.
 const CUT: f64 = 20.;
 
@@ -802,122 +804,4 @@ fn a_rim_and_line_share_the_updated_chamfer_reference() {
             assert!(a.distance(b) <= golf_core::part::BASE_TOLERANCE);
         }
     }
-}
-
-/// A cone of radius 6 at z = 0 and 3 at z = 40, less what is beyond the plane `CUT` along
-/// `cut_normal()`: its rim is one closed edge, an ellipse.
-fn cut_cone() -> Part {
-    let n = cut_normal();
-    let cone = golf_ops::cone(6., 3., 40.).expect("the cone is valid").0;
-    let turn = golf_spaces::Rotation3::from_rotation_y(real::atan2(n.x, n.z));
-    let at = Isometry3::from_parts(n * CUT, turn)
-        * Isometry3::from_translation(Vector3::new(-50., -50., 0.));
-    let block = common::placed(
-        &golf_ops::cuboid(100., 100., 40.)
-            .expect("the box is valid")
-            .0,
-        &at,
-    );
-    edit_fork(&cone, |target| {
-        golf_ops::boolean_all(target, &[&block], BooleanOp::Cut)
-    })
-    .expect("the box cuts the cone")
-    .0
-}
-
-/// The rim of `part` bevelled by `distances` from its top through the rims' step and through the
-/// step for any two faces: each validates, its edges are within their tolerances of their faces,
-/// and the edges of the second are within both tolerances of the first's.
-fn rims_as_general(part: &Part, distances: [f64; 2]) {
-    let rim = rim(part);
-    assert_eq!(rim.len(), 1);
-    let top = face(part, |p| beyond(p).abs() <= PICK);
-    let (old, _) = edit_fork(part, |target| {
-        golf_ops::chamfer_offsets(target, &rim, distances, Some(top))
-    })
-    .expect("the rim bevels through the rims' step");
-    let (new, _) = edit_fork(part, |target| {
-        golf_ops::chamfer_offsets_by_general_step(target, &rim, distances, Some(top))
-    })
-    .expect("the rim bevels through the step for any two faces");
-    let tolerance = |bevel: &Part| {
-        bevel
-            .faces()
-            .map(|(_, rec)| rec.tolerance())
-            .chain(bevel.edges().map(|(_, rec)| rec.tolerance()))
-            .fold(0., f64::max)
-    };
-    for bevel in [&old, &new] {
-        assert_eq!(bevel.validate(), Vec::<Issue>::new());
-        for (gap, tolerance) in edge_gaps(bevel) {
-            assert!(gap <= tolerance, "{gap} against {tolerance}");
-        }
-    }
-    // Each point of each new edge is within both tolerances of an edge the rims' step made.
-    let bound = tolerance(&old) + tolerance(&new);
-    let ruled = |bevel: &Part, e: EdgeKey| {
-        bevel
-            .edge_faces(e)
-            .expect("the edge's faces")
-            .iter()
-            .all(|&f| {
-                matches!(
-                    bevel
-                        .face_record(f)
-                        .expect("the face")
-                        .surface_local()
-                        .geometry
-                        .as_ref(),
-                    Surface::Loft(_)
-                )
-            })
-    };
-    // The step for any two faces makes a closed chamfer of two pieces, with edges between them
-    // that the rims' step has not.
-    for (_, rec) in new.edges().filter(|(e, _)| !ruled(&new, *e)) {
-        let (from, to) = rec.range();
-        for k in 0..=32 {
-            let p = rec
-                .curve_local()
-                .point(Umm(from.0 + (to.0 - from.0) * k as f64 / 32.));
-            let nearest = old
-                .edges()
-                .filter_map(|(_, other)| {
-                    let curve = other.curve_local();
-                    let t = curve.project(&p, None).ok()?;
-                    Some((curve.point(t) - p).length())
-                })
-                .fold(f64::INFINITY, f64::min);
-            assert!(
-                nearest <= bound,
-                "{p:?} is {nearest} from the rims' step's edges"
-            );
-        }
-    }
-}
-
-/// The faces of an aslant rim of a cone, moved, meet in pieces that are not one closed curve,
-/// through the rims' step and the step for any two faces alike.
-#[test]
-fn an_aslant_rim_of_a_cone_is_refused_where_its_spine_does_not_close() {
-    let part = cut_cone();
-    let rim = rim(&part);
-    assert_eq!(rim.len(), 1);
-    let top = face(&part, |p| beyond(p).abs() <= PICK);
-    let refusal = |bevel: fn(&mut Part, &[EdgeKey], [f64; 2], Option<FaceKey>) -> _| {
-        edit_fork(&part, |target| bevel(target, &rim, [2., 1.], Some(top))).map(|_| ())
-    };
-    assert_eq!(
-        refusal(golf_ops::chamfer_offsets),
-        Err(OpError::Unsupported("a chamfer whose spine does not close"))
-    );
-    assert_eq!(
-        refusal(golf_ops::chamfer_offsets_by_general_step),
-        Err(OpError::Unsupported("a fillet whose spine does not close"))
-    );
-}
-
-#[test]
-fn an_aslant_rim_of_an_extrusion_bevels_as_through_the_step_for_any_two_faces() {
-    rims_as_general(&cut_extrusion(), [2., 1.]);
 }

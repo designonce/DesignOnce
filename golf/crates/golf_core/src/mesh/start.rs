@@ -41,7 +41,7 @@ pub struct Place {
     pub index: usize,
 }
 
-/// Why [`TriMesh::from_boundaries`] could not triangulate a region.
+/// Why a region could not be triangulated.
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum StartError {
     /// The boundary with this index has fewer than three distinct points, or not one segment per
@@ -87,7 +87,7 @@ pub enum StartError {
     /// The triangles could not be joined into one mesh.
     #[error(transparent)]
     Assemble(#[from] AssembleError),
-    /// The joined mesh failed [`TriMesh::validate`].
+    /// The joined mesh broke one of its invariants.
     #[error(transparent)]
     Invalid(#[from] InvalidMesh),
 }

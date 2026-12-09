@@ -16,9 +16,14 @@ use std::collections::BTreeMap;
 use std::process::ExitCode;
 
 use golf_xt::XtFile;
+use golf_xt::model::CurveId;
+use golf_xt::model::EdgeId;
+use golf_xt::model::FinId;
 use golf_xt::model::Model;
+use golf_xt::model::VertexId;
 use golf_xt::model::consistency;
 use golf_xt::model::consistency::AreaError;
+use golf_xt::model::consistency::Entity;
 use golf_xt::model::consistency::Measure;
 use golf_xt::model::consistency::Measurement;
 
@@ -294,11 +299,9 @@ fn check_file(
             .or_default()
             .add(m);
         if detail && m.distance > m.tolerance {
-            let extra = match (m.measure, m.curve, m.surface) {
-                (Measure::VertexOnCurve, Some(c), _) => {
-                    let vertex = model
-                        .vertex(golf_xt::model::VertexId(m.entity))
-                        .and_then(|v| v.point);
+            let extra = match (m.entity, m.curve, m.surface) {
+                (Entity::Vertex(v), Some(c), _) => {
+                    let vertex = model.vertex(v).and_then(|v| v.point);
                     let blends = vertex
                         .map(|p| {
                             intersection_surfaces(&model, c)
@@ -309,24 +312,22 @@ fn check_file(
                                 .join(" | ")
                         })
                         .unwrap_or_default();
-                    format!("{} {blends}", intersection_detail(&model, c, m.entity))
+                    format!("{} {blends}", intersection_detail(&model, c, v))
                 }
-                (Measure::VertexOnSurface, _, Some(s)) => model
-                    .vertex(golf_xt::model::VertexId(m.entity))
+                (Entity::Vertex(v), None, Some(s)) => model
+                    .vertex(v)
                     .and_then(|v| v.point)
                     .map(|p| blend_detail(&model, s, p))
                     .unwrap_or_default(),
-                (Measure::ChartOnSurface, Some(c), Some(s)) => {
-                    chart_point_near(&model, c, s, m.distance)
-                        .map(|(i, p)| format!("chart point {i} {}", blend_detail(&model, s, p)))
-                        .unwrap_or_default()
-                }
+                (Entity::Curve(c), Some(_), Some(s)) => chart_point_near(&model, c, s, m.distance)
+                    .map(|(i, p)| format!("chart point {i} {}", blend_detail(&model, s, p)))
+                    .unwrap_or_default(),
                 _ => String::new(),
             };
             println!(
                 "OUT\t{}\t#{}\t{}\t{:.3e}\t{extra}",
                 measure,
-                m.entity,
+                entity_index(m.entity),
                 types.join(" "),
                 m.distance
             );
@@ -340,7 +341,12 @@ fn check_file(
                     distance: m.distance,
                     tolerance: m.tolerance,
                     file: name.clone(),
-                    what: format!("{} #{} {}", measure, m.entity, types.join(" ")),
+                    what: format!(
+                        "{} #{} {}",
+                        measure,
+                        entity_index(m.entity),
+                        types.join(" ")
+                    ),
                 });
                 totals.worst.sort_by(|a, b| b.ratio.total_cmp(&a.ratio));
                 totals.worst.truncate(worst_count);
@@ -352,7 +358,7 @@ fn check_file(
             println!(
                 "FAILED\t{}\t#{}\t{}",
                 measure_name(f.measure),
-                f.entity,
+                entity_index(f.entity),
                 f.error
             );
         }
@@ -727,7 +733,17 @@ fn print(t: &Totals) {
 
 /// For a vertex measured against an intersection curve (or a trimmed one): the curve's node, its
 /// limits, the chart's size and where the vertex lies against the chart's points.
-fn intersection_detail(model: &Model<'_>, curve: golf_xt::model::CurveId, vertex: u32) -> String {
+/// The node index of a measured entity.
+fn entity_index(entity: Entity) -> u32 {
+    match entity {
+        Entity::Vertex(VertexId(i))
+        | Entity::Edge(EdgeId(i))
+        | Entity::Fin(FinId(i))
+        | Entity::Curve(CurveId(i)) => i,
+    }
+}
+
+fn intersection_detail(model: &Model<'_>, curve: CurveId, vertex: VertexId) -> String {
     use golf_xt::model::CurveKind;
     let dist = |a: [f64; 3], b: [f64; 3]| {
         ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
@@ -744,10 +760,7 @@ fn intersection_detail(model: &Model<'_>, curve: golf_xt::model::CurveId, vertex
     let Some(CurveKind::Intersection(ic)) = model.curve(id).map(|c| &c.kind) else {
         return String::new();
     };
-    let Some(p) = model
-        .vertex(golf_xt::model::VertexId(vertex))
-        .and_then(|v| v.point)
-    else {
+    let Some(p) = model.vertex(vertex).and_then(|v| v.point) else {
         return String::new();
     };
     let pts = &ic.chart.points;

@@ -240,19 +240,17 @@ impl SpaceCurve {
         if pcurve.origin() != 0. {
             return Err(GeometryError::Start(pcurve.origin()));
         }
-        let depth = surface.depth() + 1;
-        if depth > MAX_DEPTH {
-            return Err(GeometryError::Depth(depth));
-        }
+        let depth = surface.depth().saturating_add(1);
         Self::on_surface_at_depth(surface, Arc::new(pcurve), depth)
     }
 
-    /// The pcurve raised through `surface`, with the given depth. The depth is not checked
-    /// against [`MAX_DEPTH`] or the surface.
+    /// The pcurve raised through `surface`, with the given depth, as when reading saved records.
     ///
     /// # Errors
     ///
-    /// [`GeometryError::Start`] when `pcurve` has a nonzero parameter origin.
+    /// - [`GeometryError::Start`] when `pcurve` has a nonzero parameter origin.
+    /// - [`GeometryError::Depth`] when `depth` is past [`MAX_DEPTH`].
+    /// - [`GeometryError::ShallowDepth`] when `depth` is not more than the surface's.
     pub fn on_surface_at_depth(
         surface: Arc<Placed<Surface>>,
         pcurve: Arc<Pcurve>,
@@ -260,6 +258,13 @@ impl SpaceCurve {
     ) -> Result<Self, GeometryError> {
         if pcurve.origin() != 0. {
             return Err(GeometryError::Start(pcurve.origin()));
+        }
+        if depth > MAX_DEPTH {
+            return Err(GeometryError::Depth(depth));
+        }
+        let least = surface.depth().saturating_add(1);
+        if depth < least {
+            return Err(GeometryError::ShallowDepth { depth, least });
         }
         let free = crate::geometry::meet::Raised {
             surface: &surface,

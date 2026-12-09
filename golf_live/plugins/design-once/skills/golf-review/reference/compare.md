@@ -78,10 +78,11 @@ installed CLI converts report-derived hashes back for `--corrections`.
 - Pair options must be a **complete** object: start `pair-options.json` from
   `report["configuration"]["pair"]`, change a relevant limit such as `max_verifications`, then pass
   `--pair-options pair-options.json`. Other limits include `--max-candidates N`. Keep reader
-  tolerance unchanged when reusing correction references. Assembly and per-pair angle tolerances are
-  in radians (modelling rotation angles are degrees); position tolerances are in mm.
-  `--timeout-compare` covers the whole comparison including imports and reporting. Timeouts,
-  memory-limit failures and omitted detail are not no-change results.
+  tolerance unchanged when reusing correction references. Assembly angle tolerances and the pair
+  options' angle slacks are in radians (modelling rotation angles are degrees); position tolerances
+  and the pair options' length slacks are in mm. `--timeout-compare` covers the whole comparison
+  including imports and reporting. Timeouts, memory-limit failures and omitted detail are not
+  no-change results.
 
 ## Fit and features
 

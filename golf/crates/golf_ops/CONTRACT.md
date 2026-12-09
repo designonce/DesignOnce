@@ -45,8 +45,8 @@
     holds the whole result, detached (`Part::detach`), with each open body turned into sheets as
     `into_sheet` turns one, the operation's record, and those sheets. The target is unchanged. No
     public operation opens a closed body; this check makes sure none returns one as a solid;
-  - `InvalidResult` with the issues `Part::validate_solid` reports for anything else: every body
-    closed, and every sheet and wireframe passing its own check;
+  - `InvalidResult` with the issues `Part::validate` reports for anything else: every body closed,
+    and every sheet and wireframe passing its own check;
   - `CrossingLoops` where a loop of a face the operation made or changed crosses itself or another
     loop in the face's parameters;
   - `InsideOut` naming a shell that faces into the solid: a ray from a point inside one of its
@@ -62,7 +62,7 @@
   - `EmptyResult` where a part that is not empty gives an empty one. Cuts, commons and offsets may
     give an empty part, and so may a fuse of empty parts.
 - A Boolean (`boolean`, `boolean_all`, `exclusive_or` and their `apply_` and `in_frames` forms)
-  returns a result whose only `Part::validate_solid` issues are `ShellContainment`, as where a void
+  returns a result whose only `Part::validate` issues are `ShellContainment`, as where a void
   touches its body's outer shell; `Part::validate` on the result lists them. Every other operation
   refuses such a result as `InvalidResult`.
 - Booleans with mesh faces are `Unsupported`, and so are Booleans of a part that holds a sheet or
@@ -317,9 +317,11 @@
 - `trim_sheet(part, sheet, cuts, keep)` splits the sheet's faces along the cuts, as `split_faces`
   does, and keeps what `TrimKeep` names: `Containing(point)` the faces joined, other than across the
   cuts, to the face nearest the point; `NotContaining(point)` every other face; `Both` every face.
-  What is kept is one sheet for each set of faces that join through edges or vertices: the first
-  keeps the sheet's key, and the others are new sheets with its placement and colour, whose source
-  is the sheet. `apply_trim_sheet` does the same in the caller's operation and gives the sheets.
+  With a point, what is kept is one sheet for each set of faces that join through edges or vertices:
+  the first keeps the sheet's key, and the others are new sheets with its placement and colour,
+  whose source is the sheet. `Both` is `split_faces`: it does not read `sheet`, and the sheet stays
+  one sheet, as each face's pieces join along their cut. `apply_trim_sheet` does the same in the
+  caller's operation and gives the sheets kept; with `Both`, the sheets with a face a cut split.
 - Sheets only: with `Containing` or `NotContaining`, a cut on a body's face is refused as `Invalid`
   with a message naming `into_sheet`, and a cut on another sheet's face is `Invalid`. `Both` is
   `split_faces`, and splits a body's faces too. Also refused as `Invalid`, with `Containing` or
@@ -495,9 +497,10 @@
   Partial edge matches and split/merged face groups are retained within verified alignments.
   `Mapping::match_faces` groups faces of its original operands, in the same order and placements.
   Shared supporting surfaces and overlapping boxes need not mean equal trimmed regions.
-- `Coverage` stores `[matched, total]` for each entity kind and operand. Edge coverage counts whole
-  matches; partial-only edges are counted separately. An empty category supplies no evidence.
-  `Alignment::complete` describes classification, independently of the work limits in `MatchWork`.
+- `Coverage` stores a `MatchCount` of matched and total records for each entity kind and operand.
+  Edge coverage counts whole matches; partial-only edges are counted separately. An empty category
+  supplies no evidence. `Alignment::complete` describes classification, independently of the work
+  limits in `MatchWork`.
 - Limits bound candidate pairs, retained proposals, additional frame attempts, identity checks,
   voting checks, witness checks and full classifications. They do not bound time inside geometry
   queries. Optional analytic rejection has a separate budget; `screen_limited` falls back to full
@@ -508,10 +511,13 @@
   face once per operand. Examples are bounded per reason; counts include omitted examples.
   `Alignment::issues` records failed projection sample queries and face classification for that
   alignment and operand. Those failures make its classification incomplete.
-- Distances and dimension slacks are millimetres, angles are radians, and conditioning is a sine.
-  Options reject nonfinite/negative slacks, invalid conditioning and candidate slack below witness
-  slack. Nonfinite geometry and non-rigid placements are invalid input. Insufficient numerical
-  resolution is reported. Identity may be valid within tolerance; fitted small motions are retained.
+- A slack is how far apart two records may be and still match, beyond their own tolerances: not a
+  record's tolerance. Length slacks are millimetres, angles are radians, and conditioning is a sine.
+  Options reject nonfinite/negative slacks, angles past a quarter turn, frame lengths and vote
+  distances that are not positive, a minimum sine outside (0, 1), and a chord slack below the
+  position slack, all as `Invalid`. Nonfinite geometry and non-rigid transforms, including the one
+  given to `classify_at`, are `Invalid`. Insufficient numerical resolution is reported. Identity may
+  be valid within tolerance; fitted small motions are retained.
 - Edge discovery cannot recover movement without usable edges, resolve a changed periodic NURBS
   phase, or guarantee analytic/NURBS equivalence. Isolated lines retain rotational freedom. Assembly
   assignment, names and correction input belong above this comparison.
@@ -872,20 +878,20 @@ torus |
 - `fillet_law(part, edges, RadiusLaw { knots, radii })` (and `apply_fillet_law`) rounds each edge
   with a radius that follows a B-spline of degree 1 to 3 along it: `radii` are its control values
   over the clamped `knots`, whose first is at the edge's start vertex and last at its end, placed in
-  proportion to length. Malformed knots and control radii that are not all positive are `Invalid`.
-  Equal control radii round the edges as `fillet` does. Otherwise each edge is a line between two
-  planes ending at vertices of three planes no other edge given shares, as for `fillet_linear`. Each
-  stretch where the law is smooth is one face: a cylinder or cone where it is linear (a law of one
-  linear span gives `fillet_linear`'s cone), and otherwise `golf_surfacing`'s exact canal surface.
-  The canal ends on each end face in `Canal::plane_cut`'s fitted curve, whose proven distance from
-  the end face and the canal is within a solver's share (`rounding::stop`) of the edge tolerance,
-  over each piece of the law its balls are on. The canal's surface runs past the cut, by the range
-  in `s` of the balls the cut is measured to and the fit's bound; a radius that would not stay
-  positive over that, and a cut whose balls reach past the stretch's other end, are `Unsupported`.
-  The fillet touches each face along the law's curve drawn on it, exactly. Where the law's slope
-  rises at a knot, a band of the ball there joins the two stretches, between the circles they leave
-  it on; where it drops, two cones or cylinders meet in the plane curve their shared ball gives. A
-  drop next to a curved stretch, or whose curve would run past either stretch beside it, is
+  proportion to length. No edges, malformed knots and control radii that are not all positive are
+  `Invalid`. Equal control radii round the edges as `fillet` does. Otherwise each edge is a line
+  between two planes ending at vertices of three planes no other edge given shares, as for
+  `fillet_linear`. Each stretch where the law is smooth is one face: a cylinder or cone where it is
+  linear (a law of one linear span gives `fillet_linear`'s cone), and otherwise `golf_surfacing`'s
+  exact canal surface. The canal ends on each end face in `Canal::plane_cut`'s fitted curve, whose
+  proven distance from the end face and the canal is within a solver's share (`rounding::stop`) of
+  the edge tolerance, over each piece of the law its balls are on. The canal's surface runs past the
+  cut, by the range in `s` of the balls the cut is measured to and the fit's bound; a radius that
+  would not stay positive over that, and a cut whose balls reach past the stretch's other end, are
+  `Unsupported`. The fillet touches each face along the law's curve drawn on it, exactly. Where the
+  law's slope rises at a knot, a band of the ball there joins the two stretches, between the circles
+  they leave it on; where it drops, two cones or cylinders meet in the plane curve their shared ball
+  gives. A drop next to a curved stretch, or whose curve would run past either stretch beside it, is
   `Unsupported`. A law whose envelope may fold is refused.
 - `chamfer_law(part, edges, RadiusLaw { knots, radii })` (and `apply_chamfer_law`) bevels each edge
   with a face set back along each face by a distance that follows the law, run as `fillet_law` runs
@@ -1017,7 +1023,8 @@ torus |
 - `offset(part, distance)` moves every face out by the distance, in where it is negative, and rounds
   the edges the move opens (convex ones going out, concave ones going in) about where they were,
   with spheres at corners whose edges all open: OCCT's offset with arcs. It moves sheets as
-  "Thickening" describes, and they stay sheets.
+  "Thickening" describes, and they stay sheets. A distance that is zero or not finite, and a part
+  with no body or sheet, are `Invalid`, for `offset_sharp` too.
 - `offset_sharp(part, distance)` moves every face as `offset` does but rounds nothing: each edge,
   convex or concave, is where its two moved faces, extended, meet, and each vertex where its moved
   faces meet, as SMLib's offset with extended convex edges makes them. A box offset either way is a
@@ -1038,8 +1045,9 @@ torus |
 - Each of them first takes a seam, an edge one face uses twice, out of its face, as golf's own faces
   that go all the way round have none, so imported faces move as golf's do.
 - `draft(part, faces, neutral, angle)` turns each face about where it meets the neutral plane, a
-  positive angle leaning it in along the plane's normal. The angle must be less than a quarter turn
-  either way, and the plane must have a direction.
+  positive angle leaning it in along the plane's normal. A plane stays a plane, and a cylinder whose
+  axis is along the plane's normal becomes a cone about that axis. The angle must be less than a
+  quarter turn either way, and the plane must have a direction.
 - `extrude_tapered_rounded(region, plane, distance, angle)` builds the solid a region sweeps along
   its plane's normal with its sides turned by `angle` about where they meet the plane, in where it
   is positive, so each section across the normal is the region moved out by `-z tan(angle)` at

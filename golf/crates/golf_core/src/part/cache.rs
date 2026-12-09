@@ -333,7 +333,7 @@ impl CacheOwner {
         self.faces
             .get(key)
             .map(|entry| &entry.values)
-            .ok_or(ContextError::Failed)
+            .ok_or(ContextError::Inconsistent)
     }
     pub(in crate::part) fn shell_tree(
         &self,
@@ -341,7 +341,7 @@ impl CacheOwner {
         key: ShellKey,
     ) -> Result<&OnceLock<Arc<Bvh<Vector3>>>, ContextError> {
         self.validate(origin)?;
-        self.shells.get(key).ok_or(ContextError::Failed)
+        self.shells.get(key).ok_or(ContextError::Inconsistent)
     }
     /// The entry can hold a computed absence for an unbounded edge.
     pub(in crate::part) fn edge_bounds(
@@ -353,7 +353,7 @@ impl CacheOwner {
         self.edges
             .get(key)
             .map(|entry| &entry.bounds)
-            .ok_or(ContextError::Failed)
+            .ok_or(ContextError::Inconsistent)
     }
     pub(in crate::part) fn face_meshes<'a>(
         &'a self,
@@ -361,7 +361,11 @@ impl CacheOwner {
         key: FaceKey,
     ) -> Result<MeshEntry<'a, KeptFaceMesh>, ContextError> {
         self.validate(origin)?;
-        let cell = &self.faces.get(key).ok_or(ContextError::Failed)?.meshes;
+        let cell = &self
+            .faces
+            .get(key)
+            .ok_or(ContextError::Inconsistent)?
+            .meshes;
         Ok(MeshEntry { cell, origin })
     }
     pub(in crate::part) fn edge_plans<'a>(
@@ -370,7 +374,7 @@ impl CacheOwner {
         key: EdgeKey,
     ) -> Result<MeshEntry<'a, EdgePlan>, ContextError> {
         self.validate(origin)?;
-        let cell = &self.edges.get(key).ok_or(ContextError::Failed)?.plans;
+        let cell = &self.edges.get(key).ok_or(ContextError::Inconsistent)?.plans;
         Ok(MeshEntry { cell, origin })
     }
 }
@@ -444,23 +448,23 @@ mod tests {
         assert!(Arc::ptr_eq(&plan, &shared_plan));
         assert!(matches!(
             cache.face_meshes(&context, newer_face),
-            Err(ContextError::Failed)
+            Err(ContextError::Inconsistent)
         ));
         assert!(matches!(
             cache.edge_plans(&context, newer_edge),
-            Err(ContextError::Failed)
+            Err(ContextError::Inconsistent)
         ));
         let face_values = cache.face_values(&context, face).expect("live face");
         face_values.tight_bounds.set(BOX).expect("cold bounds");
         assert!(matches!(
             cache.face_values(&context, newer_face),
-            Err(ContextError::Failed)
+            Err(ContextError::Inconsistent)
         ));
         let bounds = cache.edge_bounds(&context, edge).expect("live edge");
         bounds.set(None).expect("cold bounds");
         assert!(matches!(
             cache.edge_bounds(&context, newer_edge),
-            Err(ContextError::Failed)
+            Err(ContextError::Inconsistent)
         ));
         let tree = Arc::new(Bvh::new(&[BOX]));
         cache
@@ -470,7 +474,7 @@ mod tests {
             .expect("cold tree");
         assert!(matches!(
             cache.shell_tree(&context, newer_shell),
-            Err(ContextError::Failed)
+            Err(ContextError::Inconsistent)
         ));
         let copy = Arc::make_mut(&mut copy);
         copy.face_meshes(&context, face)

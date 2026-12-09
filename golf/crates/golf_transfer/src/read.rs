@@ -15,8 +15,11 @@ use crate::Id;
 use crate::Model;
 use crate::OwnerId;
 use crate::Part;
+use crate::RecordError;
 use crate::Reference;
-use crate::geometry::StoredCurve;
+use crate::Table;
+use crate::ValueError;
+use crate::geometry::StoredCurveRecord;
 
 /// The key in the rebuilt part of each record the file names by id.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -59,20 +62,20 @@ impl ReadPart {
                 .iter()
                 .copied()
                 .collect_array()
-                .ok_or(Error::Invalid("entity has no unique shell"))?;
+                .ok_or(Error::Records(RecordError::NoUniqueShell))?;
             part.shell_owner(shell)?
-                .ok_or(Error::Invalid("shell has no owner"))
+                .ok_or(Error::Records(RecordError::UnownedShell))
         };
         for (&id, &key) in &map.owners {
             maps.get_mut(&key)
-                .ok_or(Error::Invalid("missing body"))?
+                .ok_or(Error::Records(RecordError::MissingOwner))?
                 .owners
                 .insert(id, key);
         }
         for (id, faces) in map.faces {
             for key in faces {
                 maps.get_mut(&owner(part.face_shells(key)?)?)
-                    .ok_or(Error::Invalid("missing body"))?
+                    .ok_or(Error::Records(RecordError::MissingOwner))?
                     .faces
                     .entry(id)
                     .or_default()
@@ -82,7 +85,7 @@ impl ReadPart {
         for (id, edges) in map.edges {
             for key in edges {
                 maps.get_mut(&owner(part.edge_shells(key)?)?)
-                    .ok_or(Error::Invalid("missing body"))?
+                    .ok_or(Error::Records(RecordError::MissingOwner))?
                     .edges
                     .entry(id)
                     .or_default()
@@ -92,7 +95,7 @@ impl ReadPart {
         for (id, vertices) in map.vertices {
             for key in vertices {
                 maps.get_mut(&owner(part.vertex_shells(key)?)?)
-                    .ok_or(Error::Invalid("missing body"))?
+                    .ok_or(Error::Records(RecordError::MissingOwner))?
                     .vertices
                     .entry(id)
                     .or_default()
@@ -111,7 +114,7 @@ impl ReadPart {
         self.maps
             .get(&owner)
             .cloned()
-            .ok_or(Error::Invalid("missing body map"))
+            .ok_or(Error::Records(RecordError::MissingOwner))
     }
 }
 
@@ -121,7 +124,7 @@ impl Model {
     ///
     /// # Errors
     ///
-    /// The errors of [`Part::to_part`](crate::Part::to_part), and [`Error::Invalid`] or
+    /// The errors of [`Part::to_part`](crate::Part::to_part), and [`Error::Tree`] or
     /// [`Error::Assembly`] when the tree does not fit the parts.
     pub fn read_assembly(&self) -> Result<AssemblyRead, Error> {
         let mut assembly = b::Assembly::new();
@@ -152,7 +155,7 @@ impl Colour {
             .chain(self.alpha)
             .any(|v| !(0. ..=1.).contains(&v))
         {
-            return Err(Error::Invalid("colour outside [0, 1]"));
+            return Err(Error::Value(ValueError::Colour));
         }
         Ok(self)
     }
@@ -161,7 +164,8 @@ impl Colour {
     ///
     /// # Errors
     ///
-    /// [`Error::Invalid`] when a channel or the opacity is outside 0 to 1.
+    /// [`ValueError::Colour`] when a channel or the opacity is outside 0
+    /// to 1.
     pub fn to_kernel(self) -> Result<g::Colour, Error> {
         self.checked()?;
         Ok(g::Colour {
@@ -173,9 +177,9 @@ impl Colour {
     }
 }
 
-pub(crate) fn get<'a, T>(items: &'a [T], index: u32, kind: &'static str) -> Result<&'a T, Error> {
+pub(crate) fn get<T>(items: &[T], index: u32, table: Table) -> Result<&T, Error> {
     items.get(index as usize).ok_or(Error::Reference {
-        kind,
+        table,
         index,
         len: items.len(),
     })
@@ -185,7 +189,7 @@ pub(crate) fn get<'a, T>(items: &'a [T], index: u32, kind: &'static str) -> Resu
 pub(crate) fn at(reference: Reference) -> Result<u32, Error> {
     match reference {
         Reference::Index(i) => Ok(i),
-        Reference::Id { .. } => Err(Error::Invalid("an id reference outside a change")),
+        Reference::Id { .. } => Err(Error::Records(RecordError::IdReference)),
     }
 }
 
@@ -200,7 +204,7 @@ impl Part {
         fn keys<T>(ids: impl Iterator<Item = Id>) -> Result<Vec<g::Key<T>>, Error> {
             ids.map(|id| {
                 g::Key::from_parts(id.index, id.version)
-                    .ok_or(Error::Invalid("invalid topology key"))
+                    .ok_or(Error::Records(RecordError::TopologyKey))
             })
             .collect()
         }
@@ -224,16 +228,16 @@ impl Part {
             .curves
             .iter()
             .map(|c| match &c.curve {
-                StoredCurve::Free { curve } => {
+                StoredCurveRecord::Free { curve } => {
                     Ok(part.add_free_curve(Arc::new(curve.to_kernel()?))?)
                 }
-                StoredCurve::OnSurface {
+                StoredCurveRecord::OnSurface {
                     surface,
                     pcurve,
                     depth,
                     ..
                 } => {
-                    let surface = get(&surfaces, at(*surface)?, "curve surface")?;
+                    let surface = get(&surfaces, at(*surface)?, Table::Surfaces)?;
                     Ok(part.add_surface_curve_at_depth(
                         *surface,
                         Arc::new(pcurve.to_kernel()?),
@@ -250,7 +254,7 @@ impl Part {
             self.faces.iter().map(|f| f.id).collect(),
         ] {
             if ids.iter().collect::<std::collections::HashSet<_>>().len() != ids.len() {
-                return Err(Error::Invalid("two records with one id"));
+                return Err(Error::Records(RecordError::RepeatedId));
             }
         }
         let ownership = &self.ownership;
@@ -293,12 +297,12 @@ impl Part {
                 part.stage_in_frame(frame)?;
                 let [start, end] = e.ends.map(at);
                 Ok(part.add_edge(
-                    *get(&curves, at(e.curve)?, "curve")?,
+                    *get(&curves, at(e.curve)?, Table::Curves)?,
                     e.placement.to_kernel()?,
                     (g::Umm(e.range[0]), g::Umm(e.range[1])),
                     [
-                        *get(&vertices, start?, "vertex")?,
-                        *get(&vertices, end?, "vertex")?,
+                        *get(&vertices, start?, Table::Vertices)?,
+                        *get(&vertices, end?, Table::Vertices)?,
                     ],
                     e.tolerance,
                 )?)
@@ -316,20 +320,21 @@ impl Part {
                     .map(|l| {
                         l.iter()
                             .map(|c| {
-                                Ok(
-                                    g::Coedge::new(*get(&edges, at(c.edge)?, "edge")?, c.reversed)
-                                        .with_pcurve(
-                                            c.pcurve
-                                                .as_ref()
-                                                .map(|p| p.to_kernel().map(Arc::new))
-                                                .transpose()?,
-                                        ),
+                                Ok(g::Coedge::new(
+                                    *get(&edges, at(c.edge)?, Table::Edges)?,
+                                    c.reversed,
                                 )
+                                .with_pcurve(
+                                    c.pcurve
+                                        .as_ref()
+                                        .map(|p| p.to_kernel().map(Arc::new))
+                                        .transpose()?,
+                                ))
                             })
                             .collect::<Result<_, Error>>()
                     })
                     .collect::<Result<_, Error>>()?;
-                let surface = get(&surfaces, at(f.surface)?, "surface")?;
+                let surface = get(&surfaces, at(f.surface)?, Table::Surfaces)?;
                 Ok(part.add_face(
                     *surface,
                     f.placement.to_kernel()?,
@@ -343,9 +348,9 @@ impl Part {
         for (members, frame) in topology.shells.iter().zip(frames.shells) {
             part.stage_in_frame(frame)?;
             let contents = members.try_map(
-                |&i| get(&faces, i, "face").copied(),
-                |&i| get(&edges, i, "edge").copied(),
-                |&i| get(&vertices, i, "vertex").copied(),
+                |&i| get(&faces, i, Table::Faces).copied(),
+                |&i| get(&edges, i, Table::Edges).copied(),
+                |&i| get(&vertices, i, Table::Vertices).copied(),
             )?;
             shells.push(part.add_shell_contents(contents)?);
         }
@@ -378,7 +383,7 @@ impl Part {
                 },
             );
             self.marks.iter().try_for_each(|row| {
-                let id = get(&self.faces, at(row.face)?, "mark face")?.id;
+                let id = get(&self.faces, at(row.face)?, Table::Faces)?.id;
                 let marks = row
                     .marks
                     .iter()
@@ -392,7 +397,7 @@ impl Part {
                     .collect::<Result<Vec<_>, Error>>()?;
                 by_id
                     .get(&id)
-                    .ok_or(Error::Invalid("a mark on a face outside the part's shells"))?
+                    .ok_or(Error::Records(RecordError::MarkOutsideShells))?
                     .iter()
                     .try_for_each(|&key| part.set_face_marks(key, marks.clone()))?;
                 Ok::<_, Error>(())
@@ -425,9 +430,7 @@ impl Part {
                         if operation.part()?.shell_record(key)?.closed_by_face_uses()
                             != stored.closed
                         {
-                            return Err(Error::Invalid(
-                                "shell closed flag disagrees with its faces",
-                            ));
+                            return Err(Error::Records(RecordError::ClosedFlag));
                         }
                         Ok(key)
                     })
@@ -446,7 +449,7 @@ impl Part {
         for (group, colour, id, placement) in groups {
             let (first, rest) = group
                 .split_first()
-                .ok_or(Error::Invalid("empty shell group"))?;
+                .ok_or(Error::Records(RecordError::EmptyShellGroup))?;
             let bounding = batch.shell(*first)?;
             let voids = rest
                 .iter()
@@ -455,7 +458,7 @@ impl Part {
             let owner: b::BatchOwner = match id {
                 OwnerId::Other(kind, _) => {
                     if !voids.is_empty() {
-                        return Err(Error::Invalid("a sheet or wireframe with voids"));
+                        return Err(Error::Records(RecordError::VoidsOutsideBody));
                     }
                     match kind {
                         crate::ShellOwner::Sheet => batch.add_sheet(bounding, colour)?.into(),
@@ -472,7 +475,7 @@ impl Part {
                 batch.bind_frame(
                     *shell_frames
                         .get(&key)
-                        .ok_or(Error::Invalid("missing shell frame"))?,
+                        .ok_or(Error::Records(RecordError::MissingShellFrame))?,
                     owner,
                 )?;
             }

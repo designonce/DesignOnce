@@ -7,12 +7,15 @@ use std::sync::Arc;
 use golf_core::part::Assembly;
 use golf_core::part::Part;
 use golf_modelling_api as api;
+use golf_transfer::ChangeError;
 use golf_transfer::Display;
 use golf_transfer::Error;
 use golf_transfer::File;
 use golf_transfer::Model;
 use golf_transfer::Options;
 use golf_transfer::PartDisplay;
+use golf_transfer::RecordError;
+use golf_transfer::ValueError;
 use golf_transfer::ViewDisplay;
 
 type Result = std::result::Result<(), Box<dyn std::error::Error>>;
@@ -99,7 +102,12 @@ fn native_transfer_keeps_the_second_owners_face_ids_at_each_use() -> Result {
     let raw = Model::from_assembly(&native, &Options::default())?;
     assert!(raw.layout.is_none());
     assert!(raw.script_uses.is_none());
-    let restored = api::AssemblyTransferImport::read(&File::Model { model: raw }.to_bytes()?)?;
+    let restored = api::AssemblyTransferImport::read(
+        &File::Model {
+            model: Box::new(raw),
+        }
+        .to_bytes()?,
+    )?;
     assert_eq!(restored.model.parts.len(), 1);
     let Definition::Assembly(root) = restored.model.layout.roots[0].target else {
         panic!("expected a native assembly root");
@@ -174,7 +182,7 @@ fn shell_closed_flag_must_agree_with_face_uses() -> Result {
     file.ownership.bodies[0].bounding.closed = false;
     assert!(matches!(
         file.to_part(),
-        Err(Error::Invalid("shell closed flag disagrees with its faces"))
+        Err(Error::Records(RecordError::ClosedFlag))
     ));
     Ok(())
 }
@@ -197,10 +205,10 @@ fn display_round_trips() -> Result {
         frame_box: Some([0., 1., 2., 3., 4., 5.]),
     };
     let bytes = File::Model {
-        model: Model {
+        model: Box::new(Model {
             display: Some(Box::new(display.clone())),
             ..Model::default()
-        },
+        }),
     }
     .to_bytes()?;
     let File::Model { model } = File::from_bytes(&bytes)? else {
@@ -223,10 +231,10 @@ fn model_and_display_fields_keep_their_positions() -> Result {
     };
     let assembly = Model::default().assembly;
     let bytes = File::Model {
-        model: Model {
+        model: Box::new(Model {
             display: Some(Box::new(display)),
             ..Default::default()
-        },
+        }),
     }
     .to_bytes()?;
     let expected = (
@@ -251,7 +259,7 @@ fn model_and_display_fields_keep_their_positions() -> Result {
     );
     assert_eq!(&bytes[10..], rmp_serde::to_vec(&expected)?);
     let absent = File::Model {
-        model: Model::default(),
+        model: Box::new(Model::default()),
     }
     .to_bytes()?;
     assert_eq!(
@@ -270,7 +278,7 @@ fn model_and_display_fields_keep_their_positions() -> Result {
         ))?
     );
     let change = File::Change {
-        change: golf_transfer::Change::default(),
+        change: Box::default(),
     }
     .to_bytes()?;
     assert_eq!(
@@ -283,7 +291,7 @@ fn model_and_display_fields_keep_their_positions() -> Result {
 #[test]
 fn a_model_without_display_reads_none() -> Result {
     let bytes = File::Model {
-        model: Model::default(),
+        model: Box::new(Model::default()),
     }
     .to_bytes()?;
     let File::Model { model } = File::from_bytes(&bytes)? else {
@@ -296,9 +304,14 @@ fn a_model_without_display_reads_none() -> Result {
 /// Through bytes and back into a part.
 fn round_trip(part: &Arc<Part>) -> std::result::Result<(Part, golf_transfer::IdMap), Error> {
     let model = Model::from_assembly(&assembly(part.clone()), &Options::default())?;
-    let file = File::from_bytes(&File::Model { model }.to_bytes()?)?;
+    let file = File::from_bytes(
+        &File::Model {
+            model: Box::new(model),
+        }
+        .to_bytes()?,
+    )?;
     let File::Model { model } = file else {
-        return Err(Error::Invalid("not a model"));
+        panic!("a model was written");
     };
     model.parts[0].to_part()
 }
@@ -351,10 +364,10 @@ fn depths_round_trip() -> Result {
     let (written, _) = golf_transfer::Part::from_part(&part, &Options::default())?;
     let File::Model { model } = File::from_bytes(
         &File::Model {
-            model: Model {
+            model: Box::new(Model {
                 parts: vec![written],
                 ..Model::default()
-            },
+            }),
         }
         .to_bytes()?,
     )?
@@ -435,15 +448,15 @@ fn a_spring_along_a_tapered_helix_round_trips() -> Result {
         .retained_part();
     let model = Model::from_assembly(&assembly(spring.clone()), &Options::default())?;
     let bytes = File::Model {
-        model: model.clone(),
+        model: Box::new(model.clone()),
     }
     .to_bytes()?;
     let File::Model { model: read } = File::from_bytes(&bytes)? else {
         return Err("not a model".into());
     };
-    assert_eq!(read, model);
+    assert_eq!(*read, model);
     let (restored, _) = read.parts[0].to_part()?;
-    assert_eq!(restored.validate_solid(), []);
+    assert_eq!(restored.validate(), []);
     // Points within the profile's and the path's ranges.
     let points = |part: &Part| {
         part.surfaces()
@@ -477,12 +490,15 @@ fn a_canal_fillet_keeps_its_record_through_a_transfer_file() -> Result {
     let written = canals(&part);
     assert_eq!(written.len(), 1);
     let model = Model::from_assembly(&assembly(part.clone()), &Options::default())?;
-    let bytes = File::Model { model }.to_bytes()?;
+    let bytes = File::Model {
+        model: Box::new(model),
+    }
+    .to_bytes()?;
     let File::Model { model: read } = File::from_bytes(&bytes)? else {
         return Err("not a model".into());
     };
     let (restored, _) = read.parts[0].to_part()?;
-    assert_eq!(restored.validate_solid(), []);
+    assert_eq!(restored.validate(), []);
     assert_eq!(canals(&restored), written);
     Ok(())
 }
@@ -509,12 +525,15 @@ fn a_law_chamfer_keeps_its_ruled_record_through_a_transfer_file() -> Result {
     assert_eq!(written.len(), 1);
     assert!(written[0].1, "the chamfer's face is not ruled");
     let model = Model::from_assembly(&assembly(part.clone()), &Options::default())?;
-    let bytes = File::Model { model }.to_bytes()?;
+    let bytes = File::Model {
+        model: Box::new(model),
+    }
+    .to_bytes()?;
     let File::Model { model: read } = File::from_bytes(&bytes)? else {
         return Err("not a model".into());
     };
     let (restored, _) = read.parts[0].to_part()?;
-    assert_eq!(restored.validate_solid(), []);
+    assert_eq!(restored.validate(), []);
     assert_eq!(chords(&restored), written);
     Ok(())
 }
@@ -610,7 +629,10 @@ fn duplicate_id_is_rejected() -> Result {
         &Options::default(),
     )?;
     written.faces[1].id = written.faces[0].id;
-    assert!(matches!(written.to_part(), Err(Error::Invalid(_))));
+    assert!(matches!(
+        written.to_part(),
+        Err(Error::Records(golf_transfer::RecordError::RepeatedId))
+    ));
     Ok(())
 }
 
@@ -702,10 +724,10 @@ fn lofts_and_sweep_frames_keep_their_definitions() -> Result {
             assert_eq!(face.surface_local().geometry.point(uv), surface.point(uv));
         }
         let file = File::Model {
-            model: Model {
+            model: Box::new(Model {
                 parts: vec![written],
                 ..Model::default()
-            },
+            }),
         };
         assert_eq!(File::from_bytes(&file.to_bytes()?)?, file);
     }
@@ -723,10 +745,15 @@ fn a_flat_face_has_one_normal_and_meshes_come_back_from_the_bytes() -> Result {
     // A cuboid with one edge filleted: six flat faces and one round one.
     assert_eq!((faces.len(), one_normal), (7, 6));
     let bytes = File::Model {
-        model: model.clone(),
+        model: Box::new(model.clone()),
     }
     .to_bytes()?;
-    assert_eq!(File::from_bytes(&bytes)?, File::Model { model });
+    assert_eq!(
+        File::from_bytes(&bytes)?,
+        File::Model {
+            model: Box::new(model)
+        }
+    );
     Ok(())
 }
 
@@ -861,7 +888,7 @@ fn unresolved_boundary_distance_warns_with_both_shells() -> Result {
 #[test]
 fn shell_bounds_enclose_a_narrow_nurbs_peak() -> Result {
     use golf_transfer::geometry::Knots;
-    use golf_transfer::geometry::Surface;
+    use golf_transfer::geometry::SurfaceRecord;
     use golf_transfer::geometry::WeightedPoint;
     let mut block = api::Part::cuboid(40., 40., 40., None)?;
     block.cut(&api::Part::cuboid(
@@ -885,7 +912,7 @@ fn shell_bounds_enclose_a_narrow_nurbs_peak() -> Result {
             panic!("surface index")
         };
         roof.mesh = None;
-        row.surfaces[i as usize].surface = Surface::Nurbs {
+        row.surfaces[i as usize].surface = SurfaceRecord::Nurbs {
             u: knots.clone(),
             v: knots.clone(),
             net: axis
@@ -1025,7 +1052,7 @@ fn translation(translation: [f64; 3]) -> golf_transfer::geometry::Transform {
 /// The rows of a part with one face, on the part's one surface.
 struct Rows {
     curves: Vec<golf_transfer::CurveEntry>,
-    surface: golf_transfer::geometry::Surface,
+    surface: golf_transfer::geometry::SurfaceRecord,
     vertices: Vec<golf_transfer::Vertex>,
     edges: Vec<golf_transfer::Edge>,
     placement: golf_transfer::geometry::Transform,
@@ -1098,7 +1125,7 @@ impl Rows {
 /// A sheet: a disk on the plane z = -0.5, bounded by one closed edge that starts at `start` and
 /// whose curve on the plane is `boundary` over `[0, span]`.
 fn disk(
-    boundary: golf_transfer::geometry::Curve,
+    boundary: golf_transfer::geometry::CurveRecord,
     span: f64,
     start: [f64; 2],
 ) -> golf_transfer::Part {
@@ -1106,9 +1133,9 @@ fn disk(
     Rows {
         curves: vec![golf_transfer::CurveEntry {
             id: id(1, 1),
-            curve: golf_transfer::geometry::StoredCurve::OnSurface {
+            curve: golf_transfer::geometry::StoredCurveRecord::OnSurface {
                 surface: Index(0),
-                pcurve: golf_transfer::geometry::Pcurve {
+                pcurve: golf_transfer::geometry::PcurveRecord {
                     curve: boundary,
                     translation: [0., 0.],
                     rotation: [1., 0.],
@@ -1118,7 +1145,7 @@ fn disk(
                 free: None,
             },
         }],
-        surface: golf_transfer::geometry::Surface::Plane,
+        surface: golf_transfer::geometry::SurfaceRecord::Plane,
         vertices: vec![golf_transfer::Vertex {
             id: id(1, 1),
             point: [start[0], start[1], -0.5],
@@ -1148,21 +1175,21 @@ fn disk(
 
 /// A unit circle reparametrised by an angle map, as a disk.
 fn mapped_disk() -> golf_transfer::Part {
-    use golf_transfer::geometry::Curve;
-    use golf_transfer::geometry::Map;
-    use golf_transfer::geometry::Piece;
-    let piece = |a, b, c| Piece {
+    use golf_transfer::geometry::CurveRecord;
+    use golf_transfer::geometry::MapRecord;
+    use golf_transfer::geometry::PieceRecord;
+    let piece = |a, b, c| PieceRecord {
         offset: 0.,
         a,
         b,
         c,
     };
-    let boundary = Curve::Mapped {
-        shape: Box::new(Curve::Circle {
+    let boundary = CurveRecord::Mapped {
+        shape: Box::new(CurveRecord::Circle {
             radius: 1.,
             arc: std::f64::consts::TAU,
         }),
-        map: Map::Angle {
+        map: MapRecord::Angle {
             scale: 1.,
             breaks: vec![0., 1., 2.],
             pieces: vec![piece(0.5, 0.25, -3.), piece(1., -0.5, 0.)],
@@ -1176,7 +1203,7 @@ fn mapped_disk() -> golf_transfer::Part {
 fn sinusoid_disk() -> golf_transfer::Part {
     let (sin, cos) = (0.0980171403295606, 0.9951847266721969);
     let span = 6.283185307179586e180;
-    let boundary = golf_transfer::geometry::Curve::Sinusoid {
+    let boundary = golf_transfer::geometry::CurveRecord::Sinusoid {
         d: vec![0., 0.],
         a: vec![cos, sin],
         b: vec![-sin, cos],
@@ -1191,7 +1218,7 @@ fn sinusoid_disk() -> golf_transfer::Part {
 fn rounded_sphere() -> golf_transfer::Part {
     Rows {
         curves: Vec::new(),
-        surface: golf_transfer::geometry::Surface::Sphere { radius: 100. },
+        surface: golf_transfer::geometry::SurfaceRecord::Sphere { radius: 100. },
         vertices: Vec::new(),
         edges: Vec::new(),
         placement: golf_transfer::geometry::Transform {
@@ -1209,10 +1236,10 @@ fn rounded_sphere() -> golf_transfer::Part {
 /// past the cylinder's wall.
 fn radial_cavity() -> std::result::Result<golf_transfer::Part, Box<dyn std::error::Error>> {
     use golf_transfer::Reference;
-    use golf_transfer::geometry::Curve;
+    use golf_transfer::geometry::CurveRecord;
     use golf_transfer::geometry::Knots;
-    use golf_transfer::geometry::Pcurve;
-    use golf_transfer::geometry::StoredCurve;
+    use golf_transfer::geometry::PcurveRecord;
+    use golf_transfer::geometry::StoredCurveRecord;
     use golf_transfer::geometry::WeightedPoint;
     let mut solid = api::Part::cylinder(2.5, 8., None)?;
     solid.cut(&api::Part::cuboid(2., 2., 2., None)?)?;
@@ -1285,8 +1312,8 @@ fn radial_cavity() -> std::result::Result<golf_transfer::Part, Box<dyn std::erro
         let line = u32::try_from(row.curves.len())?;
         row.curves.push(golf_transfer::CurveEntry {
             id: id(line + 1, 1),
-            curve: StoredCurve::Free {
-                curve: Curve::Line { length: 2. },
+            curve: StoredCurveRecord::Free {
+                curve: CurveRecord::Line { length: 2. },
             },
         });
         let row_edge = &mut row.edges[edge];
@@ -1312,7 +1339,7 @@ fn radial_cavity() -> std::result::Result<golf_transfer::Part, Box<dyn std::erro
                 weighted: vec![u, v],
                 weight: 1.,
             };
-            Curve::Nurbs {
+            CurveRecord::Nurbs {
                 knots: Knots {
                     values: vec![0., 0., 0.771, 0.772, 0.773, 2., 2.],
                     degree: 1,
@@ -1327,9 +1354,9 @@ fn radial_cavity() -> std::result::Result<golf_transfer::Part, Box<dyn std::erro
                 ],
             }
         } else {
-            Curve::Line { length: 2. }
+            CurveRecord::Line { length: 2. }
         };
-        let pcurve = Pcurve {
+        let pcurve = PcurveRecord {
             curve,
             translation: [from[0] + 1., from[1] + 1.],
             rotation: direction,
@@ -1351,19 +1378,19 @@ fn radial_cavity() -> std::result::Result<golf_transfer::Part, Box<dyn std::erro
 
 #[test]
 fn mapped_and_coordinate_trims_stay_in_the_face_certificate() -> Result {
-    use golf_transfer::geometry::Curve;
+    use golf_transfer::geometry::CurveRecord;
     use golf_transfer::geometry::Knots;
-    use golf_transfer::geometry::Map;
-    use golf_transfer::geometry::StoredCurve;
+    use golf_transfer::geometry::MapRecord;
+    use golf_transfer::geometry::StoredCurveRecord;
     use golf_transfer::geometry::WeightedPoint;
     let mut disk = mapped_disk();
     for (u, expected_x) in [(0.8, -15. / 17.), (0.801, 3.)] {
         if u != 0.8 {
-            let StoredCurve::OnSurface { pcurve, .. } = &mut disk.curves[0].curve else {
+            let StoredCurveRecord::OnSurface { pcurve, .. } = &mut disk.curves[0].curve else {
                 panic!("on-surface edge")
             };
             // A closed polygon with an outward point between two nearby interior knots.
-            let scalar = |values: [f64; 7]| Map::Nurbs {
+            let scalar = |values: [f64; 7]| MapRecord::Nurbs {
                 knots: Knots {
                     values: vec![0., 0., 0.5, 0.8, 0.801, 0.802, 1.5, 2., 2.],
                     degree: 1,
@@ -1377,7 +1404,7 @@ fn mapped_and_coordinate_trims_stay_in_the_face_certificate() -> Result {
                     })
                     .collect(),
             };
-            pcurve.curve = Curve::Coordinates {
+            pcurve.curve = CurveRecord::Coordinates {
                 maps: vec![
                     scalar([1., 1., 1., 3., 1., -1., 1.]),
                     scalar([0., 1., 2., 2.1, 2.2, 1., 0.]),
@@ -1560,22 +1587,20 @@ fn sinusoid_parameter_scales_preserve_the_disk_certificate() -> Result {
     use std::f64::consts::PI;
     use std::f64::consts::TAU;
 
-    use golf_transfer::geometry::Curve;
-    use golf_transfer::geometry::StoredCurve;
+    use golf_transfer::geometry::CurveRecord;
+    use golf_transfer::geometry::StoredCurveRecord;
     let row = &mut sinusoid_disk();
     assert!(matches!(
         row.to_part(),
-        Err(Error::Invalid(
-            "sinusoid parameter scale exceeds the finite range for squared steps"
-        ))
+        Err(Error::Value(ValueError::SinusoidScale))
     ));
     let mut random = samples();
     for frequency in (0..12).map(|_| golf_spaces::real::powf(10., 24. * random() - 12.)) {
-        let StoredCurve::OnSurface { pcurve, .. } = &mut row.curves[0].curve else {
+        let StoredCurveRecord::OnSurface { pcurve, .. } = &mut row.curves[0].curve else {
             panic!("on-surface curve")
         };
         pcurve.rotation = [1.0000002, 0.];
-        let Curve::Sinusoid { omega, span, .. } = &mut pcurve.curve else {
+        let CurveRecord::Sinusoid { omega, span, .. } = &mut pcurve.curve else {
             panic!("sinusoid")
         };
         *omega = frequency;
@@ -1803,7 +1828,10 @@ fn reopened_rename_applies_to_the_original_single_precision_source() -> Result {
     assert_ne!(node.placement.rotation, pose.rotation.to_array());
     // Files saved before native placements were normalized contain the caller's components.
     node.placement.rotation = pose.rotation.to_array();
-    let bytes = File::Model { model: saved }.to_bytes()?;
+    let bytes = File::Model {
+        model: Box::new(saved),
+    }
+    .to_bytes()?;
     let File::Model { mut model } = File::from_bytes(&bytes)? else {
         panic!("assembly")
     };
@@ -1821,7 +1849,7 @@ fn reopened_rename_applies_to_the_original_single_precision_source() -> Result {
     assert_eq!(model.assembly.nodes[0].name, "Renamed frame");
     assert!(matches!(
         model.apply(&change),
-        Err(Error::Invalid("stale or repeated occurrence change"))
+        Err(Error::Change(ChangeError::StaleRow))
     ));
     Ok(())
 }
@@ -1846,9 +1874,7 @@ fn writer_rejects_an_unrepresentable_native_sinusoid() -> Result {
     tree.store_part(Arc::new(part))?;
     assert!(matches!(
         Model::from_assembly(&tree, &Options::default()),
-        Err(Error::Invalid(
-            "sinusoid parameter scale exceeds the finite range for squared steps"
-        ))
+        Err(Error::Value(ValueError::SinusoidScale))
     ));
     Ok(())
 }
@@ -1924,14 +1950,15 @@ fn reader_rejects_infinite_pcurve_translation() -> Result {
         Err(golf_spaces::PlacementError::Invalid)
     );
     let row = &mut sinusoid_disk();
-    let golf_transfer::geometry::StoredCurve::OnSurface { pcurve, .. } = &mut row.curves[0].curve
+    let golf_transfer::geometry::StoredCurveRecord::OnSurface { pcurve, .. } =
+        &mut row.curves[0].curve
     else {
         panic!("on-surface trim")
     };
     pcurve.translation[0] = f64::INFINITY;
     assert!(matches!(
         row.to_part(),
-        Err(Error::Invalid("non-finite coordinate"))
+        Err(Error::Value(ValueError::NotFinite))
     ));
     Ok(())
 }
@@ -2255,7 +2282,7 @@ fn shifted_coedge_pcurves_round_trip() -> Result {
     let built = assembly(Arc::new(part));
     let model = Model::from_assembly(&built, &Options::default())?;
     let bytes = File::Model {
-        model: model.clone(),
+        model: Box::new(model.clone()),
     }
     .to_bytes()?;
     let File::Model { model: decoded } = File::from_bytes(&bytes)? else {
@@ -2303,10 +2330,10 @@ fn an_extrusion_offset_round_trips() -> Result {
         })?;
         let (written, _) = golf_transfer::Part::from_part(&part, &Options::default())?;
         let file = File::Model {
-            model: Model {
+            model: Box::new(Model {
                 parts: vec![written],
                 ..Model::default()
-            },
+            }),
         };
         let File::Model { model } = File::from_bytes(&file.to_bytes()?)? else {
             panic!("a model")
@@ -2345,7 +2372,7 @@ fn export_refuses_an_offset_that_exceeds_the_reader_budget() -> Result {
     assert!(matches!(
         golf_transfer::Part::from_part(&part, &Options::default()),
         Err(golf_transfer::Error::Unsupported(
-            "offset exceeds the transfer reader's patch budget"
+            golf_transfer::Unsupported::OffsetPatches
         ))
     ));
     Ok(())
@@ -2369,10 +2396,10 @@ fn a_revolution_with_a_small_positive_lobe_round_trips() -> Result {
     })?;
     let (written, _) = golf_transfer::Part::from_part(&part, &Options::default())?;
     let file = File::Model {
-        model: Model {
+        model: Box::new(Model {
             parts: vec![written],
             ..Model::default()
-        },
+        }),
     };
     let File::Model { model } = File::from_bytes(&file.to_bytes()?)? else {
         panic!("expected a model")
@@ -2380,7 +2407,7 @@ fn a_revolution_with_a_small_positive_lobe_round_trips() -> Result {
     model.parts[0].to_part()?;
     // The record's parameter scale must be the one the profile gives.
     let mut changed = model.parts[0].clone();
-    let golf_transfer::geometry::Surface::Revolution { extent_scale, .. } =
+    let golf_transfer::geometry::SurfaceRecord::Revolution { extent_scale, .. } =
         &mut changed.surfaces[0].surface
     else {
         panic!("the part's one surface is a revolution")
@@ -2388,7 +2415,7 @@ fn a_revolution_with_a_small_positive_lobe_round_trips() -> Result {
     *extent_scale = !*extent_scale;
     assert!(matches!(
         changed.to_part(),
-        Err(Error::Invalid("inconsistent revolution parameter scale"))
+        Err(Error::Value(ValueError::RevolutionScale))
     ));
     Ok(())
 }

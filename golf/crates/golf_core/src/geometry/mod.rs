@@ -121,6 +121,7 @@ pub use domain::LoopCrossing;
 pub use domain::LoopKind;
 pub use domain::MEASURE_AGREEMENT;
 pub use domain::Open;
+pub use domain::ParameterEnd;
 pub use domain::Placement;
 pub use domain::VertexId;
 pub use domain::angular_range;

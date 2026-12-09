@@ -55,7 +55,10 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 //!
 //! // Write it, read it back, and rebuild the assembly.
 //! let model = Model::from_assembly(&assembly, &Options::default())?;
-//! let bytes = File::Model { model }.to_bytes()?;
+//! let bytes = File::Model {
+//!     model: Box::new(model),
+//! }
+//! .to_bytes()?;
 //! let File::Model { model } = File::from_bytes(&bytes)? else {
 //!     panic!("a model was written");
 //! };
@@ -72,6 +75,7 @@ mod assembly;
 mod change;
 mod codec;
 mod definitions;
+mod error;
 /// The records of curves and surfaces in a transfer file, each matching a kernel geometry type.
 pub mod geometry;
 mod ownership;
@@ -87,6 +91,13 @@ pub use definitions::AssemblyDefinition;
 pub use definitions::AssemblyLayout;
 pub use definitions::Definition;
 pub use definitions::PlacementRecord;
+pub use error::ChangeError;
+pub use error::Error;
+pub use error::RecordError;
+pub use error::Table;
+pub use error::TreeError;
+pub use error::Unsupported;
+pub use error::ValueError;
 pub use read::AssemblyRead;
 pub use read::IdMap;
 pub use schema::*;
@@ -94,91 +105,3 @@ pub use snapshot::PartGeometrySnapshot;
 pub use snapshot::PartQuerySnapshot;
 pub use snapshot::PartSnapshot;
 pub use write::Options;
-
-/// Why writing, reading or applying a transfer file failed.
-#[derive(Debug, thiserror::Error)]
-pub enum Error {
-    /// A placement in the file or the assembly is not a rigid placement
-    /// ([`PlacementError`](golf_spaces::PlacementError)).
-    #[error(transparent)]
-    Placement(#[from] golf_spaces::PlacementError),
-    /// The kernel refused to build or read the assembly
-    /// ([`AssemblyError`](golf_core::part::AssemblyError)).
-    #[error(transparent)]
-    Assembly(#[from] golf_core::part::AssemblyError),
-    /// The kernel refused to read or rebuild a part
-    /// ([`OperationError`](golf_core::part::OperationError)), such as a part that is not
-    /// committed when it is written.
-    #[error(transparent)]
-    Operation(#[from] golf_core::part::OperationError),
-    /// A record refers to a table index past the end of its table.
-    #[error("invalid {kind} reference {index} (table length {len})")]
-    Reference {
-        /// What refers, such as "edge curve".
-        kind: &'static str,
-        /// The index.
-        index: u32,
-        /// The table's length.
-        len: usize,
-    },
-    /// The file is of an older version, from 2 to one below [`VERSION`]: run the script again
-    /// with the current tool.
-    #[error(
-        "transfer version {0} came from an older golf-live; \
-         rerun the script with the current tool"
-    )]
-    OlderVersion(u16),
-    /// The file is of a version this reader does not read, other than an older one.
-    #[error("unsupported transfer version {0}; this reader reads version {VERSION}")]
-    Version(u16),
-    /// The file, model or change breaks a rule of the format; the text says which. For example,
-    /// the bytes are not a transfer file, a body's bounding shell is not closed, or a change does
-    /// not fit the model it is applied to.
-    #[error("invalid transfer: {0}")]
-    Invalid(&'static str),
-    /// A part holds geometry the format cannot write, such as an offset surface that needs more
-    /// patches than the reader allows.
-    #[error("unsupported geometry: {0}")]
-    Unsupported(&'static str),
-    /// The kernel refused a curve or surface read from the file
-    /// ([`GeometryError`](golf_core::geometry::GeometryError)).
-    #[error(transparent)]
-    Geometry(#[from] golf_core::geometry::GeometryError),
-    /// The kernel refused a NURBS read from the file
-    /// ([`NurbsError`](golf_core::nurbs::NurbsError)).
-    #[error(transparent)]
-    Nurbs(#[from] golf_core::nurbs::NurbsError),
-    /// A mesh surface read from the file is not a valid mesh body
-    /// ([`FacetError`](golf_facets::FacetError)).
-    #[error(transparent)]
-    Facets(#[from] golf_facets::FacetError),
-    /// The kernel refused a part read from the file ([`PartError`](golf_core::part::PartError)).
-    #[error(transparent)]
-    Part(#[from] golf_core::part::PartError),
-    /// A part read from the file is not valid; the value lists each
-    /// [`Issue`](golf_core::part::Issue).
-    #[error("the part read is not valid: {0:?}")]
-    Issues(Vec<golf_core::part::Issue>),
-    /// Meshing a part's faces or edges failed ([`MeshError`](golf_core::mesh::MeshError)).
-    #[error(transparent)]
-    Mesh(#[from] golf_core::mesh::MeshError),
-    /// A table index or count does not fit in a `u32`.
-    #[error("transfer index exceeds u32")]
-    Index(#[from] std::num::TryFromIntError),
-    /// MessagePack could not encode the file.
-    #[error(transparent)]
-    Encode(#[from] rmp_serde::encode::Error),
-    /// Writing the bytes failed.
-    #[error(transparent)]
-    Write(#[from] std::io::Error),
-    /// The bytes after the header are not a file of this version: they are cut short, a record has
-    /// fields it should not, or a value has the wrong type.
-    #[error(transparent)]
-    Decode(#[from] rmp_serde::decode::Error),
-}
-
-impl From<golf_core::geometry::AccessError> for Error {
-    fn from(error: golf_core::geometry::AccessError) -> Self {
-        Self::Operation(error.into())
-    }
-}

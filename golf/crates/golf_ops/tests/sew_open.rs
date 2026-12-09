@@ -49,7 +49,7 @@ fn an_open_extrusion_sewn_to_two_caps_is_the_capped_solid() {
     assert_eq!(faces.len(), 6);
     let (sewn, _) =
         golf_ops::sew_solid(&faces, golf_core::part::BASE_TOLERANCE).expect("the faces close");
-    assert_eq!(sewn.validate_solid(), Vec::<Issue>::new());
+    assert_eq!(sewn.validate(), Vec::<Issue>::new());
     assert_eq!((sewn.bodies().count(), sewn.sheets().count()), (1, 0));
     assert_eq!(
         (

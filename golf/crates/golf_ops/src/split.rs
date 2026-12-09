@@ -59,7 +59,9 @@ pub struct SplitRecord {
 
 /// `part` with each face of `cuts` split along the parts of its curves inside it, keeping every
 /// piece; parts outside the face or along its edges are left out, and curves on one face are split
-/// where they cross. A sheet stays one sheet and a body stays closed. The default tolerance is
+/// where they cross. A part of a curve that bounds no piece, such as one that ends inside its face,
+/// is not refused: it becomes a mark on the face, given in [`SplitRecord::marks`]. A sheet stays
+/// one sheet and a body stays closed. The default tolerance is
 /// golf's base tolerance, or the rounding of the part's largest coordinate where that is larger.
 ///
 /// # Errors

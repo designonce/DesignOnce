@@ -731,7 +731,7 @@ fn lofts_matched_curve_to_curve_rule_lines_to_lines_and_arcs_to_arcs() {
         .map(|_| ()),
         Err(golf_ops::OpError::Surfacing(
             golf_surfacing::SurfacingError::Invalid(
-                "a loft matched curve to curve whose sections have different numbers of curves"
+                golf_surfacing::InvalidInput::SectionCurveCounts
             )
         ))
     );
@@ -780,7 +780,9 @@ fn lofts_of_regions_with_holes_and_sweeps_off_their_path_or_round_a_corner_are_u
     assert_eq!(
         golf_ops::sweep(&square, &Isometry3::IDENTITY, &corner).map(|_| ()),
         Err(golf_ops::OpError::Surfacing(
-            golf_surfacing::SurfacingError::Unsupported("a path with a corner")
+            golf_surfacing::SurfacingError::Unsupported(
+                golf_surfacing::UnsupportedInput::PathCorner
+            )
         ))
     );
 }

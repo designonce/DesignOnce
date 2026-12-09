@@ -111,7 +111,7 @@ fn key<T>(k: crate::geometry::Key<T>) -> [u32; 2] {
 }
 
 fn read_key<T>([i, v]: [u32; 2]) -> Result<crate::geometry::Key<T>, ContextError> {
-    crate::geometry::Key::from_parts(i, v).ok_or(ContextError::Failed)
+    crate::geometry::Key::from_parts(i, v).ok_or(ContextError::Inconsistent)
 }
 
 fn encode(b: Aabb<Vector3>) -> BoxValues {
@@ -218,19 +218,19 @@ impl PartCacheSnapshot {
             let e = cache
                 .edges
                 .get_mut(read_key(k)?)
-                .ok_or(ContextError::Failed)?;
+                .ok_or(ContextError::Inconsistent)?;
             e.bounds
                 .set(bounds.map(|(b, proven)| EdgeBounds {
                     aabb: decode(b),
                     proven,
                 }))
-                .map_err(|_| ContextError::Failed)?;
+                .map_err(|_| ContextError::Inconsistent)?;
         }
         for row in self.faces {
             let f = &mut cache
                 .faces
                 .get_mut(read_key(row.key)?)
-                .ok_or(ContextError::Failed)?
+                .ok_or(ContextError::Inconsistent)?
                 .values;
             if let Some(m) = row.measure {
                 f.restore_measure(m);
@@ -258,7 +258,7 @@ impl PartCacheSnapshot {
             let row = cache
                 .edges
                 .get_mut(read_key(k)?)
-                .ok_or(ContextError::Failed)?;
+                .ok_or(ContextError::Inconsistent)?;
             row.plans = MeshCell::from(Kept {
                 base: base?,
                 refined: refined?,
@@ -268,7 +268,7 @@ impl PartCacheSnapshot {
             let row = cache
                 .faces
                 .get_mut(read_key(k)?)
-                .ok_or(ContextError::Failed)?;
+                .ok_or(ContextError::Inconsistent)?;
             row.meshes = MeshCell::from(meshes);
         }
         if !self.trees.is_empty() {
@@ -281,8 +281,11 @@ impl PartCacheSnapshot {
                 let shell = shells
                     .get_mut(&faces)
                     .and_then(Vec::pop)
-                    .ok_or(ContextError::Failed)?;
-                *cache.shells.get_mut(shell).ok_or(ContextError::Failed)? = OnceLock::from(tree);
+                    .ok_or(ContextError::Inconsistent)?;
+                *cache
+                    .shells
+                    .get_mut(shell)
+                    .ok_or(ContextError::Inconsistent)? = OnceLock::from(tree);
             }
         }
         Ok(PartBounds(match self.placed {

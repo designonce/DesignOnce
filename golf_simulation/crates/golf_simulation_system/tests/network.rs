@@ -15,7 +15,7 @@ const STEP: f64 = 1. / 1024.;
 
 fn run(spec: Value) -> Run {
     let model = Model::from_json(&spec.to_string()).expect("the spec is valid");
-    Run::new(Arc::new(model)).expect("the run starts")
+    Run::new(Arc::new(model))
 }
 
 fn driven(domain: &str, storage: Value, effort: Value) -> Run {
@@ -348,4 +348,49 @@ fn a_constraint_needs_a_reaction_on_every_term() {
         error.to_string().contains("a reaction on every term"),
         "{error}"
     );
+}
+
+#[test]
+fn a_lock_on_more_than_two_terms_is_rejected() {
+    let spec = json!({
+        "schema": 1, "name": "three-way lock",
+        "settings": {"timestep": 0.01},
+        "network": {
+            "nodes": [{"id": "a", "domain": "translational"}, {"id": "b", "domain": "translational"},
+                      {"id": "c", "domain": "translational"}],
+            "elements": [
+                {"id": "ma", "kind": "storage", "a": "a", "value": {"c": 1, "u": "kg"}},
+                {"id": "mb", "kind": "storage", "a": "b", "value": {"c": 1, "u": "kg"}},
+                {"id": "mc", "kind": "storage", "a": "c", "value": {"c": 1, "u": "kg"}},
+                {"id": "clamp", "kind": "lock", "enabled": true,
+                 "terms": [{"node": "a"}, {"node": "b", "ratio": -1}, {"node": "c", "ratio": -1}]}
+            ]
+        }
+    });
+    let error = Model::from_json(&spec.to_string()).expect_err("a lock joins at most two terms");
+    assert_eq!(
+        error.to_string(),
+        "network.elements[3] (no source): lock clamp needs one or two terms"
+    );
+}
+
+#[test]
+fn a_reference_node_refuses_initial_values() {
+    for (field, what) in [
+        ("initial_across", "an initial across value"),
+        ("initial_position", "an initial position"),
+    ] {
+        let spec = json!({
+            "schema": 1, "name": "moving ground",
+            "network": {
+                "nodes": [{"id": "ground", "domain": "translational", "reference": true,
+                           field: {"c": 1, "u": "m/s"}}]
+            }
+        });
+        let error = Model::from_json(&spec.to_string()).expect_err("a reference node stays at 0");
+        assert_eq!(
+            error.to_string(),
+            format!("network.nodes[0] (no source): a reference node cannot hold {what}")
+        );
+    }
 }

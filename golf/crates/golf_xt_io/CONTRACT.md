@@ -17,7 +17,7 @@
 - `read` refuses a SolidWorks assembly with a converter error that asks for a path: its geometry is
   in other files.
 - `ReadError` keeps the converter or STEP reader error as its source. Bytes that do not contain a
-  CAD file give `ReadError::Convert`. `ReadError::is_file_error` is true when the file could not be
-  read from disk.
+  CAD file give `ReadError::Convert`, and a file that could not be read from disk
+  `ReadError::Convert(ConvertError::File)`.
 - `nut.x_t`, `block.x_b`, `Spine_A_H_PLOS.x_b` and `nist_mtc_crada_polycarb-window.SLDPRT` each
   import as one valid solid with the expected volume in cubic millimetres.

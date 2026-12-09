@@ -559,13 +559,13 @@ pub fn line_surface_nearest(
 
 /// The equal steps [`label_runs`] first reads a range at. A run shorter than one step can be
 /// missed.
-pub const RUN_SAMPLES: usize = 64;
+pub(crate) const RUN_SAMPLES: usize = 64;
 
 /// The most times [`label_runs`] halves a step: more than an `f64` can tell apart.
 const MOST_HALVINGS: usize = 64;
 
 /// `range` in runs over each of which `label` gives one value, in order, neighbouring runs with
-/// different values. `label` is read at [`RUN_SAMPLES`] equal steps, and where two reads differ,
+/// different values. `label` is read at a fixed number of equal steps, and where two reads differ,
 /// the step between them is halved until it is no longer than `resolution`. Each run's ends are
 /// where its value was read, so runs are apart by at most `resolution`.
 pub fn label_runs<L: PartialEq + Clone>(
@@ -610,7 +610,7 @@ pub fn label_runs<L: PartialEq + Clone>(
 }
 
 /// The step of `u` over which `curve` moves about `tolerance`, from its chords over `range` at
-/// [`RUN_SAMPLES`] equal steps; the whole range where it does not move.
+/// a fixed number of equal steps; the whole range where it does not move.
 pub fn resolution(curve: impl Fn(f64) -> Point3, (from, to): (f64, f64), tolerance: f64) -> f64 {
     let step = (to - from) / RUN_SAMPLES as f64;
     let length = (0..RUN_SAMPLES)

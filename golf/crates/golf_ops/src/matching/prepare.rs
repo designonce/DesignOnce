@@ -61,7 +61,7 @@ impl PreparedEdge {
     pub fn full(&self, options: MatchOptions) -> bool {
         self.conic.is_some()
             && self.period.is_some_and(|period| {
-                let slack = options.tolerance + self.uncertainty + rounding(&self.points);
+                let slack = options.position_slack + self.uncertainty + rounding(&self.points);
                 (self.span - period).abs() <= slack
                     && self.points[0].distance(self.points[2]) <= slack
             })

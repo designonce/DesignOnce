@@ -43,8 +43,8 @@ pub struct ModelSpec {
     /// How the model runs: timestep, integration method and solver limits.
     #[serde(default)]
     pub settings: Settings,
-    /// The model's subsystems, for viewers. Only their [`source`](ComponentSpec::source) affects
-    /// compiling.
+    /// The model's subsystems, for viewers; each [`path`](ComponentSpec::path) is unique. Their
+    /// [`source`](ComponentSpec::source) gives the origin of their items in errors.
     #[serde(default)]
     pub components: Vec<ComponentSpec>,
     /// Constant values the host can change between or during runs.
@@ -92,10 +92,6 @@ pub struct ModelSpec {
     /// What the run records; `None` records nothing.
     #[serde(default)]
     pub record: Option<RecordSpec>,
-    /// Parts that model variables move. The model checks only that each
-    /// [`coordinate`](BodySpec::coordinate) names a variable.
-    #[serde(default)]
-    pub bodies: Vec<BodySpec>,
 }
 
 impl ModelSpec {
@@ -122,7 +118,6 @@ impl ModelSpec {
             network: NetworkSpec::default(),
             monitors: Vec::new(),
             record: None,
-            bodies: Vec::new(),
         }
     }
 }
@@ -195,7 +190,8 @@ pub struct ComponentSpec {
     /// A name to show in place of the path.
     #[serde(default)]
     pub label: Option<String>,
-    /// The [`path`](Self::path) of the component that contains this one.
+    /// The [`path`](Self::path) of the component that contains this one, which the spec must
+    /// list.
     #[serde(default)]
     pub parent: Option<String>,
     /// Where the host defined the component, such as a file and line. Items of this component
@@ -225,8 +221,8 @@ pub enum PortDir {
 pub struct PortSpec {
     /// The port's name within its component.
     pub name: String,
-    /// The id of the variable at the port: a signal, or the `<node>.across` variable of a
-    /// physical port's node.
+    /// The id of the variable at the port, which the model must have: a signal, or the
+    /// `<node>.across` variable of a physical port's node.
     pub var: String,
     /// What the port connects.
     pub dir: PortDir,
@@ -756,11 +752,11 @@ pub struct NodeSpec {
     pub absolute: bool,
     /// The across value at the start, in the domain's across dimension; 0 when `None`. Only a
     /// mechanical node or a node with storage takes one. It may read only parameters, inputs,
-    /// modes, `time` and trajectory outputs; a reference node ignores it.
+    /// modes, `time` and trajectory outputs. A reference node takes none.
     #[serde(default)]
     pub initial_across: Option<Expr>,
     /// Mechanical only: the position at the start, in m or rad; 0 when `None`. It reads what
-    /// `initial_across` may read.
+    /// `initial_across` may read. A reference node takes none.
     #[serde(default)]
     pub initial_position: Option<Expr>,
     /// The [`path`](ComponentSpec::path) of the component the node belongs to.
@@ -941,9 +937,9 @@ pub enum ElementLaw {
         #[serde(default)]
         initial: Option<Expr>,
     },
-    /// Mechanical, on one or two terms: while enabled, constrains their velocities so that
-    /// `w = 0`. Its
-    /// through value is the constraint force. [`EnableAction`] and [`DisableAction`] switch it.
+    /// Mechanical, on one or two terms, not all on reference nodes: while enabled, constrains
+    /// their velocities so that `w = 0`. Its through value is the constraint force.
+    /// [`EnableAction`] and [`DisableAction`] switch it.
     Lock {
         /// Whether the lock is engaged at the start.
         #[serde(default)]
@@ -1086,36 +1082,6 @@ pub struct RecordSpec {
     /// the whole run.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub windows: Vec<[f64; 2]>,
-}
-
-/// How a [`BodySpec`] moves its part.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum BodyKind {
-    /// Along the axis.
-    Translate,
-    /// About the axis.
-    Rotate,
-}
-
-/// A part that one model variable moves along or about an axis.
-///
-/// The model checks only that `coordinate` names a variable. [`Run::export`](crate::Run::export)
-/// takes the bodies of its file from [`ExportSpec`](crate::ExportSpec), not from here.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct BodySpec {
-    /// The part's name.
-    pub part: String,
-    /// The id of the variable that moves the part.
-    pub coordinate: String,
-    /// The direction of the axis.
-    pub axis: [f64; 3],
-    /// Whether the part moves along or about the axis.
-    pub kind: BodyKind,
-    /// A point on the axis, in millimetres.
-    #[serde(default)]
-    pub origin_mm: [f64; 3],
 }
 
 /// What [`Run::operating_point`](crate::Run::operating_point) solves for: the free states'

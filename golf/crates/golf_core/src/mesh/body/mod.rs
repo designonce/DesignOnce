@@ -53,6 +53,7 @@ use crate::geometry::VertexKey;
 use crate::mesh::Mesh;
 use crate::mesh::MeshError;
 use crate::mesh::MeshIssue;
+use crate::mesh::StitchReason;
 use crate::mesh::Tolerance;
 use crate::part::Owner;
 
@@ -135,8 +136,8 @@ pub struct NotJoined {
     pub edge: EdgeKey,
     /// The parameter of the edge's curve at the point.
     pub t: f64,
-    /// Why the face could not take it, as text for a person.
-    pub reason: &'static str,
+    /// Why the face could not take it.
+    pub reason: StitchReason,
 }
 
 impl NotJoined {
@@ -668,7 +669,7 @@ mod tests {
             face: side,
             edge: body.edges[0],
             t: 1.,
-            reason: "the point has no place in the face's parameters",
+            reason: StitchReason::NoParameters,
         };
         let failure = MeshError::Stalled { face: bottom };
         let issue = MeshIssue::Collapsed { triangle: 0 };

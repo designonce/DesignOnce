@@ -51,19 +51,25 @@ const ISSUE_LIMIT: usize = 8;
 /// The maximum witness pairs inspected for an unfitted identity check.
 const IDENTITY_LIMIT: usize = 256;
 
-/// The slacks and work limits of [`PartMatcher::compare`]. [`Default`] gives slacks of a few
+/// The slacks and work limits of [`PartMatcher::compare`]. A slack is how far apart two records
+/// may be and still match, added to their own tolerances. [`Default`] gives slacks of a few
 /// millionths of a millimetre or radian.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MatchOptions {
-    /// Additional positional slack in millimetres.
-    pub tolerance: f64,
-    /// Chord slack in millimetres; other sampled distances allow twice this slack.
-    pub candidate_tolerance: f64,
-    /// Analytic radius slack in millimetres.
-    pub dimension_tolerance: f64,
-    /// Neighbour-angle slack in radians.
-    pub angular_tolerance: f64,
+    /// How far apart matched points may be, in millimetres, beyond the records' own tolerances.
+    /// Finite and not negative.
+    pub position_slack: f64,
+    /// How much the chords of two edges may differ to propose an alignment, in millimetres; other
+    /// sampled distances allow twice this slack. Finite and at least
+    /// [`position_slack`](Self::position_slack).
+    pub chord_slack: f64,
+    /// How much the radii of two circles or ellipses may differ to propose an alignment, in
+    /// millimetres. Finite and not negative.
+    pub radius_slack: f64,
+    /// How much the angles to neighbouring edges may differ to propose an alignment, in radians.
+    /// From zero to pi/2.
+    pub angle_slack: f64,
     /// Shortest usable frame baseline in millimetres.
     pub minimum_baseline: f64,
     /// Shortest usable frame altitude in millimetres.
@@ -95,10 +101,10 @@ pub struct MatchOptions {
 impl Default for MatchOptions {
     fn default() -> Self {
         Self {
-            tolerance: LENGTH_SLACK,
-            candidate_tolerance: CANDIDATE_SHARE * LENGTH_SLACK,
-            dimension_tolerance: CANDIDATE_SHARE * LENGTH_SLACK,
-            angular_tolerance: ANGLE_SLACK,
+            position_slack: LENGTH_SLACK,
+            chord_slack: CANDIDATE_SHARE * LENGTH_SLACK,
+            radius_slack: CANDIDATE_SHARE * LENGTH_SLACK,
+            angle_slack: ANGLE_SLACK,
             minimum_baseline: FRAME_LENGTH,
             minimum_altitude: FRAME_LENGTH,
             minimum_sine: FRAME_SINE,
@@ -118,16 +124,12 @@ impl Default for MatchOptions {
 
 impl MatchOptions {
     fn validate(self) -> Result<(), OpError> {
-        let lengths = [
-            self.tolerance,
-            self.candidate_tolerance,
-            self.dimension_tolerance,
-        ];
+        let lengths = [self.position_slack, self.chord_slack, self.radius_slack];
         if !lengths.iter().all(|x| x.is_finite() && *x >= 0.)
-            || self.candidate_tolerance < self.tolerance
+            || self.chord_slack < self.position_slack
         {
             return Err(OpError::Invalid(
-                "matching needs finite nonnegative slacks, with candidate slack >= tolerance",
+                "matching needs finite nonnegative slacks, with chord slack >= position slack",
             ));
         }
         if ![
@@ -143,7 +145,7 @@ impl MatchOptions {
                 "frame lengths and vote distance must be positive; conditioning must be in (0, 1)",
             ));
         }
-        if ![self.angular_tolerance, self.vote_angle]
+        if ![self.angle_slack, self.vote_angle]
             .iter()
             .all(|x| x.is_finite() && *x >= 0. && *x <= core::f64::consts::FRAC_PI_2)
         {
@@ -304,17 +306,34 @@ pub enum MatchStatus {
     Ambiguous,
 }
 
-/// How much of one part an alignment matches: each count is `[matched, total]`.
+/// How many of one kind of record of a part an alignment matches.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MatchCount {
+    /// The number of records matched.
+    pub matched: usize,
+    /// The number of records of the part, matched or not.
+    pub total: usize,
+}
+
+impl MatchCount {
+    /// Whether every record is matched.
+    pub fn all(self) -> bool {
+        self.matched == self.total
+    }
+}
+
+/// How much of one part an alignment matches.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Coverage {
-    /// Matched vertices and total vertices.
-    pub vertices: [usize; 2],
-    /// Whole-edge matches and total edges. Partial-only matches are counted separately.
-    pub edges: [usize; 2],
-    /// Edges matched only in part, along some of their length.
+    /// The vertices matched.
+    pub vertices: MatchCount,
+    /// The edges matched along their whole length. Edges matched only in part are counted in
+    /// [`partial_edges`](Self::partial_edges), not here.
+    pub edges: MatchCount,
+    /// The number of edges matched only in part, along some of their length.
     pub partial_edges: usize,
-    /// Matched faces and total faces.
-    pub faces: [usize; 2],
+    /// The faces matched.
+    pub faces: MatchCount,
 }
 
 /// A verified alignment, with entity keys in the original source and target parts.
@@ -349,16 +368,14 @@ impl Alignment {
     pub fn has_verified_overlap(&self) -> bool {
         self.complete
             && self.coverage.iter().all(|coverage| {
-                coverage.edges[0] > 0 || coverage.faces[0] > 0 || coverage.partial_edges > 0
+                coverage.edges.matched > 0
+                    || coverage.faces.matched > 0
+                    || coverage.partial_edges > 0
             })
     }
 
     fn full_coverage(&self) -> bool {
-        self.complete
-            && self
-                .coverage
-                .iter()
-                .all(|c| c.edges[0] == c.edges[1] && c.faces[0] == c.faces[1])
+        self.complete && self.coverage.iter().all(|c| c.edges.all() && c.faces.all())
     }
 }
 
@@ -461,25 +478,26 @@ impl<'a> PartMatcher<'a> {
 
     /// Classifies one supplied rigid alignment. It does not establish that the alignment is unique.
     ///
-    /// `tolerance` is the distance, in millimetres, within which records are taken to match.
+    /// `slack` is how far apart, in millimetres, records may be beyond their own tolerances and
+    /// still match, as [`MatchOptions::position_slack`] is.
     ///
     /// # Errors
     ///
-    /// [`OpError::Geometry`] when `source_to_target` is not a rigid transform.
-    /// [`OpError::Invalid`] when `tolerance` is negative or not finite, or either part has
-    /// geometry that is not finite. Other errors when a part's records cannot be read.
+    /// [`OpError::Invalid`] when `source_to_target` is not a rigid transform, `slack` is negative
+    /// or not finite, or either part has geometry that is not finite. Other errors when a part's
+    /// records cannot be read.
     pub fn classify_at(
         &self,
         target: &PartMatcher<'_>,
         source_to_target: impl TryInto<Rigid<Isometry3>>,
-        tolerance: f64,
+        slack: f64,
     ) -> Result<Alignment, OpError> {
         let source_to_target = source_to_target
             .try_into()
-            .map_err(|_| golf_spaces::PlacementError::Invalid)?;
-        if !tolerance.is_finite() || tolerance < 0. {
+            .map_err(|_| OpError::Invalid("classifying an alignment needs a rigid transform"))?;
+        if !slack.is_finite() || slack < 0. {
             return Err(OpError::Invalid(
-                "known-frame classification needs a rigid transform and finite nonnegative tolerance",
+                "classifying an alignment needs a finite nonnegative slack",
             ));
         }
         self.validate_geometry(target)?;
@@ -498,7 +516,7 @@ impl<'a> PartMatcher<'a> {
         let mut issues: [Vec<MatchIssue>; 2] = Default::default();
         for (side, prepared) in [&self.prepared, &target.prepared].iter().enumerate() {
             for edge in &prepared.edges {
-                if prepare::rounding(&edge.points) > tolerance + edge.uncertainty {
+                if prepare::rounding(&edge.points) > slack + edge.uncertainty {
                     complete = false;
                     if issues[side].len() < ISSUE_LIMIT {
                         issues[side].push(MatchIssue {
@@ -533,7 +551,7 @@ impl<'a> PartMatcher<'a> {
         Ok(verify::classify(
             parts,
             source_to_target,
-            tolerance,
+            slack,
             complete,
             issues,
             true,
@@ -544,8 +562,19 @@ impl<'a> PartMatcher<'a> {
     ///
     /// # Errors
     ///
-    /// [`OpError::Invalid`] when `options` has a negative or not finite slack, or either part
-    /// has geometry that is not finite. Other errors when a part's records cannot be read.
+    /// [`OpError::Invalid`] when either part has geometry that is not finite, or `options` breaks
+    /// one of these conditions:
+    /// - each length and angle slack is finite and not negative, and
+    ///   [`chord_slack`](MatchOptions::chord_slack) is at least
+    ///   [`position_slack`](MatchOptions::position_slack);
+    /// - [`minimum_baseline`](MatchOptions::minimum_baseline),
+    ///   [`minimum_altitude`](MatchOptions::minimum_altitude) and
+    ///   [`vote_distance`](MatchOptions::vote_distance) are finite and positive;
+    /// - [`minimum_sine`](MatchOptions::minimum_sine) is between zero and one, not equal to either;
+    /// - [`angle_slack`](MatchOptions::angle_slack) and [`vote_angle`](MatchOptions::vote_angle)
+    ///   are no more than pi/2 radians.
+    ///
+    /// Other errors when a part's records cannot be read.
     pub fn compare(
         &self,
         target: &PartMatcher<'_>,
@@ -563,7 +592,7 @@ impl<'a> PartMatcher<'a> {
         };
         for (side, part) in prepared.iter().enumerate() {
             for edge in &part.edges {
-                if prepare::rounding(&edge.points) > options.tolerance + edge.uncertainty {
+                if prepare::rounding(&edge.points) > options.position_slack + edge.uncertainty {
                     result.preparation[side].issue(MatchIssue {
                         kind: MatchIssueKind::NumericalResolution,
                         edge: Some(edge.key),

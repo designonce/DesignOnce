@@ -172,9 +172,6 @@ pub struct Options {
     /// The smallest target step for volumes near zero, in cubic millimetres. It must be finite and
     /// positive; the default is 0.001.
     pub volume_increment: f64,
-    /// The smallest target step for angles near zero, in degrees. It must be finite and positive;
-    /// the default is 0.001. No measurement uses it yet.
-    pub angle_increment: f64,
     /// How far apart, in millimetres, two parallel axes may be and still count as one line for
     /// [`AxialOffset`](crate::Field::AxialOffset). It must be finite and positive; the default is
     /// 1e-6.
@@ -206,7 +203,6 @@ impl Default for Options {
             length_increment: DEFAULT_INCREMENT,
             area_increment: DEFAULT_INCREMENT,
             volume_increment: DEFAULT_INCREMENT,
-            angle_increment: DEFAULT_INCREMENT,
             relation_tolerance: DEFAULT_RELATION_TOLERANCE,
             angular_tolerance: DEFAULT_ANGULAR_TOLERANCE,
             search_limit: DEFAULT_SEARCH_LIMIT,
@@ -242,7 +238,6 @@ impl Options {
                 self.length_increment,
                 self.area_increment,
                 self.volume_increment,
-                self.angle_increment,
                 self.relation_tolerance,
                 self.angular_tolerance,
             ]

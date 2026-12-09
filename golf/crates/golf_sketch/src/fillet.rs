@@ -33,7 +33,7 @@ use crate::wire::joined;
 /// # Errors
 ///
 /// - [`Radius`](crate::SketchError::Radius) where `radius` is not finite and above zero.
-/// - [`Unsupported`](crate::SketchError::Unsupported) for a corner beside a curve other than a
+/// - [`CornerCurve`](crate::SketchError::CornerCurve) for a corner beside a curve other than a
 ///   line or an arc.
 /// - [`TooLarge`](crate::SketchError::TooLarge) where an arc would reach past either curve's
 ///   other end, or past the arc at that end's corner.
@@ -163,9 +163,7 @@ fn corner(
                 )
             }
             _ => {
-                return Err(SketchError::Unsupported(
-                    "rounding a corner beside a curve other than a line or an arc",
-                ));
+                return Err(SketchError::CornerCurve(x));
             }
         })
     };

@@ -8,10 +8,14 @@ mod chains;
 mod circles;
 mod cut;
 mod general;
+#[cfg(test)]
+mod general_tests;
 mod law;
 mod linear;
 mod pipe;
 mod rim;
+#[cfg(test)]
+mod rim_general_tests;
 mod section;
 
 use std::collections::BTreeMap;
@@ -170,10 +174,9 @@ fn round_edges_by(
 }
 
 /// [`fillet`] with every set of edges joined at their ends rounded by the step that takes any two
-/// faces, including the sets `fillet` gives to its steps for planes, circles and chains. For tests
-/// that compare the two.
-#[doc(hidden)]
-pub fn fillet_by_general_step(
+/// faces, including the sets `fillet` gives to its steps for planes, circles and chains.
+#[cfg(test)]
+pub(crate) fn fillet_by_general_step(
     target: &mut Part,
     edges: &[EdgeKey],
     radius: f64,
@@ -194,9 +197,9 @@ pub fn fillet_by_general_step(
 
 /// [`chamfer_offsets`] with every set of edges joined at their ends bevelled by the step that takes
 /// any two faces, including the sets `chamfer_offsets` gives to its steps for planes, circles,
-/// chains and rims. For tests that compare the two.
-#[doc(hidden)]
-pub fn chamfer_offsets_by_general_step(
+/// chains and rims.
+#[cfg(test)]
+pub(crate) fn chamfer_offsets_by_general_step(
     target: &mut Part,
     edges: &[EdgeKey],
     distances: [f64; 2],
@@ -343,11 +346,12 @@ fn apply_fillet_linear_local(
 ///
 /// # Errors
 ///
-/// [`OpError::Invalid`] when `law`'s knots or radii are not valid. [`OpError::Unsupported`] when an
-/// edge is a sheet's or a wireframe's, edges of a varying law meet at a vertex or are not lines, or
-/// a blend is of a kind not handled yet. [`OpError::Opened`] when the result would leave a body
-/// open. [`OpError::NotPositive`], or [`OpError::Context`] holding the issue, when the result fails
-/// its other checks. Other errors when a record cannot be read or a blend surface cannot be built.
+/// [`OpError::Invalid`] when `edges` is empty, or `law`'s knots or radii are not valid.
+/// [`OpError::Unsupported`] when an edge is a sheet's or a wireframe's, edges of a varying law meet
+/// at a vertex or are not lines, or a blend is of a kind not handled yet. [`OpError::Opened`] when
+/// the result would leave a body open. [`OpError::NotPositive`], or [`OpError::Context`] holding
+/// the issue, when the result fails its other checks. Other errors when a record cannot be read or
+/// a blend surface cannot be built.
 pub fn fillet_law(
     target: &mut Part,
     edges: &[EdgeKey],
@@ -360,11 +364,12 @@ pub fn fillet_law(
 ///
 /// # Errors
 ///
-/// [`OpError::Invalid`] when `law`'s knots or radii are not valid. [`OpError::Unsupported`] when an
-/// edge is a sheet's or a wireframe's, edges of a varying law meet at a vertex or are not lines, or
-/// a blend is of a kind not handled yet. [`OpError::Opened`] when the result would leave a body
-/// open. [`OpError::NotPositive`], or [`OpError::Context`] holding the issue, when the result fails
-/// its other checks. Other errors when a record cannot be read or a blend surface cannot be built.
+/// [`OpError::Invalid`] when `edges` is empty, or `law`'s knots or radii are not valid.
+/// [`OpError::Unsupported`] when an edge is a sheet's or a wireframe's, edges of a varying law meet
+/// at a vertex or are not lines, or a blend is of a kind not handled yet. [`OpError::Opened`] when
+/// the result would leave a body open. [`OpError::NotPositive`], or [`OpError::Context`] holding
+/// the issue, when the result fails its other checks. Other errors when a record cannot be read or
+/// a blend surface cannot be built.
 pub fn apply_fillet_law(
     operation: &mut Operation,
     edges: &[EdgeKey],
@@ -383,11 +388,12 @@ pub fn apply_fillet_law(
 ///
 /// # Errors
 ///
-/// [`OpError::Invalid`] when `law`'s knots or radii are not valid. [`OpError::Unsupported`] when an
-/// edge is a sheet's or a wireframe's, edges of a varying law meet at a vertex or are not lines, or
-/// a blend is of a kind not handled yet. [`OpError::Opened`] when the result would leave a body
-/// open. [`OpError::NotPositive`], or [`OpError::Context`] holding the issue, when the result fails
-/// its other checks. Other errors when a record cannot be read or a blend surface cannot be built.
+/// [`OpError::Invalid`] when `edges` is empty, or `law`'s knots or radii are not valid.
+/// [`OpError::Unsupported`] when an edge is a sheet's or a wireframe's, edges of a varying law meet
+/// at a vertex or are not lines, or a blend is of a kind not handled yet. [`OpError::Opened`] when
+/// the result would leave a body open. [`OpError::NotPositive`], or [`OpError::Context`] holding
+/// the issue, when the result fails its other checks. Other errors when a record cannot be read or
+/// a blend surface cannot be built.
 pub fn chamfer_law(
     target: &mut Part,
     edges: &[EdgeKey],
@@ -400,11 +406,12 @@ pub fn chamfer_law(
 ///
 /// # Errors
 ///
-/// [`OpError::Invalid`] when `law`'s knots or radii are not valid. [`OpError::Unsupported`] when an
-/// edge is a sheet's or a wireframe's, edges of a varying law meet at a vertex or are not lines, or
-/// a blend is of a kind not handled yet. [`OpError::Opened`] when the result would leave a body
-/// open. [`OpError::NotPositive`], or [`OpError::Context`] holding the issue, when the result fails
-/// its other checks. Other errors when a record cannot be read or a blend surface cannot be built.
+/// [`OpError::Invalid`] when `edges` is empty, or `law`'s knots or radii are not valid.
+/// [`OpError::Unsupported`] when an edge is a sheet's or a wireframe's, edges of a varying law meet
+/// at a vertex or are not lines, or a blend is of a kind not handled yet. [`OpError::Opened`] when
+/// the result would leave a body open. [`OpError::NotPositive`], or [`OpError::Context`] holding
+/// the issue, when the result fails its other checks. Other errors when a record cannot be read or
+/// a blend surface cannot be built.
 pub fn apply_chamfer_law(
     operation: &mut Operation,
     edges: &[EdgeKey],
@@ -421,6 +428,9 @@ fn apply_law_local(
     law: &RadiusLaw,
     flat: bool,
 ) -> Result<(), OpError> {
+    if edges.is_empty() {
+        return Err(OpError::Invalid("no edges to blend"));
+    }
     match (law.constant()?, flat) {
         (Some(radius), false) => {
             round_edges(operation, edges, radius)?;

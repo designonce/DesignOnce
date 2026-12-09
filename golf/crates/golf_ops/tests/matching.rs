@@ -6,6 +6,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 mod common;
 
 use golf_ops as ops;
+use golf_ops::MatchCount;
 use golf_ops::MatchOptions;
 use golf_ops::PartMatcher;
 use golf_spaces::Isometry3;
@@ -52,8 +53,20 @@ fn a_moved_box_with_a_hole_has_four_identical_two_reshaped_and_one_added_face() 
     expected.push(ops::FaceChange::Added);
     expected.sort();
     assert_eq!(changes, expected);
-    assert_eq!(alignment.coverage[0].faces, [6, 6]);
-    assert_eq!(alignment.coverage[1].faces, [6, 7]);
+    assert_eq!(
+        alignment.coverage[0].faces,
+        MatchCount {
+            matched: 6,
+            total: 6
+        }
+    );
+    assert_eq!(
+        alignment.coverage[1].faces,
+        MatchCount {
+            matched: 6,
+            total: 7
+        }
+    );
 }
 
 #[test]

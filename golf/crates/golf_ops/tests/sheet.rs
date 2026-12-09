@@ -405,7 +405,10 @@ fn a_face_on_a_surface_round_trips_through_a_transfer_file() -> Result {
         let areas = faces_with_areas(&part);
         let options = golf_transfer::Options::default();
         let bytes = golf_transfer::File::Model {
-            model: golf_transfer::Model::from_assembly(&assembly(part), &options)?,
+            model: Box::new(golf_transfer::Model::from_assembly(
+                &assembly(part),
+                &options,
+            )?),
         }
         .to_bytes()?;
         let golf_transfer::File::Model { model } = golf_transfer::File::from_bytes(&bytes)? else {

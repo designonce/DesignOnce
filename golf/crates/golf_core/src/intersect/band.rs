@@ -29,6 +29,7 @@ use crate::geometry::Surface;
 use crate::geometry::TurnedOver;
 use crate::geometry::UVmm;
 use crate::intersect::IntersectError;
+use crate::intersect::UnresolvedSection;
 use crate::intersect::closed::MOST_SAME_TURN;
 use crate::intersect::face::Known;
 use crate::intersect::face::Segment;
@@ -113,7 +114,7 @@ pub(in crate::intersect) fn band(
     let step = size / march::STEPS_ACROSS;
     // The box curves are traced in: a seed outside it is clipped away whether traced or not.
     let reach = bounds.grown(step);
-    let untraced = IntersectError::Unresolved("the edge of a part where faces are one");
+    let untraced = IntersectError::Unresolved(UnresolvedSection::CoincidentEdge);
     // Seeds where a step of the grid leaves the band, found by bisection, by the side of the base
     // surface the band's edge is on there.
     let mut seeds: [Vec<Point3>; 2] = [Vec::new(), Vec::new()];

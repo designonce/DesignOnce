@@ -37,7 +37,9 @@ pub enum TrimKeep {
     Containing(Point3),
     /// Every face but those [`TrimKeep::Containing`] keeps.
     NotContaining(Point3),
-    /// Every face: the sheet is only split.
+    /// Every face, with each face a cut crosses split along it, as
+    /// [`split_faces`](crate::split_faces) splits it. The sheet stays one sheet, as the pieces of
+    /// each face join along their cut.
     Both,
 }
 
@@ -260,15 +262,15 @@ fn unprojected(error: ProjectedCurveError) -> OpError {
 }
 
 /// `sheet` of `part` split along `cuts`, as `split_faces` splits it, keeping what `keep` names.
-/// What is kept is one sheet for each set of its faces that join through edges or vertices: the
-/// first keeps the sheet's key, and the others are new sheets with its placement and colour.
 ///
-/// - [`Both`](TrimKeep::Both) is [`split_faces`](crate::split_faces), and may split a body's
-///   faces.
+/// - [`Both`](TrimKeep::Both) is [`split_faces`](crate::split_faces): it keeps every face, does
+///   not read `sheet`, and splits a body's faces where a cut is on one.
 /// - [`Containing`](TrimKeep::Containing) and [`NotContaining`](TrimKeep::NotContaining) need
 ///   each cut on a face of the sheet; a body's face is refused, naming
 ///   [`into_sheet`](crate::into_sheet). They refuse a cut whose face it leaves whole, and cuts
-///   that leave the sheet in one piece.
+///   that leave the sheet in one piece. What is kept is one sheet for each set of its faces that
+///   join through edges or vertices: the first keeps the sheet's key, and the others are new
+///   sheets with its placement and colour.
 ///
 /// # Errors
 ///
@@ -290,6 +292,8 @@ pub fn trim_sheet(
 }
 
 /// [`trim_sheet`] in the caller's operation, validating its result, and giving the sheets kept.
+/// With [`Both`](TrimKeep::Both), these are the sheets that have a face a cut split, with no
+/// sheet given twice.
 ///
 /// # Errors
 ///

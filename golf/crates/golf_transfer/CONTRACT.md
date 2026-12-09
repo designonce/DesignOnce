@@ -58,13 +58,13 @@
   after `parts` and `warnings`.
 - A leaf (`Leaf::owner`), a script leaf id and a successor step name a body by its id, and a sheet
   or wireframe by `[kind, id]` (`OwnerId`).
-- `File::to_bytes` writes the header `GOLFTRNS`, the little-endian `u16` version 14, and one
+- `File::to_bytes` writes the header `GOLFTRNS`, the little-endian `u16` version 15, and one
   MessagePack value in which each record is an array of its fields in the order the schema declares
   them, a tagged one with its string `kind` first. A mesh's points and normals and an edge line's
   points are each one byte string of little-endian `f32` values; a mesh's triangles are one byte
   string of a width byte, 2 where every index fits in 16 bits and 4 otherwise, then little-endian
   indices of that width. A reference is a table index, or an id as `[index, version]`.
-- `File::from_bytes` reads version 14 only. Versions 2 to 13 give `Error::OlderVersion`, which asks
+- `File::from_bytes` reads version 15 only. Versions 2 to 14 give `Error::OlderVersion`, which asks
   the user to rerun the script with the current tool, and other versions `Error::Version`. It
   rejects truncated files, bytes after the end and records with fields it does not know, so a change
   to any record changes the version. `File::to_bytes` and `File::from_bytes` refuse a body whose
@@ -72,13 +72,14 @@
   not one row per part.
 - Export refuses an offset surface that needs more patches than the reader's default patch budget
   (`Error::Unsupported`). Reading refuses a revolution whose `extent_scale` is not the one its
-  profile gives (`Error::Invalid`).
+  profile gives (`ValueError::RevolutionScale`).
 
 ```rust,ignore
 use golf::transfer::{File, Model, Options};
 
 let options = Options { meshes: Some(golf::mesh::Tolerance::new(0.1, 15f64.to_radians())) };
-let bytes = File::Model { model: Model::from_assembly(&assembly, &options)? }.to_bytes()?;
+let model = Box::new(Model::from_assembly(&assembly, &options)?);
+let bytes = File::Model { model }.to_bytes()?;
 let File::Model { model } = File::from_bytes(&bytes)? else { unreachable!() };
 let read = model.read_assembly()?;
 let assembly = read.assembly;

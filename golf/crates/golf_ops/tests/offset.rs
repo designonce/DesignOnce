@@ -454,6 +454,26 @@ fn offsets_shells_and_drafts_refuse_what_they_cannot_do() {
     );
 }
 
+#[test]
+fn an_offset_needs_a_finite_non_zero_distance_and_a_body_or_sheet() {
+    let empty = Part::new().expect("an empty part");
+    let solid = golf_ops::cuboid(10., 10., 10.).expect("the box is valid").0;
+    for offset in [golf_ops::offset, golf_ops::offset_sharp] {
+        for (part, distance, refusal) in [
+            (&empty, 1., "an offset needs a body or sheet"),
+            (&empty, 0., "an offset needs a non-zero distance"),
+            (&empty, f64::NAN, "an offset needs a non-zero distance"),
+            (&solid, f64::NAN, "an offset needs a non-zero distance"),
+            (&solid, f64::INFINITY, "an offset needs a non-zero distance"),
+        ] {
+            assert_eq!(
+                edit_fork(part, |target| offset(target, distance)).map(|_| ()),
+                Err(OpError::Invalid(refusal))
+            );
+        }
+    }
+}
+
 fn cylinder(r: f64, h: f64) -> Part {
     golf_ops::cylinder(r, h).expect("the cylinder is valid").0
 }

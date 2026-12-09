@@ -16,14 +16,14 @@ use crate::mesh::tri_mesh::TriMesh;
 use crate::mesh::tri_mesh::VertexId;
 
 /// Chooses between the two diagonals of a quad.
-pub trait FlipRule<V, E> {
+pub(crate) trait FlipRule<V, E> {
     /// Whether to replace edge `e` with the quad's other diagonal. Only asked where both are
     /// valid.
     fn should_flip(&mut self, mesh: &TriMesh<V, E>, e: EdgeId) -> bool;
 }
 
 /// Chooses which edges to split, and where.
-pub trait RefineRule<V, E>: FlipRule<V, E> {
+pub(crate) trait RefineRule<V, E>: FlipRule<V, E> {
     /// How much the edge needs splitting; `None` where it needs none. Larger is split first.
     fn priority(&mut self, mesh: &TriMesh<V, E>, e: EdgeId) -> Option<f64>;
 
@@ -46,7 +46,7 @@ pub trait RefineRule<V, E>: FlipRule<V, E> {
 
 /// The Delaunay diagonal, by the circle test in the domain's parameters.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct DelaunayFlip;
+pub(crate) struct DelaunayFlip;
 
 impl<V, E> FlipRule<V, E> for DelaunayFlip {
     fn should_flip(&mut self, mesh: &TriMesh<V, E>, e: EdgeId) -> bool {
@@ -57,7 +57,7 @@ impl<V, E> FlipRule<V, E> for DelaunayFlip {
 
 /// What [`flip_until_stable`] did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Flipped {
+pub(crate) struct Flipped {
     /// How many flips were made.
     pub flips: usize,
     /// The edges flipped and the sides of their quads.
@@ -71,7 +71,7 @@ const FLIPS_PER_EDGE: u32 = 4;
 /// Flips edges, starting from `seeds` and spreading to the sides of each flipped quad, until the
 /// rule keeps every diagonal it is asked about, or `limit` flips. No edge is flipped more than
 /// `per_edge` times.
-pub fn flip_until_stable<V, E, R: FlipRule<V, E> + ?Sized>(
+pub(crate) fn flip_until_stable<V, E, R: FlipRule<V, E> + ?Sized>(
     mesh: &mut TriMesh<V, E>,
     rule: &mut R,
     seeds: impl IntoIterator<Item = EdgeId>,
@@ -117,7 +117,7 @@ pub fn flip_until_stable<V, E, R: FlipRule<V, E> + ?Sized>(
 
 /// What a [`Refiner`] stopped for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Step {
+pub(crate) enum Step {
     /// No edge needs splitting.
     Done,
     /// A constraint edge needs splitting. The caller splits it, or not, then calls
@@ -131,7 +131,7 @@ pub enum Step {
 
 /// Counts of what a [`Refiner`] has done.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct RefineStats {
+pub(crate) struct RefineStats {
     /// How many edges were split.
     pub splits: usize,
     /// How many edges were flipped.
@@ -168,7 +168,7 @@ impl PartialOrd for Entry {
 /// Splits the edges a [`RefineRule`] asks for, largest priority first, flipping around each new
 /// vertex by the rule.
 #[derive(Clone, Debug)]
-pub struct Refiner {
+pub(crate) struct Refiner {
     queue: BinaryHeap<Entry>,
     max_vertices: usize,
     /// The most flips after one split.
@@ -188,7 +188,7 @@ pub(in crate::mesh) const MISSES: u32 = 5;
 
 impl Refiner {
     /// A refiner with every edge of `mesh` queued, after flipping every diagonal the rule prefers.
-    pub fn new<V, E, R: RefineRule<V, E>>(
+    pub(crate) fn new<V, E, R: RefineRule<V, E>>(
         mesh: &mut TriMesh<V, E>,
         rule: &mut R,
         max_vertices: usize,
@@ -231,7 +231,7 @@ impl Refiner {
     }
 
     /// Splits edges until none needs it, a constraint edge does, or the vertex limit is reached.
-    pub fn run<V, E: Clone + Default, R: RefineRule<V, E>>(
+    pub(crate) fn run<V, E: Clone + Default, R: RefineRule<V, E>>(
         &mut self,
         mesh: &mut TriMesh<V, E>,
         rule: &mut R,
@@ -317,7 +317,7 @@ impl Refiner {
 
     /// Flips around a new vertex and queues the edges near it again. [`Self::run`] calls it for
     /// its own splits; call it after splitting a constraint edge.
-    pub fn after_split<V, E, R: RefineRule<V, E>>(
+    pub(crate) fn after_split<V, E, R: RefineRule<V, E>>(
         &mut self,
         mesh: &mut TriMesh<V, E>,
         rule: &mut R,

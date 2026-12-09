@@ -23,7 +23,7 @@ import {
 
 const MAGIC = 'GOLFTRNS';
 /** The one version this reader takes. */
-export const TRANSFER_VERSION = 14;
+export const TRANSFER_VERSION = 15;
 
 export type Id = { index: number; version: number };
 /** An index into this body's table in the file, or the id of a record the model already has. */
@@ -36,7 +36,6 @@ export type TransferFaceMesh = {
   positions: Float32Array;
   normals: Float32Array;
   triangles: Uint32Array;
-  deviation?: number | null;
 };
 export type TransferVertex = { id: Id; point: number[] };
 export type TransferEdge = {
@@ -192,12 +191,11 @@ export const asColour = (value: unknown): Colour | null => {
 };
 const asMesh = (value: unknown): TransferFaceMesh | null => {
   if (value === null || value === undefined) return null;
-  const [positions, normals, triangles, deviation] = row(value, 'a face mesh', 4);
+  const [positions, normals, triangles] = row(value, 'a face mesh', 3);
   return {
     positions: typed(positions, (b) => new Float32Array(b), "a mesh's points"),
     normals: typed(normals, (b) => new Float32Array(b), "a mesh's normals"),
     triangles: indices(triangles),
-    deviation: deviation as number | null,
   };
 };
 /** A part: its curves, surfaces, vertices, edges, faces, colour, name, ownership and marks. */

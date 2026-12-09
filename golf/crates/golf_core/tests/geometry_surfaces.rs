@@ -231,6 +231,19 @@ fn shared_and_borrowed_curve_comparisons_preserve_support_and_parameter_identity
         SpaceCurve::on_surface_at_depth(Arc::new(surface.as_ref().clone()), pcurve.clone(), *depth)
             .expect("zero-origin pcurve");
     assert!(curve.same_curve(&same_support));
+    let least = surface.depth() + 1;
+    assert_eq!(
+        SpaceCurve::on_surface_at_depth(
+            Arc::new(surface.as_ref().clone()),
+            pcurve.clone(),
+            least - 1
+        )
+        .map(|_| ()),
+        Err(GeometryError::ShallowDepth {
+            depth: least - 1,
+            least
+        })
+    );
     let rebuilt_support = SpaceCurve::on_surface_at_depth(
         Arc::new(Placed::new(surface.as_geometry().clone(), surface.isometry)),
         pcurve.clone(),

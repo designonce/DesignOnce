@@ -9,7 +9,6 @@ rust_library(
     cargo_publish = True,
     cargo_keywords = ["cad", "geometry", "measurement"],
     cargo_categories = ["graphics", "mathematics"],
-    unittest = False,  # bargo: no unit tests
     doctests = True,
     doc_link_style = "static",
     clippy_configuration = "oss//golf:clippy",
