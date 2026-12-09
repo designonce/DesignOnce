@@ -1,5 +1,10 @@
 # golf
 
+[![crates.io](https://img.shields.io/crates/v/golf.svg)](https://crates.io/crates/golf)
+[![PyPI](https://img.shields.io/pypi/v/design-once.svg)](https://pypi.org/project/design-once/)
+[![npm golf-js](https://img.shields.io/npm/v/@design-once/golf-js.svg?label=npm%20golf-js)](https://www.npmjs.com/package/@design-once/golf-js)
+[![npm cinema-js](https://img.shields.io/npm/v/@design-once/cinema-js.svg?label=npm%20cinema-js)](https://www.npmjs.com/package/@design-once/cinema-js)
+
 golf is a CAD kernel written in Rust. It makes and changes solid models as boundary representations
 (B-reps): exact curves and surfaces, joined into faces, edges and bodies. It reads and writes STEP
 files, reads Parasolid XT files and the Parasolid data inside SolidWorks, Solid Edge and NX files,
