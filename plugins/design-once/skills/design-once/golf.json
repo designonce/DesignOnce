@@ -6,7 +6,7 @@
   },
   "channel": "full",
   "protocol": "6",
-  "install": "python scripts/wheel_cache.py 0.3.2 --install",
+  "install": "uv tool install --force 'design-once==0.3.2'",
   "commit": "64b65d866ed1580c2bb7e0b8867a9b8d8bcc6859",
   "npm": {
     "version": "0.3.2",

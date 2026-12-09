@@ -9,10 +9,11 @@ with golf. The skills route modelling to golf, with focused guidance for CAD wor
 interactive pages. The plugin runs nothing when a session starts; commands run only when a skill is
 used.
 
-When a CAD task needs golf, the installer skill downloads the exact `design-once` wheel with its
-bundled `scripts/wheel_cache.py`. Full releases use PyPI; beta and branch releases use the Design
-Once package index and can fall back to the matching GitHub release. The installer verifies wheel
-hashes before installing the `golf` CLI with `uv`.
+When a CAD task needs golf, the installer skill installs the exact `design-once` release named in
+its `golf.json` as the `golf` CLI with `uv`. Full releases install from PyPI with `uv tool install`.
+Beta and branch releases run the bundled `scripts/wheel_cache.py`, which downloads from the Design
+Once package index, can fall back to the matching GitHub release, and verifies wheel hashes before
+installing. The full plugin ships no scripts.
 
 In Claude Code, install from the `design-once` marketplace in `designonce/DesignOnce`:
 
