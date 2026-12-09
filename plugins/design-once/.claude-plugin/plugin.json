@@ -1,6 +1,6 @@
 {
   "name": "design-once-beta",
-  "version": "0.1.0.dev20261209073627",
+  "version": "0.1.0.dev20261209074942",
   "displayName": "Design once (beta)",
   "description": "CAD modelling, STEP import, measurement, review, and live 3D views with golf.",
   "icon": "./.claude-plugin/icon.png",
