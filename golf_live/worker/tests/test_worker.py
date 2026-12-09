@@ -585,5 +585,68 @@ class AssemblyComparison(unittest.TestCase):
             self.assertTrue(worker.restart)
 
 
+class ScaffoldIndexTest(unittest.TestCase):
+    @staticmethod
+    def scaffold():
+        import types
+        from importlib import import_module
+
+        project_env = types.ModuleType("design_once.project_env")
+        project_env.finish_init_lock = lambda root: None
+        project_env.selected_venv = lambda root, venv: None
+        environment = types.ModuleType("golf_live_worker.environment")
+        environment.invoking_release = lambda: ("0.3.2.dev1", "beta")
+        environment.provision = lambda *args, **kwargs: None
+        with patch.dict(
+            sys.modules,
+            {
+                "design_once": types.ModuleType("design_once"),
+                "design_once.project_env": project_env,
+                "golf_live_worker.environment": environment,
+            },
+        ):
+            return import_module("golf_live_worker.scaffold")
+
+    def test_beta_uses_pypi_and_branch_keeps_its_index(self):
+        project_text = self.scaffold().project_text
+        import tomllib
+
+        for channel in ("beta", "full", "branch-test"):
+            with self.subTest(channel=channel):
+                config = tomllib.loads(
+                    project_text(
+                        "", "stand", "0.3.2.dev1", channel, {"stand.model:build": "build/model"}, "stand.model:build"
+                    )
+                )
+                uv = config.get("tool", {}).get("uv", {})
+                self.assertEqual(bool(uv.get("index")), channel == "branch-test")
+                self.assertEqual(bool(uv.get("sources")), channel == "branch-test")
+
+    def test_old_beta_source_is_removed_without_changing_other_sources(self):
+        remove_old_beta_index = self.scaffold().remove_old_beta_index
+        import tomllib
+
+        for channel in ("beta", "nightly"):
+            with self.subTest(channel=channel):
+                original = (
+                    '[project]\nname="stand"\n[tool.uv.sources]\n'
+                    'design-once = {index = "golf-channel"}\n'
+                    'pytest = {path = "../local-pytest"}\n'
+                    '[[tool.uv.index]]\nname = "golf-channel"\n'
+                    f'url = "https://designonce.github.io/golf-live/{channel}/simple/"\n'
+                    'explicit = true\n[[tool.uv.index]]\nname = "user-index"\n'
+                    'url = "https://example.com/simple/"\n'
+                )
+                result = remove_old_beta_index(original)
+                uv = tomllib.loads(result)["tool"]["uv"]
+                self.assertEqual(uv["sources"], {"pytest": {"path": "../local-pytest"}})
+                self.assertEqual(uv["index"], [{"name": "user-index", "url": "https://example.com/simple/"}])
+                self.assertEqual(remove_old_beta_index(result), result)
+                self.assertEqual(
+                    remove_old_beta_index(original.replace(f"/{channel}/", "/branch-test/")),
+                    original.replace(f"/{channel}/", "/branch-test/"),
+                )
+
+
 if __name__ == "__main__":
     unittest.main()

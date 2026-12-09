@@ -124,16 +124,15 @@ golf has no telemetry, analytics or crash reporting. The kernel crates, `golf_py
 `golf_simulation` make no network requests. The `golf` command makes these:
 
 - **Update check.** `golf context` asks whether a newer golf is out on its release channel: one GET
-  request to `pypi.org` (for releases from PyPI) or to `github.com/designonce/golf-live` (for beta
-  and branch builds). It sends no identifiers. The answer is kept for 24 hours, so golf asks at most
-  once a day. Set `GOLF_NO_UPDATE_CHECK=1` to turn the check off.
+  request to `pypi.org` for full, the beta plugin's `golf.json` for beta, or
+  `github.com/designonce/golf-live` for branch builds. It sends no identifiers. The answer is kept
+  for 24 hours, so golf asks at most once a day. Set `GOLF_NO_UPDATE_CHECK=1` to turn the check off.
 - **ChatGPT Sites.** golf sends model data and progress to a ChatGPT Site only after you connect one
   with `golf live site-connect`, and only to the Site you give.
-- **Installs.** Installing golf, and `golf init`, download packages from PyPI or from
-  `designonce/golf-live` on GitHub, as `uv` and the plugin's install script do. For beta and branch
-  channels, `golf init` writes the package index
-  `https://designonce.github.io/golf-live/<channel>/simple/` into the project's `pyproject.toml` and
-  runs `uv sync`, which gets the `design-once` package from that index.
+- **Installs.** Installing golf, and `golf init`, download full and beta packages from PyPI. Branch
+  releases download from `designonce/golf-live` on GitHub. For a branch channel, `golf init` writes
+  the package index `https://designonce.github.io/golf-live/branch-<name>/simple/` into the
+  project's `pyproject.toml` and runs `uv sync`. Beta and full use normal PyPI resolution.
 
 The live page is served on `127.0.0.1` only.
 

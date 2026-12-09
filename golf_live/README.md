@@ -321,8 +321,9 @@ ID.
 - Read the plugin skills directly. `golf docs` looks up those same skills and references without
   profile prefixes; `golf context` and the `golf live` commands say when the session differs from
   the one set up, and `golf context` when a newer golf is out on the channel. To find out,
-  `golf context` sends one GET request a day to PyPI or to the `designonce/golf-live` GitHub
-  releases. Set `GOLF_NO_UPDATE_CHECK=1` to turn this check off.
+  `golf context` sends one GET request a day to PyPI for full, to the beta plugin's `golf.json` for
+  beta, or to `designonce/golf-live` GitHub releases for a branch. Set `GOLF_NO_UPDATE_CHECK=1` to
+  turn this check off.
 
 ## Using it
 
@@ -399,8 +400,9 @@ repository:
 The default branch's catalogs install each plugin from its branch with a `git-subdir` source, so
 users register `designonce/DesignOnce` once and choose full or beta by plugin ID. The `plugin/*`
 branches hold only the published files, with no history in common with `main`; the publisher starts
-a new one with no parent. Each published plugin has a `golf.json` naming its golf build. The
-releases and the package index it installs from are still in `designonce/golf-live`.
+a new one with no parent. Each published plugin has a `golf.json` naming its golf build. The full
+and beta install exact versions from PyPI. A branch plugin uses the `designonce/golf-live` release
+and Pages index. Beta also uses its `golf.json` as its update notice.
 
 To switch full and beta, uninstall the other plugin before installing the selected one. To enter or
 leave a branch release, replace the marketplace registration. Ask before replacing a working golf.
@@ -461,35 +463,30 @@ carries the `wine` label; its CI job runs it separately.
 
 PyPI releases go to one project, `design-once`, with two wheels per version:
 `design_once-<version>-cp311-abi3-manylinux_2_34_x86_64.whl` and
-`design_once-<version>-cp311-abi3-win_amd64.whl`. GitHub releases keep the launcher and two platform
-wheels alongside the self-contained pair. GitHub releases in `designonce/golf-live`:
+`design_once-<version>-cp311-abi3-win_amd64.whl`. A beta version has the form
+`0.3.2.devYYYYMMDDHHMMSS`. On each push to `designonce/DesignOnce` `main`, `beta.yml` builds and
+publishes the two wheels and the matching npm packages. It then publishes the beta plugin. The
+plugin installs its exact beta version from PyPI. Beta has no GitHub release, Pages index,
+`beta.json`, or fallback release.
 
-| Release                | What                                                                                             |
-| ---------------------- | ------------------------------------------------------------------------------------------------ |
-| `v<version>.dev<time>` | One for each merge to main whose checks pass; retained unchanged. Five wheels and `release.json` |
-| `beta`                 | `beta.txt` and `beta.json`, naming the newest of those releases                                  |
-| `branch-<name>`        | A developer's build of one branch: its wheels (and the build before), `<tag>.txt`, `<tag>.json`  |
+GitHub releases in `designonce/golf-live` are for developer branches:
 
-A build's version is `golf_live.version` with `.dev` and the UTC publish time, such as
-`0.2.0.dev20261127031500`, so every publish has new wheel names. `release.json` and the `.json`
-indexes give the version, the build id for each platform and the commit it was built from; the
-release title names them too. The moving `.json` pointers include `install`, an exact-version
-command using the channel's simple index, and `install_fallback`, the exact backup launcher command.
-The matching `.txt` contains the complete `install` command and one newline, not a wheel URL. For
-example, read `https://github.com/designonce/golf-live/releases/download/beta/beta.txt` and run that
-command. GitHub Pages hosts each channel's simple index, as HTML only, at
-`https://designonce.github.io/golf-live/beta/simple/` and
-`https://designonce.github.io/golf-live/branch-<name>/simple/`. Its project pages link to the wheels
-in the GitHub releases, with their hashes.
+| Release         | What                                                                                       |
+| --------------- | ------------------------------------------------------------------------------------------ |
+| `branch-<name>` | A developer build: its wheels and the previous build, `<tag>.txt`, and `<tag>.json` files. |
 
-For a manual moving-channel install, fetch the requested `<tag>.json` and `<tag>.txt` from
-`https://github.com/designonce/golf-live/releases/download/<tag>/` with `curl -fsSL` or PowerShell
-`irm`. Check that the JSON's `tag` matches the requested channel, and that the `.txt` command
+A branch release has five wheels, a `release.json`, and a Pages simple index at
+`https://designonce.github.io/golf-live/branch-<name>/simple/`. The index is HTML that links to
+hashed GitHub release wheel assets. The branch `.json` file gives the version, platform build IDs,
+and install command. Its `.txt` file contains that command and one newline.
+
+For a manual branch install, fetch `<tag>.json` and `<tag>.txt` from
+`https://github.com/designonce/golf-live/releases/download/branch-<name>/` with `curl -fsSL` or
+PowerShell `irm`. Check that the JSON `tag` is the requested branch and that the `.txt` command
 matches its `install` and exact `version`. Run that command directly, not through `eval`,
-`Invoke-Expression` or another install wrapper. The JSON's `install_fallback` names the exact GitHub
-launcher backup. Use it only when the Pages index is unreachable because of DNS, a connection
-failure or an explicit block; stop without fallback on a reachable 404, missing version,
-incompatible wheel, bad hash or invalid metadata. Full has no fallback.
+`Invoke-Expression`, or another install wrapper. Use `install_fallback` only when the Pages index is
+unreachable because of DNS, a connection failure, or an explicit block. Stop on a reachable 404,
+missing version, incompatible wheel, bad hash, or invalid metadata.
 
 ### npm packages
 
@@ -498,9 +495,9 @@ The same optimized `oss//cinema_js:shipping_dist` build stages two public packag
 `golf_js_wasm.js`; `@design-once/cinema-js` contains `cinema.js`, `worker.js` and the bundled
 Three.js licence, **not** the kernel. Both include the Golf licences, and golf-js the licences of
 the third-party crates in its WebAssembly, `THIRD_PARTY_LICENSES.txt`. Full releases use the same
-final version as the PyPI wheels and the `latest` npm dist-tag. Merges to main use the wheel's
-`x.y.z.dev<UTC time>` version as npm `x.y.z-dev.<UTC time>`, with the `beta` dist-tag. Branch
-releases are not published to npm. Exact-version jsDelivr URLs include
+final version as the PyPI wheels and the `latest` npm dist-tag. Each beta publish uses its matching
+PyPI dev version as npm `x.y.z-dev.<UTC time>` with the `beta` dist-tag. Branch releases are not
+published to npm. Exact-version jsDelivr URLs include
 `https://cdn.jsdelivr.net/npm/@design-once/cinema-js@0.2.0/cinema.js` and
 `https://cdn.jsdelivr.net/npm/@design-once/golf-js@0.2.0/golf_js.js`; replace `0.2.0` with the
 published version. The viewer loads the matching kernel package at the same version.

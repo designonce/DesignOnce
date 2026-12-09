@@ -21,20 +21,21 @@ import shutil
 import subprocess
 import tempfile
 
+# Direct Python entry points run without Buck's import paths in both repository layouts.
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "build/ainc/build_defs/python_wheel"))
 from simple_index import plugin_install_command
 from npm_version import codex_version
 
 INDEX_BASE = "https://designonce.github.io/golf-live"
 
-try:
-    from .publish_moving import to_repository_root
-except ImportError:
-    from publish_moving import to_repository_root
-
 # The releases and the Pages index that the published plugins install golf from.
 RELEASE_REPO = "designonce/golf-live"
 # The repository whose `plugin/<channel>` branches hold the published plugins.
 MARKETPLACE_REPO = "designonce/DesignOnce"
+# The repository that `commit` in golf.json names: hotel builds full and branch releases.
+BUILD_REPO = MARKETPLACE_REPO
 MARKETPLACE = "design-once"
 PLUGIN = "design-once"
 BETA_PLUGIN = "design-once-beta"
@@ -44,8 +45,7 @@ VERSION = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:(a|b|rc|\.dev
 
 
 def oss_root() -> Path:
-    root = Path.cwd()
-    return root / "oss" if (root / "oss" / "golf_live").is_dir() else root
+    return Path(__file__).resolve().parents[2]
 
 
 def branch_for(channel: str) -> str:
@@ -176,17 +176,17 @@ def write_tree(
         manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
     install = plugin_install_command(INDEX_BASE, channel, version)
     fallback = {}
-    if channel != "full":
+    if channel.startswith("branch-"):
         # Preserve the exact launcher named by the release index as the Pages backup.
         prefix = f"https://github.com/{RELEASE_REPO}/releases/download/"
-        tag = f"v{version}" if channel == "beta" else channel
+        tag = channel
         if (
             not launcher_url
             or not launcher_url.startswith(prefix + tag + "/")
             or not launcher_url.endswith(".whl")
             or f"-{version}-" not in launcher_url
         ):
-            raise SystemExit("moving channels require the exact launcher URL from their release index")
+            raise SystemExit("branch channels require the exact launcher URL from their release index")
         fallback = {"fallback_release": f"https://api.github.com/repos/{RELEASE_REPO}/releases/tags/{tag}"}
     protocol = (oss / "golf_live/crates/golf_live_protocol/src/protocol_version.txt").read_text().strip()
     (target / "skills/design-once/golf.json").write_text(
@@ -199,6 +199,7 @@ def write_tree(
                 "install": install,
                 **fallback,
                 "commit": commit,
+                "source_repository": MARKETPLACE_REPO if channel == "beta" else BUILD_REPO,
                 **(
                     {
                         "npm": {
@@ -278,19 +279,26 @@ def publish(
         )
     ):
         raise SystemExit("build id must contain platform build ids")
+    if channel == "beta" and (set(build_id) != {"linux", "windows"} or not npm_published):
+        raise SystemExit("beta requires both platform build ids and published npm packages")
+    if channel == "beta" and any(not re.fullmatch(r"[0-9a-f]{32}", value) for value in build_id.values()):
+        raise SystemExit("beta build ids must be 32 lowercase hex digits")
+    if channel == "full" and launcher_url:
+        raise SystemExit("full does not use a launcher URL")
+    with tempfile.TemporaryDirectory() as tmp:
+        preview = Path(tmp) / "preview"
+        preview.mkdir()
+        write_tree(oss_root(), preview, channel, version, build_id, commit, launcher_url, npm_published)
+    # The client check installs real plugins. Never pass publishing tokens to npm or the clients.
+    import check_marketplaces
+
+    check_marketplaces.check(oss_root())
     if not push:
-        # A dry run is offline: it checks the source and renders a fresh published copy, but
-        # cannot check the remote version or push. Tests exercise the version check separately.
-        with tempfile.TemporaryDirectory() as tmp:
-            clone = Path(tmp) / "preview"
-            clone.mkdir()
-            write_tree(oss_root(), clone, channel, version, build_id, commit, launcher_url, npm_published)
-            print(f"dry run: rendered {channel} {version} from {commit}; no remote version checked")
+        print(f"dry run: rendered and checked {channel} {version}; no push")
         return True
     token = os.environ.get("GH_TOKEN")
     if not token:
         raise SystemExit("GH_TOKEN is not set")
-    subprocess.run(["buck2", "run", "oss//golf_live/release:check-marketplaces"], check=True)
     url = f"https://github.com/{MARKETPLACE_REPO}.git"
     return push_channel(url, auth_env(token), channel, version, build_id, commit, launcher_url, npm_published)
 
@@ -357,10 +365,9 @@ def main() -> None:
     parser.add_argument("--build-id", required=True, help="JSON map of platform to build id")
     parser.add_argument("--commit", required=True, help="Exact build source commit")
     parser.add_argument("--launcher-url", help="Launcher wheel URL from the moving release index")
-    parser.add_argument("--dry-run", action="store_true", help="Render locally without contacting GitHub")
+    parser.add_argument("--dry-run", action="store_true", help="Render and run the client check without pushing")
     parser.add_argument("--npm-published", action="store_true", help="Both npm packages were verified by the workflow")
     args = parser.parse_args()
-    to_repository_root()
     try:
         builds = json.loads(args.build_id)
     except json.JSONDecodeError as error:

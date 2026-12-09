@@ -5,9 +5,10 @@ name: CI
 
 # Runs on pull requests and by hand (Actions tab, "Run workflow"). Not on pushes to main: main only
 # changes by export from the private repo, whose CI runs tools/ci.sh on the export of each pull
-# request before it is merged (CONTRIBUTING.md). Workflows here run on GitHub-hosted runners, with read-only
-# permissions, no secrets, actions pinned by commit SHA and container images pinned by digest, and
-# never on pull_request_target. Changes are checked for this before they are published here. A pull
+# request before it is merged (CONTRIBUTING.md). This CI workflow uses read-only permissions.
+# The separate beta.yml publishes from main and grants write access only to its publish jobs.
+# Public workflows use hosted runners, no secrets, and actions fixed to commit SHAs. They never
+# use pull_request_target. Changes are checked for this before they are published here. A pull
 # request from someone outside the organization waits for a maintainer to approve each run (the
 # repository's Actions settings).
 on:

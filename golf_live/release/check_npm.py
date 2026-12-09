@@ -10,7 +10,7 @@ import re
 import shutil
 import subprocess
 
-from stage_npm import KERNEL, VIEWER, package_files
+from stage_npm import KERNEL, VIEWER, expected_repository, package_files
 
 VERSION = re.compile(r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-dev\.(?:0|[1-9]\d*))?")
 MAX_PACKAGE = 150_000_000  # jsDelivr's documented npm package limit
@@ -44,11 +44,7 @@ def check(root: Path, pack: bool = True) -> str:
         if not manifest.get("description") or manifest.get("type") != "module" or not manifest.get("homepage"):
             raise ValueError(f"{name}: missing description, homepage or module type")
         repo = manifest.get("repository")
-        if repo != {
-            "type": "git",
-            "url": "git+https://github.com/designonce/DesignOnce.git",  # @oss-enable
-            "directory": "cinema_js" if name == "cinema-js" else "bindings/wasm/golf_js",  # @oss-enable
-        }:
+        if repo != expected_repository(name):
             raise ValueError(f"{name}: invalid repository")
         entry = "cinema.js" if name == "cinema-js" else "golf_js.js"
         exports = {

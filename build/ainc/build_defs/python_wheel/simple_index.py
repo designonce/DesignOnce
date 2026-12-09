@@ -127,6 +127,9 @@ def plugin_install_command(index_base, channel, version):
         _version_key(version)
         return f"uv tool install --force 'design-once=={version}'"
     command = f"python scripts/wheel_cache.py {version} --install"
+    if channel == "beta":
+        _version_key(version)
+        return command
     if not CHANNEL.fullmatch(channel):
         raise ValueError(f"invalid channel: {channel}")
     _version_key(version)

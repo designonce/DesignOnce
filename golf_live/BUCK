@@ -151,11 +151,12 @@ binary_wheels(
         "oss//build/ainc/mode:release": None,
         "DEFAULT": "Only release builds may be published; use -m release.",
     }),
-    release_repo = "designonce/golf-live",
-    release_tag = RELEASE_TAG,
-    pages_branch = "gh-pages" if CHANNEL == "beta" or CHANNEL.startswith("branch-") else None,
-    index_base_url = "https://designonce.github.io/golf-live" if CHANNEL == "beta" or CHANNEL.startswith("branch-") else None,
-    index_channel = CHANNEL if CHANNEL == "beta" or CHANNEL.startswith("branch-") else None,
+    github_publish_refusal = "Beta wheels are published to PyPI by beta.yml; use [pypi]." if CHANNEL == "beta" else None,
+    release_repo = "" if CHANNEL == "beta" else "designonce/golf-live",
+    release_tag = "" if CHANNEL == "beta" else RELEASE_TAG,
+    pages_branch = "gh-pages" if CHANNEL.startswith("branch-") else None,
+    index_base_url = "https://designonce.github.io/golf-live" if CHANNEL.startswith("branch-") else None,
+    index_channel = CHANNEL if CHANNEL.startswith("branch-") else None,
 )
 
 # The entry skill, which installs golf and runs golf setup, and the README that links it.

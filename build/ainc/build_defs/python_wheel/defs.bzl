@@ -344,6 +344,8 @@ def _binary_wheels_impl(ctx: AnalysisContext) -> list[Provider]:
             publish.add("--index-channel", ctx.attrs.index_channel)
         if ctx.attrs.latest_tag and not (ctx.attrs.release_tag == "beta" or ctx.attrs.release_tag.startswith("branch-")):
             publish.add("--latest-tag", ctx.attrs.latest_tag)
+    if ctx.attrs.github_publish_refusal:
+        publish = cmd_args("sh", "-c", 'echo "$1" >&2; exit 1', "refuse", ctx.attrs.github_publish_refusal)
     sub_targets["publish"] = [DefaultInfo(release_dir), RunInfo(args = publish)]
     sub_targets["publish-pypi"] = [DefaultInfo(pypi_dir), RunInfo(args = publish_pypi)]
 
@@ -383,7 +385,8 @@ _binary_wheels = rule(
         "pages_branch": attrs.option(attrs.string(), default = None, doc = "Branch for the channel's simple index."),
         "index_base_url": attrs.option(attrs.string(), default = None, doc = "Public base URL of the Pages site."),
         "index_channel": attrs.option(attrs.string(), default = None, doc = "Channel whose index is updated before its pointer."),
-        "publish_refusal": attrs.option(attrs.string(), default = None, doc = "When set, `[publish]` prints this and fails. For refusing builds that must not be released, such as debug builds."),
+        "publish_refusal": attrs.option(attrs.string(), default = None, doc = "When set, both publish commands fail, such as for debug builds."),
+        "github_publish_refusal": attrs.option(attrs.string(), default = None, doc = "When set, `[publish]` fails but `[publish-pypi]` remains available."),
         "release_repo": attrs.string(doc = "GitHub repository whose Release holds the wheels, as `owner/name`."),
         "release_tag": attrs.string(doc = "Tag of that Release."),
         "requires_python": attrs.string(default = ">=3.8", doc = "`Requires-Python` of every wheel, such as `>=3.11` when the data holds an abi3 extension."),

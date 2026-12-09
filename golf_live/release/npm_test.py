@@ -50,6 +50,12 @@ class NpmTest(unittest.TestCase):
         cinema = json.loads((self.out / "cinema-js/package.json").read_text())
         self.assertEqual(golf["version"], "0.2.0-dev.20261207000000")
         self.assertEqual(golf["version"], cinema["version"])
+        for name, manifest in (("golf-js", golf), ("cinema-js", cinema)):
+            self.assertEqual(manifest["repository"], stage_npm.expected_repository(name))
+            expected_path = "bindings/wasm/golf_js" if name == "golf-js" else "cinema_js"
+            expected_url = "git+https://github.com/designonce/DesignOnce.git"
+            self.assertEqual(manifest["repository"]["directory"], expected_path)
+            self.assertEqual(manifest["repository"]["url"], expected_url)
         self.assertNotIn("golf_js_bg.wasm", cinema["files"])
         self.assertIn("LICENSE-three.txt", cinema["files"])
         self.assertIn("THIRD_PARTY_LICENSES.txt", golf["files"])
@@ -93,6 +99,11 @@ class NpmTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "files allowlist"):
             check_npm.check(self.out, pack=False)
         data["files"].remove("secret")
+        data["repository"]["url"] = "git+https://github.com/designonce/other.git"
+        package.write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError, "invalid repository"):
+            check_npm.check(self.out, pack=False)
+        data["repository"] = stage_npm.expected_repository("cinema-js")
         data["scripts"] = {"prepublishOnly": "malicious"}
         package.write_text(json.dumps(data))
         with self.assertRaisesRegex(ValueError, "lifecycle scripts"):

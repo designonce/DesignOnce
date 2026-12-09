@@ -10,6 +10,14 @@ import shutil
 
 from npm_version import codex_version
 
+
+def expected_repository(package: str) -> dict[str, str]:
+    """Repository containing the package's sources in this checkout."""
+    directory = "bindings/wasm/golf_js" if package == "golf-js" else "cinema_js"
+    url = "git+https://github.com/designonce/DesignOnce.git"
+    return {"type": "git", "url": url, "directory": directory}
+
+
 KERNEL = ("golf_js.js", "golf_js_bg.wasm", "golf_js_wasm.js")
 VIEWER = ("cinema.js", "worker.js")
 LICENSES = ("LICENSE-golf-MIT.txt", "LICENSE-golf-APACHE.txt")
@@ -60,11 +68,7 @@ def stage(shipping: Path, out: Path, version: str, types_dir: Path | None = None
             "version": npm_version,
             "description": description,
             "license": "MIT OR Apache-2.0",
-            "repository": {
-                "type": "git",
-                "url": "git+https://github.com/designonce/DesignOnce.git",  # @oss-enable
-                "directory": "bindings/wasm/golf_js" if package == "golf-js" else "cinema_js",  # @oss-enable
-            },
+            "repository": expected_repository(package),
             "homepage": "https://github.com/designonce/golf-live",
             "type": "module",
             "exports": {
@@ -77,7 +81,7 @@ def stage(shipping: Path, out: Path, version: str, types_dir: Path | None = None
             "unpkg": f"./{entry}",
             **({"types": f"./{types}"} if types else {}),
             "files": sorted([*files, *([types] if types else []), "README.md"]),
-            # The trusted publishing repository is private; npm cannot issue provenance for it.
+            # Public trusted publishing automatically adds provenance; hotel remains private.
             "publishConfig": {"access": "public"},
         }
         (directory / "package.json").write_text(json.dumps(manifest, indent=2) + "\n")

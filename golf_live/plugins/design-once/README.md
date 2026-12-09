@@ -11,9 +11,9 @@ used.
 
 When a CAD task needs golf, the installer skill installs the exact `design-once` release named in
 its `golf.json` as the `golf` CLI with `uv`. Full releases install from PyPI with `uv tool install`.
-Beta and branch releases run the bundled `scripts/wheel_cache.py`, which downloads from the Design
-Once package index, can fall back to the matching GitHub release, and verifies wheel hashes before
-installing. The full plugin ships no scripts.
+Beta and branch releases run the bundled `scripts/wheel_cache.py`, which verifies wheel hashes
+before installing. Beta downloads from PyPI. Branch releases download from the Design Once package
+index and can fall back to the matching GitHub release. The full plugin ships no scripts.
 
 In Claude Code, install from the `design-once` marketplace in `designonce/DesignOnce`:
 

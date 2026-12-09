@@ -2900,6 +2900,7 @@ fn versions_compare_in_release_order() {
     assert!(key("0.1.0.dev20261126000000") < key("0.1.0"));
     assert!(key("0.1.0.dev20261126000000") > key("0.0.9"));
     assert!(key("0.1.0.dev20261127000000") > key("0.1.0.dev20261126000000"));
+    assert!(key("0.3.2.dev20261209000000") > key("0.3.1"));
 }
 
 #[test]
@@ -2910,7 +2911,8 @@ fn newest_uses_the_channel_index_and_compares_build_ids() {
     let old = "0123456789abcdef0123456789abcdef";
     let new = "fedcba9876543210fedcba9876543210";
     let migration = "If the plugin came from the golf-live marketplace, which no longer gets updates, uninstall it, remove that marketplace, and install design-once-beta@design-once from designonce/DesignOnce.";
-    for channel in ["beta", "branch-feature-123"] {
+    {
+        let channel = "branch-feature-123";
         let url = format!(
             "https://github.com/designonce/golf-live/releases/download/{channel}/{channel}.json"
         );
@@ -2920,12 +2922,7 @@ fn newest_uses_the_channel_index_and_compares_build_ids() {
                 let mut builds = serde_json::Map::new();
                 builds.insert(std::env::consts::OS.to_owned(), json!(new));
                 builds.insert("other-os".to_owned(), json!(old));
-                // beta's index is a pointer: it also names the release it points at.
-                let release = if channel == "beta" {
-                    "v0.2.0.dev20261126000000"
-                } else {
-                    channel
-                };
+                let release = channel;
                 Some(json!({"tag": channel, "release": release,
                     "version": "0.2.0.dev20261126000000", "builds": builds,
                     "install": format!("uv tool install --force --index-url https://designonce.github.io/golf-live/{channel}/simple/ 'design-once==0.2.0.dev20261126000000'"),
@@ -2938,25 +2935,41 @@ fn newest_uses_the_channel_index_and_compares_build_ids() {
             newest_with(channel, &env, |_| panic!("cached")),
             Some(new.to_owned())
         );
-        let message = newer_message(channel, new, Some(old)).unwrap();
+        let message =
+            newer_message(channel, new, Some(old)).expect("new build must announce an update");
         assert!(message.contains("newer build"));
-        let plugin = if channel == "beta" {
-            "design-once-beta"
-        } else {
-            "design-once"
-        };
-        assert!(message.contains(&format!("/{plugin}:design-once update")));
-        assert_eq!(message.contains("golf-live marketplace"), channel == "beta");
-        assert_eq!(message.contains(migration), channel == "beta");
+        assert!(message.contains("/design-once:design-once update"));
+        assert!(!message.contains("golf-live marketplace"));
+        assert!(!message.contains(migration));
         assert_eq!(newer_message(channel, new, Some(new)), None);
         assert_eq!(newer_message(channel, new, None), None);
     }
+    let beta = format!("0.3.2.dev20261209000000|{new}");
     assert_eq!(
-        newest_with("candidate", &env, |_| panic!("same cache as beta")),
-        Some(new.to_owned())
+        newest_with("beta", &env, |url| {
+            assert_eq!(
+                url,
+                "https://raw.githubusercontent.com/designonce/DesignOnce/plugin/beta/plugins/design-once/skills/design-once/golf.json"
+            );
+            Some(
+                json!({"version": "0.3.2.dev20261209000000", "channel": "beta",
+                "protocol": golf_live_protocol::PROTOCOL_VERSION.trim(),
+                "build_id": {"linux": new, "windows": new, "other-os": old}}),
+            )
+        }),
+        Some(beta.clone())
+    );
+    assert_eq!(
+        newest_with("candidate", &env, |_| panic!("cached beta")),
+        Some(beta.clone())
+    );
+    assert!(newer_message("beta", &beta, Some(new)).is_some());
+    assert_eq!(
+        newer_message("beta", &format!("0.0.1.dev1|{new}"), Some(old)),
+        None
     );
     let candidate =
-        newer_message("candidate", new, Some(old)).expect("candidate has a newer beta build");
+        newer_message("candidate", &beta, Some(old)).expect("candidate has a newer beta build");
     assert!(candidate.contains("/design-once-beta:design-once update"));
     assert!(candidate.contains(migration));
     let full = newer_message("full", "999.0.0", Some(old)).expect("full has a newer version");
@@ -3003,6 +3016,28 @@ fn failed_and_invalid_indexes_are_cached_without_claiming_a_new_build() {
     );
     assert_eq!(
         newest_with("branch-a", &env, |_| panic!("cached failure")),
+        None
+    );
+    assert_eq!(
+        newest_with("beta", &env, |_| Some(
+            json!({"channel": "branch-a", "version": "0.3.2.dev1",
+            "protocol": golf_live_protocol::PROTOCOL_VERSION.trim(),
+            "build_id": {"linux": "0123456789abcdef0123456789abcdef",
+                "windows": "0123456789abcdef0123456789abcdef"}})
+        )),
+        None
+    );
+    assert_eq!(
+        newest_with("beta", &env, |_| panic!("cached invalid beta")),
+        None
+    );
+    let folders = Folders::new("newest-invalid-protocol");
+    let pairs = harness_env(Kind::ClaudeCode, &folders.cache, "first");
+    assert_eq!(
+        newest_with("beta", &environment(&pairs), |_| Some(json!({
+            "channel": "beta", "version": "0.3.2.dev1", "protocol": "wrong",
+            "build_id": {"linux": "0123456789abcdef0123456789abcdef",
+                "windows": "0123456789abcdef0123456789abcdef"}}))),
         None
     );
     assert_eq!(

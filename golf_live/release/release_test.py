@@ -14,12 +14,14 @@ import io
 import json
 import tempfile
 
+import beta_wheels
+import check_marketplaces
 import package_chatgpt
 import publish_branch
 import publish_marketplace
 import publish_moving
 import publish_pypi
-import urllib.error
+import zipfile
 import delete_branch_release
 
 
@@ -112,19 +114,48 @@ class ReleaseTest(unittest.TestCase):
         for call in run.call_args_list:
             self.assertIn("golf.cadmpeg=false", call.args[0])
 
-    def test_beta_wheels_receive_the_channel(self):
-        moment = datetime(2026, 11, 26, tzinfo=timezone.utc)
+    def test_beta_plan_uses_pypi_final_and_refuses_stale_dev(self):
+        moment = datetime(2026, 12, 9, tzinfo=timezone.utc)
+
+        def fetch(releases):
+            return lambda url, timeout: io.StringIO(json.dumps({"releases": {v: [] for v in releases}}))
+
+        with patch.object(publish_moving, "base_version", return_value="0.1.0"):
+            version = publish_moving.beta_version(moment, fetch(["0.3.1", "0.3.0", "0.3.1.dev2"]))
+            self.assertEqual(version, "0.3.2.dev20261209000000")
+            self.assertLess(publish_marketplace.version_key("0.3.1"), publish_marketplace.version_key(version))
+            with self.assertRaisesRegex(ValueError, "equal or higher"):
+                publish_moving.beta_version(moment, fetch(["0.3.1", version]))
+            with self.assertRaises(OSError):
+                publish_moving.beta_version(moment, lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError("offline")))
         with (
-            patch.object(publish_moving, "commit_info", return_value=("a" * 40, moment)),
-            patch.object(publish_moving, "base_version", return_value="0.1.0"),
-            patch.object(publish_moving, "subject", return_value="ordinary commit"),
+            patch.object(publish_moving, "commit_info") as commit,
             patch.object(publish_moving.subprocess, "run") as run,
         ):
-            publish_moving.publish("beta", now=moment)
-        self.assertEqual(run.call_count, 2)
-        for call in run.call_args_list:
-            self.assertIn("golf_live.channel=beta", call.args[0])
-            self.assertIn("golf.cadmpeg=false", call.args[0])
+            with self.assertRaisesRegex(SystemExit, "beta.yml"):
+                publish_moving.publish("beta", now=moment)
+        commit.assert_not_called()
+        run.assert_not_called()
+
+    def test_beta_wheel_pair_checks_channel_and_metadata(self):
+        version = "0.3.2.dev20261209000000"
+        with tempfile.TemporaryDirectory() as temp:
+            for tag, ident in (("manylinux_2_34_x86_64", "a" * 32), ("win_amd64", "b" * 32)):
+                with zipfile.ZipFile(Path(temp) / f"design_once-{version}-cp311-abi3-{tag}.whl", "w") as archive:
+                    archive.writestr("design_once/build-id", ident)
+                    archive.writestr("design_once/channel", "beta\n")
+                    archive.writestr(
+                        f"design_once-{version}.dist-info/METADATA", f"Name: design-once\nVersion: {version}\n"
+                    )
+            self.assertEqual(beta_wheels.check(Path(temp), version), {"linux": "a" * 32, "windows": "b" * 32})
+            with patch.object(beta_wheels, "wheel_build_ids", return_value={"linux": "a" * 64, "windows": "b" * 32}):
+                with self.assertRaisesRegex(ValueError, "32 lowercase hex digits"):
+                    beta_wheels.check(Path(temp), version)
+            path = next(Path(temp).iterdir())
+            with zipfile.ZipFile(path, "a") as archive:
+                archive.writestr("design_once/channel", "full")
+            with self.assertRaisesRegex(ValueError, "duplicate"):
+                beta_wheels.check(Path(temp), version)
 
     def test_jj_bookmark_and_git_fallback(self):
         with (
@@ -296,11 +327,7 @@ class ReleaseTest(unittest.TestCase):
             commit = "a" * 40
             builds = {"linux": "linux-id", "windows": "windows-id"}
             beta_version = "0.2.0.dev20261126091213"
-            beta_url = (
-                f"https://github.com/designonce/golf-live/releases/download/v{beta_version}/"
-                f"design_once-{beta_version}-py3-none-any.whl"
-            )
-            publish_marketplace.write_tree(oss, clone, "beta", beta_version, builds, commit, beta_url)
+            publish_marketplace.write_tree(oss, clone, "beta", beta_version, builds, commit)
             self.assertEqual((clone / "README.md").read_text(), "readme")
             self.assertEqual((clone / "AGENTS.md").read_text(), "agent instructions")
             self.assertEqual((clone / "LICENSE-MIT").read_text(), "mit")
@@ -329,12 +356,10 @@ class ReleaseTest(unittest.TestCase):
             self.assertEqual(golf["commit"], commit)
             self.assertEqual(
                 golf["install"],
-                "python scripts/wheel_cache.py 0.2.0.dev20261126091213 --install --index https://designonce.github.io/golf-live/beta/simple/",
+                "python scripts/wheel_cache.py 0.2.0.dev20261126091213 --install",
             )
-            self.assertEqual(
-                golf["fallback_release"],
-                f"https://api.github.com/repos/designonce/golf-live/releases/tags/v{beta_version}",
-            )
+            self.assertNotIn("fallback_release", golf)
+            self.assertEqual(golf["source_repository"], "designonce/DesignOnce")
             self.assertFalse((plugin / "skills/design-once/golf.json").exists())
             market = json.loads((clone / ".claude-plugin/marketplace.json").read_text())
             self.assertEqual(market["name"], "design-once")
@@ -365,6 +390,7 @@ class ReleaseTest(unittest.TestCase):
                 "https://api.github.com/repos/designonce/golf-live/releases/tags/branch-feature-foo",
             )
             self.assertEqual(branch_golf["channel"], "branch-feature-foo")
+            self.assertEqual(branch_golf["source_repository"], publish_marketplace.BUILD_REPO)
             self.assertEqual(
                 json.loads((clone / ".claude-plugin/marketplace.json").read_text())["plugins"],
                 [{"name": "design-once", "source": "./plugins/design-once", "description": description}],
@@ -385,6 +411,7 @@ class ReleaseTest(unittest.TestCase):
             self.assertFalse((clone / "plugins/design-once/skills/design-once/scripts").exists())
             self.assertNotIn("fallback_release", full_golf)
             self.assertEqual(full_golf["channel"], "full")
+            self.assertEqual(full_golf["source_repository"], publish_marketplace.BUILD_REPO)
             # Each channel's branch lists only its own plugin; the default branch lists both.
             self.assertEqual(
                 json.loads((clone / ".claude-plugin/marketplace.json").read_text())["plugins"],
@@ -418,12 +445,11 @@ class ReleaseTest(unittest.TestCase):
                 },
             )
             self.assertNotIn("npm", branch_golf)
-            publish_marketplace.write_tree(oss, clone, "beta", beta_version, builds, commit, beta_url, True)
+            publish_marketplace.write_tree(oss, clone, "beta", beta_version, builds, commit, npm_published=True)
             beta_golf = json.loads((clone / "plugins/design-once/skills/design-once/golf.json").read_text())
             self.assertEqual(beta_golf["npm"]["version"], "0.2.0-dev.20261126091213")
             second_version = "0.2.0.dev20261127091213"
-            second_url = f"https://github.com/designonce/golf-live/releases/download/v{second_version}/design_once-{second_version}-py3-none-any.whl"
-            publish_marketplace.write_tree(oss, clone, "beta", second_version, builds, commit, second_url)
+            publish_marketplace.write_tree(oss, clone, "beta", second_version, builds, commit)
             self.assertEqual(
                 json.loads((clone / "plugins/design-once/.claude-plugin/plugin.json").read_text())["version"],
                 second_version,
@@ -524,6 +550,38 @@ class ReleaseTest(unittest.TestCase):
                     publish_marketplace.push_channel(remote.as_uri(), env, "full", "0.2.0", builds, "c" * 40)
             self.assertEqual(git("rev-list", "--count", "main").strip(), "1")
 
+    def test_beta_dry_run_checks_clients_without_publishing_tokens(self):
+        with tempfile.TemporaryDirectory() as temp:
+            oss = Path(temp)
+            make_oss(oss)
+            with (
+                patch.object(publish_marketplace, "oss_root", return_value=oss),
+                patch.dict(os.environ, {"GH_TOKEN": "secret", "GITHUB_TOKEN": "secret"}),
+                patch.object(check_marketplaces, "check") as client,
+                patch.object(publish_marketplace, "push_channel") as push,
+            ):
+                self.assertTrue(
+                    publish_marketplace.publish(
+                        "beta",
+                        "0.3.2.dev20261209000000",
+                        {"linux": "a" * 32, "windows": "b" * 32},
+                        "a" * 40,
+                        push=False,
+                        npm_published=True,
+                    )
+                )
+            client.assert_called_once_with(oss)
+            push.assert_not_called()
+            with self.assertRaisesRegex(SystemExit, "32 lowercase hex digits"):
+                publish_marketplace.publish(
+                    "beta",
+                    "0.3.2.dev20261209000000",
+                    {"linux": "a" * 64, "windows": "b" * 32},
+                    "a" * 40,
+                    push=False,
+                    npm_published=True,
+                )
+
     def test_channel_branches_and_version_order(self):
         self.assertEqual(publish_marketplace.branch_for("full"), "plugin/full")
         self.assertEqual(publish_marketplace.branch_for("beta"), "plugin/beta")
@@ -547,29 +605,10 @@ class ReleaseTest(unittest.TestCase):
             golf.unlink()
             publish_marketplace.check_version(clone, "0.1.0")  # Legacy source version.
 
-    def pypi_fetch(self, names=None, status=200, text=None):
-        expected_url = "https://pypi.org/pypi/design-once/0.1.0/json"
-
-        def fetch(url, timeout):
-            self.assertEqual((url, timeout), (expected_url, 10))
-            if status != 200:
-                raise urllib.error.HTTPError(url, status, "error", None, None)
-            return io.StringIO(text if text is not None else json.dumps({"urls": [{"filename": n} for n in names]}))
-
-        return fetch
-
-    def test_pypi_absent_or_empty_files_allow_a_final_version(self):
-        linux, windows = publish_pypi.expected_wheels("0.1.0")
-        self.assertEqual(
-            {linux, windows},
-            {"design_once-0.1.0-cp311-abi3-manylinux_2_34_x86_64.whl", "design_once-0.1.0-cp311-abi3-win_amd64.whl"},
-        )
-        for fetch in (self.pypi_fetch(status=404), self.pypi_fetch([])):
-            self.assertEqual(publish_pypi.on_pypi("0.1.0", fetch), set())
-            publish_pypi.check("0.1.0", fetch)
-        for version in ["0.1.0rc1", "0.1.0.dev20261126000000", "0.1.0-rc.1"]:
-            with self.assertRaisesRegex(SystemExit, "not a final version"):
-                publish_pypi.check(version, self.pypi_fetch([]))
+    def test_full_release_version_uses_the_pypi_beta_base(self):
+        self.assertEqual(publish_pypi.final_version("0.3.2.dev20261209000000", None, {"0.3.1": []}), "0.3.2")
+        with self.assertRaisesRegex(ValueError, "above the highest final"):
+            publish_pypi.final_version("0.3.2.dev20261209000000", "0.3.1", {"0.3.1": []})
 
     def test_pypi_watches_the_dispatched_run_and_links_its_zip(self):
         version = "0.2.0"
@@ -581,10 +620,18 @@ class ReleaseTest(unittest.TestCase):
             patch.object(subprocess, "run", side_effect=[dispatch, subprocess.CompletedProcess([], 0)]) as gh,
             patch.object(subprocess, "check_output", return_value=json.dumps({"artifacts": [artifact]})) as api,
         ):
-            self.assertEqual(publish_pypi.start("v0.2.0.dev1", "a" * 40, version), 12)
+            self.assertEqual(publish_pypi.start("0.2.0.dev20261209000000", "b" * 40, "a" * 40, version), 12)
             self.assertEqual(
                 json.loads(gh.call_args_list[0].kwargs["input"]),
-                {"ref": "main", "inputs": {"release": "v0.2.0.dev1", "commit": "a" * 40, "version": version}},
+                {
+                    "ref": "main",
+                    "inputs": {
+                        "beta": "0.2.0.dev20261209000000",
+                        "public_commit": "b" * 40,
+                        "commit": "a" * 40,
+                        "version": version,
+                    },
+                },
             )
             self.assertEqual(gh.call_args.args[0], ["gh", "run", "watch", "12", "--repo", repo, "--exit-status"])
             self.assertEqual(publish_pypi.chatgpt_zip_url(12, version), f"{run['html_url']}/artifacts/34")
@@ -671,48 +718,6 @@ class ReleaseTest(unittest.TestCase):
                 self.assertNotIn("skills/design-once/scripts/wheel_cache.py", archive.namelist())
                 golf = json.loads(archive.read("skills/design-once/golf.json"))
                 self.assertEqual(golf["install"], "uv tool install --force 'design-once==0.2.0'")
-
-    def test_pypi_complete_files_refuse_reuse(self):
-        names = publish_pypi.expected_wheels("0.1.0")
-        self.assertEqual(publish_pypi.on_pypi("0.1.0", self.pypi_fetch(names)), names)
-        with self.assertRaisesRegex(SystemExit, "higher --version"):
-            publish_pypi.check("0.1.0", self.pypi_fetch(names))
-
-    def test_pypi_partial_or_unexpected_files_require_a_higher_version(self):
-        names = publish_pypi.expected_wheels("0.1.0")
-        for found in [{name} for name in names] + [{"other-0.1.0.whl"}]:
-            with self.subTest(found=found), self.assertRaises(SystemExit) as error:
-                publish_pypi.check("0.1.0", self.pypi_fetch(found))
-            message = str(error.exception)
-            self.assertIn("higher --version", message)
-            for missing in names - found:
-                self.assertIn(missing, message)
-            for unexpected in found - names:
-                self.assertIn(unexpected, message)
-
-    def test_pypi_errors_fail_closed(self):
-        for status in (403, 500):
-            with self.assertRaises(urllib.error.HTTPError):
-                publish_pypi.check("0.1.0", self.pypi_fetch(status=status))
-        for text in ("{", "{}", '{"urls": null}', '{"urls": [null]}'):
-            with self.subTest(text=text), self.assertRaises((ValueError, TypeError)):
-                publish_pypi.check("0.1.0", self.pypi_fetch(text=text))
-
-    def test_a_pypi_release_comes_from_one_build_of_main(self):
-        self.assertEqual(publish_pypi.pypi_version("0.1.0.dev20261127031500"), "0.1.0")
-        for tag in ["beta", "latest", "branch-foo"]:
-            with self.assertRaisesRegex(SystemExit, "moves"):
-                publish_pypi.release_index(tag)
-        index = {"version": "0.1.0.dev1", "commit": "b" * 40}
-
-        class Response:
-            def __enter__(self):
-                return io.StringIO(json.dumps(index))
-
-            def __exit__(self, *_):
-                return False
-
-        self.assertEqual(publish_pypi.release_index("v0.1.0.dev1", lambda url, timeout: Response()), index)
 
     def test_the_merge_title_names_the_branch_and_pull_request(self):
         self.assertEqual(

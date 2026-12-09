@@ -141,8 +141,12 @@ class SimpleIndexTest(unittest.TestCase):
         )
         self.assertNotIn("py3-none-any.whl", html)
         self.assertEqual(
-            simple_index.install_command("https://designonce.github.io/golf-live", "beta", "0.2.0.dev2"),
-            "uv tool install --force --index-url https://designonce.github.io/golf-live/beta/simple/ 'design-once==0.2.0.dev2'",
+            simple_index.plugin_install_command("https://designonce.github.io/golf-live", "beta", "0.3.2.dev2"),
+            "python scripts/wheel_cache.py 0.3.2.dev2 --install",
+        )
+        self.assertEqual(
+            simple_index.install_command("https://designonce.github.io/golf-live", "branch-topic", "0.2.0.dev2"),
+            "uv tool install --force --index-url https://designonce.github.io/golf-live/branch-topic/simple/ 'design-once==0.2.0.dev2'",
         )
 
     def test_final_wheel_renders_but_release_collection_selects_only_dev(self):

@@ -126,7 +126,7 @@ def project_text(existing, package, version, channel, entries, default):
     sections.append(
         "[tool.golf.models]\n" + "\n".join(f"{json.dumps(k)} = {json.dumps(v)}" for k, v in entries.items())
     )
-    if channel == "beta" or channel.startswith("branch-"):
+    if channel.startswith("branch-"):
         url = "https://designonce.github.io/golf-live/" + channel + "/simple/"
         sections.append(f'[[tool.uv.index]]\nname = "golf-channel"\nurl = {json.dumps(url)}\nexplicit = true')
         if "sources" in config.get("tool", {}).get("uv", {}):
@@ -139,6 +139,50 @@ def project_text(existing, package, version, channel, entries, default):
     result = "\n\n".join(filter(None, [existing.rstrip(), *sections])) + "\n"
     tomllib.loads(result)
     return result
+
+
+def remove_old_beta_index(text):
+    config = tomllib.loads(text)
+    uv = config.get("tool", {}).get("uv", {})
+    source = uv.get("sources", {}).get("design-once")
+    if not isinstance(source, dict) or not isinstance(source.get("index"), str):
+        return text
+    name = source["index"]
+    old = {
+        "https://designonce.github.io/golf-live/beta/simple/",
+        "https://designonce.github.io/golf-live/nightly/simple/",
+    }
+    indexes = [i for i in uv.get("index", []) if i.get("name") == name and i.get("url") in old]
+    if len(indexes) != 1:
+        return text
+    source_table = re.search(r"(?m)^\[tool\.uv\.sources\][^\n]*\n", text)
+    if not source_table:
+        return text
+    end = re.search(r"(?m)^\[", text[source_table.end() :])
+    stop = source_table.end() + end.start() if end else len(text)
+    body = text[source_table.end() : stop]
+    body, count = re.subn(r"(?m)^design-once\s*=\s*\{[^\n]*\}\s*\n?", "", body, count=1)
+    if count != 1:
+        return text
+    text = text[: source_table.end()] + body + text[stop:]
+    if not any(
+        s.get("index") == name
+        for key, s in uv.get("sources", {}).items()
+        if key != "design-once" and isinstance(s, dict)
+    ):
+        # The design-once source was the only reference to this index.
+        blocks = list(re.finditer(r"(?m)^\[\[tool\.uv\.index\]\][^\n]*\n", text))
+        for block in reversed(blocks):
+            following = re.search(r"(?m)^\[", text[block.end() :])
+            stop = block.end() + following.start() if following else len(text)
+            content = text[block.start() : stop]
+            if re.search(rf"(?m)^name\s*=\s*{re.escape(json.dumps(name))}\s*$", content) and any(
+                url in content for url in old
+            ):
+                text = text[: block.start()] + text[stop:]
+                break
+    tomllib.loads(text)
+    return text
 
 
 def migrate_legacy(root, project_text, writes):
@@ -212,6 +256,10 @@ def initialize(base, arguments, directory, venv):
     existing = original_project.decode("utf-8").replace("\r\n", "\n")
     config = tomllib.loads(existing)
     configured = "golf" in config.get("tool", {})
+    migrated = remove_old_beta_index(existing)
+    if migrated != existing:
+        existing = migrated
+        config = tomllib.loads(existing)
     writes = {}
     ignores = ["/build/", "/.venv/", "/.golf/", "__pycache__/", ".pytest_cache/"]
     sources = {}
@@ -303,8 +351,10 @@ def initialize(base, arguments, directory, venv):
             if path.exists() and path.read_bytes() != data:
                 raise ValueError(f"Project scaffold conflicts with {path}")
         writes[pyproject] = (text.replace("\n", "\r\n") if b"\r\n" in original_project else text).encode()
+    if configured and migrated != original_project.decode("utf-8").replace("\r\n", "\n"):
+        writes[pyproject] = (existing.replace("\n", "\r\n") if b"\r\n" in original_project else existing).encode()
     locked = (root / "uv.lock").is_file()
-    if locked and not configured:
+    if locked and (not configured or pyproject in writes):
         pending = root / ".golf/init-lock-pending"
         pending.parent.mkdir(exist_ok=True)
         _replace(pending, b"1\n")

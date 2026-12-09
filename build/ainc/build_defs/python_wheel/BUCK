@@ -8,6 +8,14 @@ export_file(
     visibility = ["oss//golf_live/tests:"],
 )
 
+python_library(
+    name = "wheel-lib",
+    srcs = ["wheel.py"],
+    base_module = "",
+    deps = [":simple-index-lib"],
+    visibility = ["oss//golf_live/release:"],
+)
+
 python_bootstrap_binary(
     name = "wheel",
     main = "wheel.py",

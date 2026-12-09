@@ -2411,10 +2411,20 @@ fn newest_with(
                 .is_some_and(|t| now.saturating_sub(t) < NEWEST_KEPT)
         })
     {
-        return kept[field].as_str().map(str::to_owned);
+        return if channel == "beta" {
+            Some(format!(
+                "{}|{}",
+                kept["version"].as_str()?,
+                kept["build"].as_str()?
+            ))
+        } else {
+            kept[field].as_str().map(str::to_owned)
+        };
     }
     let url = if channel == "full" {
         "https://pypi.org/pypi/design-once/json".to_owned()
+    } else if channel == "beta" {
+        "https://raw.githubusercontent.com/designonce/DesignOnce/plugin/beta/plugins/design-once/skills/design-once/golf.json".to_owned()
     } else {
         format!(
             "https://github.com/designonce/golf-live/releases/download/{channel}/{channel}.json"
@@ -2423,6 +2433,15 @@ fn newest_with(
     let found = fetch(&url).and_then(|index| {
         if channel == "full" {
             index["info"]["version"].as_str().map(str::to_owned)
+        } else if channel == "beta" {
+            let version = index["version"].as_str()?;
+            let build = index["build_id"][std::env::consts::OS]
+                .as_str()
+                .and_then(crate::build_id::parse)?;
+            (index["channel"] == "beta"
+                && index["protocol"] == golf_live_protocol::PROTOCOL_VERSION.trim()
+                && version_key(version).is_some())
+            .then(|| format!("{version}|{build}"))
         } else if index["tag"] == channel {
             // Each platform's wheel has its own build id.
             index["builds"][std::env::consts::OS]
@@ -2435,11 +2454,14 @@ fn newest_with(
     if let Some(folder) = cache.parent() {
         let _ = fs::create_dir_all(folder);
     }
+    let beta = (channel == "beta")
+        .then(|| found.as_deref()?.split_once('|'))
+        .flatten();
     let _ = fs::write(
         &cache,
         json!({"checked": now,
-            "version": if channel == "full" { found.as_deref() } else { None },
-            "build": if channel == "full" { None } else { found.as_deref() }})
+            "version": if channel == "full" { found.as_deref() } else { beta.map(|(v, _)| v) },
+            "build": if channel == "full" { None } else if channel == "beta" { beta.map(|(_, b)| b) } else { found.as_deref() }})
         .to_string(),
     );
     found
@@ -2537,7 +2559,20 @@ fn newer_message(channel: &str, latest: &str, own_build: Option<&str>) -> Option
             )
         })
     } else {
-        own_build.filter(|build| *build != latest).map(|_| {
+        let mut newer_version = false;
+        let latest_build = if channel == "beta" {
+            let (version, build) = latest.split_once('|')?;
+            let current = version_key(env!("CARGO_PKG_VERSION"))?;
+            let available = version_key(version)?;
+            if available < current {
+                return None;
+            }
+            newer_version = available > current;
+            build
+        } else {
+            latest
+        };
+        own_build.filter(|build| newer_version || *build != latest_build).map(|_| {
             // A branch release is installed from its own plugin/branch-<name> registration.
             let (plugin, migration) = if channel == "beta" {
                 ("design-once-beta", migration("design-once-beta"))

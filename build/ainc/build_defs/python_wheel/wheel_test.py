@@ -411,12 +411,12 @@ class MovingPublishTest(unittest.TestCase):
             wheel._publish(args)
         return sorted(names)
 
+    def test_beta_github_publish_is_refused_before_remote_writes(self):
+        with patch.object(wheel.subprocess, "run") as remote, self.assertRaisesRegex(SystemExit, "beta.yml"):
+            self.publish("0.1.0.dev1", beta=True)
+        remote.assert_not_called()
+
     def test_unserved_index_prevents_pointer_and_plugin_files(self):
-        with self.assertRaisesRegex(RuntimeError, "did not serve"):
-            self.publish("0.1.0.dev1", fail_serve=True, beta=True)
-        self.assertNotIn(("pointer",), self.calls)
-        self.assertFalse(any("beta.txt" in str(call) or "beta.json" in str(call) for call in self.calls))
-        self.calls.clear()
         with self.assertRaisesRegex(RuntimeError, "did not serve"):
             self.publish("0.1.0.dev2", fail_serve=True)
         self.assertFalse(
@@ -463,7 +463,7 @@ class MovingPublishTest(unittest.TestCase):
         self.assertEqual(self.assets["branch-topic.txt"].decode(), index["install"] + "\n")
 
     def test_pages_and_pointers_wait_for_all_asset_checks(self):
-        for beta in (False, True):
+        for beta in (False,):
             with self.subTest(beta=beta):
                 self.assets, self.calls, self.exists = {}, [], False
                 names = self.publish("0.1.0.dev10", beta=beta)
@@ -495,11 +495,6 @@ class MovingPublishTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Pages failed"):
             self.publish("0.1.0.dev2", fail_pages=True)
         self.assertEqual({name: self.assets[name] for name in before}, before)
-        self.assertNotIn("install", json.loads(self.assets["release.json"]))
-        self.assets, self.calls, self.exists = {}, [], False
-        with self.assertRaisesRegex(RuntimeError, "Pages failed"):
-            self.publish("0.1.0.dev3", fail_pages=True, beta=True)
-        self.assertNotIn(("pointer",), self.calls)
         self.assertNotIn("install", json.loads(self.assets["release.json"]))
 
     def test_a_failed_wheel_upload_leaves_the_index(self):

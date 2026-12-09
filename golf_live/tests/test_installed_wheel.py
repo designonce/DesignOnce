@@ -1405,12 +1405,12 @@ class InstalledWheelTest(InstalledWheelFixture):
         self.assertEqual(run([self.minimum, "--version"], cwd=self.root, env=environment).strip(), "Python 3.11.13")
         self.exercise_python(self.minimum)
 
-    def test_plugin_fallback_caches_and_installs_exact_pair_offline(self):
+    def test_branch_plugin_fallback_caches_and_installs_exact_pair_offline(self):
         installer = Path(os.environ["GOLF_PLUGIN_INSTALLER"])
         cache = runpy.run_path(str(installer))
         version, _ = check_wheels(self.wheels)
-        channel = "https://designonce.github.io/golf-live/beta/simple"
-        tag = "v" + version
+        channel = "https://designonce.github.io/golf-live/branch-test/simple"
+        tag = "branch-test"
         names = cache["split_names"](version)
         assets = {}
         for name in names:
@@ -1499,6 +1499,26 @@ class InstalledWheelTest(InstalledWheelFixture):
             wheels[1].write_bytes(b"damaged archive")
             with self.assertRaisesRegex(ValueError, "expected digest"):
                 cache["obtain_wheels"](version, channel, offline=True)
+
+    def test_beta_plugin_uses_hashed_pypi_wheel_and_offline_cache(self):
+        installer = Path(os.environ["GOLF_PLUGIN_INSTALLER"])
+        cache = runpy.run_path(str(installer))
+        version, _ = check_wheels(self.pypi, layout="single")
+        env = isolated_environment(self.root / "beta plugin")
+        env["GOLF_WHEEL_CACHE"] = str(self.root / "beta wheel cache")
+        with serve_simple_index(self.pypi, self.root / "beta index") as (index, requests):
+            with patch.dict(os.environ, env):
+                wheel = cache["obtain_wheels"](version, index)
+                self.assertEqual(len(wheel), 1)
+                self.assertEqual(wheel[0].name, cache["wheel_name"](version))
+                self.assertEqual(cache["obtain_wheels"](version, index, offline=True), wheel)
+            uv = Path(os.environ["GOLF_WHEEL_UV"]).resolve()
+            env.update(PATH=os.pathsep.join([str(uv.parent), env["PATH"]]), UV_OFFLINE="true")
+            run([self.minimum, installer, version, "--index", index, "--install"], cwd=self.root, env=env)
+            golf = Path(env["UV_TOOL_BIN_DIR"]) / ("golf.exe" if os.name == "nt" else "golf")
+            self.assertIn(version, run([golf, "--version"], cwd=self.root, env=env))
+            self.assertIn("/beta/simple/design-once/", requests)
+            self.assertFalse(any("github.com" in url for url in requests))
 
     def test_direct_url_backup_platform_resolution(self):
         for index, python in enumerate(self.pythons):

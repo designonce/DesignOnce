@@ -3,20 +3,19 @@
 
 """Build and publish golf-live from a commit.
 
-`--tag beta` publishes an immutable release, `v<version>`, and points the `beta` release at it.
-`--tag branch-<name>` replaces that branch's moving release.
-
-CI publishes the npm packages before a beta's wheels, so no beta names npm versions that do not
-exist. It first runs `--plan`, which prints the next beta version without building, then
-publishes the npm packages at that version, and then runs `--tag beta --version <version>`.
+`--tag beta --plan` selects the next PyPI beta version without building.
+`--tag branch-<name>` replaces that branch's moving GitHub release.
+Beta publishing is done by the public beta.yml workflow, not by this publisher.
 """
 
 import argparse
+import json
 from datetime import datetime, timezone
 import os
 from pathlib import Path
 import re
 import subprocess
+import urllib.request
 
 
 def run(*command):
@@ -79,10 +78,43 @@ def base_version():
     return match.group(1)
 
 
+def beta_version(now=None, fetch=urllib.request.urlopen):
+    """Select a version above all PyPI finals and existing dev releases."""
+    url = "https://pypi.org/pypi/design-once/json"
+    with fetch(url, timeout=10) as response:
+        releases = json.load(response)["releases"]
+    if not isinstance(releases, dict):
+        raise ValueError("invalid PyPI release list")
+    final = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)")
+    dev = re.compile(final.pattern + r"\.dev(0|[1-9]\d*)")
+    parsed = []
+    for name in releases:
+        if not isinstance(name, str):
+            raise ValueError("invalid PyPI version")
+        if final.fullmatch(name):
+            parsed.append((tuple(map(int, name.split("."))), 1, 0))
+        elif match := dev.fullmatch(name):
+            parsed.append((tuple(map(int, match.groups()[:3])), 0, int(match.group(4))))
+    base = base_version()
+    if not final.fullmatch(base):
+        raise ValueError("configured base is not a final version")
+    highest_final = max((key[0] for key in parsed if key[1] == 1), default=None)
+    configured = tuple(map(int, base.split(".")))
+    selected = max(configured, (highest_final[:2] + (highest_final[2] + 1,)) if highest_final else configured)
+    version = dev_version(".".join(map(str, selected)), now or datetime.now(timezone.utc))
+    match = dev.fullmatch(version)
+    planned = (selected, 0, int(match.group(4)))
+    if parsed and max(parsed) >= planned:
+        raise ValueError(f"PyPI already has an equal or higher release than {version}")
+    return version
+
+
 def publish(tag, commit=None, note=None, branch=None, now=None, pr=None, merged_branch=None, version=None):
     if not re.fullmatch(r"(?:beta|branch-[A-Za-z0-9._-]+)", tag):
         raise ValueError("invalid moving tag")
-    sha, committed = commit_info(commit)
+    if tag == "beta":
+        raise SystemExit("beta is published by DesignOnce beta.yml; use --tag beta --plan only")
+    sha, _ = commit_info(commit)
     # The publish time, not the commit time: a second publish of one commit gets new wheel names, so
     # it never replaces a wheel an index still names.
     if version:
@@ -90,42 +122,19 @@ def publish(tag, commit=None, note=None, branch=None, now=None, pr=None, merged_
     else:
         version = dev_version(base_version(), now or datetime.now(timezone.utc))
     target = "oss//golf_live:wheels" if Path("oss/golf_live/BUCK").exists() else "//golf_live:wheels"
-    if tag == "beta":
-        # An immutable release, v<version>, which beta then names.
-        options = ["-m", "release", "-c", f"golf_live.version={version}", "-c", f"golf_live.channel={tag}"]
-        # CI gives the pull request from GitHub's API; a merge commit's title is the fallback, since
-        # squash and rebase merges do not name the branch.
-        if not pr:
-            merged_branch, pr = merge_label(subject(sha))
-        label = f"{merged_branch} (#{pr})" if merged_branch and pr else sha[:12]
-        extra = [
-            "--commit",
-            sha,
-            "--pointer-tag",
-            "beta",
-            "--title",
-            f"{version} · {label}",
-            "--committed",
-            committed.isoformat().replace("+00:00", "Z"),
-            "--note",
-            f"Commit: {sha}",
-        ]
-        if merged_branch and pr:
-            extra += ["--branch", merged_branch, "--pr", str(pr), "--note", f"Merged: {merged_branch} (#{pr})"]
-    else:
-        options = [
-            "-m",
-            "release",
-            "-c",
-            f"golf_live.version={version}",
-            "-c",
-            f"golf_live.channel={tag}",
-            "-c",
-            f"golf_live.release_tag={tag}",
-        ]
-        extra = ["--moving-tag", tag, "--commit", sha]
-        if branch:
-            extra += ["--branch", branch]
+    options = [
+        "-m",
+        "release",
+        "-c",
+        f"golf_live.version={version}",
+        "-c",
+        f"golf_live.channel={tag}",
+        "-c",
+        f"golf_live.release_tag={tag}",
+    ]
+    extra = ["--moving-tag", tag, "--commit", sha]
+    if branch:
+        extra += ["--branch", branch]
     options += ["-c", "golf.cadmpeg=false"]
     subprocess.run(["buck2", "build", *options, target], check=True)
     command = ["buck2", "run", *options, target + "[publish]", "--", *extra]
@@ -147,7 +156,7 @@ def main():
     args = parser.parse_args()
     if args.plan:
         # Needs no Buck: CI plans on a GitHub-hosted runner, from the repository root.
-        version = dev_version(base_version(), datetime.now(timezone.utc))
+        version = beta_version() if args.tag == "beta" else dev_version(base_version(), datetime.now(timezone.utc))
         print(version)
     else:
         to_repository_root()

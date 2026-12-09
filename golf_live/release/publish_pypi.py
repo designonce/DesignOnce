@@ -1,38 +1,36 @@
 # Copyright (C) 2026 Admix Pty. Ltd.
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Release a build of golf-live's main branch to PyPI.
+"""Promote a specific DesignOnce PyPI beta to a hotel-built full release.
 
-Takes a release in designonce/golf-live (`v<version>.dev<time>`, one for each merge to main), reads
-the commit it was built from in its `release.json`, and checks that the PyPI version (by default the
-release's base version, such as 0.1.0) is final and not on PyPI yet. Then it starts the
-`pypi-release.yml` workflow, which builds that commit at the PyPI version and publishes it with
-PyPI's trusted publishing, and follows it. Needs `gh` logged in with permission to run workflows.
+PyPI's PEP 740 publish statement has a file digest but no source commit. The
+Fulcio certificate has source claims, but the integrity API does not expose
+those claims as JSON. Require --commit instead of guessing from a movable
+plugin branch. The hotel workflow checks the commit against both main branches.
 """
 
 import argparse
+import base64
 import json
 import re
 import subprocess
-import urllib.error
+import urllib.parse
 import urllib.request
 
 try:
     from .package_chatgpt import artifact_name
-    from .publish_moving import to_repository_root
 except ImportError:
     from package_chatgpt import artifact_name
-    from publish_moving import to_repository_root
 
-# The repository whose workflow publishes to PyPI.
-REPO = "designonce/DesignOnce"
-RELEASES = "designonce/golf-live"
+# Only hotel has the trusted publisher and build environment for full releases.
+HOTEL = False
+PUBLIC = "designonce/DesignOnce"
+# The repository whose workflow publishes full releases to PyPI.
+REPO = PUBLIC
 WORKFLOW = "pypi-release.yml"
 PROJECT = "design-once"
-
-
-def final(version: str) -> bool:
-    return bool(re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", version))
+SHA = r"[0-9a-f]{40}"
+FINAL = r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
 
 
 def expected_wheels(version: str) -> set[str]:
@@ -42,58 +40,103 @@ def expected_wheels(version: str) -> set[str]:
     }
 
 
-def on_pypi(version: str, fetch=urllib.request.urlopen) -> set[str]:
-    """Files already published for this version of design-once. Only a 404 means absent."""
-    try:
-        with fetch(f"https://pypi.org/pypi/{PROJECT}/{version}/json", timeout=10) as response:
-            data = json.load(response)
-    except urllib.error.HTTPError as error:
-        if error.code == 404:
-            return set()
-        raise
-    urls = data.get("urls") if isinstance(data, dict) else None
-    if not isinstance(urls, list) or any(
-        not isinstance(file, dict) or not isinstance(file.get("filename"), str) for file in urls
-    ):
-        raise ValueError("PyPI response has no valid file list")
-    return {file["filename"] for file in urls}
+def get_json(url: str, fetch=urllib.request.urlopen) -> dict:
+    with fetch(url, timeout=15) as response:
+        return json.load(response)
 
 
-def check(version: str, fetch=urllib.request.urlopen) -> None:
-    if not final(version):
-        raise SystemExit(f"{version} is not a final version; PyPI gets releases such as 0.1.0")
-    found = on_pypi(version, fetch)
-    if found:
-        expected = expected_wheels(version)
-        if found == expected:
-            raise SystemExit(f"{PROJECT} {version} is on PyPI already: give a higher --version")
-        raise SystemExit(
-            f"{PROJECT} {version} has files on PyPI; missing: {', '.join(sorted(expected - found)) or 'none'}; "
-            f"unexpected: {', '.join(sorted(found - expected)) or 'none'}. Release a higher --version."
-        )
+def beta_files(beta: str, fetch=urllib.request.urlopen) -> dict[str, str]:
+    if not re.fullmatch(FINAL + r"\.dev[0-9]{14}", beta):
+        raise ValueError("--beta must be a full PyPI dev version, such as 0.3.2.dev20261209000000")
+    data = get_json(f"https://pypi.org/pypi/{PROJECT}/{beta}/json", fetch)
+    urls = data.get("urls")
+    if not isinstance(urls, list) or len(urls) != 2:
+        raise ValueError("beta must have exactly two PyPI wheel files")
+    files = {}
+    for item in urls:
+        if not isinstance(item, dict) or not isinstance(item.get("filename"), str):
+            raise ValueError("invalid PyPI beta file metadata")
+        digest = item.get("digests", {}).get("sha256")
+        if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise ValueError("PyPI beta wheel has no SHA-256 digest")
+        files[item["filename"]] = digest
+    if set(files) != expected_wheels(beta):
+        raise ValueError("PyPI beta does not contain exactly the two expected wheels")
+    return files
 
 
-def release_index(tag: str, fetch=urllib.request.urlopen) -> dict:
-    """The release's `release.json`: its version and the commit it was built from."""
-    if tag in ("beta", "latest") or tag.startswith("branch-"):
-        raise SystemExit(f"{tag} moves; name a release of one build, such as v0.1.0.dev20261127031500")
-    url = f"https://github.com/{RELEASES}/releases/download/{tag}/release.json"
-    try:
-        with fetch(url, timeout=10) as response:
-            index = json.load(response)
-    except urllib.error.HTTPError as error:
-        raise SystemExit(f"{tag} has no release.json in {RELEASES} ({error.code}); it is not a build of main")
-    if not re.fullmatch(r"[0-9a-f]{40}", index.get("commit", "")):
-        raise SystemExit(f"{tag}'s release.json names no commit")
-    return index
+def check_attestation(provenance: dict, filename: str, digest: str) -> None:
+    """Check PyPI's PEP 740 publisher and in-toto statement for one file.
+
+    The PyPI integrity endpoint serves provenance over HTTPS. The statement
+    subject must name the SHA-256 in PyPI file JSON.
+    It has no commit: the operator supplies --commit, checked on hotel/main.
+    """
+    bundles = provenance.get("attestation_bundles")
+    if not isinstance(bundles, list) or not bundles:
+        raise ValueError(f"{filename}: missing PyPI attestations")
+    for bundle in bundles:
+        publisher = bundle.get("publisher", {})
+        if publisher != {
+            "kind": "GitHub",
+            "repository": PUBLIC,
+            "workflow": "beta.yml",
+            "environment": "pypi",
+        }:
+            continue
+        for attestation in bundle.get("attestations", []):
+            try:
+                envelope = attestation["envelope"]
+                statement = json.loads(base64.b64decode(envelope["statement"], validate=True))
+            except (KeyError, ValueError, TypeError, json.JSONDecodeError) as error:
+                raise ValueError(f"{filename}: invalid attestation statement") from error
+            if (
+                statement.get("_type") == "https://in-toto.io/Statement/v1"
+                and statement.get("predicateType") == "https://docs.pypi.org/attestations/publish/v1"
+                and statement.get("subject") == [{"name": filename, "digest": {"sha256": digest}}]
+            ):
+                return
+    raise ValueError(f"{filename}: no matching DesignOnce beta.yml PyPI attestation and digest")
 
 
-def pypi_version(release_version: str) -> str:
-    """The release's base version: 0.1.0 for 0.1.0.dev20261127031500."""
-    return re.sub(r"\.dev\d+$", "", release_version)
+def validate_beta(beta: str, fetch=urllib.request.urlopen) -> None:
+    for filename, digest in beta_files(beta, fetch).items():
+        url = f"https://pypi.org/integrity/{PROJECT}/{beta}/{urllib.parse.quote(filename)}/provenance"
+        check_attestation(get_json(url, fetch), filename, digest)
 
 
-def start(tag: str, commit: str, version: str) -> int:
+def origin_trailer(message: str) -> str:
+    values = [
+        line.removeprefix("GitOrigin-RevId: ") for line in message.splitlines() if line.startswith("GitOrigin-RevId:")
+    ]
+    if len(values) != 1 or not re.fullmatch(SHA, values[0]):
+        raise ValueError("public commit must have exactly one full GitOrigin-RevId trailer")
+    return values[0]
+
+
+def public_origin(commit: str) -> str:
+    if not re.fullmatch(SHA, commit):
+        raise ValueError("--commit must be a full DesignOnce SHA")
+    data = json.loads(subprocess.check_output(["gh", "api", f"repos/{PUBLIC}/commits/{commit}"], text=True))
+    if data.get("sha") != commit:
+        raise ValueError("GitHub returned a different DesignOnce commit")
+    return origin_trailer(data["commit"]["message"])
+
+
+def final_version(beta: str, requested: str | None, releases: dict) -> str:
+    base = beta.split(".dev", 1)[0]
+    if not re.fullmatch(FINAL + r"\.dev[0-9]{14}", beta):
+        raise ValueError("invalid beta version")
+    version = requested or base
+    if not re.fullmatch(FINAL, version):
+        raise ValueError("final version must have three numeric parts")
+    finals = [tuple(map(int, key.split("."))) for key in releases if re.fullmatch(FINAL, key)]
+    if finals and tuple(map(int, version.split("."))) <= max(finals):
+        raise ValueError("final version must be above the highest final on PyPI")
+    return version
+
+
+def start(beta: str, commit: str, hotel_commit: str, version: str) -> int:
     dispatch = subprocess.run(
         [
             "gh",
@@ -106,7 +149,12 @@ def start(tag: str, commit: str, version: str) -> int:
             "--input",
             "-",
         ],
-        input=json.dumps({"ref": "main", "inputs": {"release": tag, "commit": commit, "version": version}}),
+        input=json.dumps(
+            {
+                "ref": "main",
+                "inputs": {"beta": beta, "public_commit": commit, "commit": hotel_commit, "version": version},
+            }
+        ),
         stdout=subprocess.PIPE,
         text=True,
         check=True,
@@ -134,15 +182,24 @@ def chatgpt_zip_url(run_id: int, version: str) -> str | None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--release", required=True, help="A release of one build, such as v0.1.0.dev20261127031500.")
-    parser.add_argument("--version", help="The PyPI version; default: the release's base version.")
+    parser.add_argument("--beta", required=True, help="An exact PyPI dev version")
+    parser.add_argument(
+        "--commit", help="The full DesignOnce SHA that built this beta (required until certificate claims are decoded)"
+    )
+    parser.add_argument("--version", help="Final version; defaults to the beta's base version")
     args = parser.parse_args()
-    to_repository_root()
-    index = release_index(args.release)
-    version = args.version or pypi_version(index["version"])
-    check(version)
-    print(f"releasing {PROJECT} {version} to PyPI from {args.release} (commit {index['commit'][:12]})")
-    run_id = start(args.release, index["commit"], version)
+    if not HOTEL:
+        parser.error("full releases run from hotel; use hotel's publish-pypi helper")
+    validate_beta(args.beta)
+    if not args.commit:
+        parser.error("PyPI's attestation statement has no source commit; supply --commit <DesignOnce SHA>")
+    origin = public_origin(args.commit)
+    releases = get_json(f"https://pypi.org/pypi/{PROJECT}/json").get("releases")
+    if not isinstance(releases, dict):
+        raise ValueError("PyPI did not return a releases map")
+    version = final_version(args.beta, args.version, releases)
+    print(f"releasing {PROJECT} {version} from beta {args.beta} (DesignOnce {args.commit}, hotel {origin})")
+    run_id = start(args.beta, args.commit, origin, version)
     print(f"https://pypi.org/project/{PROJECT}/{version}/")
     if url := chatgpt_zip_url(run_id, version):
         print(f"Download the ChatGPT plugin ZIP: {url}")

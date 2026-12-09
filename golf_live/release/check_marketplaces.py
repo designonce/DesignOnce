@@ -10,7 +10,6 @@ import subprocess
 import tempfile
 
 import publish_marketplace
-from publish_moving import to_repository_root
 
 
 CODEX_VERSION = "0.172.0"
@@ -38,13 +37,21 @@ def run(command: list[str], cwd: Path, env: dict[str, str], *, valid: bool = Tru
 
 def render(oss: Path, tree: Path, channel: str) -> tuple[str, str]:
     version = "0.2.0" if channel == "full" else "0.2.0.dev20261127000000"
-    tag = f"v{version}" if channel == "beta" else channel
     launcher = (
-        f"https://github.com/{publish_marketplace.RELEASE_REPO}/releases/download/{tag}/"
-        f"design_once-{version}-py3-none-any.whl"
+        (
+            f"https://github.com/{publish_marketplace.RELEASE_REPO}/releases/download/{channel}/"
+            f"design_once-{version}-py3-none-any.whl"
+        )
+        if channel.startswith("branch-")
+        else None
     )
     tree.mkdir(exist_ok=True)
-    publish_marketplace.write_tree(oss, tree, channel, version, {"linux": "schema-check"}, "a" * 40, launcher)
+    publish_marketplace.write_tree(
+        oss, tree, channel, version, {"linux": "schema-check", "windows": "schema-check"}, "a" * 40, launcher
+    )
+    golf = json.loads((tree / "plugins/design-once/skills/design-once/golf.json").read_text())
+    if channel == "beta" and ("--index" in golf["install"] or "fallback_release" in golf):
+        raise ValueError("beta must install from PyPI without a fallback release")
     return version, publish_marketplace.codex_version(version)
 
 
@@ -106,7 +113,7 @@ def check(oss: Path) -> None:
     with tempfile.TemporaryDirectory(prefix="golf-marketplace-check-") as temporary:
         root = Path(temporary)
         env = {
-            **os.environ,
+            **{key: value for key, value in os.environ.items() if key not in ("GH_TOKEN", "GITHUB_TOKEN")},
             **GIT_IDENTITY,
             "HOME": str(root / "home"),
             "XDG_CONFIG_HOME": str(root / "config"),
@@ -240,7 +247,6 @@ def check(oss: Path) -> None:
 
 
 def main() -> None:
-    to_repository_root()
     try:
         check(publish_marketplace.oss_root().resolve())
     except (ValueError, OSError, subprocess.SubprocessError) as error:

@@ -1,14 +1,13 @@
 # Copyright (C) 2026 Admix Pty. Ltd.
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-# Beta and branch releases of golf-live. Each command builds the wheels itself, with the version
-# of this publish, then runs `oss//golf_live:wheels[publish]`; see the README's "Release wheels".
+# Branch releases build and publish GitHub wheels. Beta wheels publish to PyPI from beta.yml.
 
 python_library(
     name = "release",
-    srcs = ["publish_moving.py", "publish_branch.py", "delete_branch_release.py", "publish_marketplace.py", "publish_pypi.py", "package_chatgpt.py", "stage_npm.py", "check_npm.py", "publish_npm.py", "npm_version.py"],
+    srcs = ["publish_moving.py", "beta_wheels.py", "publish_branch.py", "delete_branch_release.py", "publish_marketplace.py", "check_marketplaces.py", "publish_pypi.py", "package_chatgpt.py", "stage_npm.py", "check_npm.py", "publish_npm.py", "npm_version.py"],
     base_module = "",
-    deps = ["oss//build/ainc/build_defs/python_wheel:simple-index-lib"],
+    deps = ["oss//build/ainc/build_defs/python_wheel:simple-index-lib", "oss//build/ainc/build_defs/python_wheel:wheel-lib"],
     visibility = ["PUBLIC"],
 )
 
@@ -37,7 +36,7 @@ python_binary(
     deps = [":release"],
 )
 
-# `buck2 run oss//golf_live/release:publish-moving -- --tag beta [--commit <sha>]`, as CI runs it.
+# Beta planning is `python3 golf_live/release/publish_moving.py --tag beta --plan`.
 python_binary(
     name = "publish-moving",
     main_module = "publish_moving",
@@ -51,16 +50,16 @@ python_binary(
     deps = [":release"],
 )
 
-# `buck2 run oss//golf_live/release:publish-marketplace -- --channel beta --golf-version <v>
-#  --build-id <json> --commit <sha> --launcher-url <url>`: channel plugin and README in golf-live.
+# `python3 golf_live/release/publish_marketplace.py --channel beta --golf-version <v>
+#  --build-id <json> --commit <sha> --npm-published`: channel plugin and README.
 python_binary(
     name = "publish-marketplace",
     main_module = "publish_marketplace",
     deps = [":release"],
 )
 
-# `buck2 run oss//golf_live/release:publish-pypi -- --release <tag>`: a final PyPI release
-# of one build of main, built and published by the pypi-release workflow.
+# `buck2 run oss//golf_live/release:publish-pypi -- --beta <dev version> --commit <public SHA>`:
+# a hotel full release built from the exported beta's origin commit.
 python_binary(
     name = "publish-pypi",
     main_module = "publish_pypi",
@@ -70,6 +69,13 @@ python_binary(
 python_test(
     name = "test-release",
     srcs = ["release_test.py"],
+    base_module = "",
+    deps = [":release"],
+)
+
+python_test(
+    name = "test-publish-pypi",
+    srcs = ["publish_pypi_test.py"],
     base_module = "",
     deps = [":release"],
 )
@@ -116,6 +122,6 @@ python_test(
 
 python_binary(
     name = "check-marketplaces",
-    main = "check_marketplaces.py",
+    main_module = "check_marketplaces",
     deps = [":release"],
 )

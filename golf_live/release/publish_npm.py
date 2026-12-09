@@ -113,7 +113,7 @@ def publish_one(
         subprocess.check_output(["npm", "pack", "--dry-run", "--json", "--ignore-scripts"], cwd=directory, text=True)
     )
     local = packed[0]["integrity"]
-    # The trusted publisher repository is private: npm cannot provide provenance for it.
+    # npm adds provenance automatically when the trusted publisher runs in public DesignOnce.
     command = [
         "npm",
         "publish",
