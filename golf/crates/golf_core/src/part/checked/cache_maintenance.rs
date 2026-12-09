@@ -37,7 +37,7 @@ impl Part {
     /// [`OperationError::Context`] where the part comes from an aborted operation.
     pub fn release(
         &mut self,
-        kept: crate::part::Kept,
+        level: crate::part::Level,
         faces: &[FaceKey],
     ) -> Result<(), OperationError> {
         if !self.context().is_valid() {
@@ -47,11 +47,11 @@ impl Part {
             return Ok(());
         };
         cache.validate(self.stream.context())?;
-        match kept {
-            crate::part::Kept::FaceMesh => {
-                faces.iter().for_each(|&key| cache.release_face_mesh(key))
+        match level {
+            crate::part::Level::FaceMesh => {
+                faces.iter().for_each(|&key| cache.release_face_meshes(key))
             }
-            crate::part::Kept::EdgePoints => {
+            crate::part::Level::EdgePoints => {
                 let indexes = &Derived::get(&self.derived, &self.geometry)
                     .map_err(|_| ContextError::Failed)?
                     .indexes;
@@ -61,7 +61,7 @@ impl Part {
                     .collect::<BTreeSet<_>>();
                 edges
                     .into_iter()
-                    .for_each(|key| cache.release_edge_parameters(key));
+                    .for_each(|key| cache.release_edge_plans(key));
             }
         }
         Ok(())
@@ -83,11 +83,11 @@ impl Part {
         }
         match level {
             crate::part::Level::FaceMesh => self
-                .face_mesh(key)
-                .is_ok_and(|slot| slot.is_set().unwrap_or(false)),
+                .face_meshes(key)
+                .is_ok_and(|entry| entry.kept().is_ok_and(|kept| !kept.is_empty())),
             crate::part::Level::EdgePoints => face.loops.iter().flatten().all(|coedge| {
-                self.edge_parameters(coedge.edge.key)
-                    .is_ok_and(|slot| slot.is_set().unwrap_or(false))
+                self.edge_plans(coedge.edge.key)
+                    .is_ok_and(|entry| entry.kept().is_ok_and(|kept| !kept.is_empty()))
             }),
         }
     }

@@ -42,7 +42,6 @@ rust_library(
         "intersect_mesh": ["oss//golf/crates/golf_ops:golf_ops"],
     },
     tests = [
-        "body_mesh_contract",
         "geometry_axes",
         "geometry_classification",
         "geometry_composites",
@@ -65,6 +64,7 @@ rust_library(
         "intersect_mesh",
         "intersect_projected",
         "mesh_contract",
+        "mesh_part_contract",
         "nurbs_contract",
         "nurbs_rounding",
         "part_contract",

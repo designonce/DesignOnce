@@ -57,6 +57,8 @@ pub use frame::BodyFrame;
 use frame::PendingFrame;
 use frame::StagedFrames;
 pub use owners::BatchOwner;
+pub use owners::Members;
+pub use owners::Supports;
 pub use provenance::BatchEntity;
 pub use provenance::BodySources;
 pub use provenance::DroppedMarks;
@@ -75,9 +77,6 @@ pub use topology::FaceSplit;
 /// error, and it cannot commit.
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum OperationError {
-    /// [`Part::snapshot_caches`] found a cached mesh value that it cannot save.
-    #[error("cannot snapshot the populated type-erased mesh cache at {0:?}")]
-    UnsupportedSnapshotCache(Entity),
     /// A saved mesh cache refers to a change of a record's tolerance that the saved data does not
     /// hold.
     #[error(transparent)]
@@ -627,22 +626,22 @@ impl Part {
         self
     }
 
-    /// The part's cached values (bounds, face domains and the meshes `mesh` accepts) in a form that
-    /// can be saved, for [`restore_snapshot_caches`](Self::restore_snapshot_caches).
+    /// The part's cached values (bounds, face domains and kept meshes) in a form that can be saved,
+    /// for [`restore_snapshot_caches`](Self::restore_snapshot_caches), with the events of its edge
+    /// plans' records added to `events`.
     ///
     /// # Errors
     ///
-    /// The first error `mesh` returns, and [`OperationError::Context`] where a cache lock was
-    /// poisoned by a panic on another thread.
+    /// [`OperationError::Context`] where a cache lock was poisoned by a panic on another thread.
     pub fn snapshot_caches(
         &self,
-        mesh: impl FnMut(crate::geometry::Entity, crate::part::MeshValue) -> Result<(), OperationError>,
+        events: &mut golf_spaces::RecordEventIndex,
     ) -> Result<crate::part::PartCacheSnapshot, OperationError> {
         let mut snapshot = crate::part::PartCacheSnapshot::capture(
             self.cache.get(),
             &self.placed_bounds,
             self,
-            mesh,
+            events,
         )?;
         snapshot.domains = self.derived.get().map(|d| {
             d.faces
@@ -656,14 +655,16 @@ impl Part {
         Ok(snapshot)
     }
 
-    /// Restores cache rows from the same trusted snapshot as this part's geometry.
+    /// Restores cache rows from the same trusted snapshot as this part's geometry, reading the
+    /// edge plans' events from `events`.
     pub fn restore_snapshot_caches(
         &mut self,
         mut snapshot: crate::part::PartCacheSnapshot,
-    ) -> Result<(), ContextError> {
+        events: &golf_spaces::RecordEventTable,
+    ) -> Result<(), OperationError> {
         let mut cache = self.geometry.prepare_cache();
         let domains = snapshot.domains.take();
-        let bounds = snapshot.restore(&mut cache, self)?;
+        let bounds = snapshot.restore(&mut cache, self, events)?;
         if let Some(domains) = domains {
             let mut derived = self.derived()?.clone();
             for ([index, version], saved) in domains {
@@ -673,7 +674,7 @@ impl Part {
                 let crate::geometry::FaceDomain::Parametric(domain) =
                     Arc::make_mut(&mut geometry.domain)
                 else {
-                    return Err(ContextError::Failed);
+                    return Err(ContextError::Failed.into());
                 };
                 Arc::make_mut(&mut domain.domain).restore_cache(saved);
             }
@@ -1934,7 +1935,7 @@ mod queries;
 mod read;
 mod registration;
 #[cfg(test)]
-mod tests;
+pub(in crate::part) mod tests;
 mod topology;
 mod transform;
 mod validation;

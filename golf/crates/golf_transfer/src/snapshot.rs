@@ -281,7 +281,6 @@ impl PartGeometrySnapshot {
 #[derive(Serialize, Deserialize)]
 pub struct PartQuerySnapshot {
     caches: golf_core::part::PartCacheSnapshot,
-    meshes: golf_core::body_mesh::MeshCacheSnapshot,
 }
 
 impl PartQuerySnapshot {
@@ -296,9 +295,9 @@ impl PartQuerySnapshot {
         events: &mut RecordEventIndex,
     ) -> Result<Self, Error> {
         part.check_committed_source()?;
-        let mut meshes = golf_core::body_mesh::MeshCacheSnapshot::default();
-        let caches = part.snapshot_caches(|entity, value| meshes.capture(entity, value, events))?;
-        Ok(Self { caches, meshes })
+        Ok(Self {
+            caches: part.snapshot_caches(events)?,
+        })
     }
 
     /// Puts the caches back on `part`, which has the records of the part captured.
@@ -311,9 +310,7 @@ impl PartQuerySnapshot {
         part: &mut golf_core::part::Part,
         events: &RecordEventTable,
     ) -> Result<(), Error> {
-        part.restore_snapshot_caches(self.caches)
-            .map_err(golf_core::part::OperationError::from)?;
-        self.meshes.restore(part, events)?;
+        part.restore_snapshot_caches(self.caches, events)?;
         Ok(())
     }
 }

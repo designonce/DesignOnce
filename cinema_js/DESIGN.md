@@ -712,9 +712,10 @@ from a golf part draws no marks: only a transfer file has their lines.
 - Each sample is one call into golf. They run in the kernel, and only for changed edges.
 - The samples are not the mesh's points, so a line can lie up to the chord tolerance off the
   surface. A small depth offset in the edge shader hides it.
-- golf's mesher already knows each mesh point's edge (`golf_core::body_mesh::mesh_with_provenance`),
-  and Cinema builds edges from it in its golf route. Edge segments in golf's `Mesh` (section 9)
-  would give the same edges on the mesh's own points, with no sampling.
+- golf's mesher already knows each mesh point's edge
+  (`golf_core::mesh::mesh_local_with_provenance`), and Cinema builds edges from it in its golf
+  route. Edge segments in golf's `Mesh` (section 9) would give the same edges on the mesh's own
+  points, with no sampling.
 
 ### 7.5 Messages between the viewer and the kernel
 
@@ -1095,13 +1096,13 @@ Its optimised release build goes in `cinema_js/BUCK`, which the first PR writes.
 
 ### 9.1 golf changes that would improve the viewer
 
-| Change                                                                                                                                                             | Where                                                     | Gain                                                                                                                |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| Edge segments in `Mesh`: pairs of indices into `Mesh.points`, grouped by edge, with an edge id for each pair, built from the mesher's point origins                | `golf_core::body_mesh`, `golf_modelling_api`, `golf_bind` | CAD edges on the mesh's own points, with no sampling (section 7.4)                                                  |
-| Face ids in STEP face names: the writer puts each face's id in `ADVANCED_FACE('Face(12v4)', ...)`, the reader returns it, and `Part.source_face_id(face)` gives it | `golf_step_io`, `golf_modelling_api`, `golf_bind`         | Face ids in the page match the ids the script that wrote the file printed                                           |
-| Instances: a `Group` whose members and placements can be read, `import_step` keeping STEP instances, `export_group` writing each part once                         | `golf_modelling_api`, `golf_bind`                         | Placements of one part share one mesh and one definition                                                            |
-| `Part.part_id()` (`golf_core::part`'s `PartKey`), and the revisions of a part's faces and edges in one call                                                        | `golf_modelling_api`, `golf_bind`                         | Live edits find the changed faces of any chain of edits from integer markers, not only of one operation (section 6) |
-| Corner normals in `Mesh`                                                                                                                                           | `golf_modelling_api`, `golf_bind`                         | The surface's own normals in place of normals worked out from triangles                                             |
+| Change                                                                                                                                                             | Where                                                | Gain                                                                                                                |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| Edge segments in `Mesh`: pairs of indices into `Mesh.points`, grouped by edge, with an edge id for each pair, built from the mesher's point origins                | `golf_core::mesh`, `golf_modelling_api`, `golf_bind` | CAD edges on the mesh's own points, with no sampling (section 7.4)                                                  |
+| Face ids in STEP face names: the writer puts each face's id in `ADVANCED_FACE('Face(12v4)', ...)`, the reader returns it, and `Part.source_face_id(face)` gives it | `golf_step_io`, `golf_modelling_api`, `golf_bind`    | Face ids in the page match the ids the script that wrote the file printed                                           |
+| Instances: a `Group` whose members and placements can be read, `import_step` keeping STEP instances, `export_group` writing each part once                         | `golf_modelling_api`, `golf_bind`                    | Placements of one part share one mesh and one definition                                                            |
+| `Part.part_id()` (`golf_core::part`'s `PartKey`), and the revisions of a part's faces and edges in one call                                                        | `golf_modelling_api`, `golf_bind`                    | Live edits find the changed faces of any chain of edits from integer markers, not only of one operation (section 6) |
+| Corner normals in `Mesh`                                                                                                                                           | `golf_modelling_api`, `golf_bind`                    | The surface's own normals in place of normals worked out from triangles                                             |
 
 ## 10. Standards
 

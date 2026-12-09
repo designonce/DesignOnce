@@ -81,6 +81,17 @@ fn faces_on(part: &Part, keep: impl Fn(&Surface) -> bool) -> Vec<FaceKey> {
         .collect()
 }
 
+/// Each owner of `part` meshed within `tolerance`, the meshes joined.
+fn joined(
+    part: &Part,
+    tolerance: &MeshTolerance,
+) -> Result<golf_core::mesh::PartMesh, golf_core::mesh::MeshError> {
+    let owners = part.owners().map(|owner| {
+        golf_core::mesh::mesh(part, owner, tolerance, golf_core::mesh::UvSource::Pcurve)
+    });
+    golf_core::mesh::join_owners(owners, tolerance)
+}
+
 fn meshed(part: &Part) -> MeshedBody {
     MeshedBody::new(part, &MeshTolerance::new(CHORD, 0.5)).expect("the mesh")
 }
@@ -443,12 +454,7 @@ fn a_mesh_made_elsewhere_gives_what_meshing_the_part_does() {
     let mut part = block(4., 3., 2.);
     cut(&mut part, cylinder(0.5, 4.), (2., 1.5, -1.));
     let tolerance = MeshTolerance::new(CHORD, 0.5);
-    let made = golf_core::body_mesh::mesh_partial(
-        &part,
-        &tolerance,
-        golf_core::body_mesh::UvSource::Pcurve,
-    )
-    .expect("the mesh");
+    let made = joined(&part, &tolerance).expect("the mesh");
     let direction = Vector3::new(1., 0., 1.);
     let from_mesh = MeshedBody::from_mesh(&part, made, &tolerance)
         .expect("a positive chord")
@@ -456,6 +462,38 @@ fn a_mesh_made_elsewhere_gives_what_meshing_the_part_does() {
         .expect("the visibility");
     let meshed = meshed(&part).visibility(direction).expect("the visibility");
     assert_eq!(from_mesh.faces, meshed.faces);
+}
+
+#[test]
+fn a_mesh_of_two_owners_one_with_no_bound_takes_the_chord_for_its_deviation() {
+    let mut part = block(1., 1., 1.);
+    fuse(&mut part, block(1., 1., 1.), (3., 0., 0.));
+    let owners = part.owners().collect::<Vec<_>>();
+    assert_eq!(owners.len(), 2);
+    let tolerance = MeshTolerance::new(CHORD, 0.5);
+    let mesh = |owner| {
+        golf_core::mesh::mesh(&part, owner, &tolerance, golf_core::mesh::UvSource::Pcurve)
+            .expect("the part can be read")
+    };
+    let first = mesh(owners[0]);
+    assert!(
+        first.deviation.is_some(),
+        "the first block's mesh has a bound"
+    );
+    // The second owner's mesh as it would be with a face that could not be meshed.
+    let mut second = mesh(owners[1]);
+    let face = second.mesh.triangles[0].face;
+    second.mesh.triangles.retain(|t| t.face != face);
+    second.failed = vec![(face, golf_core::mesh::MeshError::Omitted { face })];
+    second.deviation = None;
+    let made = golf_core::mesh::join_owners([Ok(first), Ok(second)], &tolerance)
+        .expect("two blocks are within the point limit");
+    let body = MeshedBody::from_mesh(&part, made, &tolerance).expect("a positive chord");
+    assert_eq!(body.deviation(), CHORD);
+    assert_eq!(
+        body.failed(),
+        &[(face, golf_core::mesh::MeshError::Omitted { face })]
+    );
 }
 
 #[test]

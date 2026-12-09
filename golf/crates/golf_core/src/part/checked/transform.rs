@@ -118,15 +118,12 @@ impl Batch<'_> {
         motion: golf_spaces::Rigid<crate::geometry::Isometry<3>>,
     ) -> Result<(), OperationError> {
         let part = self.operation.part()?;
-        let mut vertices = BTreeSet::new();
-        let mut edges = BTreeSet::new();
-        let mut faces = BTreeSet::new();
-        for key in part.owner_shells(owner)? {
-            let shell = part.shell_record(key)?;
-            vertices.extend(shell.vertex_keys());
-            edges.extend(shell.edge_keys());
-            faces.extend(shell.face_keys());
-        }
+        let Members {
+            vertices,
+            edges,
+            faces,
+            ..
+        } = part.owner_members(owner)?;
         let vertices = vertices
             .into_iter()
             .map(|key| Ok((key, motion * part.vertex(key)?.point_local)))

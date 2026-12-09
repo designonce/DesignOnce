@@ -56,7 +56,10 @@ impl Hull {
     /// The hull of `part`'s points on `mesh`, a mesh of it, and on its edges at the mesh's
     /// tolerance.
     pub fn build(part: &Part, mesh: &MeshedBody) -> Result<Self, FeatureError> {
-        let lines = golf_core::body_mesh::edge_lines(part, mesh.tolerance())?;
+        let mut lines = Vec::new();
+        for owner in part.owners() {
+            lines.extend(golf_core::mesh::edge_lines(part, owner, mesh.tolerance())?);
+        }
         // Each triangle's middle too: a face swept along straight lines has all its corners on
         // its edges.
         let mut on_faces = mesh.triangles().fold(

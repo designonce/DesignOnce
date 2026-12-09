@@ -2,18 +2,18 @@
 
 ## The mesh
 
-- `MeshedBody::new(part, tolerance)` meshes the part with `golf_core::body_mesh::mesh_partial`. A
-  chord that is not positive and finite is `VisibilityError::Chord`, and a part the mesher cannot
-  start on is `VisibilityError::Mesh`. `MeshedBody::from_mesh` takes a mesh made elsewhere, with the
-  tolerance it was made for, whose chord must also be positive and finite; it is not checked against
-  the part, and each triangle is taken for the face whose key it carries. `tolerance`, `triangles`
-  and `failed` give the tolerance, each triangle's face and corners, and the faces left without
-  triangles.
-- `deviation` is how far the mesh may stray from the part: the bound the mesher gives, or the chord
-  where it gives none or one that is not finite. `margin` is twice the deviation, and a billionth of
-  the diagonal of the mesh's box. Every comparison below allows for the margin, so that a face's own
-  neighbours, whose triangles stray from the part by up to the deviation where they meet it, do not
-  hide it.
+- `MeshedBody::new(part, tolerance)` meshes each owner of the part with `golf_core::mesh::mesh` and
+  joins the meshes with `join_owners`. A chord that is not positive and finite is
+  `VisibilityError::Chord`, and a part the mesher cannot read or plan is `VisibilityError::Mesh`.
+  `MeshedBody::from_mesh` takes a `PartMesh` made elsewhere, with the tolerance it was made for,
+  whose chord must also be positive and finite; it is not checked against the part, and each
+  triangle is taken for the face whose key it carries. `tolerance`, `triangles` and `failed` give
+  the tolerance, each triangle's face and corners, and the faces left without triangles.
+- `deviation` is how far the mesh may stray from the part: the bound the joined mesh gives (none
+  where any owner's has none), or the chord where it gives none or one that is not finite. `margin`
+  is twice the deviation, and a billionth of the diagonal of the mesh's box. Every comparison below
+  allows for the margin, so that a face's own neighbours, whose triangles stray from the part by up
+  to the deviation where they meet it, do not hide it.
 - A face the mesher leaves without triangles is in `skipped` with the mesher's error, and hides
   nothing.
 

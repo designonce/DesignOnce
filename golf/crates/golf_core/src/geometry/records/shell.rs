@@ -4,6 +4,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 use std::collections::HashMap;
 
 use crate::geometry::DomainError;
+use crate::geometry::EdgeKey;
 use crate::geometry::Face;
 use crate::geometry::FaceHandle;
 use crate::geometry::FaceKey;
@@ -293,29 +294,33 @@ impl Shell {
 
 /// Whether there is a face, and every edge the faces' loops use is used twice.
 pub fn closed_by_face_uses<'a>(faces: impl IntoIterator<Item = &'a Face>) -> bool {
-    let mut uses = HashMap::new();
-    let mut any = false;
-    for face in faces {
-        any = true;
-        if face.loops().is_empty() {
-            let surface = face.surface_local().geometry.as_ref();
-            let closed = match surface {
-                crate::geometry::Surface::Mesh(patch) => patch.facets().is_closed(),
-                _ => {
-                    let periods = surface.periods();
-                    let poles = surface.singularities(face.tolerance());
-                    (0..2).all(|axis| {
-                        periods[axis].is_some() || poles[axis].iter().all(Option::is_some)
-                    })
-                }
-            };
-            if !closed {
-                return false;
+    let faces = faces.into_iter().collect::<Vec<_>>();
+    let closed_alone = |face: &Face| {
+        let surface = face.surface_local().geometry.as_ref();
+        match surface {
+            crate::geometry::Surface::Mesh(patch) => patch.facets().is_closed(),
+            _ => {
+                let periods = surface.periods();
+                let poles = surface.singularities(face.tolerance());
+                (0..2)
+                    .all(|axis| periods[axis].is_some() || poles[axis].iter().all(Option::is_some))
             }
         }
-        for coedge in face.loops().iter().flatten() {
-            *uses.entry(coedge.edge_key()).or_insert(0usize) += 1;
-        }
-    }
-    any && uses.values().all(|&n| n == 2)
+    };
+    !faces.is_empty()
+        && faces
+            .iter()
+            .all(|face| !face.loops().is_empty() || closed_alone(face))
+        && coedge_uses(faces.iter().copied()).values().all(|&n| n == 2)
+}
+
+/// How many coedges of `faces` use each edge. An edge no face uses is not in the map.
+pub fn coedge_uses<'a>(faces: impl IntoIterator<Item = &'a Face>) -> HashMap<EdgeKey, usize> {
+    faces
+        .into_iter()
+        .flat_map(|face| face.loops().iter().flatten())
+        .fold(HashMap::new(), |mut uses, coedge| {
+            *uses.entry(coedge.edge_key()).or_default() += 1;
+            uses
+        })
 }

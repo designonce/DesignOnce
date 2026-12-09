@@ -31,31 +31,51 @@ fn prepared_domain_traversal_needs_only_its_retained_bindings() {
     }
 }
 
+/// Meshes every face of each owner of `part` at the owner's base tolerance, which keeps each
+/// face's mesh and its edges' points.
+fn warm(part: &Part) {
+    for owner in part.owners() {
+        let faces = part
+            .owner_members(owner)
+            .expect("the owner is the part's")
+            .faces
+            .into_iter()
+            .collect::<Vec<_>>();
+        let meshed = golf::mesh::mesh_faces(
+            part,
+            owner,
+            &faces,
+            &golf::mesh::base_tolerance(part, owner).expect("the owner has a size"),
+            golf::mesh::UvSource::Pcurve,
+        )
+        .expect("the part can be read");
+        assert_eq!(meshed.failed, Vec::new(), "the cube meshes");
+    }
+}
+
+/// The points `part` keeps for the edge `key`.
+fn kept_points(part: &Part, key: EdgeKey) -> Arc<golf::mesh::EdgePlan> {
+    part.edge_plans(key)
+        .expect("the edge has its plan entry")
+        .kept()
+        .expect("valid context")
+        .base
+        .expect("the edge's points are kept")
+}
+
 #[test]
 fn editing_raw_edge_inputs_keeps_retained_geometry_and_completed_plans_independent() {
     let part = cube();
     let key = part.edges().next().expect("the cube has an edge").0;
     let retained = part.edge(key).expect("the edge attaches");
-    let held = part
-        .edge_parameters(key)
-        .expect("the edge has its parameter cell")
-        .get_or_init(|| 7_u32)
-        .expect("valid context")
-        .expect("typed plan");
+    warm(&part);
+    let held = kept_points(&part, key);
     let original_range = retained.range;
     let mut changed = (*retained).clone();
     changed.update(|inputs| inputs.range.1 = inputs.range.0);
     assert_eq!(changed.range, (original_range.0, original_range.0));
     assert_eq!(retained.range, original_range);
-    assert!(Arc::ptr_eq(
-        &held,
-        &part
-            .edge_parameters(key)
-            .expect("the edge has its parameter cell")
-            .get::<u32>()
-            .expect("valid context")
-            .expect("retained plan")
-    ));
+    assert!(Arc::ptr_eq(&held, &kept_points(&part, key)));
 }
 
 #[test]
@@ -65,12 +85,8 @@ fn a_failed_edge_input_update_keeps_the_original_inputs_and_completed_plan() {
     let retained = part.edge(key).expect("the edge attaches");
     let original_range = retained.range;
     let mut changed = (*retained).clone();
-    let held = part
-        .edge_parameters(key)
-        .expect("the edge has its parameter cell")
-        .get_or_init(|| 7_u32)
-        .expect("valid context")
-        .expect("typed plan");
+    warm(&part);
+    let held = kept_points(&part, key);
     let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         changed.update(|inputs| {
             inputs.range.1 = inputs.range.0;
@@ -79,15 +95,7 @@ fn a_failed_edge_input_update_keeps_the_original_inputs_and_completed_plan() {
     }));
     assert!(failed.is_err());
     assert_eq!(changed.range, original_range);
-    assert!(Arc::ptr_eq(
-        &held,
-        &part
-            .edge_parameters(key)
-            .expect("the edge has its parameter cell")
-            .get::<u32>()
-            .expect("valid context")
-            .expect("retained plan")
-    ));
+    assert!(Arc::ptr_eq(&held, &kept_points(&part, key)));
 }
 
 #[test]
@@ -98,63 +106,46 @@ fn cached_edge_handles_share_completed_plans_and_retained_results_survive_evicti
         let retained = part.edge(key).expect("the edge attaches");
         let cloned = part.edge(key).expect("the same edge attaches");
         if warm_before {
-            part.edge_parameters(key)
-                .expect("the edge has its parameter cell")
-                .get_or_init(|| vec![0_f64, 1.])
-                .expect("valid context")
-                .expect("typed plan");
+            warm(&part);
         }
         for edge in [&retained, &cloned] {
             assert_eq!(
-                part.edge_parameters(key)
-                    .expect("the edge has its parameter cell")
-                    .is_set(),
+                part.edge_plans(key)
+                    .expect("the edge has its plan entry")
+                    .kept()
+                    .map(|kept| !kept.is_empty()),
                 Ok(warm_before)
             );
             assert_eq!(edge.end_points_local(), retained.end_points_local());
         }
-        let held = part
-            .edge_parameters(key)
-            .expect("the edge has its parameter cell")
-            .get_or_init(|| vec![0_f64, 1.])
-            .expect("valid context")
-            .expect("late plan");
-        assert!(Arc::ptr_eq(
-            &held,
-            &part
-                .edge_parameters(key)
-                .expect("the edge has its parameter cell")
-                .get::<Vec<f64>>()
-                .expect("valid context")
-                .expect("shared plan")
-        ));
+        warm(&part);
+        let held = kept_points(&part, key);
+        // Meshing again reads the kept points rather than planning the edge again.
+        warm(&part);
+        assert!(Arc::ptr_eq(&held, &kept_points(&part, key)));
         let faces = part.faces().map(|(face, _)| face).collect::<Vec<_>>();
         let key_before_release = part.key();
         let record = retained.handle().pointer;
         Arc::get_mut(&mut part)
             .expect("unique cube")
-            .release(golf::part::Kept::EdgePoints, &faces)
+            .release(golf::part::Level::EdgePoints, &faces)
             .expect("cache eviction");
         assert_eq!(part.key(), key_before_release);
         assert_eq!(
-            part.edge_parameters(key)
-                .expect("the edge has its parameter cell")
-                .is_set(),
+            part.edge_plans(key)
+                .expect("the edge has its plan entry")
+                .kept()
+                .map(|kept| !kept.is_empty()),
             Ok(false)
         );
+        assert_eq!(Arc::strong_count(&held), 1);
         assert!(Arc::ptr_eq(
             &record,
             &part.edge_handle(key).expect("current edge").pointer
         ));
-        let late = part
-            .edge_parameters(key)
-            .expect("the edge has its parameter cell")
-            .get_or_init(|| vec![2_f64, 3.])
-            .expect("retained context remains valid")
-            .expect("new plan");
+        warm(&part);
+        let late = kept_points(&part, key);
         drop(part);
-        assert_eq!(*held, vec![0., 1.]);
-        assert_eq!(*late, vec![2., 3.]);
         assert!(!Arc::ptr_eq(&held, &late));
     }
 }

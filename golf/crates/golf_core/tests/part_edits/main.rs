@@ -700,20 +700,7 @@ fn derive_all(
     part: &Part,
     faces: &[golf_core::part::FaceKey],
 ) -> Vec<Arc<golf_core::part::FaceDomain>> {
-    for &f in faces {
-        part.face_mesh(f)
-            .expect("the face exists")
-            .get_or_init(|| 1_u32)
-            .expect("valid context")
-            .expect("typed mesh");
-    }
-    for (key, _) in part.edges() {
-        part.edge_parameters(key)
-            .expect("the edge exists")
-            .get_or_init(|| 2_u32)
-            .expect("valid context")
-            .expect("typed plan");
-    }
+    common::warm(part, faces);
     faces.iter().map(|&f| face_domain(part, f)).collect()
 }
 
@@ -742,10 +729,12 @@ fn editing_an_edge_replaces_the_domains_and_drops_the_meshes_of_its_faces_and_it
         assert_eq!(part.holds(Level::FaceMesh, face), kept);
     }
     let points = |edge| {
-        part.edge_parameters(edge)
+        !part
+            .edge_plans(edge)
             .expect("the edge exists")
-            .is_set()
+            .kept()
             .expect("valid context")
+            .is_empty()
     };
     assert_eq!((points(split.before), points(split.after)), (false, false));
     assert!(

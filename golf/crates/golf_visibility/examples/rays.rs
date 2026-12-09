@@ -42,6 +42,17 @@ fn tolerance() -> MeshTolerance {
     MeshTolerance::new(CHORD, 0.5)
 }
 
+/// Each owner of `part` meshed within `tolerance`, the meshes joined.
+fn joined(
+    part: &Part,
+    tolerance: &MeshTolerance,
+) -> Result<golf_core::mesh::PartMesh, golf_core::mesh::MeshError> {
+    let owners = part.owners().map(|owner| {
+        golf_core::mesh::mesh(part, owner, tolerance, golf_core::mesh::UvSource::Pcurve)
+    });
+    golf_core::mesh::join_owners(owners, tolerance)
+}
+
 /// How far off a face rays start, along its normal and toward the viewer: further than the
 /// tolerances of the parts' edges, within which one face may reach past another.
 const RAY_OFFSET: f64 = 1e-2;
@@ -51,12 +62,7 @@ const RAY_OFFSET: f64 = 1e-2;
 /// [`RAY_OFFSET`]: by projected area over the triangles facing the viewer that project wider than
 /// `margin`, or where there are none, by area over those that do not.
 fn rays(part: &Part, view: &View, margin: f64) -> BTreeMap<FaceKey, f64> {
-    let meshed = golf_core::body_mesh::mesh_partial(
-        part,
-        &tolerance(),
-        golf_core::body_mesh::UvSource::Pcurve,
-    )
-    .expect("the mesh");
+    let meshed = joined(part, &tolerance()).expect("the mesh");
     let faces = part
         .faces()
         .map(|(key, _)| (key, part.face(key).expect("a listed face")))

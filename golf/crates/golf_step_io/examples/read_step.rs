@@ -14,15 +14,15 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 use std::error::Error;
 use std::time::Instant;
 
-use golf_core::body_mesh::UvSource;
 use golf_core::mesh::Tolerance;
+use golf_core::mesh::UvSource;
 use golf_core::part::Assembly;
 use golf_core::part::BodyInstance;
 use golf_core::part::Colour;
 use golf_core::part::Issue;
 use golf_step_io::ReadOptions;
 
-/// The mesh chord, as a share of each part's [`golf_core::body_mesh::size`].
+/// The mesh chord, as a share of each part's [`golf_core::mesh::size`].
 const CHORD: f64 = 1e-3;
 
 /// The mesh angle, in radians.
@@ -90,7 +90,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             {
                 open += 1;
             }
-            let size = golf_core::body_mesh::size(part);
+            let size = golf_core::mesh::size(part);
             if progress {
                 eprintln!(
                     "meshing {}: {} faces, size {size:.3}",
@@ -99,10 +99,19 @@ fn main() -> Result<(), Box<dyn Error>> {
                 );
             }
             let tolerance = Tolerance::new(CHORD * size, ANGLE);
-            match golf_core::body_mesh::mesh(part, &tolerance, UvSource::Pcurve) {
-                Ok(m) => {
+            // Whether every owner's mesh is whole and has no open edges, or the first owner's
+            // error.
+            let whole = part.owners().try_fold(true, |all_closed, owner| {
+                let owner_mesh = golf_core::mesh::mesh(part, owner, &tolerance, UvSource::Pcurve)?;
+                owner_mesh.whole()?;
+                Ok::<_, golf_core::mesh::MeshError>(
+                    all_closed && owner_mesh.mesh.open_edges().is_empty(),
+                )
+            });
+            match whole {
+                Ok(all_closed) => {
                     meshed += 1;
-                    closed += usize::from(m.mesh.open_edges().is_empty());
+                    closed += usize::from(all_closed);
                 }
                 Err(e) => failures.push(format!("{}: {e}", entry.name().unwrap_or(""))),
             }

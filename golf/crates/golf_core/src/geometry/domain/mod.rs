@@ -40,6 +40,7 @@ pub(in crate::geometry) use face::normal_extent_along;
 pub(in crate::geometry) use face::pcurve_range_box;
 pub use face::tight_face_bounds;
 use golf_spaces::Vector2;
+pub(crate) use inputs::facet_rim_params;
 pub use leaves::FaceLeafParts;
 pub use leaves::FaceLeaves;
 pub use leaves::face_bounds;
@@ -380,6 +381,7 @@ pub fn available_geometry<T>(
 }
 
 pub use bindings::BoundDomain;
+pub use bindings::BoundaryReplacements;
 pub use bindings::DomainBindings;
 pub use ids::edge_id;
 pub use ids::edge_key;

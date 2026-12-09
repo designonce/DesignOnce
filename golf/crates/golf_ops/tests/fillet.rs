@@ -8,7 +8,6 @@ mod common;
 use core::f64::consts::PI;
 
 use common::edit_fork;
-use golf_core::body_mesh::UvSource;
 use golf_core::mesh::Tolerance;
 use golf_core::part::EdgeKey;
 use golf_core::part::Entity as PartEntity;
@@ -39,8 +38,7 @@ fn check(part: &Part, volume: f64, faces: usize, edges: usize) {
         mass.volume
     );
     assert_eq!((part.faces().count(), part.edges().count()), (faces, edges));
-    let mesh = golf_core::body_mesh::mesh(part, &Tolerance::new(0.05, 0.3), UvSource::Pcurve)
-        .expect("the part meshes");
+    let mesh = common::whole_mesh(part, &Tolerance::new(0.05, 0.3)).expect("the part meshes");
     assert_eq!(mesh.mesh.open_edges(), Vec::<[u32; 2]>::new());
 }
 
@@ -381,8 +379,8 @@ fn an_inner_upright_round_and_one_top_round_close_through_the_smooth_wall() {
         round.vertices().count() + round.faces().count(),
         round.edges().count() + 2
     );
-    let mesh = golf_core::body_mesh::mesh(&round, &Tolerance::new(0.05, 0.3), UvSource::Pcurve)
-        .expect("the rounded corner meshes");
+    let mesh =
+        common::whole_mesh(&round, &Tolerance::new(0.05, 0.3)).expect("the rounded corner meshes");
     assert_eq!(mesh.mesh.open_edges(), Vec::<[u32; 2]>::new());
 }
 
@@ -1378,8 +1376,7 @@ fn rounding_a_split_ring_s_top_meets_each_blend_with_the_next_at_its_corners() {
         let (round, record) = edit_fork(&ring, |target| golf_ops::fillet_cut(target, &chosen, r))
             .expect("the edges round");
         assert_eq!(round.validate(), Vec::<Issue>::new());
-        let mesh = golf_core::body_mesh::mesh(&round, &Tolerance::new(0.05, 0.3), UvSource::Pcurve)
-            .expect("the part meshes");
+        let mesh = common::whole_mesh(&round, &Tolerance::new(0.05, 0.3)).expect("the part meshes");
         assert_eq!(mesh.mesh.open_edges(), Vec::<[u32; 2]>::new());
         // The ring's six faces and twelve edges. Each blend adds a face and three edges: its two
         // contacts in place of its edge, and its section across each end; where two meet at a
@@ -2789,8 +2786,7 @@ fn a_quadratic_law_rounds_the_edge_with_one_canal_face_on_its_balls() {
     .expect("the edge rounds");
     assert_eq!(round.validate(), Vec::<Issue>::new());
     assert_eq!((round.faces().count(), round.edges().count()), (7, 15));
-    let mesh = golf_core::body_mesh::mesh(&round, &Tolerance::new(0.05, 0.3), UvSource::Pcurve)
-        .expect("the part meshes");
+    let mesh = common::whole_mesh(&round, &Tolerance::new(0.05, 0.3)).expect("the part meshes");
     assert_eq!(mesh.mesh.open_edges(), Vec::<[u32; 2]>::new());
     // The Bézier law 4, 2, 4 over the edge's 20 mm.
     let radius = |s: f64| {

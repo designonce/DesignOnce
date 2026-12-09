@@ -63,16 +63,19 @@ fn round_trip(part: Arc<Part>, expected: [usize; 3], fitted: usize, closed: usiz
             "{face:?}"
         );
     }
-    let meshed = golf_core::body_mesh::mesh(
-        part,
-        &golf_core::mesh::Tolerance {
-            chord: MESH_CHORD,
-            angle: 0.,
-            max_length: 0.,
-        },
-        golf_core::body_mesh::UvSource::Pcurve,
-    )
-    .expect("imported geometry meshes");
+    let tolerance = golf_core::mesh::Tolerance {
+        chord: MESH_CHORD,
+        angle: 0.,
+        max_length: 0.,
+    };
+    let owners = part.owners().map(|owner| {
+        let meshed =
+            golf_core::mesh::mesh(part, owner, &tolerance, golf_core::mesh::UvSource::Pcurve)?;
+        meshed.whole()?;
+        Ok(meshed)
+    });
+    let meshed =
+        golf_core::mesh::join_owners(owners, &tolerance).expect("imported geometry meshes");
     // The chord, and how far the faces' boundary points are from their surfaces, which the
     // records' tolerances hold.
     let largest = part

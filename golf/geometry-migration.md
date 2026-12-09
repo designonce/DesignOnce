@@ -46,5 +46,5 @@ whose key has been replaced reports `MissingEntity`, and binding a retired ident
   `Face::maximum`, `Edge::ends` and `Edge::maximum` directly when constructing standalone records.
   For records in a part, use `Edit` so dependency updates and publication are tracked.
 
-A face colour edit retains numerical caches. After publication, `golf_core::body_mesh` rebuilds any
+A face colour edit retains numerical caches. After publication, `golf_core::mesh` rebuilds any
 cached mesh that embeds the face's previous key.

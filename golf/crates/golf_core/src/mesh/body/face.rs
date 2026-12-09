@@ -10,8 +10,9 @@ use golf_spaces::Point2;
 use super::Corner;
 use super::boundary::Chord;
 use super::boundary::EdgeUses;
+use super::prepared::PreparedFace;
+use crate::geometry::EdgeKey;
 use crate::mesh::EdgeId as TriEdge;
-use crate::mesh::MeshSource;
 use crate::mesh::Sag;
 use crate::mesh::TriMesh;
 use crate::mesh::orient;
@@ -19,35 +20,34 @@ use crate::mesh::refine::FlipRule;
 use crate::mesh::refine::RefineRule;
 
 /// A chord of an edge, whichever way a face runs it: the edge and its two parameters' bits.
-pub(in crate::mesh) type ChordKey<E> = (E, u64, u64);
+pub(in crate::mesh) type ChordKey = (EdgeKey, u64, u64);
 
-pub(in crate::mesh) fn chord_key<E>(edge: E, a: f64, b: f64) -> ChordKey<E> {
+pub(in crate::mesh) fn chord_key(edge: EdgeKey, a: f64, b: f64) -> ChordKey {
     (edge, a.min(b).to_bits(), a.max(b).to_bits())
 }
 
-pub(in crate::mesh) type Triangulation<V, E> = TriMesh<Corner<V, E>, Chord<E>>;
+pub(in crate::mesh) type Triangulation = TriMesh<Corner, Chord>;
 
 /// Refines a face by [`Sag`] inside it, and asks for a chord of an edge to be split where the edge
 /// leaves the chord's triangle, the chord spans too much of a period, or the surface's normal turns
 /// past the angle between its ends.
-pub(in crate::mesh) struct FaceRule<'a, S: MeshSource + 'a> {
-    pub source: &'a S,
-    pub face: S::Face,
-    pub sag: Sag<S::Surface<'a>>,
-    pub uses: EdgeUses<S::Edge>,
+pub(in crate::mesh) struct FaceRule<'a> {
+    pub face: &'a PreparedFace<'a>,
+    pub sag: Sag<'a>,
+    pub uses: EdgeUses,
     pub periods: [Option<f64>; 2],
     /// Chords that could not be split; not asked about again.
-    pub blocked: HashSet<ChordKey<S::Edge>>,
+    pub blocked: HashSet<ChordKey>,
 }
 
-impl<S: MeshSource> FlipRule<Corner<S::Vertex, S::Edge>, Chord<S::Edge>> for FaceRule<'_, S> {
-    fn should_flip(&mut self, mesh: &Triangulation<S::Vertex, S::Edge>, e: TriEdge) -> bool {
+impl FlipRule<Corner, Chord> for FaceRule<'_> {
+    fn should_flip(&mut self, mesh: &Triangulation, e: TriEdge) -> bool {
         self.sag.should_flip(mesh, e)
     }
 }
 
-impl<S: MeshSource> RefineRule<Corner<S::Vertex, S::Edge>, Chord<S::Edge>> for FaceRule<'_, S> {
-    fn priority(&mut self, mesh: &Triangulation<S::Vertex, S::Edge>, e: TriEdge) -> Option<f64> {
+impl RefineRule<Corner, Chord> for FaceRule<'_> {
+    fn priority(&mut self, mesh: &Triangulation, e: TriEdge) -> Option<f64> {
         match *mesh.edge(e) {
             Chord::Interior => self.sag.priority(mesh, e),
             Chord::Pole => None,
@@ -60,19 +60,15 @@ impl<S: MeshSource> RefineRule<Corner<S::Vertex, S::Edge>, Chord<S::Edge>> for F
         }
     }
 
-    fn split_point(
-        &mut self,
-        mesh: &Triangulation<S::Vertex, S::Edge>,
-        e: TriEdge,
-    ) -> (Point2, Corner<S::Vertex, S::Edge>) {
+    fn split_point(&mut self, mesh: &Triangulation, e: TriEdge) -> (Point2, Corner) {
         self.sag.split_point(mesh, e)
     }
 
     fn inside(&mut self, at: Point2) -> bool {
-        self.source.inside(self.face, at)
+        self.face.holds(at)
     }
 
-    fn helps(&mut self, mesh: &Triangulation<S::Vertex, S::Edge>, e: TriEdge, at: Point2) -> bool {
+    fn helps(&mut self, mesh: &Triangulation, e: TriEdge, at: Point2) -> bool {
         self.sag.helps(mesh, e, at)
     }
 }
@@ -81,14 +77,10 @@ impl<S: MeshSource> RefineRule<Corner<S::Vertex, S::Edge>, Chord<S::Edge>> for F
 /// leaving it.
 const BEYOND: f64 = 1e-2;
 
-impl<S: MeshSource> FaceRule<'_, S> {
+impl FaceRule<'_> {
     /// How much chord `e` of an edge needs splitting, whether or not it is blocked; `None` for a
     /// side along no edge, or one that needs none.
-    fn chord_priority(
-        &mut self,
-        mesh: &Triangulation<S::Vertex, S::Edge>,
-        e: TriEdge,
-    ) -> Option<f64> {
+    fn chord_priority(&mut self, mesh: &Triangulation, e: TriEdge) -> Option<f64> {
         let Chord::Edge { edge, from, to } = *mesh.edge(e) else {
             return None;
         };
@@ -109,9 +101,9 @@ impl<S: MeshSource> FaceRule<'_, S> {
     /// beside the chord.
     fn leaves_its_triangle(
         &self,
-        mesh: &Triangulation<S::Vertex, S::Edge>,
+        mesh: &Triangulation,
         e: TriEdge,
-        edge: S::Edge,
+        edge: EdgeKey,
         from: f64,
         to: f64,
     ) -> bool {
@@ -134,15 +126,86 @@ impl<S: MeshSource> FaceRule<'_, S> {
         };
         [0.25, 0.5, 0.75].iter().any(|s| {
             self.uses
-                .uv(
-                    self.source,
-                    self.face,
-                    edge,
-                    from + (to - from) * s,
-                    middle,
-                    self.periods,
-                )
+                .uv(self.face, edge, from + (to - from) * s, middle)
                 .is_some_and(|p| beyond(pb, pc, p) || beyond(pc, pa, p))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mesh::Axis;
+    use crate::mesh::Domain;
+    use crate::mesh::Tolerance;
+    use crate::mesh::body::boundary::Poles;
+    use crate::mesh::body::boundary::face_boundary;
+    use crate::mesh::body::curves::FaceCurves;
+    use crate::mesh::body::face_mesh::chord_index;
+    use crate::mesh::refine::Refiner;
+    use crate::mesh::refine::Step;
+    use crate::mesh::test_parts::LEAST;
+    use crate::mesh::test_parts::TOLERANCE;
+    use crate::mesh::test_parts::capped_cylinder;
+    use crate::mesh::test_parts::domain_loops;
+    use crate::mesh::test_parts::set_domain;
+
+    #[test]
+    fn refinement_adds_no_point_a_face_does_not_hold() {
+        // The side of a capped cylinder triangulated from its boundary, with sides no longer than
+        // 0.5, refined inside, its chords along its circles left alone. Fenced, it has the domain
+        // of the side of a cylinder half as high.
+        let h = 3.;
+        let limited = Tolerance {
+            max_length: 0.5,
+            ..TOLERANCE
+        };
+        let body = capped_cylinder(1., h);
+        let half = capped_cylinder(1., h / 2.);
+        let lower = domain_loops(half.scope().face(half.faces[0]).expect("the side is read"));
+        let plans = body.plans(None, &limited);
+        let scope = body.scope();
+        let side = scope.face(body.faces[0]).expect("the side is read");
+        let built = face_boundary(
+            side,
+            &mut FaceCurves::new(&plans),
+            &mut Poles::new(LEAST),
+            1. / 3.,
+        )
+        .expect("the side's boundary is made");
+        let periods = side.periods();
+        let domain = Domain::new(periods.map(|p| match p {
+            Some(period) => Axis::Periodic { period },
+            None => Axis::Open,
+        }));
+        let start =
+            TriMesh::from_boundaries(domain, built.boundaries).expect("the side is triangulated");
+        let blocked = chord_index(&start).into_keys().collect::<HashSet<_>>();
+        let mut fenced = body.scope();
+        set_domain(
+            fenced.face_mut(body.faces[0]).expect("the side is read"),
+            lower,
+        );
+        let above = |face: &PreparedFace<'_>| {
+            let mut mesh = start.clone();
+            let mut rule = FaceRule {
+                face,
+                sag: Sag::new(face.surface, limited),
+                uses: built.uses.clone(),
+                periods,
+                blocked: blocked.clone(),
+            };
+            let mut refiner = Refiner::new(&mut mesh, &mut rule, 1_000_000);
+            assert_eq!(refiner.run(&mut mesh, &mut rule), Step::Done);
+            mesh.vertex_ids()
+                .filter(|&v| matches!(mesh.vertex(v), Corner::Own) && mesh.position(v).y > h / 2.)
+                .count()
+        };
+        // Without the fence, refinement adds points above it.
+        assert_eq!(above(side), 138);
+        assert_eq!(
+            above(fenced.face(body.faces[0]).expect("the side is read")),
+            0
+        );
     }
 }

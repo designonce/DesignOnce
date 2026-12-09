@@ -791,17 +791,17 @@ fn walls_of_no_shells_or_faces_check_the_read_session() {
 fn mesh_slots_of_an_aborted_snapshot_report_the_abort_before_an_unknown_key() {
     let Triangle { part, .. } = triangle();
     assert_eq!(
-        part.face_mesh(FaceKey::null()).err(),
+        part.face_meshes(FaceKey::null()).err(),
         Some(part.missing(crate::geometry::Entity::Face(FaceKey::null())))
     );
     assert_eq!(
-        part.edge_parameters(EdgeKey::null()).err(),
+        part.edge_plans(EdgeKey::null()).err(),
         Some(part.missing(crate::geometry::Entity::Edge(EdgeKey::null())))
     );
     let snapshot = aborted_snapshot(part);
     let aborted = Some(crate::geometry::AccessError::Context(ContextError::Aborted));
-    assert_eq!(snapshot.face_mesh(FaceKey::null()).err(), aborted);
-    assert_eq!(snapshot.edge_parameters(EdgeKey::null()).err(), aborted);
+    assert_eq!(snapshot.face_meshes(FaceKey::null()).err(), aborted);
+    assert_eq!(snapshot.edge_plans(EdgeKey::null()).err(), aborted);
 }
 
 #[test]
@@ -937,6 +937,48 @@ fn triangle() -> Triangle {
         face,
         shell,
     }
+}
+
+/// A plan to fill an edge's cache entry with, told from others by its chord.
+pub(in crate::part) fn edge_plan(chord: f64) -> Arc<crate::mesh::EdgePlan> {
+    Arc::new(crate::mesh::EdgePlan {
+        tolerance: crate::mesh::Tolerance::new(chord, 0.5),
+        range: (0., 1.),
+        params: golf_spaces::Toleranced::exact(vec![0., 1.]),
+    })
+}
+
+/// The mesh of `face` at the part's base tolerance, made on a copy so that `part` keeps nothing.
+fn face_mesh(part: &Part, face: FaceKey) -> Arc<crate::mesh::KeptFaceMesh> {
+    let (copy, _) = part.detach().expect("a readable part detaches");
+    let owner = copy
+        .owners()
+        .find(|&owner| {
+            copy.owner_members(owner)
+                .is_ok_and(|members| members.faces.contains(&face))
+        })
+        .expect("the face is in an owner");
+    let meshed = crate::mesh::mesh_faces(
+        &copy,
+        owner,
+        &[face],
+        &crate::mesh::base_tolerance(&copy, owner).expect("the owner has a size"),
+        crate::mesh::UvSource::Pcurve,
+    )
+    .expect("the part can be read");
+    assert_eq!(meshed.failed, Vec::new(), "the face meshes");
+    copy.face_meshes(face)
+        .expect("the face exists")
+        .kept()
+        .expect("valid cache context")
+        .base
+        .expect("the mesh is kept at the base tolerance")
+}
+
+/// A mesh of the triangle's face.
+pub(in crate::part) fn triangle_mesh() -> Arc<crate::mesh::KeptFaceMesh> {
+    let Triangle { part, face, .. } = triangle();
+    face_mesh(&part, face)
 }
 
 #[test]
@@ -1176,18 +1218,18 @@ fn releasing_mesh_levels_preserves_model_versions_and_retained_values() {
         .expect("source face")
         .domain()
         .expect("source domain");
-    let mesh = original
-        .face_mesh(face)
+    let mesh = face_mesh(&original, face);
+    original
+        .face_meshes(face)
         .expect("source face")
-        .get_or_init(|| 7_u32)
-        .expect("valid cache context")
-        .expect("source mesh");
-    let parameters = original
-        .edge_parameters(edge)
+        .keep(crate::part::KeptSlot::Base, mesh.clone())
+        .expect("valid cache context");
+    let parameters = edge_plan(11.);
+    original
+        .edge_plans(edge)
         .expect("source edge")
-        .get_or_init(|| 11_u32)
-        .expect("valid cache context")
-        .expect("source parameters");
+        .keep(crate::part::KeptSlot::Base, parameters.clone())
+        .expect("valid cache context");
     let (fork, _) = original.fork().expect("explicit cache-owning branch");
     let mut part = fork;
     let key = part.key();
@@ -1224,15 +1266,30 @@ fn releasing_mesh_levels_preserves_model_versions_and_retained_values() {
             .expect("shared domain")
     };
     assert!(Arc::ptr_eq(&domain, &fork_domain(&part)));
-    part.release(crate::part::Kept::FaceMesh, &[face])
+    part.release(crate::part::Level::FaceMesh, &[face])
         .expect("mesh maintenance");
     assert!(!part.holds(crate::part::Level::FaceMesh, face));
     assert!(Arc::ptr_eq(&domain, &fork_domain(&part)));
-    part.release(crate::part::Kept::EdgePoints, &[face])
+    part.release(crate::part::Level::EdgePoints, &[face])
         .expect("edge maintenance");
     assert!(!part.holds(crate::part::Level::EdgePoints, face));
     assert!(Arc::ptr_eq(&domain, &fork_domain(&part)));
-    assert_eq!((*mesh, *parameters), (7, 11));
+    let kept_mesh = original
+        .face_meshes(face)
+        .expect("source face")
+        .kept()
+        .expect("valid cache context")
+        .base
+        .expect("the source keeps its mesh");
+    assert!(Arc::ptr_eq(&mesh, &kept_mesh));
+    let kept_plan = original
+        .edge_plans(edge)
+        .expect("source edge")
+        .kept()
+        .expect("valid cache context")
+        .base
+        .expect("the source keeps its plan");
+    assert!(Arc::ptr_eq(&parameters, &kept_plan));
     assert!(original.holds(crate::part::Level::FaceMesh, face));
     assert!(original.holds(crate::part::Level::EdgePoints, face));
     assert_eq!(part.key(), key);
@@ -1991,12 +2048,11 @@ fn reflections_replace_supported_and_free_geometry_and_prune_only_unused_geometr
         let original = live_original.snapshot().expect("complete part snapshot");
         let original_face = original.face(face).expect("source face");
         original_face.bound_domain().expect("warm source domain");
-        let old_parameters = original
-            .edge_parameters(edge)
+        original
+            .edge_plans(edge)
             .expect("source edge")
-            .get_or_init(|| vec![0_u8])
-            .expect("valid cache context")
-            .expect("empty typed source slot");
+            .keep(crate::part::KeptSlot::Base, edge_plan(1.))
+            .expect("valid cache context");
         let mirror = crate::geometry::Mirror::new(Point3::ZERO, Point3::X).expect("unit normal");
         let mut part = live_original;
         let (_, changes) = part
@@ -2026,14 +2082,13 @@ fn reflections_replace_supported_and_free_geometry_and_prune_only_unused_geometr
         assert_eq!(part.geometry.curves.len(), 1);
         assert_eq!(part.geometry.surfaces.len(), 1);
         let edge_record = part.edge(next_edge).expect("reflected edge");
-        let new_parameters = part
-            .edge_parameters(next_edge)
-            .expect("reflected cache")
-            .get_or_init(|| vec![1_u8])
-            .expect("valid cache context")
-            .expect("empty reflected slot");
-        assert_eq!(new_parameters.as_slice(), &[1_u8]);
-        assert!(!Arc::ptr_eq(&old_parameters, &new_parameters));
+        assert!(
+            part.edge_plans(next_edge)
+                .expect("reflected cache")
+                .kept()
+                .expect("valid cache context")
+                .is_empty()
+        );
         for parameter in [Umm(0.), Umm(0.5 * pcurve.span()), Umm(pcurve.span())] {
             let expected = mirror.point(
                 original
@@ -2175,12 +2230,12 @@ fn rigid_moves_share_local_records_domains_and_bounds() {
             original_face.edges().expect("valid face edges").as_slice(),
             &[edge]
         );
-        let parameters = original
-            .edge_parameters(edge)
+        let parameters = edge_plan(1.);
+        original
+            .edge_plans(edge)
             .expect("source cache")
-            .get_or_init(|| vec![0_u8, 1])
-            .expect("valid cache context")
-            .expect("empty typed slot");
+            .keep(crate::part::KeptSlot::Base, parameters.clone())
+            .expect("valid cache context");
         if warm {
             original_face.bound_domain().expect("warm source bindings");
             original_face
@@ -2242,11 +2297,12 @@ fn rigid_moves_share_local_records_domains_and_bounds() {
         assert!(Arc::ptr_eq(
             &parameters,
             &current
-                .edge_parameters(first_edge)
+                .edge_plans(first_edge)
                 .expect("moved edge")
-                .get_or_init(|| vec![2_u8])
+                .kept()
                 .expect("valid cache context")
-                .expect("typed parameter slot")
+                .base
+                .expect("the moved edge keeps its plan")
         ));
         assert_eq!(
             current.validate_structure(),
@@ -3972,12 +4028,12 @@ fn editing_both_ends_rebuilds_the_edge_once_and_keeps_unchanged_curve_results() 
     let edge = result.edge(edge).expect("edge key");
     let (mut original, _) = operation.commit().expect("construction accepts");
     let bounds = original.edge(edge).expect("edge").bounds_local();
-    let parameters = original
-        .edge_parameters(edge)
+    let parameters = edge_plan(1.);
+    original
+        .edge_plans(edge)
         .expect("edge cache")
-        .get_or_init(|| 19_u32)
-        .expect("valid context")
-        .expect("typed plan");
+        .keep(crate::part::KeptSlot::Base, parameters.clone())
+        .expect("valid context");
 
     let moved_start = 0.5 * TOLERANCE * Point3::Z;
     let moved_end = Point3::X + 0.5 * TOLERANCE * Point3::Y;
@@ -4038,10 +4094,11 @@ fn editing_both_ends_rebuilds_the_edge_once_and_keeps_unchanged_curve_results() 
     );
     assert!(Arc::ptr_eq(
         &part
-            .edge_parameters(next_edge)
+            .edge_plans(next_edge)
             .expect("current cache")
-            .get::<u32>()
+            .kept()
             .expect("valid context")
+            .base
             .expect("transferred plan"),
         &parameters
     ));
@@ -4602,77 +4659,21 @@ fn aborted_shell_handles_reject_reused_keys_after_revision_with_the_same_faces()
 }
 
 #[test]
-fn mesher_updates_retry_without_holding_the_owner_lock_and_keep_both_results() {
-    use std::sync::atomic::AtomicBool;
-    use std::sync::atomic::Ordering;
-    let Triangle { part, face, .. } = triangle();
-    let slot = part.face_mesh(face).expect("the mesh slot binds");
-    let gate = std::sync::Barrier::new(2);
-    std::thread::scope(|scope| {
-        let workers = [1_u32, 2].map(|number| {
-            let slot = &slot;
-            let gate = &gate;
-            scope.spawn(move || {
-                let first = AtomicBool::new(true);
-                slot.update(|held: Option<&Vec<u32>>| {
-                    let _ = slot
-                        .get::<Vec<u32>>()
-                        .expect("callbacks can read the same owner");
-                    if first.swap(false, Ordering::Relaxed) {
-                        gate.wait();
-                    }
-                    [held.cloned().unwrap_or_default(), vec![number]].concat()
-                })
-                .expect("valid context")
-                .expect("matching payload type");
-            })
-        });
-        workers
-            .into_iter()
-            .for_each(|worker| worker.join().expect("the updater completes"));
-    });
-    let mut result = slot
-        .get::<Vec<u32>>()
-        .expect("valid context")
-        .expect("completed result")
-        .as_ref()
-        .clone();
-    result.sort_unstable();
-    assert_eq!(result, vec![1, 2]);
-    let before = slot
-        .value()
-        .expect("valid context")
-        .expect("completed value");
-    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let _ = slot.update::<Vec<u32>>(|_| panic!("the mesher callback fails"));
-    }));
-    assert!(failed.is_err());
-    assert!(Arc::ptr_eq(
-        &before,
-        &slot
-            .value()
-            .expect("the owner lock is not poisoned")
-            .expect("the previous value remains")
-    ));
-}
-
-#[test]
 fn mesher_values_outlive_the_part_but_aborted_candidates_cannot_access_them() {
     let Triangle {
         part, face, edge, ..
     } = triangle();
     let live_part = part;
     let part = live_part.snapshot().expect("complete part snapshot");
-    let face_slot = part.face_mesh(face).expect("face slot");
-    let edge_slot = part.edge_parameters(edge).expect("edge slot");
-    let held = face_slot
-        .get_or_init(|| vec![7_u32])
-        .expect("valid context")
-        .expect("typed payload");
-    edge_slot
-        .get_or_init(|| vec![11_u32])
-        .expect("valid context")
-        .expect("typed plan");
+    let face_entry = part.face_meshes(face).expect("face entry");
+    let edge_entry = part.edge_plans(edge).expect("edge entry");
+    let held = face_mesh(&part, face);
+    face_entry
+        .keep(crate::part::KeptSlot::Base, held.clone())
+        .expect("valid context");
+    edge_entry
+        .keep(crate::part::KeptSlot::Base, edge_plan(11.))
+        .expect("valid context");
     let mut operation = Operation::new(live_part).expect("start the edit");
     let moved = operation
         .move_by(&crate::geometry::Isometry::<3>::translation(2., 3., 4.))
@@ -4683,28 +4684,25 @@ fn mesher_values_outlive_the_part_but_aborted_candidates_cannot_access_them() {
         .expect("valid mapping")
         .expect("surviving face");
     let snapshot = operation.snapshot().expect("candidate snapshot");
-    let candidate = snapshot.face_mesh(next).expect("candidate slot");
+    let candidate = snapshot.face_meshes(next).expect("candidate entry");
     candidate
-        .get_or_init(|| vec![13_u32])
-        .expect("valid candidate")
-        .expect("typed result");
+        .keep(crate::part::KeptSlot::Base, held.clone())
+        .expect("valid candidate");
     drop(operation);
+    assert!(matches!(candidate.kept(), Err(ContextError::Aborted)));
     assert!(matches!(
-        candidate.get::<Vec<u32>>(),
+        candidate.keep(crate::part::KeptSlot::Refined, held.clone()),
         Err(ContextError::Aborted)
     ));
-    assert!(matches!(
-        candidate.update(|_: Option<&Vec<u32>>| vec![17]),
-        Err(ContextError::Aborted)
-    ));
-    let made = face_slot
-        .get_or_init(|| vec![19_u32])
+    let kept = face_entry
+        .kept()
         .expect("retained accepted context")
-        .expect("typed result");
-    assert_eq!(edge_slot.is_set(), Ok(true));
-    assert!(Arc::ptr_eq(&made, &held));
+        .base
+        .expect("the accepted part keeps its mesh");
+    assert_eq!(edge_entry.kept().map(|kept| kept.base.is_some()), Ok(true));
+    assert!(Arc::ptr_eq(&kept, &held));
     drop(part);
-    assert_eq!(*held, vec![7]);
+    assert_eq!(held.mesh.face(), face);
 }
 
 #[test]

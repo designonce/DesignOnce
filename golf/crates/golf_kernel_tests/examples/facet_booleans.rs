@@ -24,7 +24,7 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use golf_core::body_mesh::UvSource;
+use golf_core::mesh::UvSource;
 use golf_facets::FacetBody;
 use golf_facets::FacetError;
 use golf_facets::FacetIssue;
@@ -169,7 +169,7 @@ impl Line {
     }
 }
 
-fn facets(mesh: &golf_core::mesh::Mesh<golf_core::part::FaceKey>) -> Option<FacetBody> {
+fn facets(mesh: &golf_core::mesh::Mesh) -> Option<FacetBody> {
     let triangles = mesh.triangles.iter().map(|t| t.vertices).collect();
     FacetBody::new(mesh.positions.clone(), triangles).ok()
 }
@@ -199,7 +199,14 @@ fn both(a: &FacetBody, b: &FacetBody) -> Option<FacetBody> {
 
 fn add_part(part: &golf_core::part::Part, line: &mut Line) {
     line.parts += 1;
-    let mesh = match golf_core::body_mesh::mesh(part, &tolerance(part), UvSource::Pcurve) {
+    let tolerance = tolerance(part);
+    // A Boolean of facets needs each owner's mesh whole.
+    let owners = part.owners().map(|owner| {
+        let meshed = golf_core::mesh::mesh(part, owner, &tolerance, UvSource::Pcurve)?;
+        meshed.whole()?;
+        Ok(meshed)
+    });
+    let mesh = match golf_core::mesh::join_owners(owners, &tolerance) {
         Ok(mesh) => mesh,
         Err(e) => {
             // The cause's start, as some list every triangle.

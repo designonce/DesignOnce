@@ -159,10 +159,9 @@ pub enum Error {
     /// [`Issue`](golf_core::part::Issue).
     #[error("the part read is not valid: {0:?}")]
     Issues(Vec<golf_core::part::Issue>),
-    /// Meshing a part's faces or edges failed
-    /// ([`BodyMeshError`](golf_core::body_mesh::BodyMeshError)).
+    /// Meshing a part's faces or edges failed ([`MeshError`](golf_core::mesh::MeshError)).
     #[error(transparent)]
-    Mesh(#[from] golf_core::body_mesh::BodyMeshError),
+    Mesh(#[from] golf_core::mesh::MeshError),
     /// A table index or count does not fit in a `u32`.
     #[error("transfer index exceeds u32")]
     Index(#[from] std::num::TryFromIntError),

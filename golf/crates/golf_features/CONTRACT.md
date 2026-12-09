@@ -136,8 +136,8 @@
 
 - `Hull::build(part, mesh)` finds which faces and edges lie on the convex hull of the part's points:
   the corners of the triangles of `mesh`, a `golf_visibility::MeshedBody` of the part, and the
-  points `golf_core::body_mesh::edge_lines` gives each edge at the mesh's tolerance. Points that all
-  lie in one plane have no hull, and the call fails.
+  points `golf_core::mesh::edge_lines` gives each edge of each owner at the mesh's tolerance. Points
+  that all lie in one plane have no hull, and the call fails.
 - A point is on the hull where it is within the mesh's `margin` of the hull's surface. An edge is
   `Fully` on it where all its points are, `Not` where none are, and `Partly` otherwise. A face is
   judged in the same way from its edges' points, the corners of its triangles and the middle of each

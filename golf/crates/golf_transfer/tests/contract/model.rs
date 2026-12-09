@@ -2465,66 +2465,53 @@ fn kernel_snapshot_restores_hot_and_cold_bounds_from_bytes() -> Result {
 
 #[test]
 fn snapshot_reuses_both_mesh_tolerances_after_deserialization() -> Result {
-    use golf_core::body_mesh::UvSource;
-    use golf_core::body_mesh::base_tolerance;
-    use golf_core::body_mesh::mesh;
+    use golf_core::mesh::UvSource;
+    use golf_core::mesh::base_tolerance;
+    use golf_core::mesh::mesh;
     let cuboid = api::Part::cuboid(2., 3., 4., None)?;
     let part = cuboid.part();
-    let base = base_tolerance(part);
+    let body = part.owners().next().expect("the cuboid has one body");
+    let base = base_tolerance(part, body)?;
     let refined = golf_core::mesh::Tolerance::new(base.chord / 2., base.angle);
     let tolerances = [base, refined];
     let mut expected = Vec::new();
     for tolerance in &tolerances {
-        let result = mesh(part, tolerance, UvSource::Pcurve)?;
+        let result = mesh(part, body, tolerance, UvSource::Pcurve)?;
+        result.whole()?;
         assert_eq!(result.made, 6);
         expected.push(result.mesh);
     }
     let bytes = bitcode::serialize(&golf_transfer::PartSnapshot::capture(part)?)?;
     let snapshot: golf_transfer::PartSnapshot = bitcode::deserialize(&bytes)?;
     let restored = snapshot.restore()?;
+    // Both plans of every edge are restored as they were, so planning at either tolerance makes
+    // none.
     for (edge, _) in restored.edges() {
-        assert!(restored.edge_parameters(edge)?.value()?.is_some());
+        let found = restored.edge_plans(edge)?.kept()?;
+        let saved = part.edge_plans(edge)?.kept()?;
+        for (found, saved) in [(found.base, saved.base), (found.refined, saved.refined)] {
+            let found = found.expect("the restored edge holds both plans");
+            let saved = saved.expect("the source edge holds both plans");
+            assert_eq!(found.tolerance, saved.tolerance);
+            assert_eq!(found.range, saved.range);
+            assert_eq!(found.params.value, saved.params.value);
+            assert_eq!(found.params.error, saved.params.error);
+            assert_eq!(found.params.record, saved.params.record);
+        }
+    }
+    let owner = restored.owners().next().expect("the cuboid has one body");
+    let members = restored.owner_members(owner)?;
+    for tolerance in &tolerances {
+        let planned = golf_core::mesh::EdgePlans::plan_all(&restored, &members, tolerance)?;
+        assert!(planned.made.is_empty());
     }
     for (tolerance, expected_mesh) in tolerances.iter().zip(expected) {
-        let result = mesh(&restored, tolerance, UvSource::Pcurve)?;
+        let result = mesh(&restored, owner, tolerance, UvSource::Pcurve)?;
+        result.whole()?;
         assert_eq!(result.made, 0);
         assert_eq!(result.mesh, expected_mesh);
     }
     Ok(())
-}
-
-#[test]
-fn snapshot_identifies_populated_erased_edge_slot() {
-    let cuboid = api::Part::cuboid(2., 3., 4., None).expect("cuboid");
-    let part = cuboid.part();
-    let key = part.edges().next().expect("edge").0;
-    part.edge_parameters(key)
-        .expect("live edge")
-        .get_or_init(|| 7_u32)
-        .expect("valid cache");
-    assert!(matches!(
-        golf_transfer::PartSnapshot::capture(part),
-        Err(Error::Operation(golf_core::part::OperationError::UnsupportedSnapshotCache(
-            golf_core::geometry::Entity::Edge(found)
-        ))) if found == key
-    ));
-}
-
-#[test]
-fn snapshot_identifies_populated_erased_face_slot() {
-    let cuboid = api::Part::cuboid(2., 3., 4., None).expect("cuboid");
-    let part = cuboid.part();
-    let key = part.faces().next().expect("face").0;
-    part.face_mesh(key)
-        .expect("live face")
-        .get_or_init(|| 7_u32)
-        .expect("valid cache");
-    assert!(matches!(
-        golf_transfer::PartSnapshot::capture(part),
-        Err(Error::Operation(golf_core::part::OperationError::UnsupportedSnapshotCache(
-            golf_core::geometry::Entity::Face(found)
-        ))) if found == key
-    ));
 }
 
 #[test]
@@ -2568,7 +2555,7 @@ fn snapshot_record_table_restores_shared_events_without_merging_equal_events() -
 #[test]
 fn sparse_curved_group_keeps_queries_uses_and_exports_after_pickle() -> Result {
     use api::Member;
-    use golf_core::body_mesh::UvSource;
+    use golf_core::mesh::UvSource;
 
     const CHORD: f64 = 0.1;
     const ANGLE: f64 = 15.;
@@ -2611,7 +2598,13 @@ fn sparse_curved_group_keeps_queries_uses_and_exports_after_pickle() -> Result {
     let plate = api::Part::from_part(records.to_part_with_slots(&slots)?.0)?;
     assert_eq!(plate.part().vacant_topology_slots(), slots);
     let tolerance = golf_core::mesh::Tolerance::new(CHORD, ANGLE.to_radians());
-    let warmed = golf_core::body_mesh::mesh(plate.part(), &tolerance, UvSource::Pcurve)?;
+    let body = plate
+        .part()
+        .owners()
+        .next()
+        .expect("the plate has one body");
+    let warmed = golf_core::mesh::mesh(plate.part(), body, &tolerance, UvSource::Pcurve)?;
+    warmed.whole()?;
     let holes = plate.features(CHORD, ANGLE)?.holes;
     assert_eq!(holes.len(), 1);
     assert_eq!(holes[0].kind, api::HoleKind::Through);
@@ -2650,7 +2643,13 @@ fn sparse_curved_group_keeps_queries_uses_and_exports_after_pickle() -> Result {
     assert_eq!(marks[0].id(), mark_id);
     assert_eq!(marks[0].ends(&saved)?, plate.marks()[0].ends(&plate)?);
     assert_eq!(saved.bounding_box()?, plate_bounds);
-    let reused = golf_core::body_mesh::mesh(saved.part(), &tolerance, UvSource::Pcurve)?;
+    let body = saved
+        .part()
+        .owners()
+        .next()
+        .expect("the plate has one body");
+    let reused = golf_core::mesh::mesh(saved.part(), body, &tolerance, UvSource::Pcurve)?;
+    reused.whole()?;
     assert_eq!(reused.made, 0);
     assert_eq!(reused.mesh, warmed.mesh);
     assert_eq!(saved.features(CHORD, ANGLE)?.holes, holes);

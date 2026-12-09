@@ -28,13 +28,13 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use golf_bvh::Aabb;
-use golf_core::body_mesh::BodyMeshError;
 use golf_core::geometry::AccessError;
 use golf_core::geometry::DomainError;
 use golf_core::geometry::FaceError;
 use golf_core::geometry::FaceKey;
 use golf_core::geometry::ShellKey;
 use golf_core::geometry::SurfaceKind;
+use golf_core::mesh::MeshError;
 use golf_core::part::Entity;
 use golf_core::part::Part;
 use golf_facets::FacetBody;
@@ -105,7 +105,7 @@ pub enum ClearanceError {
         /// The measurement that failed, such as `"distance"`.
         operation: &'static str,
         /// Why.
-        error: BodyMeshError,
+        error: MeshError,
     },
     /// A record of the part could not be read.
     #[error("{operation}: {error}")]
@@ -403,14 +403,14 @@ impl<'a> MeshedFaces<'a> {
 
     fn with_chord(part: PartRef<'a>, chord: f64, only: Option<&BTreeSet<FaceKey>>) -> Result<Self> {
         let tolerance = MeshTolerance::new(chord, MESH_ANGLE.to_radians());
-        let meshed = golf_core::body_mesh::mesh_partial(
-            &part,
-            &tolerance,
-            golf_core::body_mesh::UvSource::Pcurve,
-        )
-        .map_err(|error| ClearanceError::Mesh {
-            operation: "mesh",
-            error,
+        let owners = part.owners().map(|owner| {
+            golf_core::mesh::mesh(&part, owner, &tolerance, golf_core::mesh::UvSource::Pcurve)
+        });
+        let meshed = golf_core::mesh::join_owners(owners, &tolerance).map_err(|error| {
+            ClearanceError::Mesh {
+                operation: "mesh",
+                error,
+            }
         })?;
         let triangles = meshed
             .mesh

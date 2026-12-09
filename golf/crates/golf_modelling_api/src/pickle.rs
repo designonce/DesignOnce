@@ -21,7 +21,7 @@ use crate::Part;
 use crate::Result;
 use crate::part::PickledPartReads;
 
-const GROUP_PICKLE_HEADER: &[u8] = b"GOLFGROUP\x01";
+const GROUP_PICKLE_HEADER: &[u8] = b"GOLFGROUP\x02";
 
 pub(crate) fn encode_error(error: impl Display) -> ModelError {
     ModelError::new(ErrorKind::Failed, "pickle", error.to_string())
@@ -338,6 +338,24 @@ mod tests {
         let mut bytes = group.pickle_bytes()?;
         bytes[GROUP_PICKLE_HEADER.len() - 1] += 1;
         let error = Group::from_pickle_bytes(&bytes).expect_err("unknown group version");
+        assert_eq!(error.kind, ErrorKind::Io);
+        assert_eq!(error.message, "unsupported pickle format");
+        Ok(())
+    }
+
+    #[test]
+    fn a_group_pickle_of_version_one_is_refused() -> Result<()> {
+        const VERSION_ONE: &[u8] = b"GOLFGROUP\x01";
+        let group = Group {
+            name: String::new(),
+            members: vec![Member::Part(Arc::new(Part::cuboid(2., 3., 4., None)?))],
+        };
+        let bytes = group.pickle_bytes()?;
+        let body = bytes
+            .strip_prefix(GROUP_PICKLE_HEADER)
+            .expect("a pickle starts with its header");
+        let old = [VERSION_ONE, body].concat();
+        let error = Group::from_pickle_bytes(&old).expect_err("a version 1 group pickle");
         assert_eq!(error.kind, ErrorKind::Io);
         assert_eq!(error.message, "unsupported pickle format");
         Ok(())

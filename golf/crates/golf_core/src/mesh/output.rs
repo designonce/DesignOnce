@@ -7,39 +7,35 @@ use golf_spaces::Point3;
 use golf_spaces::Vector3;
 use golf_spaces::rounding;
 
+use crate::geometry::AccessError;
+use crate::geometry::ContextError;
+use crate::geometry::DomainError;
+use crate::geometry::EdgeKey;
+use crate::geometry::FaceKey;
 use crate::mesh::StartError;
 
 /// A triangle mesh in which faces meeting along an edge share its vertices.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Mesh<F> {
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Mesh {
     /// The points, each once, in the body's units.
     pub positions: Vec<Point3>,
     /// The triangles, each naming its corners by their indices in `positions`.
-    pub triangles: Vec<Triangle<F>>,
-}
-
-impl<F> Default for Mesh<F> {
-    fn default() -> Self {
-        Self {
-            positions: Vec::new(),
-            triangles: Vec::new(),
-        }
-    }
+    pub triangles: Vec<Triangle>,
 }
 
 /// A triangle of a [`Mesh`], on one face.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Triangle<F> {
+pub struct Triangle {
     /// Its corners as indices of [`Mesh::positions`], anticlockwise seen from the side the face's
     /// normals point to.
     pub vertices: [u32; 3],
     /// The face it tessellates.
-    pub face: F,
+    pub face: FaceKey,
     /// The face's unit normal at each corner.
     pub normals: [Vector3; 3],
 }
 
-impl<F> Mesh<F> {
+impl Mesh {
     /// The sides used by one triangle only, as pairs of vertices in the order the triangle runs
     /// them, sorted.
     pub fn open_edges(&self) -> Vec<[u32; 2]> {
@@ -66,11 +62,10 @@ impl<F> Mesh<F> {
         open
     }
 
-    /// What keeps the mesh from being a valid surface, in a fixed order: for a `closed` body, every
-    /// side used once each way; otherwise at most once each way, so that open sides are a sheet's
-    /// boundary. Either way, valid indices, finite points, no triangle collapsed in space, and one
-    /// fan of triangles round each point.
-    pub fn issues(&self, closed: bool) -> Vec<MeshIssue> {
+    /// What keeps the mesh from being a closed surface, in a fixed order: points that are not
+    /// finite; triangles naming missing or repeated points, and triangles collapsed onto a line;
+    /// sides not used once each way; and points round which the triangles form more than one fan.
+    pub fn issues(&self) -> Vec<MeshIssue> {
         let mut issues = Vec::new();
         let n = self.positions.len();
         for (point, p) in self.positions.iter().enumerate() {
@@ -106,11 +101,7 @@ impl<F> Mesh<F> {
             let side = run[0].0;
             let backward = run.iter().filter(|s| s.1).count() as u32;
             let forward = run.len() as u32 - backward;
-            let fine = match closed {
-                true => forward == 1 && backward == 1,
-                false => forward <= 1 && backward <= 1,
-            };
-            if !fine {
+            if forward != 1 || backward != 1 {
                 issues.push(MeshIssue::Side {
                     side,
                     forward,
@@ -130,6 +121,25 @@ impl<F> Mesh<F> {
             }
         }
         issues
+    }
+
+    /// Moves `other`'s points and triangles after this mesh's, its triangles' corners moved by this
+    /// mesh's number of points. `PointLimit`, with this mesh unchanged, where the points would pass
+    /// `u32::MAX`.
+    pub fn extend(&mut self, other: Mesh) -> Result<(), MeshError> {
+        let count = self.positions.len();
+        if count.saturating_add(other.positions.len()) > u32::MAX as usize {
+            return Err(MeshError::PointLimit);
+        }
+        let offset = count as u32;
+        self.positions.extend(other.positions);
+        self.triangles
+            .extend(other.triangles.into_iter().map(|mut t| {
+                // A corner past `other`'s points stays past the joined mesh's.
+                t.vertices = t.vertices.map(|v| v.saturating_add(offset));
+                t
+            }));
+        Ok(())
     }
 
     /// The volume enclosed, positive where the triangles face out.
@@ -242,20 +252,31 @@ pub enum TriangulationError {
     /// The first triangulation of the face's outline failed.
     #[error(transparent)]
     Start(StartError),
-    /// A triangle of a face the source gives as triangles names a corner that is not one of the
-    /// face's points.
-    #[error("a triangle's corner is not one of its points")]
-    Corner,
 }
 
-/// Why a body could not be meshed.
+/// Why a part could not be read or planned for meshing, why one of its faces has no triangles, or
+/// why a mesh is not whole.
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
-pub enum MeshError<F: core::fmt::Debug, E: core::fmt::Debug> {
+pub enum MeshError {
+    /// The joined mesh has more points than a `u32` index can name.
+    #[error("the joined mesh exceeds the point index limit")]
+    PointLimit,
+    /// The part has no record the mesher asked for.
+    #[error(transparent)]
+    Access(#[from] AccessError),
+    /// A face has no domain to mesh in.
+    #[error("face {face:?} has no domain: {error}")]
+    Domain {
+        /// The face.
+        face: FaceKey,
+        /// Why its domain could not be made.
+        error: DomainError,
+    },
     /// A face could not be triangulated.
     #[error("face {face:?} could not be triangulated: {reason}")]
     Triangulation {
         /// The face.
-        face: F,
+        face: FaceKey,
         /// Why not.
         reason: TriangulationError,
     },
@@ -263,19 +284,13 @@ pub enum MeshError<F: core::fmt::Debug, E: core::fmt::Debug> {
     #[error("the boundary of face {face:?} crosses itself however finely its edges are sampled")]
     SelfIntersectingBoundary {
         /// The face.
-        face: F,
-    },
-    /// The source gives no curve for an edge a face uses.
-    #[error("the source cannot give edge {edge:?}")]
-    Edge {
-        /// The edge.
-        edge: E,
+        face: FaceKey,
     },
     /// Refining a face would take more vertices than the limit.
     #[error("face {face:?} reached the limit of {limit} vertices")]
     VertexLimit {
         /// The face.
-        face: F,
+        face: FaceKey,
         /// The most vertices one face's mesh may have.
         limit: usize,
     },
@@ -283,7 +298,7 @@ pub enum MeshError<F: core::fmt::Debug, E: core::fmt::Debug> {
     #[error("refining face {face:?} stalled: far more splits were refused than made")]
     Stalled {
         /// The face.
-        face: F,
+        face: FaceKey,
     },
     /// A face could not take a point that a neighbouring face added on an edge they share.
     #[error(
@@ -291,9 +306,9 @@ pub enum MeshError<F: core::fmt::Debug, E: core::fmt::Debug> {
     )]
     Stitch {
         /// The face.
-        face: F,
+        face: FaceKey,
         /// The edge the point is on.
-        edge: E,
+        edge: EdgeKey,
         /// Why the face could not take it, as text for a person.
         reason: &'static str,
     },
@@ -301,11 +316,17 @@ pub enum MeshError<F: core::fmt::Debug, E: core::fmt::Debug> {
     #[error("face {face:?} has no triangles in the body's mesh")]
     Omitted {
         /// The face.
-        face: F,
+        face: FaceKey,
     },
     /// The joined mesh is not a valid surface, for each of these reasons.
     #[error(fmt = fmt_mesherror_invalid)]
     Invalid(Vec<MeshIssue>),
+}
+
+impl From<ContextError> for MeshError {
+    fn from(error: ContextError) -> Self {
+        Self::Access(error.into())
+    }
 }
 
 fn fmt_mesherror_invalid(issues: &[MeshIssue], fmt: &mut std::fmt::Formatter) -> std::fmt::Result {
@@ -329,30 +350,39 @@ fn fmt_mesherror_invalid(issues: &[MeshIssue], fmt: &mut std::fmt::Formatter) ->
 mod tests {
     use super::*;
 
-    fn mesh(positions: &[[f64; 3]], triangles: &[[u32; 3]]) -> Mesh<()> {
+    fn mesh(positions: &[[f64; 3]], triangles: &[[u32; 3]]) -> Mesh {
+        let face = FaceKey::from_parts(1, 1).expect("a version of one is not zero");
         Mesh {
             positions: positions.iter().map(|&p| Point3::from(p)).collect(),
             triangles: triangles
                 .iter()
                 .map(|&vertices| Triangle {
                     vertices,
-                    face: (),
+                    face,
                     normals: [Vector3::Z; 3],
                 })
                 .collect(),
         }
     }
 
+    /// The issues of `mesh` that are not sides, for a mesh too small to close.
+    fn but_sides(mesh: &Mesh) -> Vec<MeshIssue> {
+        let mut issues = mesh.issues();
+        issues.retain(|issue| !matches!(issue, MeshIssue::Side { .. }));
+        issues
+    }
+
     const CORNERS: [[f64; 3]; 4] = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
     const TETRAHEDRON: [[u32; 3]; 4] = [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]];
 
     #[test]
-    fn a_closed_tetrahedron_and_an_open_sheet_are_valid() {
-        assert_eq!(mesh(&CORNERS, &TETRAHEDRON).issues(true), vec![]);
+    fn a_closed_tetrahedron_is_valid_and_an_open_sheet_only_by_a_rule_for_its_rim() {
+        assert_eq!(mesh(&CORNERS, &TETRAHEDRON).issues(), vec![]);
         let sheet = mesh(&CORNERS, &[[0, 1, 2], [1, 3, 2]]);
-        assert_eq!(sheet.issues(false), vec![]);
         // A sheet's boundary is open, so it is not a closed body.
-        assert_eq!(sheet.issues(true).len(), 4);
+        assert_eq!(sheet.issues().len(), 4);
+        let rim = crate::mesh::SideRule::new([[0, 1], [1, 3], [3, 2], [2, 0]]);
+        assert_eq!(rim.issues(&sheet), vec![]);
     }
 
     #[test]
@@ -366,7 +396,7 @@ mod tests {
         let both = mesh(&corners, &triangles);
         assert_eq!(both.open_edges(), Vec::<[u32; 2]>::new());
         let sides = both
-            .issues(true)
+            .issues()
             .into_iter()
             .filter(|i| matches!(i, MeshIssue::Side { .. }))
             .collect::<Vec<_>>();
@@ -399,7 +429,7 @@ mod tests {
         let mut triangles = TETRAHEDRON.to_vec();
         triangles.extend([[0, 5, 4], [0, 4, 6], [0, 6, 5], [4, 5, 6]]);
         assert_eq!(
-            mesh(&corners, &triangles).issues(true),
+            mesh(&corners, &triangles).issues(),
             vec![MeshIssue::Fans { point: 0, fans: 2 }]
         );
     }
@@ -407,10 +437,7 @@ mod tests {
     #[test]
     fn a_triangle_of_distinct_points_on_one_line_is_collapsed() {
         let line = mesh(&[[0., 0., 0.], [1., 0., 0.], [2., 0., 0.]], &[[0, 1, 2]]);
-        assert_eq!(
-            line.issues(false),
-            vec![MeshIssue::Collapsed { triangle: 0 }]
-        );
+        assert_eq!(but_sides(&line), vec![MeshIssue::Collapsed { triangle: 0 }]);
     }
 
     #[test]
@@ -423,10 +450,10 @@ mod tests {
             )
         };
         assert_eq!(
-            off(1e-9).issues(false),
+            but_sides(&off(1e-9)),
             vec![MeshIssue::Collapsed { triangle: 0 }]
         );
-        assert_eq!(off(1e-7).issues(false), vec![]);
+        assert_eq!(but_sides(&off(1e-7)), vec![]);
     }
 
     #[test]
@@ -436,7 +463,7 @@ mod tests {
             &[[0, 1, 3], [0, 0, 1]],
         );
         assert_eq!(
-            bad.issues(false),
+            but_sides(&bad),
             vec![
                 MeshIssue::NotFinite { point: 2 },
                 MeshIssue::Index { triangle: 0 },

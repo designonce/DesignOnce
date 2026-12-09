@@ -7,14 +7,11 @@ use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::collections::HashSet;
 
-use golf_core::body_mesh::BodyMesh;
-use golf_core::body_mesh::BodyMeshError;
 use golf_core::geometry::Umm;
 use golf_core::mesh::MeshError;
+use golf_core::mesh::PartMesh;
+use golf_core::mesh::SideRule;
 use golf_core::mesh::Triangle;
-use golf_core::part::EdgeKey;
-use golf_core::part::FaceKey;
-use golf_core::part::VertexKey;
 use golf_spaces::Point3;
 
 use crate::EntityId;
@@ -378,7 +375,7 @@ pub enum MeshIssueKind {
 
 /// The faces of a part's mesh left without triangles and the points left out of faces, in that
 /// order.
-pub(crate) fn meshing_issues(part: &golf_core::part::Part, meshed: &BodyMesh) -> Vec<MeshIssue> {
+pub(crate) fn meshing_issues(part: &golf_core::part::Part, meshed: &PartMesh) -> Vec<MeshIssue> {
     let failed = meshed.failed.iter().map(|(face, error)| {
         let face = EntityId::from(*face);
         MeshIssue {
@@ -413,117 +410,33 @@ pub(crate) fn meshing_issues(part: &golf_core::part::Part, meshed: &BodyMesh) ->
 }
 
 /// Why a face could not be meshed, naming no key the message's face already names.
-fn why(error: &BodyMeshError) -> String {
+fn why(error: &MeshError) -> String {
     match error {
-        BodyMeshError::Domain { error, .. } => format!("its loops give it no domain: {error}"),
-        BodyMeshError::Mesh(error) => match error {
-            MeshError::Triangulation { reason, .. } => {
-                format!("it could not be triangulated: {reason}")
-            }
-            MeshError::SelfIntersectingBoundary { .. } => {
-                "its boundary crosses itself however finely its edges are sampled".to_owned()
-            }
-            MeshError::Edge { edge } => format!("{} could not be read", EntityId::from(*edge)),
-            MeshError::VertexLimit { limit, .. } => {
-                format!("it reached the limit of {limit} vertices")
-            }
-            MeshError::Stalled { .. } => {
-                "refining it stalled: far more splits were refused than made".to_owned()
-            }
-            MeshError::Omitted { .. } => "the mesher gave it no triangles".to_owned(),
-            other => other.to_string(),
-        },
-        BodyMeshError::Part(error) => error.to_string(),
-        BodyMeshError::Operation(error) => error.to_string(),
-        BodyMeshError::PointLimit => error.to_string(),
-    }
-}
-
-/// What tells the sides of a mesh of a part that run along its sheets' free edges.
-pub(crate) struct SheetBoundary {
-    /// The edges the sheets' faces use once.
-    edges: HashSet<EdgeKey>,
-    at_vertex: HashMap<VertexKey, Vec<EdgeKey>>,
-    /// Where each point of the mesh came from.
-    origins: Vec<golf_core::mesh::PointOrigin<VertexKey, EdgeKey, FaceKey>>,
-}
-
-impl SheetBoundary {
-    pub(crate) fn of(
-        part: &golf_core::part::Part,
-        provenance: golf_core::body_mesh::BodyProvenance,
-    ) -> Result<Self, golf_core::part::OperationError> {
-        let uses =
-            part.sheets()
-                .try_fold(HashMap::<EdgeKey, usize>::new(), |mut uses, (_, sheet)| {
-                    part.shell_record(sheet.shell)?
-                        .edge_keys()
-                        .for_each(|edge| *uses.entry(edge).or_default() += 1);
-                    Ok::<_, golf_core::part::OperationError>(uses)
-                })?;
-        let edges = uses
-            .into_iter()
-            .filter(|&(_, n)| n == 1)
-            .map(|(edge, _)| edge)
-            .collect::<HashSet<_>>();
-        let at_vertex = edges.iter().try_fold(
-            HashMap::<VertexKey, Vec<EdgeKey>>::new(),
-            |mut at_vertex, &edge| {
-                part.edge_record(edge)?
-                    .vertex_keys()
-                    .for_each(|vertex| at_vertex.entry(vertex).or_default().push(edge));
-                Ok::<_, golf_core::part::OperationError>(at_vertex)
-            },
-        )?;
-        Ok(Self {
-            edges,
-            at_vertex,
-            origins: provenance.origins,
-        })
-    }
-
-    /// Whether the side between mesh points `a` and `b` runs along one free edge.
-    fn holds(&self, [a, b]: [u32; 2]) -> bool {
-        let along = |point: u32| -> &[EdgeKey] {
-            match self.origins.get(point as usize) {
-                Some(golf_core::mesh::PointOrigin::Edge { edge, .. }) => {
-                    self.edges.get(edge).map_or(&[], std::slice::from_ref)
-                }
-                Some(golf_core::mesh::PointOrigin::Vertex(vertex)) => {
-                    self.at_vertex.get(vertex).map_or(&[], Vec::as_slice)
-                }
-                _ => &[],
-            }
-        };
-        let (first, second) = (along(a), along(b));
-        first.iter().any(|edge| second.contains(edge))
-    }
-
-    fn leaves_out(boundary: Option<&Self>, issue: &golf_core::mesh::MeshIssue) -> bool {
-        match (boundary, issue) {
-            (
-                Some(boundary),
-                golf_core::mesh::MeshIssue::Side {
-                    side,
-                    forward,
-                    backward,
-                },
-            ) => forward + backward == 1 && boundary.holds(*side),
-            _ => false,
+        MeshError::Domain { error, .. } => format!("its loops give it no domain: {error}"),
+        MeshError::Triangulation { reason, .. } => {
+            format!("it could not be triangulated: {reason}")
         }
+        MeshError::SelfIntersectingBoundary { .. } => {
+            "its boundary crosses itself however finely its edges are sampled".to_owned()
+        }
+        MeshError::VertexLimit { limit, .. } => {
+            format!("it reached the limit of {limit} vertices")
+        }
+        MeshError::Stalled { .. } => {
+            "refining it stalled: far more splits were refused than made".to_owned()
+        }
+        MeshError::Omitted { .. } => "the mesher gave it no triangles".to_owned(),
+        other => other.to_string(),
     }
 }
 
-/// The issues of a mesh of a part, with positions and faces, but for the sides along a sheet's free
-/// edges that `boundary` holds.
+/// `issues`, which the mesher lists for `mesh`, with positions and faces.
 pub(crate) fn mesh_issues(
-    mesh: &golf_core::mesh::Mesh<FaceKey>,
-    boundary: Option<&SheetBoundary>,
+    mesh: &golf_core::mesh::Mesh,
+    issues: Vec<golf_core::mesh::MeshIssue>,
 ) -> Vec<MeshIssue> {
     use golf_core::mesh::MeshIssue as I;
     let point = |i: u32| mesh.positions.get(i as usize).copied();
-    let mut issues = mesh.issues(true);
-    issues.retain(|issue| !SheetBoundary::leaves_out(boundary, issue));
     // The triangles at each point, made only for a mesh with issues.
     let around = match issues.is_empty() {
         true => HashMap::new(),
@@ -636,11 +549,11 @@ pub(crate) fn joined<T>(
 }
 
 /// Each pair of points that are one in single precision (`f32`), as STL and GLB files hold them,
-/// where the mesh with them joined is not a closed surface, but for the sides `boundary` holds;
-/// none where it is one.
+/// where the mesh with them joined has issues by `rule`, moved to the joined points; none where it
+/// has none.
 pub(crate) fn single_precision_issues(
-    mesh: &golf_core::mesh::Mesh<FaceKey>,
-    boundary: Option<&SheetBoundary>,
+    mesh: &golf_core::mesh::Mesh,
+    rule: &SideRule,
 ) -> Vec<MeshIssue> {
     use golf_core::mesh::MeshIssue as I;
     let one = one_in_f32(&mesh.positions);
@@ -666,10 +579,10 @@ pub(crate) fn single_precision_issues(
             .map_or(Vec::new(), |t| t.vertices.to_vec())
     };
     // The points of the joined mesh that its issues are at.
-    let at = single
-        .issues(true)
+    let at = rule
+        .with_points_joined(&one)
+        .issues(&single)
         .into_iter()
-        .filter(|issue| !SheetBoundary::leaves_out(boundary, issue))
         .flat_map(|issue| match issue {
             I::Index { triangle } | I::Collapsed { triangle } => corners(triangle),
             I::NotFinite { point } | I::Fans { point, .. } => vec![point],
@@ -709,6 +622,7 @@ pub(crate) fn single_precision_issues(
 mod tests {
     use golf_core::mesh::Mesh;
     use golf_core::part::EdgeKey;
+    use golf_core::part::FaceKey;
     use golf_core::part::Issue as PartIssue;
     use golf_core::part::VertexKey;
     use golf_spaces::Vector3;
@@ -740,12 +654,9 @@ mod tests {
             .next()
             .expect("a box has faces");
         let reason = "the point cannot be joined to the chord's ends inside the face";
-        let meshed = BodyMesh {
+        let meshed = PartMesh {
             mesh: Mesh::default(),
             deviation: None,
-            over_tolerance: Vec::new(),
-            record: golf_spaces::Record::default(),
-            made: 0,
             failed: Vec::new(),
             not_joined: vec![golf_core::mesh::NotJoined {
                 face,
@@ -753,6 +664,8 @@ mod tests {
                 t: t.0,
                 reason,
             }],
+            issues: Vec::new(),
+            rule: SideRule::default(),
         };
         let (face, edge_id) = (EntityId::from(face), EntityId::from(edge));
         assert_eq!(
@@ -837,7 +750,7 @@ mod tests {
                 })
                 .collect(),
         };
-        let sides = mesh_issues(&mesh, None)
+        let sides = mesh_issues(&mesh, mesh.issues())
             .into_iter()
             .filter(|i| i.kind == MeshIssueKind::Side)
             .map(|i| (i.position, i.faces))
@@ -854,7 +767,7 @@ mod tests {
     }
 
     /// The mesh of `corners` and `triangles`, every triangle of one face.
-    fn of_one_face(corners: &[[f64; 3]], triangles: &[[u32; 3]]) -> Mesh<FaceKey> {
+    fn of_one_face(corners: &[[f64; 3]], triangles: &[[u32; 3]]) -> Mesh {
         Mesh {
             positions: corners.iter().map(|&p| Point3::from(p)).collect(),
             triangles: triangles
@@ -898,8 +811,8 @@ mod tests {
                 [7, 4, 5],
             ],
         );
-        assert_eq!(mesh_issues(&apart, None), vec![]);
-        let joined = single_precision_issues(&apart, None)
+        assert_eq!(mesh_issues(&apart, apart.issues()), vec![]);
+        let joined = single_precision_issues(&apart, &SideRule::default())
             .into_iter()
             .map(|i| (i.kind, i.message.split(" are ").next().map(str::to_owned)))
             .collect::<Vec<_>>();
@@ -929,8 +842,11 @@ mod tests {
                 [1, 2, 3],
             ],
         );
-        assert_eq!(mesh_issues(&split, None), vec![]);
-        assert_eq!(single_precision_issues(&split, None), vec![]);
+        assert_eq!(mesh_issues(&split, split.issues()), vec![]);
+        assert_eq!(
+            single_precision_issues(&split, &SideRule::default()),
+            vec![]
+        );
         let written = crate::Mesh {
             points: split.positions.clone(),
             triangles: split.triangles.iter().map(|t| t.vertices).collect(),
@@ -974,8 +890,8 @@ mod tests {
                 [5, 7, 6],
             ],
         );
-        assert_eq!(mesh_issues(&shells, None), vec![]);
-        let joined = single_precision_issues(&shells, None)
+        assert_eq!(mesh_issues(&shells, shells.issues()), vec![]);
+        let joined = single_precision_issues(&shells, &SideRule::default())
             .into_iter()
             .map(|i| (i.kind, i.message, i.position))
             .collect::<Vec<_>>();
@@ -1018,7 +934,7 @@ mod tests {
                 [1, 2, 5],
             ],
         );
-        assert_eq!(mesh_issues(&folded, None), vec![]);
+        assert_eq!(mesh_issues(&folded, folded.issues()), vec![]);
         let one = one_in_f32(&folded.positions);
         let single = Mesh {
             positions: folded.positions.clone(),
@@ -1027,7 +943,7 @@ mod tests {
                 .collect(),
         };
         let sides = single
-            .issues(true)
+            .issues()
             .into_iter()
             .map(|i| match i {
                 golf_core::mesh::MeshIssue::Side { side, .. } => Some(side),
@@ -1038,7 +954,7 @@ mod tests {
             sides,
             vec![Some([0, 3]), Some([1, 3]), Some([2, 3]), Some([3, 4])]
         );
-        let reported = single_precision_issues(&folded, None)
+        let reported = single_precision_issues(&folded, &SideRule::default())
             .into_iter()
             .map(|i| (i.kind, i.message, i.position))
             .collect::<Vec<_>>();
@@ -1062,5 +978,183 @@ mod tests {
             Point3::new(1e-50, -1e-50, 1.),
         ];
         assert_eq!(one_in_f32(&points), vec![0, 0, 0]);
+    }
+
+    #[test]
+    fn a_sheet_s_free_edges_are_not_issues_and_the_sides_of_a_hole_away_from_them_are() {
+        // A closed cube, and beside it a box of five faces, whose free edges are one loop.
+        let cube = crate::Part::cuboid(2., 2., 2., None).expect("a box of positive sizes");
+        let far = crate::Location::translation(5., 0., 0.).expect("finite translation");
+        let box_ = crate::Part::cuboid(2., 2., 2., Some(&far)).expect("a box of positive sizes");
+        let open = crate::ModellingSheet::from_faces(&box_, &box_.faces()[..5])
+            .expect("the faces make a sheet");
+        let part = crate::Part::gathered_made("gather", vec![cube, open])
+            .expect("the parts gather into one");
+        let tolerance = golf_core::mesh::Tolerance {
+            max_length: 0.3,
+            ..golf_core::mesh::Tolerance::new(0.01, 0.)
+        };
+        let owners = part.part().owners().map(|owner| {
+            golf_core::mesh::mesh(
+                part.part(),
+                owner,
+                &tolerance,
+                golf_core::mesh::UvSource::Pcurve,
+            )
+        });
+        let meshed = golf_core::mesh::join_owners(owners, &tolerance).expect("the part meshes");
+        assert_eq!(mesh_issues(&meshed.mesh, meshed.issues.clone()), vec![]);
+        // The cube is closed, so the mesh's open sides are the sheet's free edges.
+        let free = meshed.mesh.open_edges();
+        assert!(!free.is_empty());
+        let on_free = |v: u32| free.iter().any(|side| side.contains(&v));
+        // A triangle of the sheet with no corner on a free edge is taken out.
+        let sheet = part
+            .part()
+            .sheets()
+            .map(|(_, sheet)| sheet.shell)
+            .collect::<Vec<_>>();
+        let [shell] = sheet.as_slice() else {
+            panic!("the part has one sheet");
+        };
+        let faces = part
+            .part()
+            .shell_record(*shell)
+            .expect("the sheet's shell")
+            .face_keys()
+            .collect::<HashSet<_>>();
+        let mut holed = meshed.mesh.clone();
+        let taken = holed
+            .triangles
+            .iter()
+            .position(|t| faces.contains(&t.face) && !t.vertices.iter().any(|&v| on_free(v)))
+            .expect("the sheet has a triangle away from its free edges");
+        let [a, b, c] = holed.triangles.remove(taken).vertices;
+        let middle = |p: u32, q: u32| {
+            (meshed.mesh.positions[p as usize] + meshed.mesh.positions[q as usize]) / 2.
+        };
+        let key = |p: &Point3| p.to_array().map(f64::to_bits);
+        let mut expected = [middle(a, b), middle(b, c), middle(c, a)];
+        expected.sort_by_key(key);
+        let issues = mesh_issues(&holed, meshed.rule.issues(&holed));
+        assert!(issues.iter().all(|i| i.kind == MeshIssueKind::Side));
+        let mut found = issues
+            .iter()
+            .map(|i| i.position.expect("a side has a position"))
+            .collect::<Vec<_>>();
+        found.sort_by_key(key);
+        assert_eq!(found, expected);
+    }
+
+    #[test]
+    fn a_sheet_s_own_mesh_lists_no_free_edge_and_a_side_across_it_with_both_ends_on_one() {
+        // A box of five faces as a sheet: its display mesh is open along its free edges, and those
+        // are no issue.
+        let box_ = crate::Part::cuboid(2., 2., 2., None).expect("a box of positive sizes");
+        let open = crate::ModellingSheet::from_faces(&box_, &box_.faces()[..5])
+            .expect("the faces make a sheet");
+        let (sheet, _) = open.part().sheets().next().expect("the part has a sheet");
+        let shown = open
+            .display_body_mesh(sheet, 0.01, 15.)
+            .expect("the sheet meshes");
+        assert!(!shown.open_edges.is_empty());
+        assert_eq!(shown.issues, vec![]);
+        // A square of one mesh face, whose rim is one closed edge, with one of its two triangles
+        // taken out: the diagonal has both ends on that edge, and is an issue.
+        let facets = golf_facets::FacetBody::new(
+            vec![
+                Point3::new(0., 0., 0.),
+                Point3::new(1., 0., 0.),
+                Point3::new(1., 1., 0.),
+                Point3::new(0., 1., 0.),
+            ],
+            vec![[0, 1, 2], [0, 2, 3]],
+        )
+        .expect("the indices are in range");
+        let square = golf_core::part::from_facets(&facets, core::f64::consts::PI)
+            .expect("the square converts");
+        let (sheet, _) = square.sheets().next().expect("the square is a sheet");
+        let meshed = golf_core::mesh::mesh(
+            &square,
+            sheet,
+            &golf_core::mesh::Tolerance::new(0.01, 0.5),
+            golf_core::mesh::UvSource::Pcurve,
+        )
+        .expect("the square meshes");
+        assert_eq!(meshed.issues, vec![]);
+        let mut halved = meshed.mesh.clone();
+        let [a, b, c] = halved.triangles.remove(0).vertices;
+        let diagonal = [[a, b], [b, c], [c, a]]
+            .into_iter()
+            .find(|side| !meshed.mesh.open_edges().contains(side))
+            .expect("one side of the triangle is inside the square");
+        let described = mesh_issues(&halved, meshed.rule.issues(&halved));
+        let middle =
+            (halved.positions[diagonal[0] as usize] + halved.positions[diagonal[1] as usize]) / 2.;
+        assert_eq!(
+            described
+                .iter()
+                .map(|i| (i.kind, i.position))
+                .collect::<Vec<_>>(),
+            vec![(MeshIssueKind::Side, Some(middle))]
+        );
+    }
+
+    #[test]
+    fn a_joined_owner_s_collapsed_triangle_is_described_at_its_place_in_the_joined_mesh() {
+        // The first owner has five points and two triangles; the second's only triangle has its
+        // corners on one line.
+        let first = golf_core::mesh::BodyMesh {
+            mesh: of_one_face(
+                &[
+                    [0., 0., 0.],
+                    [1., 0., 0.],
+                    [0., 1., 0.],
+                    [1., 1., 0.],
+                    [5., 5., 5.],
+                ],
+                &[[0, 1, 2], [1, 3, 2]],
+            ),
+            ..empty_result()
+        };
+        let second_face: FaceKey = key(7);
+        let mut line = of_one_face(&[[0., 0., 2.], [1., 0., 2.], [2., 0., 2.]], &[[0, 1, 2]]);
+        line.triangles[0].face = second_face;
+        let collapsed = golf_core::mesh::MeshIssue::Collapsed { triangle: 0 };
+        let second = golf_core::mesh::BodyMesh {
+            mesh: line,
+            issues: vec![collapsed],
+            ..empty_result()
+        };
+        let tolerance = golf_core::mesh::Tolerance::new(0.1, 0.5);
+        let joined = golf_core::mesh::join_owners([Ok(first), Ok(second)], &tolerance)
+            .expect("the owners join");
+        let described = mesh_issues(&joined.mesh, joined.issues);
+        assert_eq!(
+            described,
+            vec![MeshIssue {
+                kind: MeshIssueKind::Collapsed,
+                message: "the corners of triangle 2 lie on one line".to_owned(),
+                position: Some(Point3::new(1., 0., 2.)),
+                faces: vec![EntityId::from(second_face)],
+                edges: Vec::new(),
+            }]
+        );
+    }
+
+    /// A result with no mesh, nothing failed and no issue.
+    fn empty_result() -> golf_core::mesh::BodyMesh {
+        golf_core::mesh::BodyMesh {
+            owner: golf_core::part::Owner::Body(key(1)),
+            mesh: Mesh::default(),
+            deviation: None,
+            over_tolerance: Vec::new(),
+            record: golf_spaces::Record::default(),
+            made: 0,
+            failed: Vec::new(),
+            not_joined: Vec::new(),
+            issues: Vec::new(),
+            rule: SideRule::default(),
+        }
     }
 }

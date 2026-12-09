@@ -1522,15 +1522,13 @@ fn meshed(part: &Part) -> MeshedBody {
 /// on it.
 fn meshed_without(part: &Part, face: FaceKey) -> MeshedBody {
     let tolerance = MeshTolerance::new(CHORD, 0.5);
-    let mut made = golf_core::body_mesh::mesh_partial(
-        part,
-        &tolerance,
-        golf_core::body_mesh::UvSource::Pcurve,
-    )
-    .expect("the mesh");
+    let owners = part.owners().map(|owner| {
+        golf_core::mesh::mesh(part, owner, &tolerance, golf_core::mesh::UvSource::Pcurve)
+    });
+    let mut made = golf_core::mesh::join_owners(owners, &tolerance).expect("the mesh");
     made.mesh.triangles.retain(|t| t.face != face);
     made.failed
-        .push((face, golf_core::mesh::MeshError::Omitted { face }.into()));
+        .push((face, golf_core::mesh::MeshError::Omitted { face }));
     MeshedBody::from_mesh(part, made, &tolerance).expect("a positive chord")
 }
 

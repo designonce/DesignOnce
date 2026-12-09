@@ -7,7 +7,6 @@ mod common;
 
 use core::f64::consts::FRAC_PI_2;
 
-use golf_core::body_mesh::UvSource;
 use golf_core::geometry::Curve;
 use golf_core::geometry::Surface;
 use golf_core::mesh::Tolerance;
@@ -153,8 +152,8 @@ fn check_capped_blend(mut round: Part, caps: usize, cap_radius: f64, topology: (
             .iter()
             .all(|(_, source)| source.part == part.key())
     );
-    let mesh = golf_core::body_mesh::mesh(&round, &Tolerance::new(0.05, 0.3), UvSource::Pcurve)
-        .expect("the rounded part meshes");
+    let mesh =
+        common::whole_mesh(&round, &Tolerance::new(0.05, 0.3)).expect("the rounded part meshes");
     assert_eq!(mesh.mesh.open_edges(), Vec::<[u32; 2]>::new());
 }
 

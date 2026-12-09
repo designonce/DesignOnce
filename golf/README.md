@@ -38,10 +38,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 | `golf::bvh`           | `golf_bvh`             | a bounding volume hierarchy over boxes                                  |
 | `golf::nurbs`         | `golf_core::nurbs`     | NURBS curves and surfaces, with projection                              |
 | `golf::facets`        | `golf_facets`          | mesh bodies, their measures and Booleans                                |
-| `golf::mesh`          | `golf_core::mesh`      | meshes of any boundary representation, read through traits              |
+| `golf::mesh`          | `golf_core::mesh`      | meshes of `golf::part` parts, read through a `MeshScope`                |
 | `golf::geometry`      | `golf_core::geometry`  | curves, surfaces, pcurves and face domains                              |
 | `golf::part`          | `golf_core::part`      | the boundary representation store, edits and assemblies                 |
-| `golf::body_mesh`     | `golf_core::body_mesh` | meshes of `golf::part` parts                                            |
 | `golf::sketch`        | `golf_sketch`          | sketches: curves joined into wires and regions, and their constraints   |
 | `golf::surfacing`     | `golf_surfacing`       | lofts, the frames of sweeps and the geometry of blends                  |
 | `golf::intersect`     | `golf_core::intersect` | intersections of curves, surfaces and faces                             |

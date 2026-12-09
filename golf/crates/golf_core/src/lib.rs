@@ -13,8 +13,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 //!   placement in a part, pcurves, face domains and queries that read a part.
 //! - [`nurbs`]: NURBS curves and surfaces, with projection.
 //! - [`intersect`]: where curves, surfaces and faces meet.
-//! - [`mesh`]: triangle meshes of any boundary representation, read through traits.
-//! - [`body_mesh`]: meshes of a part's bodies.
+//! - [`mesh`]: triangle meshes of a part's bodies, sheets and wireframes.
 //!
 //! Lengths are in millimetres and angles in radians. A curve's parameter is an
 //! [`Umm`](crate::geometry::Umm) and a surface's an [`UVmm`](crate::geometry::UVmm): one unit of each is about a
@@ -23,7 +22,6 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
-pub mod body_mesh;
 pub mod geometry;
 pub mod intersect;
 pub mod mesh;

@@ -1,10 +1,16 @@
 /* Copyright (C) 2026 Admix Pty. Ltd.
 SPDX-License-Identifier: MIT OR Apache-2.0 */
 
+use golf_spaces::Error;
+use golf_spaces::RecordEventIndex;
+use golf_spaces::RecordEventTable;
+use golf_spaces::Toleranced;
 use serde::Deserialize;
 use serde::Serialize;
 
 use super::*;
+use crate::mesh::Tolerance;
+use crate::part::OperationError;
 
 /// A part's cached values (bounds, face domains and meshes) in a form that can be saved, from
 /// [`Part::snapshot_caches`](crate::part::Part::snapshot_caches) and given back to
@@ -16,6 +22,42 @@ pub struct PartCacheSnapshot {
     trees: Vec<(ShellMembers, Arc<Bvh<Vector3>>)>,
     edges: Vec<EdgeRow>,
     faces: Vec<FaceRow>,
+    edge_plans: Vec<([u32; 2], [Option<SavedEdgePlan>; 2])>,
+    face_meshes: Vec<([u32; 2], Kept<KeptFaceMesh>)>,
+}
+
+/// An edge plan, with its record's events saved as indexes into the snapshot's event table.
+#[derive(Debug, Serialize, Deserialize)]
+struct SavedEdgePlan {
+    tolerance: Tolerance,
+    range: (f64, f64),
+    points: Vec<f64>,
+    error: Error,
+    events: Vec<usize>,
+}
+
+impl SavedEdgePlan {
+    fn capture(plan: &EdgePlan, events: &mut RecordEventIndex) -> Self {
+        Self {
+            tolerance: plan.tolerance,
+            range: plan.range,
+            points: plan.params.value.clone(),
+            error: plan.params.error,
+            events: events.capture(&plan.params.record),
+        }
+    }
+
+    fn restore(self, events: &RecordEventTable) -> Result<EdgePlan, OperationError> {
+        Ok(EdgePlan {
+            tolerance: self.tolerance,
+            range: self.range,
+            params: Toleranced {
+                value: self.points,
+                error: self.error,
+                record: events.restore(&self.events)?,
+            },
+        })
+    }
 }
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -88,24 +130,23 @@ impl PartCacheSnapshot {
         cache: Option<&CacheOwner>,
         bounds: &PartBounds,
         part: &crate::part::Part,
-        mut mesh: impl FnMut(
-            crate::geometry::Entity,
-            crate::part::MeshValue,
-        ) -> Result<(), crate::part::OperationError>,
-    ) -> Result<Self, crate::part::OperationError> {
+        events: &mut RecordEventIndex,
+    ) -> Result<Self, OperationError> {
+        let mut edge_plans = Vec::new();
+        let mut face_meshes = Vec::new();
         if let Some(cache) = cache {
-            let edges = cache
-                .edges
-                .iter()
-                .map(|(key, row)| (crate::geometry::Entity::Edge(key), &row.parameters));
-            let faces = cache
-                .faces
-                .iter()
-                .map(|(key, row)| (crate::geometry::Entity::Face(key), &row.mesh));
-            for (entity, cell) in edges.chain(faces) {
-                let value = cell.0.read().map_err(|_| ContextError::Poisoned)?.clone();
-                if let Some(value) = value {
-                    mesh(entity, value)?;
+            for (k, row) in cache.edges.iter() {
+                let plans = row.plans.read()?;
+                if !plans.is_empty() {
+                    let saved = [&plans.base, &plans.refined]
+                        .map(|plan| plan.as_deref().map(|p| SavedEdgePlan::capture(p, events)));
+                    edge_plans.push((key(k), saved));
+                }
+            }
+            for (k, row) in cache.faces.iter() {
+                let meshes = row.meshes.read()?;
+                if !meshes.is_empty() {
+                    face_meshes.push((key(k), meshes));
                 }
             }
         }
@@ -162,6 +203,8 @@ impl PartCacheSnapshot {
             edges,
             faces,
             trees,
+            edge_plans,
+            face_meshes,
         })
     }
 
@@ -169,7 +212,8 @@ impl PartCacheSnapshot {
         self,
         cache: &mut CacheOwner,
         part: &crate::part::Part,
-    ) -> Result<PartBounds, ContextError> {
+        events: &RecordEventTable,
+    ) -> Result<PartBounds, OperationError> {
         for EdgeRow { key: k, bounds } in self.edges {
             let e = cache
                 .edges
@@ -207,6 +251,25 @@ impl PartCacheSnapshot {
                         .collect::<Result<Vec<_>, _>>()?,
                 ));
             }
+        }
+        for (k, saved) in self.edge_plans {
+            let [base, refined] =
+                saved.map(|plan| plan.map(|p| p.restore(events).map(Arc::new)).transpose());
+            let row = cache
+                .edges
+                .get_mut(read_key(k)?)
+                .ok_or(ContextError::Failed)?;
+            row.plans = MeshCell::from(Kept {
+                base: base?,
+                refined: refined?,
+            });
+        }
+        for (k, meshes) in self.face_meshes {
+            let row = cache
+                .faces
+                .get_mut(read_key(k)?)
+                .ok_or(ContextError::Failed)?;
+            row.meshes = MeshCell::from(meshes);
         }
         if !self.trees.is_empty() {
             // A restored shell can have a new key. BVH items index its ordered faces.

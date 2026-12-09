@@ -860,3 +860,201 @@ fn a_fillet_between_a_swept_torus_face_and_a_floor_maps_the_faces_trim_curves()
     }
     Ok(())
 }
+
+/// The records of a core part a test builds, with its vertices and straight edges each made once.
+struct Records<'o> {
+    batch: golf_core::part::Batch<'o>,
+    vertices: Vec<(Point3, golf_core::part::BatchRef<golf_core::part::Vertex>)>,
+    edges: Vec<([usize; 2], golf_core::part::BatchRef<golf_core::part::Edge>)>,
+}
+
+impl Records<'_> {
+    fn vertex(&mut self, p: Point3) -> Result<usize, golf_core::part::OperationError> {
+        if let Some(i) = self.vertices.iter().position(|&(q, _)| q == p) {
+            return Ok(i);
+        }
+        let v = self.batch.add_vertex(p, golf_core::part::BASE_TOLERANCE)?;
+        self.vertices.push((p, v));
+        Ok(self.vertices.len() - 1)
+    }
+
+    /// A face on `surface`, or on the plane through its first three corners, bounded by straight
+    /// edges round `corners`.
+    fn face(
+        &mut self,
+        surface: Option<golf_core::geometry::Surface>,
+        corners: &[Point3],
+    ) -> Result<golf_core::part::BatchRef<golf_core::part::Face>, Box<dyn std::error::Error>> {
+        let indices = corners
+            .iter()
+            .map(|&p| self.vertex(p))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut coedges = Vec::new();
+        for k in 0..indices.len() {
+            let (a, b) = (indices[k], indices[(k + 1) % indices.len()]);
+            let found = self.edges.iter().find_map(|&(ends, e)| match ends {
+                ends if ends == [b, a] => Some((e, true)),
+                ends if ends == [a, b] => Some((e, false)),
+                _ => None,
+            });
+            let (edge, reversed) = match found {
+                Some(found) => found,
+                None => {
+                    let (start, end) = (self.vertices[a].0, self.vertices[b].0);
+                    let (line, isometry) = golf_core::geometry::Line::between(&start, &end)?;
+                    let curve = golf_core::geometry::SpaceCurve::free(
+                        golf_core::geometry::Curve::Line(line),
+                        golf_spaces::Rigid::new(isometry)?,
+                    );
+                    let e = self.batch.add_placed_edge(
+                        &curve,
+                        (
+                            golf_core::geometry::Umm(0.),
+                            golf_core::geometry::Umm((end - start).length()),
+                        ),
+                        [self.vertices[a].1, self.vertices[b].1],
+                        golf_core::part::BASE_TOLERANCE,
+                    )?;
+                    self.edges.push(([a, b], e));
+                    (e, false)
+                }
+            };
+            coedges.push(golf_core::part::Coedge::new(edge, reversed));
+        }
+        let surface = match surface {
+            Some(surface) => {
+                golf_core::geometry::Placed::new(surface, golf_spaces::Rigid::IDENTITY)
+            }
+            None => {
+                let [a, b, c] = [0, 1, 2].map(|i| corners[i]);
+                let (plane, isometry) =
+                    golf_core::geometry::Plane::about(a, (b - a).cross(c - a), b - a)?;
+                golf_core::geometry::Placed::new(
+                    golf_core::geometry::Surface::Plane(plane),
+                    golf_spaces::Rigid::new(isometry)?,
+                )
+            }
+        };
+        Ok(self.batch.add_placed_face(
+            &std::sync::Arc::new(surface),
+            true,
+            vec![coedges],
+            golf_core::part::BASE_TOLERANCE,
+        )?)
+    }
+
+    /// The faces made into a body, or a sheet where `sheet`.
+    fn own(
+        &mut self,
+        faces: Vec<golf_core::part::BatchRef<golf_core::part::Face>>,
+        sheet: bool,
+    ) -> Result<(), golf_core::part::OperationError> {
+        let shell = self.batch.add_shell(faces)?;
+        match sheet {
+            true => self.batch.add_sheet(shell, None).map(|_| ()),
+            false => self.batch.add_body(shell, Vec::new(), None).map(|_| ()),
+        }
+    }
+}
+
+/// The modelling part of the core part whose records `add` adds.
+fn built(
+    add: impl FnOnce(&mut Records<'_>) -> Result<(), Box<dyn std::error::Error>>,
+) -> Result<Part, Box<dyn std::error::Error>> {
+    let mut operation = golf_core::part::Operation::construction()?;
+    {
+        let mut records = Records {
+            batch: operation.batch()?,
+            vertices: Vec::new(),
+            edges: Vec::new(),
+        };
+        add(&mut records)?;
+        records.batch.materialize()?;
+    }
+    Ok(Part::from_part(operation.commit()?.0)?)
+}
+
+/// The positions of the mesh's issues, which must all be sides, sorted.
+fn sides(mesh: &golf_modelling_api::Mesh) -> Vec<Point3> {
+    assert!(
+        mesh.issues
+            .iter()
+            .all(|i| i.kind == golf_modelling_api::MeshIssueKind::Side),
+        "{:?}",
+        mesh.issues
+    );
+    let mut found = mesh
+        .issues
+        .iter()
+        .map(|i| i.position.expect("a side has a position"))
+        .collect::<Vec<_>>();
+    found.sort_by_key(|p| p.to_array().map(f64::to_bits));
+    found
+}
+
+#[test]
+fn an_open_body_s_mesh_lists_its_boundary_sides() -> Result<(), Box<dyn std::error::Error>> {
+    let at = |x: f64, y: f64| Point3::new(x, y, 0.);
+    let corners = [at(0., 0.), at(1., 0.), at(1., 1.), at(0., 1.)];
+    let part = built(|r| {
+        let face = r.face(None, &corners)?;
+        Ok(r.own(vec![face], false)?)
+    })?;
+    let mut expected = (0..4)
+        .map(|k| (corners[k] + corners[(k + 1) % 4]) / 2.)
+        .collect::<Vec<_>>();
+    expected.sort_by_key(|p| p.to_array().map(f64::to_bits));
+    assert_eq!(sides(&part.mesh(0.01, 15.)?), expected);
+    Ok(())
+}
+
+#[test]
+fn a_part_s_mesh_lists_the_hole_in_a_sheet_and_not_its_free_edges()
+-> Result<(), Box<dyn std::error::Error>> {
+    // A closed unit cube, and at x = 5 a sheet of two unit squares side by side: a mesh face whose
+    // patch is its square round an inner triangle that the patch lacks, and a plane face.
+    let at = |x: f64, y: f64| Point3::new(5. + x, y, 0.);
+    let inner = [at(0.3, 0.3), at(0.7, 0.3), at(0.5, 0.7)];
+    let part = built(|r| {
+        let corner = |i: usize| Point3::new((i & 1) as f64, ((i >> 1) & 1) as f64, (i >> 2) as f64);
+        let cube = [
+            [0, 2, 3, 1],
+            [4, 5, 7, 6],
+            [0, 1, 5, 4],
+            [2, 6, 7, 3],
+            [0, 4, 6, 2],
+            [1, 3, 7, 5],
+        ]
+        .iter()
+        .map(|face| r.face(None, &face.map(corner)))
+        .collect::<Result<Vec<_>, _>>()?;
+        r.own(cube, false)?;
+        let square = [at(0., 0.), at(1., 0.), at(1., 1.), at(0., 1.)];
+        let patch = golf_facets::FacetBody::new(
+            square.iter().chain(&inner).copied().collect(),
+            vec![
+                [0, 1, 5],
+                [0, 5, 4],
+                [1, 2, 6],
+                [1, 6, 5],
+                [2, 3, 6],
+                [3, 4, 6],
+                [3, 0, 4],
+            ],
+        )?;
+        let mesh = golf_core::geometry::Surface::Mesh(std::sync::Arc::new(
+            golf_core::geometry::MeshPatch::new(patch),
+        ));
+        let sheet = vec![
+            r.face(Some(mesh), &square)?,
+            r.face(None, &[at(1., 0.), at(2., 0.), at(2., 1.), at(1., 1.)])?,
+        ];
+        Ok(r.own(sheet, true)?)
+    })?;
+    let mut expected = (0..3)
+        .map(|k| (inner[k] + inner[(k + 1) % 3]) / 2.)
+        .collect::<Vec<_>>();
+    expected.sort_by_key(|p| p.to_array().map(f64::to_bits));
+    assert_eq!(sides(&part.mesh(0.01, 15.)?), expected);
+    Ok(())
+}

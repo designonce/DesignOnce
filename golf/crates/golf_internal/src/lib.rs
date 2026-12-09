@@ -11,7 +11,6 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 
 pub use golf_bvh as bvh;
 pub use golf_clearance as clearance;
-pub use golf_core::body_mesh;
 pub use golf_core::geometry;
 pub use golf_core::intersect;
 pub use golf_core::mesh;

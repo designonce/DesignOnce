@@ -1314,23 +1314,16 @@ pub(crate) fn copy_records(
     base_colour: Option<golf_core::part::Colour>,
     origins: &mut Vec<(BatchEntity, SourceEntity)>,
 ) -> Result<(), OpError> {
-    let mut surface_keys = std::collections::BTreeSet::new();
-    let mut curve_keys = std::collections::BTreeSet::new();
-    if let Some(key) = body {
-        for shell in part.owner_shells(key)? {
-            let shell = part.shell_record(shell)?;
-            for edge in shell.edge_keys() {
-                let curve = part.edge_record(edge)?.curve_key();
-                if curve_keys.insert(curve) {
-                    surface_keys.extend(part.curve(curve)?.supporting_surface());
-                }
-            }
-            surface_keys.extend(shell.face_handles().iter().map(|face| face.surface_key()));
-        }
-    } else {
-        surface_keys.extend(part.surfaces().map(|(key, _)| key));
-        curve_keys.extend(part.curves().map(|(key, _)| key));
-    }
+    let golf_core::part::Supports {
+        curves: curve_keys,
+        surfaces: surface_keys,
+    } = match body {
+        Some(key) => part.supports(&part.owner_members(key)?)?,
+        None => golf_core::part::Supports {
+            curves: part.curves().map(|(key, _)| key).collect(),
+            surfaces: part.surfaces().map(|(key, _)| key).collect(),
+        },
+    };
     let mut surfaces = HashMap::new();
     for key in surface_keys {
         let shape = part.surface_handle(key)?;
@@ -1400,7 +1393,6 @@ fn copy_body(
     origins: &mut Vec<(BatchEntity, SourceEntity)>,
     supports: &CopiedSupports,
 ) -> Result<(), OpError> {
-    use std::collections::BTreeSet;
     let owner = body.or_else(|| part.owners().next());
     let placement = owner
         .map(|key| part.owner_placement(key))
@@ -1421,22 +1413,13 @@ fn copy_body(
     };
     let frame = owner.map(|_| batch.reserve_body(frame)).transpose()?;
     let local_placement = |pose| placing.placement(pose)?.translated(offset);
-    let mut vertices_used = BTreeSet::new();
-    let mut edges_used = BTreeSet::new();
-    let mut faces_used = BTreeSet::new();
-    let mut shells_used = BTreeSet::new();
-    if let Some(body) = body {
-        for shell in part.owner_shells(body)? {
-            shells_used.insert(shell);
-            let shell = part.shell_record(shell)?;
-            vertices_used.extend(shell.vertex_keys());
-            edges_used.extend(shell.edge_keys());
-            faces_used.extend(shell.face_keys());
-        }
-    }
+    let used = body
+        .map(|body| part.owner_members(body))
+        .transpose()?
+        .unwrap_or_default();
     let mut vertices = HashMap::new();
     let keys = match body {
-        Some(_) => vertices_used.into_iter().collect::<Vec<_>>(),
+        Some(_) => used.vertices.iter().copied().collect::<Vec<_>>(),
         None => part.vertices().map(|(key, _)| key).collect(),
     };
     for key in keys {
@@ -1449,7 +1432,7 @@ fn copy_body(
     }
     let mut edges = HashMap::new();
     let keys = match body {
-        Some(_) => edges_used.into_iter().collect::<Vec<_>>(),
+        Some(_) => used.edges.iter().copied().collect::<Vec<_>>(),
         None => part.edges().map(|(key, _)| key).collect(),
     };
     for key in keys {
@@ -1468,7 +1451,7 @@ fn copy_body(
     }
     let mut faces = HashMap::new();
     let keys = match body {
-        Some(_) => faces_used.into_iter().collect::<Vec<_>>(),
+        Some(_) => used.faces.iter().copied().collect::<Vec<_>>(),
         None => part.faces().map(|(key, _)| key).collect(),
     };
     for key in keys {
@@ -1526,7 +1509,7 @@ fn copy_body(
     }
     let mut shells = HashMap::new();
     let keys = match body {
-        Some(_) => shells_used.into_iter().collect::<Vec<_>>(),
+        Some(_) => used.shells.iter().copied().collect::<Vec<_>>(),
         None => part.shells().map(|(key, _)| key).collect(),
     };
     for key in keys {

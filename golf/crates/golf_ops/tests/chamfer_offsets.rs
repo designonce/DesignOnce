@@ -268,12 +268,8 @@ fn offsets_round_an_aslant_rim_keep_their_distances_from_both_faces() {
     .expect("the rim bevels");
     assert_eq!(bevel.validate(), Vec::<Issue>::new());
     assert_eq!((bevel.faces().count(), bevel.edges().count()), (4, 3));
-    let mesh = golf_core::body_mesh::mesh(
-        &bevel,
-        &golf_core::mesh::Tolerance::new(0.05, 0.3),
-        golf_core::body_mesh::UvSource::Pcurve,
-    )
-    .expect("the part meshes");
+    let mesh = common::whole_mesh(&bevel, &golf_core::mesh::Tolerance::new(0.05, 0.3))
+        .expect("the part meshes");
     assert_eq!(mesh.mesh.open_edges(), Vec::<[u32; 2]>::new());
     // The new edges, each an ellipse: the one on the plane and the one on the cylinder.
     let samples = |e: EdgeKey| {

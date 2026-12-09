@@ -7,7 +7,6 @@ mod common;
 
 use core::f64::consts::PI;
 
-use golf_core::body_mesh::UvSource;
 use golf_core::geometry::Mirror;
 use golf_core::mesh::Tolerance;
 use golf_core::part::Issue;
@@ -249,8 +248,7 @@ fn a_mirrored_part_is_valid_and_its_volume_and_centre_are_the_parts_reflected() 
             "{name}"
         );
         let mesh =
-            golf_core::body_mesh::mesh(&mirrored, &Tolerance::new(0.05, 0.3), UvSource::Pcurve)
-                .expect("the part meshes");
+            common::whole_mesh(&mirrored, &Tolerance::new(0.05, 0.3)).expect("the part meshes");
         assert_eq!(mesh.mesh.open_edges(), Vec::<[u32; 2]>::new(), "{name}");
     }
 }

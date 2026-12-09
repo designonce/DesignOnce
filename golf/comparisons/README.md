@@ -57,6 +57,6 @@ twice the angle where it is at least eight chord tolerances. This kernel holds t
 everywhere, so the same request is a stricter limit here and gives more triangles. A torus of radii
 10 and 2 mm at a chord of 0.05 mm gives 7,702 triangles at 0.2 radians and 2,422 at 0.4, where a
 mesher with that allowance gave 1,858 at 0.2. `performance.py` measures the angles and the distance
-from the torus these meshes reach, and the `body_mesh` module's contract test
+from the torus these meshes reach, and the `mesh` module's contract test
 `a_torus_meets_the_angle_asked_for_on_every_triangle_and_side` holds them to the limits asked for.
 Compare counts only at the same effective limits.

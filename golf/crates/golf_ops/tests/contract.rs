@@ -7,8 +7,8 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 use core::f64::consts::FRAC_PI_2;
 use core::f64::consts::PI;
 
-use golf_core::body_mesh::UvSource;
 use golf_core::mesh::Tolerance;
+use golf_core::mesh::UvSource;
 use golf_core::part::Issue;
 use golf_core::part::Part;
 use golf_ops::Axis;
@@ -27,6 +27,31 @@ use golf_spaces::Isometry3;
 use golf_spaces::Point2;
 use golf_spaces::Point3;
 use golf_spaces::Vector2;
+
+/// The mesh of each owner of `part`, where each is whole, joined in the order of the owners; else
+/// the first error.
+fn whole_mesh(
+    part: &Part,
+    tolerance: &Tolerance,
+) -> Result<golf_core::mesh::PartMesh, golf_core::mesh::MeshError> {
+    let owners = part.owners().map(|owner| {
+        let meshed = golf_core::mesh::mesh(part, owner, tolerance, UvSource::Pcurve)?;
+        meshed.whole()?;
+        Ok(meshed)
+    });
+    golf_core::mesh::join_owners(owners, tolerance)
+}
+
+/// The mesh of the one owner of `part`, in its own frame, with its provenance, where it is whole.
+fn whole_with_provenance(
+    part: &Part,
+    tolerance: &Tolerance,
+) -> Result<(golf_core::mesh::BodyMesh, golf_core::mesh::Provenance), golf_core::mesh::MeshError> {
+    let owner = part.owners().next().expect("the part has an owner");
+    let (meshed, provenance) =
+        golf_core::mesh::mesh_local_with_provenance(part, owner, tolerance, UvSource::Pcurve)?;
+    meshed.whole().map(|()| (meshed, provenance))
+}
 
 /// How far the apex of a meshed cone may be from its closed form by rounding.
 const APEX_ROUNDING: f64 = 1e-12;
@@ -69,8 +94,7 @@ fn check(part: &Part, volume: f64, area: f64) {
         "the integrated volume is {}, not {volume}",
         mass.volume
     );
-    let mesh =
-        golf_core::body_mesh::mesh(part, &TOLERANCE, UvSource::Pcurve).expect("the part meshes");
+    let mesh = whole_mesh(part, &TOLERANCE).expect("the part meshes");
     assert_eq!(mesh.mesh.open_edges(), Vec::<[u32; 2]>::new());
     let off = (mesh.mesh.signed_volume() - volume).abs();
     assert!(off <= TOLERANCE.chord * area, "the volume is off by {off}");
@@ -981,8 +1005,7 @@ fn a_rectangular_frenet_sweep_preserves_roll_on_a_subrange_of_a_helix() {
         // A reversed wire is turned back to run anticlockwise, and still starts at the same corner.
         assert!((actual - expected).length() <= PCURVE_ON_EDGE * span);
     }
-    let meshed = golf_core::body_mesh::mesh(&part, &TOLERANCE, UvSource::Pcurve)
-        .expect("curved sweep side faces mesh");
+    let meshed = whole_mesh(&part, &TOLERANCE).expect("curved sweep side faces mesh");
     assert_eq!(meshed.mesh.open_edges(), Vec::<[u32; 2]>::new());
     let area = part
         .faces()
@@ -1140,8 +1163,7 @@ fn a_framed_sweeps_sides_that_stay_in_one_plane_are_planes() {
         .map(|(_, f)| matches!(*f.surface_local().as_geometry(), Surface::Plane(_)))
         .collect::<Vec<_>>();
     assert_eq!(kinds, [false, true, false, true, true, true]);
-    let mesh =
-        golf_core::body_mesh::mesh(&part, &TOLERANCE, UvSource::Pcurve).expect("the bar meshes");
+    let mesh = whole_mesh(&part, &TOLERANCE).expect("the bar meshes");
     assert_eq!(mesh.mesh.open_edges(), Vec::<[u32; 2]>::new());
     let mass = part.mass_properties().expect("finite domains");
     assert!(
@@ -1193,9 +1215,7 @@ fn a_framed_sweeps_side_is_a_plane_only_where_an_axis_of_its_frame_stays_the_sam
 fn a_cone_with_an_apex_reports_its_dropped_triangles_and_a_cylinder_none() {
     let (r, h) = (2., 3.);
     let (part, _) = cone(r, 0., h).expect("the sizes are valid");
-    let (meshed, provenance) =
-        golf_core::body_mesh::mesh_with_provenance(&part, &TOLERANCE, UvSource::Pcurve)
-            .expect("the cone meshes");
+    let (meshed, provenance) = whole_with_provenance(&part, &TOLERANCE).expect("the cone meshes");
     assert!(!provenance.dropped.is_empty());
     for d in &provenance.dropped {
         let [a, b, c] = d.vertices;
@@ -1211,9 +1231,7 @@ fn a_cone_with_an_apex_reports_its_dropped_triangles_and_a_cylinder_none() {
         assert!(area > 0.);
     }
     let (part, _) = cylinder(r, h).expect("the sizes are valid");
-    let (_, provenance) =
-        golf_core::body_mesh::mesh_with_provenance(&part, &TOLERANCE, UvSource::Pcurve)
-            .expect("the cylinder meshes");
+    let (_, provenance) = whole_with_provenance(&part, &TOLERANCE).expect("the cylinder meshes");
     assert!(provenance.dropped.is_empty());
 }
 

@@ -1,5 +1,5 @@
 # golf_core::mesh
 
-Triangle meshes of any boundary representation, read through traits. It uses no other module of
-`golf_core`: a body is given as a `MeshSource`, its curves as `CurveMap` and its surfaces as
-`SurfaceMap`.
+Triangle meshes of a part's bodies, sheets and wireframes: the mesher reads a `part::Part` through a
+`MeshScope`, which holds the faces one request covers, each read once with its domain and the
+records the domain is bound to; its vertices and edges are read from the part.

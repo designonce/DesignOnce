@@ -189,10 +189,13 @@
   triangles form more than one fan, a collapsed or bad triangle, a point that is not finite; and,
   for a mesh closed by its indices, two points that are one in single precision, as STL and GLB
   files hold them, zero and minus zero being one, where the mesh with them joined, less the
-  triangles that become lines, is not a closed surface), each with the faces whose triangles it is
-  in and, but for a bad triangle or a point that is not finite, where it is. A side used once that
-  runs along an edge a sheet's faces use once, its ends at that edge's vertices or points on it, is
-  not an issue: it is the sheet's boundary. It is still in `open_edges`.
+  triangles that become lines, has an issue by the same rules), each with the faces whose triangles
+  it is in and, but for a bad triangle or a point that is not finite, where it is. The issues are
+  those the mesher lists for each body and sheet, by its kind: a body's mesh is expected closed, so
+  every side of it used once is an issue; a sheet's side used once is not an issue where its two
+  points are next to each other along one of the sheet's free edges (the edges its faces use once),
+  as it is the sheet's boundary, and is still in `open_edges`. A side used once across a sheet's
+  face is an issue, though both its ends are on one free edge.
 - `mesh` meshes what it can. A face that cannot be meshed has no triangles and is a `FaceNotMeshed`
   issue naming it and why; a point a face cannot take from the faces beside it is left out of it and
   is a `PointNotJoined` issue naming the face and the edge, at the point. These come first in

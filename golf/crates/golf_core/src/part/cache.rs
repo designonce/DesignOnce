@@ -24,6 +24,8 @@ use crate::geometry::Shell;
 use crate::geometry::ShellKey;
 use crate::geometry::VertexHandle;
 use crate::geometry::VertexKey;
+use crate::mesh::EdgePlan;
+use crate::mesh::KeptFaceMesh;
 use crate::part::checked::EdgeAffected;
 use crate::part::checked::FaceAffected;
 use crate::part::checked::ShellAffected;
@@ -39,19 +41,88 @@ pub(in crate::part) struct CacheOwner {
 #[derive(Debug, Default, Clone)]
 struct EdgeValues {
     bounds: OnceLock<Option<EdgeBounds>>,
-    parameters: MeshCell,
+    plans: MeshCell<EdgePlan>,
 }
 
 #[derive(Debug, Clone, Default)]
 struct FaceEntry {
     values: FaceValues,
-    mesh: MeshCell,
+    meshes: MeshCell<KeptFaceMesh>,
 }
 
-#[derive(Debug, Default)]
-struct MeshCell(RwLock<Option<MeshValue>>);
+/// The two completed results an entry keeps for one record generation: the one made at the
+/// owner's base tolerance, and one made at any other tolerance, which a later one replaces.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub struct Kept<T> {
+    /// The result made at the owner's base tolerance.
+    pub base: Option<Arc<T>>,
+    /// The result made at another tolerance.
+    pub refined: Option<Arc<T>>,
+}
 
-impl Clone for MeshCell {
+impl<T> Clone for Kept<T> {
+    fn clone(&self) -> Self {
+        Self {
+            base: self.base.clone(),
+            refined: self.refined.clone(),
+        }
+    }
+}
+
+impl<T> Default for Kept<T> {
+    fn default() -> Self {
+        Self {
+            base: None,
+            refined: None,
+        }
+    }
+}
+
+impl<T> Kept<T> {
+    /// The result for which `fits` holds, in either place.
+    pub fn find(&self, fits: impl Fn(&T) -> bool) -> Option<Arc<T>> {
+        [&self.base, &self.refined]
+            .into_iter()
+            .flatten()
+            .find(|kept| fits(kept))
+            .cloned()
+    }
+
+    /// Whether neither result is kept.
+    pub fn is_empty(&self) -> bool {
+        self.base.is_none() && self.refined.is_none()
+    }
+}
+
+/// Which of an entry's two results a request is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum KeptSlot {
+    Base,
+    Refined,
+}
+
+#[derive(Debug)]
+struct MeshCell<T>(RwLock<Kept<T>>);
+
+impl<T> Default for MeshCell<T> {
+    fn default() -> Self {
+        Self(RwLock::new(Kept::default()))
+    }
+}
+
+impl<T> MeshCell<T> {
+    fn read(&self) -> Result<Kept<T>, ContextError> {
+        Ok(self.0.read().map_err(|_| ContextError::Poisoned)?.clone())
+    }
+}
+
+impl<T> From<Kept<T>> for MeshCell<T> {
+    fn from(kept: Kept<T>) -> Self {
+        Self(RwLock::new(kept))
+    }
+}
+
+impl<T> Clone for MeshCell<T> {
     fn clone(&self) -> Self {
         Self(RwLock::new(
             self.0
@@ -59,6 +130,49 @@ impl Clone for MeshCell {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone(),
         ))
+    }
+}
+
+/// One edge's or face's kept results, read and written with the part's context checked.
+#[derive(Debug)]
+pub struct MeshEntry<'a, T> {
+    cell: &'a MeshCell<T>,
+    origin: &'a PartContext,
+}
+
+impl<T> MeshEntry<'_, T> {
+    /// Both results. `Aborted` for an ended edit, `Poisoned` for a poisoned lock.
+    pub fn kept(&self) -> Result<Kept<T>, ContextError> {
+        if !self.origin.is_valid() {
+            return Err(ContextError::Aborted);
+        }
+        self.cell.read()
+    }
+
+    /// The result kept for which `fits` holds, in either place. `Aborted` for an ended edit,
+    /// `Poisoned` for a poisoned lock.
+    pub fn find(&self, fits: impl Fn(&T) -> bool) -> Result<Option<Arc<T>>, ContextError> {
+        Ok(self.kept()?.find(fits))
+    }
+
+    /// Replaces the result in `slot` and leaves the other. The context is checked before the lock
+    /// is taken and again under it; the displaced result is dropped after the lock is released.
+    pub(crate) fn keep(&self, slot: KeptSlot, made: Arc<T>) -> Result<(), ContextError> {
+        if !self.origin.is_valid() {
+            return Err(ContextError::Aborted);
+        }
+        let mut kept = self.cell.0.write().map_err(|_| ContextError::Poisoned)?;
+        if !self.origin.is_valid() {
+            return Err(ContextError::Aborted);
+        }
+        let place = match slot {
+            KeptSlot::Base => &mut kept.base,
+            KeptSlot::Refined => &mut kept.refined,
+        };
+        let displaced = place.replace(made);
+        drop(kept);
+        drop(displaced);
+        Ok(())
     }
 }
 
@@ -123,7 +237,7 @@ impl CacheOwner {
                     if (affected.curve || affected.range || affected.tolerance)
                         && !source.same_parameter_inputs(record)
                     {
-                        entry.parameters = MeshCell::default();
+                        entry.plans = MeshCell::default();
                     }
                     entry
                 })
@@ -163,9 +277,9 @@ impl CacheOwner {
                 true => entry,
                 false => FaceEntry {
                     values: entry.values.for_replacement(affected.rigid_motion),
-                    mesh: match affected.rigid_motion {
+                    meshes: match affected.rigid_motion {
                         true => MeshCell::default(),
-                        false => entry.mesh,
+                        false => entry.meshes,
                     },
                 },
             })
@@ -189,25 +303,16 @@ impl CacheOwner {
         }
     }
 
-    pub(in crate::part) fn release_face_mesh(&mut self, key: FaceKey) {
+    pub(in crate::part) fn release_face_meshes(&mut self, key: FaceKey) {
         if let Some(entry) = self.faces.get_mut(key) {
-            entry.mesh = MeshCell::default();
+            entry.meshes = MeshCell::default();
         }
     }
 
-    pub(in crate::part) fn release_edge_parameters(&mut self, key: EdgeKey) {
+    pub(in crate::part) fn release_edge_plans(&mut self, key: EdgeKey) {
         if let Some(entry) = self.edges.get_mut(key) {
-            entry.parameters = MeshCell::default();
+            entry.plans = MeshCell::default();
         }
-    }
-
-    fn mesh_cell(&self, origin: &PartContext, slot: MeshSlot) -> Result<&MeshCell, ContextError> {
-        self.validate(origin)?;
-        match slot {
-            MeshSlot::Face(key) => self.faces.get(key).map(|entry| &entry.mesh),
-            MeshSlot::Edge(key) => self.edges.get(key).map(|entry| &entry.parameters),
-        }
-        .ok_or(ContextError::Failed)
     }
 }
 
@@ -250,144 +355,23 @@ impl CacheOwner {
             .map(|entry| &entry.bounds)
             .ok_or(ContextError::Failed)
     }
-    pub(in crate::part) fn mesh_cache<'a>(
+    pub(in crate::part) fn face_meshes<'a>(
         &'a self,
         origin: &'a PartContext,
-        slot: MeshSlot,
-    ) -> MeshCache<'a> {
-        MeshCache {
-            owner: self,
-            origin,
-            slot,
-        }
-    }
-
-    fn mesh_value(
-        &self,
-        origin: &PartContext,
-        slot: MeshSlot,
-    ) -> Result<Option<MeshValue>, ContextError> {
-        let value = self
-            .mesh_cell(origin, slot)?
-            .0
-            .read()
-            .map_err(|_| ContextError::Poisoned)?;
-        Ok(value.clone())
-    }
-    fn compare_mesh_value(
-        &self,
-        origin: &PartContext,
-        slot: MeshSlot,
-        expected: Option<MeshValue>,
-        made: MeshValue,
-    ) -> Result<Option<MeshValue>, ContextError> {
-        let mut value = self
-            .mesh_cell(origin, slot)?
-            .0
-            .write()
-            .map_err(|_| ContextError::Poisoned)?;
+        key: FaceKey,
+    ) -> Result<MeshEntry<'a, KeptFaceMesh>, ContextError> {
         self.validate(origin)?;
-        let matches = match (&*value, &expected) {
-            (Some(held), Some(expected)) => Arc::ptr_eq(held, expected),
-            (None, None) => true,
-            _ => false,
-        };
-        if !matches {
-            return Ok(value.clone());
-        }
-        let displaced = value.replace(made.clone());
-        drop(value);
-        drop(displaced);
-        Ok(Some(made))
+        let cell = &self.faces.get(key).ok_or(ContextError::Failed)?.meshes;
+        Ok(MeshEntry { cell, origin })
     }
-}
-
-/// A value of any type that a [`MeshCache`] holds, such as a mesh of a face.
-pub type MeshValue = Arc<dyn std::any::Any + Send + Sync>;
-
-#[derive(Clone, Copy, Debug)]
-pub(in crate::part) enum MeshSlot {
-    Face(FaceKey),
-    Edge(EdgeKey),
-}
-
-/// The cell where a part keeps one value of a mesher for a face or an edge, from
-/// [`Part::face_mesh`](crate::part::Part::face_mesh) or
-/// [`Part::edge_parameters`](crate::part::Part::edge_parameters).
-///
-/// The value carries over to later versions while the record does not change. Each method fails
-/// with [`ContextError::Aborted`] where the part comes from an aborted operation, and with
-/// [`ContextError::Poisoned`] where a panic on another thread poisoned the cell's lock.
-#[derive(Clone, Debug)]
-pub struct MeshCache<'a> {
-    owner: &'a CacheOwner,
-    origin: &'a PartContext,
-    slot: MeshSlot,
-}
-
-impl MeshCache<'_> {
-    /// The value held, or `None` if none is.
-    pub fn value(&self) -> Result<Option<MeshValue>, ContextError> {
-        self.owner.mesh_value(self.origin, self.slot)
-    }
-
-    /// The value held, if there is one of type `T`.
-    pub fn get<T: std::any::Any + Send + Sync>(&self) -> Result<Option<Arc<T>>, ContextError> {
-        Ok(self
-            .owner
-            .mesh_value(self.origin, self.slot)?
-            .and_then(|value| value.downcast().ok()))
-    }
-
-    /// Replaces the value with what `make` gives from the value held (`None` where there is
-    /// none), and gives the new value. Where another thread changes the value meanwhile, `make` is
-    /// called again with the newer one. Gives `None`, changing nothing, where the value held is
-    /// not of type `T`.
-    pub fn update<T: std::any::Any + Send + Sync + serde::Serialize>(
-        &self,
-        make: impl Fn(Option<&T>) -> T,
-    ) -> Result<Option<Arc<T>>, ContextError> {
-        loop {
-            let expected = self.owner.mesh_value(self.origin, self.slot)?;
-            let held = match expected.clone().map(Arc::downcast::<T>) {
-                Some(Err(_)) => return Ok(None),
-                Some(Ok(value)) => Some(value),
-                None => None,
-            };
-            let made = Arc::new(make(held.as_deref()));
-            let erased: MeshValue = made.clone();
-            let actual =
-                self.owner
-                    .compare_mesh_value(self.origin, self.slot, expected, erased.clone())?;
-            if actual.is_some_and(|actual| Arc::ptr_eq(&erased, &actual)) {
-                return Ok(Some(made));
-            }
-        }
-    }
-
-    /// The value held, or else the value `make` gives, which is then held. Where another thread
-    /// sets a value first, that one is given. `None` where the value is not of type `T`.
-    pub fn get_or_init<T: std::any::Any + Send + Sync + serde::Serialize>(
-        &self,
-        make: impl FnOnce() -> T,
-    ) -> Result<Option<Arc<T>>, ContextError> {
-        if let Some(held) = self.owner.mesh_value(self.origin, self.slot)? {
-            return Ok(held.downcast().ok());
-        }
-        let made: MeshValue = Arc::new(make());
-        loop {
-            if let Some(actual) =
-                self.owner
-                    .compare_mesh_value(self.origin, self.slot, None, made.clone())?
-            {
-                return Ok(actual.downcast().ok());
-            }
-        }
-    }
-
-    /// Whether a value is held.
-    pub fn is_set(&self) -> Result<bool, ContextError> {
-        Ok(self.owner.mesh_value(self.origin, self.slot)?.is_some())
+    pub(in crate::part) fn edge_plans<'a>(
+        &'a self,
+        origin: &'a PartContext,
+        key: EdgeKey,
+    ) -> Result<MeshEntry<'a, EdgePlan>, ContextError> {
+        self.validate(origin)?;
+        let cell = &self.edges.get(key).ok_or(ContextError::Failed)?.plans;
+        Ok(MeshEntry { cell, origin })
     }
 }
 
@@ -404,6 +388,8 @@ mod tests {
     use std::sync::mpsc::sync_channel;
 
     use super::*;
+    use crate::part::checked::tests::edge_plan;
+    use crate::part::checked::tests::triangle_mesh;
     use crate::part::context::PartStream;
 
     const BOX: Aabb<Vector3> = Aabb {
@@ -425,26 +411,45 @@ mod tests {
         let newer_face = FaceKey::from_parts(1, 3).expect("new face generation");
         let newer_edge = EdgeKey::from_parts(1, 3).expect("new edge generation");
         let newer_shell = ShellKey::from_parts(1, 3).expect("new shell generation");
-        let payload: MeshValue = Arc::new(5_u32);
+        let mesh = triangle_mesh();
+        let plan = edge_plan(1.);
         let mut copy = cache.clone();
-        for slot in [MeshSlot::Face(face), MeshSlot::Edge(edge)] {
+        let meshes = |cache: &CacheOwner| {
             cache
-                .compare_mesh_value(&context, slot, None, payload.clone())
-                .expect("valid slot");
-            assert!(Arc::ptr_eq(
-                &payload,
-                &copy
-                    .mesh_value(&context, slot)
-                    .expect("valid reader")
-                    .expect("shared value")
-            ));
-        }
-        for slot in [MeshSlot::Face(newer_face), MeshSlot::Edge(newer_edge)] {
-            assert!(matches!(
-                cache.compare_mesh_value(&context, slot, None, payload.clone()),
-                Err(ContextError::Failed)
-            ));
-        }
+                .face_meshes(&context, face)
+                .expect("live face")
+                .kept()
+                .expect("valid reader")
+        };
+        let plans = |cache: &CacheOwner| {
+            cache
+                .edge_plans(&context, edge)
+                .expect("live edge")
+                .kept()
+                .expect("valid reader")
+        };
+        cache
+            .face_meshes(&context, face)
+            .expect("live face")
+            .keep(KeptSlot::Base, mesh.clone())
+            .expect("valid writer");
+        cache
+            .edge_plans(&context, edge)
+            .expect("live edge")
+            .keep(KeptSlot::Base, plan.clone())
+            .expect("valid writer");
+        let shared_mesh = meshes(&copy).base.expect("shared mesh");
+        assert!(Arc::ptr_eq(&mesh, &shared_mesh));
+        let shared_plan = plans(&copy).base.expect("shared plan");
+        assert!(Arc::ptr_eq(&plan, &shared_plan));
+        assert!(matches!(
+            cache.face_meshes(&context, newer_face),
+            Err(ContextError::Failed)
+        ));
+        assert!(matches!(
+            cache.edge_plans(&context, newer_edge),
+            Err(ContextError::Failed)
+        ));
         let face_values = cache.face_values(&context, face).expect("live face");
         face_values.tight_bounds.set(BOX).expect("cold bounds");
         assert!(matches!(
@@ -468,15 +473,18 @@ mod tests {
             Err(ContextError::Failed)
         ));
         let copy = Arc::make_mut(&mut copy);
-        for slot in [MeshSlot::Face(face), MeshSlot::Edge(edge)] {
-            let actual = copy
-                .compare_mesh_value(&context, slot, None, Arc::new(7_u32))
-                .expect("valid slot")
-                .expect("occupied");
-            assert!(Arc::ptr_eq(&payload, &actual));
-        }
-        copy.release_face_mesh(face);
-        copy.release_edge_parameters(edge);
+        copy.face_meshes(&context, face)
+            .expect("copied face")
+            .keep(KeptSlot::Refined, mesh.clone())
+            .expect("valid writer");
+        copy.edge_plans(&context, edge)
+            .expect("copied edge")
+            .keep(KeptSlot::Refined, edge_plan(2.))
+            .expect("valid writer");
+        assert!(meshes(&cache).refined.is_none());
+        assert!(plans(&cache).refined.is_none());
+        copy.release_face_meshes(face);
+        copy.release_edge_plans(edge);
         copy.clear_shell_trees();
         assert_eq!(
             copy.face_values(&context, face)
@@ -503,62 +511,86 @@ mod tests {
                 .get()
                 .expect("source tree")
         ));
-        for slot in [MeshSlot::Face(face), MeshSlot::Edge(edge)] {
-            assert!(Arc::ptr_eq(
-                &payload,
-                &cache
-                    .mesh_value(&context, slot)
-                    .expect("valid source")
-                    .expect("source mesh")
-            ));
-            assert!(
-                copy.mesh_value(&context, slot)
-                    .expect("released copy")
-                    .is_none()
-            );
-        }
+        let source_mesh = meshes(&cache).base.expect("source mesh");
+        assert!(Arc::ptr_eq(&mesh, &source_mesh));
+        let source_plan = plans(&cache).base.expect("source plan");
+        assert!(Arc::ptr_eq(&plan, &source_plan));
+        assert!(meshes(copy).is_empty());
+        assert!(plans(copy).is_empty());
     }
 
     #[test]
     fn replacing_mesh_values_runs_destructors_outside_the_slot_lock() {
         struct ObservedDrop {
-            cache: Weak<CacheOwner>,
-            origin: PartContext,
-            slot: MeshSlot,
+            cell: Weak<MeshCell<ObservedDrop>>,
             unlocked: Arc<AtomicBool>,
         }
         impl Drop for ObservedDrop {
             fn drop(&mut self) {
-                let cache = self.cache.upgrade().expect("owner remains alive");
-                let cell = cache.mesh_cell(&self.origin, self.slot).expect("live slot");
-                self.unlocked
-                    .store(cell.0.try_read().is_ok(), Ordering::Relaxed);
+                // The cell itself is gone when the last result is dropped with it.
+                if let Some(cell) = self.cell.upgrade() {
+                    self.unlocked
+                        .store(cell.0.try_read().is_ok(), Ordering::Relaxed);
+                }
             }
         }
         let context = PartStream::new().expect("stream").initial_context();
-        let face = FaceKey::from_parts(1, 1).expect("face");
-        let edge = EdgeKey::from_parts(1, 1).expect("edge");
-        let cache = Arc::new(CacheOwner::prepared(
-            [edge].into_iter(),
-            [face].into_iter(),
-            std::iter::empty(),
-        ));
-        for slot in [MeshSlot::Face(face), MeshSlot::Edge(edge)] {
+        let cell = Arc::new(MeshCell::<ObservedDrop>::default());
+        let entry = MeshEntry {
+            cell: &cell,
+            origin: &context,
+        };
+        let observed = || {
             let unlocked = Arc::new(AtomicBool::new(false));
             let payload = Arc::new(ObservedDrop {
-                cache: Arc::downgrade(&cache),
-                origin: context.clone(),
-                slot,
+                cell: Arc::downgrade(&cell),
                 unlocked: unlocked.clone(),
             });
-            let held = cache
-                .compare_mesh_value(&context, slot, None, payload)
-                .expect("valid slot");
-            cache
-                .compare_mesh_value(&context, slot, held, Arc::new(7_u32))
-                .expect("replace held value");
+            (payload, unlocked)
+        };
+        for slot in [KeptSlot::Base, KeptSlot::Refined] {
+            let (first, unlocked) = observed();
+            entry.keep(slot, first).expect("valid writer");
+            entry.keep(slot, observed().0).expect("valid writer");
             assert!(unlocked.load(Ordering::Relaxed));
         }
+    }
+
+    #[test]
+    fn keeping_one_result_leaves_the_other_from_two_threads_at_once() {
+        let context = PartStream::new().expect("stream").initial_context();
+        let cell = MeshCell::<EdgePlan>::default();
+        let entry = MeshEntry {
+            cell: &cell,
+            origin: &context,
+        };
+        let (base, refined) = (edge_plan(1.), edge_plan(2.));
+        let gate = Barrier::new(2);
+        std::thread::scope(|scope| {
+            for (slot, plan) in [(KeptSlot::Base, &base), (KeptSlot::Refined, &refined)] {
+                let (entry, gate) = (&entry, &gate);
+                scope.spawn(move || {
+                    gate.wait();
+                    entry.keep(slot, plan.clone()).expect("valid writer");
+                });
+            }
+        });
+        let kept = entry.kept().expect("valid reader");
+        assert!(Arc::ptr_eq(&base, &kept.base.expect("the base result")));
+        assert!(Arc::ptr_eq(
+            &refined,
+            &kept.refined.expect("the refined result")
+        ));
+        let replacement = edge_plan(3.);
+        entry
+            .keep(KeptSlot::Refined, replacement.clone())
+            .expect("valid writer");
+        let kept = entry.kept().expect("valid reader");
+        assert!(Arc::ptr_eq(&base, &kept.base.expect("the base result")));
+        assert!(Arc::ptr_eq(
+            &replacement,
+            &kept.refined.expect("the new refined result")
+        ));
     }
 
     #[test]

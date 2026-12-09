@@ -25,7 +25,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 //!   cut or a mould would form.
 //! - [`clearance`], [`inspect`] and [`visibility`]: distances and contacts between parts, checks
 //!   and reports, and the regions of faces seen from a direction.
-//! - [`nurbs`], [`intersect`], [`mesh`] and [`body_mesh`]: NURBS, intersections and meshes.
+//! - [`nurbs`], [`intersect`] and [`mesh`]: NURBS, intersections and meshes.
 //! - [`spaces`], [`bvh`] and [`facets`]: points and vectors typed by their space, bounding volume
 //!   hierarchies, and mesh bodies.
 //!

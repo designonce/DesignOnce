@@ -19,6 +19,22 @@ pub fn placed(source: &Part, at: &golf_spaces::Isometry3) -> Part {
         .0
 }
 
+/// The mesh of each owner of `part`, where each is whole, joined in the order of the owners; else
+/// the first error.
+#[allow(dead_code, reason = "not every test meshes")]
+pub fn whole_mesh(
+    part: &Part,
+    tolerance: &golf_core::mesh::Tolerance,
+) -> Result<golf_core::mesh::PartMesh, golf_core::mesh::MeshError> {
+    let owners = part.owners().map(|owner| {
+        let meshed =
+            golf_core::mesh::mesh(part, owner, tolerance, golf_core::mesh::UvSource::Pcurve)?;
+        meshed.whole()?;
+        Ok(meshed)
+    });
+    golf_core::mesh::join_owners(owners, tolerance)
+}
+
 /// The ends of every mark of `part`, in the part's coordinates.
 #[allow(dead_code, reason = "not every test reads marks")]
 pub fn mark_ends(part: &Part) -> Vec<[golf_spaces::Point3; 2]> {

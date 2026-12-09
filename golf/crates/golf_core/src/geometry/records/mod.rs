@@ -156,5 +156,6 @@ pub use shell::ShellContents;
 pub use shell::ShellKind;
 pub use shell::ShellRecords;
 pub use shell::closed_by_face_uses;
+pub use shell::coedge_uses;
 pub use stored_curve::StoredCurve;
 pub use vertex::Vertex;

@@ -29,7 +29,6 @@ use crate::Plane;
 use crate::Result;
 use crate::issues::Issue;
 use crate::issues::MeshIssue;
-use crate::issues::SheetBoundary;
 use crate::issues::joined;
 use crate::issues::mesh_issues;
 use crate::issues::meshing_issues;
@@ -351,7 +350,7 @@ pub(crate) struct Closedness {
     pub(crate) odd: usize,
 }
 
-const PART_PICKLE_HEADER: &[u8] = b"GOLFPART\x01";
+const PART_PICKLE_HEADER: &[u8] = b"GOLFPART\x02";
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct PickledPart {
@@ -2346,29 +2345,25 @@ impl Part {
     ///
     /// It meshes what it can. A face that cannot be meshed has no triangles, and a point a face
     /// cannot take from the faces beside it is left out of it. [`Mesh::issues`] lists each, then
-    /// everything else that keeps the mesh from being a closed surface, except a sheet's free
-    /// edges.
+    /// anything else that keeps each body's mesh from being a closed surface, or each sheet's from
+    /// being a surface whose only open sides run along its free edges.
     ///
     /// # Errors
     ///
     /// [`Failed`](ErrorKind::Failed) only where no mesh can be made at all.
     pub fn mesh(&self, chord: f64, angle: f64) -> Result<Mesh> {
         let tolerance = golf_core::mesh::Tolerance::new(chord, angle.to_radians());
-        let uv = golf_core::body_mesh::UvSource::Pcurve;
-        let failed = |e: golf_core::body_mesh::BodyMeshError| {
-            ModelError::new(ErrorKind::Failed, "mesh", e.to_string())
-        };
-        if self.part.sheets().next().is_none() {
-            let meshed =
-                golf_core::body_mesh::mesh_partial(self.part(), &tolerance, uv).map_err(failed)?;
-            return Ok(self.mesh_result(meshed, None));
-        }
-        let (meshed, provenance) =
-            golf_core::body_mesh::mesh_partial_with_provenance(self.part(), &tolerance, uv)
-                .map_err(failed)?;
-        let boundary = SheetBoundary::of(self.part(), provenance)
-            .map_err(|e| ModelError::kernel("mesh", e.into(), &[]))?;
-        Ok(self.mesh_result(meshed, Some(&boundary)))
+        let owners = self.part().owners().map(|owner| {
+            golf_core::mesh::mesh(
+                self.part(),
+                owner,
+                &tolerance,
+                golf_core::mesh::UvSource::Pcurve,
+            )
+        });
+        let meshed = golf_core::mesh::join_owners(owners, &tolerance)
+            .map_err(|e| ModelError::new(ErrorKind::Failed, "mesh", e.to_string()))?;
+        Ok(self.mesh_result(meshed))
     }
 
     /// The partial display mesh for a body, sheet or wireframe with identity placement.
@@ -2379,26 +2374,23 @@ impl Part {
         angle: f64,
     ) -> Result<Mesh> {
         let tolerance = golf_core::mesh::Tolerance::new(chord, angle.to_radians());
-        let mesh = golf_core::body_mesh::mesh_body_partial_local(
+        let mesh = golf_core::mesh::mesh_local(
             self.part(),
             key,
             &tolerance,
-            golf_core::body_mesh::UvSource::Pcurve,
-        )
-        .map_err(|e| ModelError::new(ErrorKind::Failed, "mesh", e.to_string()))?;
-        Ok(self.mesh_result(mesh, None))
+            golf_core::mesh::UvSource::Pcurve,
+        );
+        let joined = golf_core::mesh::join_owners([mesh], &tolerance)
+            .map_err(|e| ModelError::new(ErrorKind::Failed, "mesh", e.to_string()))?;
+        Ok(self.mesh_result(joined))
     }
 
-    fn mesh_result(
-        &self,
-        meshed: golf_core::body_mesh::BodyMesh,
-        boundary: Option<&SheetBoundary>,
-    ) -> Mesh {
+    fn mesh_result(&self, meshed: golf_core::mesh::PartMesh) -> Mesh {
         let mut issues = meshing_issues(&self.part, &meshed);
-        issues.extend(mesh_issues(&meshed.mesh, boundary));
+        issues.extend(mesh_issues(&meshed.mesh, meshed.issues.clone()));
         // A mesh closed by its indices may not be once its points are written in single precision.
         if issues.is_empty() {
-            issues.extend(single_precision_issues(&meshed.mesh, boundary));
+            issues.extend(single_precision_issues(&meshed.mesh, &meshed.rule));
         }
         Mesh {
             points: meshed.mesh.positions.clone(),
@@ -2749,6 +2741,20 @@ mod measurement_tests {
     }
 
     #[test]
+    fn a_part_pickle_of_version_one_is_refused() -> Result<()> {
+        const VERSION_ONE: &[u8] = b"GOLFPART\x01";
+        let bytes = Part::cuboid(2., 3., 4., None)?.pickle_bytes()?;
+        let body = bytes
+            .strip_prefix(PART_PICKLE_HEADER)
+            .expect("a pickle starts with its header");
+        let old = [VERSION_ONE, body].concat();
+        let error = Part::from_pickle_bytes(&old).expect_err("a version 1 part pickle");
+        assert_eq!(error.kind, crate::ErrorKind::Io);
+        assert_eq!(error.message, "unsupported pickle format");
+        Ok(())
+    }
+
+    #[test]
     fn group_pickle_keeps_separate_reads_on_one_kernel_definition()
     -> Result<(), Box<dyn std::error::Error>> {
         use crate::Group;
@@ -2802,7 +2808,7 @@ mod measurement_tests {
     #[test]
     fn restored_group_part_forks_share_warm_reads_until_one_moves()
     -> core::result::Result<(), Box<dyn std::error::Error>> {
-        use golf_core::body_mesh::UvSource;
+        use golf_core::mesh::UvSource;
 
         use crate::Group;
         use crate::Member;
@@ -2810,8 +2816,14 @@ mod measurement_tests {
         let part = Part::cuboid(2., 3., 4., None)?;
         let _ = part.volume()?;
         let bounds = part.bounding_box()?;
-        let tolerance = golf_core::body_mesh::base_tolerance(part.part());
-        let expected = golf_core::body_mesh::mesh(part.part(), &tolerance, UvSource::Pcurve)?;
+        let body = part
+            .part()
+            .owners()
+            .next()
+            .expect("the cuboid has one body");
+        let tolerance = golf_core::mesh::base_tolerance(part.part(), body)?;
+        let expected = golf_core::mesh::mesh(part.part(), body, &tolerance, UvSource::Pcurve)?;
+        expected.whole()?;
         let group = Group {
             name: String::new(),
             members: vec![Member::Part(Arc::new(part.snapshot()))],
@@ -2836,7 +2848,13 @@ mod measurement_tests {
         assert_eq!(stationary.reads.bounds.get(), Some(&bounds));
         assert_eq!(stationary.bounding_box()?, bounds);
         assert_eq!(face_ids(&stationary), face_ids(&part));
-        let reused = golf_core::body_mesh::mesh(stationary.part(), &tolerance, UvSource::Pcurve)?;
+        let body = stationary
+            .part()
+            .owners()
+            .next()
+            .expect("the cuboid has one body");
+        let reused = golf_core::mesh::mesh(stationary.part(), body, &tolerance, UvSource::Pcurve)?;
+        reused.whole()?;
         assert_eq!(reused.made, 0);
         assert_eq!(reused.mesh, expected.mesh);
         Ok(())

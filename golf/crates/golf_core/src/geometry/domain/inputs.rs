@@ -2,7 +2,9 @@
 SPDX-License-Identifier: MIT OR Apache-2.0 */
 
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use golf_spaces::Point3;
@@ -10,6 +12,7 @@ use golf_spaces::Point3;
 use crate::geometry::DomainEdge;
 use crate::geometry::DomainError;
 use crate::geometry::DomainOptions;
+use crate::geometry::EdgeId;
 use crate::geometry::Face;
 use crate::geometry::FaceDomain;
 use crate::geometry::FacetDomain;
@@ -185,66 +188,145 @@ fn facet_domain(
     surface: PlacedRef<'_, Surface>,
     patch: &crate::geometry::MeshPatch,
 ) -> Result<FacetDomain, DomainError> {
-    /// How many times the larger of the face tolerance and the base tolerance a boundary vertex
-    /// may be from the patch point it matches.
-    const FACET_VERTEX_SLACK: f64 = 10.;
-    let points = patch.facets().points();
-    let near = face.tolerance.max(crate::geometry::BASE_TOLERANCE) * FACET_VERTEX_SLACK;
-    let cell = |p: &Point3| [0, 1, 2].map(|k| (p[k] / near).floor() as i64);
-    let cells = points.iter().enumerate().fold(
-        HashMap::<[i64; 3], Vec<u32>>::new(),
-        |mut cells, (index, point)| {
-            cells.entry(cell(point)).or_default().push(index as u32);
-            cells
-        },
-    );
-    let find = |point: &Point3| {
-        let [x, y, z] = cell(point);
-        (x - 1..=x + 1)
-            .flat_map(|i| {
-                (y - 1..=y + 1).flat_map(move |j| (z - 1..=z + 1).map(move |k| [i, j, k]))
-            })
-            .flat_map(|c| cells.get(&c).into_iter().flatten().copied())
-            .filter(|&index| (points[index as usize] - point).length() <= near)
-            .min()
-    };
-    let mut loops = Vec::new();
-    let mut vertices = Vec::new();
+    // Each loop's points, numbered in the order they first appear, each with the edge it is on.
+    let mut corners: Vec<(Point3, EdgeId)> = Vec::new();
+    let mut numbered = HashMap::new();
+    let mut loops = Vec::with_capacity(face.loops.len());
+    let mut starts = Vec::new();
     for row in &face.loops {
         let mut chain = Vec::new();
         for coedge in row {
             let curve = coedge.edge.curve_local();
-            let (from, to) = coedge.edge.range;
-            let mut ts = match curve {
-                SpaceCurveRef::Free(placed) => match placed.geometry {
-                    crate::geometry::Curve::Polyline(polyline) => polyline
-                        .corners()
-                        .iter()
-                        .copied()
-                        .filter(|&t| t > from.0 && t < to.0)
-                        .collect(),
-                    _ => Vec::new(),
-                },
-                SpaceCurveRef::OnSurface { .. } => Vec::new(),
-            };
-            ts.insert(0, from.0);
-            if coedge.reversed {
-                ts.push(to.0);
-                ts.reverse();
-                ts.pop();
-            }
             let start = chain.len();
-            for t in ts {
+            for t in facet_rim_params(coedge) {
                 let point = surface
                     .isometry
                     .inverse_transform_point(curve.point(Umm(t)));
-                let index = find(&point).ok_or(DomainError::OffMesh(edge_id(coedge.edge.key)))?;
-                chain.push(index);
+                // -0 is read as 0, so that the two are one point.
+                let bits = point.to_array().map(|x| (x + 0.).to_bits());
+                chain.push(*numbered.entry(bits).or_insert_with(|| {
+                    corners.push((point, edge_id(coedge.edge.key)));
+                    corners.len() - 1
+                }));
             }
             let vertex = vertex_id(coedge.edge.ends[usize::from(coedge.reversed)].key);
-            vertices.extend(chain.get(start).map(|&index| (vertex, index)));
+            starts.extend(chain.get(start).map(|&corner| (vertex, corner)));
         }
         loops.push(chain);
     }
-    Ok(FacetDomain { loops, vertices })
+    let matched = match_rim_points(face, patch, &corners)?;
+    Ok(FacetDomain {
+        loops: loops
+            .into_iter()
+            .map(|chain| chain.into_iter().map(|corner| matched[corner]).collect())
+            .collect(),
+        vertices: starts
+            .into_iter()
+            .map(|(vertex, corner)| (vertex, matched[corner]))
+            .collect(),
+    })
+}
+
+/// The index of the patch point matched to each of `corners`: of the points on the patch's open
+/// sides within the match distance, the nearest that no nearer pair took. So an exact point is
+/// always taken, and two corners take two points where two are near; a corner whose near points
+/// were all taken takes its nearest. `Err(OffMesh)` names the edge of the first corner with none.
+fn match_rim_points(
+    face: &Face,
+    patch: &crate::geometry::MeshPatch,
+    corners: &[(Point3, EdgeId)],
+) -> Result<Vec<u32>, DomainError> {
+    /// How many times the larger of the face tolerance and the base tolerance a boundary vertex
+    /// may be from the patch point it matches.
+    const FACET_VERTEX_SLACK: f64 = 10.;
+    if corners.is_empty() {
+        return Ok(Vec::new());
+    }
+    let facets = patch.facets();
+    let points = facets.points();
+    let near = face.tolerance.max(crate::geometry::BASE_TOLERANCE) * FACET_VERTEX_SLACK;
+    let cell = |p: &Point3| [0, 1, 2].map(|k| (p[k] / near).floor() as i64);
+    let rim = facets
+        .open_edges()
+        .iter()
+        .flatten()
+        .copied()
+        .collect::<BTreeSet<u32>>();
+    let cells = rim
+        .into_iter()
+        .fold(HashMap::<[i64; 3], Vec<u32>>::new(), |mut cells, index| {
+            cells
+                .entry(cell(&points[index as usize]))
+                .or_default()
+                .push(index);
+            cells
+        });
+    // Nearer first, then by corner, then by the point's position, so that the order of the
+    // patch's points decides only between equal points. A distance is not negative, so its bits
+    // sort as it does.
+    let order = |&(d, corner, index): &(f64, usize, u32)| {
+        (
+            d.to_bits(),
+            corner,
+            points[index as usize].to_array().map(f64::to_bits),
+            index,
+        )
+    };
+    let mut pairs = Vec::new();
+    let mut nearest = Vec::with_capacity(corners.len());
+    for (corner, (point, edge)) in corners.iter().enumerate() {
+        let [x, y, z] = cell(point);
+        let start = pairs.len();
+        pairs.extend(
+            (x - 1..=x + 1)
+                .flat_map(|i| {
+                    (y - 1..=y + 1).flat_map(move |j| (z - 1..=z + 1).map(move |k| [i, j, k]))
+                })
+                .flat_map(|c| cells.get(&c).into_iter().flatten().copied())
+                .map(|index| ((points[index as usize] - point).length(), corner, index))
+                .filter(|&(d, ..)| d <= near),
+        );
+        let own = pairs[start..].iter().min_by_key(|pair| order(pair));
+        nearest.push(own.ok_or(DomainError::OffMesh(*edge))?.2);
+    }
+    pairs.sort_unstable_by_key(order);
+    let mut matched = vec![None; corners.len()];
+    let mut taken = HashSet::new();
+    for (_, corner, index) in pairs {
+        if matched[corner].is_none() && taken.insert(index) {
+            matched[corner] = Some(index);
+        }
+    }
+    Ok(matched
+        .into_iter()
+        .zip(nearest)
+        .map(|(matched, nearest)| matched.unwrap_or(nearest))
+        .collect())
+}
+
+/// The parameters of the points a mesh face's domain matches along `coedge`, in the loop's order:
+/// where the coedge starts, then each corner of a free polyline strictly inside the edge's range.
+pub(crate) fn facet_rim_params(
+    coedge: &crate::geometry::Coedge<crate::geometry::EdgeHandle>,
+) -> Vec<f64> {
+    let (from, to) = coedge.edge.range;
+    let mut ts = match coedge.edge.curve_local() {
+        SpaceCurveRef::Free(placed) => match placed.geometry {
+            crate::geometry::Curve::Polyline(polyline) => polyline
+                .corners()
+                .iter()
+                .copied()
+                .filter(|&t| t > from.0 && t < to.0)
+                .collect(),
+            _ => Vec::new(),
+        },
+        SpaceCurveRef::OnSurface { .. } => Vec::new(),
+    };
+    ts.insert(0, from.0);
+    if coedge.reversed {
+        ts.push(to.0);
+        ts.reverse();
+        ts.pop();
+    }
+    ts
 }

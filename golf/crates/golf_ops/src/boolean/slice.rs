@@ -8,8 +8,6 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 //! round such a region has four faces; the build then pairs them round the edge, which gives each
 //! side its own shell.
 
-use std::collections::HashMap;
-
 use golf_core::part::EdgeKey;
 use golf_core::part::Operation;
 use golf_core::part::Part;
@@ -219,14 +217,7 @@ fn slice_in_frame(
 
 /// The edges of `part` that only one face uses, once.
 fn free_edges(part: &Part) -> Vec<EdgeKey> {
-    let uses = part
-        .faces()
-        .flat_map(|(_, face)| face.loops().iter().flatten().map(|c| c.edge_key()))
-        .fold(HashMap::<EdgeKey, usize>::new(), |mut uses, edge| {
-            *uses.entry(edge).or_default() += 1;
-            uses
-        });
-    let mut free = uses
+    let mut free = golf_core::geometry::coedge_uses(part.faces().map(|(_, face)| face))
         .into_iter()
         .filter_map(|(edge, count)| (count == 1).then_some(edge))
         .collect::<Vec<_>>();

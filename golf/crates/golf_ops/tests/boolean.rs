@@ -11,7 +11,6 @@ use core::f64::consts::PI;
 use std::collections::BTreeSet;
 
 use common::edit_fork;
-use golf_core::body_mesh::UvSource;
 use golf_core::mesh::Tolerance;
 use golf_core::part::Issue;
 use golf_core::part::Part;
@@ -86,8 +85,7 @@ fn check_within(result: &Part, volume: f64, tolerance: f64, faces: usize, edges:
     if faces == 0 {
         return;
     }
-    let mesh = golf_core::body_mesh::mesh(result, &Tolerance::new(0.05, 0.3), UvSource::Pcurve)
-        .expect("the result meshes");
+    let mesh = common::whole_mesh(result, &Tolerance::new(0.05, 0.3)).expect("the result meshes");
     assert_eq!(mesh.mesh.open_edges(), Vec::<[u32; 2]>::new());
 }
 
@@ -1782,8 +1780,7 @@ fn a_box_cut_by_a_swept_tube_and_their_common_part_make_up_the_box() {
     for (part, faces, edges) in [(&cut, 7, 14), (&common, 3, 2)] {
         assert_eq!(part.validate(), Vec::<Issue>::new());
         assert_eq!((part.faces().count(), part.edges().count()), (faces, edges));
-        let mesh = golf_core::body_mesh::mesh(part, &Tolerance::new(0.01, 0.3), UvSource::Pcurve)
-            .expect("the result meshes");
+        let mesh = common::whole_mesh(part, &Tolerance::new(0.01, 0.3)).expect("the result meshes");
         assert_eq!(mesh.mesh.open_edges(), Vec::<[u32; 2]>::new());
     }
     let volume = |b: &Part| b.mass_properties().expect("every face has a domain").volume;
@@ -1916,8 +1913,7 @@ fn an_arm_swept_along_a_spline_fuses_through_a_ring_and_with_a_pad_flush_with_it
         for part in [&fused, &common] {
             assert_eq!(part.validate(), Vec::<Issue>::new());
             let mesh =
-                golf_core::body_mesh::mesh(part, &Tolerance::new(0.01, 0.3), UvSource::Pcurve)
-                    .expect("the result meshes");
+                common::whole_mesh(part, &Tolerance::new(0.01, 0.3)).expect("the result meshes");
             assert_eq!(mesh.mesh.open_edges(), Vec::<[u32; 2]>::new());
         }
         let (whole, parts) = (

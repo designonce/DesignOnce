@@ -208,8 +208,8 @@ impl Part {
             }
             Some(c) => c,
             None => {
-                let size = golf_core::body_mesh::size(self.part())
-                    .max(golf_core::body_mesh::size(other.part()));
+                let size =
+                    golf_core::mesh::size(self.part()).max(golf_core::mesh::size(other.part()));
                 (size * CHORD_SHARE).clamp(CHORD_RANGE[0], CHORD_RANGE[1])
             }
         };

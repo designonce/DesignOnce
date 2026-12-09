@@ -8,8 +8,8 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 use std::time::Duration;
 use std::time::Instant;
 
-use golf_core::body_mesh::UvSource;
 use golf_core::mesh::Tolerance;
+use golf_core::mesh::UvSource;
 use golf_core::part::Assembly;
 use golf_core::part::Issue;
 use golf_core::part::Part;
@@ -35,7 +35,7 @@ pub struct FileResult {
     /// Edges not used twice; none in a closed part.
     pub unpaired: usize,
     pub domain_failures: usize,
-    /// Parts meshed, and of those how many with no open edges.
+    /// Parts whose every owner's mesh is whole, and of those how many with no open edges.
     pub meshed: usize,
     pub closed: usize,
     /// Whether the file written and read again has the same parts, by name and numbers of records,
@@ -72,9 +72,9 @@ pub struct Times {
 /// The angle of [`tolerance`], in radians.
 const ANGLE: f64 = 0.5;
 
-/// The mesh tolerance for a part: a chord of `CHORD` times its [`golf_core::body_mesh::size`].
+/// The mesh tolerance for a part: a chord of `CHORD` times its [`golf_core::mesh::size`].
 pub fn tolerance(part: &Part) -> Tolerance {
-    Tolerance::new(CHORD * golf_core::body_mesh::size(part), ANGLE)
+    Tolerance::new(CHORD * golf_core::mesh::size(part), ANGLE)
 }
 
 fn counts(assembly: &Assembly) -> Vec<(&str, usize, usize, usize)> {
@@ -264,7 +264,13 @@ pub fn check(bytes: &[u8]) -> FileResult {
         let tolerance = tolerance(part);
         result.times.tolerance += t.elapsed();
         let t = Instant::now();
-        match golf_core::body_mesh::mesh(part, &tolerance, UvSource::Pcurve) {
+        // Meshed where every owner's mesh is whole; closed where it also has no open edge.
+        let owners = part.owners().map(|owner| {
+            let meshed = golf_core::mesh::mesh(part, owner, &tolerance, UvSource::Pcurve)?;
+            meshed.whole()?;
+            Ok(meshed)
+        });
+        match golf_core::mesh::join_owners(owners, &tolerance) {
             Ok(m) => {
                 result.meshed += 1;
                 result.closed += usize::from(m.mesh.open_edges().is_empty());

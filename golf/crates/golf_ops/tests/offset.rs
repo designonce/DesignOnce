@@ -9,7 +9,6 @@ mod common;
 use core::f64::consts::PI;
 
 use common::edit_fork;
-use golf_core::body_mesh::UvSource;
 use golf_core::mesh::Tolerance;
 use golf_core::part::Entity;
 use golf_core::part::FaceKey;
@@ -43,8 +42,7 @@ fn check(part: &Part, volume: f64, faces: usize, edges: usize) {
         mass.volume
     );
     assert_eq!((part.faces().count(), part.edges().count()), (faces, edges));
-    let mesh = golf_core::body_mesh::mesh(part, &Tolerance::new(0.05, 0.3), UvSource::Pcurve)
-        .expect("the part meshes");
+    let mesh = common::whole_mesh(part, &Tolerance::new(0.05, 0.3)).expect("the part meshes");
     assert_eq!(mesh.mesh.open_edges(), Vec::<[u32; 2]>::new());
 }
 

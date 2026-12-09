@@ -14,37 +14,37 @@ use golf_spaces::Point2;
 use golf_spaces::Point3;
 
 use super::Corner;
-use super::Curves;
-use super::Meshed;
-use super::Plans;
-use super::SourceError;
 use super::boundary::Chord;
 use super::boundary::EdgeUses;
 use super::boundary::Poles;
-use super::boundary::SurfaceFace;
 use super::boundary::face_boundary;
-use super::boundary::nearest;
+use super::curves::EdgePlans;
 use super::curves::FaceCurves;
 use super::face::ChordKey;
 use super::face::FaceRule;
 use super::face::Triangulation;
 use super::face::chord_key;
+use super::prepared::CoedgeUse;
+use super::prepared::PreparedFace;
+use super::scope::MeshScope;
+use crate::geometry::AccessError;
+use crate::geometry::BoundaryReplacements;
+use crate::geometry::EdgeKey;
+use crate::geometry::FaceKey;
+use crate::geometry::UVmm;
+use crate::geometry::VertexKey;
 use crate::mesh::Axis;
 use crate::mesh::Boundary;
-use crate::mesh::CurveMap;
 use crate::mesh::Domain;
 use crate::mesh::EdgeId as TriEdge;
-use crate::mesh::FaceSource;
 use crate::mesh::MeshError;
-use crate::mesh::MeshSource;
 use crate::mesh::Place;
 use crate::mesh::Sag;
-use crate::mesh::SourceKind;
 use crate::mesh::StartError;
-use crate::mesh::SurfaceMap;
 use crate::mesh::Tolerance;
 use crate::mesh::TriMesh;
 use crate::mesh::TriangulationError;
+use crate::mesh::UvSource;
 use crate::mesh::refine::RefineRule;
 use crate::mesh::refine::Refiner;
 use crate::mesh::refine::Step;
@@ -85,11 +85,11 @@ const TOUCH: f64 = 1e-9;
 
 /// A face's mesh, made on its own (level 3b). Where it added points on its edges, a face meshed
 /// alone can leave gaps against its neighbours, no wider than the chord tolerance;
-/// [`super::stitch`] closes them.
+/// [`super::stitch_partial`] closes them.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub struct FaceMesh<V, E, F> {
-    pub(in crate::mesh) face: F,
-    pub(super) data: Arc<FaceMeshData<V, E>>,
+pub struct FaceMesh {
+    pub(in crate::mesh) face: FaceKey,
+    pub(super) data: Arc<FaceMeshData>,
     pub(in crate::mesh) same_sense: bool,
     /// Whether the face has no width between two vertices.
     pub(in crate::mesh) flat: bool,
@@ -101,31 +101,44 @@ pub struct FaceMesh<V, E, F> {
     pub(in crate::mesh) error: Error,
 }
 
+/// A completed face mesh (level 3b) with what it was made for.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub(super) struct FaceMeshData<V, E> {
-    pub(super) mesh: Triangulation<V, E>,
-    pub(super) uses: EdgeUses<E>,
+pub struct KeptFaceMesh {
+    /// The tolerance the mesh was made for.
+    pub tolerance: Tolerance,
+    /// Where the mesh took its edges' points in the face's parameters from.
+    pub uv: UvSource,
+    /// The face's own mesh.
+    pub mesh: FaceMesh,
+    /// The face's coedges when the mesh was made: each edge and its end vertices.
+    pub(in crate::mesh) boundary: Arc<[(EdgeKey, [VertexKey; 2])]>,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub(super) struct FaceMeshData {
+    pub(super) mesh: Triangulation,
+    pub(super) uses: EdgeUses,
     /// The face's extra points: each on an edge, at a parameter.
-    pub(super) extras: Vec<(E, f64)>,
+    pub(super) extras: Vec<(EdgeKey, f64)>,
     /// Pairs of points of its edges, each an edge and a parameter, that are one point of the mesh.
-    pub(super) touches: Vec<[(E, f64); 2]>,
+    pub(super) touches: Vec<[(EdgeKey, f64); 2]>,
     /// Points at poles and apexes that are not vertices of the body.
     pub(super) poles: Vec<Point3>,
 }
 
-impl<V, E, F: Copy> FaceMesh<V, E, F> {
+impl FaceMesh {
     /// The face this is the mesh of.
-    pub fn face(&self) -> F {
+    pub fn face(&self) -> FaceKey {
         self.face
     }
 
     /// The points the face added on its edges, beyond the edges' own, as the edge and parameter.
-    pub fn extras(&self) -> &[(E, f64)] {
+    pub fn extras(&self) -> &[(EdgeKey, f64)] {
         &self.data.extras
     }
 
-    /// Whether the face has no width between two vertices, so that
-    /// [`mesh`](crate::mesh::mesh()) may leave it without triangles.
+    /// Whether the face has no width between two vertices, so that [`crate::mesh::mesh_scope`] may
+    /// leave it without triangles.
     pub fn is_flat(&self) -> bool {
         self.flat
     }
@@ -147,109 +160,106 @@ impl<V, E, F: Copy> FaceMesh<V, E, F> {
     pub fn error(&self) -> Error {
         self.error
     }
-}
 
-impl<V: Copy, E: Copy + PartialEq, F: Copy> FaceMesh<V, E, F> {
-    /// Names the same mesh with a new face key when its edge and vertex keys are unchanged.
-    pub fn with_face(&self, face: F) -> Self {
-        Self {
+    /// The same mesh named by the face `face` and the records `to` replaces its edges and vertices
+    /// with. No number of the mesh changes. `Unbound` where `to` has no replacement for a record
+    /// the mesh names.
+    pub(in crate::mesh) fn rebound(
+        &self,
+        face: FaceKey,
+        to: &BoundaryReplacements,
+    ) -> Result<Self, AccessError> {
+        let mut rebound = Self {
             face,
             ..self.clone()
-        }
-    }
-
-    /// Rebinds record keys while preserving every numerical mesh value.
-    pub fn try_rebind<X>(
-        &self,
-        face: F,
-        vertex: impl Fn(V) -> Result<V, X>,
-        edge: impl Fn(E) -> Result<E, X>,
-    ) -> Result<Self, X> {
-        let mut rebound = self.with_face(face);
-        let mesh = Arc::make_mut(&mut rebound.data);
-        mesh.mesh.vertices.iter_mut().try_for_each(|point| {
+        };
+        let data = Arc::make_mut(&mut rebound.data);
+        data.mesh.vertices.iter_mut().try_for_each(|point| {
             point.data = match point.data {
-                Corner::Vertex(key) => Corner::Vertex(vertex(key)?),
-                Corner::Edge(key, index) => Corner::Edge(edge(key)?, index),
+                Corner::Vertex(key) => Corner::Vertex(to.vertex(key)?),
+                Corner::Edge(key, index) => Corner::Edge(to.edge(key)?, index),
                 other => other,
             };
-            Ok(())
+            Ok::<_, AccessError>(())
         })?;
-        mesh.mesh.edges.iter_mut().try_for_each(|chord| {
-            if let Chord::Edge {
-                edge: key,
-                from,
-                to,
-            } = chord.data
-            {
-                chord.data = Chord::Edge {
-                    edge: edge(key)?,
-                    from,
-                    to,
-                };
+        data.mesh.edges.iter_mut().try_for_each(|chord| {
+            if let Chord::Edge { edge, .. } = &mut chord.data {
+                *edge = to.edge(*edge)?;
             }
-            Ok(())
+            Ok::<_, AccessError>(())
         })?;
-        mesh.uses.try_rebind(&edge)?;
-        mesh.extras.iter_mut().try_for_each(|(key, _)| {
-            *key = edge(*key)?;
-            Ok(())
-        })?;
-        mesh.touches.iter_mut().flatten().try_for_each(|(key, _)| {
-            *key = edge(*key)?;
-            Ok(())
-        })?;
+        data.uses.rebound(to)?;
+        data.extras
+            .iter_mut()
+            .chain(data.touches.iter_mut().flatten())
+            .try_for_each(|(edge, _)| {
+                *edge = to.edge(*edge)?;
+                Ok::<_, AccessError>(())
+            })?;
         Ok(rebound)
     }
 }
 
-/// Meshes one face of `source` on its own, from the edges' points in `plans`. A vertex is the
+/// Meshes one face of `scope` on its own, from the edges' points in `plans`. A vertex is the
 /// point at a pole or an apex within its own tolerance, or `least` where that is larger.
-pub fn mesh_face<S: MeshSource>(
-    source: &S,
-    face: S::Face,
-    plans: &Plans<S>,
+pub fn mesh_face(
+    scope: &MeshScope<'_>,
+    face: FaceKey,
+    plans: &EdgePlans<'_>,
     least: f64,
     tolerance: &Tolerance,
-) -> Result<Meshed<S>, SourceError<S>> {
+) -> Result<FaceMesh, MeshError> {
+    first_mesh(scope, face, plans, least, tolerance).map_err(|failure| failure.error)
+}
+
+/// [`mesh_face`], with whether a face that fails has no width.
+pub(in crate::mesh) fn first_mesh(
+    scope: &MeshScope<'_>,
+    face: FaceKey,
+    plans: &EdgePlans<'_>,
+    least: f64,
+    tolerance: &Tolerance,
+) -> Result<FaceMesh, Failure> {
     let options = FaceOptions {
         least,
         leave_flat: false,
         blocked: &HashSet::new(),
         given: &[],
     };
-    match face_mesh(source, face, plans, tolerance, &options) {
-        Ok(Outcome::Meshed(mesh)) => Ok(*mesh),
-        Ok(Outcome::Flat(_)) => Err(MeshError::Triangulation {
-            face,
-            reason: TriangulationError::NoWidth,
+    match face_mesh(scope, face, plans, tolerance, &options)? {
+        Outcome::Meshed(mesh) => Ok(*mesh),
+        Outcome::Flat(_) => Err(Failure {
+            error: MeshError::Triangulation {
+                face,
+                reason: TriangulationError::NoWidth,
+            },
+            flat: true,
         }),
-        Err(failure) => Err(failure.error),
     }
 }
 
-pub(in crate::mesh) struct FaceOptions<'b, E> {
+pub(in crate::mesh) struct FaceOptions<'b> {
     /// The least distance within which points are one; vertices and edges use their own where
     /// larger.
     pub least: f64,
     /// Whether a face of no width between two vertices is left without triangles.
     pub leave_flat: bool,
     /// Chords of edges the face may not split, as they bound a face left without triangles.
-    pub blocked: &'b HashSet<ChordKey<E>>,
+    pub blocked: &'b HashSet<ChordKey>,
     /// Points of its edges the face takes from the start, by parameter.
-    pub given: &'b [(E, f64)],
+    pub given: &'b [(EdgeKey, f64)],
 }
 
-pub(in crate::mesh) enum Outcome<S: MeshSource> {
-    Meshed(Box<Meshed<S>>),
+pub(in crate::mesh) enum Outcome {
+    Meshed(Box<FaceMesh>),
     /// Bounded only by loops through at most two vertices, and left without triangles: the chords
     /// of edges in them, which no other face may then split.
-    Flat(Vec<ChordKey<S::Edge>>),
+    Flat(Vec<ChordKey>),
 }
 
 /// Why a face could not be meshed.
-pub(in crate::mesh) struct Failure<S: MeshSource> {
-    pub error: SourceError<S>,
+pub(in crate::mesh) struct Failure {
+    pub error: MeshError,
     /// Whether the face has no width, and could be left without triangles.
     pub flat: bool,
 }
@@ -257,14 +267,14 @@ pub(in crate::mesh) struct Failure<S: MeshSource> {
 /// Triangulates the face from its boundary and refines it. Where it cannot be started, as when its
 /// loops cross, the edges named by [`Retry`] are sampled more finely in this face's view, and it is
 /// started again.
-pub(in crate::mesh) fn face_mesh<S: MeshSource>(
-    source: &S,
-    face: S::Face,
-    plans: &Plans<S>,
+pub(in crate::mesh) fn face_mesh(
+    scope: &MeshScope<'_>,
+    face: FaceKey,
+    plans: &EdgePlans<'_>,
     tolerance: &Tolerance,
-    options: &FaceOptions<'_, S::Edge>,
-) -> Result<Outcome<S>, Failure<S>> {
-    let FaceSource::Surface { loops, .. } = source.face(face) else {
+    options: &FaceOptions<'_>,
+) -> Result<Outcome, Failure> {
+    let Some(prepared) = scope.surface_face(face) else {
         return Err(Failure {
             error: MeshError::Triangulation {
                 face,
@@ -273,11 +283,11 @@ pub(in crate::mesh) fn face_mesh<S: MeshSource>(
             flat: false,
         });
     };
-    let edges = loops
-        .iter()
+    let edges = prepared
+        .loops()
         .flatten()
         .filter_map(|c| match c.kind {
-            SourceKind::Edge { edge, .. } => Some(edge),
+            CoedgeUse::Edge { edge, .. } => Some(edge),
             _ => None,
         })
         .collect::<BTreeSet<_>>();
@@ -286,7 +296,7 @@ pub(in crate::mesh) fn face_mesh<S: MeshSource>(
         curves.include(edge, t);
     }
     let mut failures = 0;
-    let mut last: Option<Vec<S::Edge>> = None;
+    let mut last: Option<Vec<EdgeKey>> = None;
     let mut unchanged = 0;
     let mut round = 0;
     let mut matched = 0;
@@ -295,7 +305,7 @@ pub(in crate::mesh) fn face_mesh<S: MeshSource>(
     let mut found_flat = false;
     loop {
         curves.clear_extras();
-        let started = start_face(source, face, tolerance, &mut curves, options)?;
+        let started = start_face(prepared, tolerance, &mut curves, options)?;
         let (asked, error, flat) = match started {
             Ok(Started::Face(state)) => {
                 return refine(state, curves, options.least)
@@ -359,26 +369,26 @@ pub(in crate::mesh) fn face_mesh<S: MeshSource>(
 }
 
 /// A face that could not be started, but might be once some of its edges are sampled more finely.
-struct Retry<S: MeshSource> {
+struct Retry {
     /// The edges to sample more finely; all of the face's when empty.
-    edges: Vec<S::Edge>,
+    edges: Vec<EdgeKey>,
     /// Points of edges to take before sampling whole edges more finely, by parameter.
-    feet: Vec<(S::Edge, f64)>,
+    feet: Vec<(EdgeKey, f64)>,
     /// Pairs of points of edges to place at one point, as [`FaceCurves::touches`].
-    touches: Vec<[(S::Edge, f64); 2]>,
+    touches: Vec<[(EdgeKey, f64); 2]>,
     /// The error to report if sampling more finely does not help.
-    error: SourceError<S>,
+    error: MeshError,
     flat: bool,
 }
 
 /// One face triangulated and ready to refine.
-struct State<'a, S: MeshSource + 'a> {
-    face: S::Face,
-    mesh: Triangulation<S::Vertex, S::Edge>,
-    rule: FaceRule<'a, S>,
+struct State<'a> {
+    face: FaceKey,
+    mesh: Triangulation,
+    rule: FaceRule<'a>,
     refiner: Refiner,
     /// The constraint edges along each chord of an edge.
-    chords: HashMap<ChordKey<S::Edge>, Vec<TriEdge>>,
+    chords: HashMap<ChordKey, Vec<TriEdge>>,
     /// Constraint edges the mesh refused to split at the edge's middle.
     refused: Vec<TriEdge>,
     poles: Vec<Point3>,
@@ -386,33 +396,20 @@ struct State<'a, S: MeshSource + 'a> {
     flat: bool,
 }
 
-enum Started<'a, S: MeshSource + 'a> {
-    Face(Box<State<'a, S>>),
-    Flat(Vec<ChordKey<S::Edge>>),
+enum Started<'a> {
+    Face(Box<State<'a>>),
+    Flat(Vec<ChordKey>),
 }
 
 /// The face triangulated and ready to refine, or why it could not be.
-fn start_face<'a, S: MeshSource>(
-    source: &'a S,
-    face: S::Face,
+fn start_face<'a>(
+    prepared: &'a PreparedFace<'a>,
     tolerance: &Tolerance,
-    curves: &mut Curves<'_, S>,
-    options: &FaceOptions<'_, S::Edge>,
-) -> Result<Result<Started<'a, S>, Retry<S>>, Failure<S>> {
-    let FaceSource::Surface {
-        surface,
-        same_sense,
-        loops,
-    } = source.face(face)
-    else {
-        return Err(Failure {
-            error: MeshError::Triangulation {
-                face,
-                reason: TriangulationError::NoSurface,
-            },
-            flat: false,
-        });
-    };
+    curves: &mut FaceCurves<'_>,
+    options: &FaceOptions<'_>,
+) -> Result<Result<Started<'a>, Retry>, Failure> {
+    let face = prepared.key;
+    let periods = prepared.periods();
     // A pole run turns no further between points than the angle allows, and at most a third of a
     // period.
     let pole_step = match tolerance.angle > 0. {
@@ -420,15 +417,8 @@ fn start_face<'a, S: MeshSource>(
         false => 1. / 3.,
     };
     let mut poles = Poles::new(options.least.max(f64::MIN_POSITIVE));
-    let input = SurfaceFace {
-        source,
-        face,
-        surface: &surface,
-        same_sense,
-        loops: &loops,
-    };
     let mut built =
-        face_boundary(&input, curves, &mut poles, pole_step).map_err(|reason| Failure {
+        face_boundary(prepared, curves, &mut poles, pole_step).map_err(|reason| Failure {
             error: MeshError::Triangulation { face, reason },
             flat: false,
         })?;
@@ -436,7 +426,7 @@ fn start_face<'a, S: MeshSource>(
         let at = place_of(&built.boundaries, from).map(|(b, i)| built.boundaries[b].points[i].0);
         if let (Some(at), Some((b, i))) = (at, place_of(&built.boundaries, to)) {
             let point = &mut built.boundaries[b].points[i].0;
-            *point = nearest(at, *point, surface.periods());
+            *point = UVmm(at).nearest_period(UVmm(*point), periods).0;
         }
     }
     let segments = built
@@ -453,7 +443,6 @@ fn start_face<'a, S: MeshSource>(
         Chord::Edge { edge, from, to } => Some((*edge, *from, *to)),
         _ => None,
     };
-    let periods = surface.periods();
     let domain = Domain::new(periods.map(|p| match p {
         Some(period) => Axis::Periodic { period },
         None => Axis::Open,
@@ -478,9 +467,7 @@ fn start_face<'a, S: MeshSource>(
             .iter()
             .flatten()
             .filter_map(|c| match *c {
-                Chord::Edge { edge, from, to } => {
-                    Some(source.edge(edge)?.curve.point((from + to) / 2.))
-                }
+                Chord::Edge { edge, from, to } => curves.plans().point(edge, (from + to) / 2.),
                 _ => None,
             })
             .collect::<Vec<_>>();
@@ -514,9 +501,8 @@ fn start_face<'a, S: MeshSource>(
     match TriMesh::from_boundaries(domain, built.boundaries) {
         Ok(mut mesh) => {
             let mut rule = FaceRule {
-                source,
-                face,
-                sag: Sag::new(surface, *tolerance),
+                face: prepared,
+                sag: Sag::new(prepared.surface, *tolerance),
                 uses: built.uses,
                 periods,
                 blocked: options.blocked.clone(),
@@ -531,7 +517,7 @@ fn start_face<'a, S: MeshSource>(
                 chords,
                 refused: Vec::new(),
                 poles: poles.made,
-                same_sense,
+                same_sense: prepared.same_sense,
                 flat,
             }))))
         }
@@ -541,8 +527,8 @@ fn start_face<'a, S: MeshSource>(
             // the other curve, the chords of two curves nearer each other than their chords stray
             // do not cross. A foot all but at its point, where the curves touch, is one point with
             // it.
-            let point = |(edge, t): (S::Edge, f64)| Some(source.edge(edge)?.curve.point(t));
             let plans = curves.plans();
+            let point = |(edge, t): (EdgeKey, f64)| plans.point(edge, t);
             // Point `j` of boundary `b`, and the edge and parameter it is, where a chord of an
             // edge starts or ends there.
             let at = |b: usize, j: usize| {
@@ -576,7 +562,7 @@ fn start_face<'a, S: MeshSource>(
                         let within = id.map_or(0., |id| {
                             (TOUCH * length).min(merges.max(plans.tolerance(id.0)))
                         });
-                        let Some(t) = foot(&input, &built.uses, edge, (from, to), q) else {
+                        let Some(t) = foot(prepared, &built.uses, edge, (from, to), q) else {
                             // A point at an end of the chord, which has no foot strictly inside
                             // it, is one point with that end.
                             let end = [from, to].into_iter().find(|&end| {
@@ -615,10 +601,10 @@ fn start_face<'a, S: MeshSource>(
             let (a, b) = pairs[0];
             // Only the edge of the longer chord: sampling both more finely keeps their chords in
             // proportion, which leaves two edges meeting tangent at a vertex crossing.
-            let length = |&(edge, from, to): &(S::Edge, f64, f64)| {
-                source
-                    .edge(edge)
-                    .map_or(0., |e| (e.curve.point(to) - e.curve.point(from)).length())
+            let length = |&(edge, from, to): &(EdgeKey, f64, f64)| {
+                point((edge, to))
+                    .zip(point((edge, from)))
+                    .map_or(0., |(a, b)| (a - b).length())
             };
             let longer = [a, b]
                 .into_iter()
@@ -669,9 +655,9 @@ fn start_face<'a, S: MeshSource>(
 
 /// The boundary and index of the point at parameter `t` of `edge`, where a chord of the edge
 /// starts or ends there.
-fn place_of<V, E: Copy + PartialEq>(
-    boundaries: &[Boundary<V, Chord<E>>],
-    (edge, t): (E, f64),
+fn place_of<V>(
+    boundaries: &[Boundary<V, Chord>],
+    (edge, t): (EdgeKey, f64),
 ) -> Option<(usize, usize)> {
     boundaries.iter().enumerate().find_map(|(b, boundary)| {
         let n = boundary.segments.len();
@@ -687,24 +673,15 @@ fn place_of<V, E: Copy + PartialEq>(
 
 /// The parameter strictly inside `from..to` of `edge` where the edge, in the face's parameters, is
 /// nearest `q` along its normal, if there is one.
-fn foot<S: MeshSource>(
-    input: &SurfaceFace<'_, '_, S>,
-    uses: &EdgeUses<S::Edge>,
-    edge: S::Edge,
+fn foot(
+    face: &PreparedFace<'_>,
+    uses: &EdgeUses,
+    edge: EdgeKey,
     (from, to): (f64, f64),
     q: Point2,
 ) -> Option<f64> {
     let (lo, hi) = (from.min(to), from.max(to));
-    let at = |t: f64| {
-        uses.uv(
-            input.source,
-            input.face,
-            edge,
-            t,
-            q,
-            input.surface.periods(),
-        )
-    };
+    let at = |t: f64| uses.uv(face, edge, t, q);
     let step = (hi - lo) * TANGENT_STEP;
     // Below zero before the foot and above it after.
     let along = |t: f64| {
@@ -732,7 +709,7 @@ fn foot<S: MeshSource>(
 
 /// Whether a triangle round a corner of the triangle beside boundary side `e` has a side along a
 /// pole.
-fn beside_a_pole<V, E>(mesh: &Triangulation<V, E>, e: TriEdge) -> bool {
+fn beside_a_pole(mesh: &Triangulation, e: TriEdge) -> bool {
     let (t, _) = mesh.edge_triangles(e);
     mesh.triangle(t).into_iter().any(|v| {
         mesh.triangles_around(v)
@@ -742,9 +719,7 @@ fn beside_a_pole<V, E>(mesh: &Triangulation<V, E>, e: TriEdge) -> bool {
     })
 }
 
-pub(in crate::mesh) fn chord_index<V, E: Copy + Eq + core::hash::Hash>(
-    mesh: &Triangulation<V, E>,
-) -> HashMap<ChordKey<E>, Vec<TriEdge>> {
+pub(in crate::mesh) fn chord_index(mesh: &Triangulation) -> HashMap<ChordKey, Vec<TriEdge>> {
     mesh.edge_ids()
         .filter_map(|e| match *mesh.edge(e) {
             Chord::Edge { edge, from, to } => Some((chord_key(edge, from, to), e)),
@@ -758,11 +733,11 @@ pub(in crate::mesh) fn chord_index<V, E: Copy + Eq + core::hash::Hash>(
 
 /// Refines the face until it needs no more, splitting a chord of an edge it asks for at the
 /// chord's middle, as an extra point.
-fn refine<S: MeshSource>(
-    mut state: Box<State<'_, S>>,
-    mut curves: Curves<'_, S>,
+fn refine(
+    mut state: Box<State<'_>>,
+    mut curves: FaceCurves<'_>,
     least: f64,
-) -> Result<Meshed<S>, Failure<S>> {
+) -> Result<FaceMesh, Failure> {
     // Chords tried by triangulating again, once each.
     let mut refanned = HashSet::new();
     loop {
@@ -778,9 +753,8 @@ fn refine<S: MeshSource>(
                 // point by triangulating the triangles beside it again, where it can. A chord only
                 // leaving its triangle is left: in a thin face, the triangles found again can reach
                 // the face's other side.
-                let side = |state: &State<'_, S>, key: ChordKey<S::Edge>| {
-                    state.chords.get(&key)?.first().copied()
-                };
+                let side =
+                    |state: &State<'_>, key: ChordKey| state.chords.get(&key)?.first().copied();
                 let blocked = state
                     .rule
                     .blocked
@@ -892,15 +866,14 @@ fn refine<S: MeshSource>(
 
 /// The most a point of the face's boundary is from its surface at the point's parameters, as the
 /// point of the mesh it becomes: the body's vertex, a point on the edge's curve, or a pole point.
-fn boundary_gap<S: MeshSource>(
-    rule: &mut FaceRule<'_, S>,
-    mesh: &Triangulation<S::Vertex, S::Edge>,
-    curves: &Curves<'_, S>,
+fn boundary_gap(
+    rule: &mut FaceRule<'_>,
+    mesh: &Triangulation,
+    curves: &FaceCurves<'_>,
     poles: &[Point3],
 ) -> f64 {
     let plans = curves.plans();
-    let source = rule.source;
-    let on_edge = |edge: S::Edge, t: f64| Some(source.edge(edge)?.curve.point(t));
+    let on_edge = |edge: EdgeKey, t: f64| plans.point(edge, t);
     mesh.vertex_ids()
         .filter_map(|v| {
             let at = match *mesh.vertex(v) {
@@ -929,12 +902,7 @@ fn boundary_gap<S: MeshSource>(
 /// Splits the chord of an edge along the face's edge `e` at its middle, as one of the face's extra
 /// points, in each place the face runs along the chord; with `refan`, by triangulating again where
 /// a split would fold a triangle. Where it cannot, the face does not ask about the chord again.
-fn split_chord<S: MeshSource>(
-    state: &mut State<'_, S>,
-    e: TriEdge,
-    curves: &mut Curves<'_, S>,
-    refan: bool,
-) {
+fn split_chord(state: &mut State<'_>, e: TriEdge, curves: &mut FaceCurves<'_>, refan: bool) {
     let Chord::Edge { edge, from, to } = *state.mesh.edge(e) else {
         return;
     };
@@ -950,14 +918,7 @@ fn split_chord<S: MeshSource>(
         .map(|&te| {
             let [pa, pb] = state.mesh.edge_points(te);
             let middle = (pa + pb) / 2.;
-            let uv = state.rule.uses.uv(
-                state.rule.source,
-                state.face,
-                edge,
-                t,
-                middle,
-                state.rule.periods,
-            )?;
+            let uv = state.rule.uses.uv(state.rule.face, edge, t, middle)?;
             // With `refan`, a chord on the face's boundary can take a point beyond its triangle, by
             // triangulating the triangles beside it again, away from a pole, whose points are one
             // in space.
@@ -1010,5 +971,181 @@ fn split_chord<S: MeshSource>(
         state
             .refiner
             .after_split(&mut state.mesh, &mut state.rule, &split);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::geometry::Entity;
+    use crate::mesh::test_parts::LEAST;
+    use crate::mesh::test_parts::TOLERANCE;
+    use crate::mesh::test_parts::capped_cylinder;
+
+    #[test]
+    fn sides_whose_chords_cannot_be_split_are_left_over_the_tolerance() {
+        // The side may not split the circles' three chords.
+        let body = capped_cylinder(2., 3.);
+        let plans = body.plans(Some(3), &TOLERANCE);
+        let scope = body.scope();
+        let side = scope.face(body.faces[0]).expect("the side is read");
+        let built = face_boundary(
+            side,
+            &mut FaceCurves::new(&plans),
+            &mut Poles::new(LEAST),
+            1. / 3.,
+        )
+        .expect("the side's boundary is made");
+        let blocked = built
+            .boundaries
+            .iter()
+            .flat_map(|b| &b.segments)
+            .filter_map(|c| match *c {
+                Chord::Edge { edge, from, to } => Some(chord_key(edge, from, to)),
+                _ => None,
+            })
+            .collect::<HashSet<_>>();
+        assert_eq!(blocked.len(), 6);
+        let options = FaceOptions {
+            least: LEAST,
+            leave_flat: false,
+            blocked: &blocked,
+            given: &[],
+        };
+        let Ok(Outcome::Meshed(meshed)) =
+            face_mesh(&scope, body.faces[0], &plans, &TOLERANCE, &options)
+        else {
+            panic!("the side meshes");
+        };
+        // The circles' chords stray half the radius from the side, and splits of the sides beside
+        // them are refused, as they would fold a triangle or put a point on a corner: a count of
+        // every side of the mesh over the tolerance, the chords among them, gives this.
+        const OVER: usize = 79;
+        assert_eq!(
+            (meshed.over_tolerance(), meshed.error()),
+            (OVER, Error::estimated(f64::INFINITY))
+        );
+    }
+
+    /// Every record `mesh` names, in the order of its corners, chords, edge uses, extra points and
+    /// touching points.
+    fn records(mesh: &FaceMesh) -> [Vec<Entity>; 5] {
+        let data = &mesh.data;
+        [
+            data.mesh
+                .vertices
+                .iter()
+                .filter_map(|point| match point.data {
+                    Corner::Vertex(key) => Some(Entity::Vertex(key)),
+                    Corner::Edge(key, _) => Some(Entity::Edge(key)),
+                    _ => None,
+                })
+                .collect(),
+            data.mesh
+                .edges
+                .iter()
+                .filter_map(|chord| match chord.data {
+                    Chord::Edge { edge, .. } => Some(Entity::Edge(edge)),
+                    _ => None,
+                })
+                .collect(),
+            data.uses.edges().map(Entity::Edge).collect(),
+            data.extras.iter().map(|&(e, _)| Entity::Edge(e)).collect(),
+            data.touches
+                .iter()
+                .flatten()
+                .map(|&(e, _)| Entity::Edge(e))
+                .collect(),
+        ]
+    }
+
+    #[test]
+    fn a_rebound_mesh_names_the_replacement_records_and_keeps_every_number() {
+        let body = capped_cylinder(2., 3.);
+        let plans = body.plans(None, &TOLERANCE);
+        let scope = body.scope();
+        let side = body.faces[0];
+        let mut mesh = mesh_face(&scope, side, &plans, LEAST, &TOLERANCE).expect("the side meshes");
+        let [bottom, top] = [body.edges[0], body.edges[1]];
+        let data = Arc::make_mut(&mut mesh.data);
+        data.extras = vec![(bottom, 0.5)];
+        data.touches = vec![[(bottom, 1.5), (top, 2.5)]];
+        let old = body
+            .part
+            .face(side)
+            .expect("the part has the side")
+            .loops()
+            .iter()
+            .flatten()
+            .map(|coedge| (coedge.edge.key, coedge.edge.ends()))
+            .collect::<Vec<_>>();
+        // Each record replaced by one the part does not have.
+        let new = old
+            .iter()
+            .enumerate()
+            .map(|(i, &(_, ends))| {
+                let slot = 100 + i as u32;
+                (
+                    EdgeKey::from_parts(slot, 1).expect("a nonzero edge key"),
+                    ends.map(|_| VertexKey::from_parts(slot, 1).expect("a nonzero vertex key")),
+                )
+            })
+            .collect::<Vec<_>>();
+        let to = BoundaryReplacements::between(&old, &new).expect("the boundaries pair");
+        let renamed = FaceKey::from_parts(100, 1).expect("a nonzero face key");
+
+        let rebound = mesh
+            .rebound(renamed, &to)
+            .expect("the mesh names only its boundary");
+        let before = records(&mesh);
+        assert!(before.iter().all(|records| !records.is_empty()));
+        let replaced = before.map(|records| {
+            records
+                .into_iter()
+                .map(|record| match record {
+                    Entity::Edge(e) => to.edge(e).map(Entity::Edge),
+                    Entity::Vertex(v) => to.vertex(v).map(Entity::Vertex),
+                    other => Ok(other),
+                })
+                .collect::<Result<Vec<_>, _>>()
+                .expect("every record has a replacement")
+        });
+        assert_eq!((rebound.face(), records(&rebound)), (renamed, replaced));
+        let back = BoundaryReplacements::between(&new, &old).expect("the boundaries pair");
+        let restored = rebound
+            .rebound(side, &back)
+            .expect("the mesh names only the new boundary");
+        assert_eq!(format!("{restored:?}"), format!("{mesh:?}"));
+    }
+
+    #[test]
+    fn a_mesh_holding_a_vertex_outside_its_boundary_is_not_rebound() {
+        let body = capped_cylinder(2., 3.);
+        let plans = body.plans(None, &TOLERANCE);
+        let scope = body.scope();
+        let side = body.faces[0];
+        let mut mesh = mesh_face(&scope, side, &plans, LEAST, &TOLERANCE).expect("the side meshes");
+        let boundary = body
+            .part
+            .face(side)
+            .expect("the part has the side")
+            .loops()
+            .iter()
+            .flatten()
+            .map(|coedge| (coedge.edge.key, coedge.edge.ends()))
+            .collect::<Vec<_>>();
+        let to = BoundaryReplacements::between(&boundary, &boundary).expect("the boundaries pair");
+        // A point that took a vertex of another face, as a pole or an apex can.
+        let outside = VertexKey::from_parts(100, 1).expect("a nonzero vertex key");
+        let data = Arc::make_mut(&mut mesh.data);
+        data.mesh
+            .vertices
+            .first_mut()
+            .expect("the side has points")
+            .data = Corner::Vertex(outside);
+        assert_eq!(
+            mesh.rebound(side, &to).map(|_| ()),
+            Err(AccessError::Unbound(Entity::Vertex(outside)))
+        );
     }
 }

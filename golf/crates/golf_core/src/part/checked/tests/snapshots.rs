@@ -275,7 +275,6 @@ fn snapshot_tight_bounds_follow_its_rotation_during_body_moves() {
 
 #[test]
 fn releasing_each_cache_level_separates_only_its_holder() {
-    use crate::part::Kept;
     use crate::part::Level;
     let Triangle {
         part,
@@ -291,61 +290,58 @@ fn releasing_each_cache_level_separates_only_its_holder() {
         .expect("shell")
         .face_tree_local()
         .expect("face tree");
-    part.face_mesh(face)
-        .expect("mesh slot")
-        .get_or_init(|| 1u32)
+    let mesh = face_mesh(&part, face);
+    part.face_meshes(face)
+        .expect("mesh entry")
+        .keep(crate::part::KeptSlot::Base, mesh.clone())
         .expect("live cache");
-    part.edge_parameters(edge)
-        .expect("edge slot")
-        .get_or_init(|| 2u32)
+    let plan = edge_plan(2.);
+    part.edge_plans(edge)
+        .expect("edge entry")
+        .keep(crate::part::KeptSlot::Base, plan.clone())
         .expect("live cache");
     for level in [Level::FaceMesh, Level::EdgePoints] {
         let mut copy = part.snapshot().expect("complete part snapshot");
         assert!(copy.holds(level, face));
-        match level {
-            Level::FaceMesh => copy.release(Kept::FaceMesh, &[face]),
-            Level::EdgePoints => copy.release(Kept::EdgePoints, &[face]),
-        }
-        .expect("release separates the cache");
+        copy.release(level, &[face])
+            .expect("release separates the cache");
         assert!(!copy.holds(level, face));
         assert!(part.holds(level, face));
         assert!(Arc::ptr_eq(&domain, &bound_to_records(&copy, face).domain));
         match level {
             Level::FaceMesh => {
                 assert!(
-                    copy.face_mesh(face)
+                    copy.face_meshes(face)
                         .expect("face")
-                        .get::<u32>()
-                        .expect("slot")
-                        .is_none()
+                        .kept()
+                        .expect("entry")
+                        .is_empty()
                 );
-                assert_eq!(
-                    *part
-                        .face_mesh(face)
-                        .expect("face")
-                        .get::<u32>()
-                        .expect("slot")
-                        .expect("mesh"),
-                    1
-                );
+                let held = part
+                    .face_meshes(face)
+                    .expect("face")
+                    .kept()
+                    .expect("entry")
+                    .base
+                    .expect("mesh");
+                assert!(Arc::ptr_eq(&held, &mesh));
             }
             Level::EdgePoints => {
                 assert!(
-                    copy.edge_parameters(edge)
+                    copy.edge_plans(edge)
                         .expect("edge")
-                        .get::<u32>()
-                        .expect("slot")
-                        .is_none()
+                        .kept()
+                        .expect("entry")
+                        .is_empty()
                 );
-                assert_eq!(
-                    *part
-                        .edge_parameters(edge)
-                        .expect("edge")
-                        .get::<u32>()
-                        .expect("slot")
-                        .expect("plan"),
-                    2
-                );
+                let held = part
+                    .edge_plans(edge)
+                    .expect("edge")
+                    .kept()
+                    .expect("entry")
+                    .base
+                    .expect("plan");
+                assert!(Arc::ptr_eq(&held, &plan));
             }
         }
     }
@@ -375,11 +371,11 @@ fn releasing_each_cache_level_separates_only_its_holder() {
 #[test]
 fn mesh_updates_and_tighter_measures_survive_separation() {
     let Triangle { part, face, .. } = triangle();
-    let original = part.face_mesh(face).expect("face mesh");
-    let init = original
-        .get_or_init(|| 2u32)
-        .expect("valid")
-        .expect("typed");
+    let original = part.face_meshes(face).expect("face meshes");
+    let init = face_mesh(&part, face);
+    original
+        .keep(crate::part::KeptSlot::Base, init.clone())
+        .expect("valid");
     let initial = part
         .face(face)
         .expect("face")
@@ -387,17 +383,15 @@ fn mesh_updates_and_tighter_measures_survive_separation() {
         .expect("measure");
     let mut copy = part.snapshot().expect("complete part snapshot");
     copy.release_bounds();
-    let updated = copy
-        .face_mesh(face)
-        .expect("copied mesh")
-        .update(|old: Option<&u32>| old.expect("copied value") + 1)
-        .expect("valid")
-        .expect("typed");
-    assert_eq!(*updated, 3);
-    assert!(Arc::ptr_eq(
-        &init,
-        &original.get::<u32>().expect("valid").expect("typed")
-    ));
+    let copied = copy.face_meshes(face).expect("copied meshes");
+    let updated = Arc::new((*init).clone());
+    copied
+        .keep(crate::part::KeptSlot::Base, updated.clone())
+        .expect("valid");
+    let held = copied.kept().expect("valid").base.expect("kept");
+    assert!(Arc::ptr_eq(&updated, &held));
+    let held = original.kept().expect("valid").base.expect("kept");
+    assert!(Arc::ptr_eq(&init, &held));
     let face_of_copy = copy.face(face).expect("face");
     assert_eq!(
         face_of_copy.measure_to_local(1e-4).expect("looser"),

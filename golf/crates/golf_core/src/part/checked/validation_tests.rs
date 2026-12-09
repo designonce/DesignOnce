@@ -333,7 +333,7 @@ fn validating_detects_shell_handles_to_replaced_face_owners() {
     let mut expected = before.clone();
     expected.push(Issue::StaleShellHandle { shell });
     assert_eq!(part.validate_solid(), expected);
-    part.release(crate::part::Kept::FaceMesh, &[face])
+    part.release(crate::part::Level::FaceMesh, &[face])
         .expect("cache eviction leaves structural corruption visible");
     assert_eq!(part.validate_solid(), expected);
     *Arc::make_mut(&mut part.geometry)
@@ -575,6 +575,55 @@ fn validating_reports_a_domain_binding_left_out_with_the_lazy_cache_empty() {
     let mut expected = baseline;
     expected.push(Issue::FaceCacheReferences { face });
     assert_eq!(missing.validate_solid(), expected);
+}
+
+#[test]
+fn a_face_whose_domain_is_bound_to_no_record_is_left_out_of_its_owner_s_mesh() {
+    let (part, _, edges, face) = triangle();
+    let tolerance = crate::mesh::Tolerance::new(0.01, 0.);
+    // The face's bindings with one edge's entry left out, and bindings that could not be made.
+    for left_out in [true, false] {
+        let mut unbound = part
+            .snapshot()
+            .expect("complete part snapshot")
+            .with_empty_cache_for_test();
+        let row = Arc::make_mut(&mut unbound.derived)
+            .get_mut()
+            .expect("fixture has tables")
+            .faces
+            .get_mut(face)
+            .expect("the face has a row");
+        let geometry = row.geometry.as_mut().expect("the triangle has a domain");
+        let (bindings, missing) = match left_out {
+            true => {
+                let mut bindings = geometry
+                    .bindings
+                    .as_deref()
+                    .expect("the triangle's domain is bound")
+                    .clone();
+                let (_, handle) = bindings.edges.pop_first().expect("a bound edge");
+                (Ok(Arc::new(bindings)), handle.key)
+            }
+            false => (Err(AccessError::Unbound(Entity::Edge(edges[0]))), edges[0]),
+        };
+        geometry.bindings = bindings;
+        // The face is listed as left without triangles, with the edge its domain names that is
+        // bound to no record.
+        let owner = unbound.owners().next().expect("the triangle is a body");
+        let meshed = crate::mesh::mesh(&unbound, owner, &tolerance, crate::mesh::UvSource::Pcurve)
+            .expect("the part can be read");
+        assert_eq!(
+            meshed.failed,
+            vec![(
+                face,
+                crate::mesh::MeshError::Domain {
+                    face,
+                    error: AccessError::Unbound(Entity::Edge(missing)).into(),
+                }
+            )],
+            "{left_out}"
+        );
+    }
 }
 
 #[test]

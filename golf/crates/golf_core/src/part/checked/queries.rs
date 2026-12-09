@@ -260,38 +260,38 @@ impl Part {
             .ok_or_else(|| self.missing(Entity::Surface(key)))
     }
 
-    /// The [`MeshCache`](crate::part::MeshCache) where the part keeps a mesh of the face.
+    /// The two meshes the part keeps of the face.
     ///
     /// # Errors
     ///
     /// [`AccessError::Missing`] where the part has no such face, and [`AccessError::Context`] where
     /// the part comes from an aborted operation.
-    pub fn face_mesh(&self, key: FaceKey) -> Result<crate::part::MeshCache<'_>, AccessError> {
+    pub fn face_meshes(
+        &self,
+        key: FaceKey,
+    ) -> Result<crate::part::MeshEntry<'_, crate::mesh::KeptFaceMesh>, AccessError> {
         self.validate_read()?;
         self.face_record(key)?;
-        self.mesh_cache(crate::part::cache::MeshSlot::Face(key))
+        let entry = self.cache().face_meshes(self.context(), key)?;
+        self.validate_read()?;
+        Ok(entry)
     }
 
-    /// The [`MeshCache`](crate::part::MeshCache) where the part keeps the edge's mesh points, such
-    /// as their curve parameters.
+    /// The two plans of the edge's mesh points the part keeps.
     ///
     /// # Errors
     ///
     /// [`AccessError::Missing`] where the part has no such edge, and [`AccessError::Context`] where
     /// the part comes from an aborted operation.
-    pub fn edge_parameters(&self, key: EdgeKey) -> Result<crate::part::MeshCache<'_>, AccessError> {
+    pub fn edge_plans(
+        &self,
+        key: EdgeKey,
+    ) -> Result<crate::part::MeshEntry<'_, crate::mesh::EdgePlan>, AccessError> {
         self.validate_read()?;
         self.edge_record(key)?;
-        self.mesh_cache(crate::part::cache::MeshSlot::Edge(key))
-    }
-
-    fn mesh_cache(
-        &self,
-        slot: crate::part::cache::MeshSlot,
-    ) -> Result<crate::part::MeshCache<'_>, AccessError> {
-        let cache = self.cache().mesh_cache(self.context(), slot);
+        let entry = self.cache().edge_plans(self.context(), key)?;
         self.validate_read()?;
-        Ok(cache)
+        Ok(entry)
     }
 
     /// The surface the curve lies on; `None` for a curve on no surface.

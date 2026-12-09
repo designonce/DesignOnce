@@ -44,6 +44,28 @@ impl From<BatchOwner> for BatchEntity {
     }
 }
 
+/// Some shells and their vertices, edges and faces, each once, in key order.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Members {
+    /// The shells.
+    pub shells: BTreeSet<ShellKey>,
+    /// Their vertices.
+    pub vertices: BTreeSet<VertexKey>,
+    /// Their edges.
+    pub edges: BTreeSet<EdgeKey>,
+    /// Their faces.
+    pub faces: BTreeSet<FaceKey>,
+}
+
+/// The curves and surfaces the edges and faces of some shells lie on.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Supports {
+    /// The edges' curves.
+    pub curves: BTreeSet<CurveKey>,
+    /// The curves' supporting surfaces and the faces' surfaces.
+    pub surfaces: BTreeSet<SurfaceKey>,
+}
+
 /// The shells and colour of an owner staged in a batch. Only a body has voids.
 #[derive(Clone)]
 pub(super) struct OwnerDraft {
@@ -386,6 +408,63 @@ impl Part {
         self.owner_tables()
             .shells(owner)
             .ok_or(self.missing(owner.into()))
+    }
+
+    /// The shells of a body, sheet or wireframe, and their records.
+    ///
+    /// # Errors
+    ///
+    /// [`AccessError::Missing`] where the part has no such owner or one of its records.
+    pub fn owner_members(&self, owner: Owner) -> Result<Members, AccessError> {
+        self.shell_members(self.owner_shells(owner)?)
+    }
+
+    /// The shells given and their records: a face shell's faces, their coedges' edges and those
+    /// edges' ends; a wire's edges and their ends; a point's vertex.
+    ///
+    /// # Errors
+    ///
+    /// [`AccessError::Missing`] where the part has no such shell.
+    pub fn shell_members(
+        &self,
+        shells: impl IntoIterator<Item = ShellKey>,
+    ) -> Result<Members, AccessError> {
+        shells
+            .into_iter()
+            .try_fold(Members::default(), |mut members, key| {
+                let shell = self.shell_record(key)?;
+                members.shells.insert(key);
+                members.vertices.extend(shell.vertex_keys());
+                members.edges.extend(shell.edge_keys());
+                members.faces.extend(shell.face_keys());
+                Ok(members)
+            })
+    }
+
+    /// Each edge's curve, that curve's supporting surface where it has one, and each face's
+    /// surface.
+    ///
+    /// # Errors
+    ///
+    /// [`AccessError::Missing`] where the part has no such edge, face or curve.
+    pub fn supports(&self, members: &Members) -> Result<Supports, AccessError> {
+        let curves = members
+            .edges
+            .iter()
+            .map(|&edge| Ok(self.edge_record(edge)?.curve_key()))
+            .collect::<Result<BTreeSet<_>, AccessError>>()?;
+        let on_curves = curves
+            .iter()
+            .map(|&curve| self.supporting_surface(curve))
+            .filter_map(Result::transpose);
+        let of_faces = members
+            .faces
+            .iter()
+            .map(|&face| Ok(self.face_record(face)?.surface_key()));
+        let surfaces = on_curves
+            .chain(of_faces)
+            .collect::<Result<BTreeSet<_>, AccessError>>()?;
+        Ok(Supports { curves, surfaces })
     }
 
     /// The placement of the owner's records in the part.

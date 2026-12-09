@@ -141,7 +141,8 @@ impl JsPart {
                     .owner(owner)
                     .map_err(failed)?
                     .ok_or_else(|| JsValue::from_str("missing display body"))?;
-                let scope = display_scope(source, key, &shells)?;
+                let members = source.owner_members(owner).map_err(failed)?;
+                let scope = display_scope(key, &members)?;
                 js_sys::Reflect::set(&row, &"scope".into(), &scope)?;
                 js_sys::Reflect::set(&row, &"part".into(), &local.snapshot().into())?;
             }
@@ -234,9 +235,8 @@ fn display_part(
 
 #[cfg(feature = "js")]
 fn display_scope(
-    source: &golf::part::Part,
     key: golf::part::Owner,
-    shells: &[golf::part::ShellKey],
+    members: &golf::part::Members,
 ) -> Result<js_sys::Object, wasm_bindgen::JsValue> {
     use wasm_bindgen::JsValue;
     let scope = js_sys::Object::new();
@@ -248,18 +248,15 @@ fn display_scope(
     js_sys::Reflect::set(&scope, &"kind".into(), &kind.into())?;
     js_sys::Reflect::set(&scope, &"index".into(), &index.into())?;
     js_sys::Reflect::set(&scope, &"version".into(), &version.into())?;
-    let mut faces = std::collections::BTreeSet::new();
-    let mut edges = std::collections::BTreeSet::new();
-    let mut vertices = std::collections::BTreeSet::new();
-    for &shell in shells {
-        let shell = source
-            .shell_record(shell)
-            .map_err(|e| JsValue::from_str(&e.to_string()))?;
-        faces.extend(shell.face_keys().map(EntityId::from));
-        edges.extend(shell.edge_keys().map(EntityId::from));
-        vertices.extend(shell.vertex_keys().map(EntityId::from));
-    }
-    for (name, keys) in [("faces", faces), ("edges", edges), ("vertices", vertices)] {
+    let faces = members.faces.iter().copied().map(EntityId::from);
+    let edges = members.edges.iter().copied().map(EntityId::from);
+    let vertices = members.vertices.iter().copied().map(EntityId::from);
+    let lists: [(&str, Vec<EntityId>); 3] = [
+        ("faces", faces.collect()),
+        ("edges", edges.collect()),
+        ("vertices", vertices.collect()),
+    ];
+    for (name, keys) in lists {
         let ids: js_sys::Array = keys
             .into_iter()
             .map(|id| JsValue::from_str(&id.to_string()))

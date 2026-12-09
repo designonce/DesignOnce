@@ -4,7 +4,6 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 //! Sheets and wireframes of a part, and the result an operation gives back where it would have
 //! left a body open.
 
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use golf_core::part::Owner;
@@ -78,10 +77,11 @@ macro_rules! owner_handle {
             /// Its edges, each once, in key order.
             pub fn edges(&self, part: &Part) -> Result<ShapeList<ModellingEdge>> {
                 let owner = self.0.checked(part, "edges")?;
-                Ok(owner_records(part, owner, "edges")?
-                    .into_iter()
-                    .flat_map(|shell| shell.edge_keys())
-                    .collect::<BTreeSet<_>>()
+                Ok(part
+                    .part()
+                    .owner_members(owner)
+                    .map_err(|e| failed("edges", e))?
+                    .edges
                     .into_iter()
                     .map(|key| ModellingEdge::new(part.part().key(), key))
                     .collect())
@@ -90,10 +90,11 @@ macro_rules! owner_handle {
             /// Its vertices, each once, in key order.
             pub fn vertices(&self, part: &Part) -> Result<ShapeList<ModellingVertex>> {
                 let owner = self.0.checked(part, "vertices")?;
-                Ok(owner_records(part, owner, "vertices")?
-                    .into_iter()
-                    .flat_map(|shell| shell.vertex_keys())
-                    .collect::<BTreeSet<_>>()
+                Ok(part
+                    .part()
+                    .owner_members(owner)
+                    .map_err(|e| failed("vertices", e))?
+                    .vertices
                     .into_iter()
                     .map(|key| ModellingVertex::new(part.part().key(), key))
                     .collect())

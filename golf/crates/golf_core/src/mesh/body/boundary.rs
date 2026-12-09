@@ -1,9 +1,9 @@
 /* Copyright (C) 2026 Admix Pty. Ltd.
 SPDX-License-Identifier: MIT OR Apache-2.0 */
 
-//! A face's boundary in its periodic parameters: the source's loops with the coedges along the
+//! A face's boundary in its periodic parameters: its domain's loops with the coedges along the
 //! cuts left out, the pieces of each edge joined back across them, and the pieces along a pole
-//! joined into one run, reading the loops from a [`MeshSource`].
+//! joined into one run.
 
 use golf_spaces::Coords;
 use golf_spaces::Point2;
@@ -12,13 +12,20 @@ use golf_spaces::Vector2;
 use golf_spaces::rounding;
 
 use super::Corner;
-use super::Curves;
+use super::curves::FaceCurves;
+use super::curves::PlanVertex;
+use super::prepared::CoedgeUse;
+use super::prepared::PreparedFace;
+use crate::geometry::AccessError;
+use crate::geometry::BoundaryReplacements;
+use crate::geometry::DomainCoedge;
+use crate::geometry::EdgeKey;
+use crate::geometry::PlacedOwnerRef;
+use crate::geometry::Surface;
+use crate::geometry::UVmm;
 use crate::mesh::Boundary;
-use crate::mesh::MeshSource;
-use crate::mesh::SourceCoedge;
-use crate::mesh::SourceKind;
-use crate::mesh::SurfaceMap;
 use crate::mesh::TriangulationError;
+use crate::mesh::surface::point;
 
 /// How far apart two parameters of an edge can be and still be one place, relative to the larger
 /// of the parameter's size and 1.
@@ -26,26 +33,27 @@ const ROUNDING: f64 = 1e-9;
 
 /// What a constraint edge of a face's triangulation lies along.
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
-pub(in crate::mesh) enum Chord<E> {
+pub(in crate::mesh) enum Chord {
     /// Not a constraint.
     #[default]
     Interior,
     /// The part of `edge` from parameter `from` to `to`, in the direction the triangulation's
     /// edge runs.
-    Edge { edge: E, from: f64, to: f64 },
+    Edge { edge: EdgeKey, from: f64, to: f64 },
     /// Along a pole or an apex, where every point is one vertex.
     Pole,
 }
 
 /// A coedge of a face's loops other than one along a cut.
-struct Piece<V, E> {
+struct Piece<'f> {
+    coedge: &'f DomainCoedge,
     /// Its loop and place in the loop.
     at: (usize, usize),
-    kind: SourceKind<E>,
+    kind: CoedgeUse,
     start: Point2,
     /// Where the loop leaves the coedge: the next coedge's start.
     end: Point2,
-    start_vertex: Option<Corner<V, E>>,
+    start_vertex: Option<Corner>,
     /// Whether the next coedge runs along a cut, so that this piece continues past it.
     to_cut: bool,
     /// The piece after it, in its own loop or past a cut.
@@ -57,15 +65,15 @@ struct Piece<V, E> {
 const SAME_PLACE: f64 = 1e-4;
 
 /// Where each edge a face uses lies in its parameters.
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub(in crate::mesh) struct EdgeUses<E> {
-    pieces: Vec<EdgePiece<E>>,
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub(in crate::mesh) struct EdgeUses {
+    pieces: Vec<EdgePiece>,
 }
 
 /// A piece of an edge in a face's loops.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-struct EdgePiece<E> {
-    edge: E,
+struct EdgePiece {
+    edge: EdgeKey,
     from: f64,
     to: f64,
     /// Its loop and place in the loop.
@@ -74,30 +82,29 @@ struct EdgePiece<E> {
     gaps: Option<[Vector2; 2]>,
 }
 
-impl<E> Default for EdgeUses<E> {
-    fn default() -> Self {
-        Self { pieces: Vec::new() }
-    }
-}
-
-impl<E: Copy + PartialEq> EdgeUses<E> {
-    pub fn try_rebind<X>(&mut self, edge: impl Fn(E) -> Result<E, X>) -> Result<(), X> {
+impl EdgeUses {
+    /// Names each piece's edge by the record `to` replaces it with.
+    pub fn rebound(&mut self, to: &BoundaryReplacements) -> Result<(), AccessError> {
         self.pieces.iter_mut().try_for_each(|piece| {
-            piece.edge = edge(piece.edge)?;
+            piece.edge = to.edge(piece.edge)?;
             Ok(())
         })
     }
 
+    #[cfg(test)]
+    pub fn edges(&self) -> impl Iterator<Item = EdgeKey> + '_ {
+        self.pieces.iter().map(|piece| piece.edge)
+    }
+
     /// The face's parameters at parameter `t` of `edge`, nearest copy to `near`.
-    pub fn uv<S: MeshSource<Edge = E>>(
+    pub fn uv(
         &self,
-        source: &S,
-        face: S::Face,
-        edge: E,
+        face: &PreparedFace<'_>,
+        edge: EdgeKey,
         t: f64,
         near: Point2,
-        periods: [Option<f64>; 2],
     ) -> Option<Point2> {
+        let periods = face.periods();
         // A face using the edge twice has two pieces at `t`: the one nearer `near`, which a
         // period does not always tell apart, as on a surface closed on itself without one.
         self.pieces
@@ -108,34 +115,33 @@ impl<E: Copy + PartialEq> EdgeUses<E> {
                 p.edge == edge && t >= lo - close && t <= hi + close
             })
             .filter_map(|p| {
-                let uv = blended_uv(source, face, p.at, (p.from, p.to), p.gaps?, t, near)?;
-                Some(nearest(uv, near, periods))
+                let coedge = face.coedge_at(p.at)?;
+                let uv = blended_uv(face, coedge, (p.from, p.to), p.gaps?, t, near)?;
+                Some(UVmm(uv).nearest_period(UVmm(near), periods).0)
             })
             .min_by(|a, b| (a - near).length().total_cmp(&(b - near).length()))
     }
 }
 
-/// How far the start and the end of the coedge at `(l, i)`, over `from..to`, must move to be at
-/// `start` and `end`.
-fn end_gaps<S: MeshSource>(
-    source: &S,
-    face: S::Face,
-    (l, i): (usize, usize),
+/// How far the start and the end of `coedge`, over `from..to`, must move to be at `start` and
+/// `end`.
+fn end_gaps(
+    face: &PreparedFace<'_>,
+    coedge: &DomainCoedge,
     (from, to): (f64, f64),
     start: Point2,
     end: Point2,
 ) -> Option<[Vector2; 2]> {
-    let a = source.coedge_uv(face, l, i, from, start)?;
-    let b = source.coedge_uv(face, l, i, to, end)?;
+    let a = face.coedge_uv(coedge, from, start)?;
+    let b = face.coedge_uv(coedge, to, end)?;
     Some([start - a, end - b])
 }
 
 /// The coedge's point at `t`, the copy nearest `near`, moved so that it starts and ends exactly at
 /// its covertices: by [`end_gaps`] at each end, in proportion between.
-fn blended_uv<S: MeshSource>(
-    source: &S,
-    face: S::Face,
-    (l, i): (usize, usize),
+fn blended_uv(
+    face: &PreparedFace<'_>,
+    coedge: &DomainCoedge,
     (from, to): (f64, f64),
     [at_start, at_end]: [Vector2; 2],
     t: f64,
@@ -145,32 +151,24 @@ fn blended_uv<S: MeshSource>(
         true => 0.,
         false => (t - from) / (to - from),
     };
-    let p = source.coedge_uv(face, l, i, t, near)?;
+    let p = face.coedge_uv(coedge, t, near)?;
     Some(p + at_start * (1. - s) + at_end * s)
-}
-
-/// The copy of `p`, by whole periods, nearest `near`.
-pub(in crate::mesh) fn nearest(p: Point2, near: Point2, periods: [Option<f64>; 2]) -> Point2 {
-    Vector2::from_fn(|i| match periods[i] {
-        Some(period) => p[i] + period * ((near[i] - p[i]) / period).round(),
-        None => p[i],
-    })
 }
 
 /// Whether `a` and `b` are one place, a whole number of periods apart.
 fn same_place(a: Point2, b: Point2, periods: [Option<f64>; 2]) -> bool {
-    let near = nearest(b, a, periods);
+    let near = UVmm(b).nearest_period(UVmm(a), periods).0;
     (near - a).length() <= 1e-9 * (1. + a.length())
 }
 
 /// The face's boundary loops, ready for [`crate::mesh::TriMesh::from_boundaries`], and where its
 /// edges lie.
-pub(in crate::mesh) struct FaceBoundary<V, E> {
-    pub boundaries: Vec<Boundary<Corner<V, E>, Chord<E>>>,
-    pub uses: EdgeUses<E>,
+pub(in crate::mesh) struct FaceBoundary {
+    pub boundaries: Vec<Boundary<Corner, Chord>>,
+    pub uses: EdgeUses,
 }
 
-/// Resolves the point at a pole or apex: the source's vertex within its own tolerance of it, or
+/// Resolves the point at a pole or apex: a vertex of the scope within its own tolerance of it, or
 /// within `tolerance` where that is larger, else one of the face's own pole points, which are one
 /// within `tolerance`.
 pub(in crate::mesh) struct Poles {
@@ -186,11 +184,7 @@ impl Poles {
         }
     }
 
-    fn corner<V: Copy, E>(
-        &mut self,
-        vertices: &[super::curves::PlanVertex<V>],
-        at: Point3,
-    ) -> Corner<V, E> {
+    fn corner(&mut self, vertices: &[PlanVertex], at: Point3) -> Corner {
         if let Some(&(v, ..)) = vertices
             .iter()
             .find(|(_, p, own)| (p - at).length() <= self.tolerance.max(*own))
@@ -210,59 +204,48 @@ impl Poles {
 }
 
 /// A point of a loop, and the edge and parameter it is at.
-struct LoopPoint<V, E> {
+struct LoopPoint {
     uv: Point2,
-    vertex: Corner<V, E>,
-    on: Option<(E, f64)>,
+    vertex: Corner,
+    on: Option<(EdgeKey, f64)>,
     /// For the last point of an edge's run, the parameter the run ends at.
     run_end: Option<f64>,
 }
 
-/// A face of a source on a surface, as the source gives it.
-pub(in crate::mesh) struct SurfaceFace<'a, 's, S: MeshSource + 's> {
-    pub source: &'a S,
-    pub face: S::Face,
-    pub surface: &'a S::Surface<'s>,
-    /// Whether the face's normal is the surface's.
-    pub same_sense: bool,
-    pub loops: &'a [Vec<SourceCoedge<S::Edge, S::Vertex>>],
-}
-
 /// The boundary of the face. A run along a pole gets a point at least every `pole_step` of a
 /// period, so that the triangles reaching it turn no further round it than the rings near it.
-pub(in crate::mesh) fn face_boundary<S: MeshSource>(
-    input: &SurfaceFace<'_, '_, S>,
-    curves: &mut Curves<'_, S>,
+pub(in crate::mesh) fn face_boundary(
+    face: &PreparedFace<'_>,
+    curves: &mut FaceCurves<'_>,
     poles: &mut Poles,
     pole_step: f64,
-) -> Result<FaceBoundary<S::Vertex, S::Edge>, TriangulationError> {
-    let &SurfaceFace {
-        source,
-        face,
-        surface,
-        same_sense,
-        loops,
-    } = input;
-    let periods = surface.periods();
+) -> Result<FaceBoundary, TriangulationError> {
+    let (surface, same_sense) = (face.surface, face.same_sense);
+    let periods = face.periods();
+    let loops = face
+        .loops()
+        .map(Iterator::collect::<Vec<_>>)
+        .collect::<Vec<_>>();
     let mut pieces = Vec::new();
     let mut at = Vec::new();
     for (li, l) in loops.iter().enumerate() {
         let n = l.len();
         let mut slots = Vec::with_capacity(n);
         for (i, coedge) in l.iter().enumerate() {
-            if let SourceKind::Period { .. } = coedge.kind {
+            if let CoedgeUse::Period { .. } = coedge.kind {
                 slots.push(None);
                 continue;
             }
             let next = &l[(i + 1) % n];
             slots.push(Some(pieces.len()));
             pieces.push(Piece {
+                coedge: coedge.coedge,
                 at: (li, i),
                 kind: coedge.kind,
                 start: coedge.start,
                 end: next.start,
                 start_vertex: coedge.start_vertex.map(Corner::Vertex),
-                to_cut: matches!(next.kind, SourceKind::Period { .. }),
+                to_cut: matches!(next.kind, CoedgeUse::Period { .. }),
                 next: usize::MAX,
             });
         }
@@ -287,15 +270,15 @@ pub(in crate::mesh) fn face_boundary<S: MeshSource>(
     let gaps = pieces
         .iter()
         .map(|piece| match piece.kind {
-            SourceKind::Edge { from, to, .. } => {
-                end_gaps(source, face, piece.at, (from, to), piece.start, piece.end)
+            CoedgeUse::Edge { from, to, .. } => {
+                end_gaps(face, piece.coedge, (from, to), piece.start, piece.end)
             }
             _ => None,
         })
         .collect::<Vec<_>>();
     let mut uses = EdgeUses::default();
     for (piece, &gaps) in pieces.iter().zip(&gaps) {
-        if let SourceKind::Edge { edge, from, to } = piece.kind {
+        if let CoedgeUse::Edge { edge, from, to } = piece.kind {
             uses.pieces.push(EdgePiece {
                 edge,
                 from,
@@ -333,7 +316,7 @@ pub(in crate::mesh) fn face_boundary<S: MeshSource>(
         {
             cycle.rotate_left(k);
         }
-        let mut points: Vec<LoopPoint<S::Vertex, S::Edge>> = Vec::new();
+        let mut points: Vec<LoopPoint> = Vec::new();
         let mut cursor: Option<Point2> = None;
         let mut k = 0;
         while k < cycle.len() {
@@ -345,13 +328,13 @@ pub(in crate::mesh) fn face_boundary<S: MeshSource>(
             k += run.len();
             let first = &pieces[run[0]];
             match first.kind {
-                SourceKind::Edge {
+                CoedgeUse::Edge {
                     edge,
                     from: t_start,
                     ..
                 } => {
                     let t_end = match pieces[run[run.len() - 1]].kind {
-                        SourceKind::Edge { to, .. } => to,
+                        CoedgeUse::Edge { to, .. } => to,
                         _ => t_start,
                     };
                     // How far each piece of the run is moved, unwrapped past each cut it crosses.
@@ -360,7 +343,7 @@ pub(in crate::mesh) fn face_boundary<S: MeshSource>(
                         .iter()
                         .map(|&r| {
                             let piece = &pieces[r];
-                            let a = nearest(piece.start, end, periods);
+                            let a = UVmm(piece.start).nearest_period(UVmm(end), periods).0;
                             end = a + (piece.end - piece.start);
                             a - piece.start
                         })
@@ -397,7 +380,7 @@ pub(in crate::mesh) fn face_boundary<S: MeshSource>(
                             .iter()
                             .zip(&moved)
                             .find_map(|(&r, &by)| {
-                                let SourceKind::Edge { from, to, .. } = pieces[r].kind else {
+                                let CoedgeUse::Edge { from, to, .. } = pieces[r].kind else {
                                     return None;
                                 };
                                 let (a, b) = (from.min(to), from.max(to));
@@ -407,9 +390,8 @@ pub(in crate::mesh) fn face_boundary<S: MeshSource>(
                             .and_then(|(r, by, (from, to), at)| {
                                 let piece = &pieces[r];
                                 blended_uv(
-                                    source,
                                     face,
-                                    piece.at,
+                                    piece.coedge,
                                     (from, to),
                                     gaps[r]?,
                                     at,
@@ -428,16 +410,17 @@ pub(in crate::mesh) fn face_boundary<S: MeshSource>(
                     let last_point = points.len() - 1;
                     points[last_point].run_end = Some(t_end);
                 }
-                SourceKind::Pole { .. } | SourceKind::Period { .. } => {
-                    let start = nearest(first.start, cursor.unwrap_or(first.start), periods);
+                CoedgeUse::Pole { .. } | CoedgeUse::Period { .. } => {
+                    let near = cursor.unwrap_or(first.start);
+                    let start = UVmm(first.start).nearest_period(UVmm(near), periods).0;
                     let vertex = match first.start_vertex {
                         Some(v) => v,
-                        None => poles.corner(curves.plans().vertices(), surface.point(start)),
+                        None => poles.corner(curves.plans().vertices(), point(surface, start)),
                     };
                     let mut end = start;
                     for &r in &run {
                         let piece = &pieces[r];
-                        let a = nearest(piece.start, end, periods);
+                        let a = UVmm(piece.start).nearest_period(UVmm(end), periods).0;
                         end = a + (piece.end - piece.start);
                     }
                     cursor = Some(end);
@@ -479,7 +462,7 @@ pub(in crate::mesh) fn face_boundary<S: MeshSource>(
     );
     let one_place = SAME_PLACE * (hi - lo).length();
     let plans = curves.plans();
-    let within = |corner: Corner<S::Vertex, S::Edge>| {
+    let within = |corner: Corner| {
         let own = match corner {
             Corner::Vertex(v) => plans
                 .vertices()
@@ -530,36 +513,33 @@ pub(in crate::mesh) fn face_boundary<S: MeshSource>(
 /// Moves each point of a loop on an edge to the first place before it of the same point of the
 /// mesh, by whole periods, that is within `one_place` of it in parameters and within `tolerance` of
 /// that point in space.
-fn snap_covertices<'a, V, E, M: SurfaceMap>(
-    points: impl Iterator<Item = &'a mut LoopPoint<V, E>>,
-    surface: &M,
+fn snap_covertices<'a>(
+    points: impl Iterator<Item = &'a mut LoopPoint>,
+    surface: PlacedOwnerRef<'_, Surface>,
     periods: [Option<f64>; 2],
     one_place: f64,
-    tolerance: impl Fn(Corner<V, E>) -> f64,
-) where
-    V: Copy + Eq + core::hash::Hash + 'a,
-    E: Copy + Eq + core::hash::Hash + 'a,
-{
-    let mut places = std::collections::HashMap::<Corner<V, E>, Vec<Point2>>::new();
-    for point in points.filter(|p| p.on.is_some()) {
-        let seen = places.entry(point.vertex).or_default();
+    tolerance: impl Fn(Corner) -> f64,
+) {
+    let mut places = std::collections::HashMap::<Corner, Vec<Point2>>::new();
+    for loop_point in points.filter(|p| p.on.is_some()) {
+        let seen = places.entry(loop_point.vertex).or_default();
         match seen
             .iter()
-            .map(|&first| nearest(first, point.uv, periods))
+            .map(|&first| UVmm(first).nearest_period(UVmm(loop_point.uv), periods).0)
             .find(|&at| {
-                (at - point.uv).length() <= one_place
-                    && (surface.point(at) - surface.point(point.uv)).length()
-                        <= tolerance(point.vertex)
+                (at - loop_point.uv).length() <= one_place
+                    && (point(surface, at) - point(surface, loop_point.uv)).length()
+                        <= tolerance(loop_point.vertex)
             }) {
-            Some(at) => point.uv = at,
-            None => seen.push(point.uv),
+            Some(at) => loop_point.uv = at,
+            None => seen.push(loop_point.uv),
         }
     }
 }
 
 /// The same loop run the other way, for a face whose normal is against its surface's, given the
 /// whole periods round it. Returns the whole periods round the reversed loop.
-fn reverse<V: Copy, E: Copy>(b: &mut Boundary<Corner<V, E>, Chord<E>>, shift: Vector2) -> Vector2 {
+fn reverse(b: &mut Boundary<Corner, Chord>, shift: Vector2) -> Vector2 {
     let n = b.points.len();
     let points = (0..n)
         .map(|i| match i {
@@ -584,11 +564,7 @@ fn reverse<V: Copy, E: Copy>(b: &mut Boundary<Corner<V, E>, Chord<E>>, shift: Ve
 
 /// Starts the loop just after its shortest segment across the periods, given the whole periods
 /// round it. The segment closing a loop is taken to be the shortest way round.
-fn close_on_shortest<V: Copy, E: Copy>(
-    b: &mut Boundary<Corner<V, E>, Chord<E>>,
-    shift: Vector2,
-    periods: [Option<f64>; 2],
-) {
+fn close_on_shortest(b: &mut Boundary<Corner, Chord>, shift: Vector2, periods: [Option<f64>; 2]) {
     let n = b.points.len();
     if n < 2 || periods.iter().all(Option::is_none) {
         return;
@@ -618,15 +594,15 @@ fn close_on_shortest<V: Copy, E: Copy>(
 /// The piece that carries on from piece `p` past the cut it reaches: of the same edge, from where
 /// `p` ends, or from the other end of the range of an edge that starts and ends at one vertex, as
 /// `closed` gives it; or along the same pole from the same place.
-fn continuation<V, E: Copy + PartialEq>(
-    pieces: &[Piece<V, E>],
+fn continuation(
+    pieces: &[Piece<'_>],
     p: usize,
     periods: [Option<f64>; 2],
-    closed: impl Fn(E) -> Option<(f64, f64)>,
+    closed: impl Fn(EdgeKey) -> Option<(f64, f64)>,
 ) -> Option<usize> {
     let piece = &pieces[p];
     match piece.kind {
-        SourceKind::Edge { edge, from, to } => {
+        CoedgeUse::Edge { edge, from, to } => {
             let close = ROUNDING * to.abs().max(1.);
             let forward = to >= from;
             let wrapped = closed(edge).and_then(|(lo, hi)| match forward {
@@ -637,7 +613,7 @@ fn continuation<V, E: Copy + PartialEq>(
                 (qf - to).abs() <= close || wrapped.is_some_and(|w| (qf - w).abs() <= close)
             };
             pieces.iter().position(|q| match q.kind {
-                SourceKind::Edge {
+                CoedgeUse::Edge {
                     edge: e,
                     from: qf,
                     to: qt,
@@ -645,10 +621,10 @@ fn continuation<V, E: Copy + PartialEq>(
                 _ => false,
             })
         }
-        SourceKind::Pole { axis } | SourceKind::Period { axis } => pieces.iter().position(|q| {
+        CoedgeUse::Pole { axis } | CoedgeUse::Period { axis } => pieces.iter().position(|q| {
             let along = match q.kind {
-                SourceKind::Pole { axis: a } | SourceKind::Period { axis: a } => a == axis,
-                SourceKind::Edge { .. } => false,
+                CoedgeUse::Pole { axis: a } | CoedgeUse::Period { axis: a } => a == axis,
+                CoedgeUse::Edge { .. } => false,
             };
             along && same_place(q.start, piece.end, periods)
         }),
@@ -660,35 +636,119 @@ mod tests {
     use golf_spaces::Vector3;
 
     use super::*;
+    use crate::geometry::CoedgeKind;
+    use crate::geometry::VertexKey;
+    use crate::mesh::test_parts::TOLERANCE;
+    use crate::mesh::test_parts::capped_cylinder;
+    use crate::mesh::test_parts::domain_loops;
+    use crate::mesh::test_parts::nurbs_cylinder_side;
+    use crate::mesh::test_parts::set_domain;
+    use crate::mesh::tests::polynomial_patch;
 
-    /// A plane whose parameters are a thousandth of its lengths.
-    struct Fast;
-
-    impl SurfaceMap for Fast {
-        fn point(&self, uv: Point2) -> Point3 {
-            Point3::new(1000. * uv.x, 1000. * uv.y, 0.)
-        }
-
-        fn normal(&self, _uv: Point2) -> Option<Vector3> {
-            Some(Vector3::Z)
-        }
+    #[test]
+    fn a_seam_used_twice_on_a_surface_with_no_period_is_found_on_the_side_nearer_the_hint() {
+        let body = nurbs_cylinder_side(1.);
+        let seam = body.edges[2];
+        let plans = body.plans(None, &TOLERANCE);
+        let scope = body.scope();
+        let side = scope.face(body.faces[0]).expect("the side is read");
+        let built = face_boundary(
+            side,
+            &mut FaceCurves::new(&plans),
+            &mut Poles::new(1e-7),
+            1. / 3.,
+        )
+        .expect("the side's boundary is made");
+        let t = 0.5;
+        let at = |u: f64| {
+            built
+                .uses
+                .uv(side, seam, t, Point2::new(u, t))
+                .expect("the side uses the seam")
+        };
+        assert_eq!([at(0.1), at(0.9)], [Point2::new(0., t), Point2::new(1., t)]);
     }
 
-    fn at_vertex(x: f64) -> LoopPoint<u32, u32> {
+    #[test]
+    fn a_planned_point_in_a_gap_of_rounding_between_an_edge_s_pieces_is_meshed() {
+        // The side's cut splits the bottom circle half way round, at t = π r, where its plan of 64
+        // chords has a point. Its two pieces are given ranges that leave a gap of 2e-13 there.
+        let (r, gap) = (2., 1e-13);
+        let half = core::f64::consts::PI * r;
+        let body = capped_cylinder(r, 3.);
+        let bottom = body.edges[0];
+        let mut scope = body.scope();
+        let side = scope.face_mut(body.faces[0]).expect("the side is read");
+        let mut loops = domain_loops(side);
+        for coedge in loops.iter_mut().flat_map(|l| &mut l.coedges) {
+            if let CoedgeKind::Edge {
+                edge,
+                range: Some((from, to)),
+                ..
+            } = &mut coedge.kind
+                && side.bindings.edges.get(edge).map(|e| e.key) == Some(bottom)
+            {
+                match (from.0 == half, to.0 == half) {
+                    (true, _) => from.0 += gap,
+                    (_, true) => to.0 -= gap,
+                    _ => {}
+                }
+            }
+        }
+        set_domain(side, loops);
+        let plans = body.plans(Some(64), &TOLERANCE);
+        let side = scope.face(body.faces[0]).expect("the side is read");
+        let built = face_boundary(
+            side,
+            &mut FaceCurves::new(&plans),
+            &mut Poles::new(1e-7),
+            1. / 3.,
+        )
+        .expect("the side's boundary is made");
+        // The planned point at the cut has one place in the side's boundary.
+        let at_cut = built
+            .boundaries
+            .iter()
+            .flat_map(|b| &b.points)
+            .filter(|&&(_, corner)| corner == Corner::Edge(bottom, 32))
+            .count();
+        assert_eq!(at_cut, 1);
+    }
+
+    fn at_vertex(x: f64) -> LoopPoint {
         LoopPoint {
             uv: Point2::new(x, 0.),
-            vertex: Corner::Vertex(0),
-            on: Some((0, 0.)),
+            vertex: Corner::Vertex(
+                VertexKey::from_parts(0, 1).expect("a version of one is not zero"),
+            ),
+            on: Some((
+                EdgeKey::from_parts(0, 1).expect("a version of one is not zero"),
+                0.,
+            )),
             run_end: None,
         }
     }
 
     #[test]
     fn covertices_join_only_within_the_vertex_tolerance_in_space() {
+        // A plane patch whose knots span a thousandth of its size, so that its parameters are a
+        // thousandth of its lengths.
+        let fast = polynomial_patch(
+            [1, 1],
+            Point2::ZERO,
+            Point2::new(0.01, 0.01),
+            &[(1, 0, 1000. * Vector3::X), (0, 1, 1000. * Vector3::Y)],
+        );
         // All three are within a share of the face of each other in parameters; the second is
         // 0.5 from the first in space, the third 2.
         let mut points = [at_vertex(0.), at_vertex(0.0005), at_vertex(0.002)];
-        snap_covertices(points.iter_mut(), &Fast, [None, None], 0.01, |_| 1.);
+        snap_covertices(
+            points.iter_mut(),
+            fast.borrowed(),
+            [None, None],
+            0.01,
+            |_| 1.,
+        );
         assert_eq!(points.map(|p| p.uv.x), [0., 0., 0.002]);
     }
 }

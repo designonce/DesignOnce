@@ -15,18 +15,8 @@ pub(in crate::part) const WORK_PER_WORKER: u64 = 512;
 /// Minimum batch work for parallel face preparation (at least two workers).
 pub(in crate::part) const PARALLEL_WORK: u64 = 2 * WORK_PER_WORKER;
 
-/// A kind of value a mesher keeps in a part's [`MeshCache`](crate::part::MeshCache)s, which
-/// [`Part::release`](crate::part::Part::release) drops.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kept {
-    /// Each edge's mesh points, kept as the parameters along its curve.
-    EdgePoints,
-    /// Each face's own mesh.
-    FaceMesh,
-}
-
-/// A kind of value a mesher keeps in a part's [`MeshCache`](crate::part::MeshCache)s, which
-/// [`Part::holds`](crate::part::Part::holds) reports on.
+/// A derived level a mesher keeps in a part's cache owner, which a part reports holding
+/// ([`crate::part::Part::holds`]) and drops ([`crate::part::Part::release`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Level {
     /// Each edge's mesh points, kept as the parameters along its curve.

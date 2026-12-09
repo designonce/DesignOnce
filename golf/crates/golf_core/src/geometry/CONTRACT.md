@@ -233,6 +233,8 @@ parameter-space values and refreshes their boundary bindings.
   `walls_local` and `parametric_walls_local` reuse the shell's ordered tree. The tree uses face
   positions in the shell. Parametric walls skip mesh faces and faces whose domains cannot be made.
   `closed_by_face_uses` is true when there is a face and its shell's loops use each edge twice.
+  `coedge_uses(faces)` counts the coedges of the faces given that use each edge: an edge one face
+  uses twice, as a seam, has two.
 - `convex(along, n_a, n_b)` is true where faces with outward normals `n_a` and `n_b` meet at a
   convex corner, `along` being the edge's direction in the first face's loop.
 - `Walls` and `FaceWalls` count where rays cross faces. `crossed` gives the face of each crossing

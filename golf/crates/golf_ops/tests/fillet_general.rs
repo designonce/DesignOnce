@@ -11,7 +11,6 @@ mod common;
 use core::f64::consts::PI;
 
 use common::edit_fork;
-use golf_core::body_mesh::UvSource;
 use golf_core::mesh::Tolerance;
 use golf_core::part::EdgeKey;
 use golf_core::part::Issue;
@@ -142,8 +141,7 @@ fn a_convex_round_on_a_concave_round_ends_at_the_crossing_on_its_face() {
 }
 
 fn mesh_closed(part: &Part) {
-    let mesh = golf_core::body_mesh::mesh(part, &Tolerance::new(0.05, 0.3), UvSource::Pcurve)
-        .expect("the part meshes");
+    let mesh = common::whole_mesh(part, &Tolerance::new(0.05, 0.3)).expect("the part meshes");
     assert_eq!(mesh.mesh.open_edges(), Vec::<[u32; 2]>::new());
 }
 

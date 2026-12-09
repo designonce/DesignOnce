@@ -8,7 +8,6 @@ mod common;
 use core::f64::consts::PI;
 
 use common::edit_fork;
-use golf_core::body_mesh::UvSource;
 use golf_core::geometry::Surface;
 use golf_core::mesh::Tolerance;
 use golf_core::part::Entity;
@@ -120,8 +119,8 @@ fn a_concave_line_beside_a_cylinder_adds_a_tangent_blend_and_keeps_its_end_plane
         round.edges().map(|(e, _)| e).collect::<Vec<_>>(),
         again.edges().map(|(e, _)| e).collect::<Vec<_>>()
     );
-    let mesh = golf_core::body_mesh::mesh(&round, &Tolerance::new(0.05, 0.3), UvSource::Pcurve)
-        .expect("the rounded part meshes");
+    let mesh =
+        common::whole_mesh(&round, &Tolerance::new(0.05, 0.3)).expect("the rounded part meshes");
     assert_eq!(mesh.mesh.open_edges(), Vec::<[u32; 2]>::new());
 }
 
@@ -197,8 +196,8 @@ fn a_concave_quarter_circle_adds_a_torus_clipped_to_both_end_planes() {
         round.edges().map(|(e, _)| e).collect::<Vec<_>>(),
         again.edges().map(|(e, _)| e).collect::<Vec<_>>()
     );
-    let mesh = golf_core::body_mesh::mesh(&round, &Tolerance::new(0.05, 0.3), UvSource::Pcurve)
-        .expect("the rounded part meshes");
+    let mesh =
+        common::whole_mesh(&round, &Tolerance::new(0.05, 0.3)).expect("the rounded part meshes");
     assert_eq!(mesh.mesh.open_edges(), Vec::<[u32; 2]>::new());
 }
 
@@ -346,8 +345,8 @@ fn a_concave_arc_adds_a_torus_ending_on_an_oblique_plane() {
             .iter()
             .all(|(_, source)| source.part == record.input)
     );
-    let mesh = golf_core::body_mesh::mesh(&round, &Tolerance::new(0.05, 0.3), UvSource::Pcurve)
-        .expect("the rounded part meshes");
+    let mesh =
+        common::whole_mesh(&round, &Tolerance::new(0.05, 0.3)).expect("the rounded part meshes");
     assert_eq!(mesh.mesh.open_edges(), Vec::<[u32; 2]>::new());
 }
 

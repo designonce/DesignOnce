@@ -70,11 +70,15 @@ fn rigid_movement_shares_unplaced_table_values_and_keeps_keys_and_prepared_domai
     let leaves = face.leaves().expect("the original leaves cover the face");
     let bounds = face.bounds_local().expect("the original bounds exist");
     let bindings = face.bound_domain().expect("the original handles bind");
-    let mesh_slot = part.face_mesh(faces[0]).expect("the face has a mesh slot");
-    let mesh = mesh_slot
-        .get_or_init(|| 7_u32)
+    let meshes = part
+        .face_meshes(faces[0])
+        .expect("the face has a mesh entry");
+    common::warm(&part, &faces[..1]);
+    let mesh = meshes
+        .kept()
         .expect("valid cache context")
-        .expect("the mesh slot accepts its payload");
+        .base
+        .expect("the face's mesh is kept");
     let (edge, view) = part.edges().next().expect("the cube has edges");
     let curve = view.curve.key;
     let surface = face.surface.key;
@@ -136,9 +140,10 @@ fn rigid_movement_shares_unplaced_table_values_and_keeps_keys_and_prepared_domai
     ));
     assert_eq!(
         moved
-            .face_mesh(moved_key)
+            .face_meshes(moved_key)
             .expect("current mesh slot")
-            .is_set(),
+            .kept()
+            .map(|kept| !kept.is_empty()),
         Ok(true)
     );
     // The leaves are in the surface's frame, which the move keeps; the moved face's box holds them
@@ -205,12 +210,12 @@ fn rigid_movement_shares_unplaced_table_values_and_keeps_keys_and_prepared_domai
         leaves,
         face.leaves().expect("the old geometry stays available")
     );
-    assert_eq!(*mesh, 7);
     assert!(Arc::ptr_eq(
         &mesh,
-        &mesh_slot
-            .get()
+        &meshes
+            .kept()
             .expect("original context")
+            .base
             .expect("original mesh")
     ));
 }
@@ -348,43 +353,18 @@ fn moved_domain_bindings_resolve_moved_vertices_and_keep_numerical_data() {
     }
 }
 
-/// Gives the face a domain and a mesh, and each of its edges its parameters.
-fn warm(part: &Part, face: golf_core::part::FaceKey) {
-    part.face(face)
-        .expect("the face exists")
-        .domain()
-        .expect("the cube domain closes");
-    part.face_mesh(face)
-        .expect("the face exists")
-        .get_or_init(|| 7_u32)
-        .expect("valid cache context")
-        .expect("the slot contains u32");
-    for edge in part
-        .face(face)
-        .expect("the face exists")
-        .edges()
-        .expect("current face edges")
-        .iter()
-        .copied()
-    {
-        part.edge_parameters(edge)
-            .expect("the edge exists")
-            .get_or_init(|| 11_u32)
-            .expect("valid cache context")
-            .expect("the slot contains u32");
-    }
-}
-
 #[test]
 fn explicit_boundary_edits_check_a_completed_mesh() {
     let (mut part, faces) = cube();
     let mut face = faces[0];
+    common::warm(&part, &[face]);
     let mesh = part
-        .face_mesh(face)
+        .face_meshes(face)
         .expect("cube face")
-        .get_or_init(|| 7_u32)
-        .expect("live slot")
-        .expect("mesh payload");
+        .kept()
+        .expect("live entry")
+        .base
+        .expect("the face's mesh is kept");
     for rotation in [0, 1] {
         let mut next = part;
         let source_part = next.snapshot().expect("complete part snapshot");
@@ -403,10 +383,11 @@ fn explicit_boundary_edits_check_a_completed_mesh() {
             })
             .expect("valid boundary edit");
         let held = next
-            .face_mesh(key)
+            .face_meshes(key)
             .expect("new face")
-            .get::<u32>()
-            .expect("live slot");
+            .kept()
+            .expect("live entry")
+            .base;
         assert_eq!(held.is_some(), rotation == 0);
         if let Some(held) = held {
             assert!(Arc::ptr_eq(&mesh, &held));
@@ -418,19 +399,18 @@ fn explicit_boundary_edits_check_a_completed_mesh() {
 
 #[test]
 fn forks_release_and_rewarm_mesh_levels_independently_and_share_domains() {
-    use golf_core::part::Kept;
     let (mut cold, faces) = cube();
-    cold.release(Kept::FaceMesh, &faces)
+    cold.release(Level::FaceMesh, &faces)
         .expect("idle cache maintenance succeeds");
-    cold.release(Kept::EdgePoints, &faces)
+    cold.release(Level::EdgePoints, &faces)
         .expect("idle cache maintenance succeeds");
     let face = faces[0];
-    warm(&cold, face);
+    common::warm(&cold, &[face]);
     let mut first = cold
         .fork()
         .expect("the first cache owner forks explicitly")
         .0;
-    warm(&first, face);
+    common::warm(&first, &[face]);
     for level in [Level::FaceMesh, Level::EdgePoints] {
         assert!(cold.holds(level, face));
         assert!(first.holds(level, face));
@@ -445,16 +425,18 @@ fn forks_release_and_rewarm_mesh_levels_independently_and_share_domains() {
         .edges()
         .expect("current face edges")[0];
     let lent_mesh = first
-        .face_mesh(face)
+        .face_meshes(face)
         .expect("the face exists")
-        .get::<u32>()
+        .kept()
         .expect("valid cache context")
+        .base
         .expect("the mesh is warm");
     let lent_points = first
-        .edge_parameters(edge)
+        .edge_plans(edge)
         .expect("the edge exists")
-        .get::<u32>()
+        .kept()
         .expect("valid cache context")
+        .base
         .expect("the points are warm");
     let standalone = first
         .face(face)
@@ -464,12 +446,12 @@ fn forks_release_and_rewarm_mesh_levels_independently_and_share_domains() {
     assert!(first.holds(Level::FaceMesh, face));
     assert!(first.holds(Level::EdgePoints, face));
     first
-        .release(Kept::FaceMesh, &[face])
+        .release(Level::FaceMesh, &[face])
         .expect("idle cache maintenance succeeds");
     assert!(!first.holds(Level::FaceMesh, face));
     assert!(first.holds(Level::EdgePoints, face));
     first
-        .release(Kept::EdgePoints, &[face])
+        .release(Level::EdgePoints, &[face])
         .expect("idle cache maintenance succeeds");
     for level in [Level::FaceMesh, Level::EdgePoints] {
         assert!(!first.holds(level, face));
@@ -489,14 +471,34 @@ fn forks_release_and_rewarm_mesh_levels_independently_and_share_domains() {
     }
     assert!(second.holds(Level::FaceMesh, face));
     assert!(second.holds(Level::EdgePoints, face));
-    assert_eq!((*lent_mesh, *lent_points), (7, 11));
-    warm(&first, face);
+    let held = |part: &Part| {
+        let mesh = part
+            .face_meshes(face)
+            .expect("the face exists")
+            .kept()
+            .expect("valid cache context")
+            .base
+            .expect("the mesh is warm");
+        let points = part
+            .edge_plans(edge)
+            .expect("the edge exists")
+            .kept()
+            .expect("valid cache context")
+            .base
+            .expect("the points are warm");
+        (mesh, points)
+    };
+    let (mesh, points) = held(&second);
+    assert!(Arc::ptr_eq(&lent_mesh, &mesh) && Arc::ptr_eq(&lent_points, &points));
+    common::warm(&first, &[face]);
+    let (mesh, points) = held(&first);
+    assert!(!Arc::ptr_eq(&lent_mesh, &mesh) && !Arc::ptr_eq(&lent_points, &points));
     assert!(cold.holds(Level::FaceMesh, face));
     second
-        .release(Kept::FaceMesh, &[face])
+        .release(Level::FaceMesh, &[face])
         .expect("idle cache maintenance succeeds");
     second
-        .release(Kept::EdgePoints, &[face])
+        .release(Level::EdgePoints, &[face])
         .expect("idle cache maintenance succeeds");
     assert!(first.holds(Level::FaceMesh, face));
     assert!(first.holds(Level::EdgePoints, face));
@@ -654,40 +656,6 @@ fn computing_domains_ahead_gives_the_faces_that_failed() {
         found.iter().map(|(f, _)| *f).collect::<Vec<_>>(),
         vec![lost]
     );
-}
-
-#[test]
-fn a_derived_slot_holds_one_value_of_one_type() {
-    let (part, faces) = cube();
-    let slot = part.face_mesh(faces[0]).expect("the face exists");
-    assert_eq!(
-        slot.get_or_init(|| 7_u32)
-            .expect("valid context")
-            .as_deref(),
-        Some(&7)
-    );
-    assert_eq!(
-        slot.get_or_init(|| 8_u32)
-            .expect("valid context")
-            .as_deref(),
-        Some(&7)
-    );
-    assert_eq!(slot.get::<u64>(), Ok(None));
-}
-
-#[test]
-fn a_derived_slot_can_be_read_while_its_value_is_made() {
-    let (part, faces) = cube();
-    let slot = part.face_mesh(faces[0]).expect("the face exists");
-    let made = slot.get_or_init(|| {
-        assert_eq!(
-            slot.get::<u32>().expect("valid cache context"),
-            None,
-            "nothing is held yet"
-        );
-        7_u32
-    });
-    assert_eq!(made.expect("valid context").as_deref(), Some(&7));
 }
 
 #[test]
@@ -1952,34 +1920,9 @@ fn a_face_s_kept_box_follows_moves_and_edits_to_its_loops() {
 }
 
 #[test]
-fn a_derived_slot_keeps_each_update_and_refuses_another_type() {
-    let (part, faces) = cube();
-    let slot = part.face_mesh(faces[0]).expect("the face exists");
-    let add = |n: u32| {
-        move |held: Option<&Vec<u32>>| [held.cloned().unwrap_or_default(), vec![n]].concat()
-    };
-    slot.update(add(1))
-        .expect("valid context")
-        .expect("typed payload");
-    let both = slot.update(add(2)).expect("valid context");
-    assert_eq!(both.as_deref(), Some(&vec![1, 2]));
-    assert_eq!(slot.update(|_: Option<&u64>| 3_u64), Ok(None));
-    assert_eq!(
-        slot.get::<Vec<u32>>().expect("valid context").as_deref(),
-        Some(&vec![1, 2])
-    );
-}
-
-#[test]
 fn releasing_edge_points_drops_those_of_the_faces_edges() {
     let (mut part, faces) = cube();
-    for (key, _) in part.edges() {
-        part.edge_parameters(key)
-            .expect("the edge exists")
-            .get_or_init(|| 2_u32)
-            .expect("valid cache context")
-            .expect("typed parameters");
-    }
+    common::warm(&part, &faces);
     assert!(faces.iter().all(|&f| part.holds(Level::EdgePoints, f)));
     let edge = part
         .face(faces[0])
@@ -1993,7 +1936,7 @@ fn releasing_edge_points_drops_those_of_the_faces_edges() {
         part.edge(edge).expect("the retained edge").holds_bounds(),
         Ok(true)
     );
-    part.release(golf_core::part::Kept::EdgePoints, &faces[..1])
+    part.release(golf_core::part::Level::EdgePoints, &faces[..1])
         .expect("idle cache maintenance succeeds");
     let cached = part.edge(edge).expect("the current edge binds");
     assert_eq!(cached.holds_bounds(), Ok(true));
@@ -2006,9 +1949,10 @@ fn releasing_edge_points_drops_those_of_the_faces_edges() {
         .to_vec();
     for (e, _) in part.edges() {
         assert_eq!(
-            part.edge_parameters(e)
+            part.edge_plans(e)
                 .expect("the edge exists")
-                .is_set()
+                .kept()
+                .map(|kept| !kept.is_empty())
                 .expect("valid context"),
             !bottom.contains(&e)
         );
@@ -2600,4 +2544,300 @@ fn a_vertex_moved_off_its_edges_measures_the_gap_at_their_ends() {
             assert!((gap - expected).abs() <= common::ROUNDING, "{gap}");
         }
     }
+}
+
+/// The records a fixture adds for one owner, as batch references.
+#[derive(Default)]
+struct Added {
+    faces: Vec<golf_core::part::BatchRef<golf_core::part::Face>>,
+    edges: Vec<golf_core::part::BatchRef<golf_core::part::Edge>>,
+    vertices: Vec<golf_core::part::BatchRef<golf_core::part::Vertex>>,
+}
+
+impl Added {
+    fn vertex(&mut self, batch: &mut golf_core::part::Batch<'_>, p: Point3) -> usize {
+        let v = batch
+            .add_vertex(p, BASE_TOLERANCE)
+            .expect("the tolerance is a length");
+        self.vertices.push(v);
+        self.vertices.len() - 1
+    }
+
+    fn edge(
+        &mut self,
+        batch: &mut golf_core::part::Batch<'_>,
+        curve: &Arc<SpaceCurve>,
+        range: (Umm, Umm),
+        ends: [usize; 2],
+    ) -> golf_core::part::BatchRef<golf_core::part::Edge> {
+        let e = batch
+            .add_placed_edge(curve, range, ends.map(|v| self.vertices[v]), BASE_TOLERANCE)
+            .expect("the vertices exist");
+        self.edges.push(e);
+        e
+    }
+
+    /// The faces of the cube of side `size` whose least corner is `origin`, facing out of it
+    /// where `outward`, else into it.
+    fn cube(
+        &mut self,
+        batch: &mut golf_core::part::Batch<'_>,
+        origin: Point3,
+        size: f64,
+        outward: bool,
+    ) -> Vec<golf_core::part::BatchRef<golf_core::part::Face>> {
+        let at = |i: usize| origin + (corner(i) - Point3::ZERO) * size;
+        let first = self.vertices.len();
+        for i in 0..8 {
+            self.vertex(batch, at(i));
+        }
+        let mut lines = Vec::<([usize; 2], _)>::new();
+        let mut faces = Vec::new();
+        for mut corners in common::CUBE_FACES {
+            if !outward {
+                corners.reverse();
+            }
+            let coedges = (0..4)
+                .map(|k| {
+                    let (a, b) = (corners[k], corners[(k + 1) % 4]);
+                    if let Some(&(_, e)) = lines.iter().find(|(ends, _)| *ends == [b, a]) {
+                        return Coedge::new(e, true);
+                    }
+                    let (curve, range) = line(at(a), at(b));
+                    let e = self.edge(batch, &curve, range, [first + a, first + b]);
+                    lines.push(([a, b], e));
+                    Coedge::new(e, false)
+                })
+                .collect();
+            let [a, b, c, _] = corners.map(at);
+            let (plane, isometry) =
+                Plane::about(a, (b - a).cross(c - a), b - a).expect("the corners make a plane");
+            let surface = Arc::new(Placed::new(
+                Surface::Plane(plane),
+                golf_spaces::Rigid::new(isometry).expect("finite placement"),
+            ));
+            let face = batch
+                .add_placed_face(&surface, true, vec![coedges], BASE_TOLERANCE)
+                .expect("the loop joins up");
+            faces.push(face);
+        }
+        self.faces.extend(faces.iter().copied());
+        faces
+    }
+
+    /// The side of a cylinder of radius `r` and height `h` standing on `centre`: a face whose loop
+    /// runs round its bottom circle, up its seam, back round its top circle and down its seam. Its
+    /// edges are added in that order: the bottom circle, the top circle, the seam.
+    fn tube(
+        &mut self,
+        batch: &mut golf_core::part::Batch<'_>,
+        centre: Point3,
+        r: f64,
+        h: f64,
+    ) -> golf_core::part::BatchRef<golf_core::part::Face> {
+        let ends = [
+            centre + golf_spaces::Vector3::X * r,
+            centre + golf_spaces::Vector3::new(r, 0., h),
+        ];
+        let [bottom, top] = ends.map(|p| self.vertex(batch, p));
+        let circle = |z: f64| {
+            Arc::new(SpaceCurve::free(
+                Curve::Circle(
+                    golf_core::geometry::Circle::full(r).expect("the radius is positive"),
+                ),
+                golf_spaces::Rigid::new(Isometry3::translation(centre.x, centre.y, centre.z + z))
+                    .expect("finite placement"),
+            ))
+        };
+        let around = (Umm(0.), Umm(TAU * r));
+        let low = self.edge(batch, &circle(0.), around, [bottom; 2]);
+        let high = self.edge(batch, &circle(h), around, [top; 2]);
+        let (curve, range) = line(ends[0], ends[1]);
+        let seam = self.edge(batch, &curve, range, [bottom, top]);
+        let side = Arc::new(Placed::new(
+            Surface::Cylinder(Cylinder::new(r).expect("the radius is positive")),
+            golf_spaces::Rigid::new(Isometry3::translation(centre.x, centre.y, centre.z))
+                .expect("finite placement"),
+        ));
+        let coedges = vec![
+            Coedge::new(low, false),
+            Coedge::new(seam, false),
+            Coedge::new(high, true),
+            Coedge::new(seam, true),
+        ];
+        let face = batch
+            .add_placed_face(&side, true, vec![coedges], BASE_TOLERANCE)
+            .expect("the loop joins up");
+        self.faces.push(face);
+        face
+    }
+}
+
+#[test]
+fn an_owner_s_members_are_its_shells_records_each_once() {
+    let mut operation = golf_core::part::Operation::construction().expect("a part stream");
+    let mut batch = operation.batch().expect("the operation is editable");
+    // A cube of side 3 with a void, a unit cube in its middle.
+    let mut solid = Added::default();
+    let outer = solid.cube(&mut batch, Point3::ZERO, 3., true);
+    let inner = solid.cube(&mut batch, Point3::new(1., 1., 1.), 1., false);
+    let outer = batch.add_shell(outer).expect("the faces exist");
+    let inner = batch.add_shell(inner).expect("the faces exist");
+    let body = batch
+        .add_body(outer, vec![inner], None)
+        .expect("the body owns its shells");
+    // The side of a cylinder of radius 1 and height 2 at x = 10, as a sheet.
+    let mut tube = Added::default();
+    let face = tube.tube(&mut batch, Point3::new(10., 0., 0.), 1., 2.);
+    let shell = batch.add_shell(vec![face]).expect("the face exists");
+    let sheet = batch
+        .add_sheet(shell, None)
+        .expect("the sheet owns its shell");
+    // A wireframe of one straight edge, and a wireframe of one point.
+    let mut wire = Added::default();
+    let ends = [Point3::new(20., 0., 0.), Point3::new(21., 0., 0.)];
+    let [a, b] = ends.map(|p| wire.vertex(&mut batch, p));
+    let (curve, range) = line(ends[0], ends[1]);
+    let edge = wire.edge(&mut batch, &curve, range, [a, b]);
+    let shell = batch
+        .add_shell_contents(ShellInput::Wire(vec![edge]))
+        .expect("the edge exists");
+    let wireframe = batch
+        .add_wireframe(shell, None)
+        .expect("the wireframe owns its shell");
+    let mut point = Added::default();
+    let at = point.vertex(&mut batch, Point3::new(30., 0., 0.));
+    let shell = batch
+        .add_shell_contents(ShellInput::Point(point.vertices[at]))
+        .expect("the vertex exists");
+    let lone = batch
+        .add_wireframe(shell, None)
+        .expect("the wireframe owns its shell");
+    let result = batch
+        .materialize()
+        .expect("the fixture has valid structure");
+    let expected = |added: &Added, shells: usize| {
+        (
+            shells,
+            added
+                .faces
+                .iter()
+                .map(|&f| result.face(f).expect("the face was installed"))
+                .collect::<std::collections::BTreeSet<_>>(),
+            added
+                .edges
+                .iter()
+                .map(|&e| result.edge(e).expect("the edge was installed"))
+                .collect::<std::collections::BTreeSet<_>>(),
+            added
+                .vertices
+                .iter()
+                .map(|&v| result.vertex(v).expect("the vertex was installed"))
+                .collect::<std::collections::BTreeSet<_>>(),
+        )
+    };
+    let owners = [
+        (
+            golf_core::part::Owner::from(result.body(body).expect("the body was installed")),
+            expected(&solid, 2),
+        ),
+        (
+            result.sheet(sheet).expect("the sheet was installed").into(),
+            expected(&tube, 1),
+        ),
+        (
+            result
+                .wireframe(wireframe)
+                .expect("the wireframe was installed")
+                .into(),
+            expected(&wire, 1),
+        ),
+        (
+            result
+                .wireframe(lone)
+                .expect("the wireframe was installed")
+                .into(),
+            expected(&point, 1),
+        ),
+    ];
+    let part = operation.commit().expect("the fixture accepts").0;
+    for (owner, (shells, faces, edges, vertices)) in owners {
+        let members = part.owner_members(owner).expect("the owner is the part's");
+        let owned = part.owner_shells(owner).expect("the owner is the part's");
+        assert_eq!(members.shells.len(), shells, "{owner:?}");
+        assert_eq!(
+            members,
+            golf_core::part::Members {
+                shells: owned.into_iter().collect(),
+                faces,
+                edges,
+                vertices,
+            },
+            "{owner:?}"
+        );
+    }
+}
+
+#[test]
+fn coedge_uses_count_each_edge_once_for_each_coedge_of_the_faces_given() {
+    use std::collections::HashMap;
+
+    use golf_core::geometry::coedge_uses;
+    let mut operation = golf_core::part::Operation::construction().expect("a part stream");
+    let mut batch = operation.batch().expect("the operation is editable");
+    let mut solid = Added::default();
+    let faces = solid.cube(&mut batch, Point3::ZERO, 1., true);
+    let shell = batch.add_shell(faces).expect("the faces exist");
+    batch
+        .add_body(shell, vec![], None)
+        .expect("the body owns its shell");
+    let mut tube = Added::default();
+    let side = tube.tube(&mut batch, Point3::new(10., 0., 0.), 1., 2.);
+    let shell = batch.add_shell(vec![side]).expect("the face exists");
+    batch
+        .add_sheet(shell, None)
+        .expect("the sheet owns its shell");
+    let result = batch
+        .materialize()
+        .expect("the fixture has valid structure");
+    let faces = solid
+        .faces
+        .iter()
+        .map(|&f| result.face(f).expect("the face was installed"))
+        .collect::<Vec<_>>();
+    let cube_edges = solid
+        .edges
+        .iter()
+        .map(|&e| result.edge(e).expect("the edge was installed"))
+        .collect::<Vec<_>>();
+    let [low, high, seam] =
+        [0, 1, 2].map(|k| result.edge(tube.edges[k]).expect("the edge was installed"));
+    let side = result.face(side).expect("the face was installed");
+    let part = operation.commit().expect("the fixture accepts").0;
+    let records = |keys: &[golf_core::part::FaceKey]| {
+        keys.iter()
+            .map(|&key| part.face_record(key).expect("the face is the part's"))
+            .collect::<Vec<_>>()
+    };
+    // One face of the cube, and the other five: each edge of the one is used once by each.
+    let (one, rest) = faces.split_at(1);
+    let in_one = coedge_uses(records(one));
+    assert_eq!(in_one.len(), 4);
+    assert!(in_one.values().all(|&n| n == 1), "{in_one:?}");
+    let by_count = |count: &dyn Fn(golf_core::part::EdgeKey) -> usize| {
+        cube_edges
+            .iter()
+            .map(|&edge| (edge, count(edge)))
+            .collect::<HashMap<_, _>>()
+    };
+    assert_eq!(
+        coedge_uses(records(rest)),
+        by_count(&|edge| if in_one.contains_key(&edge) { 1 } else { 2 })
+    );
+    assert_eq!(coedge_uses(records(&faces)), by_count(&|_| 2));
+    // The cylinder's side uses its seam twice.
+    assert_eq!(
+        coedge_uses(records(&[side])),
+        HashMap::from([(low, 1), (high, 1), (seam, 2)])
+    );
 }

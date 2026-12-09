@@ -191,10 +191,9 @@ pub enum FeatureError {
     /// [`VisibilityError`](golf_visibility::VisibilityError).
     #[error(transparent)]
     Visibility(#[from] golf_visibility::VisibilityError),
-    /// The part could not be meshed: see
-    /// [`BodyMeshError`](golf_core::body_mesh::BodyMeshError).
+    /// The part could not be meshed: see [`MeshError`](golf_core::mesh::MeshError).
     #[error(transparent)]
-    Mesh(#[from] golf_core::body_mesh::BodyMeshError),
+    Mesh(#[from] golf_core::mesh::MeshError),
     /// A face's facets could not be made: see [`FacetError`](golf_facets::FacetError).
     #[error(transparent)]
     Facet(#[from] golf_facets::FacetError),

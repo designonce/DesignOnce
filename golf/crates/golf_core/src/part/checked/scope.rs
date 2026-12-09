@@ -5,27 +5,20 @@ use super::*;
 
 /// Records that belong to the selected owners, including their immutable supports.
 fn members(part: &Part, owners: &[Owner]) -> Result<BTreeSet<Entity>, OperationError> {
-    let mut records = BTreeSet::new();
-    for &owner in owners {
-        records.insert(owner.into());
-        for shell in part.owner_shells(owner)? {
-            records.insert(Entity::Shell(shell));
-            let rec = part.shell_record(shell)?;
-            records.extend(rec.vertex_keys().map(Entity::Vertex));
-            for edge in rec.edge_keys() {
-                if records.insert(Entity::Edge(edge)) {
-                    let curve = part.edge_record(edge)?.curve_key();
-                    records.insert(Entity::Curve(curve));
-                    records.extend(part.supporting_surface(curve)?.map(Entity::Surface));
-                }
-            }
-            for face in rec.face_handles() {
-                records.insert(Entity::Face(face.key));
-                records.insert(Entity::Surface(face.surface_key()));
-            }
-        }
-    }
-    Ok(records)
+    owners
+        .iter()
+        .try_fold(BTreeSet::new(), |mut records, &owner| {
+            let members = part.owner_members(owner)?;
+            let supports = part.supports(&members)?;
+            records.insert(owner.into());
+            records.extend(members.shells.into_iter().map(Entity::Shell));
+            records.extend(members.vertices.into_iter().map(Entity::Vertex));
+            records.extend(members.edges.into_iter().map(Entity::Edge));
+            records.extend(members.faces.into_iter().map(Entity::Face));
+            records.extend(supports.curves.into_iter().map(Entity::Curve));
+            records.extend(supports.surfaces.into_iter().map(Entity::Surface));
+            Ok(records)
+        })
 }
 
 /// Slots outside a scope cannot be reused by edits inside it.

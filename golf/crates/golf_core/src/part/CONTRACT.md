@@ -204,6 +204,12 @@ See [Writing checked operations](editing.md) for the batch/query cycle and failu
   `handle()`) keeps a record after the part is dropped. `vertices`, `edges`, `faces` and `shells`
   give the records in the tables, in key order.
 
+- `owner_members(owner)` and `shell_members(shells)` give `Members`: the shells and their vertices,
+  edges and faces, each once, in key order. A face shell gives its faces, their coedges' edges and
+  those edges' ends; a wire its edges and their ends; a point its vertex. `supports(&members)` gives
+  `Supports`: each edge's curve, that curve's supporting surface where it has one, and each face's
+  surface.
+
 - `Part::view` gives a `PartView`, which reads the part's records, cache and identity.
   `PlacedPart::in_frame` reads a part in another frame: where the frame or a body placement is not
   the identity, it copies the vertices, edges, faces and shells with the placements composed into
@@ -239,8 +245,8 @@ See [Writing checked operations](editing.md) for the batch/query cycle and failu
   the read session and return its `AccessError`.
 
 - `edge` borrows its record and cache owner for the lifetime of the read session. Its bounds use
-  that owner, as does `edge_parameters`, the edge's mesh parameter slot. Use `edge_record(key)` to
-  borrow the stored curve, range or endpoints. A raw record computes bounds explicitly with
+  that owner, as does `edge_plans`, the edge's kept mesh plans. Use `edge_record(key)` to borrow the
+  stored curve, range or endpoints. A raw record computes bounds explicitly with
   `Edge::bounds_uncached_local`. Changing only endpoint metadata, tolerances or maximum marks
   preserves bounds when the placed curve and its range are unchanged. Changed curve inputs
   recompute. Edge-point release preserves bounds. A completed parameter plan or an explicit record
@@ -259,7 +265,7 @@ first needed. The code names the levels by number.
 | 2     | A face's domain: a pcurve for each coedge, closed inside one period        | the derived tables  |
 | 3a    | An edge's mesh points, kept as parameters along its curve                  | the cache owner     |
 | 3b    | A face's own mesh, with any extra points it put on its edges               | the cache owner     |
-| 3c    | The watertight mesh: the face meshes joined, their extra points shared     | made when asked for |
+| 3c    | An owner's mesh: its face meshes joined, their extra points shared         | made when asked for |
 
 - Each batch makes level 2 for every face it installs before `materialize` returns: the face's
   domain with its report, the domain's bindings to the face's edges and vertices, and each coedge's
@@ -316,15 +322,21 @@ first needed. The code names the levels by number.
   for unmeasured coedges including mesh coedges, the edge tolerance. Sampling can miss gaps between
   samples and changes made during trim closure. The convergence flag describes the face integrals.
   They give no centre where the volume is zero, as for a part with no faces.
-- `face_mesh` and `edge_parameters` give the part cache's `MeshCache` slot of a face or an edge for
-  a mesher's immutable payloads. Updates compute outside the slot lock and retry when another writer
-  changes the value. A payload of a different type is refused without replacing it. Completed
-  results are owned Arcs: retaining one does not retain its part or record.
-- `release(kept, faces)` drops the meshes of `faces`, or the parameter plans of their edges. It
-  changes no model versions, keys or record allocations. Release requires exclusive access to the
-  session. Drop the borrowed query before releasing its entry. A returned tree or mesh Arc remains
-  usable after release. `holds(level, face)` inspects the selected session. For `Level::EdgePoints`
-  it checks every boundary edge's parameter plan.
+- `face_meshes` and `edge_plans` give a face's or an edge's `MeshEntry` in the part's cache, which
+  keeps two completed results of the mesher (`mesh::KeptFaceMesh`, `mesh::EdgePlan`) as a `Kept<T>`:
+  `base`, made at the owner's base tolerance, and `refined`, made at any other tolerance, which a
+  later one replaces. `kept` and `find` read them; only the mesher writes them, one of the two at a
+  time, so a writer never replaces the other. An entry of an ended edit refuses reads and writes
+  with `Context(Aborted)`. Completed results are owned Arcs: retaining one does not retain its part
+  or record.
+- `snapshot_caches(events)` saves the part's cached values with both kept results of every edge and
+  face, and `restore_snapshot_caches(snapshot, events)` installs them on a part rebuilt from the
+  same records, so that the mesher reuses them as before.
+- `release(level, faces)` drops the meshes of `faces` (`Level::FaceMesh`) or the parameter plans of
+  their edges (`Level::EdgePoints`). It changes no model versions, keys or record allocations.
+  Release requires exclusive access to the session. Drop the borrowed query before releasing its
+  entry. A returned tree or mesh Arc remains usable after release. `holds(level, face)` inspects the
+  selected session. For `Level::EdgePoints` it checks every boundary edge's parameter plan.
 
 A query reads its part's key and edit validity through its `PartView`. A fork can share the same
 cache under a different key. Aborting an edit revokes its readers, including readers of a warm
@@ -352,6 +364,12 @@ cache.
   matched to its triangles' points, with the point each coedge starts at and that start's vertex,
   and its area, centre, box and share of a part's volume are summed over its triangles. Each
   triangle keeps its input face id when the mesh supplies one.
+- A loop's point is matched only to a point on the triangles' open sides, within ten times the
+  larger of the face's tolerance and the base tolerance: the nearest one that a nearer pair has not
+  taken, so a point exactly there is always taken, and two loop points near two patch points take
+  one each. A loop point whose near points were all taken takes its nearest. The order of the
+  patch's points decides only between two equal points. A loop point with none near is the error
+  `OffMesh`.
 - `from_facets(facets, angle)` makes a part made of mesh faces: one per shell for each face id, or,
   without ids, for each set of triangles joined across edges that turn by less than `angle`. The
   boundaries between faces are polyline edges from vertex to vertex where they branch, or round on

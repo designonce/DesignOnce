@@ -2,34 +2,37 @@
 SPDX-License-Identifier: MIT OR Apache-2.0 */
 #![allow(clippy::disallowed_methods, reason = "tests use the system math")]
 
-//! Tests across the `mesh` module: random edits, the Delaunay rule, and refining analytic
-//! surfaces.
+//! Tests across the `mesh` module: random edits, the Delaunay rule, and refining the surfaces of
+//! `geometry`.
 
 use core::f64::consts::FRAC_PI_2;
 use core::f64::consts::TAU;
 
 use golf_spaces::Point2;
 use golf_spaces::Point3;
+use golf_spaces::Rigid;
 use golf_spaces::Vector3;
 
+use crate::geometry::Placed;
+use crate::geometry::PlacedOwnerRef;
+use crate::geometry::Surface;
 use crate::mesh::Axis;
 use crate::mesh::Boundary;
-use crate::mesh::CurveMap;
 use crate::mesh::Domain;
 use crate::mesh::EdgeId;
 use crate::mesh::Sag;
-use crate::mesh::SurfaceMap;
 use crate::mesh::Tolerance;
 use crate::mesh::TriMesh;
-use crate::mesh::curve_plan;
-use crate::mesh::distance_to_segment;
 use crate::mesh::refine::DelaunayFlip;
 use crate::mesh::refine::FlipRule;
 use crate::mesh::refine::RefineRule;
 use crate::mesh::refine::Refiner;
 use crate::mesh::refine::Step;
 use crate::mesh::refine::flip_until_stable;
+use crate::mesh::surface::point;
+use crate::mesh::surface::unit_normal;
 use crate::mesh::unfold;
+use crate::nurbs::KnotVector;
 
 /// SplitMix64, so the random tests repeat exactly.
 struct Rng(u64);
@@ -383,7 +386,8 @@ fn halving_a_side_on_a_cylinder_halves_the_turn_between_its_ends_normals() {
         angle: 0.1,
         max_length: 0.,
     };
-    let mut sag = Sag::new(Cylinder(1.), tolerance);
+    let surface = cylinder(1.);
+    let mut sag = Sag::new(surface.borrowed(), tolerance);
     let diagonal = mesh
         .edge_ids()
         .find(|&e| !mesh.is_constraint(e))
@@ -396,44 +400,6 @@ fn halving_a_side_on_a_cylinder_halves_the_turn_between_its_ends_normals() {
     assert!((effect.side - 10.).abs() <= ROUNDING, "{effect:?}");
     assert!((effect.halves - 5.).abs() <= ROUNDING, "{effect:?}");
     assert!(!effect.turns_over && effect.helps(), "{effect:?}");
-}
-
-/// A flat square whose normal is up but at `against`, where it is down.
-struct FlippedAt {
-    against: Point2,
-}
-
-impl SurfaceMap for FlippedAt {
-    fn point(&self, uv: Point2) -> Point3 {
-        Point3::new(uv.x, uv.y, 0.)
-    }
-
-    fn normal(&self, uv: Point2) -> Option<Vector3> {
-        match uv == self.against {
-            true => Some(-Vector3::Z),
-            false => Some(Vector3::Z),
-        }
-    }
-}
-
-#[test]
-fn a_split_at_a_point_whose_normal_is_reversed_turns_triangles_over_and_does_not_help() {
-    let square = [(0., 0.), (1., 0.), (1., 1.), (0., 1.)]
-        .map(|(x, y)| Point2::new(x, y))
-        .to_vec();
-    let mesh = TriMesh::from_boundaries(Domain::plane(), vec![boundary(square)])
-        .expect("the square starts");
-    let diagonal = mesh
-        .edge_ids()
-        .find(|&e| !mesh.is_constraint(e))
-        .expect("a diagonal");
-    let [a, b] = mesh.edge_points(diagonal);
-    let middle = (a + b) / 2.;
-    let mut sag = Sag::new(FlippedAt { against: middle }, TOLERANCE);
-    let effect = sag
-        .split_effect(&mesh, diagonal, middle)
-        .expect("the diagonal has a triangle each side");
-    assert!(effect.turns_over && !effect.helps(), "{effect:?}");
 }
 
 #[test]
@@ -455,7 +421,8 @@ fn halving_a_side_along_a_cylinder_s_axis_does_not_help_the_triangles_across_it(
             .find(|&e| !mesh.is_constraint(e))
             .expect("a diagonal");
     }
-    let mut sag = Sag::new(Cylinder(1.), TOLERANCE);
+    let surface = cylinder(1.);
+    let mut sag = Sag::new(surface.borrowed(), TOLERANCE);
     let [a, b] = mesh.edge_points(along);
     let effect = sag
         .split_effect(&mesh, along, (a + b) / 2.)
@@ -496,85 +463,82 @@ fn a_polygon_across_the_cut_triangulates_as_it_does_inside_the_period() {
     assert_eq!(triangles(0.), triangles(2.5));
 }
 
-#[test]
-fn a_circle_plan_has_the_fewest_chords_within_the_tolerance() {
-    struct Circle(f64);
-    impl CurveMap for Circle {
-        fn point(&self, t: f64) -> Point3 {
-            let a = t / self.0;
-            Point3::new(self.0 * a.cos(), self.0 * a.sin(), 0.)
+/// `surface` in its standard position.
+pub(in crate::mesh) fn unmoved(surface: Surface) -> Placed<Surface> {
+    Placed::new(surface, Rigid::IDENTITY)
+}
+
+fn cylinder(r: f64) -> Placed<Surface> {
+    unmoved(Surface::Cylinder(
+        crate::geometry::Cylinder::new(r).expect("the radius is positive"),
+    ))
+}
+
+/// The NURBS patch of `degrees` over the box from `lo` to `hi` whose point at `(u, v)` is the sum
+/// of `c u^i v^j` over the `(i, j, c)` of `terms`. No term's degrees are above `degrees`.
+pub(in crate::mesh) fn polynomial_patch(
+    degrees: [usize; 2],
+    lo: Point2,
+    hi: Point2,
+    terms: &[(usize, usize, Vector3)],
+) -> Placed<Surface> {
+    let binomial = |n: usize, k: usize| (0..k).fold(1., |c, i| c * (n - i) as f64 / (i + 1) as f64);
+    // The Bernstein coefficients of degree `degree` of `x^i` over `from..to`. With
+    // `x = from + (to - from) s`, the coefficient of `s^k` is `C(i, k) from^(i - k) (to - from)^k`.
+    let bernstein = |i: usize, degree: usize, from: f64, to: f64| {
+        let power = (0..=i)
+            .map(|k| binomial(i, k) * from.powi((i - k) as i32) * (to - from).powi(k as i32))
+            .collect::<Vec<_>>();
+        (0..=degree)
+            .map(|m| {
+                (0..=i.min(m))
+                    .map(|k| binomial(m, k) / binomial(degree, k) * power[k])
+                    .sum::<f64>()
+            })
+            .collect::<Vec<_>>()
+    };
+    let [p, q] = degrees;
+    let mut net = vec![Vector3::ZERO; (p + 1) * (q + 1)];
+    for &(i, j, c) in terms {
+        let (along_u, along_v) = (bernstein(i, p, lo.x, hi.x), bernstein(j, q, lo.y, hi.y));
+        for a in 0..=p {
+            for b in 0..=q {
+                net[a * (q + 1) + b] += c * (along_u[a] * along_v[b]);
+            }
         }
     }
-    let circle = Circle(10.);
-    let tolerance = Tolerance {
-        chord: 0.01,
-        angle: 0.,
-        max_length: 0.,
-    };
-    let plan = curve_plan(&circle, (0., TAU * 10.), true, &tolerance).expect("the range increases");
-    assert_eq!(plan.value.len() - 1, 71);
-}
-
-struct Cylinder(f64);
-
-impl SurfaceMap for Cylinder {
-    fn point(&self, uv: Point2) -> Point3 {
-        let a = uv.x / self.0;
-        Point3::new(self.0 * a.cos(), self.0 * a.sin(), uv.y)
-    }
-
-    fn normal(&self, uv: Point2) -> Option<Vector3> {
-        let a = uv.x / self.0;
-        Some(Vector3::new(a.cos(), a.sin(), 0.))
-    }
-}
-
-struct Sphere(f64);
-
-impl SurfaceMap for Sphere {
-    fn point(&self, uv: Point2) -> Point3 {
-        let (lon, lat) = (uv.x / self.0, uv.y / self.0);
-        Point3::new(
-            self.0 * lat.cos() * lon.cos(),
-            self.0 * lat.cos() * lon.sin(),
-            self.0 * lat.sin(),
+    let knots = |degree: usize, from: f64, to: f64| {
+        KnotVector::new(
+            [vec![from; degree + 1], vec![to; degree + 1]].concat(),
+            degree,
+            false,
         )
-    }
-
-    fn normal(&self, uv: Point2) -> Option<Vector3> {
-        Some(self.point(uv) / self.0)
-    }
+        .expect("clamped knots")
+    };
+    let nurbs = crate::nurbs::NurbsSurface::new(
+        knots(p, lo.x, hi.x),
+        knots(q, lo.y, hi.y),
+        net.iter().map(|v| Point3::new(v.x, v.y, v.z)).collect(),
+        None,
+    )
+    .expect("a valid net");
+    unmoved(Surface::Nurbs(Box::new(
+        crate::geometry::NurbsSurface::new(nurbs),
+    )))
 }
 
-struct Torus(f64, f64);
-
-impl SurfaceMap for Torus {
-    fn point(&self, uv: Point2) -> Point3 {
-        let (theta, phi) = (uv.x / self.0, uv.y / self.1);
-        let ring = self.0 + self.1 * phi.cos();
-        Point3::new(ring * theta.cos(), ring * theta.sin(), self.1 * phi.sin())
-    }
-
-    fn normal(&self, uv: Point2) -> Option<Vector3> {
-        let (theta, phi) = (uv.x / self.0, uv.y / self.1);
-        Some(Vector3::new(
-            phi.cos() * theta.cos(),
-            phi.cos() * theta.sin(),
-            phi.sin(),
-        ))
-    }
-}
-
-struct Saddle;
-
-impl SurfaceMap for Saddle {
-    fn point(&self, uv: Point2) -> Point3 {
-        Point3::new(uv.x, uv.y, (uv.x * uv.x - uv.y * uv.y) / 2.)
-    }
-
-    fn normal(&self, uv: Point2) -> Option<Vector3> {
-        Some(Vector3::new(-uv.x, uv.y, 1.).normalize())
-    }
+/// `z = u² / 2` over u from -2 to 2 and v from -1 to 1, of degree 2 by 1: `S_uu` is 1 everywhere.
+pub(in crate::mesh) fn bowl() -> Placed<Surface> {
+    polynomial_patch(
+        [2, 1],
+        Point2::new(-2., -1.),
+        Point2::new(2., 1.),
+        &[
+            (1, 0, Vector3::X),
+            (0, 1, Vector3::Y),
+            (2, 0, Vector3::Z / 2.),
+        ],
+    )
 }
 
 const TOLERANCE: Tolerance = Tolerance {
@@ -597,8 +561,8 @@ struct Refined {
     across_the_cut: usize,
 }
 
-fn refine<M: SurfaceMap>(mut mesh: TriMesh<(), ()>, map: M) -> Refined {
-    let mut rule = Sag::new(map, TOLERANCE);
+fn refine(mut mesh: TriMesh<(), ()>, surface: &Placed<Surface>) -> Refined {
+    let mut rule = Sag::new(surface.borrowed(), TOLERANCE);
     let mut refiner = Refiner::new(&mut mesh, &mut rule, 1_000_000);
     assert_eq!(refiner.run(&mut mesh, &mut rule), Step::Done);
     assert_eq!(mesh.validate(), Ok(()));
@@ -624,7 +588,9 @@ fn refine<M: SurfaceMap>(mut mesh: TriMesh<(), ()>, map: M) -> Refined {
         let normal = (corners[1] - corners[0])
             .cross(corners[2] - corners[0])
             .normalize();
-        let stray = (rule.map.point(middle_uv) - middle).dot(normal).abs();
+        let stray = (point(surface.borrowed(), middle_uv) - middle)
+            .dot(normal)
+            .abs();
         if stray > 1.5 * TOLERANCE.chord {
             triangles_over += 1;
         }
@@ -637,21 +603,11 @@ fn refine<M: SurfaceMap>(mut mesh: TriMesh<(), ()>, map: M) -> Refined {
     }
 }
 
-/// Points of a circle of radius `r` round the axis at height `v`, as the cylinder's parameters,
-/// planned to the tolerance; reversed to run against the first parameter.
-fn rim(r: f64, v: f64, reversed: bool) -> Vec<Point2> {
-    struct Rim(f64);
-    impl CurveMap for Rim {
-        fn point(&self, t: f64) -> Point3 {
-            let a = t / self.0;
-            Point3::new(self.0 * a.cos(), self.0 * a.sin(), 0.)
-        }
-    }
-    let plan = curve_plan(&Rim(r), (0., TAU * r), true, &TOLERANCE).expect("the range increases");
-    let params = &plan.value[..plan.value.len() - 1];
-    let mut points = params
-        .iter()
-        .map(|&t| Point2::new(t, v))
+/// `n` points equally spaced round a circle of radius `r` about the axis at height `v`, as the
+/// cylinder's parameters, from `u = 0`; reversed to run against the first parameter.
+fn rim(n: usize, r: f64, v: f64, reversed: bool) -> Vec<Point2> {
+    let mut points = (0..n)
+        .map(|k| Point2::new(TAU * r * k as f64 / n as f64, v))
         .collect::<Vec<_>>();
     if reversed {
         points.reverse();
@@ -659,32 +615,39 @@ fn rim(r: f64, v: f64, reversed: bool) -> Vec<Point2> {
     points
 }
 
+/// The band of a cylinder of radius `r` from height 0 to `height`, its rims of as many points as
+/// the chord tolerance of [`TOLERANCE`] needs.
 fn cylinder_band(r: f64, height: f64) -> TriMesh<(), ()> {
+    // The fewest chords round a circle each straying at most `TOLERANCE.chord`.
+    let n = (TAU / (2. * (1. - TOLERANCE.chord / r).acos())).ceil() as usize;
     let domain = Domain::new([Axis::Periodic { period: TAU * r }, Axis::Open]);
     TriMesh::from_boundaries(
         domain,
-        vec![boundary(rim(r, 0., false)), boundary(rim(r, height, true))],
+        vec![
+            boundary(rim(n, r, 0., false)),
+            boundary(rim(n, r, height, true)),
+        ],
     )
     .expect("the band starts")
 }
 
 #[test]
 fn a_cylinder_band_refines_within_the_tolerance() {
-    let refined = refine(cylinder_band(2., 3.), Cylinder(2.));
+    let refined = refine(cylinder_band(2., 3.), &cylinder(2.));
     assert_eq!((refined.edges_over, refined.triangles_over), (0, 0));
     assert_eq!(refined.across_the_cut, 2);
 }
 
 #[test]
 fn a_long_thin_cylinder_makes_no_fan() {
-    let refined = refine(cylinder_band(1., 20.), Cylinder(1.));
+    let refined = refine(cylinder_band(1., 20.), &cylinder(1.));
     assert_eq!((refined.edges_over, refined.triangles_over), (0, 0));
 }
 
 #[test]
 fn refining_is_deterministic() {
-    let a = refine(cylinder_band(2., 3.), Cylinder(2.));
-    let b = refine(cylinder_band(2., 3.), Cylinder(2.));
+    let a = refine(cylinder_band(2., 3.), &cylinder(2.));
+    let b = refine(cylinder_band(2., 3.), &cylinder(2.));
     assert_eq!(a, b);
 }
 
@@ -703,9 +666,14 @@ fn a_whole_sphere_refines_within_the_tolerance() {
         .collect();
     let mesh = TriMesh::from_boundaries(domain, vec![boundary(south), boundary(north)])
         .expect("the sphere starts");
-    let refined = refine(mesh, Sphere(r));
+    let refined = refine(
+        mesh,
+        &unmoved(Surface::Sphere(
+            crate::geometry::Sphere::new(r).expect("the radius is positive"),
+        )),
+    );
     assert_eq!((refined.edges_over, refined.triangles_over), (0, 0));
-    assert_eq!(refined.across_the_cut, 79);
+    assert_eq!(refined.across_the_cut, 81);
 }
 
 #[test]
@@ -718,7 +686,8 @@ fn a_whole_torus_refines_within_the_tolerance() {
         },
     ]);
     let mesh = TriMesh::from_boundaries(domain, vec![]).expect("the torus starts");
-    let refined = refine(mesh, Torus(big, small));
+    let torus = crate::geometry::Torus::new(big, small).expect("the radii make a torus");
+    let refined = refine(mesh, &unmoved(Surface::Torus(torus)));
     assert_eq!((refined.edges_over, refined.triangles_over), (0, 0));
     assert_eq!(refined.across_the_cut, 69);
 }
@@ -737,7 +706,19 @@ fn a_saddle_refines_within_the_tolerance() {
         .collect();
     let mesh = TriMesh::from_boundaries(Domain::plane(), vec![boundary(sides)])
         .expect("the square starts");
-    let refined = refine(mesh, Saddle);
+    // z = (u² - v²) / 2.
+    let saddle = polynomial_patch(
+        [2, 2],
+        Point2::new(-1., -1.),
+        Point2::new(1., 1.),
+        &[
+            (1, 0, Vector3::X),
+            (0, 1, Vector3::Y),
+            (2, 0, Vector3::Z / 2.),
+            (0, 2, -Vector3::Z / 2.),
+        ],
+    );
+    let refined = refine(mesh, &saddle);
     assert_eq!((refined.edges_over, refined.triangles_over), (0, 0));
 }
 
@@ -758,16 +739,9 @@ fn a_helical_strip_refines_within_the_tolerance() {
     });
     let mesh = TriMesh::from_boundaries(domain, vec![boundary(lower.chain(upper).collect())])
         .expect("the strip starts");
-    let refined = refine(mesh, Cylinder(r));
+    let refined = refine(mesh, &cylinder(r));
     assert_eq!((refined.edges_over, refined.triangles_over), (0, 0));
     assert_eq!(refined.across_the_cut, 6);
-}
-
-#[test]
-fn the_distance_to_a_segment_is_to_its_nearest_end_past_it() {
-    let (a, b) = (Point3::new(0., 0., 0.), Point3::new(1., 0., 0.));
-    assert_eq!(distance_to_segment(Point3::new(0.5, 2., 0.), a, b), 2.);
-    assert_eq!(distance_to_segment(Point3::new(4., 4., 0.), a, b), 5.);
 }
 
 #[test]
@@ -780,28 +754,18 @@ fn a_length_limit_on_a_cylinder_adds_rows_not_slivers() {
         angle: 0.1,
         max_length: 10.,
     };
-    struct Rim(f64);
-    impl CurveMap for Rim {
-        fn point(&self, t: f64) -> Point3 {
-            let a = t / self.0;
-            Point3::new(self.0 * a.cos(), self.0 * a.sin(), 0.)
-        }
-    }
     let period = TAU * r;
-    let plan = curve_plan(&Rim(r), (0., period), true, &tolerance).expect("the range increases");
-    let params = &plan.value[..plan.value.len() - 1];
-    assert_eq!(params.len(), 63);
-    let rim = |v: f64| params.iter().map(move |&t| Point2::new(t, v));
     let domain = Domain::new([Axis::Periodic { period }, Axis::Open]);
     let mut mesh = TriMesh::from_boundaries(
         domain,
         vec![
-            boundary(rim(0.).collect()),
-            boundary(rim(54.7).rev().collect()),
+            boundary(rim(63, r, 0., false)),
+            boundary(rim(63, r, 54.7, true)),
         ],
     )
     .expect("the band starts");
-    let mut rule = Sag::new(Cylinder(r), tolerance);
+    let surface = cylinder(r);
+    let mut rule = Sag::new(surface.borrowed(), tolerance);
     let mut refiner = Refiner::new(&mut mesh, &mut rule, 1_000_000);
     assert_eq!(refiner.run(&mut mesh, &mut rule), Step::Done);
     let longest = mesh
@@ -812,17 +776,12 @@ fn a_length_limit_on_a_cylinder_adds_rows_not_slivers() {
     assert_eq!(mesh.triangle_count(), 1_410);
 }
 
-/// A flat square's surface, its normal up.
-struct Flat;
+/// The xy plane, its normal up.
+static PLANE: std::sync::LazyLock<Placed<Surface>> =
+    std::sync::LazyLock::new(|| unmoved(Surface::Plane(crate::geometry::Plane)));
 
-impl SurfaceMap for Flat {
-    fn point(&self, uv: Point2) -> Point3 {
-        Point3::new(uv.x, uv.y, 0.)
-    }
-
-    fn normal(&self, _: Point2) -> Option<Vector3> {
-        Some(Vector3::Z)
-    }
+fn flat() -> PlacedOwnerRef<'static, Surface> {
+    PLANE.borrowed()
 }
 
 /// The unit square's triangulation, and its corners from the origin anticlockwise.
@@ -833,16 +792,18 @@ fn unit_square() -> (TriMesh<(), ()>, [Point2; 4]) {
     (mesh, corners)
 }
 
-/// The triangles of `mesh` facing against [`Flat`] with the vertex at parameters `moved` placed at
+/// The triangles of `mesh` facing against the plane with the vertex at parameters `moved` placed at
 /// `to` and every other on the surface.
 fn against(mesh: &TriMesh<(), ()>, moved: Point2, to: Point3) -> usize {
     let place = |mesh: &TriMesh<(), ()>, v| match mesh.position(v) == moved {
         true => to,
-        false => Flat.point(mesh.position(v)),
+        false => point(flat(), mesh.position(v)),
     };
     mesh.triangle_ids()
         .filter(|&t| {
-            unfold::faces_against(mesh, t, &place, &|mesh, v| Flat.normal(mesh.position(v)))
+            unfold::faces_against(mesh, t, &place, &|mesh, v| {
+                unit_normal(flat(), mesh.position(v))
+            })
         })
         .count()
 }
@@ -851,14 +812,14 @@ fn against(mesh: &TriMesh<(), ()>, moved: Point2, to: Point3) -> usize {
 fn unfold_all(mesh: &mut TriMesh<(), ()>, moved: Point2, to: Point3, movable: Option<Point2>) {
     let place = |mesh: &TriMesh<(), ()>, v| match mesh.position(v) == moved {
         true => to,
-        false => Flat.point(mesh.position(v)),
+        false => point(flat(), mesh.position(v)),
     };
     let triangles = mesh.triangle_ids().collect::<Vec<_>>();
     unfold::unfold(
         mesh,
         &triangles,
         &place,
-        &|mesh, v| Flat.normal(mesh.position(v)),
+        &|mesh, v| unit_normal(flat(), mesh.position(v)),
         &|mesh, v| Some(mesh.position(v)) == movable,
         &|_, _| false,
     );
@@ -940,7 +901,8 @@ fn a_triangle_on_three_points_of_a_curve_round_a_cylinder_is_flipped_away() {
         angle: 15f64.to_radians(),
         max_length: 0.,
     };
-    assert!(Sag::new(Cylinder(1.5), tolerance).should_flip(&mesh, diagonal));
+    let surface = cylinder(1.5);
+    assert!(Sag::new(surface.borrowed(), tolerance).should_flip(&mesh, diagonal));
 }
 
 #[test]
@@ -955,9 +917,9 @@ fn a_folded_triangle_is_turned_back_after_a_flip_of_its_side_is_tried_and_undone
     let inside = |p: Point2| p.x > 0. && p.x < 1. && p.y > 0. && p.y < 1.;
     let place = |mesh: &TriMesh<(), ()>, v| match mesh.position(v) == b {
         true => to,
-        false => Flat.point(mesh.position(v)),
+        false => point(flat(), mesh.position(v)),
     };
-    let normal = |mesh: &TriMesh<(), ()>, v| Flat.normal(mesh.position(v));
+    let normal = |mesh: &TriMesh<(), ()>, v| unit_normal(flat(), mesh.position(v));
     let triangles = mesh.triangle_ids().collect::<Vec<_>>();
     assert_eq!((mesh.vertex_count(), against(&mesh, b, to)), (9, 1));
     unfold::unfold(
@@ -980,6 +942,7 @@ fn a_diagonal_flipped_to_beside_points_of_a_curve_round_a_cylinder_is_not_flippe
         angle: 15f64.to_radians(),
         max_length: 0.,
     };
+    let surface = cylinder(1.5);
     for seed in 0..100 {
         let mut rng = Rng(seed);
         let n = 4 + (seed % 8) as usize;
@@ -998,8 +961,9 @@ fn a_diagonal_flipped_to_beside_points_of_a_curve_round_a_cylinder_is_not_flippe
         let mut mesh = TriMesh::from_boundaries(Domain::plane(), vec![boundary(points)])
             .expect("the rim and its top start");
         edit_randomly(&mut mesh, &mut rng, (seed % 6) as usize);
-        let should_flip =
-            |mesh: &TriMesh<(), ()>, e| Sag::new(Cylinder(1.5), tolerance).should_flip(mesh, e);
+        let should_flip = |mesh: &TriMesh<(), ()>, e| {
+            Sag::new(surface.borrowed(), tolerance).should_flip(mesh, e)
+        };
         for e in mesh.edge_ids().collect::<Vec<_>>() {
             if mesh.can_flip(e).is_err() || !should_flip(&mesh, e) {
                 continue;

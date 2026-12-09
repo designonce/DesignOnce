@@ -187,22 +187,24 @@ impl Part {
 
         let mut failures = std::collections::BTreeMap::new();
         let (mut meshes, mut lines) = (HashMap::new(), HashMap::new());
+        // Each owner's mesh and edge lines, in its own frame, by face and by edge.
         if let Some(tolerance) = &options.meshes {
-            let meshed = golf_core::body_mesh::mesh_partial_local(
-                part,
-                tolerance,
-                golf_core::body_mesh::UvSource::Pcurve,
-            )?;
-            meshes = split_by_face(&meshed.mesh);
-            failures.extend(meshed.failed.iter().map(|(face, error)| {
-                (
-                    *face,
-                    format!("{} was not meshed: {error}", Id::from(*face).text("Face")),
-                )
-            }));
-            lines = golf_core::body_mesh::edge_lines_local(part, tolerance)?
-                .into_iter()
-                .collect();
+            for owner in part.owners() {
+                let meshed = golf_core::mesh::mesh_local(
+                    part,
+                    owner,
+                    tolerance,
+                    golf_core::mesh::UvSource::Pcurve,
+                )?;
+                meshes.extend(split_by_face(&meshed.mesh));
+                failures.extend(meshed.failed.iter().map(|(face, error)| {
+                    (
+                        *face,
+                        format!("{} was not meshed: {error}", Id::from(*face).text("Face")),
+                    )
+                }));
+                lines.extend(golf_core::mesh::edge_lines_local(part, owner, tolerance)?);
+            }
         }
 
         Ok((
@@ -385,7 +387,7 @@ fn stored_curve(
 }
 
 /// Each face's triangles with their own copies of their points, so normals are the face's own.
-fn split_by_face(mesh: &golf_core::mesh::Mesh<g::FaceKey>) -> HashMap<g::FaceKey, FaceMesh> {
+fn split_by_face(mesh: &golf_core::mesh::Mesh) -> HashMap<g::FaceKey, FaceMesh> {
     let mut copies = HashMap::<(g::FaceKey, u32), u32>::new();
     let mut faces = HashMap::<g::FaceKey, FaceMesh>::new();
     for triangle in &mesh.triangles {

@@ -7,7 +7,6 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 use core::f64::consts::FRAC_PI_2;
 use core::f64::consts::PI;
 
-use golf_core::body_mesh::UvSource;
 use golf_core::geometry::Isometry;
 use golf_core::geometry::Surface;
 use golf_core::mesh::Tolerance;
@@ -25,6 +24,21 @@ use golf_spaces::Rotation3;
 use golf_spaces::Vector3;
 use golf_spaces::rounding;
 use golf_surfacing::PathSegment;
+
+/// The mesh of each owner of `part`, where each is whole, joined in the order of the owners; else
+/// the first error.
+fn whole_mesh(
+    part: &Part,
+    tolerance: &Tolerance,
+) -> Result<golf_core::mesh::PartMesh, golf_core::mesh::MeshError> {
+    let owners = part.owners().map(|owner| {
+        let meshed =
+            golf_core::mesh::mesh(part, owner, tolerance, golf_core::mesh::UvSource::Pcurve)?;
+        meshed.whole()?;
+        Ok(meshed)
+    });
+    golf_core::mesh::join_owners(owners, tolerance)
+}
 
 /// How near a result's volume, integrated over its faces, must be to the true volume, relative to
 /// it.
@@ -63,8 +77,7 @@ fn check(part: &Part, volume: f64, faces: usize, edges: usize) {
         mass.volume
     );
     assert_eq!((part.faces().count(), part.edges().count()), (faces, edges));
-    let mesh = golf_core::body_mesh::mesh(part, &Tolerance::new(0.05, 0.3), UvSource::Pcurve)
-        .expect("the part meshes");
+    let mesh = whole_mesh(part, &Tolerance::new(0.05, 0.3)).expect("the part meshes");
     assert_eq!(mesh.mesh.open_edges(), Vec::<[u32; 2]>::new());
 }
 
@@ -585,7 +598,7 @@ fn a_rectangle_lofted_to_a_copy_turned_on_a_bend_is_valid_at_every_angle() {
         )
         .unwrap_or_else(|e| panic!("{degrees}°: {e}"));
         assert_eq!(part.validate(), Vec::<Issue>::new(), "{degrees}°");
-        let mesh = golf_core::body_mesh::mesh(&part, &Tolerance::new(0.05, 0.3), UvSource::Pcurve)
+        let mesh = whole_mesh(&part, &Tolerance::new(0.05, 0.3))
             .unwrap_or_else(|e| panic!("{degrees}°: {e}"));
         assert_eq!(mesh.mesh.open_edges(), Vec::<[u32; 2]>::new(), "{degrees}°");
         part.mass_properties()

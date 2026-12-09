@@ -175,6 +175,31 @@ pub const ROUNDING: f64 = 1e-15;
 /// form by rounding.
 pub const AREA_ROUNDING: f64 = 1e-14;
 
+/// Meshes `faces` at their owners' base tolerances, which keeps each face's mesh and its edges'
+/// points.
+pub fn warm(part: &Part, faces: &[FaceKey]) {
+    for owner in part.owners() {
+        let members = part.owner_members(owner).expect("the owner is the part's");
+        let own = faces
+            .iter()
+            .copied()
+            .filter(|face| members.faces.contains(face))
+            .collect::<Vec<_>>();
+        if own.is_empty() {
+            continue;
+        }
+        let meshed = golf_core::mesh::mesh_faces(
+            part,
+            owner,
+            &own,
+            &golf_core::mesh::base_tolerance(part, owner).expect("the owner has a size"),
+            golf_core::mesh::UvSource::Pcurve,
+        )
+        .expect("the part can be read");
+        assert_eq!(meshed.failed, Vec::new(), "the faces mesh");
+    }
+}
+
 /// The cube's `i`th vertex in key order.
 pub fn vertex(part: &Part, i: usize) -> VertexKey {
     part.vertices()

@@ -15,9 +15,9 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
-use golf_core::body_mesh::BodyMesh;
-use golf_core::body_mesh::BodyMeshError;
 use golf_core::geometry::FaceKey;
+use golf_core::mesh::MeshError;
+use golf_core::mesh::PartMesh;
 use golf_core::part::Part;
 use golf_spaces::Coords;
 use golf_spaces::MeshTolerance;
@@ -116,10 +116,9 @@ pub enum VisibilityError {
     /// The mesh tolerance's chord, in millimetres, is not positive and finite.
     #[error("a chord of {0} is not positive and finite")]
     Chord(f64),
-    /// The part, or one face of it, could not be meshed: any
-    /// [`BodyMeshError`].
+    /// The part, or one face of it, could not be meshed: any [`MeshError`].
     #[error(transparent)]
-    Mesh(#[from] BodyMeshError),
+    Mesh(#[from] MeshError),
 }
 
 /// A triangle of the mesh.
@@ -190,40 +189,39 @@ impl Found {
 pub struct MeshedBody {
     facets: Vec<Facet>,
     faces: Vec<FaceKey>,
-    failed: Vec<(FaceKey, BodyMeshError)>,
+    failed: Vec<(FaceKey, MeshError)>,
     tolerance: MeshTolerance,
     deviation: f64,
     size: f64,
 }
 
 impl MeshedBody {
-    /// `part` meshed within `tolerance` by
-    /// [`mesh_partial`](golf_core::body_mesh::mesh_partial). A face that can't be meshed is listed
-    /// in [`failed`](Self::failed).
+    /// Each owner of `part` meshed within `tolerance` by [`mesh`](golf_core::mesh::mesh), and the
+    /// meshes joined, each face that cannot be meshed left without triangles and listed in
+    /// [`failed`](Self::failed).
     ///
     /// # Errors
     ///
     /// - [`VisibilityError::Chord`] when `tolerance.chord` is not positive and finite.
-    /// - [`VisibilityError::Mesh`] when the part can't be meshed at all.
+    /// - [`VisibilityError::Mesh`] when the part cannot be read or its edges planned.
     pub fn new(part: &Part, tolerance: &MeshTolerance) -> Result<Self, VisibilityError> {
         check_chord(tolerance.chord)?;
-        let meshed = golf_core::body_mesh::mesh_partial(
-            part,
-            tolerance,
-            golf_core::body_mesh::UvSource::Pcurve,
-        )?;
+        let owners = part.owners().map(|owner| {
+            golf_core::mesh::mesh(part, owner, tolerance, golf_core::mesh::UvSource::Pcurve)
+        });
+        let meshed = golf_core::mesh::join_owners(owners, tolerance)?;
         Self::from_mesh(part, meshed, tolerance)
     }
 
-    /// `part`'s faces seen on `meshed`, a mesh of it made for `tolerance`. The mesh is not
-    /// checked against the part: each triangle is taken for the face whose key it carries.
+    /// `part`'s faces seen on `meshed`, a mesh of its owners made for `tolerance`. The mesh is
+    /// not checked against the part: each triangle is taken for the face whose key it carries.
     ///
     /// # Errors
     ///
     /// [`VisibilityError::Chord`] when `tolerance.chord` is not positive and finite.
     pub fn from_mesh(
         part: &Part,
-        meshed: BodyMesh,
+        meshed: PartMesh,
         tolerance: &MeshTolerance,
     ) -> Result<Self, VisibilityError> {
         let chord = tolerance.chord;
@@ -293,7 +291,7 @@ impl MeshedBody {
     }
 
     /// The faces the mesher left without triangles, and why, as it gives them.
-    pub fn failed(&self) -> &[(FaceKey, BodyMeshError)] {
+    pub fn failed(&self) -> &[(FaceKey, MeshError)] {
         &self.failed
     }
 

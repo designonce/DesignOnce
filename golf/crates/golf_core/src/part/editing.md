@@ -107,7 +107,7 @@ fn retain_domain(part: &mut golf_core::part::Part, key: golf_core::part::FaceKey
     -> Result<std::sync::Arc<golf_core::part::FaceDomain>, Box<dyn std::error::Error>>
 {
     let domain = part.face(key)?.domain()?;
-    part.release(golf_core::part::Kept::FaceMesh, &[key])?;
+    part.release(golf_core::part::Level::FaceMesh, &[key])?;
     Ok(domain)
 }
 ```
@@ -117,7 +117,7 @@ A live query prevents exclusive access to its part.
 ```compile_fail,E0502
 fn release(part: &mut golf_core::part::Part, key: golf_core::part::FaceKey) {
     let face = part.face(key).expect("present face");
-    part.release(golf_core::part::Kept::FaceMesh, &[key]).expect("valid part");
+    part.release(golf_core::part::Level::FaceMesh, &[key]).expect("valid part");
     let _ = face.domain();
 }
 ```

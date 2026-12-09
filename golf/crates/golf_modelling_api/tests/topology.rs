@@ -969,6 +969,8 @@ fn closed_shells_that_meet_at_a_corner_in_single_precision_are_an_issue_of_the_m
 fn a_closed_mesh_is_given_only_where_its_single_precision_form_is_closed() {
     // What `golf_core::mesh` finds wrong with `mesh` as a closed surface.
     let issues = |mesh: &golf_modelling_api::Mesh| {
+        let face =
+            golf_core::part::FaceKey::from_parts(1, 1).expect("a version of one is not zero");
         golf_core::mesh::Mesh {
             positions: mesh.points.clone(),
             triangles: mesh
@@ -976,12 +978,12 @@ fn a_closed_mesh_is_given_only_where_its_single_precision_form_is_closed() {
                 .iter()
                 .map(|&vertices| golf_core::mesh::Triangle {
                     vertices,
-                    face: (),
+                    face,
                     normals: [Vector3::Z; 3],
                 })
                 .collect(),
         }
-        .issues(true)
+        .issues()
     };
     let cube = |at: f64| {
         let mut part = Part::cuboid(10., 10., 10., None).expect("a cube");
@@ -1010,15 +1012,17 @@ fn a_closed_mesh_is_given_only_where_its_single_precision_form_is_closed() {
                 Ok(closed) => assert_eq!(issues(&closed), vec![], "{name}"),
                 Err(error) => assert!(!single, "{name}: {}", error.message),
             }
-            (*name, single)
+            // A mesh with no issue counted is closed in single precision, as the STL writers
+            // that check `counted_issues` rely on.
+            (*name, single, mesh.counted_issues().is_some())
         })
         .collect::<Vec<_>>();
     assert_eq!(
         closed,
         vec![
-            ("a box", true),
-            ("a box with a face that cannot be meshed", false),
-            ("two cubes one in single precision at a corner", false),
+            ("a box", true, false),
+            ("a box with a face that cannot be meshed", false, true),
+            ("two cubes one in single precision at a corner", false, true),
         ]
     );
 }

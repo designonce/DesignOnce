@@ -1263,7 +1263,7 @@ fn clearing_shared_edge_caches_preserves_all_shell_and_face_handles() {
     let mut cleared = owner.fork().expect("independent fork").0;
     let key = cleared.key();
     cleared
-        .release(golf_core::part::Kept::EdgePoints, &[bottom])
+        .release(golf_core::part::Level::EdgePoints, &[bottom])
         .expect("idle cache maintenance succeeds");
     let current = cleared
         .shell_record(second)

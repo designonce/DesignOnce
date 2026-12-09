@@ -1367,9 +1367,10 @@ fn a_face_far_along_a_surface_of_linear_extrusion_is_on_it_and_writes_back_as_on
         "the area is {area}, not {expected}"
     );
     let tolerance = golf_core::mesh::Tolerance::new(0.01, 0.3);
-    let mesh =
-        golf_core::body_mesh::mesh(&part, &tolerance, golf_core::body_mesh::UvSource::Pcurve)
-            .expect("the face meshes");
+    let owner = part.owners().next().expect("the face has an owner");
+    let mesh = golf_core::mesh::mesh(&part, owner, &tolerance, golf_core::mesh::UvSource::Pcurve)
+        .expect("the part can be read");
+    mesh.whole().expect("the face meshes");
     // Within the chord tolerance of the face, which is within its own tolerance of the file's.
     let deviation = mesh.deviation.expect("a chord was asked for");
     let own = part.faces().map(|(_, f)| f.tolerance()).fold(0., f64::max);

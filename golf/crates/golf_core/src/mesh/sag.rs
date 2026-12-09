@@ -9,20 +9,22 @@ use core::ops::RangeInclusive;
 use std::collections::HashMap;
 
 use golf_spaces::Coords;
-use golf_spaces::Error;
 use golf_spaces::Point2;
 use golf_spaces::Point3;
 use golf_spaces::Toleranced;
 use golf_spaces::Vector3;
 use golf_spaces::real;
 use golf_spaces::rounding;
+use golf_spaces::segment_distance;
 
-use crate::mesh::plan::Density;
-use crate::mesh::plan::DensityError;
-use crate::mesh::plan::Plan;
+use crate::geometry::PlacedOwnerRef;
+use crate::geometry::Surface;
+use crate::geometry::UVmm;
 use crate::mesh::predicates::incircle;
 use crate::mesh::refine::FlipRule;
 use crate::mesh::refine::RefineRule;
+use crate::mesh::surface::point;
+use crate::mesh::surface::unit_normal;
 use crate::mesh::tri_mesh::EdgeId;
 use crate::mesh::tri_mesh::TriMesh;
 use crate::mesh::tri_mesh::VertexId;
@@ -49,154 +51,6 @@ fn excess(tolerance: &Tolerance, length: f64, sag: f64, angle: Option<f64>) -> f
     excess
 }
 
-/// A surface, as a map from a domain's parameters to space, with what it knows of its own
-/// curvature. The defaults are for surfaces that know nothing of it. Its parameters should be
-/// lengths on the surface: the mesher samples chords and judges the shape of triangles in them.
-pub trait SurfaceMap {
-    /// The point of the surface at `uv`.
-    fn point(&self, uv: Point2) -> Point3;
-
-    /// The unit normal, or `None` where the surface has none, as at a pole.
-    fn normal(&self, uv: Point2) -> Option<Vector3>;
-
-    /// The period of each parameter, where it has one.
-    fn periods(&self) -> [Option<f64>; 2] {
-        [None, None]
-    }
-
-    /// Bounds on the lengths of the second derivatives `S_uu`, `S_uv` and `S_vv` over the box from
-    /// `lo` to `hi`, where the surface knows them.
-    fn second_bounds(&self, _lo: Point2, _hi: Point2) -> Option<Toleranced<[f64; 3]>> {
-        None
-    }
-
-    /// Whether [`Self::second_bounds`] costs many evaluations, so that the mesher keeps them over
-    /// cells of the parameters rather than asking for each box.
-    fn costly_bounds(&self) -> bool {
-        false
-    }
-}
-
-/// A curve, as a map from a parameter to space, that plans its own mesh points.
-pub trait CurveMap {
-    /// The point of the curve at `t`.
-    fn point(&self, t: f64) -> Point3;
-
-    /// The parameters of the points over `from..to` the tolerance needs, both ends included. By
-    /// default, [`sampled_plan`].
-    fn plan(&self, from: f64, to: f64, tolerance: &Tolerance) -> Toleranced<Vec<f64>> {
-        sampled_plan(self, from, to, tolerance)
-    }
-}
-
-/// The parameters of the points of `curve` over `from..to` the tolerance needs, both ends
-/// included, from samples of the curve, as [`curve_plan`] gives them. An empty range gives its two
-/// ends with no error, and a curve that is not finite on the range its two ends with an infinite
-/// error.
-pub fn sampled_plan<C: CurveMap + ?Sized>(
-    curve: &C,
-    from: f64,
-    to: f64,
-    tolerance: &Tolerance,
-) -> Toleranced<Vec<f64>> {
-    if from == to {
-        return Toleranced::new(vec![from, to], Error::ZERO);
-    }
-    let range = (from.min(to), from.max(to));
-    let mut plan = curve_plan(&Sampled(|t| curve.point(t)), range, false, tolerance)
-        .unwrap_or_else(|_| {
-            Toleranced::new(vec![range.0, range.1], Error::estimated(f64::INFINITY))
-        });
-    if to < from {
-        plan.value.reverse();
-    }
-    plan
-}
-
-impl<M: SurfaceMap + ?Sized> SurfaceMap for &M {
-    fn point(&self, uv: Point2) -> Point3 {
-        (**self).point(uv)
-    }
-
-    fn normal(&self, uv: Point2) -> Option<Vector3> {
-        (**self).normal(uv)
-    }
-
-    fn periods(&self) -> [Option<f64>; 2] {
-        (**self).periods()
-    }
-
-    fn second_bounds(&self, lo: Point2, hi: Point2) -> Option<Toleranced<[f64; 3]>> {
-        (**self).second_bounds(lo, hi)
-    }
-
-    fn costly_bounds(&self) -> bool {
-        (**self).costly_bounds()
-    }
-}
-
-impl<C: CurveMap + ?Sized> CurveMap for &C {
-    fn point(&self, t: f64) -> Point3 {
-        (**self).point(t)
-    }
-
-    fn plan(&self, from: f64, to: f64, tolerance: &Tolerance) -> Toleranced<Vec<f64>> {
-        (**self).plan(from, to, tolerance)
-    }
-}
-
-impl<M: SurfaceMap + ?Sized> SurfaceMap for Box<M> {
-    fn point(&self, uv: Point2) -> Point3 {
-        (**self).point(uv)
-    }
-
-    fn normal(&self, uv: Point2) -> Option<Vector3> {
-        (**self).normal(uv)
-    }
-
-    fn periods(&self) -> [Option<f64>; 2] {
-        (**self).periods()
-    }
-
-    fn second_bounds(&self, lo: Point2, hi: Point2) -> Option<Toleranced<[f64; 3]>> {
-        (**self).second_bounds(lo, hi)
-    }
-
-    fn costly_bounds(&self) -> bool {
-        (**self).costly_bounds()
-    }
-}
-
-impl<C: CurveMap + ?Sized> CurveMap for Box<C> {
-    fn point(&self, t: f64) -> Point3 {
-        (**self).point(t)
-    }
-
-    fn plan(&self, from: f64, to: f64, tolerance: &Tolerance) -> Toleranced<Vec<f64>> {
-        (**self).plan(from, to, tolerance)
-    }
-}
-
-/// A curve given only as a function of its parameter, planned from samples.
-struct Sampled<F>(F);
-
-impl<F: Fn(f64) -> Point3> CurveMap for Sampled<F> {
-    fn point(&self, t: f64) -> Point3 {
-        (self.0)(t)
-    }
-}
-
-/// The distance from `p` to the segment from `a` to `b`.
-pub fn distance_to_segment(p: Point3, a: Point3, b: Point3) -> f64 {
-    let ab = b - a;
-    let length = ab.length_squared();
-    let s = match length > 0. {
-        true => ((p - a).dot(ab) / length).clamp(0., 1.),
-        false => 0.,
-    };
-    (p - (a + ab * s)).length()
-}
-
 /// Parameters between sag samples along a long edge, in chord tolerances.
 const SAMPLE_SPACING: f64 = 16.;
 
@@ -205,7 +59,7 @@ const SMALLEST_CELL: f64 = 1e-12;
 
 /// Second-derivative bounds kept over cells of the parameters: by the exponent of each axis's
 /// power-of-two cell size and the cell's index along it.
-type Cells = HashMap<[i64; 4], Option<Toleranced<[f64; 3]>>>;
+type Cells = HashMap<[i64; 4], Toleranced<[f64; 3]>>;
 
 /// The most sag samples along one edge.
 const MAX_SAMPLES: usize = 256;
@@ -291,9 +145,8 @@ const FLAT_FACET: f64 = 1e-3;
 /// has one.
 /// Constraint edges are left alone.
 #[derive(Clone, Debug)]
-pub struct Sag<M> {
-    /// The surface the mesh lies on.
-    pub map: M,
+pub(in crate::mesh) struct Sag<'a> {
+    surface: PlacedOwnerRef<'a, Surface>,
     /// How closely the mesh must follow the surface.
     pub tolerance: Tolerance,
     points: Vec<Option<Point3>>,
@@ -307,11 +160,11 @@ pub struct Sag<M> {
     pub proven: Cell<bool>,
 }
 
-impl<M: SurfaceMap> Sag<M> {
-    /// The rule for a mesh on `map` within `tolerance`, with nothing yet worked out.
-    pub fn new(map: M, tolerance: Tolerance) -> Self {
+impl<'a> Sag<'a> {
+    /// The rule for a mesh on `surface` within `tolerance`, with nothing yet worked out.
+    pub fn new(surface: PlacedOwnerRef<'a, Surface>, tolerance: Tolerance) -> Self {
         Self {
-            map,
+            surface,
             tolerance,
             points: Vec::new(),
             normals: Vec::new(),
@@ -325,9 +178,10 @@ impl<M: SurfaceMap> Sag<M> {
     /// a surface whose bounds are costly, the largest over the cells covering the box. Each cell is
     /// at least as large as the box along each axis, so at most four cover it, and each is
     /// computed once.
-    pub fn second_bounds(&self, lo: Point2, hi: Point2) -> Option<Toleranced<[f64; 3]>> {
-        if !self.map.costly_bounds() {
-            return self.map.second_bounds(lo, hi);
+    pub fn second_bounds(&self, lo: Point2, hi: Point2) -> Toleranced<[f64; 3]> {
+        let surface = &self.surface.geometry;
+        if !surface.costly_bounds() {
+            return surface.second_bounds(UVmm(lo), UVmm(hi));
         }
         let exponent = [0, 1].map(|i| real::log2((hi[i] - lo[i]).max(SMALLEST_CELL)).ceil());
         let size = exponent.map(real::exp2);
@@ -341,11 +195,10 @@ impl<M: SurfaceMap> Sag<M> {
                 let cell = cells
                     .entry(key)
                     .or_insert_with(|| {
-                        let at =
-                            |i: i64, j: i64| Point2::new(i as f64 * size[0], j as f64 * size[1]);
-                        self.map.second_bounds(at(i, j), at(i + 1, j + 1))
+                        let at = |i: i64, j: i64| UVmm::new(i as f64 * size[0], j as f64 * size[1]);
+                        surface.second_bounds(at(i, j), at(i + 1, j + 1))
                     })
-                    .clone()?;
+                    .clone();
                 found = Some(match found {
                     None => cell,
                     Some(f) => Toleranced::new(
@@ -355,7 +208,8 @@ impl<M: SurfaceMap> Sag<M> {
                 });
             }
         }
-        found
+        // The cells cover the box, so there is at least one.
+        found.unwrap_or_else(|| surface.second_bounds(UVmm(lo), UVmm(hi)))
     }
 
     /// The vertex on the surface.
@@ -366,7 +220,7 @@ impl<M: SurfaceMap> Sag<M> {
         if let Some(p) = self.points[v.index()] {
             return p;
         }
-        let p = self.map.point(mesh.position(v));
+        let p = point(self.surface, mesh.position(v));
         self.points[v.index()] = Some(p);
         p
     }
@@ -400,10 +254,8 @@ impl<M: SurfaceMap> Sag<M> {
     /// from `pa` to `pb`: at a quarter, a half and three quarters, and on a long edge at least
     /// every [`SAMPLE_SPACING`] chord tolerances of parameter length, always including the middle.
     fn sag(&self, pa: Point2, pb: Point2, qa: Point3, qb: Point3) -> f64 {
-        if let Some((bound, proven)) = self
-            .edge_bound(pa, pb)
-            .filter(|&(b, _)| b <= self.tolerance.chord)
-        {
+        let (bound, proven) = self.edge_bound(pa, pb);
+        if bound <= self.tolerance.chord {
             self.proven.set(self.proven.get() && proven);
             return bound;
         }
@@ -418,7 +270,7 @@ impl<M: SurfaceMap> Sag<M> {
         };
         let sampled = (1..n)
             .map(|k| k as f64 / n as f64)
-            .map(|s| distance_to_segment(self.map.point(pa + (pb - pa) * s), qa, qb))
+            .map(|s| segment_distance(&[qa, qb], point(self.surface, pa + (pb - pa) * s)))
             .fold(0., f64::max);
         if sampled <= self.tolerance.chord {
             self.proven.set(false);
@@ -428,21 +280,21 @@ impl<M: SurfaceMap> Sag<M> {
 
     /// Bounds on the second derivatives over the box, each raised by the bounds' own error, and
     /// whether they are proven.
-    fn widest_bounds(&self, lo: Point2, hi: Point2) -> Option<([f64; 3], bool)> {
-        let bounds = self.second_bounds(lo, hi)?;
-        Some((
+    fn widest_bounds(&self, lo: Point2, hi: Point2) -> ([f64; 3], bool) {
+        let bounds = self.second_bounds(lo, hi);
+        (
             bounds.value.map(|m| m + bounds.error.bound()),
             bounds.error.is_proven(),
-        ))
+        )
     }
 
     /// The most the surface can stray from the chord from `pa` to `pb`, by ½·M·R² with R half the
     /// chord and M the bound on the second derivative along it, and whether that is proven.
-    fn edge_bound(&self, pa: Point2, pb: Point2) -> Option<(f64, bool)> {
-        let ([uu, uv, vv], proven) = self.widest_bounds(pa.min(pb), pa.max(pb))?;
+    fn edge_bound(&self, pa: Point2, pb: Point2) -> (f64, bool) {
+        let ([uu, uv, vv], proven) = self.widest_bounds(pa.min(pb), pa.max(pb));
         let d = pb - pa;
         let along = uu * d.x * d.x + 2. * uv * (d.x * d.y).abs() + vv * d.y * d.y;
-        Some((along / 8., proven))
+        (along / 8., proven)
     }
 
     /// The most the surface strays from the facet of the triangle on vertices `corners`: by
@@ -473,10 +325,9 @@ impl<M: SurfaceMap> Sag<M> {
                 true => longest.sqrt() / 2.,
                 false => sides[0] * sides[1] * sides[2] / (4. * area),
             };
-            let bound = self
-                .widest_bounds(a.min(b).min(c), a.max(b).max(c))
-                .map(|([uu, uv, vv], proven)| (0.5 * (uu.max(vv) + uv) * radius * radius, proven));
-            if let Some((bound, proven)) = bound.filter(|&(b, _)| b <= self.tolerance.chord) {
+            let ([uu, uv, vv], proven) = self.widest_bounds(a.min(b).min(c), a.max(b).max(c));
+            let bound = 0.5 * (uu.max(vv) + uv) * radius * radius;
+            if bound <= self.tolerance.chord {
                 self.proven.set(self.proven.get() && proven);
                 return bound;
             }
@@ -492,7 +343,7 @@ impl<M: SurfaceMap> Sag<M> {
         if cross.length() <= flat {
             self.proven.set(false);
         }
-        let off = |p: Point2| (self.map.point(p) - qa).dot(normal);
+        let off = |p: Point2| (point(self.surface, p) - qa).dot(normal);
         let middle = |p: Point2, q: Point2| (p + q) / 2.;
         let centroid = (a + b + c) / 3.;
         let sides = [off(middle(a, b)), off(middle(b, c)), off(middle(c, a))];
@@ -552,8 +403,8 @@ impl<M: SurfaceMap> Sag<M> {
         });
         let m = Site {
             uv: at,
-            point: self.map.point(at),
-            normal: self.map.normal(at),
+            point: point(self.surface, at),
+            normal: unit_normal(self.surface, at),
         };
         // A prediction proves nothing of the mesh.
         let proven = self.proven.get();
@@ -612,7 +463,7 @@ impl<M: SurfaceMap> Sag<M> {
         if let Some(n) = self.normals[v.index()] {
             return n;
         }
-        let n = self.map.normal(mesh.position(v));
+        let n = unit_normal(self.surface, mesh.position(v));
         self.normals[v.index()] = Some(n);
         n
     }
@@ -666,7 +517,7 @@ impl<M: SurfaceMap> Sag<M> {
     }
 }
 
-impl<V, E, M: SurfaceMap> FlipRule<V, E> for Sag<M> {
+impl<V, E> FlipRule<V, E> for Sag<'_> {
     fn should_flip(&mut self, mesh: &TriMesh<V, E>, e: EdgeId) -> bool {
         let Some(quad) = mesh.quad(e) else {
             return false;
@@ -850,7 +701,7 @@ fn flatness(a: Point2, b: Point2, c: Point2) -> f64 {
     }
 }
 
-impl<V: Default, E, M: SurfaceMap> RefineRule<V, E> for Sag<M> {
+impl<V: Default, E> RefineRule<V, E> for Sag<'_> {
     /// A constraint edge is rated by its sag and by the facets beside it. Its length and the turn
     /// along it are the caller's.
     fn priority(&mut self, mesh: &TriMesh<V, E>, e: EdgeId) -> Option<f64> {
@@ -899,218 +750,53 @@ impl<V: Default, E, M: SurfaceMap> RefineRule<V, E> for Sag<M> {
     }
 }
 
-/// How many times [`curve_plan`] splits the chords that still stray too far.
-const PLAN_ROUNDS: usize = 6;
-
-/// Where along a chord, as parts of its parameter range, [`curve_plan`] samples how far the curve
-/// strays from it.
-const PLAN_SAMPLES: [f64; 3] = [0.25, 0.5, 0.75];
-
-/// The samples of a curve over `range` the tolerance needs, with an estimated error: the most a
-/// chord strays at its samples, or the chord tolerance where that is larger. On a `closed` curve
-/// the range is the whole of it, with at least three chords. Fails for a range that does not
-/// increase, or a curve that is not finite on it.
-pub fn curve_plan<C: CurveMap>(
-    curve: &C,
-    range: (f64, f64),
-    closed: bool,
-    tolerance: &Tolerance,
-) -> Result<Toleranced<Vec<f64>>, DensityError> {
-    let density = curve_density(curve, range, tolerance)?;
-    let mut params = Plan::new(density, closed).params().to_vec();
-    let strays = |a: f64, b: f64| {
-        let (pa, pb) = (curve.point(a), curve.point(b));
-        PLAN_SAMPLES
-            .iter()
-            .map(|s| distance_to_segment(curve.point(a + (b - a) * s), pa, pb))
-            .fold(0., f64::max)
-    };
-    let over = |sag: f64| tolerance.chord > 0. && sag > tolerance.chord;
-    let mut sags = params
-        .windows(2)
-        .map(|w| strays(w[0], w[1]))
-        .collect::<Vec<_>>();
-    for _ in 0..PLAN_ROUNDS {
-        if !sags.iter().any(|&sag| over(sag)) {
-            break;
-        }
-        let mut split = Vec::with_capacity(2 * params.len());
-        let mut split_sags = Vec::with_capacity(2 * sags.len());
-        split.push(params[0]);
-        for (w, &sag) in params.windows(2).zip(&sags) {
-            match over(sag) {
-                true => {
-                    let middle = (w[0] + w[1]) / 2.;
-                    split.extend([middle, w[1]]);
-                    split_sags.extend([strays(w[0], middle), strays(middle, w[1])]);
-                }
-                false => {
-                    split.push(w[1]);
-                    split_sags.push(sag);
-                }
-            }
-        }
-        (params, sags) = (split, split_sags);
-    }
-    let worst = sags.into_iter().fold(tolerance.chord, f64::max);
-    Ok(Toleranced::new(params, Error::estimated(worst)))
-}
-
-/// Chords wanted per unit of parameter along the curve, from its curvature in pieces small enough
-/// that it barely turns across each.
-fn curve_density<C: CurveMap>(
-    curve: &C,
-    (from, to): (f64, f64),
-    tolerance: &Tolerance,
-) -> Result<Density, DensityError> {
-    if from.partial_cmp(&to) != Some(core::cmp::Ordering::Less) {
-        return Err(DensityError::Malformed);
-    }
-    const START: usize = 16;
-    const MAX_DEPTH: usize = 12;
-    // A piece turning less than this, by its sag, is taken as an arc of one curvature.
-    const TURN: f64 = 0.05;
-    let mut breaks = vec![from];
-    let mut per_unit = Vec::new();
-    let mut stack = (0..START)
-        .rev()
-        .map(|i| {
-            let a = from + (to - from) * i as f64 / START as f64;
-            let b = from + (to - from) * (i + 1) as f64 / START as f64;
-            (a, b, 0)
-        })
-        .collect::<Vec<_>>();
-    while let Some((a, b, depth)) = stack.pop() {
-        let (pa, pb) = (curve.point(a), curve.point(b));
-        let pm = curve.point((a + b) / 2.);
-        let length = (pa - pm).length() + (pm - pb).length();
-        let sag = distance_to_segment(pm, pa, pb);
-        let turn = match length > 0. {
-            true => 8. * sag / length,
-            false => 0.,
-        };
-        if turn > TURN && depth < MAX_DEPTH {
-            let m = (a + b) / 2.;
-            stack.push((m, b, depth + 1));
-            stack.push((a, m, depth + 1));
-            continue;
-        }
-        let curvature = match length > 0. {
-            true => 8. * sag / (length * length),
-            false => 0.,
-        };
-        // The longest chord the tolerance allows here.
-        let mut allowed = f64::INFINITY;
-        if curvature > 0. {
-            if tolerance.chord > 0. {
-                allowed = allowed.min((8. * tolerance.chord / curvature).sqrt());
-            }
-            if tolerance.angle > 0. {
-                allowed = allowed.min(tolerance.angle / curvature);
-            }
-        }
-        if tolerance.max_length > 0. {
-            allowed = allowed.min(tolerance.max_length);
-        }
-        let chords = match allowed.is_finite() && allowed > 0. {
-            true => length / allowed,
-            false => 0.,
-        };
-        breaks.push(b);
-        per_unit.push(chords / (b - a));
-    }
-    Density::new(breaks, per_unit)
-}
-
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
+    use golf_spaces::Isometry3;
+    use golf_spaces::Rigid;
     use golf_spaces::Vector2;
 
     use super::*;
-
-    /// z = x²: a chord from x = -1 to 1 strays 1 from the surface, at its middle.
-    struct Parabola;
-
-    impl SurfaceMap for Parabola {
-        fn point(&self, uv: Point2) -> Point3 {
-            Point3::new(uv.x, uv.y, uv.x * uv.x)
-        }
-
-        fn normal(&self, _uv: Point2) -> Option<Vector3> {
-            None
-        }
-    }
-
-    /// A bump one high at the middle of the unit parameter triangle, whose sides are straight and
-    /// at z = 0, far along x.
-    struct Bump;
-
-    impl SurfaceMap for Bump {
-        fn point(&self, uv: Point2) -> Point3 {
-            let bump = 27. * uv.x * uv.y * (1. - uv.x - uv.y);
-            Point3::new(2_f64.powi(40) + uv.x, uv.y, bump)
-        }
-
-        fn normal(&self, _uv: Point2) -> Option<Vector3> {
-            None
-        }
-    }
+    use crate::geometry::Curve;
+    use crate::geometry::Line;
+    use crate::geometry::Placed;
+    use crate::geometry::Revolution;
+    use crate::geometry::Sphere;
+    use crate::geometry::Surface;
+    use crate::mesh::tests::bowl;
+    use crate::mesh::tests::polynomial_patch;
+    use crate::mesh::tests::unmoved;
 
     #[test]
     fn a_facet_far_from_the_origin_is_sampled_for_its_sag_unproven() {
+        // A bump one high at the middle of the unit parameter triangle, whose sides are straight
+        // and at z = 0: `27 u v (1 - u - v)`, far along x.
+        let bump = polynomial_patch(
+            [2, 2],
+            Point2::ZERO,
+            Point2::ONE,
+            &[
+                (1, 0, Vector3::X),
+                (0, 1, Vector3::Y),
+                (1, 1, 27. * Vector3::Z),
+                (2, 1, -27. * Vector3::Z),
+                (1, 2, -27. * Vector3::Z),
+            ],
+        );
+        let far =
+            Rigid::new(Isometry3::translation(2_f64.powi(40), 0., 0.)).expect("finite placement");
+        let bump = Placed::<Surface>::from_storage(bump.geometry, far);
         let uv = [Point2::ZERO, Point2::X, Point2::Y];
-        let sag = Sag::new(Bump, Tolerance::new(0.1, 0.));
-        let height = sag.facet_sag_at(uv, uv.map(|p| Bump.point(p)));
+        let sag = Sag::new(bump.borrowed(), Tolerance::new(0.1, 0.));
+        let height = sag.facet_sag_at(uv, uv.map(|p| point(sag.surface, p)));
         assert!((height - 1.).abs() <= ROUNDING, "{height}");
         assert!(!sag.proven.get());
     }
 
     /// Rounding allowed in the quadratic's peak, relative to it.
     const ROUNDING: f64 = 1e-15;
-
-    /// A surface counting how often it is asked for its bounds, which are the box's high corner.
-    struct Counted {
-        costly: bool,
-        asked: Cell<usize>,
-    }
-
-    impl SurfaceMap for Counted {
-        fn point(&self, uv: Point2) -> Point3 {
-            Point3::new(uv.x, uv.y, 0.)
-        }
-
-        fn normal(&self, _uv: Point2) -> Option<Vector3> {
-            None
-        }
-
-        fn second_bounds(&self, _lo: Point2, hi: Point2) -> Option<Toleranced<[f64; 3]>> {
-            self.asked.set(self.asked.get() + 1);
-            Some(Toleranced::new([hi.x, hi.y, 0.], Error::proven(0.)))
-        }
-
-        fn costly_bounds(&self) -> bool {
-            self.costly
-        }
-    }
-
-    /// A surface whose second-derivative bounds are `S_uu = 1`, with an error of `error`.
-    struct Bowl {
-        error: f64,
-    }
-
-    impl SurfaceMap for Bowl {
-        fn point(&self, uv: Point2) -> Point3 {
-            Point3::new(uv.x, uv.y, uv.x * uv.x / 2.)
-        }
-
-        fn normal(&self, _uv: Point2) -> Option<Vector3> {
-            None
-        }
-
-        fn second_bounds(&self, _lo: Point2, _hi: Point2) -> Option<Toleranced<[f64; 3]>> {
-            Some(Toleranced::new([1., 0., 0.], Error::proven(self.error)))
-        }
-    }
 
     /// The triangle on `corners` alone, and its vertices.
     fn triangle(corners: [Point2; 3]) -> (TriMesh<(), ()>, [VertexId; 3]) {
@@ -1136,7 +822,8 @@ mod tests {
     fn an_obtuse_triangle_is_bounded_by_half_its_longest_side() {
         // By the circumradius the bound would be 3.38, over the tolerance of 1.
         let (mesh, corners) = triangle(OBTUSE);
-        let mut sag = Sag::new(Bowl { error: 0. }, Tolerance::new(1., 0.));
+        let surface = bowl();
+        let mut sag = Sag::new(surface.borrowed(), Tolerance::new(1., 0.));
         assert_eq!(
             (sag.facet_sag(&mesh, corners, OBTUSE), sag.proven.get()),
             (0.5, true)
@@ -1144,33 +831,10 @@ mod tests {
     }
 
     #[test]
-    fn the_error_of_a_surface_s_bounds_is_added_to_them() {
-        let (mesh, corners) = triangle(OBTUSE);
-        let mut sag = Sag::new(Bowl { error: 0.5 }, Tolerance::new(1., 0.));
-        // ½ · (1.5 + 0.5) · 1² for the facet, and 1.5 · 2² / 8 for its longest side.
-        assert_eq!(sag.facet_sag(&mesh, corners, OBTUSE), 1.);
-        assert_eq!(sag.edge_bound(OBTUSE[0], OBTUSE[1]), Some((0.75, true)));
-    }
-
-    /// The unit sphere, by longitude and latitude.
-    struct Globe;
-
-    impl SurfaceMap for Globe {
-        fn point(&self, uv: Point2) -> Point3 {
-            Point3::new(
-                real::cos(uv.y) * real::cos(uv.x),
-                real::cos(uv.y) * real::sin(uv.x),
-                real::sin(uv.y),
-            )
-        }
-
-        fn normal(&self, uv: Point2) -> Option<Vector3> {
-            Some(self.point(uv) - Point3::ZERO)
-        }
-    }
-
-    #[test]
     fn turning_too_far_by_cosines_agrees_with_the_turn() {
+        let globe = unmoved(Surface::Sphere(
+            Sphere::new(1.).expect("the radius is positive"),
+        ));
         let mut agree = Vec::new();
         for i in 1..=8 {
             for j in 0..8 {
@@ -1181,7 +845,7 @@ mod tests {
                 );
                 let uv = [at, at + Vector2::new(size, 0.), at + Vector2::new(0., size)];
                 let (mesh, corners) = triangle(uv);
-                let mut sag = Sag::new(Globe, Tolerance::new(0.001, 0.1));
+                let mut sag = Sag::new(globe.borrowed(), Tolerance::new(0.001, 0.1));
                 let turn = sag.facet_turn(&mesh, corners);
                 agree.push((sag.turns_too_far(&mesh, corners), turn > 0.1));
             }
@@ -1192,8 +856,8 @@ mod tests {
 
     #[test]
     fn a_diagonal_with_a_corner_near_its_middle_is_flipped_whatever_the_sags() {
-        // The parabola is straight along y, so the long diagonal strays least; its middle is 0.02
-        // from the corner beside it, a hundredth of its length.
+        // The bowl is straight along y, so the long diagonal strays least; its middle is 0.02 from
+        // the corner beside it, a hundredth of its length.
         let p = |x: f64, y: f64| Point2::new(x, y);
         let (bottom, near, top, far) = (p(0., -1.), p(0.02, 0.), p(0., 1.), p(-0.5, 0.));
         let boundary = crate::mesh::Boundary {
@@ -1213,7 +877,8 @@ mod tests {
         {
             mesh.flip(diagonal).expect("the quad is convex");
         }
-        let mut sag = Sag::new(Parabola, Tolerance::new(1., 0.));
+        let surface = bowl();
+        let mut sag = Sag::new(surface.borrowed(), Tolerance::new(1., 0.));
         assert!(sag.should_flip(&mesh, diagonal));
         mesh.flip(diagonal).expect("the quad is convex");
         assert!(!sag.should_flip(&mesh, diagonal));
@@ -1221,50 +886,42 @@ mod tests {
 
     #[test]
     fn costly_bounds_are_kept_over_cells_at_least_as_large_as_the_box() {
+        // A line turned about the axis, whose bounds are costly.
+        let (line, placed) =
+            Line::between(&Point2::new(1., 0.), &Point2::new(1., 1.)).expect("the ends are apart");
+        let revolution =
+            Revolution::new(Curve::Line(line), placed).expect("the line is off the axis");
+        let surface = unmoved(Surface::Revolution(Box::new(revolution)));
+        let sag = Sag::new(surface.borrowed(), Tolerance::new(0.01, 0.));
+        assert!(sag.surface.geometry.costly_bounds());
         let p = |x: f64, y: f64| Point2::new(x, y);
         let boxes = [
             (p(0., 0.), p(0.3, 0.3)),
             (p(0.1, 0.1), p(0.4, 0.4)),
             (p(0.4, 0.4), p(0.6, 0.6)),
         ];
-        let ask = |costly: bool| {
-            let sag = Sag::new(
-                Counted {
-                    costly,
-                    asked: Cell::new(0),
-                },
-                Tolerance::new(0.01, 0.),
-            );
-            let found = boxes
-                .iter()
-                .map(|&(lo, hi)| sag.second_bounds(lo, hi).map(|b| b.value))
-                .collect::<Vec<_>>();
-            (found, sag.map.asked.get())
-        };
+        let cells = || sag.cells.borrow().keys().copied().collect::<HashSet<_>>();
+        let added = boxes
+            .iter()
+            .map(|&(lo, hi)| {
+                let before = cells();
+                let found = sag.second_bounds(lo, hi).value;
+                let after = cells();
+                for key in after.difference(&before) {
+                    let size = [key[0], key[2]].map(|e| real::exp2(e as f64));
+                    assert!(
+                        size[0] >= hi.x - lo.x && size[1] >= hi.y - lo.y,
+                        "{key:?} for {lo:?} to {hi:?}"
+                    );
+                }
+                assert_eq!(sag.second_bounds(lo, hi).value, found);
+                assert_eq!(cells(), after);
+                after.len() - before.len()
+            })
+            .collect::<Vec<_>>();
         // The first two boxes lie in one cell half a unit wide; the third, a fifth wide, across
         // four a quarter wide.
-        assert_eq!(
-            ask(true),
-            (
-                vec![
-                    Some([0.5, 0.5, 0.]),
-                    Some([0.5, 0.5, 0.]),
-                    Some([0.75, 0.75, 0.])
-                ],
-                5
-            )
-        );
-        assert_eq!(
-            ask(false),
-            (
-                vec![
-                    Some([0.3, 0.3, 0.]),
-                    Some([0.4, 0.4, 0.]),
-                    Some([0.6, 0.6, 0.])
-                ],
-                3
-            )
-        );
+        assert_eq!(added, [1, 0, 4]);
     }
 
     #[test]
@@ -1283,10 +940,12 @@ mod tests {
 
     #[test]
     fn a_chord_sampled_an_odd_number_of_times_is_still_sampled_at_its_middle() {
-        // 2 / (SAMPLE_SPACING · 0.025) = 5 steps.
-        let sag = Sag::new(Parabola, Tolerance::new(0.025, 0.));
+        // 2 / (SAMPLE_SPACING · 0.025) = 5 steps. The bowl strays 0.5 from the chord at its
+        // middle.
+        let surface = bowl();
+        let sag = Sag::new(surface.borrowed(), Tolerance::new(0.025, 0.));
         let (pa, pb) = (Point2::new(-1., 0.), Point2::new(1., 0.));
-        let (qa, qb) = (Parabola.point(pa), Parabola.point(pb));
-        assert_eq!(sag.sag(pa, pb, qa, qb), 1.);
+        let (qa, qb) = (point(sag.surface, pa), point(sag.surface, pb));
+        assert_eq!(sag.sag(pa, pb, qa, qb), 0.5);
     }
 }
