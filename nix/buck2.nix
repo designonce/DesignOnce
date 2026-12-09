@@ -10,15 +10,15 @@
   # if you change this version, set `sha256 = "sha256-pobxaSIrt7O/vK5vUTBVkCcD76w3Im64IeP7H9zyfpI=";` below, build, then set it to
   # what nix claims about.
   #
-  # upstream main, 2026-10-29
-  rev = "287c3b8b3cfbc2c6a2478545b311fc137f711ccc";
+  # upstream main, 2026-10-31
+  rev = "c2ab48829d9293e94d39029d00eec7860f34d0e3";
 
   src = pkgs.applyPatches {
     src = fetchFromGitHub {
       owner = "facebook";
       repo = "buck2";
       rev = rev;
-      sha256 = "sha256-pobxaSIrt7O/vK5vUTBVkCcD76w3Im64IeP7H9zyfpI=";
+      sha256 = "sha256-9rv7Wrd4ukfV99xTya8cpjzeUYKx1AIhj33vG5dwC2U=";
     };
     patches = [
       # rust-project always writes `sysroot_src` to rust-project.json (rust-analyzer does not add
