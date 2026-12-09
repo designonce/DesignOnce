@@ -34,39 +34,42 @@ The plugin supplies the skills. Run `golf init` in the project repository.
 ## Build a project
 
 Run `golf init` in the repository that will hold the project. To start from a STEP assembly, run
-`golf init path/to/assembly.step`. A second STEP argument creates a second build entry. For a hosted
+`golf init path/to/assembly.step`. A second STEP argument creates a second named model. For a hosted
 ChatGPT project, obtain the Site checkout first.
 
-| Path               | Contents                                                      |
-| ------------------ | ------------------------------------------------------------- |
-| `pyproject.toml`   | Python dependency pin, default builder and model output paths |
-| `src/`             | Python build, modifier and analysis functions                 |
-| `assets/`          | Project inputs, including supplied STEP files                 |
-| `tests/`           | Pytest assertions                                             |
-| `pages/index.html` | Authored homepage, served at the local live URL               |
-| `build/`           | Generated models, analysis reports and explicit exports       |
-| `.golf/`           | Local environment, diagnostics and publication state          |
+| Path               | Contents                                                |
+| ------------------ | ------------------------------------------------------- |
+| `pyproject.toml`   | Python dependency pin, named targets and their inputs   |
+| `src/`             | Python build, modifier and analysis functions           |
+| `assets/`          | Project inputs, including supplied STEP files           |
+| `tests/`           | Pytest assertions                                       |
+| `pages/index.html` | Authored homepage, served at the local live URL         |
+| `build/`           | Generated models, analysis reports and explicit exports |
+| `.golf/`           | Local environment, diagnostics and publication state    |
 
-A build function imports `golf_py` and returns parts, groups and other pickleable Python data. Run
-`golf build` after changing it. The CLI writes one private pickle and records its SHA-256 in the
-manifest. The pickle contains the Python value, the geometry, and any mesh or query results already
-computed. A build can save a part before it has a mesh. A failed build preserves the last published
-manifest. Only open Python model data from trusted sources. Use the installed CLI or
-`tools/golf-live` to read a project cache. Both provide the build ID that the native reader checks.
-Rebuild a model after you change Golf builds.
+A builder is an ordinary Python function. It imports `golf_py` and returns parts, assemblies and any
+Python data needed by its consumers. Give independent components named models. Bind them to the
+argument names of a consumer. Use `golf build <name>` or `golf analyse <name>` to update a model or
+report and its prerequisites. `golf build` selects the default model.
 
-To use `pickle.load` directly, make the matching `golf_live_worker` and `golf_py` modules
-importable. The model's Python classes must also be importable under their saved module names. If
-Golf loads a class by file path under a private module name, use `golf analyse` or the pytest
-`model` fixture.
+Golf reuses valid named results across commands in the same checkout. It records observed local
+Python imports and CAD files read through its path-based importers. Declare other file inputs.
+Inspect retention and disk use with `golf cache status`. Use `golf cache prune` to remove
+rebuildable intermediates. Use `golf snapshot <name> --as <baseline>` to keep the last successful
+result as a comparison baseline. An upgrade does not migrate a schema-1 project.
 
-`golf analyse <module>:<function>` passes the saved value to the function. It prints the result,
-report path and input fingerprints. The pytest `model` fixture loads the disk snapshot once per
-session and gives each test an independent value. Neither operation runs the builder.
+Read the [runnable machine example](plugins/design-once/skills/golf-cad/reference/saved-models.md)
+for the target schema, retention, migration, model edits and contextual overlays. The installed CLI
+supplies the same guide with `golf docs saved-models`.
 
-Use `--out build/<name>` to retain a build variant and `--model build/<name>` to read it. Use a
-modifier function with both options to show a proposed change. Keep the source history in Git. For
-multiple inputs, name the function arguments, such as
+A manifest identifies the private model pickle by SHA-256. The pickle holds geometry, Python data
+and caches for mesh or query results. A failed rebuild keeps the last successful publication. Only
+open Python model data from trusted sources. Use the matching Golf runtime and source modules. The
+pytest `model` fixture loads the saved model and gives each test an independent value.
+
+Use `golf analyse <module>:<function> --model build/<name>` for a one-off against a saved
+publication. This form does not rebuild inputs. An explicit build entry or parameter override needs
+a separate `--out` in schema 2. For multiple saved inputs, pass the argument names, such as
 `--model before=build/a --model after=build/b`.
 
 ## Inspect and export
@@ -330,8 +333,9 @@ ID.
 ```sh
 golf init --directory stand
 cd stand
-golf build --param height=6
-golf analyse stand.visibility:analyse
+golf build
+golf analyse visibility
+golf build --param height=6 --out build/stand-6mm
 golf live open                              # open the authored homepage
 golf setup --check                          # optional session diagnostics
 golf docs workflow                          # reference lookup; --json for JSON
@@ -451,6 +455,7 @@ Build the release artifacts, then validate their layout and installation:
 buck2 build -m release oss//golf_live:wheels
 buck2 test oss//golf_live/tests:test-wheel-layout oss//golf_live/tests:test-installed-wheel
 buck2 test oss//build/windows:golf-live-installed-wheel-wine oss//build/windows:golf-live-installed-wheel-current-python-wine
+buck2 test oss//build/windows:golf-live-project-wheel-wine oss//build/windows:golf-live-project-wheel-current-python-wine
 buck2 test oss//cinema_js:browser_installed_wheel
 ```
 

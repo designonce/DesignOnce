@@ -5,6 +5,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 
 pub(crate) mod export;
 mod reports;
+mod snapshots;
 
 use std::collections::BTreeMap;
 use std::collections::VecDeque;
@@ -25,6 +26,7 @@ use golf::modelling_api as api;
 use serde::Deserialize;
 use serde::Serialize;
 use sha2::Digest;
+pub(crate) use snapshots::snapshot;
 
 use crate::live::confined;
 use crate::page::valid_sha;
@@ -37,12 +39,35 @@ struct ProjectConfig {
 
 #[derive(Default, Deserialize)]
 struct Tools {
-    golf: Option<Models>,
+    golf: Option<ProjectTables>,
 }
 
 #[derive(Deserialize)]
-struct Models {
+struct ProjectTables {
+    schema: Option<u32>,
     #[serde(default)]
+    settings: BTreeMap<String, serde_json::Value>,
+    reports: Option<PathBuf>,
+    src: Option<PathBuf>,
+    default: String,
+    models: BTreeMap<String, ConfiguredTarget>,
+    #[serde(default)]
+    analyses: BTreeMap<String, ConfiguredTarget>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ConfiguredTarget {
+    Path(PathBuf),
+    Named {
+        entry: String,
+        output: Option<PathBuf>,
+    },
+}
+
+struct Models {
+    named: bool,
+    analyses: BTreeMap<String, PathBuf>,
     settings: BTreeMap<String, serde_json::Value>,
     reports: Option<PathBuf>,
     default: String,
@@ -76,6 +101,13 @@ struct Manifest {
     golf_protocol: String,
     payloads: Payloads,
     snapshot: Snapshot,
+    build_record: Option<BuildRecord>,
+}
+
+#[derive(Deserialize)]
+struct BuildRecord {
+    requested: bool,
+    retained: bool,
 }
 
 #[derive(Deserialize)]
@@ -98,10 +130,27 @@ struct ModelPayload {
 
 impl ModelPayload {
     fn open(folder: &Path, manifest: &Manifest) -> io::Result<Self> {
+        if manifest
+            .build_record
+            .as_ref()
+            .is_some_and(|record| !record.retained)
+        {
+            return Err(invalid_model(
+                folder,
+                "Intermediate model payload was not retained",
+            ));
+        }
         let path = confined(
             folder,
             &format!("payloads/{}.pickle", manifest.payloads.python),
-        )?;
+        )
+        .map_err(|error| {
+            if error.kind() == io::ErrorKind::NotFound {
+                invalid_model(folder, "Missing model payload")
+            } else {
+                error
+            }
+        })?;
         if !path.is_file() {
             return Err(invalid_model(folder, "Missing model payload"));
         }
@@ -245,7 +294,175 @@ fn configuration(root: &Path) -> io::Result<Option<Models>> {
             format!("{}: {error}", path.display()),
         )
     })?;
-    Ok(config.tool.golf)
+    let Some(config) = config.tool.golf else {
+        return Ok(None);
+    };
+    let schema = config.schema.unwrap_or(1);
+    if !matches!(schema, 1 | 2) {
+        return Err(io::Error::other(format!(
+            "Invalid schema {schema}. Update Golf."
+        )));
+    }
+    let named = schema == 2;
+    let paths = |targets: BTreeMap<String, ConfiguredTarget>, base: &Path| {
+        targets
+            .into_iter()
+            .map(|(name, target)| {
+                let output = match (schema, target) {
+                    (1, ConfiguredTarget::Path(path)) => path,
+                    (2, ConfiguredTarget::Named { entry, output })
+                        if portable_name(&name) && !entry.is_empty() =>
+                    {
+                        output.unwrap_or_else(|| base.join(&name))
+                    }
+                    _ => {
+                        return Err(io::Error::other(format!(
+                            "Invalid schema {schema} target {name}."
+                        )));
+                    }
+                };
+                Ok((name, output))
+            })
+            .collect::<io::Result<BTreeMap<_, _>>>()
+    };
+    let mut models = paths(config.models, Path::new("build"))?;
+    let mut analyses = paths(
+        config.analyses,
+        config
+            .reports
+            .as_deref()
+            .unwrap_or(Path::new("build/reports")),
+    )?;
+    if named {
+        let root = root.canonicalize()?;
+        let snapshots = canonical_output(&root, Path::new("build/snapshots"), 0)?;
+        let mut used = std::collections::BTreeSet::new();
+        let mut occupied = [
+            Path::new(".git"),
+            Path::new(".golf"),
+            Path::new(".venv"),
+            Path::new("pages"),
+        ]
+        .into_iter()
+        .map(|path| canonical_output(&root, path, 0))
+        .collect::<io::Result<Vec<_>>>()?;
+        let source = canonical_output(&root, config.src.as_deref().unwrap_or(Path::new("src")), 0)?;
+        if source != root {
+            occupied.push(source);
+        }
+        occupied.push(snapshots.clone());
+        for (name, output) in models.iter_mut().chain(analyses.iter_mut()) {
+            if !used.insert(name.to_ascii_lowercase()) {
+                return Err(io::Error::other(format!("Duplicate project target {name}")));
+            }
+            let resolved = canonical_output(&root, output, 0)?;
+            if !resolved.starts_with(&root)
+                || occupied
+                    .iter()
+                    .any(|path| path.starts_with(&resolved) || resolved.starts_with(path))
+            {
+                return Err(io::Error::other(format!(
+                    "{name}: overlapping or out-of-project output {}",
+                    resolved.display()
+                )));
+            }
+            occupied.push(resolved.clone());
+            *output = resolved;
+        }
+        if !models.contains_key(&config.default) {
+            return Err(io::Error::other(format!(
+                "Default model {:?} is missing from [tool.golf.models]",
+                config.default
+            )));
+        }
+        if snapshots.is_dir() {
+            if snapshots != root.join("build/snapshots") {
+                return Err(io::Error::other(
+                    "The snapshots directory must not be linked",
+                ));
+            }
+            for entry in fs::read_dir(snapshots)? {
+                let entry = entry?;
+                if entry.file_type()?.is_dir()
+                    && let Some(name) = entry
+                        .file_name()
+                        .to_str()
+                        .filter(|name| portable_name(name))
+                    && entry.path().join("manifest.json").is_file()
+                {
+                    models.insert(format!("snapshot:{name}"), entry.path());
+                }
+            }
+        }
+    }
+    Ok(Some(Models {
+        named,
+        models,
+        analyses,
+        default: config.default,
+        settings: config.settings,
+        reports: config.reports,
+    }))
+}
+
+fn portable_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    name.as_bytes()
+        .first()
+        .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+        && !matches!(
+            lower.as_str(),
+            "snapshots"
+                | "reports"
+                | "site"
+                | "renders"
+                | "exports"
+                | "con"
+                | "prn"
+                | "aux"
+                | "nul"
+        )
+        && !(lower.len() == 4
+            && (lower.starts_with("com") || lower.starts_with("lpt"))
+            && lower.as_bytes()[3].is_ascii_digit())
+}
+
+fn canonical_output(root: &Path, path: &Path, depth: usize) -> io::Result<PathBuf> {
+    const MAX_LINKS: usize = 40;
+    if depth > MAX_LINKS {
+        return Err(io::Error::other("Too many linked output paths"));
+    }
+    let path = root.join(path);
+    match path.canonicalize() {
+        Ok(resolved) => return Ok(resolved),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::other("Output parent unavailable"))?;
+    let parent = canonical_output(root, parent, depth)?;
+    if matches!(
+        path.components().next_back(),
+        Some(std::path::Component::ParentDir)
+    ) {
+        return Ok(parent.parent().unwrap_or(&parent).to_owned());
+    }
+    let name = path
+        .file_name()
+        .ok_or_else(|| io::Error::other("Output filename unavailable"))?;
+    let output = parent.join(name);
+    match fs::symlink_metadata(&output) {
+        Ok(metadata) if metadata.is_symlink() => {
+            canonical_output(&parent, &fs::read_link(output)?, depth + 1)
+        }
+        Ok(_) => Ok(output),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(output),
+        Err(error) => Err(error),
+    }
 }
 
 pub(crate) fn settings(root: &Path) -> io::Result<Option<BTreeMap<String, serde_json::Value>>> {
@@ -273,23 +490,45 @@ fn invalid_model(folder: &Path, message: &str) -> io::Error {
 }
 
 #[derive(Clone, Debug, thiserror::Error)]
-#[error("Incompatible model manifest at {}. Run golf build again.", .folder.display())]
+#[error("Incompatible model manifest at {}. {guidance}", .folder.display())]
 struct IncompatibleModel {
     folder: PathBuf,
     fingerprint: String,
+    guidance: String,
+}
+
+fn manifest_value(folder: &Path) -> io::Result<serde_json::Value> {
+    Ok(serde_json::from_slice(&fs::read(confined(
+        folder,
+        "manifest.json",
+    )?)?)?)
 }
 
 fn manifest(folder: &Path) -> io::Result<Manifest> {
-    let value: serde_json::Value =
-        serde_json::from_slice(&fs::read(confined(folder, "manifest.json")?)?)?;
+    decode_manifest(folder, manifest_value(folder)?, true)
+}
+
+fn decode_manifest(
+    folder: &Path,
+    value: serde_json::Value,
+    check_runtime: bool,
+) -> io::Result<Manifest> {
     let invalid = || invalid_model(folder, "Invalid model manifest");
     let schema = value["schema"].as_u64();
+    let guidance = if value["kind"] == "snapshot" {
+        let build = value["build_id"].as_str().unwrap_or("unknown");
+        let protocol = value["golf_protocol"].as_str().unwrap_or("unknown");
+        format!("This snapshot requires Golf build {build} (protocol {protocol}).")
+    } else {
+        "Run golf build again.".to_owned()
+    };
     let incompatible = |fingerprint: &str| {
         io::Error::new(
             io::ErrorKind::InvalidData,
             IncompatibleModel {
                 folder: folder.to_owned(),
                 fingerprint: fingerprint.to_owned(),
+                guidance: guidance.clone(),
             },
         )
     };
@@ -313,16 +552,22 @@ fn manifest(folder: &Path) -> io::Result<Manifest> {
         || manifest.snapshot.length == 0
         || manifest.golf_protocol.is_empty()
         || crate::build_id::parse(&manifest.build_id).as_deref() != Some(manifest.build_id.as_str())
+        || manifest
+            .build_record
+            .as_ref()
+            .is_some_and(|r| r.requested && !r.retained)
     {
         return Err(invalid());
     }
-    let expected_build = snapshot_build().ok_or_else(|| {
-        io::Error::other("Cannot read a model without the Golf distribution build id")
-    })?;
-    if manifest.golf_protocol != golf_live_protocol::PROTOCOL_VERSION.trim()
-        || manifest.build_id != expected_build
-    {
-        return Err(incompatible(&manifest.fingerprint));
+    if check_runtime {
+        let expected_build = snapshot_build().ok_or_else(|| {
+            io::Error::other("Cannot read a model without the Golf distribution build id")
+        })?;
+        if manifest.golf_protocol != golf_live_protocol::PROTOCOL_VERSION.trim()
+            || manifest.build_id != expected_build
+        {
+            return Err(incompatible(&manifest.fingerprint));
+        }
     }
     Ok(manifest)
 }
@@ -335,7 +580,19 @@ pub(crate) struct SavedModel {
 
 pub(crate) fn model_folder(root: &Path, model: Option<&Path>) -> anyhow::Result<PathBuf> {
     Ok(match model {
-        Some(path) => root.join(path),
+        Some(path) => {
+            let configured = configuration(root)?
+                .filter(|config| config.named)
+                .and_then(|config| config.models.get(path.to_str()?).cloned());
+            if configured.is_none()
+                && path
+                    .to_str()
+                    .is_some_and(|path| path.starts_with("snapshot:"))
+            {
+                anyhow::bail!("Unknown Golf snapshot {}", path.display());
+            }
+            root.join(configured.as_deref().unwrap_or(path))
+        }
         None => {
             let config = configuration(root)?.context("No Golf project. Run golf init first.")?;
             root.join(
@@ -456,7 +713,15 @@ impl SavedModel {
                 folder.display()
             )
         })?;
-        let manifest = manifest(&folder)?;
+        let value = manifest_value(&folder)?;
+        if model
+            .and_then(Path::to_str)
+            .is_some_and(|path| path.starts_with("snapshot:"))
+            && value["kind"] != "snapshot"
+        {
+            anyhow::bail!("Unknown Golf snapshot at {}", folder.display());
+        }
+        let manifest = decode_manifest(&folder, value, true)?;
         let payload = ModelPayload::open(&folder, &manifest)?;
         drop(lock);
         let group = payload.read_group(&manifest.fingerprint).with_context(|| {
@@ -838,7 +1103,7 @@ impl Catalog {
                     .map(|(name, path)| (name, path, true)),
             );
         for (entry, path, registered) in entries {
-            let load = || -> io::Result<Option<(PathBuf, Model)>> {
+            let mut load = || -> io::Result<Option<(PathBuf, Model)>> {
                 let folder = root.join(&path).canonicalize()?;
                 if !folder.starts_with(&root) {
                     return Err(io::Error::other("model is outside the project"));
@@ -848,7 +1113,21 @@ impl Catalog {
                     return Ok(None);
                 }
                 let lock = ReadLock::open(&folder)?;
-                let manifest = manifest(&folder)?;
+                let value = manifest_value(&folder)?;
+                if entry.starts_with("snapshot:") && value["kind"] != "snapshot" {
+                    return Ok(None);
+                }
+                let manifest = decode_manifest(&folder, value, true)?;
+                if config.named
+                    && let Some(record) = &manifest.build_record
+                    && !record.requested
+                {
+                    if record.retained {
+                        let _payload = ModelPayload::open(&folder, &manifest)?;
+                    }
+                    fingerprints.insert(folder, Some(manifest.fingerprint));
+                    return Ok(None);
+                }
                 let geometry = format!(
                     "/{MODEL_GEOMETRY_PREFIX}{}.golf-transfer",
                     manifest.fingerprint
@@ -866,7 +1145,7 @@ impl Catalog {
             };
             match load() {
                 Ok(Some((folder, model))) => {
-                    fingerprints.insert(folder, model.fingerprint.clone());
+                    fingerprints.insert(folder, Some(model.fingerprint.clone()));
                     models.insert(entry, model);
                 }
                 Ok(None) => {}
@@ -875,6 +1154,7 @@ impl Catalog {
                         .get_ref()
                         .and_then(|cause| cause.downcast_ref::<IncompatibleModel>())
                     {
+                        fingerprints.insert(stale.folder.clone(), None);
                         incompatible.insert(stale.fingerprint.clone(), stale.clone());
                     } else if error.kind() == io::ErrorKind::NotFound {
                         continue;
@@ -886,29 +1166,35 @@ impl Catalog {
                 }
             }
         }
-        let mut reports = reports::discover(
-            &root,
-            config
-                .reports
-                .as_deref()
-                .unwrap_or(Path::new("build/reports")),
-            &fingerprints,
-        )?;
-        let reports_base = root.join(
-            config
-                .reports
-                .as_deref()
-                .unwrap_or(Path::new("build/reports")),
-        );
+        let reports_base = config
+            .reports
+            .as_deref()
+            .unwrap_or(Path::new("build/reports"));
+        let roots = config
+            .analyses
+            .into_iter()
+            .map(|(name, path)| (path, name))
+            .collect::<BTreeMap<_, _>>();
+        let mut reports = reports::discover(&root, reports_base, &roots, &mut fingerprints)?;
+        for (path, name) in roots {
+            if !reports.contains_key(&name) && path.join("manifest.json").is_file() {
+                let report = reports::catalog_entry(&path, &root, &name, &mut fingerprints);
+                reports.insert(name, report);
+            }
+        }
+        let reports_base = canonical_output(&root, reports_base, 0)?;
         for (name, path) in explicit_outputs(&root, "analyse")? {
             let folder = root.join(path);
-            if folder.starts_with(&reports_base) || !folder.join("manifest.json").is_file() {
+            if !folder.join("manifest.json").is_file() {
                 continue;
             }
             let folder = folder.canonicalize()?;
-            if folder.starts_with(&root) {
-                let report = reports::catalog_entry(&folder, &root, &name, &fingerprints);
-                reports.entry(name).or_insert(report);
+            if folder.starts_with(&root)
+                && !folder.starts_with(&reports_base)
+                && !reports.contains_key(&name)
+            {
+                let report = reports::catalog_entry(&folder, &root, &name, &mut fingerprints);
+                reports.insert(name, report);
             }
         }
         Ok(Some(Self {
@@ -1055,6 +1341,242 @@ pub(crate) mod fixture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn schema_two_catalog_exposes_requested_geometry_and_keeps_recipe_only_report_inputs_current() {
+        use serde_json::json;
+
+        let root = tempfile::tempdir().expect("project");
+        let root = root.path();
+        fs::write(
+            root.join("pyproject.toml"),
+            r#"
+[tool.golf]
+schema = 2
+default = "machine"
+[tool.golf.models.machine]
+entry = "machine:build"
+[tool.golf.models.frame]
+entry = "frame:build"
+[tool.golf.models.bracket]
+entry = "bracket:build"
+[tool.golf.analyses.review]
+entry = "checks:analyse"
+output = "build/reports/renamed/review"
+"#,
+        )
+        .expect("named configuration");
+        let save = |name, requested, retained| {
+            let folder = root.join("build").join(name);
+            let id = fixture::save(&folder, &fixture::box_group(name), b"private metadata");
+            let mut manifest = manifest_value(&folder).expect("read fixture manifest");
+            manifest["build_record"] = json!({"requested": requested, "retained": retained});
+            fs::write(folder.join("manifest.json"), manifest.to_string())
+                .expect("record retention");
+            id
+        };
+        let machine = save("machine", true, true);
+        let frame = save("frame", false, true);
+        let bracket = save("bracket", false, false);
+        // An interruption can leave bytes after the manifest commits their eviction.
+        let bracket_folder = root.join("build/bracket");
+        let bracket_path = bracket_folder.join(format!("payloads/{bracket}.pickle"));
+        assert!(bracket_path.is_file());
+
+        let report = root.join("build/reports/renamed/review");
+        let generation = "1".repeat(32);
+        let files = report.join("generations").join(&generation);
+        fs::create_dir_all(&files).expect("report generation");
+        fs::write(report.join(".lock"), "").expect("report lock");
+        fs::write(files.join("report.json"), b"42").expect("report summary");
+        fs::write(files.join("overlay-0.golf-transfer"), b"machine overlay").expect("overlay");
+        fs::write(
+            report.join("manifest.json"),
+            json!({
+                "format": "golf-report",
+                "schema": 1,
+                "attempt": {"status": "complete"},
+                "published": {
+                    "id": generation,
+                    "provenance": {
+                        "inputs": {"machine": machine, "frame": frame, "bracket": bracket},
+                        "input_paths": {
+                            "machine": "build/machine",
+                            "frame": "build/frame",
+                            "bracket": "build/bracket",
+                        },
+                        "command": "golf analyse review",
+                    },
+                    "overlays": {
+                        "machine": {"file": "overlay-0.golf-transfer", "model": "machine", "fingerprint": machine},
+                    },
+                },
+            })
+            .to_string(),
+        )
+        .expect("report manifest");
+        let check_catalog = || {
+            let catalog = Catalog::read(root).expect("read catalog").expect("project");
+            assert_eq!(
+                catalog.fingerprints(),
+                BTreeMap::from([("machine", machine.as_str())])
+            );
+            let report = serde_json::to_value(&catalog).expect("serializable catalog");
+            assert_eq!(
+                report["reports"]
+                    .as_object()
+                    .expect("reports")
+                    .keys()
+                    .collect::<Vec<_>>(),
+                ["review"]
+            );
+            assert_eq!(report["reports"]["review"]["summary"], 42);
+            assert_eq!(report["reports"]["review"]["stale_inputs"], json!([]));
+            assert_eq!(
+                report["reports"]["review"]["overlays"]["machine"]["fingerprint"],
+                machine
+            );
+            for fingerprint in [&frame, &bracket] {
+                let url = format!("{MODEL_GEOMETRY_PREFIX}{fingerprint}.golf-transfer");
+                assert_eq!(
+                    catalog.geometry(&url).expect_err("private geometry").kind(),
+                    io::ErrorKind::NotFound
+                );
+            }
+        };
+        check_catalog();
+        let error = SavedModel::read(root, Some(Path::new("bracket")))
+            .err()
+            .expect("recipe-only model cannot be loaded");
+        assert!(
+            error
+                .to_string()
+                .contains("Intermediate model payload was not retained")
+        );
+        fs::remove_file(bracket_path).expect("complete interrupted cleanup");
+        check_catalog();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn schema_two_resolves_custom_named_outputs_and_detects_alias_overlap_before_building() {
+        let root = tempfile::tempdir().expect("project");
+        let root = root.path();
+        fs::create_dir(root.join("output")).expect("output parent");
+        std::os::unix::fs::symlink(root.join("output"), root.join("alias")).expect("output alias");
+        let config = r#"
+[tool.golf]
+schema = 2
+default = "machine"
+[tool.golf.models.machine]
+entry = "machine:build"
+output = "alias/future/machine"
+"#;
+        fs::write(root.join("pyproject.toml"), config).expect("named project");
+        assert_eq!(
+            model_folder(root, Some(Path::new("machine"))).expect("resolve configured output"),
+            root.canonicalize()
+                .expect("canonical project")
+                .join("output/future/machine"),
+        );
+        fs::write(
+            root.join("pyproject.toml"),
+            format!(
+                "{config}
+[tool.golf.analyses.check]
+entry='check:analyse'
+output='output/future'"
+            ),
+        )
+        .expect("overlapping project");
+        let error = configuration(root)
+            .err()
+            .expect("reject overlapping named outputs");
+        assert!(
+            error
+                .to_string()
+                .contains("overlapping or out-of-project output")
+        );
+    }
+
+    #[test]
+    fn snapshot_captures_previous_payload_and_keeps_its_runtime_identity() {
+        use serde_json::json;
+
+        let root = tempfile::tempdir().expect("project");
+        let root = root.path();
+        fs::write(
+            root.join("pyproject.toml"),
+            "[tool.golf]\nschema=2\nsrc='.'\ndefault='stand'\n[tool.golf.models.stand]\nentry='stand:build'",
+        )
+        .expect("named configuration");
+        let working = root.join("build/stand");
+        let old = fixture::save(&working, &fixture::box_group("old"), b"original state");
+        for name in ["com0", "LPT0", "-leading"] {
+            let error = snapshot(root, "stand", None, Some(name), false)
+                .expect_err("reject the name before publishing a snapshot");
+            assert!(
+                error.to_string().contains("portable snapshot name"),
+                "{error:#}"
+            );
+        }
+        let reply =
+            snapshot(root, "stand", None, Some("_accepted-1"), false).expect("capture saved model");
+        assert_eq!(reply["snapshot"], "snapshot:_accepted-1");
+        assert_eq!(reply["fingerprint"], old);
+        assert_eq!(
+            snapshot(root, "list", None, None, false).expect("list snapshots"),
+            json!({"snapshots": ["_accepted-1"]}),
+        );
+        let replacement = fixture::save(&working, &fixture::box_group("new"), b"new state");
+        let selected = Some(Path::new("snapshot:_accepted-1"));
+        assert_eq!(
+            SavedModel::read(root, selected)
+                .expect("read frozen model")
+                .fingerprint,
+            old
+        );
+        snapshot(root, "stand", None, Some("_accepted-1"), true)
+            .expect("explicit snapshot replacement");
+        assert_eq!(
+            SavedModel::read(root, selected)
+                .expect("read replacement")
+                .fingerprint,
+            replacement
+        );
+
+        let frozen = root.join("build/snapshots/_accepted-1");
+        let other_build = if snapshot_build() == Some("ffffffffffffffffffffffffffffffff") {
+            "0".repeat(32)
+        } else {
+            "f".repeat(32)
+        };
+        let mut manifest = manifest_value(&frozen).expect("read snapshot manifest");
+        assert_eq!(manifest["source_target"], "stand");
+        manifest["build_id"] = json!(other_build);
+        fs::write(frozen.join("manifest.json"), manifest.to_string())
+            .expect("set historical runtime");
+        let result = SavedModel::read(root, selected)
+            .err()
+            .expect("historical runtime required");
+        let message = result.to_string();
+        assert!(message.contains(&other_build), "{message}");
+        assert!(!message.contains("Run golf build"), "{message}");
+        assert_eq!(
+            snapshot(root, "remove", Some("_accepted-1"), None, false).expect("remove snapshot"),
+            json!({"removed": "_accepted-1"})
+        );
+        assert_eq!(
+            snapshot(root, "list", None, None, false).expect("list after removal"),
+            json!({"snapshots": []})
+        );
+        assert_eq!(
+            SavedModel::read(root, None)
+                .expect("working model unaffected")
+                .fingerprint,
+            replacement
+        );
+    }
 
     #[test]
     fn catalog_reads_identity_without_opening_or_meshing_the_snapshot() {

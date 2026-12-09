@@ -111,14 +111,24 @@ def site_reader(origin, token):
     return get
 
 
+def model_folder(root, name):
+    config = tomllib.loads((root / "pyproject.toml").read_text())["tool"]["golf"]
+    target = config["models"].get(name)
+    if target is None:
+        raise ValueError(f"Unknown project model: {name}")
+    if config.get("schema", 1) == 2:
+        return root / target.get("output", f"build/{name}")
+    return root / target
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("message", nargs="?", help="Exact text of the setup activity")
     parser.add_argument("--snapshot", action="store_true")
-    parser.add_argument("--model", help="Model entry from [tool.golf.models] in pyproject.toml")
+    parser.add_argument("--model", help="Model name from [tool.golf.models] in pyproject.toml")
     args = parser.parse_args()
     if args.message is None and args.model is None:
-        parser.error("Give the activity text or --model ENTRY")
+        parser.error("Give the activity text or --model NAME")
     site = json.loads(Path("golf-site.json").read_text())
     origin = urlsplit(site.get("url") or "")
     if (
@@ -139,14 +149,11 @@ def main():
     model = None
     transfer_sha = None
     if args.model is not None:
-        config = tomllib.loads(Path("pyproject.toml").read_text())["tool"]["golf"]
-        folder = config["models"].get(args.model)
-        if folder is None:
-            raise ValueError(f"Unknown project model: {args.model}")
-        model = json.loads((Path(folder) / "manifest.json").read_text())
+        folder = model_folder(Path.cwd(), args.model)
+        model = json.loads((folder / "manifest.json").read_text())
         from bundle import exported_transfer
 
-        fingerprint, transfer_sha = exported_transfer(Path(folder))
+        fingerprint, transfer_sha = exported_transfer(folder)
         if fingerprint != model["fingerprint"]:
             raise ValueError("The local model changed during verification")
     verify(site_reader(origin, token), args.message, args.snapshot, args.model, model, transfer_sha)

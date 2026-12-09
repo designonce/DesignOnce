@@ -146,7 +146,7 @@ def dispatch():
     if located is None:
         return
     root, config, initializing, override = located
-    if config["tool"]["golf"].get("schema", 1) != 1:
+    if config["tool"]["golf"].get("schema", 1) not in (1, 2):
         raise ValueError(f"Unsupported project schema in {root}. Update the bootstrap CLI.")
     venv = selected_venv(root, override)
     pin = project_pin(config)

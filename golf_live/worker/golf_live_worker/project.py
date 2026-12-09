@@ -18,38 +18,139 @@ import sys
 import sysconfig
 import tomllib
 import traceback
+import time
 from pathlib import Path
 
 from .artifact import ModelArtifact, _replace, file_module_name, save_model
 from .report import Publication
+from .targets import logical_path
+
+
+_observations = None
+
+
+@contextlib.contextmanager
+def _observe_project_sources(record):
+    # One target executes per worker process. Its threads must share the record.
+    global _observations
+    previous, _observations = _observations, record
+    try:
+        yield
+    finally:
+        _observations = previous
 
 
 class _ProjectSource(importlib.machinery.SourceFileLoader):
     def get_code(self, fullname):
         # Timestamp-based bytecode can match a same-size edit made in the same second.
-        return self.source_to_code(self.get_data(self.path), self.path)
+        data = self.get_data(self.path)
+        if (record := _observations) is not None:
+            source = [logical_path(Path(record["root"]), self.path), hashlib.sha256(data).hexdigest()]
+            if record["sources"].setdefault(fullname, source) != source:
+                raise ValueError(f"Python source changed during execution: {source[0]}")
+        return self.source_to_code(data, self.path)
 
 
 @contextlib.contextmanager
-def _read_project_source(root):
+def _read_project_source(root, src=None, excluded=()):
     package_dirs = {Path(sysconfig.get_path(key)).resolve() for key in ("purelib", "platlib")}
+    initial_path = [str(src), str(root), *sys.path] if src is not None else None
+    path_hooks = list(sys.path_hooks)
+    package_paths = {}
+
+    def local(path):
+        return (path.is_relative_to(root) or (src is not None and path.is_relative_to(src))) and not any(
+            path.resolve().is_relative_to(folder) for folder in (*package_dirs, *excluded)
+        )
+
+    def record_candidate(search, candidate, present):
+        key = logical_path(root, candidate)
+        if search.setdefault(key, present) != present:
+            raise ValueError(f"Python import candidate changed during execution: {key}")
+
+    def uses_cwd(item):
+        return isinstance(item, str) and not Path(item).is_absolute()
+
+    def current_finders():
+        if ProjectFinder not in sys.meta_path:
+            return sys.meta_path
+        return sys.meta_path[: sys.meta_path.index(ProjectFinder) + 1]
 
     class ProjectFinder(importlib.machinery.PathFinder):
         @classmethod
         def find_spec(cls, fullname, path=None, target=None):
+            record = _observations
+            if record is not None and initial_path is not None:
+                if (
+                    sys.path != initial_path
+                    or current_finders() != initial_finders
+                    or sys.path_hooks != path_hooks
+                    or (Path.cwd() != root and any(map(uses_cwd, sys.path)))
+                ):
+                    record.setdefault("volatile", "project changed the Python import search path")
+                parent = fullname.rpartition(".")[0]
+                if path is not None and parent in package_paths and tuple(path) != package_paths[parent]:
+                    record.setdefault("volatile", "project changed a Python package search path")
+                search = record.setdefault("search", {})
+                search_dirs = record.setdefault("search_dirs", {})
+                leaf = fullname.rsplit(".", 1)[-1]
+                for location in sys.path if path is None else path:
+                    if not isinstance(location, str):
+                        continue
+                    folder = Path(location).absolute()
+                    if not local(folder):
+                        if path is not None and not any(
+                            folder.is_relative_to(Path(base).absolute())
+                            for base in sys.path
+                            if isinstance(base, str) and base
+                        ):
+                            record.setdefault("volatile", "Python package uses an untracked search path")
+                        continue
+                    # An earlier missing candidate may shadow the source on the next run.
+                    package = folder / leaf
+                    record_candidate(search_dirs, package, package.is_dir())
+                    for suffix in importlib.machinery.all_suffixes():
+                        for candidate in (folder / (leaf + suffix), package / ("__init__" + suffix)):
+                            record_candidate(search, candidate, candidate.is_file())
             spec = super().find_spec(fullname, path, target)
+            if record is not None and spec and spec.submodule_search_locations is not None:
+                package_paths[fullname] = tuple(spec.submodule_search_locations)
             if spec and isinstance(spec.loader, importlib.machinery.SourceFileLoader):
-                source = Path(spec.origin).resolve()
-                if source.is_relative_to(root) and not any(source.is_relative_to(folder) for folder in package_dirs):
+                source = Path(spec.origin).absolute()
+                if local(source):
                     spec.loader = _ProjectSource(fullname, str(source))
+                elif (
+                    record is not None
+                    and source.is_relative_to(root)
+                    and not any(source.resolve().is_relative_to(folder) for folder in package_dirs)
+                ):
+                    record.setdefault("volatile", "Python imported source from an excluded project directory")
+            elif record is not None and spec and spec.has_location and local(Path(spec.origin).absolute()):
+                record.setdefault("volatile", "Python loaded project code without a source file")
             return spec
 
     # Keep the order and behavior of Python's other import hooks.
     index = sys.meta_path.index(importlib.machinery.PathFinder)
     sys.meta_path[index] = ProjectFinder
+    initial_finders = current_finders()
+    before = set(sys.modules)
+    if (record := _observations) is not None:
+        for module in list(sys.modules.values()):
+            spec = getattr(module, "__spec__", None)
+            if spec and spec.has_location and local(Path(spec.origin).absolute()):
+                record.setdefault("volatile", "Python loaded project code before source tracking started")
+                break
     try:
         yield
     finally:
+        if (record := _observations) is not None:
+            for name in sys.modules.keys() - before:
+                module = sys.modules.get(name)
+                spec = getattr(module, "__spec__", None)
+                if spec and spec.has_location and local(Path(spec.origin).absolute()) and name not in record["sources"]:
+                    # Explicit file entries can also alias an already recorded package module.
+                    if not (name.startswith("_golf_file_") and spec.name in record["sources"]):
+                        record.setdefault("volatile", "Python loaded project code through an untracked importer")
         if ProjectFinder in sys.meta_path:
             sys.meta_path[sys.meta_path.index(ProjectFinder)] = importlib.machinery.PathFinder
 
@@ -60,24 +161,38 @@ class Project:
         for folder in (directory, *directory.parents):
             path = folder / "pyproject.toml"
             if path.is_file():
+                data = path.read_bytes()
                 try:
-                    metadata = tomllib.loads(path.read_text(encoding="utf-8"))
-                except tomllib.TOMLDecodeError as error:
+                    metadata = tomllib.loads(data.decode("utf-8"))
+                except (tomllib.TOMLDecodeError, UnicodeDecodeError) as error:
                     raise ValueError(f"Cannot read {path}: {error}") from error
                 config = metadata.get("tool", {}).get("golf")
                 if config is not None:
                     self.root = folder
                     self.metadata = metadata
                     self.config = config
+                    self.config_hash = hashlib.sha256(data).hexdigest()
                     break
             if (folder / ".git").exists():
                 raise ValueError(f"No Golf project at {directory}. Run golf init first.")
         else:
             raise ValueError(f"No Golf project at {directory}. Run golf init first.")
-        if self.config.get("schema", 1) != 1:
+        self.schema = self.config.get("schema", 1)
+        if self.schema not in (1, 2):
             raise ValueError(f"Unsupported project schema at {self.root}. Update Golf.")
         self.src = self.root / self.config.get("src", "src")
-        self.models = self.config["models"]
+        self.targets = None
+        if self.schema == 2:
+            from .targets import Targets
+
+            self.targets = Targets(self)
+            self.models = {
+                k: str(v.relative_to(self.root))
+                for k, v in self.targets.outputs.items()
+                if self.targets.operations[k] == "build"
+            }
+        else:
+            self.models = self.config["models"]
         self.default = self.config["default"]
         if self.default not in self.models:
             raise ValueError(f"Default model {self.default!r} is missing from [tool.golf.models]")
@@ -112,7 +227,9 @@ class Project:
         return getattr(loaded, name)
 
     def file_module(self, source):
-        path = (self.root / source).resolve()
+        path = self.root / source
+        if not path.resolve().is_relative_to(self.root):
+            raise ValueError(f"Project entry is outside the project: {source}")
         relative = path.relative_to(self.root).as_posix()
         name = file_module_name(relative)
         if path.is_relative_to(self.src):
@@ -121,7 +238,7 @@ class Project:
                 parts.pop()
             if parts and all(part.isidentifier() for part in parts):
                 module = importlib.import_module(".".join(parts))
-                if Path(module.__file__).resolve() != path:
+                if Path(module.__file__).absolute() != path:
                     raise ValueError(f"Project source conflicts with imported module {module.__name__}: {path}")
                 sys.modules[name] = module
                 return module
@@ -157,21 +274,27 @@ def _bindings(arguments, *, values):
     return result
 
 
-def execute(project, command, entry, models, params, output):
+def execute(project, command, entry, models, params, output, *, job=None):
     imports = []
-    with _read_project_source(project.root), contextlib.ExitStack() as stack:
-        if command == "build":
+    with contextlib.ExitStack() as stack:
+        if job or command == "build":
             from .cad_imports import recording_step_imports
 
-            stack.enter_context(recording_step_imports(imports))
-        return _execute(project, command, entry, models, params, output, imports)
+            stack.enter_context(recording_step_imports(imports, job["observed"] if job else None, project.root))
+        if job:
+            stack.enter_context(_observe_project_sources(job["observed"]))
+        excluded = project.targets.excluded_source_dirs() if project.targets else ()
+        stack.enter_context(_read_project_source(project.root, project.src if job else None, excluded))
+        return _execute(project, command, entry, models, params, output, imports, job)
 
 
-def _execute(project, command, entry, models, params, output, imports):
+def _execute(project, command, entry, models, params, output, imports, job):
     sys.path[:0] = [str(project.src), str(project.root)]
     os.chdir(project.root)
+    if job:
+        job["search_path"] = list(sys.path)
     entry = entry or project.default
-    if not models and command == "analyse":
+    if not models and command == "analyse" and not job:
         models = [project.models[project.default]]
     if len(models) == 1 and "=" not in models[0]:
         paths = {"": models[0]}
@@ -184,9 +307,7 @@ def _execute(project, command, entry, models, params, output, imports):
         or not (module.endswith(".py") or all(part.isidentifier() for part in module.split(".")))
     ):
         raise ValueError(f"Expected module:function or file.py:function, got {entry!r}")
-    file_modules = (
-        {(project.root / module).resolve().relative_to(project.root).as_posix()} if module.endswith(".py") else set()
-    )
+    file_modules = {logical_path(project.root, project.root / module)} if module.endswith(".py") else set()
     if command == "build":
         destination = output or project.models.get(entry)
         if not destination:
@@ -200,6 +321,8 @@ def _execute(project, command, entry, models, params, output, imports):
     pages = (project.root / "pages").resolve()
     if destination.is_relative_to(pages) or pages.is_relative_to(destination):
         raise ValueError("Model and report outputs must be outside the authored pages directory")
+    if project.targets and not job:
+        project.targets.separate(destination)
     for name, path in paths.items():
         source = (project.root / path).resolve()
         if destination == source or destination.is_relative_to(source) or source.is_relative_to(destination):
@@ -227,10 +350,12 @@ def _execute(project, command, entry, models, params, output, imports):
         input_paths={name or "model": path for name, path in paths.items()},
         command=shlex.join(argv),
     )
+    if job:
+        provenance.update(command=job["command"], input_paths=job["input_paths"])
     publication = Publication(destination, provenance) if command == "analyse" else None
 
     def record_output():
-        if output and destination != project.root and destination.is_relative_to(project.root):
+        if not job and output and destination != project.root and destination.is_relative_to(project.root):
             relative = destination.relative_to(project.root).as_posix()
             registry = project.root / ".golf" / "outputs" / command
             registry.mkdir(parents=True, exist_ok=True)
@@ -240,7 +365,9 @@ def _execute(project, command, entry, models, params, output, imports):
     try:
         if publication is not None:
             record_output()
-        result = _invoke(project, entry, paths, params, file_modules, destination, provenance, imports, publication)
+        result = _invoke(
+            project, entry, paths, params, file_modules, destination, provenance, imports, publication, job
+        )
         if publication is None:
             record_output()
         return result
@@ -250,20 +377,32 @@ def _execute(project, command, entry, models, params, output, imports):
         raise
 
 
-def _invoke(project, entry, paths, params, file_modules, destination, provenance, imports, publication):
+def _invoke(project, entry, paths, params, file_modules, destination, provenance, imports, publication, job):
     function = project.entry(entry)
     values = _bindings(params, values=True)
     if paths.keys() & values.keys():
         raise ValueError("A model and a parameter have the same argument name")
     positional = []
+    loaded = {}
     for name, path in paths.items():
-        snapshot = project.load_model(path)
+        if path not in loaded:
+            start = time.perf_counter()
+            try:
+                snapshot = project.load_model(path)
+                loaded[path] = snapshot, snapshot.load()
+            except Exception as error:
+                raise ValueError(
+                    f"Cannot load {provenance['input_paths'].get(name or 'model', path)}: {error}"
+                ) from error
+            if job:
+                job["observed"]["load_seconds"][name] = time.perf_counter() - start
+        snapshot, value = loaded[path]
         provenance["inputs"][name or "model"] = snapshot.manifest["fingerprint"]
         file_modules.update(snapshot.manifest["provenance"].get("file_modules", []))
         if name:
-            values[name] = snapshot.load()
+            values[name] = value
         else:
-            positional.append(snapshot.load())
+            positional.append(value)
     bound = inspect.signature(function).bind(*positional, **values)
     bound.apply_defaults()
     parameter_values = {name: value for name, value in bound.arguments.items() if name not in paths}
@@ -275,8 +414,13 @@ def _invoke(project, entry, paths, params, file_modules, destination, provenance
         except (ValueError, TypeError):
             parameter_values[name] = {"python_type": type(value).__qualname__, "repr": repr(value)}
     provenance.update(params=parameter_values, file_modules=sorted(file_modules))
+    start = time.perf_counter()
+    value = function(*bound.args, **bound.kwargs)
+    if job:
+        job["observed"]["build_seconds"] = time.perf_counter() - start
+        if list(sys.path) != job["search_path"]:
+            job["observed"]["volatile"] = "project changed the Python import path"
     if publication is None:
-        value = function(*bound.args, **bound.kwargs)
         if imports:
             provenance["cad_imports"] = imports
         for source in imports:
@@ -287,14 +431,42 @@ def _invoke(project, entry, paths, params, file_modules, destination, provenance
                 raise ValueError(f"{label}: CAD import skipped {skipped} faces. Model was not published.")
             if not source["complete"]:
                 raise ValueError(f"{label}: CAD conversion omitted geometry. Model was not published.")
+        start = time.perf_counter()
         manifest = save_model(destination, value, provenance)
+        if job:
+            job["observed"]["write_seconds"] = time.perf_counter() - start
         name = next(
             (key for key, path in project.models.items() if (project.root / path).resolve() == destination), None
         )
         if name is None and destination.is_relative_to(project.root):
             name = destination.relative_to(project.root).as_posix()
         return {"model": str(destination), "artifact": name, "fingerprint": manifest["fingerprint"]}
-    return publication.publish(function(*bound.args, **bound.kwargs))
+    return publication.publish(value)
+
+
+def dispatch(project, args, exchange):
+    from . import build_graph, build_store
+
+    if args.job:
+        job = json.loads(args.job.read_bytes())
+        job["observed"] = {"root": str(project.root), "sources": {}, "assets": {}, "load_seconds": {}}
+        result = execute(project, job["operation"], job["entry"], job["models"], job["params"], job["output"], job=job)
+        observed = job["observed"]
+        observed.pop("root")
+        return {"reply": result, "observed": observed}
+    if args.command == "cache":
+        if not project.targets:
+            raise ValueError("golf cache requires a schema-2 project.")
+        return build_store.cache(project, args.entry == "prune")
+    if project.targets and ":" not in (args.entry or ""):
+        if args.model:
+            raise ValueError(
+                "Named targets take inputs from pyproject.toml. Use an explicit Python entry with --model."
+            )
+        return build_graph.run_named(
+            project, args.command, args.entry, args.param, args.out, exchange, args.runtime_build, args.runtime_protocol
+        )
+    return execute(project, args.command, args.entry, args.model, args.param, args.out)
 
 
 def main(argv=None):
@@ -306,26 +478,44 @@ def main(argv=None):
     parser.add_argument("--runtime-build", required=True)
     parser.add_argument("--runtime-protocol", required=True)
     parser.add_argument("--source-version")
-    parser.add_argument("command", choices=["build", "analyse"])
+    parser.add_argument("command", choices=["build", "analyse", "cache"])
+    parser.add_argument("--job", type=Path)
     parser.add_argument("entry", nargs="?")
     parser.add_argument("--model", action="append", default=[])
     parser.add_argument("--param", action="append", default=[])
     parser.add_argument("--out")
     args = parser.parse_args(argv)
     # Reserve a private reply stream. Native code and subprocesses also inherit stderr for fd 1.
-    with os.fdopen(os.dup(sys.stdout.fileno()), "w", encoding="utf-8") as reply:
+    with (
+        os.fdopen(os.dup(sys.stdout.fileno()), "w", encoding="utf-8") as reply,
+        os.fdopen(os.dup(sys.stdin.fileno()), encoding="utf-8") as incoming,
+        open(os.devnull, "rb") as empty,
+    ):
+        os.dup2(empty.fileno(), sys.stdin.fileno())
+
+        def exchange(job):
+            key = "schedule" if "event" in job else "execute"
+            print(json.dumps({key: job}), file=reply, flush=True)
+            response = json.loads(incoming.readline())
+            if "error" in response:
+                raise ValueError(f"{job.get('command', args.command)}: {response['error']}")
+            return response
+
         sys.stdout.flush()
         os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
         try:
             project = Project(args.project)
             project.check_runtime(args.runtime_build, args.runtime_protocol, args.source_version)
-            result = execute(project, args.command, args.entry, args.model, args.param, args.out)
-            print(json.dumps(result, allow_nan=False), file=reply)
+            result = dispatch(project, args, exchange)
+            print(json.dumps({"result": result}, allow_nan=False), file=reply)
         except Exception as error:
             traceback.print_exception(error, file=sys.stderr)
             if all(hasattr(error, field) for field in ("kind", "operation", "entities")):
                 print(f"Golf {error.kind}, operation {error.operation}, entities {error.entities}", file=sys.stderr)
-            parser.exit(1)
+            if args.job:
+                print(json.dumps({"result": {"error": f"{type(error).__name__}: {error}"}}), file=reply)
+            else:
+                parser.exit(1)
 
 
 if __name__ == "__main__":

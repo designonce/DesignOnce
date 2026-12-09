@@ -4,6 +4,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 //! `golf-live`, installed as `golf`, builds CAD models, analyses saved geometry and serves project pages.
 
 mod assembly_compare;
+mod build_graph;
 mod build_id;
 mod bundle;
 mod folder;
@@ -113,7 +114,7 @@ struct Options {
 
 #[derive(Args)]
 struct ModelFunction {
-    /// Python module:function or file.py:function.
+    /// Project target, Python module:function or file.py:function.
     entry: Option<String>,
     /// Input artifact, or argument=artifact for named inputs.
     #[arg(long = "model")]
@@ -127,106 +128,41 @@ struct ModelFunction {
 }
 
 impl ModelFunction {
-    fn run(
-        &self,
-        operation: &str,
-        root: &std::path::Path,
-        settings: &Settings,
-    ) -> anyhow::Result<Value> {
-        use std::io::Seek;
-        use std::time::Duration;
-        use std::time::Instant;
-        let mut child = project_python("golf_live_worker.project");
-        let Some(build) = build_id::own() else {
-            anyhow::bail!(
-                "The native executable has no build ID. Use the installed golf or tools/golf-live."
-            );
-        };
-        child
-            .arg("--runtime-build")
-            .arg(build)
-            .arg("--runtime-protocol")
-            .arg(golf_live_protocol::PROTOCOL_VERSION);
-        if let Some(version) = source_version() {
-            child.arg("--source-version").arg(version);
-        }
-        child.arg("--project").arg(root).arg(operation);
-        child.args(&self.entry);
-        for model in &self.models {
-            child.arg("--model").arg(model);
-        }
-        for param in &self.params {
-            child.arg("--param").arg(param);
-        }
-        if let Some(out) = &self.out {
-            child.arg("--out").arg(out);
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            child.process_group(0);
-        }
-        let mut reply = tempfile::tempfile()?;
-        let mut process = child
-            .env("GOLF_PROJECT_PARENT_PID", std::process::id().to_string())
-            .stderr(std::process::Stdio::inherit())
-            .stdin(std::process::Stdio::null())
-            .stdout(reply.try_clone()?)
-            .spawn()?;
-        let start = Instant::now();
-        let limit = settings.limit(Phase::Script);
-        loop {
-            if let Some(status) = process.try_wait()? {
-                anyhow::ensure!(status.success(), "Project interpreter exited with {status}");
-                break;
-            }
-            let exceeded = if start.elapsed() >= limit {
-                Some("timeout")
-            } else if settings.memory_limit.value.is_some_and(|limit| {
-                worker::memory_of(process.id()).is_some_and(|bytes| bytes > limit)
-            }) {
-                Some("out_of_memory")
-            } else {
-                None
-            };
-            if let Some(reason) = exceeded {
-                #[cfg(unix)]
-                {
-                    use rustix::process::Pid;
-                    use rustix::process::Signal;
-                    use rustix::process::kill_process_group;
-                    if let Some(group) = Pid::from_raw(process.id() as i32) {
-                        kill_process_group(group, Signal::KILL)?;
-                    }
-                }
-                #[cfg(not(unix))]
-                process.kill()?;
-                process.wait()?;
-                if reason == "timeout" {
-                    anyhow::bail!(
-                        "{operation}: timeout after {} seconds. Set --timeout-script to change the limit.",
-                        limit.as_secs()
-                    );
-                }
-                anyhow::bail!(
-                    "{operation}: out_of_memory. Set --memory-limit to change the limit."
-                );
-            }
-            std::thread::sleep(Duration::from_millis(25));
-        }
-        reply.rewind()?;
-        Ok(serde_json::from_reader(reply)?)
-    }
-
     fn execute(&self, operation: &str, root: &std::path::Path, settings: &Settings) -> ExitCode {
         project_activity(
             operation,
             root,
             settings,
             &json!({}),
-            || self.run(operation, root, settings),
+            || build_graph::Request::new(operation, root, settings).run(self, None),
             |_, _| Ok(()),
         )
+    }
+}
+
+fn cache_command(action: &str, root: &std::path::Path, settings: &Settings) -> ExitCode {
+    let args = ModelFunction {
+        entry: Some(action.to_owned()),
+        models: Vec::new(),
+        params: Vec::new(),
+        out: None,
+    };
+    print_project_result(
+        "cache",
+        build_graph::Request::new("cache", root, settings).run(&args, None),
+    )
+}
+
+fn print_project_result(operation: &str, result: anyhow::Result<Value>) -> ExitCode {
+    match result {
+        Ok(value) => {
+            println!("{value:#}");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("golf {operation}: {error:#}");
+            ExitCode::FAILURE
+        }
     }
 }
 
@@ -391,6 +327,22 @@ enum Command {
     Build(ModelFunction),
     /// Call a Python analysis function on previously built model artifacts.
     Analyse(ModelFunction),
+    /// Capture the last published model, list snapshots, or remove a snapshot.
+    Snapshot {
+        /// Model target, list, or remove.
+        target: String,
+        /// Snapshot name for remove.
+        name: Option<String>,
+        #[arg(long = "as")]
+        snapshot_name: Option<String>,
+        #[arg(long)]
+        replace: bool,
+    },
+    /// Inspect intermediate disk use or prune rebuildable pickles.
+    Cache {
+        #[arg(value_parser = ["status", "prune"])]
+        action: String,
+    },
     /// Compares two STEP assembly revisions inside the project.
     CompareAssemblies(assembly_compare::Args),
     /// Lists a part's faces, edges and vertices.
@@ -763,6 +715,8 @@ fn tool(
             json: _,
         } => ("docs", json!({"section": section.or(section_option)})),
         Command::Init { .. }
+        | Command::Snapshot { .. }
+        | Command::Cache { .. }
         | Command::Build(_)
         | Command::Analyse(_)
         | Command::Setup(_)
@@ -1114,6 +1068,24 @@ fn main() -> ExitCode {
         );
     }
     match &cli.command {
+        Command::Snapshot {
+            target,
+            name,
+            snapshot_name,
+            replace,
+        } => {
+            return print_project_result(
+                "snapshot",
+                model_artifacts::snapshot(
+                    &project.root,
+                    target,
+                    name.as_deref(),
+                    snapshot_name.as_deref(),
+                    *replace,
+                ),
+            );
+        }
+        Command::Cache { action } => return cache_command(action, &project.root, &settings),
         Command::Build(args) => return args.execute("build", &project.root, &settings),
         Command::Analyse(args) => return args.execute("analyse", &project.root, &settings),
         _ => {}

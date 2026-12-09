@@ -614,9 +614,7 @@ class ScaffoldIndexTest(unittest.TestCase):
         for channel in ("beta", "full", "branch-test"):
             with self.subTest(channel=channel):
                 config = tomllib.loads(
-                    project_text(
-                        "", "stand", "0.3.2.dev1", channel, {"stand.model:build": "build/model"}, "stand.model:build"
-                    )
+                    project_text("", "stand", "0.3.2.dev1", channel, {"stand": "stand.model:build"}, "stand")
                 )
                 uv = config.get("tool", {}).get("uv", {})
                 self.assertEqual(bool(uv.get("index")), channel == "branch-test")

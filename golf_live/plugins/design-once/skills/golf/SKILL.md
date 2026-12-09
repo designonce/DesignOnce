@@ -30,8 +30,9 @@ link and one line describing what is shown.
 
 3. With neither supplied input nor an existing model, open the private empty stage using step 4
    before writing a builder. Otherwise run `golf build` for the default model, or
-   `golf build <entry>` for each of two STEP inputs from `[tool.golf.models]`. Keep their imported
-   placements. For other CAD formats, return geometry from a Python builder, for example
+   `golf build <name>` for each of two STEP inputs from `[tool.golf.models]`. In a schema-1 project,
+   use the configured entry instead of a name. Keep the imported placements. For other CAD formats,
+   return geometry from a Python builder, for example
    `golf_py.import_cad_file("assets/model.x_t").assembly`. Check the build result before showing
    geometry. `golf context` lists existing models and reports; for STEP revisions see
    [comparison guidance](../golf-review/reference/compare.md).

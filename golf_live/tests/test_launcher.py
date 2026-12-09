@@ -88,3 +88,30 @@ class BundledLauncherTest(unittest.TestCase):
                 )
                 signals.assert_called_once_with(signal.SIGINT, signal.SIG_IGN)
                 execute.assert_not_called()
+
+
+class ProjectLauncherTest(unittest.TestCase):
+    def test_project_dispatch_accepts_both_schema_versions_and_rejects_a_newer_one(self):
+        from design_once import project_env
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            config = root / "pyproject.toml"
+            for schema in (1, 2, 3):
+                with self.subTest(schema=schema):
+                    config.write_text(
+                        f'[project]\ndependencies = ["design-once==1.2.3"]\n[tool.golf]\nschema = {schema}\n'
+                    )
+                    with (
+                        patch.object(sys, "argv", ["golf", "--project", str(root), "build"]),
+                        patch.object(project_env, "selected_venv", return_value=Path(sys.prefix).resolve()) as select,
+                        patch.object(project_env.importlib.metadata, "version", return_value="1.2.3"),
+                        patch.dict(os.environ),
+                    ):
+                        if schema == 3:
+                            with self.assertRaisesRegex(ValueError, "Update the bootstrap CLI"):
+                                project_env.dispatch()
+                            select.assert_not_called()
+                        else:
+                            project_env.dispatch()
+                            self.assertEqual(os.environ["GOLF_PROJECT_RELEASE"], "1.2.3")

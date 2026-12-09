@@ -1,6 +1,6 @@
 {
   "name": "design-once",
-  "version": "0.1.53",
+  "version": "0.1.55",
   "displayName": "Design once",
   "description": "CAD modelling, STEP import, measurement, review, and live 3D views with golf.",
   "icon": "./.claude-plugin/icon.png",

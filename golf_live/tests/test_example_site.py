@@ -82,6 +82,20 @@ class SiteTest(unittest.TestCase):
         (folder / "publish.json").write_text(json.dumps(publish))
         self.assertEqual(set(helper["page_files"](folder)), {"index.html", *publish["files"]})
 
+    def test_verify_feed_model_paths_use_configured_schema(self):
+        model_folder = runpy.run_path(os.environ["GOLF_VERIFY_FEED"])["model_folder"]
+        config = self.project / "pyproject.toml"
+        config.write_text(
+            '[tool.golf]\nschema = 2\n[tool.golf.models.stand]\nentry = "stand.py:build"\n'
+            '[tool.golf.models.frame]\nentry = "frame.py:build"\noutput = "saved/frame"\n'
+        )
+        self.assertEqual(model_folder(self.project, "stand"), self.project / "build/stand")
+        self.assertEqual(model_folder(self.project, "frame"), self.project / "saved/frame")
+        with self.assertRaisesRegex(ValueError, "Unknown project model"):
+            model_folder(self.project, "absent")
+        config.write_text('[tool.golf.models]\n"stand.py:build" = "saved/stand"\n')
+        self.assertEqual(model_folder(self.project, "stand.py:build"), self.project / "saved/stand")
+
     def test_hosted_feed_matches_activity_and_model_across_pages(self):
         verify = runpy.run_path(os.environ["GOLF_VERIFY_FEED"])["verify"]
         model = self.project / "model.golf-transfer"

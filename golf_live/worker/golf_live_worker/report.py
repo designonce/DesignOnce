@@ -3,6 +3,7 @@
 
 """Analysis results and publication of immutable report snapshots."""
 
+import contextlib
 import errno
 import json
 import re
@@ -108,11 +109,12 @@ def _recover_summary(folder):
 
 
 class Publication:
-    def __init__(self, folder, provenance):
+    def __init__(self, folder, provenance, *, commit=contextlib.nullcontext):
         self.folder = Path(folder)
         self.folder.mkdir(parents=True, exist_ok=True)
         self.token = uuid.uuid4().hex
         self.provenance = provenance
+        self.commit = commit
         with _locked(self.folder):
             _recover_summary(self.folder)
             state = _state(self.folder)
@@ -120,8 +122,10 @@ class Publication:
             self.lease_path = self.folder / f".attempt-{self.token}"
             self.lease = _locked(self.folder, name=self.lease_path.name)
             self.lease.__enter__()
+            self.previous_status = state.get("attempt", {}).get("status")
             state["attempt"] = {"id": self.token, "status": "running", "lease": True, "provenance": provenance}
-            _replace(self.folder / "manifest.json", _json(state))
+            with self.commit():
+                _replace(self.folder / "manifest.json", _json(state))
 
     def close(self):
         if self.lease is not None:
@@ -136,7 +140,8 @@ class Publication:
                 state = _state(self.folder)
                 if state["attempt"]["id"] == self.token and state["attempt"]["status"] == "running":
                     state["attempt"].update(status="failed", error=str(error) or type(error).__name__)
-                    _replace(self.folder / "manifest.json", _json(state))
+                    with self.commit():
+                        _replace(self.folder / "manifest.json", _json(state))
         finally:
             self.close()
 

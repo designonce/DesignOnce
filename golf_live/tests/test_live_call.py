@@ -1860,9 +1860,13 @@ class LiveCall(unittest.TestCase):
     def test_failed_build_is_reported_and_preserves_the_saved_model(self):
         built, code, stderr = self.golf("build")
         self.assertEqual(code, 0, stderr)
+        # Fail the configured builder in place. A schema-2 one-off cannot use its destination.
+        next((self.root / "src").glob("*/model.py")).write_text(
+            "def build():\n    raise RuntimeError('missing geometry')\n"
+        )
         for env in (HELD, OWN):
             missing = subprocess.run(
-                [GOLF, "--project", str(self.root), "build", "missing.py:build", "--out", built["model"]],
+                [GOLF, "--project", str(self.root), "build"],
                 env=env,
                 text=True,
                 capture_output=True,
@@ -2130,7 +2134,9 @@ class LiveCall(unittest.TestCase):
         self.assertEqual(status, 200)
         (overlay,) = Path(analysed["report"]).parent.rglob("overlay-*.golf-transfer")
         self.assertEqual(geometry, overlay.read_bytes())
-        changed, code, err = self.golf("build", "--param", "height=8")
+        source = next((self.root / "src").glob("*/model.py"))
+        source.write_text(source.read_text().replace("def build(height=4)", "def build(height=8)"))
+        changed, code, err = self.golf("build")
         self.assertEqual(code, 0, err)
         self.assertNotEqual(changed["fingerprint"], built["fingerprint"])
         stale = report()

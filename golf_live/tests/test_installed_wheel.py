@@ -30,6 +30,7 @@ import urllib.request
 import zipfile
 
 from make_example_pages import prepare_examples
+from test_project_assembly import exercise_project_assembly
 from simple_index import WheelLink, render_channel
 from wheel_checks import RUNTIME, RUNTIME_ORDER, check_wheels
 
@@ -569,27 +570,6 @@ def isolated_environment(root):
     return environment
 
 
-def exercise(python, root, wheels, served, output=None, installer=None, pypi=None):
-    pypi = pypi or Path(os.environ.get("GOLF_WHEEL_PYPI", Path(__file__).resolve().parent / "pypi"))
-    for tool in ["pip", "uv"] if sys.platform == "linux" else ["pip"]:
-        install_root = root / tool
-        environment = isolated_environment(install_root)
-        installed_python, binary, provenance = index_install(
-            pypi, python, installer or python, install_root, environment, tool
-        )
-        if tool == "pip":
-            wheel = next(pypi.glob("*win_amd64.whl" if sys.platform == "win32" else "*manylinux*.whl"))
-            init_project(binary, install_root, environment, wheel)
-        exercise_install(
-            installed_python,
-            binary,
-            install_root,
-            environment,
-            provenance,
-            output if tool == "pip" else None,
-        )
-
-
 def check_interrupted_init_lock(binary, root, environment, wheel, uv):
     project = root / "locked project"
     project.mkdir()
@@ -618,7 +598,7 @@ def check_interrupted_init_lock(binary, root, environment, wheel, uv):
     assert Path(built["model"]).is_dir()
 
 
-def init_project(binary, root, environment, wheel):
+def init_project(binary, root, environment, wheel, *, advanced=False):
     project = root / "fresh stand"
     uv = Path(os.environ["GOLF_WHEEL_UV"]).resolve()
     env = dict(
@@ -639,8 +619,12 @@ def init_project(binary, root, environment, wheel):
         content = (project / name).read_bytes()
         assert content.startswith(comment), name
         assert b"\n" not in content.replace(b"\r\n", b""), name
-    groups = tomllib.loads((project / "pyproject.toml").read_bytes().decode())["dependency-groups"]
-    assert groups["dev"] == ["pytest", "ruff"]
+    config = tomllib.loads((project / "pyproject.toml").read_bytes().decode())
+    assert config["dependency-groups"]["dev"] == ["pytest", "ruff"]
+    golf = config["tool"]["golf"]
+    assert golf["schema"] == 2 and golf["default"] == "fresh_stand"
+    assert golf["models"] == {"fresh_stand": {"entry": "fresh_stand.model:build"}}
+    assert golf["analyses"]["visibility"]["inputs"] == {"model": "fresh_stand"}
     python = Path(reply["python"])
     assert python.parent.parent.samefile(project / ".venv")
     assert (project / ".git").is_dir() and (project / ".gitignore").is_file()
@@ -668,7 +652,7 @@ with _locked(folder, shared=True):
     assert context["invoker"]["id"] == context["runtime"]["id"] == context["build"]["id"]
     catalog = context["catalog"]
     assert catalog["models"][catalog["default"]]["fingerprint"] == built["fingerprint"]
-    measured = json.loads(run([binary, "analyse", "fresh_stand.visibility:analyse"], cwd=project / "src", env=env))
+    measured = json.loads(run([binary, "analyse", "visibility"], cwd=project / "src", env=env))
     assert measured["result"] == {"volume": 400}
     assert not list(project.glob("build/**/*.step"))
     run(
@@ -771,7 +755,9 @@ with _locked(folder, shared=True):
         entry: value["fingerprint"] for entry, value in checkpoint["catalog"]["models"].items()
     }
     assert page("send") is None
-    changed_model = json.loads(run([binary, "build", "--param", "height=9"], cwd=project, env=env))
+    model_source = project / "src/fresh_stand/model.py"
+    model_source.write_text(model_source.read_text().replace("def build(height=4)", "def build(height=9)"))
+    changed_model = json.loads(run([binary, "build"], cwd=project, env=env))
     assert page("status")["catalog_changed"]
     revised = page("send")
     assert not page("status")["catalog_changed"]
@@ -842,26 +828,566 @@ for i, path in enumerate(sys.argv[1:]):
     comparison = root / "comparison"
     args = [binary, "init", "--directory", comparison, first, other]
     json.loads(run(args, cwd=root, env=env))
-    entries = tomllib.loads((comparison / "pyproject.toml").read_text())["tool"]["golf"]["models"]
-    assert len(entries) == 2 and len(set(entries.values())) == 2
+    names = tomllib.loads((comparison / "pyproject.toml").read_text())["tool"]["golf"]["models"]
+    assert len(names) == 2 and len({target["entry"] for target in names.values()}) == 2
     assert len(list((comparison / "assets").iterdir())) == 2
-    for entry, output in entries.items():
-        run([binary, "build", entry], cwd=comparison, env=env)
+    for name in names:
+        built = json.loads(run([binary, "build", name], cwd=comparison, env=env))
+        assert Path(built["model"]).samefile(comparison / "build" / name)
         report = json.loads(
-            run([binary, "analyse", "comparison.visibility:analyse", "--model", output], cwd=comparison, env=env)
+            run(
+                [binary, "analyse", "comparison.visibility:analyse", "--model", built["model"]], cwd=comparison, env=env
+            )
         )
         assert report["result"] == {"parts": 1}, report
     edited = comparison / "src/comparison/visibility.py"
     edited.write_text("# user-edited analysis")
     run(args, cwd=root, env=env)
     assert edited.read_text() == "# user-edited analysis"
+    version = config["project"]["dependencies"][-1].split("==")[1]
+    check_named_builds(binary, root / "named project", env, version, str(python.parent.parent))
+    check_legacy_builds(binary, root / "legacy model project", env, version, str(python.parent.parent))
+    if advanced and sys.platform == "linux":
+        check_frozen_inputs(binary, root / "frozen project", env, version, str(python.parent.parent))
 
 
-def exercise_install(installed_python, binary, root, environment, provenance, output):
+def check_legacy_builds(binary, project, environment, version, prefix):
+    project.mkdir()
+    (project / ".golf").mkdir()
+    (project / ".golf/environment.json").write_text(json.dumps({"schema": 1, "venv": prefix}))
+    config = project / "pyproject.toml"
+    config.write_text(
+        f'[project]\nname = "legacy-builds"\nversion = "0.1.0"\ndependencies = ["design-once=={version}"]\n'
+        '[tool.golf]\nschema = 1\ndefault = "stand.py:build"\n[tool.golf.models]\n"stand.py:build" = "saved/model"\n'
+    )
+    (project / "stand.py").write_text(
+        "from pathlib import Path\nfrom golf_py import Part\nfrom sizes import WIDTH\n"
+        'def build():\n    with Path("calls").open("a") as log: log.write("build\\n")\n'
+        "    return Part.cuboid(WIDTH, 1, 1)\n"
+    )
+    helper = project / "sizes.py"
+    helper.write_text("WIDTH = 2\n")
+
+    def build():
+        result = json.loads(run([binary, "--project", project, "build"], cwd=project.parent, env=environment))
+        assert Path(result["model"]).samefile(project / "saved/model")
+        return result["fingerprint"]
+
+    config_before = config.read_bytes()
+    first = build()
+    helper.write_text("WIDTH = 3\n")
+    edited = build()
+    assert first != edited
+    assert edited == build()
+    assert (project / "calls").read_text() == "build\nbuild\nbuild\n"
+    assert config.read_bytes() == config_before
+
+
+def check_warm_handoff(binary, project, env, site, previous_fingerprint):
+    # The probe has emitted its sample when it reads the next native request.
+    marker = project / "probe-ready"
+    release = project / "probe-release"
+    hook = site / "golf_warm_handoff.pth"
+    module = site / "golf_warm_handoff.py"
+    hook.write_text(
+        "import sys; __import__('golf_warm_handoff') if 'golf_live_worker.targets' in sys.orig_argv else None\n"
+    )
+    module.write_text(
+        f"""
+import os
+from pathlib import Path
+import sys
+import time
+from types import SimpleNamespace
+
+readline = sys.stdin.readline
+
+def blocked():
+    marker = Path({str(marker)!r})
+    ready = marker.with_suffix(".temp")
+    ready.write_text(str(os.getpid()))
+    ready.replace(marker)
+    while not Path({str(release)!r}).exists():
+        time.sleep(0.01)
+    return readline()
+
+sys.stdin = SimpleNamespace(readline=blocked)
+"""
+    )
+
+    @contextmanager
+    def gated():
+        marker.unlink(missing_ok=True)
+        release.unlink(missing_ok=True)
+        args = [str(binary), "--project", str(project), "build", "machine"]
+        with subprocess.Popen(
+            args, cwd=project.parent, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+        ) as process:
+            try:
+                deadline = time.monotonic() + 15
+                while not marker.exists():
+                    assert process.poll() is None, process.communicate()
+                    assert time.monotonic() < deadline, "Warm probe did not reach its recheck barrier"
+                    time.sleep(0.01)
+                yield process, int(marker.read_text())
+            finally:
+                release.touch()
+                if process.poll() is None:
+                    process.kill()
+                    process.wait()
+
+    try:
+        with gated() as (process, _):
+            (project / "frame.dim").write_text("11")
+            release.touch()
+            out, err = process.communicate(timeout=30)
+            assert process.returncode == 0, err
+            rebuilt = json.loads(out)
+            assert rebuilt["targets"]["frame"]["status"] == "built"
+            assert rebuilt["fingerprint"] != previous_fingerprint
+
+        with gated() as (process, probe_pid):
+            process.kill()
+            process.wait(timeout=15)
+            stat = Path(f"/proc/{probe_pid}/stat")
+            deadline = time.monotonic() + 10
+            while True:
+                try:
+                    state = stat.read_text().rsplit(")", 1)[1].split()[0]
+                except FileNotFoundError:
+                    break
+                if state == "Z":
+                    break
+                assert time.monotonic() < deadline, "Warm probe outlived its terminated CLI"
+                time.sleep(0.01)
+    finally:
+        hook.unlink()
+        module.unlink()
+
+
+def check_named_builds(binary, project, environment, version, prefix):
+    """Each invocation starts in the external installer environment, outside the project."""
+    project.mkdir()
+    (project / ".golf").mkdir()
+    (project / ".golf/environment.json").write_text(json.dumps({"schema": 1, "venv": prefix}))
+    (project / "pyproject.toml").write_text(
+        f'[project]\nname = "named-builds"\nversion = "0.1.0"\ndependencies = ["design-once=={version}"]\n'
+        """
+[tool.golf]
+schema = 2
+default = "machine"
+
+[tool.golf.models.frame]
+entry = "machine.py:frame"
+optional_files = ["*.dim"]
+
+[tool.golf.models.bracket]
+entry = "machine.py:bracket"
+params = { width = 3 }
+
+[tool.golf.models.machine]
+entry = "machine.py:machine"
+inputs = { frame = "frame", bracket = "bracket" }
+
+[tool.golf.analyses.clearance]
+entry = "checks.py:analyse"
+inputs = { model = "machine" }
+output = "build/reports/checks/analyse"
+"""
+    )
+    (project / "machine.py").write_text(
+        """
+from pathlib import Path
+from golf_py import Assembly, Location, Part
+
+def record(name):
+    with Path("calls.log").open("a") as log:
+        log.write(name + "\\n")
+
+def frame():
+    record("frame")
+    size = Path("frame.dim")
+    return Part.cuboid(int(size.read_text()) if size.is_file() else 10, 10, 1)
+
+def bracket(width):
+    from heights import HEIGHT
+    record("bracket")
+    return Part.cuboid(width, 1, HEIGHT)
+
+def machine(frame, bracket):
+    record("machine")
+    result = Assembly("machine")
+    result.place(frame, "frame")
+    result.place(bracket, "bracket", Location.translation(0, 0, 1))
+    return result
+"""
+    )
+    helper = project / "heights.py"
+    helper.write_text("HEIGHT = 2\n")
+    checks = project / "checks.py"
+    checks.write_text(
+        """
+from machine import record
+from golf_live_worker.report import Overlay, Report
+
+def analyse(model):
+    record("clearance")
+    part = min(model.iter_unique_parts(), key=lambda item: item.volume())
+    return Report({"volume": round(part.volume())}, {"bracket": Overlay(part)})
+"""
+    )
+    (project / "trial.py").write_text(
+        'from machine import record\n\ndef build(model):\n    record("trial")\n    return model\n'
+    )
+
+    def cli(*args):
+        return json.loads(run([binary, "--project", project, *args], cwd=project.parent, env=environment))
+
+    def refused(*args, message="--out"):
+        result = subprocess.run(
+            list(map(str, [binary, "--project", project, *args])),
+            cwd=project.parent,
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert result.returncode and message in result.stderr, result
+
+    def calls(*expected):
+        log = project / "calls.log"
+        assert sorted(log.read_text().splitlines()) == sorted(expected), log.read_text()
+        log.write_text("")
+
+    cold = cli("build")
+    calls("frame", "bracket", "machine")
+    if sys.platform == "linux":
+        site_path = run(
+            [Path(prefix) / "bin/python", "-I", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"],
+            cwd=project.parent,
+            env=environment,
+        ).strip()
+        hook = Path(site_path) / "golf_warm_probe.pth"
+        marker = project / "planner-started"
+        hook.write_text(
+            "import sys; "
+            f"__import__('pathlib').Path({str(marker)!r}).touch() "
+            "if 'golf_live_worker.project' in sys.orig_argv else None\n"
+        )
+        try:
+            warm = cli("build", "machine")
+            assert not marker.exists()
+        finally:
+            hook.unlink()
+    else:
+        warm = cli("build", "machine")
+    assert warm["fingerprint"] == cold["fingerprint"]
+    assert all(result["status"] == "hit" for result in warm["targets"].values())
+    assert warm["planner"] == "native"
+    calls()
+
+    before = cli("analyse", "clearance")
+    assert before["result"] == {"volume": 6}
+    calls("clearance")
+    warm_report = cli("analyse", "clearance")
+    assert warm_report["result"] == before["result"] and warm_report["planner"] == "native"
+    calls()
+
+    if sys.platform == "linux":
+        check_warm_handoff(binary, project, environment, Path(site_path), cold["fingerprint"])
+        calls("frame", "machine")
+
+    helper.write_text("HEIGHT = 4\n")
+    saved = cli("analyse", "checks.py:analyse", "--out", "build/saved-clearance")
+    assert saved["result"] == {"volume": 6}
+    calls("clearance")
+    after = cli("analyse", "clearance")
+    assert after["result"] == {"volume": 12}
+    calls("bracket", "machine", "clearance")
+    checks.write_text(checks.read_text().replace('"volume":', '"bracket_volume":'))
+    assert cli("analyse", "clearance")["result"] == {"bracket_volume": 12}
+    calls("clearance")
+
+    report = Path(after["report"]).parent
+    published = {p.relative_to(report): p.read_bytes() for p in report.rglob("*") if p.is_file()}
+    refused("analyse", "checks.py:analyse")
+    if os.name != "nt":
+        (project / "alias").symlink_to(report.parent, target_is_directory=True)
+        refused("analyse", "checks.py:analyse", "--out", "alias/analyse")
+    assert published == {p.relative_to(report): p.read_bytes() for p in report.rglob("*") if p.is_file()}
+    calls()
+
+    bracket = cli("build", "bracket")
+    accepted = cli("snapshot", "bracket", "--as", "accepted")
+    assert accepted["fingerprint"] == bracket["fingerprint"]
+    state = Path(bracket["model"]) / "manifest.json"
+    original = state.read_bytes()
+    refused("build", "bracket", "--param", "width=5")
+    refused("build", "bracket", "--param", "width=5", "--out", bracket["model"])
+    variant = cli("build", "bracket", "--param", "width=5", "--out", "build/bracket-5mm")
+    assert variant["fingerprint"] != bracket["fingerprint"]
+    variant_state = json.loads((Path(variant["model"]) / "manifest.json").read_bytes())
+    assert variant_state["provenance"]["params"] == {"width": 5}
+    calls("bracket")
+    for _ in range(2):
+        cli("build", "trial.py:build", "--model", bracket["model"], "--out", "build/trial")
+    calls("trial", "trial")
+    assert state.read_bytes() == original
+
+    if os.name != "nt":
+        payloads = state.parent / "payloads"
+        external = project / "saved-payloads"
+        payloads.rename(external)
+        payloads.symlink_to(external, target_is_directory=True)
+        refused("build", "bracket", message="linked payload directory")
+        payloads.unlink()
+        payloads.mkdir()
+        (original_payload,) = external.iterdir()
+        link = payloads / original_payload.name
+        link.symlink_to(original_payload)
+        assert cli("build", "bracket")["fingerprint"] == bracket["fingerprint"]
+        assert not link.is_symlink() and link.read_bytes() == original_payload.read_bytes()
+        calls("bracket")
+
+    helper.write_text("raise RuntimeError('broken bracket')\n")
+    refused("analyse", "clearance", message="broken bracket")
+    failed = json.loads((report / "manifest.json").read_bytes())
+    assert failed["attempt"]["status"] == "failed" and failed["published"]["id"]
+    assert json.loads((report / "report.json").read_bytes()) == {"bracket_volume": 12}
+    helper.write_text("HEIGHT = 4\n")
+    assert cli("analyse", "clearance")["result"] == {"bracket_volume": 12}
+    calls("clearance")
+
+    config = project / "pyproject.toml"
+    valid = config.read_bytes()
+    for altered, error in (
+        (
+            valid.replace(b'inputs = { model = "machine" }', b'inputs = { model = "removed" }'),
+            "clearance -> removed",
+        ),
+        (
+            valid.replace(b"params = { width = 3 }", b'params = { width = 3 }\nfiles = "bracket.step"'),
+            "clearance -> machine -> bracket: files must contain file paths or patterns",
+        ),
+    ):
+        before_failure = cli("context")["catalog"]["reports"]["clearance"]
+        assert "bracket" in before_failure["overlays"], before_failure
+        config.write_bytes(altered)
+        refused("analyse", "clearance", message=error)
+        after_failure = cli("context")["catalog"]["reports"]["clearance"]
+        assert after_failure["status"] == "failed" and error in after_failure["error"], after_failure
+        assert after_failure["summary"] == before_failure["summary"] == {"bracket_volume": 12}
+        assert not after_failure["overlays"]
+        calls()
+        config.write_bytes(valid)
+        assert cli("analyse", "clearance")["result"] == {"bracket_volume": 12}
+        calls("clearance")
+
+    cache = cli("cache", "status")["targets"]
+    assert cache["frame"]["reclaimable"] > 0 and cache["bracket"]["reclaimable"] == 0
+    cli("cache", "prune")
+    assert cli("snapshot", "list")["snapshots"] == ["accepted"]
+    assert cli("build", "machine")["targets"]["machine"]["status"] == "hit"
+    calls()
+
+
+def check_frozen_inputs(binary, project, env, version, prefix):
+    project.mkdir()
+    (project / ".golf").mkdir()
+    (project / ".golf/environment.json").write_text(json.dumps({"schema": 1, "venv": prefix}))
+    config = project / "pyproject.toml"
+    config.write_text(
+        f'[project]\nname = "frozen-inputs"\nversion = "0.1.0"\ndependencies = ["design-once=={version}"]\n'
+        """
+[tool.golf]
+schema = 2
+default = "machine"
+
+[tool.golf.models.reading]
+entry = "diamond.py:reading"
+files = ["width"]
+cache = false
+
+[tool.golf.models.left]
+entry = "diamond.py:left"
+inputs = { source = "reading", alias = "reading" }
+
+[tool.golf.models.right]
+entry = "diamond.py:right"
+inputs = { source = "reading" }
+
+[tool.golf.models.frame]
+entry = "diamond.py:frame"
+
+[tool.golf.models.machine]
+entry = "diamond.py:machine"
+inputs = { left = "left", right = "right", frame = "frame" }
+
+[tool.golf.models.gauge]
+entry = "gauge:build"
+
+[tool.golf.analyses.review]
+entry = "diamond.py:review"
+inputs = { model = "machine" }
+
+[tool.golf.analyses.frozen]
+entry = "diamond.py:frozen"
+inputs = { source = "snapshot:reading" }
+
+[tool.golf.analyses.mixed]
+entry = "diamond.py:mixed"
+inputs = { frozen = "snapshot:reading", live = "reading" }
+
+[tool.golf.analyses.calibrate]
+entry = "diamond.py:calibrate"
+inputs = { gauge = "snapshot:gauge" }
+"""
+    )
+    width = project / "width"
+    width.write_text("2")
+    (project / "diamond.py").write_text(
+        """
+from pathlib import Path
+from golf_py import Part
+
+def record(name):
+    with Path("calls").open("a") as log:
+        log.write(name + "\\n")
+
+def reading():
+    record("reading")
+    plate = Part.cuboid(int(Path("width").read_text()), 1, 1)
+    return {"plate": plate, "alias": plate, "notes": []}
+
+def left(source, alias):
+    record("left")
+    assert source is alias and source["plate"] is source["alias"]
+    assert source["notes"] == []
+    source["notes"].append("left")
+    return source["plate"]
+
+def right(source):
+    record("right")
+    assert source["plate"] is source["alias"]
+    assert source["notes"] == []
+    return source["plate"]
+
+def frame():
+    record("frame")
+    return Part.cuboid(10, 1, 1)
+
+def machine(left, right, frame):
+    record("machine")
+    return {"left": left, "right": right, "frame": frame}
+
+def review(model):
+    record("review")
+    return round(sum(part.volume() for part in model.values()))
+
+def frozen(source):
+    record("frozen")
+    return round(source["plate"].volume())
+
+def mixed(frozen, live):
+    record("mixed")
+    return [round(model["plate"].volume()) for model in (frozen, live)]
+
+def calibrate(gauge):
+    record("calibrate")
+    return gauge.measure()
+"""
+    )
+    gauge = project / "gauge.py"
+    gauge_source = """
+from dataclasses import dataclass
+from golf_py import Part
+
+@dataclass
+class Gauge:
+    plate: Part
+
+    def measure(self):
+        return round(self.plate.volume()) + 2
+
+def build():
+    return Gauge(Part.cuboid(3, 1, 1))
+"""
+    gauge.write_text(gauge_source)
+    command = [binary, "--project", project]
+
+    def cli(*args):
+        return json.loads(run([*command, *args], cwd=project.parent, env=env))
+
+    def calls(*expected):
+        log = project / "calls"
+        assert sorted(log.read_text().splitlines()) == sorted(expected)
+        log.write_text("")
+
+    assert cli("analyse", "review")["result"] == 14
+    calls("reading", "left", "right", "frame", "machine", "review")
+    assert cli("analyse", "review")["result"] == 14
+    calls()
+
+    config.write_text(config.read_text().replace("cache = false", 'cache = "volatile"'))
+    for _ in range(2):
+        review = cli("analyse", "review")
+        assert review["result"] == 14
+        assert "reading" in review["targets"]["review"]["reason"]
+        calls("reading", "left", "right", "machine", "review")
+
+    cli("build", "reading")
+    calls("reading")
+    frozen = cli("snapshot", "reading", "--as", "reading")
+    calls()
+    assert cli("analyse", "frozen")["result"] == 2
+    calls("frozen")
+    for _ in range(2):
+        assert cli("analyse", "frozen")["inputs"]["source"] == frozen["fingerprint"]
+        calls()
+        assert cli("analyse", "mixed")["result"] == [2, 2]
+        calls("reading", "mixed")
+
+    width.write_text("3")
+    assert cli("analyse", "mixed")["result"] == [2, 3]
+    calls("reading", "mixed")
+    replacement = cli("snapshot", "reading", "--as", "reading", "--replace")
+    calls()
+    assert replacement["fingerprint"] != frozen["fingerprint"]
+    assert cli("analyse", "frozen")["result"] == 3
+    calls("frozen")
+
+    cli("build", "gauge")
+    saved = cli("snapshot", "gauge", "--as", "gauge")
+    first = cli("analyse", "calibrate")
+    assert first["result"] == 5 and first["inputs"]["gauge"] == saved["fingerprint"]
+    calls("calibrate")
+    gauge.write_text(gauge_source.replace("+ 2", "+ 3"))
+    amended = cli("analyse", "calibrate")
+    assert amended["result"] == 6 and amended["inputs"] == first["inputs"]
+    calls("calibrate")
+    gauge.write_text(gauge_source.replace("Gauge", "RenamedGauge"))
+    broken = subprocess.run(
+        list(map(str, [*command, "analyse", "calibrate"])),
+        cwd=project.parent,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert broken.returncode and "Gauge" in broken.stderr and "gauge" in broken.stderr, broken
+    inspected = cli("inspect", "plate", "--model", "snapshot:gauge", "--summary")
+    assert inspected["model_fingerprint"] == saved["fingerprint"]
+    assert inspected["entities"]["solids"] == 1
+    calls()
+
+
+def exercise_install(installed_python, binary, root, environment, provenance, output, *, documented):
     version = provenance["version"]
     project = root / "project with spaces"
     project.mkdir()
     found = installed_modules(installed_python, project, environment)
+    if documented:
+        exercise_project_assembly(binary, installed_python, root, environment, version, found["prefix"], run)
     package = Path(found["package"]).resolve()
     assert package.is_relative_to(installed_python.parent.parent.resolve()), found
     assert package.name == "design_once" and found["distributions"] == {"design-once": version}, found
@@ -896,7 +1422,7 @@ def exercise_install(installed_python, binary, root, environment, provenance, ou
 
     (project / "pyproject.toml").write_text(
         f'[project]\nname="stand"\nversion="0.1.0"\ndependencies=["design-once=={version}"]\n'
-        '[tool.golf]\ndefault = "stand.py:build"\n[tool.golf.models]\n"stand.py:build" = "build/stand"\n'
+        '[tool.golf]\nschema = 1\ndefault = "stand.py:build"\n[tool.golf.models]\n"stand.py:build" = "build/stand"\n'
     )
     (project / ".golf").mkdir(exist_ok=True)
     (project / ".golf/environment.json").write_text(json.dumps({"schema": 1, "venv": found["prefix"]}))
@@ -1377,15 +1903,34 @@ class InstalledWheelFixture(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="golf-wheel-", dir=scratch)))
 
     def exercise_python(self, python, output=None):
-        exercise(
-            python,
-            self.root / "installed package",
-            self.wheels,
-            self.served,
-            output,
-            installer=self.minimum,
-            pypi=self.pypi,
-        )
+        for tool in ["pip", "uv"] if sys.platform == "linux" else ["pip"]:
+            root = self.root / "installed package" / tool
+            environment = isolated_environment(root)
+            installed, binary, provenance = index_install(self.pypi, python, self.minimum, root, environment, tool)
+            exercise_install(
+                installed,
+                binary,
+                root,
+                environment,
+                provenance,
+                output if tool == "pip" else None,
+                documented=tool == "pip",
+            )
+
+
+class ProjectWheelTest(InstalledWheelFixture):
+    def exercise_project(self, python, *, advanced=False):
+        root = self.root / "installed package"
+        environment = isolated_environment(root)
+        _, binary, _ = index_install(self.pypi, python, self.minimum, root, environment, "pip")
+        wheel = next(self.pypi.glob("*win_amd64.whl" if sys.platform == "win32" else "*manylinux*.whl"))
+        init_project(binary, root, environment, wheel, advanced=advanced)
+
+    def test_minimum_python(self):
+        self.exercise_project(self.minimum)
+
+    def test_current_python(self):
+        self.exercise_project(Path(sys.executable), advanced=True)
 
 
 class CurrentPythonWheelTest(InstalledWheelFixture):

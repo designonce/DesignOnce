@@ -1,0 +1,247 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+import contextlib
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import golf_py
+
+from golf_live_worker.artifact import _locked, save_model
+from golf_live_worker.build_graph import Request
+from golf_live_worker.build_store import cache, generation, manifest, payload, retention
+from golf_live_worker.project import Project
+
+
+class BuildGraph(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        (self.root / "pyproject.toml").write_text(
+            '[tool.golf]\nschema=2\ndefault="machine"\n'
+            '[tool.golf.models.bracket]\nentry="bracket:build"\n'
+            '[tool.golf.models.machine]\nentry="machine:build"\ninputs={bracket="bracket"}\n'
+            '[tool.golf.models.line]\nentry="line:build"\ninputs={machine="machine"}\n'
+            '[tool.golf.analyses.volume]\nentry="volume:analyse"\ninputs={machine="machine"}\n'
+        )
+        self.project = Project(self.root)
+        self.scratch = self.root / ".golf/request"
+        self.scratch.mkdir(parents=True)
+
+    def request(self, run=None):
+        def execute(job):
+            part = golf_py.Part.cuboid(1, 2, 3)
+            state = save_model(Path(job["output"]), part, {"command": job["command"], "inputs": {}})
+            return {
+                "reply": {"fingerprint": state["fingerprint"]},
+                "observed": {
+                    "build_seconds": 0.5,
+                    "write_seconds": 0.01,
+                    "load_seconds": {},
+                    "assets": {},
+                    "sources": {},
+                },
+            }
+
+        return Request(self.project, self.scratch, run or execute, {"editable": [], "build": "test"})
+
+    def test_pruned_child_validates_a_retained_parent_without_a_worker(self):
+        request = self.request()
+        request.resolve("bracket", True)
+        model = request.resolve("machine", True, requested=True)
+        bracket = self.project.targets.outputs["bracket"]
+        with _locked(bracket, shared=True):
+            self.assertIn("active", cache(self.project, True)["targets"]["bracket"]["retention"])
+        cache(self.project, True)
+        self.assertFalse(payload(bracket, manifest(bracket)).exists())
+        request = self.request(lambda job: self.fail(job["command"]))
+        request.resolve("bracket", False)
+        reused = request.resolve("machine", True, requested=True)
+        self.assertEqual(reused["fingerprint"], model["fingerprint"])
+        self.assertEqual(request.trace["machine"]["status"], "hit")
+
+    def test_an_explicit_request_promotes_a_retained_intermediate(self):
+        self.request().resolve("bracket", True)
+        request = self.request(lambda job: self.fail(job["command"]))
+        reused = request.resolve("bracket", True, requested=True)
+        cache(self.project, True)
+        folder = self.project.targets.outputs["bracket"]
+        state = manifest(folder)
+        self.assertEqual(state["fingerprint"], reused["fingerprint"])
+        self.assertTrue(payload(folder, state).exists())
+
+    def test_publication_fails_if_a_transitive_prerequisite_changes(self):
+        request = self.request()
+        request.resolve("bracket", True)
+        folder = self.project.targets.outputs["bracket"]
+        before = generation(manifest(folder))
+        cache(self.project, True)
+        self.assertNotEqual(before, generation(manifest(folder)))
+        with self.assertRaisesRegex(ValueError, "publication changed"):
+            request.resolve("machine", True, requested=True)
+        self.assertFalse((self.project.targets.outputs["machine"] / "manifest.json").exists())
+
+    def test_transitive_prune_after_staging_refuses_to_commit_the_parent(self):
+        from golf_live_worker import build_graph
+
+        request = self.request()
+        request.resolve("bracket", True)
+        request.resolve("machine", True)
+        stage = build_graph.publish_pickle
+
+        def prune_after_staging(*args):
+            stage(*args)
+            cache(self.project, True)
+
+        with patch.object(build_graph, "publish_pickle", prune_after_staging):
+            with self.assertRaisesRegex(ValueError, "publication changed"):
+                request.resolve("line", True, requested=True)
+        self.assertFalse((self.project.targets.outputs["line"] / "manifest.json").exists())
+
+        self.assertEqual(list((self.project.targets.outputs["line"] / "payloads").iterdir()), [])
+
+    def test_recovers_interrupted_first_publish_and_preserves_foreign_manifests(self):
+        folder = self.project.targets.outputs["bracket"]
+        folder.mkdir(parents=True)
+        staged = folder / (".golf-write-" + "a" * 32)
+        staged.write_bytes(b"incomplete manifest")
+        self.request().resolve("bracket", True)
+        self.assertFalse(staged.exists())
+        foreign = json.dumps({"schema": 3, "payloads": {"invoice": "abc"}}).encode()
+        (folder / "manifest.json").write_bytes(foreign)
+        with self.assertRaisesRegex(ValueError, "foreign manifest"):
+            self.request().resolve("bracket", True)
+        self.assertEqual((folder / "manifest.json").read_bytes(), foreign)
+
+    def test_a_later_prune_cannot_revoke_a_successful_report(self):
+        from golf_live_worker import build_graph
+        from golf_live_worker.report import Publication, read_report
+
+        outputs = self.project.targets.outputs
+        for expect in ("built", "hit"):
+            ordered = iter([("bracket", False), ("machine", False), ("volume", True)])
+
+            def exchange(message):
+                if "event" in message:
+                    step = next(ordered, None)
+                    if step:
+                        return {"target": step[0], "value": step[1], "requested": step[1]}
+                    cache(self.project, True)
+                    return {"complete": True}
+                if message["operation"] == "build":
+                    return self.request().run(message)
+                provenance = {"command": message["command"], "inputs": {}, "input_paths": {}}
+                result = Publication(Path(message["output"]), provenance).publish({"volume": 6})
+                return {"reply": result, "observed": {"load_seconds": {}, "build_seconds": 0.1}}
+
+            with patch.object(build_graph, "environment", return_value={"editable": []}):
+                result = build_graph.run_named(self.project, "analyse", "volume", [], None, exchange, "test", 1)
+            self.assertEqual(result["targets"]["volume"]["status"], expect)
+            current = read_report(outputs["volume"], {})
+            self.assertEqual((current["status"], current["summary"]), ("complete", {"volume": 6}))
+
+    def test_commit_lock_covers_final_manifest_swap(self):
+        from golf_live_worker import build_graph
+
+        request = self.request()
+        request.resolve("bracket", True)
+        swap = build_graph._replace
+        locked = []
+
+        def observe_swap(path, data):
+            if path == self.project.targets.outputs["machine"] / "manifest.json":
+                with self.assertRaises(BlockingIOError):
+                    with _locked(request.commit_dir, name="project-commit", blocking=False):
+                        pass
+                locked.append(path)
+            swap(path, data)
+
+        with patch.object(build_graph, "_replace", observe_swap):
+            request.resolve("machine", True, requested=True)
+        self.assertEqual(locked, [self.project.targets.outputs["machine"] / "manifest.json"])
+        cache(self.project, True)
+        self.assertTrue(
+            payload(
+                self.project.targets.outputs["machine"], manifest(self.project.targets.outputs["machine"])
+            ).is_file()
+        )
+
+    def test_rechecks_a_shared_target_after_waiting_for_its_builder(self):
+        from golf_live_worker import build_graph
+
+        request = self.request(lambda job: self.fail("duplicate execution"))
+        other = self.request()
+        pending = True
+
+        @contextlib.contextmanager
+        def concurrent_lock(folder, **options):
+            nonlocal pending
+            if folder.name == "execution" and pending:
+                pending = False
+                other.resolve("bracket", True)
+            with _locked(folder, **options):
+                yield
+
+        with patch.object(build_graph, "_locked", concurrent_lock):
+            result = request.resolve("bracket", True)
+        self.assertEqual(request.trace["bracket"]["status"], "hit")
+        self.assertTrue(result["path"].is_dir())
+
+    def test_locked_stable_summary_keeps_last_good_report_and_failed_status(self):
+        from golf_live_worker import build_graph
+        from golf_live_worker.report import Publication, read_report
+
+        output = self.project.targets.outputs["volume"]
+        provenance = {"command": "golf analyse volume", "inputs": {}}
+        Publication(output, provenance).publish("old")
+        request = self.request()
+        request.attempt = Publication(output, provenance)
+        request.guards[output] = generation(manifest(output))
+        stage = self.scratch / "staged"
+        reply = Publication(stage, provenance).publish("new")
+        replace = build_graph._replace
+
+        def locked(path, data):
+            if path == output / "report.json":
+                raise PermissionError("summary is open")
+            replace(path, data)
+
+        with patch.object(build_graph, "_replace", locked):
+            with self.assertRaisesRegex(PermissionError, "summary is open") as failure:
+                request.publish(
+                    "volume", stage, {"policy": True, "inputs": {}}, True, {"load_seconds": {}}, None, reply
+                )
+            request.attempt.fail(failure.exception)
+        report = read_report(output, {})
+        self.assertEqual((report["summary"], report["status"]), ("old", "failed"))
+        self.assertEqual(json.loads((output / "report.json").read_bytes()), "old")
+        self.assertFalse((output / ".summary-pending").exists())
+
+    def test_snapshot_requires_its_original_python_envelope(self):
+        name = "baseline"
+        folder = self.project.targets.snapshots / name
+        state = save_model(folder, golf_py.Part.cuboid(1, 1, 1), {"command": "golf build bracket"})
+        state.update(kind="snapshot", python_version=[3, 1])
+        (folder / "manifest.json").write_text(json.dumps(state))
+        with self.assertRaisesRegex(ValueError, r"snapshot:baseline requires Python 3\.1 and pickle protocol"):
+            self.request().resolve("snapshot:" + name, False)
+        self.assertTrue(payload(folder, state).exists())
+
+    def test_prune_reclaims_staging_left_before_first_model_commit(self):
+        folder = self.project.targets.outputs["bracket"]
+        directory = folder / "payloads"
+        directory.mkdir(parents=True)
+        orphan = directory / ("a" * 64 + ".pickle")
+        orphan.write_bytes(b"staged")
+        cache(self.project, True)
+        self.assertFalse(orphan.exists())
+
+    def test_auto_uses_time_spent_in_this_target(self):
+        quick = {"build_seconds": 0.09, "write_seconds": 0.01}
+        slow = {"build_seconds": 1.0, "write_seconds": 0.01}
+        self.assertFalse(retention("auto", quick, 4, False)[0])
+        self.assertTrue(retention("auto", slow, 4, False)[0])
+        self.assertFalse(retention("auto", slow, 256 * 1024**2, False)[0])
+        self.assertTrue(retention("auto", quick, 256 * 1024**2, True)[0])

@@ -88,13 +88,16 @@ def build(height=4):
     return {"volume": model.base.volume(), "material": model.material}</code></pre>
         <div class="table-wrap"><table><thead><tr><th>Step</th><th>Command</th><th>Result</th></tr></thead><tbody>
           <tr><td>Build</td><td><code>golf build</code></td><td>Save the model in <code>build/stand/</code>.</td></tr>
-          <tr><td>Measure</td><td><code>golf analyse stand.visibility:analyse</code></td><td>Print the result and save the report under <code>build/reports/</code>. Editing and rerunning analysis reuses the saved model.</td></tr>
-          <tr><td>Change a dimension</td><td><code>golf build --param height=8</code></td><td>Update the saved model. Rerun the analysis to measure the change.</td></tr>
+          <tr><td>Measure</td><td><code>golf analyse visibility</code></td><td>Print the result and save the report under <code>build/reports/</code>. If the model is current, the analysis reuses it.</td></tr>
+          <tr><td>Try a variant</td><td><code>golf build --param height=8 --out build/stand-8mm</code></td><td>Keep the trial separate from the named model.</td></tr>
           <tr><td>Test</td><td><code>python -m pytest</code></td><td>Use the project interpreter. Golf supplies a <code>model</code> fixture for test functions.</td></tr>
           <tr><td>Export on request</td><td><code>golf export step</code></td><td>Write the assembly under <code>build/exports/</code>.</td></tr>
         </tbody></table></div>
         <p>To show a proposed change, write a separate modifier that accepts the saved model and returns the revised one. Run <code>golf build stand.variants.rounded_base:build --model build/stand --out build/rounded-base</code>. Both models remain available for comparison.</p>
-        <p>Each build saves one private pickle with the parts, Python data, and previously computed caches. To write a viewer file, run <code>golf export transfer --out build/exports/model.golf-transfer</code>.</p>
+        <p>For a large assembly, declare independent components as named models in <code>pyproject.toml</code>. Bind them to a builder's Python arguments. Run <code>golf build machine</code> or <code>golf analyse bracket-change</code> to update the target and its inputs. Golf reuses valid results across processes in the same checkout.</p>
+        <p>Use <code>golf snapshot bracket --as accepted-bracket</code> to retain the accepted result before rebuilding the working bracket. Use <code>golf cache status</code> to inspect disk use and retention. Use <code>golf cache prune</code> to remove rebuildable intermediates.</p>
+        <p>Run <code>golf docs saved-models</code> for a runnable assembly example, migration from schema 1, and web sandbox setup. The example compares revisions and shows added and removed material in the assembly.</p>
+        <p>Each retained build saves one private pickle with the parts, Python data, and previously computed caches. To write a viewer file, run <code>golf export transfer --out build/exports/model.golf-transfer</code>.</p>
         <p>Add <code>--part</code> to select parts for a STEP or transfer export. The export keeps their positions, shared definitions, and inherited colors.</p>
       </section>
 

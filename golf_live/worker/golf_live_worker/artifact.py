@@ -311,6 +311,25 @@ def _reclaim_payloads(folder, active):
         print(f"warning: could not list old model payloads in {folder}: {error}", file=sys.stderr)
 
 
+def _check_model_destination(folder):
+    current = folder / "manifest.json"
+    for temp in folder.glob(".golf-write-*"):
+        if re.fullmatch(r"\.golf-write-[a-f0-9]{32}", temp.name) and temp.is_file():
+            temp.unlink()
+    if current.exists():
+        prior = json.loads(current.read_bytes())
+        prior_payloads = prior.get("payloads") if isinstance(prior, dict) else None
+        # Recognize old model directories so a rebuild can replace them without reading either old payload.
+        owned = isinstance(prior_payloads, dict) and (
+            (prior.get("schema") in (2, SCHEMA) and set(prior_payloads) == {"python"})
+            or (prior.get("schema") == 1 and set(prior_payloads) == {"geometry", "python"})
+        )
+        if not owned:
+            raise ValueError(f"Refusing to replace a foreign manifest at {current}")
+    elif any(child.name not in {".lock", "payloads"} for child in folder.iterdir()):
+        raise ValueError(f"Output directory already contains unrelated files: {folder}")
+
+
 def save_model(folder, value, provenance):
     """Publish one pickle containing the return value and its geometry."""
     stream = io.BytesIO()
@@ -338,22 +357,7 @@ def save_model(folder, value, provenance):
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     with _locked(folder):
-        current = folder / "manifest.json"
-        for temp in folder.glob(".golf-write-*"):
-            if re.fullmatch(r"\.golf-write-[a-f0-9]{32}", temp.name) and temp.is_file():
-                temp.unlink()
-        if current.exists():
-            prior = json.loads(current.read_bytes())
-            prior_payloads = prior.get("payloads") if isinstance(prior, dict) else None
-            # Recognize old model directories so a rebuild can replace them without reading either old payload.
-            owned = isinstance(prior_payloads, dict) and (
-                (prior.get("schema") in (2, SCHEMA) and set(prior_payloads) == {"python"})
-                or (prior.get("schema") == 1 and set(prior_payloads) == {"geometry", "python"})
-            )
-            if not owned:
-                raise ValueError(f"Refusing to replace a foreign manifest at {current}")
-        elif any(child.name not in {".lock", "payloads"} for child in folder.iterdir()):
-            raise ValueError(f"Output directory already contains unrelated files: {folder}")
+        _check_model_destination(folder)
         payloads = folder / "payloads"
         if payloads.is_symlink():
             raise ValueError(f"Cannot publish to a linked payload directory: {payloads}")
@@ -400,11 +404,17 @@ def _snapshot(folder):
     with _locked(folder, shared=True):
         manifest = json.loads((folder / "manifest.json").read_bytes())
         rebuild = manifest.get("provenance", {}).get("command", "golf build")
+        if manifest.get("build_record", {}).get("retained") is False:
+            raise ValueError(f"Intermediate pickle at {folder} was evicted. Run {rebuild} to retain the output.")
         if (
             manifest.get("schema") != SCHEMA
             or manifest.get("golf_protocol") != GOLF_PROTOCOL
             or manifest.get("build_id") != _build_id()
         ):
+            if manifest.get("kind") == "snapshot":
+                raise ValueError(
+                    f"Snapshot at {folder} requires Golf build {manifest.get('build_id')} and protocol {manifest.get('golf_protocol')}"
+                )
             raise ValueError(f"Incompatible model at {folder}. Rebuild with {rebuild}")
         fingerprint = manifest.get("fingerprint")
         if (
@@ -429,6 +439,18 @@ def read_geometry(folder):
     return golf_py._restore_assembly(frame)[2], fingerprint
 
 
+def _check_python_envelope(manifest, label):
+    version = manifest.get("python_version")
+    protocol = manifest.get("pickle_protocol")
+    if protocol == PICKLE_PROTOCOL and version == list(sys.version_info[:2]):
+        return
+    if manifest.get("kind") == "snapshot":
+        required = ".".join(map(str, version or []))
+        raise ValueError(f"Snapshot {label} requires Python {required} and pickle protocol {protocol}")
+    rebuild = manifest.get("provenance", {}).get("command", "golf build")
+    raise ValueError(f"Incompatible model at {label}. Rebuild with {rebuild}")
+
+
 class ModelArtifact:
     """The immutable model snapshot read by one analysis or pytest session."""
 
@@ -436,11 +458,7 @@ class ModelArtifact:
         folder = Path(folder)
         with _snapshot(folder) as manifest:
             self.manifest = manifest
-            if manifest.get("pickle_protocol") != PICKLE_PROTOCOL or manifest.get("python_version") != list(
-                sys.version_info[:2]
-            ):
-                rebuild = manifest.get("provenance", {}).get("command", "golf build")
-                raise ValueError(f"Incompatible model at {folder}. Rebuild with {rebuild}")
+            _check_python_envelope(manifest, folder)
             data, geometry, metadata = _payload(folder, manifest)
         try:
             self.geometry = golf_py._decode_assembly(data[geometry])

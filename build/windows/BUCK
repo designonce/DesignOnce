@@ -103,21 +103,24 @@ windows_python_script(
         "wheel_cache.py": "oss//golf_live:wheel-cache-source",
         "wheel_checks.py": "oss//golf_live/tests:wheel-checks.py",
         "simple_index.py": "oss//build/ainc/build_defs/python_wheel:simple-index.py",
+        "test_project_assembly.py": "oss//golf_live/tests:project-assembly-helper.py",
         "make_example_pages.py": "oss//golf_live/tests:example-pages-helper.py",
     },
     target_compatible_with = needs_msvc_license(),
 )
 
-# Each interpreter exercises the installed CLI end to end under its own test deadline.
+# Give project builds and installed CLI workflows separate deadlines for each interpreter.
 [
     wine_test(
         name = name,
         test = ":golf-live-installed-wheel-windows",
-        args = suites,
+        args = ["--verbose"] + suites,
         env = {"GOLF_WHEEL_TEST_SCRATCH": read_root_config("golf_live_test", "scratch", "")},
     )
     for name, suites in [
         ("golf-live-installed-wheel-wine", ["SimpleIndexFixtureTest", "InstalledWheelTest"]),
         ("golf-live-installed-wheel-current-python-wine", ["CurrentPythonWheelTest"]),
+        ("golf-live-project-wheel-wine", ["ProjectWheelTest.test_minimum_python"]),
+        ("golf-live-project-wheel-current-python-wine", ["ProjectWheelTest.test_current_python"]),
     ]
 ]

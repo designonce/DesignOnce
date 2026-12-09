@@ -183,7 +183,7 @@ filegroup(
 
 export_file(
     name = "wheel-cache-source",
-    visibility = ["oss//build/windows:golf-live-installed-wheel-windows", "oss//golf_live/tests:test-installed-wheel"],
+    visibility = ["oss//build/windows:golf-live-installed-wheel-windows", "oss//golf_live/tests:"],
     src = "plugins/design-once/skills/design-once/scripts/wheel_cache.py",
 )
 

@@ -12,12 +12,15 @@ import json
 import os
 import signal
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 import unittest
 import urllib.request
+import zlib
 from pathlib import Path
 
 GOLF_LIVE = os.environ["GOLF_LIVE"]
@@ -110,6 +113,25 @@ class InitializedProject(unittest.TestCase):
         self.assertEqual(code, 0, reply)
         self.assertTrue((self.project.root / "pyproject.toml").is_file())
         self.assertTrue((self.project.root / "pages/index.html").is_file())
+
+    def set_height(self, height):
+        model = next((self.project.root / "src").glob("*/model.py"))
+        source = model.read_text()
+        left, _, right = source.partition("def build(height=")
+        model.write_text(left + f"def build(height={height}" + right[right.index(")") :])
+
+    def use_legacy_project(self):
+        # Concurrent CLI parameter overrides of one publication are a schema-1 interface.
+        config = self.project.root / "pyproject.toml"
+        original = config.read_text()
+        settings = tomllib.loads(original)["tool"]["golf"]
+        name = settings["default"]
+        entry = settings["models"][name]["entry"]
+        before = original.split("[tool.golf]", 1)[0]
+        config.write_text(
+            before + f'[tool.golf]\nschema = 1\nsrc = "src"\ndefault = "{entry}"\n'
+            f'[tool.golf.models]\n"{entry}" = "build/{name}"\n'
+        )
 
     def tearDown(self):
         self.project.remove()
@@ -239,7 +261,8 @@ class CommandLine(InitializedProject):
         )
         self.assertEqual(code, 0, prepared)
         self.assertIn("before uploading", prepared["audience_check"])
-        newer, code = self.project.cli("build", "--param", "height=7", golf=GOLF_LIVE_BUILT)
+        self.set_height(7)
+        newer, code = self.project.cli("build", golf=GOLF_LIVE_BUILT)
         self.assertEqual(code, 0, newer)
         self.assertNotEqual(first["fingerprint"], newer["fingerprint"])
         repaired, code = self.project.cli(
@@ -645,8 +668,6 @@ class CommandLine(InitializedProject):
         config.write_text("[tool.example]\nowner='local'\n")
         (root / ".gitignore").write_text("measurements.csv\n")
         self.init_project(root)
-        import tomllib
-
         project = tomllib.loads(config.read_text())
         self.assertEqual(project["tool"]["example"], {"owner": "local"})
         self.assertIn(project["tool"]["golf"]["default"], project["tool"]["golf"]["models"])
@@ -1001,7 +1022,7 @@ class SavedInputs(InitializedProject):
 
     def test_build_and_analysis_reject_outputs_inside_authored_pages(self):
         self.command("build")
-        for command, entry in (("build", []), ("analyse", ["measure.py:analyse"])):
+        for command, entry in (("build", ["measure.py:analyse"]), ("analyse", ["measure.py:analyse"])):
             result = self.start(command, *entry, "--out", "pages/generated")
             _, error = result.communicate(timeout=30)
             self.assertNotEqual(result.returncode, 0)
@@ -1075,7 +1096,8 @@ class SavedInputs(InitializedProject):
         )
         first = self.build()
         self.check_model(first, 400, "steel")
-        changed = self.command("build", "--param", "height=7")
+        self.set_height(7)
+        changed = self.command("build")
         self.assertNotEqual(original["fingerprint"], changed["fingerprint"])
         self.command("export", "step", "--out", str(self.root / "asset.step"))
         self.check_model(first, 400, "steel")
@@ -1097,6 +1119,66 @@ class SavedInputs(InitializedProject):
         asset.unlink()
         reader.unlink()
         self.check_model(built, 120000, "block")
+
+    def test_named_solidworks_assembly_reads_changed_companion(self):
+        def container(*sections):
+            output = bytearray(b"\0" * 7 + b"\4")
+            for name, data in sections:
+                key = bytes((byte << 4 | byte >> 4) & 255 for byte in name)
+                packed = zlib.compress(data, wbits=-15)
+                output.extend(b"\0" * 4)
+                header = struct.pack("<5HIIIHH", 20, 6, 8, 0, 0, zlib.crc32(data), len(packed), len(data), len(key), 0)
+                output.extend(header)
+                output.extend(key)
+                output.extend(packed)
+            return output
+
+        assembly = self.root / "main.sldasm"
+        assembly.write_bytes(
+            container(
+                (
+                    b"swXmlContents/COMPINSTANCETREE",
+                    b"""
+<swSolidWorks>
+  <swHeader><swFile id="pin" swDocType="PART" swPath="pin.sldprt"/></swHeader>
+  <swModelList>
+    <swModel id="root"><swReference swName="pin" swModelRef="pin"/></swModel>
+    <swModel id="pin" swFileRef="pin" swConfigurationName="Default"/>
+  </swModelList>
+  <swConfigurationList><swConfiguration swModelRef="root"/></swConfigurationList>
+</swSolidWorks>""",
+                )
+            )
+        )
+        (self.root / "reader.py").write_text(
+            "import golf_py as g\n"
+            "def build():\n"
+            "    assembly = g.import_cad_file('main.sldasm').assembly\n"
+            "    return {'part': next(assembly.iter_unique_parts()), 'tag': 'companion'}\n"
+        )
+        with (self.root / "pyproject.toml").open("a") as config:
+            config.write('\n[tool.golf.models.companion]\nentry = "reader.py:build"\n')
+        fixtures = Path(os.environ["GOLF_PARASOLID_FIXTURES"])
+        configurations = (
+            b'<swSolidWorks><swConfiguration swID="0" swName="Default" swMostRecentConfiguration="YES"/></swSolidWorks>'
+        )
+
+        def change_companion(fixture):
+            (self.root / "pin.sldprt").write_bytes(
+                container(
+                    (b"swXmlContents/Features", configurations),
+                    (b"Config-0-FeatureBodies/LocalBodies", (fixtures / fixture).read_bytes()),
+                )
+            )
+
+        change_companion("block.x_b")
+        first = self.command("build", "companion")
+        self.check_model(first, 120000, "companion")
+        change_companion("nut.x_t")
+        changed = self.command("build", "companion")
+        self.assertNotEqual(first["fingerprint"], changed["fingerprint"])
+        self.assertIn("companion files", changed["targets"]["companion"]["reason"])
+        self.check_model(changed, 38611.109907229315, "companion")
 
     def test_modifier_and_native_render_read_saved_inputs_when_sources_change(self):
         reader = self.root / "reader.py"
@@ -1271,7 +1353,8 @@ class SavedInputs(InitializedProject):
         self.assertFalse(self.command("context")["catalog"]["reports"]["overlay/analyse"]["overlays"])
 
     def test_an_in_flight_analysis_finishes_against_its_original_model(self):
-        first = self.command("build", "--param", "height=2")
+        self.set_height(2)
+        first = self.command("build")
         gate = self.root / "gate"
         gate.mkdir()
         (self.root / "slow.py").write_text(
@@ -1282,7 +1365,8 @@ class SavedInputs(InitializedProject):
         process = self.start("analyse", "slow.py:analyse")
         self.project.wait_started(gate, process)
         try:
-            second = self.command("build", "--param", "height=8")
+            self.set_height(8)
+            second = self.command("build")
             self.assertNotEqual(first["fingerprint"], second["fingerprint"])
         finally:
             (gate / "release").touch()
@@ -1363,7 +1447,8 @@ class SavedInputs(InitializedProject):
         image = Path(rendered["paths"][rendered["images"][0]["file"]])
         self.assertEqual(image.parent, self.root / "build/renders" / Path(built["model"]).name)
         self.assertTrue(image.read_bytes().startswith(b"\x89PNG"))
-        rebuilt = self.command("build", "--param", "height=7")
+        self.set_height(7)
+        rebuilt = self.command("build")
         updated = self.command(*options)
         self.assertEqual(updated["model_fingerprint"], rebuilt["fingerprint"])
         self.assertEqual(updated["paths"], rendered["paths"])
@@ -1420,7 +1505,8 @@ class SavedInputs(InitializedProject):
             self.assertIn(message, err)
 
     def test_named_models_can_be_compared_without_rebuilding_either_input(self):
-        short = self.command("build", "--param", "height=2")
+        self.set_height(2)
+        short = self.command("build")
         tall = self.command("build", "--param", "height=9", "--out", "build/tall")
         (self.root / "compare.py").write_text(
             "def analyse(*, before, after):\n    return {'difference': after.base.volume() - before.base.volume()}\n"
@@ -1518,6 +1604,7 @@ class SavedInputs(InitializedProject):
         self.assertEqual((self.root / "calls").read_text(), "build\n")
 
     def test_parallel_builds_publish_a_consistent_manifest_and_payloads(self):
+        self.use_legacy_project()
         processes = [self.start("build", "--param", f"height={height}") for height in (3, 7)]
         fingerprints = {}
         for height, process in zip((3, 7), processes):
@@ -1683,6 +1770,7 @@ class SavedInputs(InitializedProject):
 
     @unittest.skipUnless(os.name == "posix", "symlinks require POSIX")
     def test_rebuild_repairs_linked_files_and_refuses_a_linked_payload_directory(self):
+        self.use_legacy_project()
         built = self.command("build")
         folder = Path(built["model"]) / "payloads"
         external = self.root / "saved-original"

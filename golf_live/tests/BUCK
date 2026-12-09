@@ -219,21 +219,49 @@ http_archive(
     strip_prefix = "uv-x86_64-unknown-linux-gnu",
 )
 
-python_test(
-    name = "test-installed-wheel",
-    srcs = ["test_installed_wheel.py", "wheel_checks.py", "make_example_pages.py"],
+python_library(
+    name = "installed-wheel-test-lib",
+    srcs = ["test_installed_wheel.py", "wheel_checks.py", "make_example_pages.py", "test_project_assembly.py"],
     base_module = "",
     deps = ["oss//build/ainc/build_defs/python_wheel:simple-index-lib"],
-    env = {
-        "GOLF_RUNTIME_FIXTURE": "$(location oss//golf_live:live)",
-        "GOLF_PLUGIN_INSTALLER": "$(location oss//golf_live:wheel-cache-source)",
-        "GOLF_WHEEL_ROOT": "$(location :release-wheels)",
-        "GOLF_WHEEL_SERVE": "$(location :served-wheels)",
-        "GOLF_WHEEL_PYPI": "$(location :pypi-wheels)",
-        "GOLF_WHEEL_PYTHON311": "$(location :cpython-linux311)",
-        "GOLF_WHEEL_UV": "$(location :uv-linux)/uv",
-        "GOLF_WHEEL_TEST_SCRATCH": read_root_config("golf_live_test", "scratch", ""),
-    },
+)
+
+python_binary(
+    name = "installed-wheel-tests",
+    main_module = "test_installed_wheel",
+    deps = [":installed-wheel-test-lib"],
+)
+
+# Give each interpreter and workflow a separate Buck test deadline on CI.
+_LINUX_WHEEL_TESTS = {
+    "test-installed-wheel-minimum": ["SimpleIndexFixtureTest", "InstalledWheelTest"],
+    "test-installed-wheel-current": ["CurrentPythonWheelTest"],
+    "test-project-wheel-minimum": ["ProjectWheelTest.test_minimum_python"],
+    "test-project-wheel-current": ["ProjectWheelTest.test_current_python"],
+}
+
+[
+    sh_test(
+        name = name,
+        test = ":installed-wheel-tests",
+        args = ["--verbose"] + suites,
+        env = {
+            "GOLF_RUNTIME_FIXTURE": "$(location oss//golf_live:live)",
+            "GOLF_PLUGIN_INSTALLER": "$(location oss//golf_live:wheel-cache-source)",
+            "GOLF_WHEEL_ROOT": "$(location :release-wheels)",
+            "GOLF_WHEEL_SERVE": "$(location :served-wheels)",
+            "GOLF_WHEEL_PYPI": "$(location :pypi-wheels)",
+            "GOLF_WHEEL_PYTHON311": "$(location :cpython-linux311)",
+            "GOLF_WHEEL_UV": "$(location :uv-linux)/uv",
+            "GOLF_WHEEL_TEST_SCRATCH": read_root_config("golf_live_test", "scratch", ""),
+        },
+    )
+    for name, suites in _LINUX_WHEEL_TESTS.items()
+]
+
+test_suite(
+    name = "test-installed-wheel",
+    tests = [":" + name for name in _LINUX_WHEEL_TESTS],
 )
 
 [
@@ -242,6 +270,7 @@ python_test(
         ("installed-wheel.py", "test_installed_wheel.py"),
         ("wheel-checks.py", "wheel_checks.py"),
         ("example-pages-helper.py", "make_example_pages.py"),
+        ("project-assembly-helper.py", "test_project_assembly.py"),
     ]
 ]
 
@@ -250,7 +279,7 @@ genrule(
     name = "installed-wheel-pages",
     # The installed CLI initializes a Git project and serves a loopback wheel index.
     labels = ["buck2_test_local_exec"],
-    srcs = ["test_installed_wheel.py", "wheel_checks.py", "make_example_pages.py"],
+    srcs = ["test_installed_wheel.py", "wheel_checks.py", "make_example_pages.py", "test_project_assembly.py"],
     out = "pages",
     cmd = 'cp $(location oss//build/ainc/build_defs/python_wheel:simple-index.py) $SRCDIR/simple_index.py && GOLF_WHEEL_TEST_SCRATCH="{}" GOLF_WHEEL_ROOT=$(location :release-wheels) GOLF_WHEEL_SERVE=$(location :served-wheels) GOLF_WHEEL_PYPI=$(location :pypi-wheels) GOLF_WHEEL_PYTHON311=$(location :cpython-linux311) GOLF_WHEEL_UV=$(location :uv-linux)/uv PYTHONPATH="$SRCDIR:$PWD" python3 $SRCDIR/test_installed_wheel.py --write-pages "$OUT"'.format(read_root_config("golf_live_test", "scratch", "")),
     default_target_platform = "oss//build/platforms:host",

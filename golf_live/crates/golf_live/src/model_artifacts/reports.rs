@@ -82,7 +82,8 @@ pub(super) struct Overlay {
 pub(super) fn discover(
     root: &Path,
     reports: &Path,
-    fingerprints: &BTreeMap<PathBuf, String>,
+    named: &BTreeMap<PathBuf, String>,
+    fingerprints: &mut BTreeMap<PathBuf, Option<String>>,
 ) -> io::Result<BTreeMap<String, Report>> {
     let base = match root.join(reports).canonicalize() {
         Ok(base) if base.starts_with(root) && base != root => base,
@@ -97,14 +98,21 @@ pub(super) fn discover(
     let mut results = BTreeMap::new();
     let mut folders = vec![base.clone()];
     while let Some(folder) = folders.pop() {
+        if fingerprints.contains_key(&folder) {
+            continue;
+        }
         if folder.join("manifest.json").is_file() {
-            let key = folder
-                .strip_prefix(&base)
-                .map_err(io::Error::other)?
-                .iter()
-                .map(|part| part.to_string_lossy())
-                .collect::<Vec<_>>()
-                .join("/");
+            let key = if let Some(name) = named.get(&folder) {
+                name.clone()
+            } else {
+                folder
+                    .strip_prefix(&base)
+                    .map_err(io::Error::other)?
+                    .iter()
+                    .map(|part| part.to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join("/")
+            };
             let report = catalog_entry(&folder, root, &key, fingerprints);
             results.insert(key, report);
             continue;
@@ -124,7 +132,7 @@ pub(super) fn catalog_entry(
     folder: &Path,
     root: &Path,
     key: &str,
-    fingerprints: &BTreeMap<PathBuf, String>,
+    fingerprints: &mut BTreeMap<PathBuf, Option<String>>,
 ) -> Report {
     read(folder, root, key, fingerprints).unwrap_or_else(|error| {
         eprintln!("Golf could not load report {key}: {error}");
@@ -185,7 +193,7 @@ fn read(
     folder: &Path,
     root: &Path,
     key: &str,
-    fingerprints: &BTreeMap<PathBuf, String>,
+    fingerprints: &mut BTreeMap<PathBuf, Option<String>>,
 ) -> io::Result<Report> {
     let lock = report_lock(folder)?;
     let manifest: Manifest =
@@ -241,11 +249,23 @@ fn read(
             .and_then(|path| root.join(path).canonicalize().ok())
             .filter(|path| path.starts_with(root));
         let matches = input.is_some_and(|path| {
-            if let Some(current) = fingerprints.get(&path) {
-                return current == digest;
-            }
-            // A modifier's explicit --out need not be a configured build entry.
-            super::manifest(&path).is_ok_and(|manifest| manifest.fingerprint == *digest)
+            fingerprints
+                .entry(path)
+                .or_insert_with_key(|path| {
+                    // An explicit analysis can read a saved model absent from the catalog.
+                    let _lock = super::ReadLock::open(path).ok()?;
+                    let manifest = super::manifest(path).ok()?;
+                    if manifest
+                        .build_record
+                        .as_ref()
+                        .is_none_or(|record| record.retained)
+                    {
+                        let _payload = super::ModelPayload::open(path, &manifest).ok()?;
+                    }
+                    Some(manifest.fingerprint)
+                })
+                .as_ref()
+                == Some(digest)
         });
         if !matches {
             result.stale_inputs.push(role.clone());

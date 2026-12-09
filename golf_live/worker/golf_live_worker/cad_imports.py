@@ -8,11 +8,13 @@ import contextlib
 import functools
 import gzip
 import hashlib
+import re
 from contextvars import ContextVar
 from pathlib import Path
-import re
 
 import golf_py
+
+from .targets import file_hash, logical_path
 
 # The numbers of a `StepImport`'s report given for each STEP file a script reads.
 STEP_REPORT = (
@@ -36,16 +38,29 @@ STEP_REPORT = (
 
 
 _step_source = ContextVar("step_source", default=None)
+_XT_SUFFIXES = {".x_t", ".x_b", ".xmt_txt", ".xmt_bin"}
+
+
+def _known_single_file(path):
+    # The generic reader can find a SolidWorks component tree even in a file
+    # with a different extension. Treat containers as potentially multi-file.
+    if path.suffix.lower() not in _XT_SUFFIXES:
+        return False
+    with path.open("rb") as stream:
+        header = stream.read(64)
+    return (
+        header.startswith(b"**ABCDEFGHIJKLMNOPQRSTUVWXYZ") or re.match(rb"T[0-9]+ : TRANSMIT FILE", header) is not None
+    )
 
 
 def read_step_asset(path):
     """Import a STEP file or a gzip-compressed STEP file from a project."""
-    path = Path(path)
+    path = Path(path).absolute()
     if path.suffix.lower() != ".gz":
         return golf_py.import_step_file(str(path))
-    with gzip.open(path, "rb") as stream:
-        data = stream.read()
-    token = _step_source.set(path)
+    compressed = path.read_bytes()
+    data = gzip.decompress(compressed)
+    token = _step_source.set((data, path, hashlib.sha256(compressed).hexdigest()))
     try:
         return golf_py.import_step(data)
     finally:
@@ -86,48 +101,69 @@ def replaced(owner, functions):
 
 
 @contextlib.contextmanager
-def recording_step_imports(imports):
-    """While open, golf_py's `import_step`, `import_step_file` and `import_cad_file` add what
-    they read to `imports`, however the script or its helpers reach them."""
+def recording_step_imports(imports, observed=None, root=None):
+    """Observe the bytes consumed by STEP, STL and the path-based CAD reader."""
+    root = root or Path.cwd()
+    originals = {
+        name: getattr(golf_py, name)
+        for name in ("import_step", "import_step_file", "import_cad_file", "import_stl", "import_stl_file")
+    }
 
     def recorded(name):
-        original = getattr(golf_py, name)
         is_file = name.endswith("_file")
 
-        @functools.wraps(original)
+        @functools.wraps(originals[name])
         def read(*args, **kwargs):
-            value = args[0] if args else kwargs.get("path" if is_file else "data")
-            path = Path(value) if is_file else _step_source.get()
-            before = path.stat() if is_file else None
-            imported = original(*args, **kwargs)
-            if is_file:
-                with path.open("rb") as stream:
-                    digest = hashlib.file_digest(stream, "sha256").hexdigest()
-                after = path.stat()
-                if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns) != (
-                    after.st_dev,
-                    after.st_ino,
-                    after.st_size,
-                    after.st_mtime_ns,
-                ):
-                    raise ValueError(f"Input changed during CAD import: {path}")
+            if observed is None and "stl" in name:
+                return originals[name](*args, **kwargs)
+            key = "path" if is_file else "data"
+            value = args[0] if args else kwargs.pop(key)
+            path = Path(value).absolute() if is_file else None
+            if name == "import_cad_file":
+                # Native container readers resolve components beside this path.
+                content_hash = file_hash(path)
+                imported = originals[name](str(path), *args[1:], **kwargs)
+                single_file = observed is None or _known_single_file(path)
+                if file_hash(path) != content_hash:
+                    raise ValueError(f"CAD input changed during execution: {logical_path(root, path)}")
+                if not single_file:
+                    observed.setdefault(
+                        "volatile",
+                        f"import_cad_file may read companion files for {path.suffix or path.name}; "
+                        "capture a snapshot or convert to STEP to reuse this revision",
+                    )
             else:
-                digest = hashlib.sha256(value).hexdigest()
-            source = None
-            if path is not None:
-                absolute = path.resolve()
-                source = (
-                    absolute.relative_to(Path.cwd()).as_posix()
-                    if absolute.is_relative_to(Path.cwd())
-                    else str(absolute)
-                )
-            record = step_import(source, imported)
-            record["sha256"] = digest
-            imports.append(record)
+                data = path.read_bytes() if is_file else value
+                content_hash = hashlib.sha256(data).hexdigest()
+                binary_import = name.removesuffix("_file")
+                try:
+                    imported = originals[binary_import](data, *args[1:], **kwargs)
+                except golf_py.GolfError as error:
+                    if is_file and getattr(error, "operation", None) == binary_import:
+                        error.operation = name
+                        message = str(error)
+                        if message.startswith(binary_import + ":"):
+                            error.args = (name + message[len(binary_import) :],)
+                        error.add_note(f"{name} reading {logical_path(root, path)}")
+                    raise
+            asset_hash = content_hash
+            if name == "import_step" and (gzip_source := _step_source.get()) is not None and gzip_source[0] is data:
+                _, path, asset_hash = gzip_source
+            source = logical_path(root, path) if path is not None else None
+            if observed is not None:
+                if source is None:
+                    observed.setdefault(
+                        "volatile", f"{name} read bytes without a source path; use a file importer for reuse"
+                    )
+                elif observed["assets"].setdefault(source, asset_hash) != asset_hash:
+                    raise ValueError(f"CAD input changed during execution: {source}")
+            if "stl" not in name:
+                record = step_import(source, imported)
+                record["sha256"] = content_hash
+                imports.append(record)
             return imported
 
         return read
 
-    names = ("import_step", "import_step_file", "import_cad_file")
-    with replaced(golf_py, {name: recorded(name) for name in names}):
+    with replaced(golf_py, {name: recorded(name) for name in originals}):
         yield
