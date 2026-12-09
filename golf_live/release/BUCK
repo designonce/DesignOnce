@@ -12,6 +12,24 @@ python_library(
     visibility = ["PUBLIC"],
 )
 
+export_file(
+    name = "publish-marketplace-source",
+    src = "publish_marketplace.py",
+    visibility = ["PUBLIC"],
+)
+
+export_file(
+    name = "publish-moving-source",
+    src = "publish_moving.py",
+    visibility = ["PUBLIC"],
+)
+
+export_file(
+    name = "npm-version-source",
+    src = "npm_version.py",
+    visibility = ["PUBLIC"],
+)
+
 # `buck2 run oss//golf_live/release:publish-branch [-- --branch <name>]`
 python_binary(
     name = "publish-branch",

@@ -193,6 +193,12 @@ export_file(
 )
 
 export_file(
+    name = "plugin-manifest-source",
+    src = "plugins/design-once/.claude-plugin/plugin.json",
+    visibility = ["PUBLIC"],
+)
+
+export_file(
     name = "bundled-launcher.py",
     src = "launcher/bundled.py",
     visibility = ["oss//golf_live/..."],

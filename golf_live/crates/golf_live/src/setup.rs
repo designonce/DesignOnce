@@ -2521,14 +2521,22 @@ fn newer_message(channel: &str, latest: &str, own_build: Option<&str>) -> Option
     if channel == "full" {
         (version_key(latest) > version_key(env!("CARGO_PKG_VERSION"))).then(|| {
             format!(
-                "golf {latest} is out on the full channel; this is {}. When the user asks, upgrade with uv tool upgrade design-once, then run golf setup.",
+                "golf {latest} is out on the full channel; this is {}. When the user asks, update the design-once plugin, then ask its design-once skill to update golf (in Claude Code: /design-once:design-once update), then run golf setup.",
                 env!("CARGO_PKG_VERSION")
             )
         })
     } else {
         own_build.filter(|build| *build != latest).map(|_| {
+            let (plugin, migration) = if channel == "nightly" {
+                (
+                    "design-once-nightly",
+                    " If the installed plugin is design-once on the nightly channel, uninstall it and install design-once-nightly@golf-live from the same marketplace.",
+                )
+            } else {
+                ("design-once", "")
+            };
             format!(
-                "A newer build is out on the {channel} channel. To upgrade, use the design-once skill with {channel} (in Claude Code: /design-once:design-once {channel}), then run golf setup."
+                "A newer build is out on the {channel} channel. To upgrade, update the installed plugin, then ask its design-once skill to update golf (in Claude Code: /{plugin}:design-once update), then run golf setup.{migration}"
             )
         })
     }

@@ -237,6 +237,7 @@ class ReleaseTest(unittest.TestCase):
                         "version": "0.1.4",
                         "description": description,
                         "skills": "./skills/",
+                        "interface": {"defaultPrompt": "Make a model"},
                     }
                 )
             )
@@ -244,7 +245,14 @@ class ReleaseTest(unittest.TestCase):
             (plugin / "skills" / "design-once" / "SKILL.md").write_text("skill")
             (plugin / "README.md").write_text("plugin readme")
             (plugin / ".claude-plugin" / "plugin.json").write_text(
-                json.dumps({"name": "design-once", "version": "0.1.4", "description": description})
+                json.dumps(
+                    {
+                        "name": "design-once",
+                        "version": "0.1.4",
+                        "description": description,
+                        "displayName": "Design once",
+                    }
+                )
             )
             (oss / "golf_live" / "release").mkdir(parents=True)
             (oss / "golf_live" / "release" / "golf-live-README.md").write_text("readme")
@@ -272,9 +280,15 @@ class ReleaseTest(unittest.TestCase):
             self.assertFalse((clone / "plugins/design-once/old").exists())
             manifest = json.loads((clone / "plugins/design-once/.claude-plugin/plugin.json").read_text())
             self.assertEqual(manifest["version"], "0.2.0.dev20261126091213")
+            self.assertEqual(manifest["name"], "design-once-nightly")
+            self.assertEqual(manifest["displayName"], "Design once (nightly)")
             self.assertEqual(manifest["description"], description)
             codex = json.loads((clone / "plugins/design-once/.codex-plugin/plugin.json").read_text())
             self.assertEqual(codex["version"], "0.2.0-dev.20261126091213")
+            self.assertEqual(codex["name"], "design-once-nightly")
+            self.assertEqual(
+                codex["interface"], {"defaultPrompt": "Make a model", "displayName": "Design once (nightly)"}
+            )
             self.assertEqual(codex["description"], description)
             self.assertEqual(codex["skills"], "./skills/")
             self.assertNotIn("hooks", codex)
@@ -295,11 +309,13 @@ class ReleaseTest(unittest.TestCase):
             self.assertFalse((plugin / "skills/design-once/golf.json").exists())
             market = json.loads((clone / ".claude-plugin/marketplace.json").read_text())
             self.assertEqual(market["name"], "golf-live")
-            self.assertEqual(market["plugins"][0]["source"], "./plugins/design-once")
-            self.assertEqual(market["plugins"][0]["description"], description)
+            self.assertEqual(
+                market["plugins"],
+                [{"name": "design-once-nightly", "source": "./plugins/design-once", "description": description}],
+            )
             codex_market = json.loads((clone / ".agents/plugins/marketplace.json").read_text())
             entry = codex_market["plugins"][0]
-            self.assertEqual(entry["name"], "design-once")
+            self.assertEqual(entry["name"], "design-once-nightly")
             self.assertEqual(entry["source"], {"source": "local", "path": "./plugins/design-once"})
             self.assertTrue((clone / entry["source"]["path"] / ".codex-plugin/plugin.json").is_file())
             self.assertEqual(entry["policy"], {"installation": "AVAILABLE", "authentication": "ON_INSTALL"})
@@ -320,12 +336,71 @@ class ReleaseTest(unittest.TestCase):
                 "https://api.github.com/repos/designonce/golf-live/releases/tags/branch-feature-foo",
             )
             self.assertEqual(branch_golf["channel"], "branch-feature-foo")
+            self.assertEqual(
+                json.loads((clone / ".claude-plugin/marketplace.json").read_text())["plugins"],
+                [{"name": "design-once", "source": "./plugins/design-once", "description": description}],
+            )
+            self.assertEqual(
+                [p["name"] for p in json.loads((clone / ".agents/plugins/marketplace.json").read_text())["plugins"]],
+                ["design-once"],
+            )
+            for kind in (".claude-plugin", ".codex-plugin"):
+                self.assertEqual(
+                    json.loads((clone / "plugins/design-once" / kind / "plugin.json").read_text())["name"],
+                    "design-once",
+                )
             self.assertEqual(branch_golf["protocol"], "7")
             publish_marketplace.write_tree(oss, clone, "full", "0.2.0", builds, commit, npm_published=True)
             full_golf = json.loads((clone / "plugins/design-once/skills/design-once/golf.json").read_text())
             self.assertEqual(full_golf["install"], "python scripts/wheel_cache.py 0.2.0 --install")
             self.assertNotIn("fallback_release", full_golf)
             self.assertEqual(full_golf["channel"], "full")
+            self.assertEqual(
+                json.loads((clone / ".claude-plugin/marketplace.json").read_text())["plugins"],
+                [
+                    {"name": "design-once", "source": "./plugins/design-once", "description": description},
+                    {
+                        "name": "design-once-nightly",
+                        "source": {
+                            "source": "git-subdir",
+                            "url": "designonce/golf-live",
+                            "path": "plugins/design-once",
+                            "ref": "nightly",
+                        },
+                        "description": description,
+                    },
+                ],
+            )
+            self.assertEqual(
+                json.loads((clone / ".agents/plugins/marketplace.json").read_text())["plugins"],
+                [
+                    {
+                        "name": name,
+                        "source": source,
+                        "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"},
+                        "category": "Productivity",
+                    }
+                    for name, source in (
+                        ("design-once", {"source": "local", "path": "./plugins/design-once"}),
+                        (
+                            "design-once-nightly",
+                            {
+                                "source": "git-subdir",
+                                "url": "designonce/golf-live",
+                                "path": "plugins/design-once",
+                                "ref": "nightly",
+                            },
+                        ),
+                    )
+                ],
+            )
+            for kind in (".claude-plugin", ".codex-plugin"):
+                full_manifest = json.loads((clone / "plugins/design-once" / kind / "plugin.json").read_text())
+                self.assertEqual(full_manifest["name"], "design-once")
+                if kind == ".claude-plugin":
+                    self.assertEqual(full_manifest["displayName"], "Design once")
+                else:
+                    self.assertEqual(full_manifest["interface"], {"defaultPrompt": "Make a model"})
             self.assertEqual(full_golf["protocol"], "7")
             self.assertEqual(
                 full_golf["npm"],
@@ -339,6 +414,32 @@ class ReleaseTest(unittest.TestCase):
             publish_marketplace.write_tree(oss, clone, "nightly", nightly_version, builds, commit, nightly_url, True)
             nightly_golf = json.loads((clone / "plugins/design-once/skills/design-once/golf.json").read_text())
             self.assertEqual(nightly_golf["npm"]["version"], "0.2.0-dev.20261126091213")
+            second_version = "0.2.0.dev20261127091213"
+            second_url = f"https://github.com/designonce/golf-live/releases/download/v{second_version}/design_once-{second_version}-py3-none-any.whl"
+            publish_marketplace.write_tree(oss, clone, "nightly", second_version, builds, commit, second_url)
+            self.assertEqual(
+                json.loads((clone / "plugins/design-once/.claude-plugin/plugin.json").read_text())["version"],
+                second_version,
+            )
+            self.assertEqual(
+                json.loads((clone / "plugins/design-once/.codex-plugin/plugin.json").read_text())["version"],
+                "0.2.0-dev.20261127091213",
+            )
+            self.assertEqual(
+                json.loads((clone / ".claude-plugin/marketplace.json").read_text())["plugins"][0]["name"],
+                "design-once-nightly",
+            )
+            self.assertEqual(
+                json.loads((clone / "plugins/design-once/skills/design-once/golf.json").read_text())["version"],
+                second_version,
+            )
+            self.assertEqual(
+                json.loads((plugin / ".claude-plugin/plugin.json").read_text())["displayName"], "Design once"
+            )
+            self.assertEqual(
+                json.loads((plugin / ".codex-plugin/plugin.json").read_text())["interface"],
+                {"defaultPrompt": "Make a model"},
+            )
 
     def test_channel_branches_and_version_order(self):
         self.assertIsNone(publish_marketplace.branch_for("full"))

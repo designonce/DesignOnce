@@ -39,7 +39,7 @@ Site checkout first and initialize the Golf project there.
   [the agent guide](docs/agent-guide/index.html). Update affected capabilities, commands, examples,
   setup steps, session support, limitations and reference links in the same change.
 - Apply the same rule to changes elsewhere that affect the guide's documented behaviour. Keep the
-  guide focused on what agents can do through `/design-once nightly` and how they use it.
+  guide focused on what agents can do with the installed full or nightly plugin and how they use it.
 - Before finishing, state which guide sections changed, or why the change needs no guide update.
   Internal refactors and tests alone do not require edits when documented behaviour stays the same.
 

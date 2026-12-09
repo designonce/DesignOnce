@@ -29,6 +29,8 @@ except ImportError:
 
 REPO = "designonce/golf-live"
 PLUGIN = "design-once"
+NIGHTLY_PLUGIN = "design-once-nightly"
+NIGHTLY_SOURCE = {"source": "git-subdir", "url": REPO, "path": f"plugins/{PLUGIN}", "ref": "nightly"}
 VERSION = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:(a|b|rc|\.dev)(0|[1-9]\d*))?$")
 
 
@@ -56,27 +58,28 @@ def version_key(version: str) -> tuple:
     return (int(major), int(minor), int(patch), order[phase], int(number or 0))
 
 
-def marketplace(plugin: Path) -> dict:
+def marketplace(plugin: Path, channel: str) -> dict:
     manifest = json.loads((plugin / ".claude-plugin" / "plugin.json").read_text())
-    return {
-        "name": "golf-live",
-        "owner": {"name": "Design Once"},
-        "plugins": [{"name": PLUGIN, "source": f"./plugins/{PLUGIN}", "description": manifest["description"]}],
-    }
+    name = NIGHTLY_PLUGIN if channel == "nightly" else PLUGIN
+    plugins = [{"name": name, "source": f"./plugins/{PLUGIN}", "description": manifest["description"]}]
+    if channel == "full":
+        plugins.append({"name": NIGHTLY_PLUGIN, "source": NIGHTLY_SOURCE, "description": manifest["description"]})
+    return {"name": "golf-live", "owner": {"name": "Design Once"}, "plugins": plugins}
 
 
-def codex_marketplace() -> dict:
-    return {
-        "name": "golf-live",
-        "plugins": [
-            {
-                "name": PLUGIN,
-                "source": {"source": "local", "path": f"./plugins/{PLUGIN}"},
-                "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"},
-                "category": "Productivity",
-            }
-        ],
-    }
+def codex_marketplace(channel: str) -> dict:
+    name = NIGHTLY_PLUGIN if channel == "nightly" else PLUGIN
+    plugins = [
+        {
+            "name": name,
+            "source": {"source": "local", "path": f"./plugins/{PLUGIN}"},
+            "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"},
+            "category": "Productivity",
+        }
+    ]
+    if channel == "full":
+        plugins.append({**plugins[0], "name": NIGHTLY_PLUGIN, "source": NIGHTLY_SOURCE})
+    return {"name": "golf-live", "plugins": plugins}
 
 
 def plugin_files(plugin: Path) -> list[Path]:
@@ -113,6 +116,12 @@ def write_tree(
     for manifest_path in [target / ".claude-plugin/plugin.json", target / ".codex-plugin/plugin.json"]:
         manifest = json.loads(manifest_path.read_text())
         manifest["version"] = codex_version(version) if manifest_path.parent.name == ".codex-plugin" else version
+        if channel == "nightly":
+            manifest["name"] = NIGHTLY_PLUGIN
+            if manifest_path.parent.name == ".codex-plugin":
+                manifest.setdefault("interface", {})["displayName"] = "Design once (nightly)"
+            else:
+                manifest["displayName"] = "Design once (nightly)"
         manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
     install = plugin_install_command(INDEX_BASE, channel, version)
     fallback = {}
@@ -156,9 +165,9 @@ def write_tree(
         + "\n"
     )
     (clone / ".claude-plugin").mkdir(exist_ok=True)
-    (clone / ".claude-plugin/marketplace.json").write_text(json.dumps(marketplace(plugin), indent=2) + "\n")
+    (clone / ".claude-plugin/marketplace.json").write_text(json.dumps(marketplace(plugin, channel), indent=2) + "\n")
     (clone / ".agents/plugins").mkdir(parents=True, exist_ok=True)
-    (clone / ".agents/plugins/marketplace.json").write_text(json.dumps(codex_marketplace(), indent=2) + "\n")
+    (clone / ".agents/plugins/marketplace.json").write_text(json.dumps(codex_marketplace(channel), indent=2) + "\n")
     shutil.copyfile(oss / "golf_live/release/golf-live-README.md", clone / "README.md")
     shutil.copyfile(oss / "golf_live/release/golf-live-AGENTS.md", clone / "AGENTS.md")
     for licence in ["LICENSE-MIT", "LICENSE-APACHE"]:

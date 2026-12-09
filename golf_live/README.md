@@ -6,7 +6,13 @@ the `golf` command. Buck builds the source executable as `golf-live`.
 Agents start with the plugin's [golf entry skill](plugins/design-once/skills/golf/SKILL.md). Its
 five skills cover installation, CAD, reviews and pages. With the plugin installed, a CAD request,
 `/design-once`, or “use golf” installs missing golf after a one-line notice through
-[design-once](plugins/design-once/skills/design-once/SKILL.md). Replacing a working golf or changing
+[design-once](plugins/design-once/skills/design-once/SKILL.md). Full is `design-once@golf-live`;
+nightly is `design-once-nightly@golf-live`, installed from the registered `golf-live` marketplace.
+If it does not list nightly, replace its registration with `designonce/golf-live#nightly` in Claude
+Code or `designonce/golf-live@nightly` in Codex; that registration lists only nightly. On an old
+nightly registration, uninstall `design-once`, refresh it, and install
+`design-once-nightly@golf-live` from the same registration. Moving to the default marketplace is
+optional once it lists both. Install only one plugin at a time. Replacing a working golf or changing
 its channel (full, nightly or a developer branch) needs the user's choice. When given a model, the
 agent shows it in the renderer before reviewing it. `golf setup --check` is optional session
 diagnostics. The plugin supplies the skills. Run `golf init` in the project repository.
@@ -384,13 +390,15 @@ shared comment thread. The publishing agent must read the database and write pan
 ## The design-once plugin
 
 `plugins/design-once/` provides five skills for Claude and Codex, including the `golf` entry skill.
-Anyone can install it from the public `designonce/golf-live` marketplace. Each channel has its own
-branch there: the default branch for full (PyPI), `nightly` for development, and
-`plugin/branch-<name>` for a developer branch. Each published plugin has a `golf.json` naming its
-golf build. The marketplace also has a Codex manifest at `.agents/plugins/marketplace.json`. To
-switch channels, remove the old plugin, select the new marketplace branch, install its plugin, then
-choose whether to install the golf named in its `golf.json`. Auto-update is off by default; update
-the marketplace manually to get a newer build. See the
+Anyone can install it from the public `designonce/golf-live` marketplace. Its default branch lists
+`design-once` for full (PyPI) and, once published, `design-once-nightly` from the `nightly` branch.
+The nightly registration lists only `design-once-nightly`. Developer releases use a separate
+`plugin/branch-<name>` marketplace branch with `design-once`. Each installed plugin has a
+`golf.json` naming its golf build. The marketplace also has a Codex catalog at
+`.agents/plugins/marketplace.json`. To switch full and nightly, uninstall the other plugin before
+installing the selected one from a marketplace that lists it. To enter or leave a branch release,
+replace the marketplace registration. Ask before replacing a working golf. Auto-update is off by
+default; refresh the marketplace and update the selected plugin manually. See the
 [published README](release/golf-live-README.md) for installation steps.
 
 Each change to the plugin raises its version: `bargo chores` raises the patch number in
@@ -400,8 +408,9 @@ run.
 
 `bargo chores`, CI, and the marketplace publisher check the generated files with pinned Codex and
 Claude CLI versions. The check renders full, nightly, and branch releases from the source plugin.
-Codex must discover the plugin and its release version. Claude checks the marketplace and plugin
-manifests. Both clients must reject deliberately malformed marketplace fields.
+Codex discovers both full entries, then resolves the nightly version on install. Claude checks the
+marketplace and plugin manifests. Both clients must reject deliberately malformed marketplace
+fields.
 
 To run this check alone:
 

@@ -2909,6 +2909,7 @@ fn newest_uses_the_channel_index_and_compares_build_ids() {
     let env = environment(&pairs);
     let old = "0123456789abcdef0123456789abcdef";
     let new = "fedcba9876543210fedcba9876543210";
+    let migration = "If the installed plugin is design-once on the nightly channel, uninstall it and install design-once-nightly@golf-live from the same marketplace.";
     for channel in ["nightly", "branch-feature-123"] {
         let url = format!(
             "https://github.com/designonce/golf-live/releases/download/{channel}/{channel}.json"
@@ -2939,7 +2940,13 @@ fn newest_uses_the_channel_index_and_compares_build_ids() {
         );
         let message = newer_message(channel, new, Some(old)).unwrap();
         assert!(message.contains("newer build"));
-        assert!(message.contains(&format!("/design-once:design-once {channel}")));
+        let plugin = if channel == "nightly" {
+            "design-once-nightly"
+        } else {
+            "design-once"
+        };
+        assert!(message.contains(&format!("/{plugin}:design-once update")));
+        assert_eq!(message.contains(migration), channel == "nightly");
         assert_eq!(newer_message(channel, new, Some(new)), None);
         assert_eq!(newer_message(channel, new, None), None);
     }
@@ -2947,7 +2954,15 @@ fn newest_uses_the_channel_index_and_compares_build_ids() {
         newest_with("candidate", &env, |_| panic!("same cache as nightly")),
         Some(new.to_owned())
     );
-    assert!(newer_message("full", "999.0.0", Some(old)).is_some());
+    let candidate =
+        newer_message("candidate", new, Some(old)).expect("candidate has a newer nightly build");
+    assert!(candidate.contains("/design-once-nightly:design-once update"));
+    assert!(candidate.contains(migration));
+    assert!(
+        newer_message("full", "999.0.0", Some(old))
+            .expect("full has a newer version")
+            .contains("/design-once:design-once update")
+    );
     assert_eq!(newer_message("full", "0.0.0", Some(old)), None);
 }
 
