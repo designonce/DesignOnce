@@ -407,7 +407,7 @@ fn planar_side(
     let local = |x: Point3| isometry.inverse_transform_point(x);
     // Where the frame's or the path's derivatives may jump.
     let knots = match frame.path().as_geometry() {
-        Curve::Nurbs(n) => n.nurbs().knots().breakpoints().collect(),
+        Curve::Nurbs(n) => n.spline().knots().breakpoints().collect(),
         _ => Vec::new(),
     };
     let breaks = frame

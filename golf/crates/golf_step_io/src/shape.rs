@@ -791,7 +791,7 @@ fn turns_right_at_seams(
 
 /// The points of `nurbs` at its knots inside its domain that repeat as many times as its degree,
 /// where it turns a corner.
-fn creases(nurbs: &golf_core::nurbs::NurbsCurve<Vector3>) -> Vec<Point3> {
+fn creases(nurbs: &golf_core::nurbs::Spline<Vector3>) -> Vec<Point3> {
     let (min, max) = nurbs.domain();
     let degree = nurbs.degree();
     let step = (max - min) * 1e-9;

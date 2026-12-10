@@ -14,6 +14,7 @@ use golf_core::geometry::Ellipse;
 use golf_core::geometry::GeometryError;
 use golf_core::geometry::Isometry;
 use golf_core::geometry::Line;
+use golf_core::geometry::NurbsCurve;
 use golf_core::geometry::OffsetOptions;
 use golf_core::geometry::Plane;
 use golf_core::geometry::ProjectionRequest;
@@ -23,13 +24,10 @@ use golf_core::geometry::Surface;
 use golf_core::geometry::Torus;
 use golf_core::geometry::UVmm;
 use golf_core::geometry::offset_surface;
-use golf_core::geometry::project_nurbs_for_or;
 use golf_core::nurbs::Homogeneous;
-use golf_core::nurbs::IndexedCurve;
 use golf_core::nurbs::KnotVector;
-use golf_core::nurbs::NurbsCurve;
-use golf_core::nurbs::NurbsError;
-use golf_core::nurbs::NurbsSurface;
+use golf_core::nurbs::Spline;
+use golf_core::nurbs::SplineSurface;
 use golf_spaces::Coords;
 use golf_spaces::Error;
 use golf_spaces::Point2;
@@ -135,7 +133,7 @@ pub(crate) enum FileCurve {
     /// `origin + a·cos θ·x + b·sin θ·y`: a circle where `a` and `b` are equal.
     Conic { axes: Axes, radii: (f64, f64) },
     /// With clamped knots.
-    Nurbs(NurbsCurve<Vector3>),
+    Nurbs(Spline<Vector3>),
 }
 
 impl Geometry<'_> {
@@ -294,7 +292,7 @@ impl Geometry<'_> {
     }
 
     /// A B-spline curve of any kind, simple or complex (rational), with its knots clamped.
-    fn b_spline_curve(&self, entity: &Entity) -> Read<NurbsCurve<Vector3>> {
+    fn b_spline_curve(&self, entity: &Entity) -> Read<Spline<Vector3>> {
         let id = entity.id;
         // The inherited parameters: in one record for a simple instance, or split across its
         // parts for a complex one.
@@ -332,7 +330,7 @@ impl Geometry<'_> {
         };
         // STEP allows knots that are not clamped at the ends of the domain.
         let knots = KnotVector::unclamped(knots, degree).at(id)?;
-        NurbsCurve::from_homogeneous(knots, homogeneous(points, weights))
+        Spline::from_homogeneous(knots, homogeneous(points, weights))
             .and_then(|curve| curve.clamped())
             .at(id)
     }
@@ -394,7 +392,7 @@ impl Geometry<'_> {
                         true => (-crossing, crossing),
                         false => (crossing, TAU - crossing),
                     };
-                    let tube = NurbsCurve::arc(
+                    let tube = Spline::arc(
                         a.origin + a.x * major,
                         [a.x * minor, a.z * minor],
                         from,
@@ -423,7 +421,7 @@ impl Geometry<'_> {
                         let knots = profile.knots();
                         let closed =
                             KnotVector::new(knots.knots().to_vec(), knots.degree(), true).at(id)?;
-                        NurbsCurve::from_homogeneous(closed, points.to_vec()).at(id)?
+                        Spline::from_homogeneous(closed, points.to_vec()).at(id)?
                     } else {
                         profile
                     };
@@ -484,7 +482,7 @@ impl Geometry<'_> {
     /// Surface `id` as a NURBS, where the file gives it as a B-spline surface or a surface of
     /// linear extrusion, the extrusion over every height at which a point of its section is
     /// within `face_points`' extent along it.
-    fn offset_basis_nurbs(&self, id: Id, face_points: &[Point3]) -> Read<Option<NurbsSurface>> {
+    fn offset_basis_nurbs(&self, id: Id, face_points: &[Point3]) -> Read<Option<SplineSurface>> {
         let entity = self.entity(id)?;
         if B_SPLINE_SURFACES.iter().any(|name| entity.is(name)) {
             return self.b_spline_surface(entity).map(Some);
@@ -517,7 +515,7 @@ impl Geometry<'_> {
                     })
                     .collect();
                 let heights = KnotVector::new(vec![low, low, high, high], 1, false).at(id)?;
-                NurbsSurface::from_homogeneous(profile.knots().clone(), heights, net)
+                SplineSurface::from_homogeneous(profile.knots().clone(), heights, net)
                     .map(Some)
                     .at(id)
             }
@@ -525,7 +523,7 @@ impl Geometry<'_> {
         }
     }
 
-    fn b_spline_surface(&self, entity: &Entity) -> Read<NurbsSurface> {
+    fn b_spline_surface(&self, entity: &Entity) -> Read<SplineSurface> {
         let id = entity.id;
         let (base, at) = match entity.simple() {
             Some(record) => (record, 1),
@@ -628,7 +626,7 @@ impl Geometry<'_> {
             KnotVector::unclamped(knots.0, degree_u).at(id)?,
             KnotVector::unclamped(knots.1, degree_v).at(id)?,
         );
-        NurbsSurface::from_homogeneous(u, v, net.concat())
+        SplineSurface::from_homogeneous(u, v, net.concat())
             .and_then(|surface| surface.clamped())
             .at(id)
     }
@@ -636,7 +634,7 @@ impl Geometry<'_> {
     /// `surface` as the plane, cylinder, cone, sphere, torus or surface of revolution it is, or
     /// else as a NURBS in standard position: periodic in each parameter where its two edges are
     /// one curve, and with each edge within the tolerance of one point collapsed to it.
-    fn nurbs_surface(&self, surface: NurbsSurface) -> Result<FileSurface, GeometryError> {
+    fn nurbs_surface(&self, surface: SplineSurface) -> Result<FileSurface, GeometryError> {
         if let Some(found) = Surface::recognised(&surface, self.tolerance) {
             let found = if matches!(found.surface, Surface::Revolution(_)) {
                 sphere_from_poles(&surface).unwrap_or(found)
@@ -657,32 +655,9 @@ impl Geometry<'_> {
 
     /// `surface` as a NURBS in standard position, as [`Self::nurbs_surface`] gives one it does not
     /// recognise.
-    fn unrecognised(&self, surface: NurbsSurface) -> Result<FileSurface, GeometryError> {
-        let (min, max) = surface.domain();
-        // Whether the edges at the two ends of parameter `axis` are within the tolerance of each
-        // other at eleven points along them.
-        let closed = |axis: usize| {
-            (0..=10).all(|k| {
-                let along = k as f64 / 10.;
-                let at = |end: f64| {
-                    let mut uv = min + (max - min) * along;
-                    uv[axis] = end;
-                    surface.point(uv)
-                };
-                (at(min[axis]) - at(max[axis])).length() <= self.tolerance
-            })
-        };
-        let knots = |knots: &KnotVector, closed: bool| {
-            KnotVector::new(knots.knots().to_vec(), knots.degree(), closed)
-        };
-        let (surface, snapped) = NurbsSurface::from_homogeneous(
-            knots(surface.u_knots(), closed(0))?,
-            knots(surface.v_knots(), closed(1))?,
-            surface.homogeneous().to_vec(),
-        )?
-        // An edge that nearly collapses to a point is a pole.
-        .with_degenerate_edges_snapped(self.tolerance);
-        let (surface, isometry) = golf_core::geometry::NurbsSurface::standardised(surface)?;
+    fn unrecognised(&self, surface: SplineSurface) -> Result<FileSurface, GeometryError> {
+        let (surface, isometry, snapped) =
+            golf_core::geometry::NurbsSurface::imported(surface, self.tolerance)?;
         Ok(FileSurface {
             snapped,
             ..FileSurface::analytic((surface.into(), isometry))?
@@ -690,12 +665,12 @@ impl Geometry<'_> {
     }
 
     /// The profile of a swept surface as a NURBS curve. A line is cut to cover `face_points`.
-    fn profile(&self, id: Id, face_points: &[Point3]) -> Read<NurbsCurve<Vector3>> {
+    fn profile(&self, id: Id, face_points: &[Point3]) -> Read<Spline<Vector3>> {
         match self.curve(id)? {
             FileCurve::Nurbs(nurbs) => Ok(nurbs),
             FileCurve::Line { origin, direction } => {
                 let (low, high) = extent(face_points, |p| (p - origin).dot(direction));
-                NurbsCurve::new(
+                Spline::new(
                     KnotVector::new(vec![low, low, high, high], 1, false).at(id)?,
                     vec![origin + direction * low, origin + direction * high],
                     None,
@@ -703,8 +678,7 @@ impl Geometry<'_> {
                 .at(id)
             }
             FileCurve::Conic { axes, radii } => {
-                let circle =
-                    NurbsCurve::arc(axes.origin, [axes.x, axes.y()], 0., TAU, false).at(id)?;
+                let circle = Spline::arc(axes.origin, [axes.x, axes.y()], 0., TAU, false).at(id)?;
                 // A circle stretched along its axes is the ellipse.
                 let points = circle
                     .homogeneous()
@@ -716,19 +690,19 @@ impl Geometry<'_> {
                         Homogeneous::new(p, h.weight)
                     })
                     .collect();
-                NurbsCurve::from_homogeneous(circle.knots().clone(), points).at(id)
+                Spline::from_homogeneous(circle.knots().clone(), points).at(id)
             }
         }
     }
 }
 
-fn sphere_from_poles(surface: &NurbsSurface) -> Option<Recognised> {
+fn sphere_from_poles(surface: &SplineSurface) -> Option<Recognised> {
     let (u_knots, v_knots) = (surface.u_knots(), surface.v_knots());
     let bound = rounding::of(rounding::size_of(
         surface.homogeneous().iter().map(|h| h.point()),
     ));
     // A single meridian span can have a pole at both ends and no parallel at a knot.
-    let poles = |knots: &KnotVector, isocurve: fn(&NurbsSurface, f64) -> NurbsCurve<Vector3>| {
+    let poles = |knots: &KnotVector, isocurve: fn(&SplineSurface, f64) -> Spline<Vector3>| {
         if knots.spans().count() != 1 {
             return None;
         }
@@ -744,8 +718,8 @@ fn sphere_from_poles(surface: &NurbsSurface) -> Option<Recognised> {
         });
         Some([a?, b?])
     };
-    let [a, b] = poles(u_knots, NurbsSurface::isocurve_u)
-        .or_else(|| poles(v_knots, NurbsSurface::isocurve_v))?;
+    let [a, b] = poles(u_knots, SplineSurface::isocurve_u)
+        .or_else(|| poles(v_knots, SplineSurface::isocurve_v))?;
     let axis = b - a;
     let centre = a + axis / 2.;
     let radius = axis.length() / 2.;
@@ -845,19 +819,20 @@ pub(crate) fn trimmed(
             Ok(Some(made.map(|(c, i)| (c, i, Error::ZERO))?))
         }
         FileCurve::Nurbs(nurbs) => {
-            let (min, max) = nurbs.domain();
-            let width = max - min;
-            let indexed = IndexedCurve::new(nurbs.clone());
-            let ends_meet = (nurbs.point(min) - nurbs.point(max)).length() <= tolerance;
-            let endpoint_precision = ENDPOINT_SHARE * width;
+            // Projected and trimmed in the parameters of the curve moved to start at zero.
+            let along = NurbsCurve::new(nurbs.clone())?;
+            let spline = along.spline();
+            let span = along.span();
+            let ends_meet = (spline.point(0.) - spline.point(span)).length() <= tolerance;
+            let endpoint_precision = ENDPOINT_SHARE * span;
             let snap = |t: f64| match t {
-                t if (t - min).abs() <= endpoint_precision => min,
-                t if (t - max).abs() <= endpoint_precision => max,
+                t if t.abs() <= endpoint_precision => 0.,
+                t if (t - span).abs() <= endpoint_precision => span,
                 t => t,
             };
             let project = |p: &Point3| {
                 let request = ProjectionRequest::Parameter(endpoint_precision);
-                project_nurbs_for_or(&indexed, p, None, request, 0.).t
+                along.project_for_or(p, None, request, 0.).0
             };
             let (t_start, t_end) = (snap(project(start)), snap(project(end)));
             // Along the curve's own direction.
@@ -871,15 +846,19 @@ pub(crate) fn trimmed(
                 return Err(Problem::ClosedOpenCurve);
             }
             if !wraps && high <= low {
-                if (nurbs.point(high) - nurbs.point(low)).length() <= tolerance {
+                if (spline.point(high) - spline.point(low)).length() <= tolerance {
                     return Ok(None);
                 }
-                return Err(Problem::WrongOrder { low, high });
+                let min = nurbs.domain().0;
+                return Err(Problem::WrongOrder {
+                    low: low + min,
+                    high: high + min,
+                });
             }
             let piece = match wraps {
-                true => wrapped(nurbs, low, if closed { low } else { high })?,
-                false if (low, high) == (min, max) => nurbs.clone(),
-                false => nurbs.segment(low, high).map_err(GeometryError::from)?,
+                true => wrapped(spline, low, if closed { low } else { high })?,
+                false if (low, high) == (0., span) => spline.clone(),
+                false => spline.segment(low, high)?,
             };
             let piece = match same_sense {
                 true => piece,
@@ -896,7 +875,7 @@ pub(crate) fn trimmed(
 /// Whether `nurbs` is no longer than `tolerance`. The chord between its ends is no longer than it,
 /// and, with positive weights, its control polygon no shorter, so its length is integrated only
 /// where the tolerance falls between the two.
-fn shorter_than(nurbs: &NurbsCurve<Vector3>, tolerance: f64) -> bool {
+fn shorter_than(nurbs: &Spline<Vector3>, tolerance: f64) -> bool {
     let (min, max) = nurbs.domain();
     if (nurbs.point(max) - nurbs.point(min)).length() > tolerance {
         return false;
@@ -914,17 +893,13 @@ fn shorter_than(nurbs: &NurbsCurve<Vector3>, tolerance: f64) -> bool {
 
 /// The part of `nurbs`, whose ends meet, from `from` on past its end to `to`, or all the way
 /// round from `from` where they are equal, as an open curve.
-fn wrapped(
-    nurbs: &NurbsCurve<Vector3>,
-    from: f64,
-    to: f64,
-) -> Result<NurbsCurve<Vector3>, NurbsError> {
+fn wrapped(nurbs: &Spline<Vector3>, from: f64, to: f64) -> Result<Spline<Vector3>, GeometryError> {
     let degree = nurbs.degree();
     let closed = KnotVector::new(nurbs.knots().knots().to_vec(), degree, true)?;
     let piece =
-        NurbsCurve::from_homogeneous(closed, nurbs.homogeneous().to_vec())?.segment(from, to)?;
+        Spline::from_homogeneous(closed, nurbs.homogeneous().to_vec())?.segment(from, to)?;
     let open = KnotVector::new(piece.knots().knots().to_vec(), degree, false)?;
-    NurbsCurve::from_homogeneous(open, piece.homogeneous().to_vec())
+    Spline::from_homogeneous(open, piece.homogeneous().to_vec())
 }
 
 /// `points` with `weights`, or with weight 1.
@@ -1019,17 +994,17 @@ fn implicit_knots(entity: &Entity, degree: usize, count: usize) -> Result<Vec<f6
 }
 
 /// Points joined by straight segments, segment `i` over `[i, i + 1]`.
-fn polyline(points: Vec<Point3>) -> Result<NurbsCurve<Vector3>, NurbsError> {
+fn polyline(points: Vec<Point3>) -> Result<Spline<Vector3>, GeometryError> {
     let n = points.len();
     let mut knots = vec![0.0];
     knots.extend((0..n).map(|i| i as f64));
     knots.push(n.saturating_sub(1) as f64);
-    NurbsCurve::new(KnotVector::new(knots, 1, false)?, points, None)
+    Spline::new(KnotVector::new(knots, 1, false)?, points, None)
 }
 
 /// The unit direction across `z` towards the first control point of `profile` off the axis
 /// through `origin`.
-fn towards_profile(profile: &NurbsCurve<Vector3>, origin: Point3, z: Vector3) -> Option<Vector3> {
+fn towards_profile(profile: &Spline<Vector3>, origin: Point3, z: Vector3) -> Option<Vector3> {
     profile
         .homogeneous()
         .iter()
@@ -1045,13 +1020,13 @@ fn towards_profile(profile: &NurbsCurve<Vector3>, origin: Point3, z: Vector3) ->
 /// NURBS surface: `u` round the axis and `v` along the profile, as STEP's surface of revolution
 /// has them, so its normal faces the same way. `x` is a unit direction across the axis.
 fn revolve(
-    profile: &NurbsCurve<Vector3>,
+    profile: &Spline<Vector3>,
     origin: Point3,
     z: Vector3,
     x: Vector3,
-) -> Result<NurbsSurface, NurbsError> {
+) -> Result<SplineSurface, GeometryError> {
     let y = z.cross(x);
-    let unit = NurbsCurve::arc(Point3::ZERO, [Vector3::X, Vector3::Y], 0., TAU, false)?;
+    let unit = Spline::arc(Point3::ZERO, [Vector3::X, Vector3::Y], 0., TAU, false)?;
     // Turning a profile point's (a, b) is linear in (cos, sin), so the arc's control points turn
     // it exactly.
     let net = unit
@@ -1073,7 +1048,7 @@ fn revolve(
         )
         .map(|((p, w), arc_weight)| Homogeneous::new(p, w * arc_weight))
         .collect();
-    NurbsSurface::from_homogeneous(unit.knots().clone(), profile.knots().clone(), net)
+    SplineSurface::from_homogeneous(unit.knots().clone(), profile.knots().clone(), net)
 }
 
 /// The least and greatest of `values`; infinities where there are none.
@@ -1138,7 +1113,7 @@ fn offset_range(
     face_points: &[Point3],
 ) -> [UVmm; 2] {
     if let Surface::Nurbs(nurbs) = surface {
-        let (lo, hi) = nurbs.nurbs().domain();
+        let (lo, hi) = nurbs.spline().domain();
         return [UVmm(lo), UVmm(hi)];
     }
     // A point that cannot be projected, as one on a cylinder's axis, says nothing of the range.
@@ -1244,7 +1219,7 @@ mod tests {
         };
         let entity = geometry.entity(Id(9)).expect("the surface is in the file");
         let read = geometry.b_spline_surface(entity).expect("a valid surface");
-        let written = NurbsSurface::new(
+        let written = SplineSurface::new(
             KnotVector::new(vec![0., 0., 1., 1.], 1, false).expect("clamped"),
             KnotVector::unclamped(vec![0., 1., 2., 3., 4., 5.], 2).expect("in order"),
             points.map(|(x, y, z)| Point3::new(x, y, z)).to_vec(),
@@ -1265,7 +1240,7 @@ mod tests {
     #[test]
     fn trimming_a_nurbs_uses_the_projected_ends_for_near_and_far_vertices() {
         const PRECISION: f64 = 1e-12;
-        let nurbs = NurbsCurve::bezier(vec![Point3::ZERO, Point3::Y, Point3::X])
+        let nurbs = Spline::bezier(vec![Point3::ZERO, Point3::Y, Point3::X])
             .expect("three poles for a quadratic");
         let [start, end] = [0.25, 0.75].map(|t| nurbs.point(t));
         let curve = FileCurve::Nurbs(nurbs);
@@ -1290,12 +1265,55 @@ mod tests {
     }
 
     #[test]
+    fn a_nurbs_on_knots_that_do_not_start_at_zero_is_trimmed_at_its_vertices() {
+        /// How near the trimmed edge's ends come to its vertices: the reader's tolerance.
+        const TOLERANCE: f64 = 1e-12;
+        let quadratic = |points: [Point3; 4]| {
+            let knots = KnotVector::new(vec![0.3, 0.3, 0.3, 0.6, 0.9, 0.9, 0.9], 2, false)
+                .expect("clamped knots from 0.3 to 0.9");
+            Spline::new(knots, points.to_vec(), None).expect("four points for two spans")
+        };
+        let open = quadratic([Point3::ZERO, Point3::Y, Point3::new(1., 1., 0.), Point3::X]);
+        // Its ends meet, so an edge from a later point to an earlier one runs on past its end.
+        let looped = quadratic([
+            Point3::ZERO,
+            Point3::new(2., 0., 0.),
+            Point3::new(1., 2., 0.),
+            Point3::ZERO,
+        ]);
+        let edges = [
+            (&open, 0.3, 0.9, true),
+            (&open, 0.3, 0.7, true),
+            (&open, 0.9, 0.7, false),
+            (&looped, 0.8, 0.4, true),
+        ];
+        for (spline, from, to, same_sense) in edges {
+            let [start, end] = [from, to].map(|t| spline.point(t));
+            let (piece, at, _) = trimmed(
+                &FileCurve::Nurbs(spline.clone()),
+                &start,
+                &end,
+                false,
+                same_sense,
+                TOLERANCE,
+            )
+            .expect("the parameters are in order")
+            .expect("the endpoints are apart");
+            let ends = [0., piece.span()].map(|u| at * piece.point(golf_core::geometry::Umm(u)));
+            assert!(
+                (ends[0] - start).length() <= TOLERANCE && (ends[1] - end).length() <= TOLERANCE,
+                "{from} to {to}: {ends:?} for {start:?} to {end:?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_curve_is_shorter_than_the_tolerance_as_its_integrated_length_says() {
         const TOLERANCE: f64 = 1e-3;
         // Quadratics from the origin to `(end, 0, 0)` through `(end / 2, rise, 0)`, with the middle
         // weight `weight`: a long chord, a short polygon, and a short chord with a long polygon.
         let curve = |end: f64, rise: f64, weight: f64| {
-            NurbsCurve::from_homogeneous(
+            Spline::from_homogeneous(
                 KnotVector::new(vec![0., 0., 0., 1., 1., 1.], 2, false).expect("clamped"),
                 vec![
                     Homogeneous::new(Point3::ZERO, 1.),
@@ -1527,7 +1545,7 @@ mod tests {
         );
         assert_eq!(patch.surface.kind(), SurfaceKind::Offset);
         let cubic = || KnotVector::new(vec![0., 0., 0., 0., 1., 1., 1., 1.], 3, false);
-        let base = NurbsSurface::new(
+        let base = SplineSurface::new(
             cubic().expect("cubic knots"),
             cubic().expect("cubic knots"),
             net,
@@ -1548,7 +1566,7 @@ mod tests {
         );
         assert_eq!(swept.surface.kind(), SurfaceKind::Offset);
         let section = [(0., 0.), (3., 2.), (6., -2.), (9., 0.)];
-        let profile = NurbsCurve::new(
+        let profile = Spline::new(
             cubic().expect("cubic knots"),
             section.map(|(x, y)| Point3::new(x, y, 0.)).to_vec(),
             None,

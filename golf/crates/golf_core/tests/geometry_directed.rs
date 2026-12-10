@@ -71,7 +71,7 @@ impl Numbers {
     /// A quartic Bézier curve.
     fn bezier(&mut self) -> Curve<Vector3> {
         let points = (0..5).map(|_| self.point(3.)).collect();
-        let bezier = golf_core::nurbs::NurbsCurve::bezier(points).expect("a Bézier curve");
+        let bezier = golf_core::nurbs::Spline::bezier(points).expect("a Bézier curve");
         Curve::Nurbs(NurbsCurve::new(bezier).expect("a valid curve"))
     }
 }
@@ -223,8 +223,7 @@ fn for_many_nurbs_the_plane_crossings_are_where_dense_sampling_changes_side() {
 fn a_loop_from_a_cusp_crosses_a_plane_through_it_twice() {
     let p1 = Point3::new(-26.006749509770323, 4.574272775806001, -26.275425480373382);
     let d2 = Vector3::new(-12.094377971760693, 25.50703376108116, 0.10383640233637692);
-    let bezier =
-        golf_core::nurbs::NurbsCurve::bezier(vec![p1, p1, p1 - d2 / 3., p1]).expect("a loop");
+    let bezier = golf_core::nurbs::Spline::bezier(vec![p1, p1, p1 - d2 / 3., p1]).expect("a loop");
     let curve = Curve::Nurbs(NurbsCurve::new(bezier).expect("a valid curve"));
     let track = placed(&curve, golf_spaces::Rigid::IDENTITY);
     let v0 = Vector3::new(
@@ -263,7 +262,7 @@ fn a_curve_s_start_within_the_tolerance_of_the_other_is_a_meeting() {
     let hermite = |p1: [f64; 2], d1: [f64; 2], p2: [f64; 2], d2: [f64; 2]| {
         let [p1, d1, p2, d2] = [p1, d1, p2, d2].map(|[x, y]| Point3::new(x, y, 0.));
         let points = vec![p1, p1 + d1 / 3., p2 - d2 / 3., p2];
-        let bezier = golf_core::nurbs::NurbsCurve::bezier(points).expect("a cubic");
+        let bezier = golf_core::nurbs::Spline::bezier(points).expect("a cubic");
         Curve::Nurbs(NurbsCurve::new(bezier).expect("a valid curve"))
     };
     let c1 = hermite(

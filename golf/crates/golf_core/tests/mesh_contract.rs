@@ -1670,7 +1670,7 @@ impl Shape {
                 Rigid::new(isometry).expect("the fixture's placement is rigid"),
             )
         };
-        let nurbs = |nurbs| Surface::Nurbs(Box::new(golf_core::geometry::NurbsSurface::new(nurbs)));
+        let nurbs = |nurbs| Surface::Nurbs(golf_core::geometry::NurbsSurface::new(nurbs));
         let knots = |knots: Vec<f64>, degree| {
             golf_core::nurbs::KnotVector::new(knots, degree, false).expect("the knots are clamped")
         };
@@ -1714,7 +1714,7 @@ impl Shape {
                     .map(|(x, y)| Point3::new(x, y, x * y))
                     .to_vec();
                 let unit = || knots(vec![0., 0., 1., 1.], 1);
-                let surface = golf_core::nurbs::NurbsSurface::new(unit(), unit(), points, None)
+                let surface = golf_core::nurbs::SplineSurface::new(unit(), unit(), points, None)
                     .expect("the net matches the knots");
                 placed(nurbs(surface), Isometry3::IDENTITY)
             }

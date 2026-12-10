@@ -990,13 +990,12 @@ fn rounded(
                 return Err(unsupported);
             };
             let points = nurbs
-                .nurbs()
+                .spline()
                 .control_points()
                 .map(|q| isometry * q)
                 .collect::<Vec<_>>();
             let spine =
-                golf_core::nurbs::NurbsCurve::new(nurbs.nurbs().knots().clone(), points, None)
-                    .map_err(golf_core::geometry::GeometryError::from)?;
+                golf_core::nurbs::Spline::new(nurbs.spline().knots().clone(), points, None)?;
             if spine.domain() != (record.range().0.0, record.range().1.0) {
                 return Err(unsupported);
             }

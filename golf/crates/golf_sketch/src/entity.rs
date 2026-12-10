@@ -109,7 +109,7 @@ pub enum Entity {
     /// sketch.
     Polyline(Vec<Point2>),
     /// A NURBS curve in the sketch's coordinates.
-    Spline(golf_core::nurbs::NurbsCurve<Vector2>),
+    Spline(golf_core::nurbs::Spline<Vector2>),
 }
 
 /// A condition between a sketch's entities, which [`solve`](crate::solve) makes hold.

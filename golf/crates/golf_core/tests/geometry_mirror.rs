@@ -77,8 +77,8 @@ fn placed() -> golf_spaces::Rigid<Isometry3> {
     .expect("finite placement")
 }
 
-fn cubic(points: [Point2; 4]) -> golf_core::nurbs::NurbsCurve<Vector2> {
-    golf_core::nurbs::NurbsCurve::new(
+fn cubic(points: [Point2; 4]) -> golf_core::nurbs::Spline<Vector2> {
+    golf_core::nurbs::Spline::new(
         KnotVector::bezier(3).expect("degree 3"),
         points.to_vec(),
         None,
@@ -89,7 +89,7 @@ fn cubic(points: [Point2; 4]) -> golf_core::nurbs::NurbsCurve<Vector2> {
 /// A map from zero to `span` that is a cubic in `u`, not linear.
 fn bent(span: f64, to: f64) -> Map {
     Map::nurbs(
-        golf_core::nurbs::NurbsCurve::new(
+        golf_core::nurbs::Spline::new(
             KnotVector::new(vec![0., 0., 0., 0., span, span, span, span], 3, false)
                 .expect("clamped cubic knots"),
             [0.1, 0.9 * to, 0.3 * to, to].map(Vector1::new).to_vec(),
@@ -115,7 +115,7 @@ fn surfaces() -> Vec<(&'static str, Surface, Vec<UVmm>)> {
             .collect::<Vec<_>>()
     };
     let p = Point2::new;
-    let nurbs = golf_core::nurbs::NurbsSurface::new(
+    let nurbs = golf_core::nurbs::SplineSurface::new(
         KnotVector::bezier(2).expect("degree 2"),
         KnotVector::bezier(2).expect("degree 2"),
         (0..3)
@@ -165,7 +165,7 @@ fn surfaces() -> Vec<(&'static str, Surface, Vec<UVmm>)> {
     };
     let interpolated = {
         let path = NurbsCurve::new(
-            golf_core::nurbs::NurbsCurve::new(
+            golf_core::nurbs::Spline::new(
                 KnotVector::bezier(3).expect("degree 3"),
                 vec![
                     Point3::ZERO,
@@ -215,8 +215,8 @@ fn surfaces() -> Vec<(&'static str, Surface, Vec<UVmm>)> {
     )
     .expect("an outer offset");
     let raised = Offset::new(
-        Arc::new(Surface::Nurbs(Box::new(
-            golf_core::geometry::NurbsSurface::new(nurbs.clone()),
+        Arc::new(Surface::Nurbs(golf_core::geometry::NurbsSurface::new(
+            nurbs.clone(),
         ))),
         0.1,
         [UVmm::new(0.05, 0.05), UVmm::new(0.95, 0.95)],
@@ -282,7 +282,7 @@ fn surfaces() -> Vec<(&'static str, Surface, Vec<UVmm>)> {
         ),
         (
             "a rational patch",
-            Surface::Nurbs(Box::new(golf_core::geometry::NurbsSurface::new(nurbs))),
+            Surface::Nurbs(golf_core::geometry::NurbsSurface::new(nurbs)),
             grid([0.05, 0.95], [0.05, 0.95]),
         ),
         (
@@ -414,7 +414,7 @@ fn curves<V: golf_spaces::Coords>(lift: impl Fn(Point2) -> V) -> Vec<(&'static s
     let nurbs = |points: [Point2; 4]| {
         let net = points.map(&lift);
         NurbsCurve::new(
-            golf_core::nurbs::NurbsCurve::new(
+            golf_core::nurbs::Spline::new(
                 KnotVector::bezier(3).expect("degree 3"),
                 net.to_vec(),
                 Some(vec![1., 0.7, 1.3, 1.]),
@@ -500,7 +500,7 @@ fn curves<V: golf_spaces::Coords>(lift: impl Fn(Point2) -> V) -> Vec<(&'static s
             Curve::Mapped(
                 Mapped::new(
                     circle,
-                    golf_core::nurbs::NurbsCurve::new(
+                    golf_core::nurbs::Spline::new(
                         KnotVector::new(vec![0., 0., 0., 3., 3., 3.], 2, false)
                             .expect("clamped quadratic knots"),
                         [0., 3., 4.].map(Vector1::new).to_vec(),

@@ -614,9 +614,9 @@ fn curvature_needs_two_resolved_surface_directions() {
             Point3::X,
             Point3::new(2., slope, 0.),
         ];
-        let patch = golf_core::nurbs::NurbsSurface::new(knots.clone(), knots, net, None)
+        let patch = golf_core::nurbs::SplineSurface::new(knots.clone(), knots, net, None)
             .expect("bilinear patch");
-        let surface = Surface::Nurbs(Box::new(golf_core::geometry::NurbsSurface::new(patch)));
+        let surface = Surface::Nurbs(golf_core::geometry::NurbsSurface::new(patch));
         assert_eq!(
             golf_core::geometry::curvature(&surface, true, &domain, 0.),
             curvature
@@ -639,12 +639,12 @@ fn a_nurbs_faces_measures_agree_with_a_direct_integral_over_its_parameters() {
         golf_core::nurbs::KnotVector::new(vec![0., 0., 0., 0., end, end, end, end], 3, false)
             .expect("clamped cubic knots")
     };
-    let nurbs = golf_core::nurbs::NurbsSurface::new(knots(3.), knots(2.), net, None)
+    let nurbs = golf_core::nurbs::SplineSurface::new(knots(3.), knots(2.), net, None)
         .expect("one point per control point");
     let (standard, _) =
         golf_core::geometry::NurbsSurface::standardised(nurbs).expect("the surface has size");
-    let (lo, hi) = standard.nurbs().domain();
-    let surface = Surface::Nurbs(Box::new(standard));
+    let (lo, hi) = standard.spline().domain();
+    let surface = Surface::Nurbs(standard);
     let corners = [(lo.x, lo.y), (hi.x, lo.y), (hi.x, hi.y), (lo.x, hi.y)];
     let sides = (0..4)
         .map(|i| straight(corners[i], corners[(i + 1) % 4]))
@@ -879,12 +879,12 @@ fn closed_nurbs_cylinder() -> (Surface, golf_spaces::Point2, golf_spaces::Point2
             .expect("closed quadratic knots");
     let up =
         golf_core::nurbs::KnotVector::new(vec![0., 0., 1., 1.], 1, false).expect("linear knots");
-    let nurbs = golf_core::nurbs::NurbsSurface::new(around, up, net, Some(weights))
+    let nurbs = golf_core::nurbs::SplineSurface::new(around, up, net, Some(weights))
         .expect("one point and weight per control point");
     let (standard, _) =
         golf_core::geometry::NurbsSurface::standardised(nurbs).expect("the surface has size");
-    let (lo, hi) = standard.nurbs().domain();
-    (Surface::Nurbs(Box::new(standard)), lo, hi)
+    let (lo, hi) = standard.spline().domain();
+    (Surface::Nurbs(standard), lo, hi)
 }
 
 #[test]
@@ -922,10 +922,10 @@ fn a_face_across_the_end_of_a_closed_nurbs_cylinder_measures_to_its_closed_form(
 
 /// A map of one coordinate that runs straight from `values[0]` to `values[1]` until `kink`, and
 /// straight on to `values[2]` at 2.
-fn kinked(values: [f64; 3], kink: f64) -> golf_core::nurbs::NurbsCurve<golf_spaces::Vector1> {
+fn kinked(values: [f64; 3], kink: f64) -> golf_core::nurbs::Spline<golf_spaces::Vector1> {
     let knots = golf_core::nurbs::KnotVector::new(vec![0., 0., kink, 2., 2.], 1, false)
         .expect("clamped linear knots");
-    golf_core::nurbs::NurbsCurve::new(knots, values.map(golf_spaces::Vector1::new).to_vec(), None)
+    golf_core::nurbs::Spline::new(knots, values.map(golf_spaces::Vector1::new).to_vec(), None)
         .expect("one point per control point")
 }
 
@@ -1085,7 +1085,7 @@ fn a_face_s_box_holds_a_wave_that_peaks_between_samples() {
 fn a_face_s_box_holds_a_narrow_tab_between_close_knots() {
     // A face 100 long and 0.1 high whose top edge, run from right to left, has a tab up to y = 1
     // a thousandth wide, between knots a thousandth of its parameter apart.
-    let tab = golf_core::nurbs::NurbsCurve::new(
+    let tab = golf_core::nurbs::Spline::new(
         golf_core::nurbs::KnotVector::new(vec![0., 0., 49.999, 49.9995, 50., 100., 100.], 1, false)
             .expect("degree one knots"),
         vec![
@@ -1197,8 +1197,7 @@ fn a_coarse_measure_is_within_its_estimated_errors_of_a_fine_one() {
         .collect::<Vec<_>>();
     let knots =
         golf_core::nurbs::KnotVector::quasi_uniform(3, points.len()).expect("enough points");
-    let nurbs =
-        golf_core::nurbs::NurbsCurve::new(knots, points, None).expect("a point per knot span");
+    let nurbs = golf_core::nurbs::Spline::new(knots, points, None).expect("a point per knot span");
     let (curve, isometry) =
         golf_core::geometry::NurbsCurve::standardised(nurbs).expect("the curve has length");
     let top = golf_core::geometry::Pcurve::new(
@@ -1242,7 +1241,7 @@ fn a_face_on_a_revolution_of_a_cubic_profile_is_measured_between_the_profile_s_k
     const RULE_POINTS: usize = 15;
     let knots = [0., 0., 0., 0., 0.3, 1., 1.1, 2.5, 4., 4., 4., 4.];
     let heights = [0., 0.2, 0.3, 1.4, 1.5, 3.8, 5.1, 6.];
-    let profile = golf_core::nurbs::NurbsCurve::new(
+    let profile = golf_core::nurbs::Spline::new(
         golf_core::nurbs::KnotVector::new(knots.to_vec(), 3, false).expect("clamped cubic knots"),
         heights
             .map(|z| golf_spaces::Vector2::new(PROFILE_RADIUS, z))
@@ -1369,9 +1368,9 @@ fn flat_sheet() -> Surface {
     let points = (0..=16)
         .flat_map(|i| (0..=8).map(move |j| Point3::new(i as f64 / 2., j as f64 / 2., 0.)))
         .collect();
-    let nurbs = golf_core::nurbs::NurbsSurface::new(knots(8), knots(4), points, None)
+    let nurbs = golf_core::nurbs::SplineSurface::new(knots(8), knots(4), points, None)
         .expect("a 17 by 9 net for the knots");
-    Surface::Nurbs(Box::new(golf_core::geometry::NurbsSurface::new(nurbs)))
+    Surface::Nurbs(golf_core::geometry::NurbsSurface::new(nurbs))
 }
 
 #[test]
@@ -1649,8 +1648,8 @@ fn a_covertex_beside_a_pcurve_along_a_limit_of_the_surface_is_on_that_limit() {
         .map(|(x, y)| Point3::new(x, y, 0.))
         .to_vec();
     let patch =
-        golf_core::nurbs::NurbsSurface::new(knots(), knots(), net, None).expect("a valid net");
-    let surface = Surface::Nurbs(Box::new(golf_core::geometry::NurbsSurface::new(patch)));
+        golf_core::nurbs::SplineSurface::new(knots(), knots(), net, None).expect("a valid net");
+    let surface = Surface::Nurbs(golf_core::geometry::NurbsSurface::new(patch));
     let corner = |x: f64, y: f64| golf_spaces::Point2::new(x, y);
     let line = |a, b| {
         let (line, isometry) =
@@ -1841,7 +1840,7 @@ fn a_pcurve_over_part_of_its_curve_meets_its_covertices_over_that_part() {
 fn a_mapped_pcurve_moved_onto_its_covertices_keeps_its_shape_and_map() {
     const TOLERANCE: f64 = 1e-3;
     // The upper arc at a rate of its own.
-    let map = golf_core::nurbs::NurbsCurve::new(
+    let map = golf_core::nurbs::Spline::new(
         golf_core::nurbs::KnotVector::new(vec![0., 0., 0., 2. * PI, 2. * PI, 2. * PI], 2, false)
             .expect("clamped quadratic knots"),
         [0., 1.2 * PI, 2. * PI]
@@ -2224,12 +2223,12 @@ fn a_face_bends_against_its_outward_normal_as_its_surface_does_there() {
     let knots = golf_core::nurbs::KnotVector::new(vec![0., 0., 0., 1., 1., 1.], 2, false)
         .expect("clamped quadratic knots");
     let (patch, _) = golf_core::geometry::NurbsSurface::standardised(
-        golf_core::nurbs::NurbsSurface::new(knots.clone(), knots, net, None)
+        golf_core::nurbs::SplineSurface::new(knots.clone(), knots, net, None)
             .expect("one point per control point"),
     )
     .expect("the surface has size");
-    let (lo, hi) = patch.nurbs().domain();
-    let saddle = Surface::Nurbs(Box::new(patch));
+    let (lo, hi) = patch.spline().domain();
+    let saddle = Surface::Nurbs(patch);
     let saddle_part = rectangle_on(&saddle, (lo.x, lo.y), (hi.x, hi.y));
     let (half, _) = half_disc(
         [Point3::new(2., 0., 0.), Point3::new(-2., 0., 0.)],
@@ -2297,12 +2296,12 @@ fn a_face_bends_against_its_outward_normal_as_its_surface_does_there() {
     let straight_v = golf_core::nurbs::KnotVector::new(vec![0., 0., 1., 1.], 1, false)
         .expect("clamped linear knots");
     let (wave, _) = golf_core::geometry::NurbsSurface::standardised(
-        golf_core::nurbs::NurbsSurface::new(cubic, straight_v, net, None)
+        golf_core::nurbs::SplineSurface::new(cubic, straight_v, net, None)
             .expect("one point per control point"),
     )
     .expect("the surface has size");
-    let (lo, hi) = wave.nurbs().domain();
-    let wave = Surface::Nurbs(Box::new(wave));
+    let (lo, hi) = wave.spline().domain();
+    let wave = Surface::Nurbs(wave);
     let wave_part = rectangle_on(&wave, (lo.x, lo.y), (hi.x, hi.y));
     assert_eq!(
         golf_core::geometry::curvature(&wave, true, &wave_part, tolerance),
@@ -2555,12 +2554,12 @@ fn a_nurbs_face_s_extent_reaches_a_maximum_on_a_crease() {
     let bump = golf_core::nurbs::KnotVector::new(vec![0., 0., 0., 1., 1., 1.], 2, false)
         .expect("clamped quadratic knots");
     let (standard, back) = golf_core::geometry::NurbsSurface::standardised(
-        golf_core::nurbs::NurbsSurface::new(tent, bump, net, None)
+        golf_core::nurbs::SplineSurface::new(tent, bump, net, None)
             .expect("one point per control point"),
     )
     .expect("the surface has size");
-    let (lo, hi) = standard.nurbs().domain();
-    let surface = Surface::Nurbs(Box::new(standard));
+    let (lo, hi) = standard.spline().domain();
+    let surface = Surface::Nurbs(standard);
     // The parameters at `(x, y)`.
     let uv = |(x, y): (f64, f64)| (lo.x + (hi.x - lo.x) * x / 2., lo.y + (hi.y - lo.y) * y / 2.);
     let square = [(0.2, 0.2), (1.8, 0.2), (1.8, 1.8), (0.2, 1.8)];
@@ -2736,7 +2735,7 @@ fn a_face_bounded_by_nurbs_pcurves_has_the_extent_of_its_closed_form() {
                 .into_iter()
                 .map(|(u, v)| golf_spaces::Vector2::new(u, v))
                 .collect();
-            let curve = golf_core::nurbs::NurbsCurve::new(
+            let curve = golf_core::nurbs::Spline::new(
                 golf_core::nurbs::KnotVector::new(knots, degree, false).expect("clamped knots"),
                 points,
                 weights,
@@ -2824,9 +2823,9 @@ fn a_flat_nurbs_face_s_extent_across_it_is_its_height() {
         golf_core::nurbs::KnotVector::new(vec![0., 0., 0., 1., 1., 1.], 2, false)
             .expect("clamped quadratic knots")
     };
-    let nurbs = golf_core::nurbs::NurbsSurface::new(knots(), knots(), net, None)
+    let nurbs = golf_core::nurbs::SplineSurface::new(knots(), knots(), net, None)
         .expect("one point per control point");
-    let surface = Surface::Nurbs(Box::new(golf_core::geometry::NurbsSurface::new(nurbs)));
+    let surface = Surface::Nurbs(golf_core::geometry::NurbsSurface::new(nurbs));
     let ring = |corners: [(f64, f64); 4]| {
         (0..4)
             .map(|i| straight(corners[i], corners[(i + 1) % 4]))
@@ -2863,9 +2862,9 @@ fn a_face_s_extent_reaches_a_stationary_point_on_a_side_of_its_parameter_box() {
         .expect("clamped linear knots");
     let bump = golf_core::nurbs::KnotVector::new(vec![0., 0., 0., 1., 1., 1.], 2, false)
         .expect("clamped quadratic knots");
-    let nurbs = golf_core::nurbs::NurbsSurface::new(straight_u, bump, net, None)
+    let nurbs = golf_core::nurbs::SplineSurface::new(straight_u, bump, net, None)
         .expect("one point per control point");
-    let surface = Surface::Nurbs(Box::new(golf_core::geometry::NurbsSurface::new(nurbs)));
+    let surface = Surface::Nurbs(golf_core::geometry::NurbsSurface::new(nurbs));
     let domain = rectangle_on(&surface, (0.05, 0.05), (0.6, 0.6));
     let d = Vector3::new(0.05, 0., 1.).normalize();
     let (_, hi) = golf_core::geometry::extent_along(
@@ -2900,9 +2899,9 @@ fn a_face_whose_extent_search_is_crowded_has_a_box_round_all_its_points() {
             Point3::new(i as f64 / 2., j as f64 / 2., height)
         })
         .collect();
-    let nurbs = golf_core::nurbs::NurbsSurface::new(knots(), knots(), net, None)
+    let nurbs = golf_core::nurbs::SplineSurface::new(knots(), knots(), net, None)
         .expect("one point per control point");
-    let surface = Surface::Nurbs(Box::new(golf_core::geometry::NurbsSurface::new(nurbs)));
+    let surface = Surface::Nurbs(golf_core::geometry::NurbsSurface::new(nurbs));
     let (lo, hi) = (0.05, 0.95);
     let searched = surface.stationary(
         golf_core::geometry::Objective::Along(Vector3::Z),

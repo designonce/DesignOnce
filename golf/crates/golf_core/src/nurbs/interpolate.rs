@@ -7,11 +7,11 @@ use golf_spaces::rounding::Place;
 use itertools::Itertools;
 use nalgebra::DMatrix;
 
+use crate::error::GeometryError;
 use crate::nurbs::CurveEnd;
 use crate::nurbs::KnotVector;
 use crate::nurbs::MAX_DEGREE;
-use crate::nurbs::NurbsCurve;
-use crate::nurbs::NurbsError;
+use crate::nurbs::Spline;
 
 /// The smallest admitted singular value relative to the largest.
 const CONDITION_FLOOR: f64 = 1e-12;
@@ -20,13 +20,13 @@ const SVD_EPSILON: f64 = 5. * f64::EPSILON;
 /// The decomposition's iteration limit.
 const MAX_SVD_STEPS: usize = 1000;
 
-impl<V: Coords> NurbsCurve<V> {
+impl<V: Coords> Spline<V> {
     /// A curve of `degree` through each of `points` at its parameter, the parameters strictly
     /// increasing, with the derivative at either end where one is given. An end derivative is with
     /// respect to the given parameters, not a unit tangent.
     ///
     /// The curve is checked against each point to the rounding of the solved control points and the
-    /// points, [`NurbsError::InterpolationResidual`] where it misses one by more. That is not a
+    /// points, [`GeometryError::InterpolationResidual`] where it misses one by more. That is not a
     /// caller's accuracy: where the solve is poorly conditioned the control points are large, and
     /// so is the miss allowed. A caller that needs the curve within a distance of its points checks
     /// that itself, as `golf_modelling_api`'s `SplineBuilder` does.
@@ -35,16 +35,16 @@ impl<V: Coords> NurbsCurve<V> {
         points: &[V],
         degree: usize,
         end_derivatives: [Option<V>; 2],
-    ) -> Result<Self, NurbsError> {
+    ) -> Result<Self, GeometryError> {
         check_interpolation(parameters, points, end_derivatives)?;
         if degree == 0 || degree > MAX_DEGREE {
-            return Err(NurbsError::Degree { degree });
+            return Err(GeometryError::Degree { degree });
         }
         let start = parameters[0];
         let end = parameters[parameters.len() - 1];
         let width = end - start;
         if !width.is_finite() {
-            return Err(NurbsError::InvalidDomain {
+            return Err(GeometryError::InvalidDomain {
                 min: start,
                 max: end,
             });
@@ -57,7 +57,7 @@ impl<V: Coords> NurbsCurve<V> {
             .collect::<Vec<_>>();
         let count = sites.len();
         if count <= degree {
-            return Err(NurbsError::ControlPointCount {
+            return Err(GeometryError::ControlPointCount {
                 expected: degree + 1,
                 got: count,
             });
@@ -90,7 +90,7 @@ impl<V: Coords> NurbsCurve<V> {
     /// each point and derivative.
     ///
     /// The curve is checked against each point to the rounding of the solved control points and the
-    /// points, [`NurbsError::InterpolationResidual`] where it misses one by more. That is not a
+    /// points, [`GeometryError::InterpolationResidual`] where it misses one by more. That is not a
     /// caller's accuracy: where the solve is poorly conditioned the control points are large, and
     /// so is the miss allowed. A caller that needs the curve within a distance of its points checks
     /// that itself, as `golf_modelling_api`'s `SplineBuilder` does.
@@ -99,19 +99,19 @@ impl<V: Coords> NurbsCurve<V> {
         parameters: &[f64],
         points: &[V],
         end_derivatives: [Option<V>; 2],
-    ) -> Result<Self, NurbsError> {
+    ) -> Result<Self, GeometryError> {
         check_interpolation(parameters, points, end_derivatives)?;
         if knots.is_closed() || !knots.clamped_at(false) {
-            return Err(NurbsError::NotClamped {
+            return Err(GeometryError::NotClamped {
                 end: CurveEnd::Start,
             });
         }
         if !knots.clamped_at(true) {
-            return Err(NurbsError::NotClamped { end: CurveEnd::End });
+            return Err(GeometryError::NotClamped { end: CurveEnd::End });
         }
         let expected = points.len() + end_derivatives.iter().flatten().count();
         if knots.control_point_count() != expected {
-            return Err(NurbsError::ControlPointCount {
+            return Err(GeometryError::ControlPointCount {
                 expected,
                 got: knots.control_point_count(),
             });
@@ -123,11 +123,11 @@ impl<V: Coords> NurbsCurve<V> {
                 Some(Place::Start) => Ok(min),
                 Some(Place::End) => Ok(max),
                 Some(Place::Inside) => Ok(t),
-                _ => Err(NurbsError::ParameterOutsideDomain { t }),
+                _ => Err(GeometryError::ParameterOutsideDomain { t }),
             })
             .collect::<Result<Vec<_>, _>>()?;
         if let Some(index) = parameters.iter().tuple_windows().position(|(a, b)| b <= a) {
-            return Err(NurbsError::InterpolationParameter { index: index + 1 });
+            return Err(GeometryError::InterpolationParameter { index: index + 1 });
         }
         let unit = knots.reparameterized(0., 1.)?;
         solve(
@@ -146,25 +146,25 @@ fn check_interpolation<V: Coords>(
     parameters: &[f64],
     points: &[V],
     end_derivatives: [Option<V>; 2],
-) -> Result<(), NurbsError> {
+) -> Result<(), GeometryError> {
     if points.len() < 2 || parameters.len() != points.len() {
-        return Err(NurbsError::InterpolationCount);
+        return Err(GeometryError::InterpolationCount);
     }
     if let Some(index) = parameters
         .iter()
         .enumerate()
         .position(|(i, t)| !t.is_finite() || (i > 0 && *t <= parameters[i - 1]))
     {
-        return Err(NurbsError::InterpolationParameter { index });
+        return Err(GeometryError::InterpolationParameter { index });
     }
     if let Some(index) = points.iter().position(|p| !p.is_finite()) {
-        return Err(NurbsError::ControlPointNotFinite { index });
+        return Err(GeometryError::ControlPointNotFinite { index });
     }
     if let Some(end) = end_derivatives
         .iter()
         .position(|d| d.is_some_and(|d| !d.is_finite()))
     {
-        return Err(NurbsError::InterpolationDerivative { end });
+        return Err(GeometryError::InterpolationDerivative { end });
     }
     Ok(())
 }
@@ -178,7 +178,7 @@ fn solve<V: Coords>(
     parameters: &[f64],
     points: &[V],
     end_derivatives: [Option<V>; 2],
-) -> Result<NurbsCurve<V>, NurbsError> {
+) -> Result<Spline<V>, GeometryError> {
     let degree = unit.degree();
     let count = unit.control_point_count();
     let normalized = parameters
@@ -208,24 +208,26 @@ fn solve<V: Coords>(
     }
     let targets = DMatrix::from_fn(count, V::DIM, |i, j| constraints[i].2[j]);
     if !targets.iter().chain(design.iter()).all(|x| x.is_finite()) {
-        return Err(NurbsError::InterpolationCondition);
+        return Err(GeometryError::InterpolationCondition);
     }
     let singular = design
         .clone()
         .try_svd(false, false, SVD_EPSILON, MAX_SVD_STEPS)
-        .ok_or(NurbsError::InterpolationCondition)?
+        .ok_or(GeometryError::InterpolationCondition)?
         .singular_values;
     if singular.min() <= CONDITION_FLOOR * singular.max() {
-        return Err(NurbsError::InterpolationCondition);
+        return Err(GeometryError::InterpolationCondition);
     }
     let lu = design.clone().lu();
     let first = lu
         .solve(&targets)
-        .ok_or(NurbsError::InterpolationCondition)?;
+        .ok_or(GeometryError::InterpolationCondition)?;
     // One step of refinement takes out what rounding in the first solve left.
     let left = &targets - &design * &first;
-    let solved = first + lu.solve(&left).ok_or(NurbsError::InterpolationCondition)?;
-    let curve = NurbsCurve::new(
+    let solved = first
+        + lu.solve(&left)
+            .ok_or(GeometryError::InterpolationCondition)?;
+    let curve = Spline::new(
         unit.clone(),
         (0..count).map(|i| V::from_fn(|j| solved[(i, j)])).collect(),
         None,
@@ -238,13 +240,13 @@ fn solve<V: Coords>(
         let actual = curve.derivatives::<2>(t)[order];
         let residual = (actual - target).length();
         if !residual.is_finite() || residual > allowance {
-            return Err(NurbsError::InterpolationResidual {
+            return Err(GeometryError::InterpolationResidual {
                 residual,
                 allowance,
             });
         }
     }
-    let restored = NurbsCurve::new(
+    let restored = Spline::new(
         knots,
         curve.control_points().map(|p| p + points[0]).collect(),
         None,
@@ -253,7 +255,7 @@ fn solve<V: Coords>(
     for (i, &t) in parameters.iter().enumerate() {
         let residual = (restored.point(t) - points[i]).length();
         if !residual.is_finite() || residual > allowance {
-            return Err(NurbsError::InterpolationResidual {
+            return Err(GeometryError::InterpolationResidual {
                 residual,
                 allowance,
             });
@@ -264,7 +266,7 @@ fn solve<V: Coords>(
             let t = parameters[end * (parameters.len() - 1)];
             let residual = ((restored.derivatives::<2>(t)[1] - target) * width).length();
             if !residual.is_finite() || residual > allowance {
-                return Err(NurbsError::InterpolationResidual {
+                return Err(GeometryError::InterpolationResidual {
                     residual,
                     allowance,
                 });

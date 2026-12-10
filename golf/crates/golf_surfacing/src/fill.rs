@@ -7,8 +7,8 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 use golf_core::nurbs::Homogeneous;
 use golf_core::nurbs::KnotVector;
 use golf_core::nurbs::NormalSign;
-use golf_core::nurbs::NurbsCurve;
-use golf_core::nurbs::NurbsSurface;
+use golf_core::nurbs::Spline;
+use golf_core::nurbs::SplineSurface;
 use golf_core::nurbs::bezier_split;
 use golf_spaces::Point2;
 use golf_spaces::Vector1;
@@ -25,7 +25,7 @@ type H = Homogeneous<Vector3>;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Fill {
     /// The surface.
-    pub surface: NurbsSurface,
+    pub surface: SplineSurface,
     /// Which way the surface's normal points along the direction the loop turns about.
     pub sign: NormalSign,
     /// Where each curve runs along the surface's sides.
@@ -43,7 +43,7 @@ pub struct Side {
     /// Where the curve's end is, in the surface's parameters.
     pub to: Point2,
     /// The share of the way from `from` to `to` at each share of the curve's parameters.
-    pub map: NurbsCurve<Vector1>,
+    pub map: Spline<Vector1>,
 }
 
 /// The surface across `curves`, a closed loop of curves each starting where the one before ends
@@ -59,7 +59,7 @@ pub struct Side {
 /// [`Unsupported`](crate::SurfacingError::Unsupported) ([`Fill::sign`] gives
 /// the sign), as is a Coons patch with a weight that is not positive.
 pub fn fill(
-    curves: &[NurbsCurve<Vector3>],
+    curves: &[Spline<Vector3>],
     joints: &[usize],
     normal: Vector3,
 ) -> Result<Fill, SurfacingError> {
@@ -219,7 +219,7 @@ impl Origin {
 
 impl Pieces {
     /// Curve `index`, `curve`, over parameters from 0 to 1.
-    fn of(index: usize, curve: &NurbsCurve<Vector3>) -> Result<Self, SurfacingError> {
+    fn of(index: usize, curve: &Spline<Vector3>) -> Result<Self, SurfacingError> {
         let curve = curve.clamped()?.reparameterized(0., 1.)?;
         let found = curve.bezier_segments();
         let breaks = std::iter::once(0.)
@@ -292,7 +292,7 @@ impl Pieces {
                     .map(|p| Vector1::new((p.1 - start) / (end - start)))
                     .collect();
                 let weights = points.iter().map(|p| p.2).collect();
-                Ok(NurbsCurve::new(knots, values, Some(weights))?)
+                Ok(Spline::new(knots, values, Some(weights))?)
             });
         Some(map.map(|map| Side {
             from: at(start),
@@ -483,7 +483,7 @@ fn compatible(a: &Pieces, b: &Pieces) -> (Pieces, Pieces) {
 
 /// The ruled surface from `a` at `v = 0` to `b` at `v = 1`, which start and end at the same points,
 /// and the two as it runs them.
-fn ruled(a: &Pieces, b: &Pieces) -> Result<(NurbsSurface, [Pieces; 2]), SurfacingError> {
+fn ruled(a: &Pieces, b: &Pieces) -> Result<(SplineSurface, [Pieces; 2]), SurfacingError> {
     let (a, b) = compatible(a, b);
     let (u, low) = a.net()?;
     let (_, high) = b.net()?;
@@ -493,7 +493,7 @@ fn ruled(a: &Pieces, b: &Pieces) -> Result<(NurbsSurface, [Pieces; 2]), Surfacin
         .flat_map(|(l, h)| [l, h])
         .collect();
     Ok((
-        NurbsSurface::from_homogeneous(u, KnotVector::bezier(1)?, net)?,
+        SplineSurface::from_homogeneous(u, KnotVector::bezier(1)?, net)?,
         [a, b],
     ))
 }
@@ -505,7 +505,7 @@ fn ruled(a: &Pieces, b: &Pieces) -> Result<(NurbsSurface, [Pieces; 2]), Surfacin
 /// the sides as it runs them, in that order.
 fn coons(
     [bottom, right, top, left]: [Pieces; 4],
-) -> Result<(NurbsSurface, [Pieces; 4]), SurfacingError> {
+) -> Result<(SplineSurface, [Pieces; 4]), SurfacingError> {
     let (bottom, top) = compatible(&bottom, &top);
     let (left, right) = compatible(&left, &right);
     let used = [bottom.clone(), right.clone(), top.clone(), left.clone()];
@@ -539,7 +539,7 @@ fn coons(
     if net.iter().any(|h| h.weight <= 0.) {
         return Err(SurfacingError::Unsupported(UnsupportedInput::CoonsWeights));
     }
-    Ok((NurbsSurface::from_homogeneous(u, v, net)?, used))
+    Ok((SplineSurface::from_homogeneous(u, v, net)?, used))
 }
 
 /// The Greville abscissae: where each control point stands in the parameters, which a linear

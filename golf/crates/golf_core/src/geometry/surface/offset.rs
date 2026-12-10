@@ -11,8 +11,6 @@ use golf_spaces::rounding;
 use super::Surface;
 use super::SurfaceBounds;
 use super::cells::CellSurface;
-use super::hierarchy::KeptSurfaceHierarchy;
-use super::hierarchy::LeafData;
 use super::hierarchy::OFFSET_LIMITS;
 use super::hierarchy::SurfaceHierarchy;
 use super::hierarchy::bounded_leaf;
@@ -22,6 +20,9 @@ use crate::geometry::Depth;
 use crate::geometry::GeometryError;
 use crate::geometry::ProjectError;
 use crate::geometry::UVmm;
+use crate::geometry::kept_hierarchy::KeptHierarchy;
+use crate::nurbs::LeafData;
+use crate::nurbs::stationary::clipped;
 
 /// Rounding allowed in the bounds and in proving a patch regular, relative to them.
 pub(super) const ROUNDING: f64 = 256. * f64::EPSILON;
@@ -115,7 +116,7 @@ pub struct Offset {
     breaks: [Vec<f64>; 2],
     /// The base's period along each parameter the rectangle spans one of.
     periods: [Option<f64>; 2],
-    hierarchy: KeptSurfaceHierarchy,
+    hierarchy: KeptHierarchy<SurfaceHierarchy>,
 }
 
 impl Offset {
@@ -145,7 +146,7 @@ impl Offset {
             }
             _ => return Err(GeometryError::UnsupportedOffset),
         };
-        let nurbs = nurbs.nurbs();
+        let nurbs = nurbs.spline();
         let [mut lo, mut hi] = range;
         let mut breaks = [Vec::new(), Vec::new()];
         let axes = [nurbs.u_knots(), nurbs.v_knots()];
@@ -166,19 +167,7 @@ impl Offset {
             .bezier_patches()
             .into_iter()
             .filter(|p| p.u.0 < hi.u() && lo.u() < p.u.1 && p.v.0 < hi.v() && lo.v() < p.v.1)
-            .map(|mut p| {
-                for axis in 0..2 {
-                    if [p.u, p.v][axis].0 < lo.0[axis] {
-                        let [_, right] = p.split(axis, lo.0[axis])?;
-                        p = right;
-                    }
-                    if [p.u, p.v][axis].1 > hi.0[axis] {
-                        let [left, _] = p.split(axis, hi.0[axis])?;
-                        p = left;
-                    }
-                }
-                Some(p)
-            })
+            .map(|p| clipped(p, lo.0, hi.0))
             .collect::<Option<Vec<_>>>()
             .ok_or(GeometryError::OffsetRegularity)?;
         if pending.is_empty() || pending.len() > options.max_patches {
@@ -252,7 +241,7 @@ impl Offset {
             patches: patches.into(),
             breaks,
             periods: [None; 2],
-            hierarchy: KeptSurfaceHierarchy::default(),
+            hierarchy: KeptHierarchy::default(),
         })
     }
 
@@ -368,7 +357,7 @@ impl Offset {
             patches: patches.into(),
             breaks,
             periods,
-            hierarchy: KeptSurfaceHierarchy::default(),
+            hierarchy: KeptHierarchy::default(),
         })
     }
 
@@ -450,7 +439,7 @@ impl Offset {
             patches: vec![patch].into(),
             breaks: [Vec::new(), Vec::new()],
             periods: [None; 2],
-            hierarchy: KeptSurfaceHierarchy::default(),
+            hierarchy: KeptHierarchy::default(),
         })
     }
 
@@ -542,7 +531,7 @@ impl Offset {
         uv: UVmm,
     ) -> Option<[[Vector3; COUNT]; COUNT]> {
         let at = match self.base.as_ref() {
-            Surface::Nurbs(base) => base.nurbs().derivatives_from_left::<BASE>(
+            Surface::Nurbs(base) => base.spline().derivatives_from_left::<BASE>(
                 uv.0,
                 [uv.u() == self.range[1].u(), uv.v() == self.range[1].v()],
             ),
@@ -1068,7 +1057,7 @@ mod tests {
 
     #[test]
     fn an_offset_snaps_to_one_knot_and_keeps_a_nonempty_domain() {
-        let net = crate::nurbs::NurbsSurface::new(
+        let net = crate::nurbs::SplineSurface::new(
             crate::nurbs::KnotVector::new(vec![0., 0., 1., 2. - 1e-12, 2., 2.], 1, false)
                 .expect("three linear spans"),
             crate::nurbs::KnotVector::bezier(1).expect("linear knots"),
@@ -1124,7 +1113,7 @@ mod tests {
         let points = (0..4)
             .flat_map(|i| ys.iter().map(move |&y| Point3::new(i as f64 / 3., y, 0.)))
             .collect();
-        let net = crate::nurbs::NurbsSurface::new(u, v, points, None).expect("a flat net");
+        let net = crate::nurbs::SplineSurface::new(u, v, points, None).expect("a flat net");
         let offset = Offset::new(
             Arc::new(Surface::from(crate::geometry::NurbsSurface::new(net))),
             0.1,
@@ -1139,7 +1128,7 @@ mod tests {
         let offset = |width, distance| {
             let origin = Point3::splat(1e12);
             let knots = crate::nurbs::KnotVector::bezier(1).expect("linear knots");
-            let net = crate::nurbs::NurbsSurface::new(
+            let net = crate::nurbs::SplineSurface::new(
                 knots.clone(),
                 knots,
                 [Point3::ZERO, Point3::Y, Point3::X, Point3::X + Point3::Y]

@@ -96,7 +96,7 @@ impl WireCurve {
                 circle.radius() * circle.arc() + centre.perp_dot(at(to) - at(from))
             }
             Curve::Nurbs(nurbs) => {
-                let curve = nurbs.nurbs();
+                let curve = nurbs.spline();
                 let rule = rule(match curve.is_rational() {
                     true => ESTIMATE_POINTS,
                     false => curve.degree(),

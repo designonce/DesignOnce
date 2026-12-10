@@ -22,7 +22,7 @@ impl NurbsSurface {
     /// centre of the first circle. `None` where an iso curve is not such a circle, or all are
     /// points.
     pub fn iso_circle_axis(&self, fixed: usize, tolerance: f64) -> Option<Axis> {
-        let nurbs = self.nurbs();
+        let nurbs = self.spline();
         let knots = match fixed {
             0 => nurbs.u_knots(),
             _ => nurbs.v_knots(),
@@ -65,10 +65,7 @@ impl NurbsSurface {
 
 /// The centre, the normal of the plane and the radius of the circle `iso` is within `tolerance`;
 /// `None` where it is not one.
-fn circle(
-    iso: crate::nurbs::NurbsCurve<Vector3>,
-    tolerance: f64,
-) -> Option<(Point3, Vector3, f64)> {
+fn circle(iso: crate::nurbs::Spline<Vector3>, tolerance: f64) -> Option<(Point3, Vector3, f64)> {
     match Curve::<Vector3>::recognised(iso, tolerance).ok()? {
         (Curve::Circle(c), isometry, _) => Some((
             isometry.transform_point(Point3::ZERO),

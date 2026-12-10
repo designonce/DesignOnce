@@ -2267,8 +2267,8 @@ struct Pipe {
     contacts: [between::Contact; 2],
     /// Each contact's pcurve on its face, sharing its curve's `u`, where one is known.
     pcurves: [Option<Pcurve>; 2],
-    /// The path a pipe is swept along, from its start, in its own frame, and the frame.
-    path: Option<(golf_core::nurbs::NurbsCurve<Vector3>, Rigid<Isometry3>)>,
+    /// The path a pipe is swept along, from its start.
+    path: Option<Placed<NurbsCurve>>,
     /// How far each contact's curve may be from the pipe and from its face.
     error: f64,
 }
@@ -3368,13 +3368,12 @@ impl Edge {
         let (path_point, path_way, share) = match shape {
             Shape::Pipes(pipes) => {
                 let pipe = &pipes[0];
-                let (path, placement) = pipe.path.as_ref().ok_or(UNBOUNDED)?;
-                let path = Curve::Nurbs(NurbsCurve::new(path.clone())?);
-                let local = placement.inverse_transform_point(centre);
-                let v = path.project(&local, Some(Umm(u - pipe.from)))?;
+                let path = pipe.path.as_ref().ok_or(UNBOUNDED)?;
+                let local = path.isometry.inverse_transform_point(centre);
+                let v = path.geometry.project(&local, Some(Umm(u - pipe.from)), 0.);
                 (
-                    *placement * path.point(v),
-                    placement.rotation() * path.tangent(v),
+                    path.isometry * path.geometry.point(v),
+                    path.isometry.rotation() * path.geometry.tangent(v),
                     self.tolerance * between::FIT_SHARE,
                 )
             }
@@ -3452,12 +3451,13 @@ impl Edge {
         }
         let normal = placed.isometry.rotation() * Vector3::Z;
         let origin = placed.isometry * Point3::ZERO;
-        let (path, placement) = pipe.path.as_ref().ok_or(UNBOUNDED)?;
-        let path = Curve::Nurbs(NurbsCurve::new(path.clone())?);
-        let middle = placement.inverse_transform_point((points[0] + points[1]) / 2.);
-        let v = path.project(&middle, None)?;
-        let centre = *placement * path.point(v);
-        let tangent = (placement.rotation() * path.tangent(v)).normalize_or_zero();
+        let path = pipe.path.as_ref().ok_or(UNBOUNDED)?;
+        let middle = path
+            .isometry
+            .inverse_transform_point((points[0] + points[1]) / 2.);
+        let v = path.geometry.project(&middle, None, 0.);
+        let centre = path.isometry * path.geometry.point(v);
+        let tangent = (path.isometry.rotation() * path.geometry.tangent(v)).normalize_or_zero();
         let square = normal.cross(tangent).length() <= self.tolerance / self.radius
             && (centre - origin).dot(normal).abs() <= self.tolerance;
         if !square {
@@ -3569,11 +3569,11 @@ impl Edge {
         let Curve::Nurbs(nurbs) = curve.as_geometry() else {
             return Err(UNBOUNDED);
         };
-        if nurbs.nurbs().is_rational() {
+        if nurbs.spline().is_rational() {
             return Err(UNBOUNDED);
         }
         nurbs
-            .nurbs()
+            .spline()
             .bezier_segments()
             .iter()
             .try_fold(0_f64, |most, piece| {
@@ -3689,14 +3689,15 @@ impl Edge {
         let r = self.radius;
         let share = self.tolerance * between::FIT_SHARE;
         let length = to - from;
-        let (nurbs, path) = centre_path(spine, [from, to], share)?;
+        let path = centre_path(spine, [from, to], share)?;
         let bisector = self.bisector(spine, from)?;
         let options = FrameOptions {
             profile_radius: r,
             tolerance: share,
             ..FrameOptions::default()
         };
-        let frame = golf_surfacing::rotation_minimizing_frame(path.clone(), -bisector, &options)?;
+        let along = Placed::new(Curve::Nurbs((*path.geometry).clone()), path.isometry);
+        let frame = golf_surfacing::rotation_minimizing_frame(along, -bisector, &options)?;
         let profile = Pcurve::new(Curve::Circle(Circle::new(r, TAU * r)?), Rigid::IDENTITY);
         let sweep =
             Sweep::new(profile, Arc::new(frame), [Umm(0.), Umm(length)]).map_err(|e| match e {
@@ -3706,7 +3707,7 @@ impl Edge {
                 e => e.into(),
             })?;
         let surface = Arc::new(Placed::new(Surface::from(sweep), Rigid::IDENTITY));
-        let fitted = fit_contacts(spine, (&nurbs, &path), [from, to], Some(r), self.tolerance)?;
+        let fitted = fit_contacts(spine, &path, [from, to], Some(r), self.tolerance)?;
         let margin = TAU * r * SEAM_MARGIN;
         let error = fitted.error;
         Ok(Pipe {
@@ -3720,7 +3721,7 @@ impl Edge {
                 error,
             }),
             pcurves: fitted.pcurves.map(Some),
-            path: Some((nurbs, path.isometry)),
+            path: Some(path),
             error,
         })
     }
@@ -3855,10 +3856,9 @@ impl Edge {
                 SurfaceBound::implicit(&made.borrowed())?.ok_or(UNBOUNDED)?
             }
             (Shape::Pipes(pipes), Section::Circle) => {
-                let (path, placement) = pipes[0].path.as_ref().ok_or(UNBOUNDED)?;
+                let path = pipes[0].path.as_ref().ok_or(UNBOUNDED)?;
                 SurfaceBound::Pipe {
                     path,
-                    placement: *placement,
                     radius: self.radius,
                 }
             }
@@ -3881,7 +3881,7 @@ impl Edge {
                 let Curve::Nurbs(nurbs) = curve.as_geometry() else {
                     return Err(UNBOUNDED);
                 };
-                let (low, high) = nurbs.nurbs().domain();
+                let (low, high) = nurbs.spline().domain();
                 let surface = made.borrowed();
                 let foot = |u: Umm| -> Result<golf_spaces::Point2, OpError> {
                     let p = curve.isometry * curve.geometry.point(u);
@@ -4046,7 +4046,7 @@ impl Edge {
 }
 
 /// The path of the ball's centre along `spine` from `from` to `to` of its `u`, its own `u` the
-/// spine's less `from`: a polynomial spline, in its own frame, and the curve in the part's frame.
+/// spine's less `from`: a polynomial spline placed in the part's frame.
 /// It is fitted, within `share` times [`PATH_SHARE`], through the centres of the balls solved in
 /// the planes across the spine: the traced spine's direction may stray by more than its distance
 /// from the true spine, and a pipe's distance from its contacts grows with the radius times the
@@ -4055,13 +4055,7 @@ fn centre_path(
     spine: &Spine<'_>,
     [from, to]: [f64; 2],
     share: f64,
-) -> Result<
-    (
-        golf_core::nurbs::NurbsCurve<Vector3>,
-        Placed<Curve<Vector3>>,
-    ),
-    OpError,
-> {
+) -> Result<Placed<NurbsCurve>, OpError> {
     let r = spine.distances[0].abs().max(spine.distances[1].abs());
     let centre_at = |u: f64| -> Result<Point3, OpError> {
         let at = spine.point(from + u);
@@ -4082,11 +4076,7 @@ fn centre_path(
         share * PATH_SHARE,
     )
     .map_err(|_| UNSOLVED)?;
-    let path = Placed::new(Curve::Nurbs(fit.curve), Rigid::new(fit.isometry)?);
-    let Curve::Nurbs(nurbs) = path.as_geometry() else {
-        return Err(OpError::Invalid("a pipe's path that is not a spline"));
-    };
-    Ok((nurbs.nurbs().clone(), path))
+    Ok(Placed::new(fit.curve, Rigid::new(fit.isometry)?))
 }
 
 /// Where the balls centred on a path touch each face of a spine: the curves, their pcurves on
@@ -4098,15 +4088,12 @@ struct Fitted {
     error: f64,
 }
 
-/// Where the balls centred on `path` (its spline in its own frame, and the curve), from `from` to
-/// `to` of `spine`'s `u`, touch each face of the spine, each as [`fit_contact`] fits it; the
-/// path's distance from both faces moved to the centre is proven too.
+/// Where the balls centred on `path`, from `from` to `to` of `spine`'s `u`, touch each face of the
+/// spine, each as [`fit_contact`] fits it; the path's distance from both faces moved to the centre
+/// is proven too.
 fn fit_contacts(
     spine: &Spine<'_>,
-    path: (
-        &golf_core::nurbs::NurbsCurve<Vector3>,
-        &Placed<Curve<Vector3>>,
-    ),
+    path: &Placed<NurbsCurve>,
     range: [f64; 2],
     tube: Option<f64>,
     tolerance: f64,
@@ -4128,18 +4115,14 @@ fn fit_contacts(
     })
 }
 
-/// Where the balls centred on `path` (its spline in its own frame, and the curve), from `from` to
-/// `to` of `spine`'s `u`, touch face `i` of the spine: the foot of each centre on the face, whose
-/// parameters are fitted as the contact's pcurve, and the curve that pcurve raises, fitted as a
-/// polynomial spline whose distance from the face, and from the pipe of radius `tube` about the
-/// path where given, is proven within `tolerance` less the fits' share; with how far it may be
-/// from them.
+/// Where the balls centred on `path`, from `from` to `to` of `spine`'s `u`, touch face `i` of the
+/// spine: the foot of each centre on the face, whose parameters are fitted as the contact's
+/// pcurve, and the curve that pcurve raises, fitted as a polynomial spline whose distance from the
+/// face, and from the pipe of radius `tube` about the path where given, is proven within
+/// `tolerance` less the fits' share; with how far it may be from them.
 fn fit_contact(
     spine: &Spine<'_>,
-    (nurbs, path): (
-        &golf_core::nurbs::NurbsCurve<Vector3>,
-        &Placed<Curve<Vector3>>,
-    ),
+    path: &Placed<NurbsCurve>,
     [from, to]: [f64; 2],
     i: usize,
     tube: Option<f64>,
@@ -4183,7 +4166,7 @@ fn fit_contact(
             (Umm(0.), Umm(length)),
             share,
         )?;
-        let nurbs = fit.curve.nurbs();
+        let nurbs = fit.curve.spline();
         if nurbs.is_rational() {
             return Err(UNBOUNDED);
         }
@@ -4210,7 +4193,7 @@ fn fit_contact(
         &[0., length],
         |u| Ok::<_, OpError>((point(u), u)),
         |(u0, u1), x, _| -> Result<f64, OpError> {
-            let on_pipe = golf_surfacing::tube_error(nurbs, (u0, u1), x, r, size)?;
+            let on_pipe = golf_surfacing::tube_error(path.geometry.spline(), (u0, u1), x, r, size)?;
             let placed = x.iter().map(|p| path.isometry * *p).collect::<Vec<_>>();
             let on_face = bound.error(&placed, (u0, u1), need)?;
             Ok(on_pipe.max(on_face))
@@ -4225,23 +4208,20 @@ fn fit_contact(
     Ok((curve, pcurve, fit.error + share))
 }
 
-/// How far `path` (its spline in its own frame, and the curve) may be from where the ball's
-/// centre is, as face `i` moved to the centre places it: from that moved face at the point
-/// `pcurve`, which shares the path's `u`, gives; each Bézier piece is halved until it meets
-/// `tolerance` less the fits' share. A centre within this of both moved faces is the centre of a
-/// ball within it of touching both faces: a pipe's error bounds how far its circles are from
-/// touching both, not its distance from the round about the true centres. `UNPLACED` past that
-/// need.
+/// How far `path` may be from where the ball's centre is, as face `i` moved to the centre places
+/// it: from that moved face at the point `pcurve`, which shares the path's `u`, gives; each Bézier
+/// piece is halved until it meets `tolerance` less the fits' share. A centre within this of both
+/// moved faces is the centre of a ball within it of touching both faces: a pipe's error bounds how
+/// far its circles are from touching both, not its distance from the round about the true centres.
+/// `UNPLACED` past that need.
 fn path_error(
     spine: &Spine<'_>,
-    (nurbs, path): (
-        &golf_core::nurbs::NurbsCurve<Vector3>,
-        &Placed<Curve<Vector3>>,
-    ),
+    path: &Placed<NurbsCurve>,
     i: usize,
     pcurve: &Pcurve,
     tolerance: f64,
 ) -> Result<f64, OpError> {
+    let nurbs = path.geometry.spline();
     if nurbs.is_rational() {
         return Err(UNBOUNDED);
     }
@@ -4297,8 +4277,7 @@ pub(super) fn strip(
     };
     let contact = |i: usize, affine: Option<between::Contact>| match (affine, &path) {
         (Some(contact), _) => Ok((contact, None)),
-        (None, Some((nurbs, placed))) => {
-            let path = (nurbs, placed);
+        (None, Some(path)) => {
             let free = match whole {
                 true => free_contact(spine, i)?,
                 false => None,
@@ -4550,9 +4529,7 @@ enum SurfaceBound<'a> {
         spans: Vec<((f64, f64), [f64; 2])>,
     },
     Pipe {
-        /// The path, in its own frame, and the frame.
-        path: &'a golf_core::nurbs::NurbsCurve<Vector3>,
-        placement: Rigid<Isometry3>,
+        path: &'a Placed<NurbsCurve>,
         radius: f64,
     },
 }
@@ -4607,7 +4584,7 @@ impl<'a> SurfaceBound<'a> {
         let patches = match surface.geometry.as_ref() {
             Surface::Nurbs(nurbs) => Some(
                 nurbs
-                    .nurbs()
+                    .spline()
                     .bezier_patches()
                     .into_iter()
                     .map(|patch| {
@@ -4630,7 +4607,7 @@ impl<'a> SurfaceBound<'a> {
         let origin = pcurve.origin();
         let spans = match pcurve.curve() {
             Curve::Nurbs(c) => c
-                .nurbs()
+                .spline()
                 .bezier_segments()
                 .into_iter()
                 .map(|segment| {
@@ -4771,7 +4748,7 @@ impl<'a> SurfaceBound<'a> {
                         let Surface::Nurbs(nurbs) = surface.geometry.as_ref() else {
                             return Ok((f64::INFINITY, false));
                         };
-                        let (low, high) = nurbs.nurbs().domain();
+                        let (low, high) = nurbs.spline().domain();
                         let periods = nurbs.periods();
                         let mut reached = [
                             [centre.x - reach, centre.x + reach],
@@ -4853,30 +4830,26 @@ impl<'a> SurfaceBound<'a> {
                     true,
                 ))
             }
-            SurfaceBound::Pipe {
-                path,
-                placement,
-                radius,
-            } => {
+            SurfaceBound::Pipe { path, radius } => {
                 let local = part
                     .iter()
-                    .map(|p| placement.inverse_transform_point(*p))
+                    .map(|p| path.isometry.inverse_transform_point(*p))
                     .collect::<Vec<_>>();
-                let curve = Curve::Nurbs(NurbsCurve::new((*path).clone())?);
-                let foot = |p: Point3| curve.project(&p, None).map(|u| u.0);
-                let [va, vb] = [foot(local[0])?, foot(local[local.len() - 1])?];
+                let foot = |p: Point3| path.geometry.project(&p, None, 0.).0;
+                let [va, vb] = [foot(local[0]), foot(local[local.len() - 1])];
                 let (low, high) = (va.min(vb), va.max(vb));
                 if rounding::params_equal(low, high, rounding::range_size(low, high) + size) {
                     return Ok((f64::INFINITY, false));
                 }
                 let piece = path
+                    .geometry
+                    .spline()
                     .segment(low, high)
                     .map(|piece| match va <= vb {
                         true => piece,
                         false => piece.reversed(),
                     })
-                    .and_then(|piece| piece.reparameterized(0., 1.))
-                    .map_err(GeometryError::from)?;
+                    .and_then(|piece| piece.reparameterized(0., 1.))?;
                 let e = golf_surfacing::tube_error(&piece, piece.domain(), &local, *radius, size)?;
                 Ok((e, true))
             }
@@ -4918,12 +4891,12 @@ fn prove_cut(
     let Curve::Nurbs(curve) = &segment.curve else {
         return Err(UNBOUNDED);
     };
-    if curve.nurbs().is_rational() {
+    if curve.spline().is_rational() {
         return Err(UNBOUNDED);
     }
     let on_end = SurfaceBound::new(end, &segment.pcurves[1])?;
     curve
-        .nurbs()
+        .spline()
         .bezier_segments()
         .iter()
         .try_fold(0_f64, |most, piece| {
@@ -5331,7 +5304,7 @@ mod tests {
                 surface: golf_surfacing::Implicit::Cylinder { radius: 1. },
                 to_surface: frame.inverse().expect("a rigid inverse"),
             };
-            for piece in fitted.nurbs().bezier_segments() {
+            for piece in fitted.spline().bezier_segments() {
                 let points = piece
                     .points
                     .iter()

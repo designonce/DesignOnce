@@ -539,7 +539,7 @@ mod tests {
             Point3::new(0.5, 0.5, -0.1),
             Point3::new(0.9, 0.5, 0.1),
         ];
-        let nurbs = crate::nurbs::NurbsCurve::new(knots, pts, None).expect("nurbs");
+        let nurbs = crate::nurbs::Spline::new(knots, pts, None).expect("nurbs");
         let curve = SpaceCurve::free(
             Curve::Nurbs(NurbsCurve::new(nurbs).expect("nurbs curve")),
             golf_spaces::Rigid::IDENTITY,
@@ -567,9 +567,9 @@ mod tests {
             Point3::new(1., 1., 0.1),
         ];
         let nurbs =
-            crate::nurbs::NurbsSurface::new(knots_u, knots_v, surf_pts, None).expect("surf");
+            crate::nurbs::SplineSurface::new(knots_u, knots_v, surf_pts, None).expect("surf");
         let surface = Placed::new(
-            Surface::Nurbs(Box::new(crate::geometry::NurbsSurface::new(nurbs))),
+            Surface::Nurbs(crate::geometry::NurbsSurface::new(nurbs)),
             golf_spaces::Rigid::IDENTITY,
         );
         let domain = rect_domain(Point2::new(0., 0.), Point2::new(1., 1.));
@@ -605,9 +605,9 @@ mod tests {
             Point3::new(1., 1., 0.),
         ];
         let surf_nurbs =
-            crate::nurbs::NurbsSurface::new(knots_u, knots_v, surf_pts, None).expect("surf");
+            crate::nurbs::SplineSurface::new(knots_u, knots_v, surf_pts, None).expect("surf");
         let surface = Placed::new(
-            Surface::Nurbs(Box::new(crate::geometry::NurbsSurface::new(surf_nurbs))),
+            Surface::Nurbs(crate::geometry::NurbsSurface::new(surf_nurbs)),
             golf_spaces::Rigid::IDENTITY,
         );
         let domain = rect_domain(Point2::new(0., 0.), Point2::new(1., 1.));
@@ -621,7 +621,7 @@ mod tests {
             Point3::new(0.5, 0.5, 0.2),
             Point3::new(0.9, 0.5, 0.5),
         ];
-        let nurbs = crate::nurbs::NurbsCurve::new(knots, pts, None).expect("nurbs");
+        let nurbs = crate::nurbs::Spline::new(knots, pts, None).expect("nurbs");
         let curve = SpaceCurve::free(
             Curve::Nurbs(NurbsCurve::new(nurbs).expect("nurbs curve")),
             golf_spaces::Rigid::IDENTITY,
@@ -667,7 +667,7 @@ mod tests {
             Point3::new(0.5, 0.5, -1.5),
             Point3::new(0.9, 0.5, 0.5),
         ];
-        let nurbs = crate::nurbs::NurbsCurve::new(knots, pts, None).expect("nurbs");
+        let nurbs = crate::nurbs::Spline::new(knots, pts, None).expect("nurbs");
         let curve = SpaceCurve::free(
             Curve::Nurbs(NurbsCurve::new(nurbs).expect("nurbs curve")),
             golf_spaces::Rigid::IDENTITY,
@@ -706,9 +706,9 @@ mod tests {
             pts.push(Point3::new(x, 1., z));
         }
         let nurbs_surf =
-            crate::nurbs::NurbsSurface::new(knots_u, knots_v, pts, None).expect("ridged nurbs");
+            crate::nurbs::SplineSurface::new(knots_u, knots_v, pts, None).expect("ridged nurbs");
         let surface = Placed::new(
-            Surface::Nurbs(Box::new(crate::geometry::NurbsSurface::new(nurbs_surf))),
+            Surface::Nurbs(crate::geometry::NurbsSurface::new(nurbs_surf)),
             golf_spaces::Rigid::IDENTITY,
         );
         let domain = rect_domain(Point2::new(0., 0.), Point2::new(1., 1.));

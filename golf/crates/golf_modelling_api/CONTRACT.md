@@ -540,14 +540,14 @@
 
 ## Splines
 
-- A `SplineBuilder` makes a `golf_core::nurbs::NurbsCurve` through points, in 2D or 3D. It starts
-  cubic, with chord-length parameters, knots at the parameters and free ends. Points are added with
-  or without parameters: with them for every point or for none.
+- A `SplineBuilder` makes a `golf_core::nurbs::Spline` through points, in 2D or 3D. It starts cubic,
+  with chord-length parameters, knots at the parameters and free ends. Points are added with or
+  without parameters: with them for every point or for none.
 - Without given parameters, the first point is at zero and each step is one (`Spacing::Uniform`),
   the distance between the points (`ChordLength`) or its square root (`Centripetal`).
 - `Knots::AtParameters` puts a knot at each parameter between the first and last, which needs one
   end derivative fewer than the degree: two for a cubic. `Knots::Averaged` places them as
-  `NurbsCurve::interpolate` does, for any number of end derivatives.
+  `Spline::interpolate` does, for any number of end derivatives.
 - Each end is `Free`, takes a `Derivative` with respect to the parameters, or is `Estimated`: the
   derivative of the polynomial through the points nearest it, one more than the degree, at their
   parameters.

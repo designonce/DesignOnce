@@ -289,8 +289,7 @@ mod tests {
         let knots = crate::nurbs::KnotVector::new(vec![0., 0., mid, step, 1., 1.], 1, false)
             .expect("piecewise linear knots");
         let points = [(0., 0.), (mid, step), (step, 0.), (1., 0.)].map(|(x, y)| Vector2::new(x, y));
-        let spline =
-            crate::nurbs::NurbsCurve::new(knots, points.to_vec(), None).expect("linear spans");
+        let spline = crate::nurbs::Spline::new(knots, points.to_vec(), None).expect("linear spans");
         let trim = Pcurve::new(
             Curve::Nurbs(crate::geometry::NurbsCurve::new(spline).expect("finite trim")),
             golf_spaces::Rigid::IDENTITY,

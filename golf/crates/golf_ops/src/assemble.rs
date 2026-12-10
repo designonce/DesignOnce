@@ -1502,7 +1502,7 @@ mod tests {
             1.,
         )
         .expect("a growing spiral");
-        let identity = golf_core::nurbs::NurbsCurve::new(
+        let identity = golf_core::nurbs::Spline::new(
             golf_core::nurbs::KnotVector::new(vec![0., 0., 1., 1.], 1, false)
                 .expect("linear knots"),
             [0., 1.].map(golf_spaces::Vector1::new).to_vec(),

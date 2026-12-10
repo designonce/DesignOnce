@@ -337,7 +337,7 @@ fn shared_part_written_once() -> Result {
 fn depths_round_trip() -> Result {
     use golf_core::geometry as g;
     use golf_core::geometry::Depth;
-    let map = golf_core::nurbs::NurbsCurve::new(
+    let map = golf_core::nurbs::Spline::new(
         golf_core::nurbs::KnotVector::new(vec![0., 0., 2., 2.], 1, false)?,
         vec![golf_spaces::Vector1::new(0.), golf_spaces::Vector1::new(2.)],
         None,
@@ -648,7 +648,7 @@ fn lofts_and_sweep_frames_keep_their_definitions() -> Result {
     let hermite =
         g::HermiteFrame::new(path, &[(g::Umm(0.), Vector3::Y), (g::Umm(4.), Vector3::Y)])?;
     let offset = g::Pcurve::new(
-        g::Curve::Nurbs(g::NurbsCurve::new(golf_core::nurbs::NurbsCurve::new(
+        g::Curve::Nurbs(g::NurbsCurve::new(golf_core::nurbs::Spline::new(
             golf_core::nurbs::KnotVector::new(vec![0., 0., 0., 4., 4., 4.], 2, false)?,
             vec![
                 golf_spaces::Point2::new(0., 0.),
@@ -2200,6 +2200,95 @@ fn shifted_loft_sections_keep_their_start_and_direction() -> Result {
         panic!("expected a loft")
     };
     assert!(loft.sections().iter().all(|section| section.range == range));
+    Ok(())
+}
+
+/// A part holding only a loft through three lines at `v` 0, 1 and 3, on its quadratic spline.
+fn three_section_loft() -> std::result::Result<Part, Box<dyn std::error::Error>> {
+    use golf_core::geometry::Curve;
+    use golf_core::geometry::Line;
+    use golf_core::geometry::Loft;
+    use golf_core::geometry::LoftSection;
+    use golf_core::geometry::LoftSpline;
+    use golf_core::geometry::Surface;
+    use golf_core::nurbs::KnotVector;
+    use golf_spaces::Isometry3;
+    let v = vec![0., 1., 3.];
+    let sections = v
+        .iter()
+        .map(|&z| {
+            Ok(LoftSection {
+                curve: Curve::Line(Line::new(2. + z)?),
+                isometry: golf_spaces::Rigid::new(Isometry3::translation(0., 0., z))
+                    .expect("finite section placement"),
+                range: (0., 2.),
+            })
+        })
+        .collect::<std::result::Result<Vec<_>, golf_core::geometry::GeometryError>>()?;
+    let knots = KnotVector::new(vec![0., 0., 0., 3., 3., 3.], 2, false)?;
+    let inverse = nalgebra::DMatrix::from_fn(3, 3, |j, k| knots.basis_values(v[j])[k])
+        .try_inverse()
+        .expect("the basis is independent at the sections");
+    let spline = LoftSpline { knots, inverse };
+    let loft = Loft::new(sections, v, 2., false, Some(spline))?;
+    let mut part = Part::new()?;
+    part.edit(|op| {
+        let mut batch = op.batch()?;
+        batch.add_surface(Arc::new(Surface::Loft(Box::new(loft))))?;
+        batch.materialize()
+    })?;
+    Ok(part)
+}
+
+/// The spline of the one loft a written part holds.
+fn written_spline(
+    part: &mut golf_transfer::Part,
+) -> &mut golf_transfer::geometry::LoftSplineRecord {
+    match &mut part.surfaces[0].surface {
+        golf_transfer::geometry::SurfaceRecord::Loft {
+            spline: Some(spline),
+            ..
+        } => spline,
+        other => panic!("expected a loft with a spline, not {other:?}"),
+    }
+}
+
+/// The knots, degree and inverse of the spline of the one loft in `part`.
+fn kernel_spline(part: &Part) -> (Vec<f64>, usize, Vec<f64>) {
+    let (_, surface) = part.surfaces().next().expect("one surface");
+    let golf_core::geometry::Surface::Loft(loft) = surface else {
+        panic!("expected a loft")
+    };
+    let spline = loft.v_spline().expect("three sections take a spline");
+    (
+        spline.knots.knots().to_vec(),
+        spline.knots.degree(),
+        spline.inverse.as_slice().to_vec(),
+    )
+}
+
+#[test]
+fn a_three_section_loft_keeps_its_spline() -> Result {
+    let part = three_section_loft()?;
+    let (mut written, _) = golf_transfer::Part::from_part(&part, &Options::default())?;
+    let expected = kernel_spline(&part);
+    let wire = written_spline(&mut written).clone();
+    assert_eq!((wire.knots, wire.degree, wire.inverse), expected);
+    let (read, _) = written.to_part()?;
+    assert_eq!(kernel_spline(&read), expected);
+    Ok(())
+}
+
+#[test]
+fn clamped_loft_knots_written_a_rounding_apart_are_read_and_written_back_equal() -> Result {
+    let (mut written, _) =
+        golf_transfer::Part::from_part(&three_section_loft()?, &Options::default())?;
+    written_spline(&mut written).knots = vec![0., 1e-17, 0., 3., 3f64.next_down(), 3.];
+    let (read, _) = written.to_part()?;
+    let equal = vec![0., 0., 0., 3., 3., 3.];
+    assert_eq!(kernel_spline(&read).0, equal);
+    let (mut again, _) = golf_transfer::Part::from_part(&read, &Options::default())?;
+    assert_eq!(written_spline(&mut again).knots, equal);
     Ok(())
 }
 

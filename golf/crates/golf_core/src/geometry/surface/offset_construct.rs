@@ -124,7 +124,7 @@ impl OffsetParameters {
             );
         };
         let net = curve
-            .nurbs()
+            .spline()
             .homogeneous()
             .iter()
             .map(|h| crate::nurbs::Homogeneous {
@@ -134,8 +134,7 @@ impl OffsetParameters {
                 weight: h.weight,
             })
             .collect();
-        let mapped =
-            crate::nurbs::NurbsCurve::from_homogeneous(curve.nurbs().knots().clone(), net)?;
+        let mapped = crate::nurbs::Spline::from_homogeneous(curve.spline().knots().clone(), net)?;
         Pcurve::at_origin(
             NurbsCurve::new(mapped)?.into(),
             golf_spaces::Rigid::IDENTITY,
@@ -163,7 +162,7 @@ fn linearly_mapped(
     }
     Ok(match curve {
         Curve::Nurbs(n) => {
-            let nurbs = n.nurbs();
+            let nurbs = n.spline();
             let net = nurbs
                 .homogeneous()
                 .iter()
@@ -172,7 +171,7 @@ fn linearly_mapped(
                     weight: h.weight,
                 })
                 .collect();
-            let mapped = crate::nurbs::NurbsCurve::from_homogeneous(nurbs.knots().clone(), net)?;
+            let mapped = crate::nurbs::Spline::from_homogeneous(nurbs.knots().clone(), net)?;
             Curve::Nurbs(NurbsCurve::new(mapped)?)
         }
         Curve::Spiral(s) => Curve::Spiral(s.mapped(map)?),
@@ -366,7 +365,7 @@ fn within_sides(
             (min, max)
         }
         (Surface::Nurbs(n), None) => {
-            let (min, max) = n.nurbs().domain();
+            let (min, max) = n.spline().domain();
             let open = n.periods().map(|p| p.is_none());
             let side = |at: Vector2, unbounded: f64| {
                 Vector2::from_fn(|i| if open[i] { at[i] } else { unbounded })

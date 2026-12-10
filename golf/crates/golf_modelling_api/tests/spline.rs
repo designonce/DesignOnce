@@ -6,7 +6,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 
 use core::f64::consts::SQRT_2;
 
-use golf_core::nurbs::NurbsCurve;
+use golf_core::nurbs::Spline;
 use golf_modelling_api::EndCondition;
 use golf_modelling_api::ErrorKind;
 use golf_modelling_api::Knots;
@@ -28,7 +28,7 @@ fn cubic(t: f64) -> Vector3 {
     Vector3::new(t * t * t - t, 2. * t * t, 1. - t)
 }
 
-fn reproduces(curve: &NurbsCurve<Vector3>, polynomial: impl Fn(f64) -> Vector3, until: f64) {
+fn reproduces(curve: &Spline<Vector3>, polynomial: impl Fn(f64) -> Vector3, until: f64) {
     for i in 0..=12 {
         let t = until * i as f64 / 12.;
         let off = (curve.point(t) - polynomial(t)).length();

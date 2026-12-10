@@ -20,13 +20,13 @@ use super::Target;
 use super::Track;
 use crate::geometry::Coordinates;
 use crate::geometry::Curve;
+use crate::geometry::GeometryError;
 use crate::geometry::Map;
 use crate::geometry::Mapped;
 use crate::geometry::NurbsCurve;
 use crate::geometry::UVmm;
 use crate::geometry::Umm;
 use crate::nurbs::KnotVector;
-use crate::nurbs::NurbsError;
 
 /// The share of the edge's parameter range used for numerical projection derivatives. It is also
 /// the share of the fit's tolerance that a foot used in a difference is refined to: a difference
@@ -364,11 +364,9 @@ impl<'a, 'g> Sampler<'a, 'g> {
     }
 }
 
-fn interpolate<V: Coords>(
-    nodes: &[(f64, V, V)],
-) -> Result<crate::nurbs::NurbsCurve<V>, NurbsError> {
+fn interpolate<V: Coords>(nodes: &[(f64, V, V)]) -> Result<crate::nurbs::Spline<V>, GeometryError> {
     let (Some(&(first, point, _)), Some(&(last, _, _))) = (nodes.first(), nodes.last()) else {
-        return Err(NurbsError::EmptyDomain);
+        return Err(GeometryError::EmptyDomain);
     };
     let knots = repeat_n(first, DEGREE + 1)
         .chain(
@@ -390,7 +388,7 @@ fn interpolate<V: Coords>(
                 }),
         )
         .collect_vec();
-    crate::nurbs::NurbsCurve::new(KnotVector::new(knots, DEGREE, false)?, points, None)
+    crate::nurbs::Spline::new(KnotVector::new(knots, DEGREE, false)?, points, None)
 }
 
 #[cfg(test)]
@@ -742,8 +740,8 @@ mod tests {
         const SHEAR: f64 = 1e-5;
         const TANGENT_ROUNDING: f64 = 1e-5;
         let knots = KnotVector::new(vec![0., 0., 1., 1.], 1, false).expect("linear knots");
-        let patch = Surface::Nurbs(Box::new(crate::geometry::NurbsSurface::new(
-            crate::nurbs::NurbsSurface::new(
+        let patch = Surface::Nurbs(crate::geometry::NurbsSurface::new(
+            crate::nurbs::SplineSurface::new(
                 knots.clone(),
                 knots,
                 vec![
@@ -755,7 +753,7 @@ mod tests {
                 None,
             )
             .expect("sheared bilinear patch"),
-        )));
+        ));
         let line = Curve::Line(Line::new(0.5).expect("unit line"));
         let track = Track {
             surface: &patch,

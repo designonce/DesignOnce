@@ -204,7 +204,7 @@ fn saddle_beside_plane(from: f64, to: f64) -> (Build, EdgeKey) {
             (plane_edges[2], false),
         ]],
     );
-    let bilinear = golf_core::nurbs::NurbsSurface::new(
+    let bilinear = golf_core::nurbs::SplineSurface::new(
         golf_core::nurbs::KnotVector::new(vec![0., 0., 1., 1.], 1, false).expect("linear knots"),
         golf_core::nurbs::KnotVector::new(vec![0., 0., 1., 1.], 1, false).expect("linear knots"),
         vec![
@@ -218,7 +218,7 @@ fn saddle_beside_plane(from: f64, to: f64) -> (Build, EdgeKey) {
     .expect("one point per control point");
     let (patch, at) = NurbsSurface::standardised(bilinear).expect("the patch has size");
     build.add_face_on(
-        Surface::Nurbs(Box::new(patch)),
+        Surface::Nurbs(patch),
         at,
         true,
         &[&[
@@ -958,7 +958,7 @@ fn the_normal_extent_of_a_torus_band_reaches_its_extremes_inside() {
 fn the_normal_extent_of_a_surface_of_revolution_reaches_its_extremes_inside() {
     // The profile bulges out to `(2.5, 0)` from `(2, -1)` and `(2, 1)`, where it is upright, so
     // the normal there is horizontal: along x it reaches 1 at `u = 0` and -1 at `u = π`.
-    let nurbs = golf_core::nurbs::NurbsCurve::new(
+    let nurbs = golf_core::nurbs::Spline::new(
         golf_core::nurbs::KnotVector::bezier(2).expect("degree 2 is valid"),
         vec![
             golf_spaces::Point2::new(2., -1.),
@@ -985,7 +985,7 @@ fn the_normal_extent_of_a_nurbs_quarter_cylinder_is_the_cylinders() {
     // along the direction at 30° it runs from cos 60° at y up to 1 at 30°.
     let (r, h) = (2., 1.);
     let half = real::cos(FRAC_PI_4);
-    let nurbs = golf_core::nurbs::NurbsSurface::new(
+    let nurbs = golf_core::nurbs::SplineSurface::new(
         golf_core::nurbs::KnotVector::bezier(2).expect("degree 2 is valid"),
         golf_core::nurbs::KnotVector::bezier(1).expect("degree 1 is valid"),
         [
@@ -1014,7 +1014,7 @@ fn the_normal_extent_of_a_nurbs_quarter_cylinder_is_the_cylinders() {
     let top = build.add_arc(Point3::new(0., 0., h), [e, c], Vector3::Y, quarter);
     let down = build.add_edge([e, a]);
     let face = build.add_face_on(
-        Surface::Nurbs(Box::new(patch)),
+        Surface::Nurbs(patch),
         at,
         true,
         &[&[(bottom, false), (up, false), (top, true), (down, false)]],
@@ -1048,7 +1048,7 @@ fn the_normal_extent_of_a_nurbs_patch_finds_a_ridge_narrower_than_a_sixteenth() 
     let cubic =
         || golf_core::nurbs::KnotVector::new(knots.to_vec(), 3, false).expect("cubic knots");
     let nurbs =
-        golf_core::nurbs::NurbsSurface::new(cubic(), cubic(), points, None).expect("a valid net");
+        golf_core::nurbs::SplineSurface::new(cubic(), cubic(), points, None).expect("a valid net");
     let (patch, at) = NurbsSurface::standardised(nurbs).expect("the patch has size");
     let mut build = Build::new();
     let corners = [(0., 0.), (1., 0.), (1., 1.), (0., 1.)]
@@ -1056,7 +1056,7 @@ fn the_normal_extent_of_a_nurbs_patch_finds_a_ridge_narrower_than_a_sixteenth() 
     let sides = (0..4)
         .map(|k| (build.add_edge([corners[k], corners[(k + 1) % 4]]), false))
         .collect::<Vec<_>>();
-    let face = build.add_face_on(Surface::Nurbs(Box::new(patch)), at, true, &[&sides]);
+    let face = build.add_face_on(Surface::Nurbs(patch), at, true, &[&sides]);
     let most = 4. / 97_f64.sqrt();
     let found = normal_extent(&build, face, Vector3::X);
     assert!(near_pair(found, (-most, most)), "{found:?}");

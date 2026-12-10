@@ -103,10 +103,19 @@ The change fixes the cause, not its effect downstream:
 - a test fails and the change loosens its bound or filters what it measures: fix the code, or show
   that the expected value was wrong;
 - a function returns `Err` and the change adds `Err(_) => <another method>`: find why it fails. Only
-  fallbacks the change adds are flagged.
+  fallbacks the change adds are flagged;
+- a refactor adds a wrapper, adapter, conversion or forwarding layer so that an upstream type or
+  function with many callers stays as it is: change it upstream and update the callers;
+- a bug fix adds special cases, retries, extra passes or a matching step downstream of the code
+  that produced the bad input (a mesh fault handled in the mesher when the sampling is wrong):
+  fix the code that produced it.
+
+For each new branch, wrapper or helper the diff adds, ask which upstream fault it works around. If
+one exists, flag it with the upstream fix, even when the fix is larger.
 
 A fix that touches many files or rewrites a hot function is still the fix, provided the tests, the
-comparisons and the sweeps confirm it. "It unblocks shipping" is not a reason to patch downstream.
+comparisons and the sweeps confirm it. "It unblocks shipping" and "it keeps the blast radius small"
+are not reasons to patch downstream.
 
 ### 7. Tests
 

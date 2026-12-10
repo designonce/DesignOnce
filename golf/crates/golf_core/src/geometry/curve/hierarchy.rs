@@ -15,8 +15,6 @@ use core::f64::consts::FRAC_PI_2;
 use core::f64::consts::FRAC_PI_4;
 use core::f64::consts::PI;
 use std::borrow::Cow;
-use std::sync::Arc;
-use std::sync::OnceLock;
 
 use golf_spaces::Coords;
 use golf_spaces::real;
@@ -32,14 +30,19 @@ use crate::geometry::Polyline;
 use crate::geometry::Sinusoid;
 use crate::geometry::Spiral;
 use crate::geometry::Umm;
+use crate::geometry::kept_hierarchy::KeptHierarchy;
 pub use crate::nurbs::ChordBounds;
 pub use crate::nurbs::ChordLeaf;
 pub use crate::nurbs::CurveHierarchy;
 pub use crate::nurbs::LeafLimits;
-pub use crate::nurbs::NURBS_LIMITS;
 use crate::nurbs::middle;
 use crate::nurbs::too_narrow;
 
+/// The limits a NURBS's own leaves are cut to.
+pub const NURBS_LIMITS: LeafLimits = LeafLimits {
+    turn: 0.35,
+    sag: 0.1,
+};
 /// Limits for a circle, on its exact bounds. The turn is `sin(0.35) / 2`.
 pub const CIRCLE_LIMITS: LeafLimits = LeafLimits {
     turn: 0.171_448_903_727_725_67,
@@ -150,7 +153,7 @@ impl<V: Coords> Curve<V> {
     fn built_leaves(&self, range: (f64, f64), limits: &LeafLimits) -> (Vec<ChordLeaf<V>>, bool) {
         let at = |u: f64| self.point(Umm(u));
         match self.bounded() {
-            Bounds::Nurbs(c) => (c.nurbs().chord_leaves(limits), true),
+            Bounds::Nurbs(c) => (c.spline().chord_leaves(limits), true),
             Bounds::Polyline(c) => (polyline_leaves(c), true),
             Bounds::Wave(wave) => {
                 let bounds = |range: (f64, f64), ends: [V; 2]| wave.bounds(range, ends);
@@ -210,7 +213,10 @@ impl<V: Coords> Curve<V> {
         match self.bounded() {
             Bounds::Wave(wave) => Some(wave.second_most((lo, hi))),
             Bounds::Polyline(_) => Some(0.),
-            Bounds::Nurbs(c) => Some(span_most(c, (lo + hi) / 2.)),
+            Bounds::Nurbs(c) => Some(
+                c.span_bound((lo + hi) / 2.)
+                    .map_or(f64::INFINITY, |s| s.bound),
+            ),
             Bounds::Estimated => match self {
                 Curve::Coordinates(c) => c.second_most((lo, hi)),
                 _ => None,
@@ -236,7 +242,7 @@ impl<V: Coords> Curve<V> {
         let within = |t: &f64| *t > lo && *t < hi;
         match self {
             Curve::Nurbs(n) => {
-                let knots = n.nurbs().knots();
+                let knots = n.spline().knots();
                 let (dom_lo, dom_hi) = knots.domain();
                 let period = dom_hi - dom_lo;
                 if knots.is_closed() && period.is_finite() && period > 0. {
@@ -699,19 +705,13 @@ fn nurbs_part<V: Coords>(
     (lo, hi): (f64, f64),
 ) -> ChordBounds<V> {
     let h = hi - lo;
+    let second = curve
+        .span_bound((lo + hi) / 2.)
+        .map_or(f64::INFINITY, |s| s.bound);
     ChordBounds {
-        sag: h * h * span_most(curve, (lo + hi) / 2.) / 8.,
+        sag: h * h * second / 8.,
         ..*leaf
     }
-}
-
-/// The bound on the length of the second derivative over the span of `curve` that holds `u`.
-fn span_most<V: Coords>(curve: &NurbsCurve<V>, u: f64) -> f64 {
-    let spans = curve.span_bounds();
-    let span = spans
-        .partition_point(|s| s.domain.1 < u)
-        .min(spans.len().saturating_sub(1));
-    spans.get(span).map_or(f64::INFINITY, |s| s.bound)
 }
 
 /// The sampled tangents and per-step changes in tangent across `(lo, hi)`.
@@ -784,19 +784,7 @@ pub(in crate::geometry) fn estimated_bounds<V: Coords>(
     }
 }
 
-/// A curve's hierarchy, built the first time it is asked for and shared by the curve's clones,
-/// whether made before or after it was built.
-#[derive(Clone)]
-pub(in crate::geometry) struct KeptHierarchy<V: Coords>(Arc<OnceLock<CurveHierarchy<V>>>);
-
-impl<V: Coords> KeptHierarchy<V> {
-    pub(in crate::geometry) fn get_or_init(
-        &self,
-        build: impl FnOnce() -> CurveHierarchy<V>,
-    ) -> &CurveHierarchy<V> {
-        self.0.get_or_init(build)
-    }
-
+impl<V: Coords> KeptHierarchy<CurveHierarchy<V>> {
     /// The hierarchy of a curve over 0 to `span` with bounds estimated from samples of its
     /// tangent, built the first time it is asked for.
     pub(in crate::geometry) fn estimated(
@@ -806,30 +794,11 @@ impl<V: Coords> KeptHierarchy<V> {
         span: f64,
         breaks: impl FnOnce() -> Vec<f64>,
     ) -> &CurveHierarchy<V> {
-        self.0.get_or_init(|| {
+        self.get_or_init(|| {
             let cuts = breaks();
             let leaves = estimated_leaves(at, along, (0., span), &cuts, &ESTIMATED_LIMITS);
             CurveHierarchy::new(leaves, false)
         })
-    }
-}
-
-impl<V: Coords> Default for KeptHierarchy<V> {
-    fn default() -> Self {
-        Self(Arc::new(OnceLock::new()))
-    }
-}
-
-/// Made from its curve, a kept hierarchy never tells two curves apart.
-impl<V: Coords> PartialEq for KeptHierarchy<V> {
-    fn eq(&self, _: &Self) -> bool {
-        true
-    }
-}
-
-impl<V: Coords> core::fmt::Debug for KeptHierarchy<V> {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("KeptHierarchy").finish_non_exhaustive()
     }
 }
 
@@ -913,7 +882,7 @@ mod tests {
         );
 
         // 1. Reversed linear NURBS map s(u) = 2 - u on [0, 2]: hits corner s = 1 at u = 1.
-        let rev_map = crate::nurbs::NurbsCurve::new(
+        let rev_map = crate::nurbs::Spline::new(
             crate::nurbs::KnotVector::new(vec![0., 0., 2., 2.], 1, false).expect("linear knots"),
             vec![golf_spaces::Vector1::new(2.), golf_spaces::Vector1::new(0.)],
             None,
@@ -933,7 +902,7 @@ mod tests {
 
         // 2. Non-monotone quadratic NURBS map s(u) = 8 u (1 - u) on [0, 1]: hits s = 1 twice,
         // at u = (1 ± sqrt(1/2)) / 2 ≈ 0.1464466 and 0.8535534.
-        let non_mono = crate::nurbs::NurbsCurve::bezier(vec![
+        let non_mono = crate::nurbs::Spline::bezier(vec![
             golf_spaces::Vector1::new(0.),
             golf_spaces::Vector1::new(4.),
             golf_spaces::Vector1::new(0.),
@@ -973,7 +942,7 @@ mod tests {
 
         // 3. Coordinates with interior knot break at u = 0.7.
         let mx = Map::nurbs(
-            crate::nurbs::NurbsCurve::new(
+            crate::nurbs::Spline::new(
                 crate::nurbs::KnotVector::new(vec![0., 0., 0.7, 2., 2.], 1, false).expect("knots"),
                 vec![
                     golf_spaces::Vector1::new(0.),
@@ -986,7 +955,7 @@ mod tests {
         )
         .expect("map x");
         let my = Map::nurbs(
-            crate::nurbs::NurbsCurve::new(
+            crate::nurbs::Spline::new(
                 crate::nurbs::KnotVector::new(vec![0., 0., 0.7, 2., 2.], 1, false).expect("knots"),
                 vec![
                     golf_spaces::Vector1::new(0.),

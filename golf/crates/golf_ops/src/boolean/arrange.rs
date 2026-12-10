@@ -406,7 +406,7 @@ impl Heading {
 fn on_a_break(curve: &Curve<Vector2>, at: f64) -> bool {
     let (breaks, at) = match curve {
         Curve::Nurbs(n) => {
-            let knots = n.nurbs().knots();
+            let knots = n.spline().knots();
             let at = match knots.wrap(at) {
                 Some(wrapped) => wrapped,
                 None => {
@@ -1542,7 +1542,7 @@ fn pieces_in_window(
         };
         let (a, b, piece_shift) = piece;
         let origin = pcurve.origin();
-        let (local_a, local_b) = match nurbs.nurbs().knots().wrap(a - origin) {
+        let (local_a, local_b) = match nurbs.spline().knots().wrap(a - origin) {
             Some(a_wrapped) => (a_wrapped, a_wrapped + (b - a)),
             None => (a - origin, b - origin),
         };
@@ -2786,7 +2786,7 @@ mod tests {
         // Along x to (1, 0), then up to (1, 1): a corner at u = 1, a NURBS's knot or a polyline's
         // corner.
         let points = vec![Point2::ZERO, Point2::new(1., 0.), Point2::new(1., 1.)];
-        let nurbs = golf_core::nurbs::NurbsCurve::new(
+        let nurbs = golf_core::nurbs::Spline::new(
             golf_core::nurbs::KnotVector::new(vec![0., 0., 1., 2., 2.], 1, false)
                 .expect("valid knots"),
             points.clone(),
@@ -2889,7 +2889,7 @@ mod tests {
                 if reverse {
                     points.reverse();
                 }
-                let nurbs = golf_core::nurbs::NurbsCurve::new(
+                let nurbs = golf_core::nurbs::Spline::new(
                     golf_core::nurbs::KnotVector::bezier(2).expect("quadratic knots are valid"),
                     points,
                     None,
@@ -3043,7 +3043,7 @@ mod tests {
         ];
         let pcurve = |points: &[Point2], at: &[f64]| {
             let knots = [&[at[0]], at, &[at[at.len() - 1]]].concat();
-            let nurbs = golf_core::nurbs::NurbsCurve::new(
+            let nurbs = golf_core::nurbs::Spline::new(
                 golf_core::nurbs::KnotVector::new(knots, 1, false).expect("valid knots"),
                 points.to_vec(),
                 None,
@@ -3229,10 +3229,10 @@ mod tests {
             .to_vec();
         let knots =
             || golf_core::nurbs::KnotVector::new(vec![0., 0., 10., 10.], 1, false).expect("valid");
-        let patch = Surface::Nurbs(Box::new(golf_core::geometry::NurbsSurface::new(
-            golf_core::nurbs::NurbsSurface::new(knots(), knots(), corners, None)
+        let patch = Surface::Nurbs(golf_core::geometry::NurbsSurface::new(
+            golf_core::nurbs::SplineSurface::new(knots(), knots(), corners, None)
                 .expect("a flat patch"),
-        )));
+        ));
         let mut graph = bowed(&[(0., 0.), (5., 0.0005), (10., 0.)]);
         graph.epsilon = 1e-6;
         graph.surface = Some(&patch);
@@ -3411,7 +3411,7 @@ mod tests {
             let knots = golf_core::nurbs::KnotVector::new(vec![0., 0., 0., 1., 1., 1.], 2, false)
                 .expect("quadratic knots");
             let nurbs = golf_core::geometry::NurbsCurve::new(
-                golf_core::nurbs::NurbsCurve::new(knots, pts, None).expect("quadratic nurbs"),
+                golf_core::nurbs::Spline::new(knots, pts, None).expect("quadratic nurbs"),
             )
             .expect("valid nurbs");
             Pcurve::at_origin(Curve::Nurbs(nurbs), golf_spaces::Rigid::IDENTITY, origin)
@@ -3640,7 +3640,7 @@ mod tests {
         let knots = golf_core::nurbs::KnotVector::new(vec![-1., 0., 1., 2., 3., 4., 5.], 1, true)
             .expect("closed knots");
         let nurbs = golf_core::geometry::NurbsCurve::new(
-            golf_core::nurbs::NurbsCurve::new(
+            golf_core::nurbs::Spline::new(
                 knots,
                 vec![
                     Point2::new(-0.5 * EPSILON, 0.),
@@ -3742,7 +3742,7 @@ mod tests {
 
         // 1c. Far-from-origin single-wall crossing on a curved NURBS.
         let far_nurbs = golf_core::geometry::NurbsCurve::new(
-            golf_core::nurbs::NurbsCurve::bezier(vec![
+            golf_core::nurbs::Spline::bezier(vec![
                 Point2::new(1e6 - 0.5, 0.),
                 Point2::new(1e6, 0.5),
                 Point2::new(1e6 + 0.5, 1.),
@@ -3844,7 +3844,7 @@ mod tests {
             )
             .expect("knots");
             let nurbs = golf_core::geometry::NurbsCurve::new(
-                golf_core::nurbs::NurbsCurve::new(
+                golf_core::nurbs::Spline::new(
                     knots,
                     vec![
                         Point2::new(0.5, 0.),

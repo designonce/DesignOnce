@@ -154,7 +154,7 @@ fn arch() -> Vec<Region> {
     regions_of(|s| {
         s.segment(p(0., 0.), p(2., 0.));
         s.add(golf_sketch::Entity::Spline(
-            golf_core::nurbs::NurbsCurve::bezier(vec![p(2., 0.), p(1., 2.), p(0., 0.)])
+            golf_core::nurbs::Spline::bezier(vec![p(2., 0.), p(1., 2.), p(0., 0.)])
                 .expect("a quadratic"),
         ));
     })
@@ -338,7 +338,7 @@ fn a_spline_moved_past_its_radius_of_curvature_is_cut_where_it_crosses_itself() 
         s.segment(p(4., 0.), p(0., 0.));
         s.segment(p(0., 0.), p(0., 3.));
         s.add(golf_sketch::Entity::Spline(
-            golf_core::nurbs::NurbsCurve::bezier(vec![p(0., 3.), p(2., -1.), p(4., 3.)])
+            golf_core::nurbs::Spline::bezier(vec![p(0., 3.), p(2., -1.), p(4., 3.)])
                 .expect("a quadratic"),
         ));
     });
@@ -714,8 +714,7 @@ fn polyline(points: &[Point2]) -> Pcurve {
     }
     knots.push(knots[knots.len() - 1]);
     let knots = golf_core::nurbs::KnotVector::new(knots, 1, false).expect("valid knots");
-    let polyline =
-        golf_core::nurbs::NurbsCurve::new(knots, points.to_vec(), None).expect("a polyline");
+    let polyline = golf_core::nurbs::Spline::new(knots, points.to_vec(), None).expect("a polyline");
     Pcurve::new(
         Curve::Nurbs(golf_core::geometry::NurbsCurve::new(polyline).expect("a curve")),
         Rigid::IDENTITY,
@@ -906,7 +905,7 @@ fn the_part_after_a_cusps_reversed_tail_shorter_than_the_tolerance_is_kept() {
     let (a, b) = (0.5345492003786951, 2.165037892566094);
     let knots = vec![a, a, a, a, 1.8626145428399725, b, b, b, b];
     let knots = golf_core::nurbs::KnotVector::new(knots, 3, false).expect("valid knots");
-    let cubic = golf_core::nurbs::NurbsCurve::new(knots, points.to_vec(), None).expect("a cubic");
+    let cubic = golf_core::nurbs::Spline::new(knots, points.to_vec(), None).expect("a cubic");
     let (cubic, isometry) = golf_core::geometry::NurbsCurve::standardised(cubic).expect("a curve");
     let end = points[4] + Vector2::new(2.0175224048994114, -0.9491503683625062).normalize();
     let originals = [

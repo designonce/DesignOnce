@@ -300,14 +300,14 @@ fn patch() -> (Part, SheetKey) {
         || golf_core::nurbs::KnotVector::new(vec![0., 0., 1., 1.], 1, false).expect("knots");
     // u-major: (0, 0), (0, 1), (1, 0), (1, 1).
     let corners = [(0., 0.), (0., 10.), (10., 0.), (10., 10.)];
-    let net = golf_core::nurbs::NurbsSurface::new(
+    let net = golf_core::nurbs::SplineSurface::new(
         knots(),
         knots(),
         corners.map(|(x, y)| Point3::new(x, y, 0.)).to_vec(),
         None,
     )
     .expect("a patch");
-    let surface = Surface::Nurbs(Box::new(golf_core::geometry::NurbsSurface::new(net)));
+    let surface = Surface::Nurbs(golf_core::geometry::NurbsSurface::new(net));
     sheet_on(surface, [0., 0., 1., 1.])
 }
 
@@ -390,14 +390,14 @@ fn twisted_patch() -> Part {
         (10., 0., 0.),
         (10., 10., TWIST),
     ];
-    let net = golf_core::nurbs::NurbsSurface::new(
+    let net = golf_core::nurbs::SplineSurface::new(
         knots(),
         knots(),
         corners.map(|(x, y, z)| Point3::new(x, y, z)).to_vec(),
         None,
     )
     .expect("a patch");
-    let surface = Surface::Nurbs(Box::new(golf_core::geometry::NurbsSurface::new(net)));
+    let surface = Surface::Nurbs(golf_core::geometry::NurbsSurface::new(net));
     sheet_on(surface, [0., 0., 1., 1.]).0
 }
 
@@ -428,7 +428,7 @@ fn a_curve_on_a_twisted_patch_crossing_its_edges_projects_to_itself_ending_on_th
     ];
     let knots = golf_core::nurbs::KnotVector::new(vec![0., 0., 0., 0., 1., 1., 1., 1.], 3, false)
         .expect("knots");
-    let nurbs = golf_core::nurbs::NurbsCurve::new(knots, controls, None).expect("a cubic");
+    let nurbs = golf_core::nurbs::Spline::new(knots, controls, None).expect("a cubic");
     let curve = Placed::new(
         Curve::Nurbs(golf_core::geometry::NurbsCurve::new(nurbs).expect("a curve")),
         Rigid::new(Isometry3::IDENTITY).expect("finite"),

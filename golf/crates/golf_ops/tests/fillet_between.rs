@@ -1380,7 +1380,7 @@ fn a_plane_and_an_extrusion_give_a_closed_pipe() {
 
 /// A cubic profile from (3, 0) out to x = 4 and back to (3, 3), turned all the way about z.
 fn vase() -> Part {
-    let nurbs = golf_core::nurbs::NurbsCurve::new(
+    let nurbs = golf_core::nurbs::Spline::new(
         golf_core::nurbs::KnotVector::bezier(3).expect("cubic knots"),
         vec![
             Point2::new(3., 0.),
@@ -1593,7 +1593,7 @@ fn a_plane_and_a_sweep_along_an_arc_give_two_pipes() {
 /// radius 0.3 rolls along it on both sides.
 #[test]
 fn a_plane_and_a_sweep_along_a_spline_give_two_pipes() {
-    let nurbs = golf_core::nurbs::NurbsCurve::new(
+    let nurbs = golf_core::nurbs::Spline::new(
         golf_core::nurbs::KnotVector::bezier(3).expect("cubic knots"),
         vec![
             Point3::new(-4., 0., 0.7),
@@ -1680,7 +1680,7 @@ fn a_plane_and_an_offset_give_a_pipe_on_its_base_moved_by_both() {
 /// A wall along a quadratic whose curvature jumps at its middle knot.
 #[test]
 fn a_plane_and_a_nurbs_whose_curvature_jumps_give_a_pipe() {
-    let net = golf_core::nurbs::NurbsSurface::new(
+    let net = golf_core::nurbs::SplineSurface::new(
         golf_core::nurbs::KnotVector::new(vec![0., 0., 0., 1., 2., 2., 2.], 2, false)
             .expect("two quadratic spans"),
         golf_core::nurbs::KnotVector::bezier(1).expect("linear knots"),
@@ -1757,7 +1757,7 @@ fn says_why_a_face_cannot_be_moved() {
             "a fillet's ball is too large for a face's curvature"
         ))
     );
-    let nurbs = golf_core::nurbs::NurbsCurve::new(
+    let nurbs = golf_core::nurbs::Spline::new(
         golf_core::nurbs::KnotVector::bezier(3).expect("cubic knots"),
         vec![
             Point2::new(0., 3.),

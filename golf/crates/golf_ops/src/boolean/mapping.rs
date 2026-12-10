@@ -1192,9 +1192,9 @@ fn analytic_curve_on_surface(
         if let Some((free_curve, free_iso)) = curve.as_free()
             && let Curve::Nurbs(n) = free_curve.as_ref()
         {
-            let (dom_lo, dom_hi) = n.nurbs().domain();
+            let (dom_lo, dom_hi) = n.spline().domain();
             if n.period().is_some() || (lo >= dom_lo && hi <= dom_hi) {
-                let all_cp_in_plane = n.nurbs().control_points().all(|cp| {
+                let all_cp_in_plane = n.spline().control_points().all(|cp| {
                     surface
                         .isometry
                         .inverse_transform_point(free_iso * cp)
@@ -1586,7 +1586,7 @@ mod tests {
         ];
         let weights = vec![1., s, 1., s, 1., s, 1., s, 1.];
         golf_core::geometry::NurbsCurve::new(
-            golf_core::nurbs::NurbsCurve::new(knots, pts, Some(weights)).expect("nurbs circle"),
+            golf_core::nurbs::Spline::new(knots, pts, Some(weights)).expect("nurbs circle"),
         )
         .expect("valid nurbs")
     }
@@ -1926,7 +1926,7 @@ mod tests {
         let dip = SpaceCurve::free(
             Curve::Nurbs(
                 golf_core::geometry::NurbsCurve::new(
-                    golf_core::nurbs::NurbsCurve::new(
+                    golf_core::nurbs::Spline::new(
                         golf_core::nurbs::KnotVector::new(knots, 1, false).expect("knots"),
                         pts,
                         None,
@@ -1956,9 +1956,9 @@ mod tests {
             s_pts.push(Point3::new(x, 1., z));
         }
         let wavy = Placed::new(
-            Surface::Nurbs(Box::new(golf_core::geometry::NurbsSurface::new(
-                golf_core::nurbs::NurbsSurface::new(knots_u, knots_v, s_pts, None).expect("wavy"),
-            ))),
+            Surface::Nurbs(golf_core::geometry::NurbsSurface::new(
+                golf_core::nurbs::SplineSurface::new(knots_u, knots_v, s_pts, None).expect("wavy"),
+            )),
             golf_spaces::Rigid::IDENTITY,
         );
         let (straight, s_iso) =
@@ -1993,15 +1993,16 @@ mod tests {
             rec_pts.push(Point3::new(x, 1., z));
         }
         let recessed = Placed::new(
-            Surface::Nurbs(Box::new(golf_core::geometry::NurbsSurface::new(
-                golf_core::nurbs::NurbsSurface::new(rec_u, rec_v, rec_pts, None).expect("recessed"),
-            ))),
+            Surface::Nurbs(golf_core::geometry::NurbsSurface::new(
+                golf_core::nurbs::SplineSurface::new(rec_u, rec_v, rec_pts, None)
+                    .expect("recessed"),
+            )),
             golf_spaces::Rigid::IDENTITY,
         );
         let two_span = SpaceCurve::free(
             Curve::Nurbs(
                 golf_core::geometry::NurbsCurve::new(
-                    golf_core::nurbs::NurbsCurve::new(
+                    golf_core::nurbs::Spline::new(
                         golf_core::nurbs::KnotVector::new(vec![0., 0., 3., 8., 8.], 1, false)
                             .expect("two-span knots"),
                         vec![

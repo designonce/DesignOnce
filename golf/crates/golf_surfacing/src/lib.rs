@@ -72,12 +72,11 @@ pub use transport::rotation_minimizing_frame;
 /// Why a surface or a curve on one could not be built.
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum SurfacingError {
-    /// A curve, surface or placement could not be built from the values found.
+    /// A curve, surface or placement could not be built from the values found, or a NURBS curve
+    /// or surface could not be built or joined
+    /// ([`GeometryError`](golf_core::geometry::GeometryError)).
     #[error(transparent)]
     Geometry(#[from] golf_core::geometry::GeometryError),
-    /// A NURBS curve or surface could not be built or joined.
-    #[error(transparent)]
-    Nurbs(#[from] golf_core::nurbs::NurbsError),
     /// The input needs something golf does not do yet, such as a path with a corner or a closed
     /// path for [`rotation_minimizing_frame`].
     #[error("{0} is not supported yet")]
@@ -187,9 +186,6 @@ pub enum InvalidInput {
     /// A pcurve whose range is not above zero.
     #[error("a pcurve needs a range past zero")]
     PcurveRange,
-    /// Loft knots that do not fit the sections.
-    #[error("loft knots that do not fit the sections")]
-    LoftKnots,
     /// Two loft sections at the same `v`.
     #[error("loft sections at the same v")]
     SectionsAtSameV,

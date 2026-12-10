@@ -6,10 +6,10 @@ use golf_spaces::Point2;
 use golf_spaces::Point3;
 use golf_spaces::Vector3;
 
+use crate::error::GeometryError;
 use crate::nurbs::Homogeneous;
 use crate::nurbs::KnotVector;
-use crate::nurbs::NurbsCurve;
-use crate::nurbs::NurbsError;
+use crate::nurbs::Spline;
 use crate::nurbs::bezier;
 use crate::nurbs::insert;
 use crate::nurbs::knots::BASIS_LEN;
@@ -18,7 +18,7 @@ use crate::nurbs::knots::SMALL_LEN;
 
 /// A NURBS surface in three dimensions, with its own knots along `u` and along `v`.
 #[derive(Clone, Debug, PartialEq)]
-pub struct NurbsSurface {
+pub struct SplineSurface {
     u: KnotVector,
     v: KnotVector,
     /// u-major: the control point at `(i, j)` is at `i * v_count + j`.
@@ -40,18 +40,18 @@ pub struct BezierPatch {
     pub net: Vec<Homogeneous<Vector3>>,
 }
 
-/// The most spans [`NurbsSurface::extended_smoothly`] carries a side on in. A design
+/// The most spans [`SplineSurface::extended_smoothly`] carries a side on in. A design
 /// value, not rounding.
 const MOST_PIECES: usize = 64;
 
-impl NurbsSurface {
+impl SplineSurface {
     /// A surface through the u-major net `points`, which are not multiplied by their weights.
     pub fn new(
         u: KnotVector,
         v: KnotVector,
         points: Vec<Point3>,
         weights: Option<Vec<f64>>,
-    ) -> Result<Self, NurbsError> {
+    ) -> Result<Self, GeometryError> {
         let net = crate::nurbs::homogeneous_points(points, weights)?;
         Self::from_homogeneous(u, v, net)
     }
@@ -62,7 +62,7 @@ impl NurbsSurface {
         u: KnotVector,
         v: KnotVector,
         net: Vec<Homogeneous<Vector3>>,
-    ) -> Result<Self, NurbsError> {
+    ) -> Result<Self, GeometryError> {
         crate::nurbs::check_count(u.control_point_count() * v.control_point_count(), net.len())?;
         crate::nurbs::check_points(&net)?;
         Ok(Self::from_valid(u, v, net))
@@ -115,7 +115,7 @@ impl NurbsSurface {
     }
 
     /// The surface moved by `offset`.
-    pub fn translated(&self, offset: &Vector3) -> Result<Self, NurbsError> {
+    pub fn translated(&self, offset: &Vector3) -> Result<Self, GeometryError> {
         let net = self
             .net
             .iter()
@@ -129,7 +129,7 @@ impl NurbsSurface {
 
     /// The surface `D(u, v) = a(u) - b(v)`, exactly: `u` runs over `a`'s knots and `v` over `b`'s,
     /// so the knots of both stay knots, and a crease of either is a crease of `D`.
-    pub fn difference(a: &NurbsCurve, b: &NurbsCurve) -> Result<Self, NurbsError> {
+    pub fn difference(a: &Spline, b: &Spline) -> Result<Self, GeometryError> {
         // (P_i - Q_j) w_i w_j, from the weighted points w_i P_i and w_j Q_j.
         let net = a
             .homogeneous()
@@ -185,7 +185,8 @@ impl NurbsSurface {
     }
 
     /// [`Self::derivatives`], taken from the span to the left of an interior knot along each axis
-    /// where `left` is set. At the domain's ends the span inside the domain is used.
+    /// where `left` is set. At the domain's ends both use the span of non-zero width inside the
+    /// domain.
     pub fn derivatives_from_left<const COUNT: usize>(
         &self,
         uv: Point2,
@@ -204,11 +205,7 @@ impl NurbsSurface {
     ) -> [[Vector3; COUNT]; COUNT] {
         let uv = self.constrain(uv);
         let span = |knots: &KnotVector, parameter, left| match left {
-            true => knots
-                .knots()
-                .partition_point(|&k| k < parameter)
-                .saturating_sub(1)
-                .clamp(knots.degree(), knots.control_point_count() - 1),
+            true => knots.span_from_left(parameter),
             false => knots.span(parameter),
         };
         let (span_u, span_v) = (span(&self.u, uv.x, left[0]), span(&self.v, uv.y, left[1]));
@@ -295,7 +292,7 @@ impl NurbsSurface {
 
     /// The u basis functions at `u`, which is first wrapped or clamped into the domain, for
     /// evaluating rows at that u again ([`SurfaceRow::point_and_derivatives_with`]).
-    pub fn row_basis(&self, u: f64) -> RowBasis {
+    pub(crate) fn row_basis(&self, u: f64) -> RowBasis {
         let u = self.u.constrain(u);
         let span = self.u.span(u);
         let (basis, derivative) = self.u.basis_and_derivative::<BASIS_LEN>(span, u);
@@ -318,7 +315,7 @@ impl NurbsSurface {
     }
 
     /// The curve along v at the fixed parameter `u`.
-    pub fn isocurve_u(&self, u: f64) -> NurbsCurve {
+    pub fn isocurve_u(&self, u: f64) -> Spline {
         let u = self.u.constrain(u);
         let span = self.u.span(u);
         let basis = self.u.basis(span, u);
@@ -330,11 +327,11 @@ impl NurbsSurface {
                 })
             })
             .collect();
-        NurbsCurve::from_valid(self.v.clone(), points)
+        Spline::from_valid(self.v.clone(), points)
     }
 
     /// The curve along u at the fixed parameter `v`.
-    pub fn isocurve_v(&self, v: f64) -> NurbsCurve {
+    pub fn isocurve_v(&self, v: f64) -> Spline {
         let v = self.v.constrain(v);
         let span = self.v.span(v);
         let basis = self.v.basis(span, v);
@@ -346,11 +343,11 @@ impl NurbsSurface {
                 })
             })
             .collect();
-        NurbsCurve::from_valid(self.u.clone(), points)
+        Spline::from_valid(self.u.clone(), points)
     }
 
     /// The same surface with its knots mapped linearly so the domain runs over `u` and `v`.
-    pub fn reparameterized(&self, u: (f64, f64), v: (f64, f64)) -> Result<Self, NurbsError> {
+    pub fn reparameterized(&self, u: (f64, f64), v: (f64, f64)) -> Result<Self, GeometryError> {
         Self::from_homogeneous(
             self.u.reparameterized(u.0, u.1)?,
             self.v.reparameterized(v.0, v.1)?,
@@ -359,10 +356,10 @@ impl NurbsSurface {
     }
 
     /// The surface carried on past its domain by `u` (before, after) along `u` and `v` along `v`,
-    /// each zero or more, as [`NurbsCurve::extended`] carries on its rows: over its domain it is
+    /// each zero or more, as [`Spline::extended`] carries on its rows: over its domain it is
     /// unchanged. A closed direction is not carried on, as its parameters wrap past its seam; it and
     /// a direction carried on by nothing keep their knots, and so their periods.
-    pub fn extended(&self, u: (f64, f64), v: (f64, f64)) -> Result<Self, NurbsError> {
+    pub fn extended(&self, u: (f64, f64), v: (f64, f64)) -> Result<Self, GeometryError> {
         self.extended_by(|curve, (before, after)| curve.extended(before, after), u, v)
     }
 
@@ -370,10 +367,10 @@ impl NurbsSurface {
     /// as `carry` carries on the curve through it.
     fn extended_by(
         &self,
-        carry: impl Fn(&NurbsCurve<Vector3>, (f64, f64)) -> Result<NurbsCurve<Vector3>, NurbsError>,
+        carry: impl Fn(&Spline<Vector3>, (f64, f64)) -> Result<Spline<Vector3>, GeometryError>,
         u: (f64, f64),
         v: (f64, f64),
-    ) -> Result<Self, NurbsError> {
+    ) -> Result<Self, GeometryError> {
         let open = |knots: &KnotVector, by: (f64, f64)| match knots.is_closed() {
             true => (0., 0.),
             false => by,
@@ -403,16 +400,16 @@ impl NurbsSurface {
 
     /// The surface carried on as [`Self::extended`] carries it on, with each side carried on in
     /// the fewest of 1, 2, 4 and so on up to 64 spans of equal length that give positive weights,
-    /// as [`NurbsCurve::extended_in_pieces`] carries on its rows: over its domain it is unchanged,
+    /// as [`Spline::extended_in_pieces`] carries on its rows: over its domain it is unchanged,
     /// with the same knots inside it, and a closed direction is not carried on. An error where no
     /// such count of spans gives positive weights.
-    pub fn extended_smoothly(&self, u: (f64, f64), v: (f64, f64)) -> Result<Self, NurbsError> {
+    pub fn extended_smoothly(&self, u: (f64, f64), v: (f64, f64)) -> Result<Self, GeometryError> {
         // The fewest pieces that suit every column, then every row.
-        let fewest = |try_with: &dyn Fn(usize) -> Result<Self, NurbsError>| {
+        let fewest = |try_with: &dyn Fn(usize) -> Result<Self, GeometryError>| {
             let mut pieces = 1;
             loop {
                 match try_with(pieces) {
-                    Err(NurbsError::Weight { .. }) if pieces < MOST_PIECES => pieces *= 2,
+                    Err(GeometryError::Weight { .. }) if pieces < MOST_PIECES => pieces *= 2,
                     other => return other,
                 }
             }
@@ -434,7 +431,7 @@ impl NurbsSurface {
     }
 
     /// The surface over its domain with clamped knots both ways, as an open surface.
-    pub fn clamped(&self) -> Result<Self, NurbsError> {
+    pub fn clamped(&self) -> Result<Self, GeometryError> {
         let (p, q) = (self.u.degree(), self.v.degree());
         let count_v = self.v.control_point_count();
         let (u, net) = insert::clamped(self.u.knots(), p, &self.net, count_v, self.u.domain());
@@ -458,7 +455,7 @@ impl NurbsSurface {
     }
 
     /// The surface scaled by `factor` about the origin.
-    pub fn scaled(&self, factor: f64) -> Result<Self, NurbsError> {
+    pub fn scaled(&self, factor: f64) -> Result<Self, GeometryError> {
         let net = self
             .net
             .iter()
@@ -508,14 +505,14 @@ impl NurbsSurface {
 fn carried_row(
     knots: &KnotVector,
     points: Vec<Homogeneous<Vector3>>,
-    carry: impl Fn(&NurbsCurve<Vector3>) -> Result<NurbsCurve<Vector3>, NurbsError>,
-) -> Result<(KnotVector, Vec<Homogeneous<Vector3>>), NurbsError> {
+    carry: impl Fn(&Spline<Vector3>) -> Result<Spline<Vector3>, GeometryError>,
+) -> Result<(KnotVector, Vec<Homogeneous<Vector3>>), GeometryError> {
     let first = points.first().map_or(1., |p| p.weight);
     let scale = match points.iter().all(|p| p.weight == first) {
         true => first,
         false => 1.,
     };
-    let carried = carry(&NurbsCurve::from_homogeneous(knots.clone(), points)?)?;
+    let carried = carry(&Spline::from_homogeneous(knots.clone(), points)?)?;
     Ok((
         carried.knots().clone(),
         carried.homogeneous().iter().map(|h| *h * scale).collect(),
@@ -526,7 +523,7 @@ fn carried_row(
 /// functions and with their derivatives.
 #[derive(Clone, Debug)]
 pub struct SurfaceRow<'s> {
-    surface: &'s NurbsSurface,
+    surface: &'s SplineSurface,
     points: Vec<[Homogeneous<Vector3>; 2]>,
 }
 
@@ -561,7 +558,7 @@ impl SurfaceRow<'_> {
     }
 
     /// The point at `u` on the row, which is first wrapped or clamped into the domain, and its
-    /// first derivatives by u and by v: what [`NurbsSurface::point_and_derivatives`] gives, to
+    /// first derivatives by u and by v: what [`SplineSurface::point_and_derivatives`] gives, to
     /// rounding.
     pub fn point_and_derivatives(&self, u: f64) -> (Point3, [Vector3; 2]) {
         match self.surface.u.small() {
@@ -581,7 +578,7 @@ impl SurfaceRow<'_> {
     }
 
     /// [`Self::point_and_derivatives`] at the u that `basis`, of this row's surface, was made at.
-    pub fn point_and_derivatives_with(&self, basis: &RowBasis) -> (Point3, [Vector3; 2]) {
+    pub(crate) fn point_and_derivatives_with(&self, basis: &RowBasis) -> (Point3, [Vector3; 2]) {
         self.contracted(basis.span, &basis.basis, &basis.derivative)
     }
 
@@ -603,9 +600,9 @@ impl SurfaceRow<'_> {
 }
 
 /// The u basis functions of a surface at one u, and their derivatives, from
-/// [`NurbsSurface::row_basis`].
+/// [`SplineSurface::row_basis`].
 #[derive(Clone, Copy, Debug)]
-pub struct RowBasis {
+pub(crate) struct RowBasis {
     span: usize,
     basis: [f64; BASIS_LEN],
     derivative: [f64; BASIS_LEN],
@@ -636,7 +633,7 @@ mod tests {
     use super::*;
 
     /// A biquadratic sheet with an interior knot along u, and a raised middle control point.
-    fn sheet() -> NurbsSurface {
+    fn sheet() -> SplineSurface {
         let points = (0..4)
             .flat_map(|i| {
                 (0..3).map(move |j| {
@@ -649,7 +646,7 @@ mod tests {
                 })
             })
             .collect();
-        NurbsSurface::new(
+        SplineSurface::new(
             KnotVector::new(vec![0., 0., 0., 1., 2., 2., 2.], 2, false).expect("valid"),
             KnotVector::bezier(2).expect("valid"),
             points,
@@ -670,7 +667,7 @@ mod tests {
                 Some((0..points.len()).map(|i| 1. + i as f64).collect()),
             ] {
                 let surface =
-                    NurbsSurface::new(knots.clone(), knots.clone(), points.clone(), weights)
+                    SplineSurface::new(knots.clone(), knots.clone(), points.clone(), weights)
                         .expect("square net matches knots");
                 for uv in [Point2::ZERO, Point2::new(0.3, 0.7), Point2::ONE] {
                     for left in [[false; 2], [true; 2]] {
@@ -699,7 +696,7 @@ mod tests {
     /// A flat 3 by 7 patch reparameterized to its side lengths moves at unit speed both ways.
     #[test]
     fn reparameterizing_to_arc_length() {
-        let patch = NurbsSurface::new(
+        let patch = SplineSurface::new(
             KnotVector::bezier(1).expect("valid"),
             KnotVector::bezier(1).expect("valid"),
             vec![
@@ -742,13 +739,13 @@ mod tests {
 
     /// A quadratic along u with knots that are not clamped, by a cubic along v with a repeated
     /// interior knot.
-    fn unclamped() -> NurbsSurface {
+    fn unclamped() -> SplineSurface {
         let points = (0..4)
             .flat_map(|i| {
                 (0..7).map(move |j| Point3::new(i as f64, j as f64, ((i * 3 + j * 5) % 4) as f64))
             })
             .collect();
-        NurbsSurface::new(
+        SplineSurface::new(
             KnotVector::new(vec![0., 1., 2.5, 3., 4., 6., 7.], 2, true).expect("valid"),
             KnotVector::new(vec![0., 0., 0., 0., 1., 1., 2., 3., 3., 3., 3.], 3, false)
                 .expect("valid"),
@@ -763,7 +760,7 @@ mod tests {
         /// How far a point of the clamped surface may be from the same point of the other.
         const ROUNDING: f64 = 1e-14;
         let given = unclamped();
-        let open = NurbsSurface::from_homogeneous(
+        let open = SplineSurface::from_homogeneous(
             KnotVector::unclamped(given.u_knots().knots().to_vec(), 2).expect("in order"),
             given.v_knots().clone(),
             given.homogeneous().to_vec(),
@@ -798,5 +795,79 @@ mod tests {
             ]
         );
         assert_eq!(patches[0].net[7].point(), Point3::new(1.5, 1., 2.));
+    }
+
+    #[test]
+    #[allow(clippy::disallowed_methods, reason = "tests use the system math")]
+    fn a_row_s_points_and_derivatives_from_a_basis_are_the_general_derivatives() {
+        /// How far apart the two may be, relative to the size of the derivatives, by rounding.
+        const DERIVATIVE_ROUNDING: f64 = 1e-14;
+        // Closed along u over the domain 2 to 6, its first two control points repeated at its end.
+        let ring = [(1., 0., 0.), (0., 2., 1.), (-1., 1., 0.), (-1., -1., 2.)]
+            .map(|(x, y, z)| Point3::new(x, y, z));
+        let closed = SplineSurface::new(
+            KnotVector::new((0..9).map(f64::from).collect(), 2, true).expect("knots in order"),
+            KnotVector::bezier(1).expect("linear knots"),
+            ring.iter()
+                .chain(&ring[..2])
+                .flat_map(|&p| [p, p + Vector3::new(0.5, 0., 3.)])
+                .collect(),
+            None,
+        )
+        .expect("a 6 by 2 net");
+        // Rational, bicubic by quadratic, with two spans each way.
+        let open = SplineSurface::new(
+            KnotVector::new(vec![0., 0., 0., 0., 1., 2., 2., 2., 2.], 3, false).expect("clamped"),
+            KnotVector::new(vec![0., 0., 0., 1., 2., 2., 2.], 2, false).expect("clamped"),
+            (0..5)
+                .flat_map(|i| {
+                    (0..4).map(move |j| {
+                        let (x, y) = (i as f64, j as f64);
+                        Point3::new(x, y, ((x * 1.3).sin() + (y * 0.7).cos()) * 1.5)
+                    })
+                })
+                .collect(),
+            Some((0..20).map(|k| 1. + 0.4 * (k % 3) as f64).collect()),
+        )
+        .expect("a 5 by 4 net");
+        // Degrees 5 and 4, beyond the small arrays the lower degrees are worked in.
+        let high = SplineSurface::new(
+            KnotVector::quasi_uniform(5, 8).expect("clamped"),
+            KnotVector::quasi_uniform(4, 6).expect("clamped"),
+            (0..8)
+                .flat_map(|i| {
+                    (0..6).map(move |j| {
+                        let (x, y) = (f64::from(i), f64::from(j));
+                        Point3::new(x, y, (x * 0.9).cos() * (y * 0.4).sin())
+                    })
+                })
+                .collect(),
+            Some((0..48).map(|k| 1. + 0.3 * f64::from(k % 4)).collect()),
+        )
+        .expect("an 8 by 6 net");
+        for surface in [closed, open, high] {
+            let (lo, hi) = surface.domain();
+            let mut row = surface.row(lo.y);
+            for i in 0..=20 {
+                for j in 0..=20 {
+                    let uv = Point2::new(
+                        lo.x + (hi.x - lo.x) * f64::from(i) / 20.,
+                        lo.y + (hi.y - lo.y) * f64::from(j) / 20.,
+                    );
+                    let ders = surface.derivatives::<2>(uv);
+                    let size = 1. + ders[1][0].length().max(ders[0][1].length());
+                    // A row is moved to each v from the one before.
+                    row.move_to(uv.y);
+                    let (point, [su, sv]) =
+                        row.point_and_derivatives_with(&surface.row_basis(uv.x));
+                    for (got, want) in [(point, ders[0][0]), (su, ders[1][0]), (sv, ders[0][1])] {
+                        assert!(
+                            (got - want).length() <= DERIVATIVE_ROUNDING * size,
+                            "{got:?} against {want:?} at {uv:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }

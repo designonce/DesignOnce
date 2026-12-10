@@ -41,7 +41,6 @@ use crate::geometry::isometry_from_axes;
 use crate::geometry::meet::Raised;
 use crate::geometry::meet::Ranged;
 use crate::geometry::meet::Track;
-use crate::geometry::placed_leaf;
 use crate::intersect::Branch;
 use crate::intersect::IntersectError;
 use crate::intersect::UnresolvedSection;
@@ -57,7 +56,6 @@ use crate::intersect::march;
 use crate::intersect::march::SAG_SHARE;
 use crate::intersect::march::TURN;
 use crate::intersect::pieces;
-use crate::nurbs::NurbsError;
 
 /// Minimum requested error for numerically fitted intersection pcurves, in millimetres.
 const MIN_PCURVE_TOLERANCE: f64 = 1e-8;
@@ -603,7 +601,7 @@ fn face_box_leaves(face: &FaceGeometry<'_>, box_world: &Aabb<Vector3>) -> BoxLea
             return;
         }
         match (rot * heading).try_normalize() {
-            Some(unit_h) => leaves.push((placed_leaf(&leaf, iso).aabb(), unit_h, spread)),
+            Some(unit_h) => leaves.push((leaf.placed(iso).aabb(), unit_h, spread)),
             None => uncertified = true,
         }
     });
@@ -738,7 +736,7 @@ fn face_parameter_box_cones(face: &FaceGeometry<'_>) -> Option<FaceCones> {
         }
         let unit_h = (rot * heading).try_normalize()?;
         cones.push((unit_h, spread));
-        let placed_box = placed_leaf(&leaf, iso).aabb();
+        let placed_box = leaf.placed(iso).aabb();
         world_box = Some(match world_box {
             Some(acc) => acc.union(&placed_box),
             None => placed_box,
@@ -1064,7 +1062,7 @@ fn overlap(
     let theirs = b
         .leaf_parts()?
         .parts()
-        .map(|part| placed_leaf(part, b.surface.isometry))
+        .map(|part| part.placed(b.surface.isometry))
         .collect::<Vec<_>>();
     let boxes = theirs.iter().map(QuadLeaf::aabb).collect::<Vec<_>>();
     let tree = golf_bvh::Bvh::new(&boxes);
@@ -1160,9 +1158,7 @@ fn near_parts<'p>(
     parts
         .parts()
         .filter(|part| {
-            let mine = placed_leaf(part, a.surface.isometry)
-                .aabb()
-                .grown(tolerance);
+            let mine = part.placed(a.surface.isometry).aabb().grown(tolerance);
             tree.find(|t| t.overlaps(&mine), |i| boxes[i].overlaps(&mine))
                 .is_some()
         })
@@ -1178,7 +1174,7 @@ fn overlap_box(a: FaceGeometry<'_>, b: FaceGeometry<'_>, tolerance: f64) -> Opti
         Some(
             parts
                 .parts()
-                .map(|part| placed_leaf(part, face.surface.isometry).aabb())
+                .map(|part| part.placed(face.surface.isometry).aabb())
                 .collect::<Vec<_>>(),
         )
     };
@@ -1264,7 +1260,7 @@ impl<'a> NearRegions<'a> {
         let placed = |parts: &FaceLeafParts<'_>, isometry: golf_spaces::Rigid<Isometry<3>>| {
             parts
                 .indexed()
-                .map(|(k, part)| (k, *part, placed_leaf(part, isometry)))
+                .map(|(k, part)| (k, *part, part.placed(isometry)))
                 .collect::<Vec<_>>()
         };
         let (la, lb) = (
@@ -1402,7 +1398,7 @@ fn quarters(
     let [low, low_high, high_low, high] = crate::nurbs::quartered(part.lo, part.hi);
     [low, high_low, high, low_high].map(|(a, b)| {
         let quarter = parts.part(k, a, b);
-        (k, quarter, placed_leaf(&quarter, isometry))
+        (k, quarter, quarter.placed(isometry))
     })
 }
 
@@ -2543,9 +2539,7 @@ impl<'a> Samples<'a> {
                 // Where the corrected samples fix no curve of these spans, as where they run back
                 // on themselves where the surfaces are tangent, the fit with fewer spans stands;
                 // with none, the piece is the branch's own. Either misses the tolerance.
-                Err(GeometryError::Nurbs(
-                    NurbsError::ControlPointNotFinite { .. } | NurbsError::EmptyDomain,
-                )) => {
+                Err(GeometryError::ControlPointNotFinite { .. } | GeometryError::EmptyDomain) => {
                     return match fewer {
                         Some(fit) => Ok(fit),
                         None => self.uncorrected(spans),
@@ -2651,7 +2645,7 @@ impl<'a> Samples<'a> {
             }
             let (curve, isometry) =
                 NurbsCurve::fit_and_standardised(&breaks(spans, length), &points).ok()?;
-            let pcurve = Pcurve::new(curve, golf_spaces::Rigid::new(isometry).ok()?);
+            let pcurve = Pcurve::new(curve.into(), golf_spaces::Rigid::new(isometry).ok()?);
             // This round's own samples first, as most rounds miss there, then every one.
             let at = |stride: usize| {
                 fit.along
@@ -2719,7 +2713,7 @@ fn fit_along(points: &[(f64, Point3)], spans: usize) -> Result<Along, GeometryEr
         .collect::<Vec<_>>();
     let (curve, isometry) = NurbsCurve::fit_and_standardised(&breaks(spans, length), &fitted)?;
     Ok(Along {
-        curve,
+        curve: curve.into(),
         isometry: golf_spaces::Rigid::new(isometry)?,
         along,
     })
@@ -3681,8 +3675,7 @@ pub(in crate::intersect) mod tests {
             false,
         )
         .expect("a clamped knot vector");
-        let profile =
-            crate::nurbs::NurbsCurve::new(knots, points, None).expect("a quadratic spline");
+        let profile = crate::nurbs::Spline::new(knots, points, None).expect("a quadratic spline");
         let (section, placed_section) =
             crate::geometry::NurbsCurve::standardised(profile).expect("the profile has length");
         let wall = crate::geometry::Extrusion::new(Curve::Nurbs(section), placed_section)
@@ -3726,10 +3719,10 @@ pub(in crate::intersect) mod tests {
                 .map(|(x, y)| Point3::new(x, y, 0.))
                 .to_vec();
             let knots = || crate::nurbs::KnotVector::bezier(1).expect("linear");
-            let nurbs = crate::nurbs::NurbsSurface::new(knots(), knots(), corners, None)
+            let nurbs = crate::nurbs::SplineSurface::new(knots(), knots(), corners, None)
                 .expect("a flat patch");
             Placed::new(
-                Surface::Nurbs(Box::new(crate::geometry::NurbsSurface::new(nurbs))),
+                Surface::Nurbs(crate::geometry::NurbsSurface::new(nurbs)),
                 golf_spaces::Rigid::IDENTITY,
             )
         };
@@ -3903,9 +3896,9 @@ pub(in crate::intersect) mod tests {
             }
         }
         let nurbs =
-            crate::nurbs::NurbsSurface::new(knots(), knots(), points, None).expect("valid dome");
+            crate::nurbs::SplineSurface::new(knots(), knots(), points, None).expect("valid dome");
         Placed::new(
-            Surface::Nurbs(Box::new(crate::geometry::NurbsSurface::new(nurbs))),
+            Surface::Nurbs(crate::geometry::NurbsSurface::new(nurbs)),
             golf_spaces::Rigid::IDENTITY,
         )
     }
@@ -4281,7 +4274,7 @@ pub(in crate::intersect) mod tests {
         // orthogonal plane: `!hierarchy.proven()` fails open on both sides.
         let section = |y: f64| {
             let knots = crate::nurbs::KnotVector::bezier(1).expect("linear");
-            let nurbs = crate::nurbs::NurbsCurve::new(
+            let nurbs = crate::nurbs::Spline::new(
                 knots,
                 vec![Point3::new(0., y, 0.), Point3::new(1., y, 0.)],
                 None,

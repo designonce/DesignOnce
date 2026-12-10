@@ -280,12 +280,6 @@ pub enum Problem {
     MappedDepth,
 }
 
-impl From<golf_core::nurbs::NurbsError> for Problem {
-    fn from(e: golf_core::nurbs::NurbsError) -> Self {
-        Problem::Geometry(e.into())
-    }
-}
-
 /// A problem with instance `id`.
 pub(crate) fn problem(id: Id, problem: impl Into<Problem>) -> ReadWarning {
     ReadWarning {

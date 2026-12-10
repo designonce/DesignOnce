@@ -744,13 +744,11 @@ fn section(
         k.push(corners[corners.len() - 1]);
         k
     };
-    let map = crate::nurbs::NurbsCurve::new(
-        crate::nurbs::KnotVector::new(knots(space.corners()), 1, false)
-            .map_err(crate::geometry::GeometryError::from)?,
+    let map = crate::nurbs::Spline::new(
+        crate::nurbs::KnotVector::new(knots(space.corners()), 1, false)?,
         flat.corners().iter().map(|&t| Vector1::new(t)).collect(),
         None,
-    )
-    .map_err(crate::geometry::GeometryError::from)?;
+    )?;
     let pcurve = Pcurve::new(
         Curve::Mapped(Mapped::new(Curve::Polyline(flat), map)?),
         golf_spaces::Rigid::IDENTITY,
@@ -841,10 +839,10 @@ mod tests {
         let corners = [(0., 0.), (0., 1.), (1., 0.), (1., 1.)]
             .map(|(u, v)| Point3::new(u + v, 5e-13 * v, 0.))
             .to_vec();
-        let patch = crate::nurbs::NurbsSurface::new(knots.clone(), knots, corners, None)
+        let patch = crate::nurbs::SplineSurface::new(knots.clone(), knots, corners, None)
             .expect("a bilinear patch");
         let surface = Placed::new(
-            Surface::Nurbs(Box::new(crate::geometry::NurbsSurface::new(patch))),
+            Surface::Nurbs(crate::geometry::NurbsSurface::new(patch)),
             golf_spaces::Rigid::IDENTITY,
         );
         let tolerance = 1e-6;

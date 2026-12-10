@@ -392,11 +392,8 @@ fn nurbs_patch(x: f64) -> Part {
         .map(|(u, v)| Point3::new(x + u, v, 0.))
         .to_vec();
     let nurbs =
-        golf_core::nurbs::NurbsSurface::new(knots(), knots(), points, None).expect("a valid net");
-    let surface = Placed::new(
-        Surface::Nurbs(Box::new(NurbsSurface::new(nurbs))),
-        Rigid::IDENTITY,
-    );
+        golf_core::nurbs::SplineSurface::new(knots(), knots(), points, None).expect("a valid net");
+    let surface = Placed::new(Surface::Nurbs(NurbsSurface::new(nurbs)), Rigid::IDENTITY);
     face_on_domain(
         surface,
         true,
@@ -480,7 +477,7 @@ fn s_curve(a: f64) -> Arc<Pcurve> {
         Vector2::new(1. / 3., a),
         Vector2::new(0., 0.),
     ];
-    let nurbs = golf_core::nurbs::NurbsCurve::new(knots, points, None).expect("a valid net");
+    let nurbs = golf_core::nurbs::Spline::new(knots, points, None).expect("a valid net");
     Arc::new(Pcurve::new(
         Curve::Nurbs(NurbsCurve::new(nurbs).expect("knots from zero")),
         Rigid::IDENTITY,
@@ -522,7 +519,7 @@ fn narrow_strip() -> Vec<Part> {
     let bowed = Arc::new(Pcurve::new(
         Curve::Nurbs(
             NurbsCurve::new(
-                golf_core::nurbs::NurbsCurve::new(knots, points, None).expect("a valid net"),
+                golf_core::nurbs::Spline::new(knots, points, None).expect("a valid net"),
             )
             .expect("knots from zero"),
         ),
@@ -793,11 +790,8 @@ fn saddle() -> Placed<Surface> {
         .map(|(x, y, z)| Point3::new(x, y, z))
         .to_vec();
     let nurbs =
-        golf_core::nurbs::NurbsSurface::new(knots(), knots(), points, None).expect("a valid net");
-    Placed::new(
-        Surface::Nurbs(Box::new(NurbsSurface::new(nurbs))),
-        Rigid::IDENTITY,
-    )
+        golf_core::nurbs::SplineSurface::new(knots(), knots(), points, None).expect("a valid net");
+    Placed::new(Surface::Nurbs(NurbsSurface::new(nurbs)), Rigid::IDENTITY)
 }
 
 #[test]
@@ -976,7 +970,7 @@ fn nonuniform_straight_cubic() -> Arc<Pcurve> {
         Vector2::new(0.8, 0.),
         Vector2::new(0., 0.),
     ];
-    let nurbs = golf_core::nurbs::NurbsCurve::new(knots, points, None).expect("a valid net");
+    let nurbs = golf_core::nurbs::Spline::new(knots, points, None).expect("a valid net");
     Arc::new(Pcurve::new(
         Curve::Nurbs(NurbsCurve::new(nurbs).expect("knots from zero")),
         Rigid::IDENTITY,
@@ -1017,7 +1011,7 @@ fn separate_curved_spline_records_sew_in_either_order() -> Result {
         if reversed {
             points.reverse();
         }
-        let spline = golf_core::nurbs::NurbsCurve::bezier(points).expect("a cubic");
+        let spline = golf_core::nurbs::Spline::bezier(points).expect("a cubic");
         Arc::new(Pcurve::new(
             Curve::Nurbs(NurbsCurve::new(spline).expect("unit parameter interval")),
             Rigid::IDENTITY,
@@ -1069,12 +1063,9 @@ fn biquadratic_patches_sew_along_their_curved_boundary() -> Result {
                 [(0., 0.), (0.5, 0.5), (1., 0.)].map(|(y, z)| Point3::new(x + shift, y, z))
             })
             .collect();
-        let net = golf_core::nurbs::NurbsSurface::new(knots.clone(), knots, points, None)
+        let net = golf_core::nurbs::SplineSurface::new(knots.clone(), knots, points, None)
             .expect("a regular patch");
-        let surface = Placed::new(
-            Surface::Nurbs(Box::new(NurbsSurface::new(net))),
-            Rigid::IDENTITY,
-        );
+        let surface = Placed::new(Surface::Nurbs(NurbsSurface::new(net)), Rigid::IDENTITY);
         parts.push(
             face_on_domain(
                 surface,
@@ -1426,12 +1417,9 @@ fn t_junction_patches() -> Vec<Part> {
     nets.into_iter()
         .map(|net| {
             let points = net.map(|[x, y, z]| Point3::new(x, y, z)).to_vec();
-            let nurbs = golf_core::nurbs::NurbsSurface::new(knots(), knots(), points, None)
+            let nurbs = golf_core::nurbs::SplineSurface::new(knots(), knots(), points, None)
                 .expect("a valid net");
-            let surface = Placed::new(
-                Surface::Nurbs(Box::new(NurbsSurface::new(nurbs))),
-                Rigid::IDENTITY,
-            );
+            let surface = Placed::new(Surface::Nurbs(NurbsSurface::new(nurbs)), Rigid::IDENTITY);
             face_on_domain(
                 surface,
                 true,

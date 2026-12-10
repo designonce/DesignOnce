@@ -17,8 +17,6 @@ use core::f64::consts::FRAC_PI_4;
 use core::f64::consts::PI;
 use core::f64::consts::TAU;
 use std::borrow::Cow;
-use std::sync::Arc;
-use std::sync::OnceLock;
 
 use golf_spaces::Coords;
 use golf_spaces::Point2;
@@ -40,8 +38,7 @@ use crate::geometry::Curve;
 use crate::geometry::Isometry;
 use crate::geometry::UVmm;
 use crate::geometry::Umm;
-pub use crate::nurbs::LeafData;
-pub use crate::nurbs::NURBS_SURFACE_LIMITS;
+use crate::nurbs::LeafData;
 pub use crate::nurbs::QuadBounds;
 pub use crate::nurbs::QuadLeaf;
 pub use crate::nurbs::QuadLimits;
@@ -50,6 +47,11 @@ use crate::nurbs::cut_to_limits;
 use crate::nurbs::halved;
 use crate::nurbs::rectangle_corners;
 
+/// The limits a NURBS surface's own leaves are cut to.
+pub const NURBS_SURFACE_LIMITS: QuadLimits = QuadLimits {
+    turn: FRAC_PI_4,
+    sag: 0.4,
+};
 /// Limits for a cylinder, on its exact bounds.
 pub const CYLINDER_LIMITS: QuadLimits = QuadLimits {
     turn: FRAC_PI_4,
@@ -89,27 +91,6 @@ pub const OFFSET_LIMITS: QuadLimits = QuadLimits {
 /// How many times the most angle between its corners' normals an estimated leaf's normals may
 /// turn from its heading.
 const NORMAL_MARGIN: f64 = 2.;
-
-/// A surface's hierarchy, built the first time it is asked for and shared by the surface's clones,
-/// whether made before or after it was built.
-#[derive(Clone, Default)]
-pub(in crate::geometry) struct KeptSurfaceHierarchy(Arc<OnceLock<SurfaceHierarchy>>);
-
-impl KeptSurfaceHierarchy {
-    pub(in crate::geometry) fn get_or_init(
-        &self,
-        build: impl FnOnce() -> SurfaceHierarchy,
-    ) -> &SurfaceHierarchy {
-        self.0.get_or_init(build)
-    }
-}
-
-impl core::fmt::Debug for KeptSurfaceHierarchy {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("KeptSurfaceHierarchy")
-            .finish_non_exhaustive()
-    }
-}
 
 impl Surface {
     /// The surface's hierarchy over at least the part of the rectangle from `lo` to `hi` inside

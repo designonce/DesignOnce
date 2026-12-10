@@ -50,7 +50,7 @@
   curves are put in standard form piece by piece, so the patch meets its sides exactly; a Coons
   patch with a weight that is not positive is `Unsupported`. `Fill::sides` gives where each curve
   runs along the boundary, for curves whose parameter does so at a steady rate (those that are not
-  rational). `Fill::sign` is `golf_core::nurbs::NurbsSurface::normal_sign(normal)`; where that
+  rational). `Fill::sign` is `golf_core::nurbs::SplineSurface::normal_sign(normal)`; where that
   proves no sign, as where the surface folds, it is `Unsupported`.
 - `stations(path, tolerance)` gives, for each piece of a path of lines and arcs, the motion that
   carries a profile from the path's start to the piece's start: unturned along lines, turned with

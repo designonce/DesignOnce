@@ -12,7 +12,6 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 
 use std::collections::HashMap;
 
-use golf_core::geometry::Curve;
 use golf_core::geometry::NurbsCurve;
 use golf_core::geometry::Umm;
 use golf_spaces::Vector3;
@@ -155,9 +154,6 @@ pub(crate) fn fit(
             .collect();
         let (fitted, back) =
             NurbsCurve::fit_and_standardised(&breaks, &points).map_err(|_| FitError::Degenerate)?;
-        let Curve::Nurbs(fitted) = fitted else {
-            return Err(FitError::Degenerate);
-        };
         let errors = spans
             .iter()
             .map(|s| {
@@ -175,7 +171,7 @@ pub(crate) fn fit(
             .collect::<Result<Vec<f64>, _>>()?;
         let over = |error: f64| error > CHECKED_SHARE * tolerance;
         if !errors.iter().copied().any(over) {
-            let nurbs = fitted.nurbs();
+            let nurbs = fitted.spline();
             let points = nurbs
                 .control_points()
                 .map(|p| {

@@ -3,7 +3,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 
 //! Knot vectors and the B-spline basis functions they define.
 
-use crate::nurbs::NurbsError;
+use crate::error::GeometryError;
 
 /// The highest degree a knot vector may have. The basis functions are evaluated in fixed-size
 /// arrays of `MAX_DEGREE + 1`, so this bounds their size.
@@ -73,14 +73,14 @@ impl KnotVector {
     /// they must be equal or in order are made so: the first and last `degree + 1` of clamped
     /// knots take the ends of the domain, and a knot a little below the one before takes its
     /// value.
-    pub fn new(knots: Vec<f64>, degree: usize, closed: bool) -> Result<Self, NurbsError> {
+    pub fn new(knots: Vec<f64>, degree: usize, closed: bool) -> Result<Self, GeometryError> {
         Self::checked(knots, degree, closed, !closed)
     }
 
     /// Open knots of `degree`, whose ends need not be clamped, as STEP allows: parameters outside
     /// the domain are clamped into it, but a curve on them need not start or end at a control
     /// point. Knots a little below the one before take its value.
-    pub fn unclamped(knots: Vec<f64>, degree: usize) -> Result<Self, NurbsError> {
+    pub fn unclamped(knots: Vec<f64>, degree: usize) -> Result<Self, GeometryError> {
         Self::checked(knots, degree, false, false)
     }
 
@@ -90,7 +90,7 @@ impl KnotVector {
         knots: Vec<f64>,
         degree: usize,
         closed: bool,
-    ) -> Result<Self, NurbsError> {
+    ) -> Result<Self, GeometryError> {
         Self::checked(knots, degree, closed, false)
     }
 
@@ -100,20 +100,20 @@ impl KnotVector {
         degree: usize,
         closed: bool,
         clamped: bool,
-    ) -> Result<Self, NurbsError> {
+    ) -> Result<Self, GeometryError> {
         if degree == 0 || degree > MAX_DEGREE {
-            return Err(NurbsError::Degree { degree });
+            return Err(GeometryError::Degree { degree });
         }
         let needed = 2 * (degree + 1);
         if knots.len() < needed {
-            return Err(NurbsError::TooFewKnots {
+            return Err(GeometryError::TooFewKnots {
                 degree,
                 needed,
                 got: knots.len(),
             });
         }
         if let Some(index) = knots.iter().position(|knot| !knot.is_finite()) {
-            return Err(NurbsError::KnotNotFinite { index });
+            return Err(GeometryError::KnotNotFinite { index });
         }
 
         let first = knots[0];
@@ -123,27 +123,27 @@ impl KnotVector {
             .iter()
             .all(|&knot| nearly_equal(knot, first))
         {
-            return Err(NurbsError::UnclampedStart { count: padding });
+            return Err(GeometryError::UnclampedStart { count: padding });
         }
         if !knots[knots.len() - padding..]
             .iter()
             .all(|&knot| nearly_equal(knot, last))
         {
-            return Err(NurbsError::UnclampedEnd { count: padding });
+            return Err(GeometryError::UnclampedEnd { count: padding });
         }
         for index in padding..knots.len() - padding {
             let knot = knots[index];
             if knot < first || knot > last {
-                return Err(NurbsError::KnotOutOfRange { index });
+                return Err(GeometryError::KnotOutOfRange { index });
             }
             if knot < knots[index - 1] && !nearly_equal(knot, knots[index - 1]) {
-                return Err(NurbsError::KnotsDecrease { index });
+                return Err(GeometryError::KnotsDecrease { index });
             }
         }
         let count = knots.len();
         let (start, end) = (knots[degree], knots[count - degree - 1]);
         if start >= end {
-            return Err(NurbsError::EmptyDomain);
+            return Err(GeometryError::EmptyDomain);
         }
         if clamped {
             knots
@@ -159,15 +159,15 @@ impl KnotVector {
         let vector = Self::with_creases(knots, degree, closed);
         let (min, max) = vector.domain();
         if min >= max {
-            return Err(NurbsError::EmptyDomain);
+            return Err(GeometryError::EmptyDomain);
         }
         Ok(vector)
     }
 
     /// The knots of a single Bézier span over `[0, 1]`.
-    pub fn bezier(degree: usize) -> Result<Self, NurbsError> {
+    pub fn bezier(degree: usize) -> Result<Self, GeometryError> {
         if degree > MAX_DEGREE {
-            return Err(NurbsError::Degree { degree });
+            return Err(GeometryError::Degree { degree });
         }
         let knots = std::iter::repeat_n(0., degree + 1)
             .chain(std::iter::repeat_n(1., degree + 1))
@@ -177,9 +177,9 @@ impl KnotVector {
 
     /// Clamped knots for `control_points` control points, with single interior knots at unit
     /// spacing (STEP's `QUASI_UNIFORM`).
-    pub fn quasi_uniform(degree: usize, control_points: usize) -> Result<Self, NurbsError> {
+    pub fn quasi_uniform(degree: usize, control_points: usize) -> Result<Self, GeometryError> {
         if degree > MAX_DEGREE {
-            return Err(NurbsError::Degree { degree });
+            return Err(GeometryError::Degree { degree });
         }
         let spans = control_points.saturating_sub(degree);
         let knots = std::iter::repeat_n(0., degree + 1)
@@ -191,9 +191,9 @@ impl KnotVector {
 
     /// Clamped knots for a chain of Bézier spans, with interior knots of multiplicity `degree` at
     /// unit spacing (STEP's `BEZIER`). `control_points` must be `k * degree + 1`.
-    pub fn piecewise_bezier(degree: usize, control_points: usize) -> Result<Self, NurbsError> {
+    pub fn piecewise_bezier(degree: usize, control_points: usize) -> Result<Self, GeometryError> {
         if degree == 0 || control_points < 2 || !(control_points - 1).is_multiple_of(degree) {
-            return Err(NurbsError::NotPiecewiseBezier {
+            return Err(GeometryError::NotPiecewiseBezier {
                 degree,
                 control_points,
             });
@@ -364,7 +364,7 @@ impl KnotVector {
 
     /// Whether the first `degree + 1` knots are equal, or the last where `high`, so that a curve
     /// on them starts, or ends, at its first, or last, control point.
-    pub(in crate::nurbs) fn clamped_at(&self, high: bool) -> bool {
+    pub(crate) fn clamped_at(&self, high: bool) -> bool {
         let ends = match high {
             false => &self.knots[..=self.degree],
             true => &self.knots[self.knots.len() - self.degree - 1..],
@@ -379,7 +379,7 @@ impl KnotVector {
             self.knots
                 .iter()
                 .rev()
-                .map(|knot| min + max - knot)
+                .map(|knot| min + (max - knot))
                 .collect(),
             self.degree,
             self.closed,
@@ -388,9 +388,9 @@ impl KnotVector {
 
     /// The knots mapped linearly so the domain runs from `min` to `max`. The domain is read back
     /// from the mapped knots, so its ends can differ from `min` and `max` by rounding.
-    pub fn reparameterized(&self, min: f64, max: f64) -> Result<Self, NurbsError> {
+    pub fn reparameterized(&self, min: f64, max: f64) -> Result<Self, GeometryError> {
         if !(min.is_finite() && max.is_finite() && min < max) {
-            return Err(NurbsError::InvalidDomain { min, max });
+            return Err(GeometryError::InvalidDomain { min, max });
         }
         let map = ParameterMap {
             from: self.domain(),
@@ -424,17 +424,42 @@ impl KnotVector {
         self.degree + below.saturating_sub(1)
     }
 
+    /// The index of the last span of non-zero width that starts below `t`, for `t` inside the
+    /// domain; at either end of the domain, [`Self::span`], the span of non-zero width inside it.
+    pub(crate) fn span_from_left(&self, t: f64) -> usize {
+        let (min, max) = self.domain();
+        match min < t && t < max {
+            // `knots[degree]` is below `t` and `knots[control_point_count]` is not.
+            true => self.knots.partition_point(|&knot| knot < t) - 1,
+            false => self.span(t),
+        }
+    }
+
     /// The index of every span of non-zero width inside the domain.
     pub fn spans(&self) -> impl Iterator<Item = usize> + '_ {
         (self.degree..self.control_point_count()).filter(|&i| self.knots[i] < self.knots[i + 1])
     }
 
-    /// The `degree + 1` basis functions that are non-zero on `span`, at `t`.
-    pub(in crate::nurbs) fn basis(&self, span: usize, t: f64) -> [f64; BASIS_LEN] {
+    /// The `degree + 1` basis functions that are non-zero on `span`, at `t`, in the first
+    /// `degree + 1` entries.
+    pub(crate) fn basis(&self, span: usize, t: f64) -> [f64; BASIS_LEN] {
         match self.degree < SMALL_LEN {
             true => self.basis_in::<SMALL_LEN>(span, t),
             false => self.basis_in::<BASIS_LEN>(span, t),
         }
+    }
+
+    /// The value of each basis function at `t`: the `degree + 1` of [`Self::span`]`(t)` at
+    /// `span - degree..=span`, and zero for the others; all zero for a `t` outside the domain or
+    /// NaN.
+    pub fn basis_values(&self, t: f64) -> Vec<f64> {
+        let mut values = vec![0.; self.control_point_count()];
+        let (min, max) = self.domain();
+        if (min..=max).contains(&t) {
+            let span = self.span(t);
+            values[span - self.degree..=span].copy_from_slice(&self.basis(span, t)[..=self.degree]);
+        }
+        values
     }
 
     /// [`Self::basis`], working in arrays of `N`, which must be more than the degree.
@@ -954,6 +979,41 @@ mod tests {
     }
 
     #[test]
+    fn at_a_knot_repeated_degree_times_the_basis_is_the_next_span_s_bernstein_basis() {
+        let knots = KnotVector::new(vec![0., 0., 0., 1., 1., 2., 2., 2.], 2, false).expect("valid");
+        assert_eq!(knots.basis_values(0.5), [0.25, 0.5, 0.25, 0., 0.]);
+        assert_eq!(knots.basis_values(1.), [0., 0., 1., 0., 0.]);
+        assert_eq!(knots.basis_values(1.5), [0., 0., 0.25, 0.5, 0.25]);
+        let line = KnotVector::new(vec![0., 0., 1., 1.], 1, false).expect("valid");
+        assert_eq!(line.basis_values(0.25), [0.75, 0.25]);
+    }
+
+    #[test]
+    fn at_the_last_parameter_the_last_function_of_clamped_knots_is_one() {
+        let cubic =
+            KnotVector::new(vec![0., 0., 0., 0., 1., 2., 2., 2., 2.], 3, false).expect("valid");
+        assert_eq!(cubic.basis_values(2.), [0., 0., 0., 0., 1.]);
+        assert_eq!(cubic.basis_values(0.), [1., 0., 0., 0., 0.]);
+        // The end knot repeated once more than clamping needs: the last span of non-zero width.
+        let repeated = KnotVector::new(vec![0., 0., 1., 1., 1.], 1, false).expect("valid");
+        assert_eq!(repeated.basis_values(1.), [0., 1., 0.]);
+    }
+
+    #[test]
+    fn outside_the_domain_or_at_nan_every_function_is_zero() {
+        let knots = KnotVector::new(vec![0., 0., 0., 1., 1., 2., 2., 2.], 2, false).expect("valid");
+        for t in [
+            -1.,
+            -f64::MIN_POSITIVE,
+            2. + 4. * f64::EPSILON,
+            3.,
+            f64::NAN,
+        ] {
+            assert_eq!(knots.basis_values(t), [0.; 5], "at {t}");
+        }
+    }
+
+    #[test]
     fn basis_derivative_values() {
         let knots = example();
         let ders = knots.basis_derivatives::<4>(4, 2.5);
@@ -1007,7 +1067,7 @@ mod tests {
         );
         assert_eq!(
             knots.reparameterized(1., 1.),
-            Err(NurbsError::InvalidDomain { min: 1., max: 1. })
+            Err(GeometryError::InvalidDomain { min: 1., max: 1. })
         );
     }
 
@@ -1041,7 +1101,7 @@ mod tests {
         );
         assert_eq!(
             KnotVector::piecewise_bezier(2, 4),
-            Err(NurbsError::NotPiecewiseBezier {
+            Err(GeometryError::NotPiecewiseBezier {
                 degree: 2,
                 control_points: 4
             })
@@ -1129,24 +1189,24 @@ mod tests {
     fn invalid_knot_vectors() {
         assert_eq!(
             KnotVector::bezier(usize::MAX),
-            Err(NurbsError::Degree { degree: usize::MAX })
+            Err(GeometryError::Degree { degree: usize::MAX })
         );
         assert_eq!(
             KnotVector::quasi_uniform(usize::MAX, 4),
-            Err(NurbsError::Degree { degree: usize::MAX })
+            Err(GeometryError::Degree { degree: usize::MAX })
         );
         assert_eq!(
             KnotVector::new(vec![0., 1e-17, 0., 0.], 1, false),
-            Err(NurbsError::EmptyDomain),
+            Err(GeometryError::EmptyDomain),
             "a domain that runs backwards by rounding"
         );
         assert_eq!(
             KnotVector::new(vec![0., 0., 1., 1.], 0, false),
-            Err(NurbsError::Degree { degree: 0 })
+            Err(GeometryError::Degree { degree: 0 })
         );
         assert_eq!(
             KnotVector::new(vec![0., 0., 0., 1., 1.], 2, false),
-            Err(NurbsError::TooFewKnots {
+            Err(GeometryError::TooFewKnots {
                 degree: 2,
                 needed: 6,
                 got: 5
@@ -1154,15 +1214,15 @@ mod tests {
         );
         assert_eq!(
             KnotVector::new(vec![0., 0.5, 1., 1.], 1, false),
-            Err(NurbsError::UnclampedStart { count: 2 })
+            Err(GeometryError::UnclampedStart { count: 2 })
         );
         assert_eq!(
             KnotVector::new(vec![0., 0., 2., 1., 3., 3.], 1, false),
-            Err(NurbsError::KnotsDecrease { index: 3 })
+            Err(GeometryError::KnotsDecrease { index: 3 })
         );
         assert_eq!(
             KnotVector::new(vec![0., 0., 0., 0.], 1, false),
-            Err(NurbsError::EmptyDomain)
+            Err(GeometryError::EmptyDomain)
         );
     }
 

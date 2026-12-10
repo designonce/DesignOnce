@@ -459,7 +459,7 @@ pub(in crate::mesh) fn nurbs_cylinder_side(r: f64) -> Fixture {
         vec![0., 0., 0., 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1., 1., 1.],
         2,
     );
-    let nurbs = crate::nurbs::NurbsSurface::new(
+    let nurbs = crate::nurbs::SplineSurface::new(
         around,
         knots(vec![0., 0., 1., 1.], 1),
         points,
@@ -467,7 +467,7 @@ pub(in crate::mesh) fn nurbs_cylinder_side(r: f64) -> Fixture {
     )
     .expect("the net matches the knots");
     let side = Arc::new(Placed::new(
-        Surface::Nurbs(Box::new(crate::geometry::NurbsSurface::new(nurbs))),
+        Surface::Nurbs(crate::geometry::NurbsSurface::new(nurbs)),
         Rigid::IDENTITY,
     ));
     // The straight pcurve from `a` to `b`, of parameters 0 to 1.

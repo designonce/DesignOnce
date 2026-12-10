@@ -271,13 +271,19 @@ parameter-space values and refreshes their boundary bindings.
 
 - `point`, `tangent` and `project` agree: projecting a point of a curve gives back its parameter.
 
+- A `NurbsCurve` holds its tolerance, 1e-11 of the size of its control points' box, or
+  `DEFAULT_TOLERANCE` for a box of no size. Its `hierarchy` keeps its leaves cut to `NURBS_LIMITS`,
+  with a BVH of their boxes. The hierarchy and the spans' second-derivative bounds (`span_bounds`)
+  are built the first time they are asked for. Clones share the spline, its hierarchy and its
+  bounds, whether a clone was made before or after these were built.
+
 - A NURBS projects from a hint by Newton steps, taken where they reach the point or settle at a
   minimum no other leaf of the curve's hierarchy could beat by more than the tolerance
-  (`project_nurbs`); otherwise, and without a hint, from the leaves of its hierarchy that could hold
-  a nearer point, nearest first. A hint from which Newton steps reach the point leaves its hierarchy
-  unbuilt. An ellipse, a sinusoid, a spiral and a curve of separate coordinates project by Newton
-  steps from the hint and from the nearest point `meet::nearest` finds, taking the nearer; a spiral
-  and a curve of separate coordinates within their span.
+  (`NurbsCurve::project`); otherwise, and without a hint, from the leaves of its hierarchy that
+  could hold a nearer point, nearest first. A hint from which Newton steps reach the point leaves
+  its hierarchy unbuilt. An ellipse, a sinusoid, a spiral and a curve of separate coordinates
+  project by Newton steps from the hint and from the nearest point `meet::nearest` finds, taking the
+  nearer; a spiral and a curve of separate coordinates within their span.
 
 - `plan(range, tolerance)` gives parameters from one end of the range to the other, including both,
   whose chords stray from the curve by no more than its error, and the error is within the chord
@@ -568,7 +574,7 @@ parameter-space values and refreshes their boundary bindings.
   seen is within `tolerance` of every point of the other (`coincident`); and rectangles that may
   hold touches not found (`unsearched`): other parts still crowded after their own tests, parts over
   which one equation is zero to rounding where Newton steps settle nowhere, and stretches of a side
-  not narrowed to one pair. Each pair is found to rounding from the parts `nurbs::pivot_boxes`
+  not narrowed to one pair. Each pair is found to rounding from the parts the `nurbs` box solver
   proves hold every one, and `crowded` says where isolated pairs may be missing. For a curve against
   itself, pairs of one point twice are not touches; a second curve with the first's knots and
   weights and its control points within `tolerance` of the first's is taken as the first.
@@ -627,9 +633,10 @@ parameter-space values and refreshes their boundary bindings.
 - `Continuity::between(before, after, tolerance)` compares a point and two derivatives with another:
   `Broken` past the distance, `G0` where a tangent is zero or the tangents' angle is past the angle,
   `G1` where the curvature vectors differ by more than the curvature, and `G2` otherwise.
-  `Curve::continuity(u, tolerance)` compares a NURBS's derivatives before and after `u`, and
-  `continuities` does so at each of its `derivative_breaks`. Lines, conics, sinusoids and spirals
-  compare their derivatives at `u` with themselves.
+  `Curve::continuity(u, tolerance)` compares a NURBS's derivatives on the span before `u` with those
+  on the span after it (at an end of the domain, both on the span inside it), and `continuities`
+  does so at each of its `derivative_breaks`. Lines, conics, sinusoids and spirals compare their
+  derivatives at `u` with themselves.
 - `NurbsCurve::degenerate_spans(tolerance)` gives runs of consecutive spans whose lengths add up to
   at most `tolerance`, a run taking each next span while it stays within. `without_degenerate_spans`
   cuts them out, joining the parts at the middle of their ends, and gives `None` where they are the
@@ -698,10 +705,10 @@ parameter-space values and refreshes their boundary bindings.
   all the way round. Each point is found to rounding and given once, in order of value; points at
   different parameters are different points even where the surface passes through one place twice,
   as the difference of two curves does, except where a side collapses to that place. On a NURBS
-  every isolated point is found, from `stationary_boxes`: each is the only one in a part of a Bézier
-  patch proven to hold no other, or in a part no wider than the error of a solved parameter, which
-  gives the point Newton steps settle on in it or else its middle. That holds unless the parts of a
-  patch are crowded, as `stationary_boxes` says, as along a curve of stationary points; then the
+  every isolated point is found, from the `nurbs` box solver: each is the only one in a part of a
+  Bézier patch proven to hold no other, or in a part no wider than the error of a solved parameter,
+  which gives the point Newton steps settle on in it or else its middle. That holds unless the parts
+  of a patch are crowded, as the box solver says, as along a curve of stationary points; then the
   parts it gives are searched by Newton steps from their middles and corners, and isolated points
   there may be missed; the result's `crowded` then says so. The result is a `Searched`: the points
   `found`, and `crowded`. On a cylinder, cone, sphere, torus or surface of revolution, from the
@@ -787,6 +794,24 @@ parameter-space values and refreshes their boundary bindings.
   other surfaces evaluate each point alone. The integrals of `area`, `centre` and `measure` evaluate
   the surface a row at a time.
 
+- A `NurbsSurface` holds its tolerance, 1e-11 of the size of its control points' box, or
+  `DEFAULT_TOLERANCE` for a box of no size. Its `hierarchy` keeps its leaves cut to
+  `NURBS_SURFACE_LIMITS`, with a BVH of their nets' boxes. The hierarchy, the patches'
+  second-derivative bounds (`patch_bounds`) and the edges that collapse to a point within its
+  tolerance are built the first time they are asked for. Clones share the spline, its canal record
+  and these, whether a clone was made before or after these were built.
+  `newton_steps(p, hint, tolerance)` takes Newton steps towards the nearest point from the hint,
+  wrapped or clamped into the domain, to `tolerance`, stepping off those collapsed edges; it looks
+  at no other leaf.
+
+- `NurbsSurface::imported(surface, tolerance)` takes a NURBS surface read from a file into standard
+  position, as `NurbsSurface::standardised` does: closed in each parameter whose two end edges are
+  within `tolerance` of each other at eleven points along them, and with each clamped edge whose
+  control points are within `tolerance` of its first collapsed to one point, edges that share a
+  corner to the same point. It gives the isometry that moves it back, and the furthest collapsing
+  the edges moved a control point from where it was. A parameter whose end edges do not meet and
+  whose knots are not clamped at that end is an error.
+
 - `project_within(p, hint, tolerance)` gives the nearest point's parameters; a NURBS refines from
   the hint and searches the whole surface where the refined point is not certainly the nearest. A
   NURBS is searched through its hierarchy: from the leaf whose bilinear patch comes nearest the
@@ -806,6 +831,10 @@ parameter-space values and refreshes their boundary bindings.
 - `singularities(tolerance)` gives the value of a parameter at each side where the surface collapses
   to a point: a sphere's poles, a cone's apex, the ends of a revolution's profile on its axis, and
   the sides of a NURBS within the tolerance of one point. `singular_points` gives those points.
+
+- `Surface::crease_lines` gives the values of `u` and of `v` where a NURBS surface, or the NURBS
+  section of an extrusion or profile of a surface of revolution, has a crease inside its domain or
+  at the start of a closed one. Other surfaces have none.
 
 - `Revolution` turns a profile in the plane of distance from z and height about z. Some point of the
   profile is on the positive side of the axis; a point past it turns on the far side, so the surface
@@ -835,8 +864,9 @@ parameter-space values and refreshes their boundary bindings.
 - `Loft` is the surface through section curves: exactly each section at its `v`, blended linearly
   between two and by the interpolating spline through more, the same share of the way along each at
   one `u`. The spline is given to `Loft::new` (`golf_surfacing::loft_spline` makes it), which checks
-  its size and refuses a degree above 3. It goes all the way round in `u` when each section is a
-  whole closed curve. Past its first and last sections it runs on straight in `v`, however many
+  its size and refuses a degree above 3, knots that are closed or not clamped at both ends, and a
+  domain that does not hold every section's `v`. It goes all the way round in `u` when each section
+  is a whole closed curve. Past its first and last sections it runs on straight in `v`, however many
   sections it has. Its point, derivatives and projection agree, and a projection that does not
   settle is `ProjectError::Unsettled`. Between two sections of lines and circles its bounds on the
   second derivatives are proven; otherwise they are sampled. `Loft::piece` makes another piece of a

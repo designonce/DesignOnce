@@ -515,16 +515,14 @@ pub(in crate::mesh) fn polynomial_patch(
         )
         .expect("clamped knots")
     };
-    let nurbs = crate::nurbs::NurbsSurface::new(
+    let nurbs = crate::nurbs::SplineSurface::new(
         knots(p, lo.x, hi.x),
         knots(q, lo.y, hi.y),
         net.iter().map(|v| Point3::new(v.x, v.y, v.z)).collect(),
         None,
     )
     .expect("a valid net");
-    unmoved(Surface::Nurbs(Box::new(
-        crate::geometry::NurbsSurface::new(nurbs),
-    )))
+    unmoved(Surface::Nurbs(crate::geometry::NurbsSurface::new(nurbs)))
 }
 
 /// `z = u² / 2` over u from -2 to 2 and v from -1 to 1, of degree 2 by 1: `S_uu` is 1 everywhere.

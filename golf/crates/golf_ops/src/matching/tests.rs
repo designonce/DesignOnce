@@ -301,7 +301,7 @@ fn full_ellipses_keep_four_discrete_axis_sign_choices() {
 
 #[test]
 fn nurbs_samples_recover_motion_without_requiring_matching_knot_hints() {
-    let curve = golf_core::nurbs::NurbsCurve::bezier(vec![
+    let curve = golf_core::nurbs::Spline::bezier(vec![
         Point3::ZERO,
         Point3::new(2., 4., 1.),
         Point3::new(5., 1., 0.),
@@ -312,7 +312,7 @@ fn nurbs_samples_recover_motion_without_requiring_matching_knot_hints() {
         (0., 1.),
         Isometry3::IDENTITY,
     );
-    let elevated = golf_core::nurbs::NurbsCurve::bezier(vec![
+    let elevated = golf_core::nurbs::Spline::bezier(vec![
         Point3::ZERO,
         Point3::new(4., 8., 2.) / 3.,
         Point3::new(9., 9., 2.) / 3.,
@@ -587,12 +587,8 @@ fn canceled_aggregate_directions_use_individual_neighbors_and_keep_both_symmetri
 fn a_straight_nurbs_keeps_the_sampled_neighbor_fallback() {
     let curve = Curve::Nurbs(
         NurbsCurve::new(
-            golf_core::nurbs::NurbsCurve::bezier(vec![
-                Point3::ZERO,
-                Vector3::X * 2.,
-                Vector3::X * 4.,
-            ])
-            .expect("a straight quadratic"),
+            golf_core::nurbs::Spline::bezier(vec![Point3::ZERO, Vector3::X * 2., Vector3::X * 4.])
+                .expect("a straight quadratic"),
         )
         .expect("valid NURBS"),
     );
@@ -1113,13 +1109,13 @@ fn surface_defined_arcs_use_their_free_geometry_without_applying_placement_twice
 
 #[test]
 fn incompatible_nurbs_parameter_shares_report_no_evidence_instead_of_an_unrelated_part() {
-    let source_curve = golf_core::nurbs::NurbsCurve::bezier(vec![
+    let source_curve = golf_core::nurbs::Spline::bezier(vec![
         Point3::ZERO,
         Point3::new(2., 4., 1.),
         Point3::new(5., 1., 0.),
     ])
     .expect("a quadratic curve");
-    let target_curve = golf_core::nurbs::NurbsCurve::bezier(vec![
+    let target_curve = golf_core::nurbs::Spline::bezier(vec![
         Point3::ZERO,
         Point3::ZERO,
         Point3::new(2., 4., 1.) / 3.,
@@ -1778,7 +1774,7 @@ fn candidate_retrieval_distinguishes_nurbs_with_the_same_endpoints() {
         Operation::new(Part::new().expect("new fixture stream")).expect("idle fixture stream");
     let mut source = operation.batch().expect("fixture batch");
     for i in 0..EDGES {
-        let curve = golf_core::nurbs::NurbsCurve::bezier(vec![
+        let curve = golf_core::nurbs::Spline::bezier(vec![
             Point3::ZERO,
             Point3::new(1., 1. + i as f64 * 0.1, 0.),
             Vector3::X * 2.,
@@ -1812,9 +1808,9 @@ fn candidate_retrieval_distinguishes_nurbs_with_the_same_endpoints() {
 #[test]
 fn straight_nurbs_keep_candidates_despite_changed_midpoint_and_quarter_samples() {
     let source_curve =
-        golf_core::nurbs::NurbsCurve::bezier(vec![Point3::ZERO, Vector3::X, Vector3::X * 2.])
+        golf_core::nurbs::Spline::bezier(vec![Point3::ZERO, Vector3::X, Vector3::X * 2.])
             .expect("a straight quadratic");
-    let target_curve = golf_core::nurbs::NurbsCurve::bezier(vec![
+    let target_curve = golf_core::nurbs::Spline::bezier(vec![
         Point3::ZERO,
         Vector3::X * 0.1,
         Vector3::X * 1.5,
@@ -1872,7 +1868,7 @@ fn nurbs_quarter_samples_rank_closer_shapes_without_excluding_alternatives() {
     let curve = |bend| {
         Curve::Nurbs(
             NurbsCurve::new(
-                golf_core::nurbs::NurbsCurve::bezier(control_points(bend))
+                golf_core::nurbs::Spline::bezier(control_points(bend))
                     .expect("a cubic Bezier curve"),
             )
             .expect("valid NURBS"),

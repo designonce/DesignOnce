@@ -1476,7 +1476,7 @@ fn a_part_moved_a_hundred_times_shares_each_curve_s_hierarchy_and_boxes_its_edge
         golf_core::geometry::NurbsCurve::fit_and_standardised(&[0., 0.5, 1.], &points)
             .expect("the points fix both spans");
     let nurbs = Arc::new(SpaceCurve::free(
-        nurbs,
+        nurbs.into(),
         golf_spaces::Rigid::new(place).expect("finite placement"),
     ));
     let corners = vec![

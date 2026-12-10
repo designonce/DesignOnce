@@ -3,7 +3,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 
 //! The pairs of points of two NURBS curves where the first, turned about an axis, touches the
 //! second, from the parts of the rectangle of their parameters that
-//! [`pivot_boxes`](crate::nurbs::pivot_boxes) proves hold every one.
+//! [`PivotPair::boxes`](crate::nurbs::PivotPair::boxes) proves hold every one.
 
 use core::f64::consts::PI;
 
@@ -14,15 +14,15 @@ use golf_spaces::Vector3;
 use golf_spaces::rounding;
 
 use super::stationary::least;
-use super::stationary::solve;
 use crate::geometry::Searched;
 use crate::geometry::Stationary;
 use crate::geometry::StationaryKind;
 use crate::geometry::UVmm;
-use crate::nurbs::NurbsCurve;
 use crate::nurbs::PivotEquations;
+use crate::nurbs::PivotPair;
+use crate::nurbs::Spline;
 use crate::nurbs::StationaryBoxes;
-use crate::nurbs::pivot_boxes;
+use crate::nurbs::bracketed_root;
 
 /// Newton steps from one start.
 const STEPS: usize = 60;
@@ -74,19 +74,16 @@ pub struct PivotTouches {
 /// than nothing, or the pivot or axis is not finite or the axis is zero. [`Searched::crowded`] says
 /// whether isolated pairs may be missing.
 pub fn pivot_touches(
-    c1: &NurbsCurve<Vector3>,
+    c1: &Spline<Vector3>,
     ivl1: (f64, f64),
-    c2: &NurbsCurve<Vector3>,
+    c2: &Spline<Vector3>,
     ivl2: (f64, f64),
     (pivot, axis): (Point3, Vector3),
     tolerance: f64,
 ) -> Searched<PivotTouches> {
     let (lo, hi) = (Point2::new(ivl1.0, ivl2.0), Point2::new(ivl1.1, ivl2.1));
-    let Some(unit) = axis.try_normalize() else {
-        return Searched::default();
-    };
     let valid = lo.is_finite() && hi.is_finite() && lo.x < hi.x && lo.y < hi.y;
-    if !valid || !pivot.is_finite() {
+    if !valid {
         return Searched::default();
     }
     // A second curve within `tolerance` of the first at each parameter is the first.
@@ -94,23 +91,23 @@ pub fn pivot_touches(
         true => c1,
         false => c2,
     };
-    let x = unit.any_orthonormal_pair().0;
+    let Some(prepared) = PivotPair::new(c1, c2, (pivot, axis)) else {
+        return Searched::default();
+    };
     let size = rounding::size_of([lo, hi]);
     let stop = rounding::stop(rounding::of(size), size);
     let pair = Pair {
         curves: [c1, c2],
-        pivot,
-        axes: [x, unit.cross(x)],
+        prepared,
         lo,
         hi,
         width: (hi - lo).max_element(),
         stop,
         solved: rounding::solved(size, stop),
-        same: c1 == c2,
         seams: [seam(c1, ivl1), seam(c2, ivl2)],
     };
     let mut found = Searched::<PivotTouches>::default();
-    let cuts = |curve: &NurbsCurve<Vector3>, (from, to): (f64, f64)| {
+    let cuts = |curve: &Spline<Vector3>, (from, to): (f64, f64)| {
         core::iter::once(from)
             .chain(
                 curve
@@ -128,34 +125,31 @@ pub fn pivot_touches(
     for s in along_s.windows(2) {
         for t in along_t.windows(2) {
             let (a, b) = (Point2::new(s[0], t[0]), Point2::new(s[1], t[1]));
-            let boxes = pivot_boxes(c1, c2, (pivot, unit), PivotEquations::Touch, a, b);
-            let (on_sides, unnarrowed) = pair.on_sides(&boxes, (a, b), (pivot, unit));
+            let boxes = pair.prepared.boxes(PivotEquations::Touch, a, b);
+            let (on_sides, unnarrowed) = pair.on_sides(&boxes, (a, b));
             points.extend(on_sides.into_iter().map(|st| (st, true)));
             let unnarrowed = unnarrowed.into_iter().map(|(p, q)| (UVmm(p), UVmm(q)));
             found.found.unsearched.extend(unnarrowed);
             // Where the parts are crowded, each part left untested is tested again on its own, up
             // to `CROWDED_TOUCH_DEPTHS` times, unless the curves run together over it.
             let mut pending = vec![(boxes, 0)];
-            while let Some((boxes, depth)) = pending.pop() {
+            while let Some((mut boxes, depth)) = pending.pop() {
                 found
                     .found
                     .held
                     .extend(boxes.held.iter().map(|&(p, q)| (UVmm(p), UVmm(q))));
                 if boxes.crowded && depth < CROWDED_TOUCH_DEPTHS {
-                    let (inside, _) = pair.inside(&StationaryBoxes {
-                        wide: Vec::new(),
-                        ..boxes.clone()
-                    });
+                    let wide = core::mem::take(&mut boxes.wide);
+                    let (inside, _) = pair.inside(&boxes);
                     points.extend(inside.into_iter().map(|st| (st, false)));
-                    let (together, apart): (Vec<_>, Vec<_>) = boxes
-                        .wide
-                        .iter()
-                        .partition(|&&part| pair.together(part, tolerance));
+                    let (together, apart): (Vec<_>, Vec<_>) = wide
+                        .into_iter()
+                        .partition(|&part| pair.together(part, tolerance));
                     let together = together.into_iter().map(|(p, q)| (UVmm(p), UVmm(q)));
                     found.found.coincident.extend(together);
                     pending.extend(apart.into_iter().map(|(p, q)| {
                         let touch = PivotEquations::Touch;
-                        (pivot_boxes(c1, c2, (pivot, unit), touch, p, q), depth + 1)
+                        (pair.prepared.boxes(touch, p, q), depth + 1)
                     }));
                     continue;
                 }
@@ -174,13 +168,14 @@ pub fn pivot_touches(
         .partition(|&&(p, q)| pair.together((p.0, q.0), tolerance));
     found.found.coincident.extend(coincident);
     found.found.unsearched = unsearched;
+    // An unsearched part may hold isolated touches that were not found.
     found.crowded |= !found.found.unsearched.is_empty();
     // Where the parts are crowded, each part left untested is tested again on its own, up to
     // `CROWDED_DEPTHS` times.
     let mut half_turns = Vec::new();
     let mut pending = vec![(lo, hi, 0)];
     while let Some((a, b, depth)) = pending.pop() {
-        let opposite = pivot_boxes(c1, c2, (pivot, unit), PivotEquations::Opposite, a, b);
+        let opposite = pair.prepared.boxes(PivotEquations::Opposite, a, b);
         half_turns.extend(opposite.single.iter().map(|&(at, _)| (at, false)));
         let undecided = opposite.unresolved.iter().chain(&opposite.held);
         found
@@ -205,15 +200,15 @@ pub fn pivot_touches(
 }
 
 /// The share of a part's width along a side past which an interval of the side that may hold pairs
-/// equally far from the axis is not taken as one pair: [`pivot_boxes`](crate::nurbs::pivot_boxes)
-/// halves a side's parts up to 30 times, to about `1e-9` of a Bézier piece, unless they are
-/// crowded.
+/// equally far from the axis is not taken as one pair:
+/// [`PivotPair::boxes`](crate::nurbs::PivotPair::boxes) halves a side's parts up to 30 times, to
+/// about `1e-9` of a Bézier piece, unless they are crowded.
 const NARROW_SIDE: f64 = 1e-8;
 
 /// The share of a part's width along a side up to which a stretch that
-/// [`pivot_boxes`](crate::nurbs::pivot_boxes) leaves whole, the equation being zero to rounding
-/// over it, is one pair where it touches zero: about such a pair, `c x²` is within rounding of zero
-/// over `|x|` of about `1e-6 / √c`.
+/// [`PivotPair::boxes`](crate::nurbs::PivotPair::boxes) leaves whole, the equation being zero to
+/// rounding over it, is one pair where it touches zero: about such a pair, `c x²` is within
+/// rounding of zero over `|x|` of about `1e-6 / √c`.
 const NARROW_DOUBLE: f64 = 1e-4;
 
 /// The intervals of `intervals`, in order, those that meet joined.
@@ -236,16 +231,16 @@ fn joined(intervals: &[(f64, f64)]) -> Vec<(f64, f64)> {
 /// value, deep enough to part curves of solutions within the tolerance from those apart.
 const CROWDED_TOUCH_DEPTHS: usize = 8;
 
-/// How many times the parts left untested where [`pivot_boxes`] finds them crowded are each tested
-/// again on their own: a design value.
+/// How many times the parts left untested where [`PivotPair::boxes`] finds them crowded are each
+/// tested again on their own: a design value.
 const CROWDED_DEPTHS: usize = 3;
 
 /// Two curves seen along an axis from a pivot, over a rectangle of their parameters.
 struct Pair<'c> {
-    curves: [&'c NurbsCurve<Vector3>; 2],
-    pivot: Point3,
-    /// Unit axes square to the axis, the second the axis times the first.
-    axes: [Vector3; 2],
+    curves: [&'c Spline<Vector3>; 2],
+    /// The curves prepared about the axis, which give the pivot, the unit axes square to the
+    /// axis and whether the curves are one.
+    prepared: PivotPair,
     lo: Point2,
     hi: Point2,
     /// The rectangle's greater width.
@@ -254,8 +249,6 @@ struct Pair<'c> {
     stop: f64,
     /// The error of a parameter solved to rounding.
     solved: f64,
-    /// Whether the curves are one.
-    same: bool,
     /// For each curve, whether its interval is its whole domain and it closes smoothly there, so
     /// that the interval's ends are not sides.
     seams: [bool; 2],
@@ -266,8 +259,9 @@ impl Pair<'_> {
     /// derivatives.
     fn seen(&self, k: usize, u: f64) -> [Vector2; 3] {
         let [p, d1, d2] = self.curves[k].derivatives::<3>(u);
-        let flat = |v: Vector3| Vector2::new(v.dot(self.axes[0]), v.dot(self.axes[1]));
-        [flat(p - self.pivot), flat(d1), flat(d2)]
+        let (pivot, axes) = self.prepared.frame();
+        let flat = |v: Vector3| Vector2::new(v.dot(axes[0]), v.dot(axes[1]));
+        [flat(p - pivot), flat(d1), flat(d2)]
     }
 
     /// `|z1|² - |z2|²` and `(z1 × z1')(z2 · z2') - (z2 × z2')(z1 · z1')` at `st`, and their
@@ -302,7 +296,7 @@ impl Pair<'_> {
         [(0, st.x), (1, st.y)].into_iter().any(|(k, u)| {
             let p = self.curves[k].point(u);
             let z = self.seen(k, u)[0];
-            z.length() <= rounding::over(3, rounding::size_of([p, self.pivot]))
+            z.length() <= rounding::over(3, rounding::size_of([p, self.prepared.frame().0]))
         })
     }
 
@@ -322,7 +316,7 @@ impl Pair<'_> {
         let m = (p + q) / 2.;
         let (z1, z2) = (self.seen(0, m.x)[0], self.seen(1, m.y)[0]);
         let (a, b) = (self.curves[0].point(m.x), self.curves[1].point(m.y));
-        let size = rounding::size_of([a, b, self.pivot]);
+        let size = rounding::size_of([a, b, self.prepared.frame().0]);
         let reach = |k: usize| match q[k] > p[k] {
             true => speed_bound(self.curves[k], (p[k], q[k])) * (q[k] - p[k]) / 2.,
             false => 0.,
@@ -364,47 +358,29 @@ impl Pair<'_> {
     /// wide part settle in the rectangle, its quarters giving starts in turn, up to [`SPLITS`]
     /// times, where none settles in it; and the quarters past that in which none settled.
     fn inside(&self, boxes: &StationaryBoxes) -> (Vec<Point2>, Vec<(Point2, Point2)>) {
-        let mut unsettled = Vec::new();
         let mut points = boxes
             .single
             .iter()
             .map(|&(at, _)| at)
             .chain(boxes.unresolved.iter().map(|&(a, b)| (a + b) / 2.))
             .collect::<Vec<_>>();
-        let mut wide = boxes
-            .wide
-            .iter()
-            .map(|&(a, b)| (a, b, 0))
-            .collect::<Vec<_>>();
-        while let Some((a, b, depth)) = wide.pop() {
+        let unsettled = boxes.search_wide(SPLITS, |(a, b), starts| {
             let bounds = (a - (b - a), b + (b - a));
-            let corners = [a, b, Point2::new(a.x, b.y), Point2::new(b.x, a.y)];
-            let settled = core::iter::once((a + b) / 2.)
-                .chain(corners.into_iter().filter(|_| depth == 0))
-                .filter_map(|start| self.newton(start, bounds))
+            let settled = starts
+                .iter()
+                .filter_map(|&start| self.newton(start, bounds))
                 .filter(|&st| self.within(st))
                 .collect::<Vec<_>>();
             let in_part = settled.iter().any(|st| {
                 (0..2).all(|k| st[k] >= a[k] - self.solved && st[k] <= b[k] + self.solved)
             });
             points.extend(settled);
-            if !in_part && depth == SPLITS {
-                unsettled.push((a, b));
-            }
-            if !in_part && depth < SPLITS {
-                let m = (a + b) / 2.;
-                wide.extend([
-                    (a, m, depth + 1),
-                    (m, b, depth + 1),
-                    (Point2::new(m.x, a.y), Point2::new(b.x, m.y), depth + 1),
-                    (Point2::new(a.x, m.y), Point2::new(m.x, b.y), depth + 1),
-                ]);
-            }
-        }
+            in_part
+        });
         let points = points
             .into_iter()
             .map(|st| st.clamp(self.lo, self.hi))
-            .filter(|&st| !self.same || !self.one_point(st))
+            .filter(|&st| !self.prepared.same() || !self.one_point(st))
             .collect();
         (points, unsettled)
     }
@@ -420,7 +396,6 @@ impl Pair<'_> {
         &self,
         boxes: &StationaryBoxes,
         (a, b): (Point2, Point2),
-        axis: (Point3, Vector3),
     ) -> (Vec<Point2>, Vec<(Point2, Point2)>) {
         let (mut points, mut unnarrowed) = (Vec::new(), Vec::new());
         let mut pending = boxes
@@ -445,10 +420,7 @@ impl Pair<'_> {
                 0 => Point2::new(u, fixed),
                 _ => Point2::new(fixed, u),
             };
-            let f = |u: f64| {
-                let (g, jacobian) = self.equations(at(u));
-                (g[0], jacobian[0][moving])
-            };
+            let f = |u: f64| self.equations(at(u)).0[0];
             let error = |u: f64| {
                 let st = at(u);
                 let (z1, z2) = (self.seen(0, st.x)[0], self.seen(1, st.y)[0]);
@@ -462,8 +434,7 @@ impl Pair<'_> {
                 }
                 let (mut lo, mut hi) = (a, b);
                 (lo[moving], hi[moving]) = (from, to);
-                let [c1, c2] = self.curves;
-                let again = pivot_boxes(c1, c2, axis, PivotEquations::Touch, lo, hi);
+                let again = self.prepared.boxes(PivotEquations::Touch, lo, hi);
                 let narrower = joined(&again.sides[side]);
                 // Where testing it again leaves it whole, the equation is zero to rounding over
                 // it, as about a pair where it touches zero: such a stretch narrower than
@@ -481,20 +452,23 @@ impl Pair<'_> {
                     (true, true) => {}
                 }
             }
-            let (fa, fb) = (f(from).0, f(to).0);
+            let (fa, fb) = (f(from), f(to));
             let found = match (fa <= 0.) != (fb <= 0.) || fa == 0. || fb == 0. {
                 true if fa == 0. => vec![from],
                 true if fb == 0. => vec![to],
-                true => vec![solve(&f, (from, fa), (to, fb))],
+                true => vec![bracketed_root(&f, (from, fa), (to, fb))],
                 // Where the ends have one sign, the pair is where the size is least: zero there
                 // to rounding, or, where the sign there is the other, the two either side.
                 false => {
-                    let (u, _) = least(&|u| (u, f(u).0), from, to);
-                    let fu = f(u).0;
+                    let (u, _) = least(&|u| (u, f(u)), from, to);
+                    let fu = f(u);
                     match ((fu <= 0.) != (fa <= 0.), fu.abs() <= error(u)) {
                         (_, true) => vec![u],
                         (true, false) => {
-                            vec![solve(&f, (from, fa), (u, fu)), solve(&f, (u, fu), (to, fb))]
+                            vec![
+                                bracketed_root(&f, (from, fa), (u, fu)),
+                                bracketed_root(&f, (u, fu), (to, fb)),
+                            ]
                         }
                         (false, false) => Vec::new(),
                     }
@@ -504,7 +478,7 @@ impl Pair<'_> {
                 found
                     .into_iter()
                     .map(at)
-                    .filter(|&st| !self.same || !self.one_point(st)),
+                    .filter(|&st| !self.prepared.same() || !self.one_point(st)),
             );
         }
         (points, unnarrowed)
@@ -587,7 +561,7 @@ impl Pair<'_> {
 /// Whether `b` is within `tolerance` of `a` at each parameter: their knots and weights are the
 /// same and their control points within `tolerance`, so each point of `b`, a weighted mean of its
 /// control points, is within `tolerance` of the same mean of `a`'s.
-fn within(a: &NurbsCurve<Vector3>, b: &NurbsCurve<Vector3>, tolerance: f64) -> bool {
+fn within(a: &Spline<Vector3>, b: &Spline<Vector3>, tolerance: f64) -> bool {
     let (p, q) = (a.homogeneous(), b.homogeneous());
     a.knots() == b.knots()
         && p.len() == q.len()
@@ -599,7 +573,7 @@ fn within(a: &NurbsCurve<Vector3>, b: &NurbsCurve<Vector3>, tolerance: f64) -> b
 /// A proven bound on `curve`'s speed from `from` to `to`, and so on its speed seen along any
 /// axis: the largest bound on the first derivative over the Bézier pieces of that part, from their
 /// control points. Infinite where the part has no such bound.
-fn speed_bound(curve: &NurbsCurve<Vector3>, (from, to): (f64, f64)) -> f64 {
+fn speed_bound(curve: &Spline<Vector3>, (from, to): (f64, f64)) -> f64 {
     let Ok(part) = curve.segment(from, to) else {
         return f64::INFINITY;
     };
@@ -615,7 +589,7 @@ fn speed_bound(curve: &NurbsCurve<Vector3>, (from, to): (f64, f64)) -> f64 {
 
 /// Whether `range` is the whole domain of `curve`, and the curve's ends there meet with tangents
 /// along each other, to rounding.
-fn seam(curve: &NurbsCurve<Vector3>, range: (f64, f64)) -> bool {
+fn seam(curve: &Spline<Vector3>, range: (f64, f64)) -> bool {
     if range != curve.domain() {
         return false;
     }
@@ -647,13 +621,14 @@ mod tests {
     use golf_spaces::Vector3;
 
     use super::Pair;
-    use crate::nurbs::NurbsCurve;
+    use crate::nurbs::PivotPair;
+    use crate::nurbs::Spline;
 
     /// The quadratic Bézier curve that runs along x from `x` to the middle of `x` and `turn` and
     /// back, stopping at the middle.
-    fn out_and_back(x: f64, turn: f64) -> NurbsCurve<Vector3> {
+    fn out_and_back(x: f64, turn: f64) -> Spline<Vector3> {
         let (end, far) = (Vector3::new(x, 0., 0.), Vector3::new(turn, 0., 0.));
-        NurbsCurve::bezier(vec![end, far, end]).expect("a quadratic")
+        Spline::bezier(vec![end, far, end]).expect("a quadratic")
     }
 
     #[test]
@@ -663,14 +638,12 @@ mod tests {
         let (lo, hi) = (Point2::new(0., 0.), Point2::new(1., 1.));
         let pair = Pair {
             curves: [&c1, &c2],
-            pivot: Point3::ZERO,
-            axes: [Vector3::X, Vector3::Y],
+            prepared: PivotPair::new(&c1, &c2, (Point3::ZERO, Vector3::Z)).expect("the z axis"),
             lo,
             hi,
             width: 1.,
             stop: 0.,
             solved: 0.,
-            same: false,
             seams: [false, false],
         };
         assert!(!pair.together((lo, hi), 1.));

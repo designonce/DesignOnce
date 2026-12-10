@@ -11,7 +11,6 @@ use std::cell::OnceCell;
 use std::ops::Range;
 
 use golf_bvh::Aabb;
-use golf_bvh::Bvh;
 use golf_spaces::Coords;
 use golf_spaces::rounding;
 
@@ -213,66 +212,12 @@ pub struct Ranged<'a, V: Coords, T: Track<V>> {
 
 /// The leaves a track's leaves over a range are read from, and where they are among them.
 struct Index<'a, V: Coords> {
-    source: Source<'a, V>,
+    hierarchy: Cow<'a, CurveHierarchy<V>>,
     /// From the leaves' frame to the track's.
     isometry: golf_spaces::Rigid<V::Isometry>,
     /// For each turn of the curve the range runs into, in order, the whole turns its parameter is
     /// ahead of the leaves', and the leaves that overlap the range in that turn.
     turns: Vec<(f64, Range<usize>)>,
-}
-
-/// Leaves, in order along a curve, and a BVH of their boxes.
-enum Source<'a, V: Coords> {
-    /// A curve's hierarchy over its span.
-    Hierarchy(Cow<'a, CurveHierarchy<V>>),
-    /// Leaves built for the range, whose BVH is made the first time a query needs it.
-    Built {
-        leaves: Vec<ChordLeaf<V>>,
-        bvh: OnceCell<Bvh<V>>,
-        /// Whether every leaf's bounds are proven rather than estimated.
-        proven: bool,
-    },
-}
-
-impl<V: Coords> Source<'_, V> {
-    fn built((leaves, proven): (Vec<ChordLeaf<V>>, bool)) -> Self {
-        Source::Built {
-            leaves,
-            bvh: OnceCell::new(),
-            proven,
-        }
-    }
-
-    fn proven(&self) -> bool {
-        match self {
-            Source::Hierarchy(hierarchy) => hierarchy.proven(),
-            Source::Built { proven, .. } => *proven,
-        }
-    }
-
-    fn leaves(&self) -> &[ChordLeaf<V>] {
-        match self {
-            Source::Hierarchy(hierarchy) => hierarchy.leaves(),
-            Source::Built { leaves, .. } => leaves,
-        }
-    }
-
-    /// One item for each leaf: its [`ChordLeaf::aabb`].
-    fn bvh(&self) -> &Bvh<V> {
-        match self {
-            Source::Hierarchy(hierarchy) => hierarchy.bvh(),
-            Source::Built { leaves, bvh, .. } => bvh
-                .get_or_init(|| Bvh::new(&leaves.iter().map(ChordLeaf::aabb).collect::<Vec<_>>())),
-        }
-    }
-
-    /// The leaves that overlap `range`, which built leaves cover exactly.
-    fn overlapping(&self, range: (f64, f64)) -> Range<usize> {
-        match self {
-            Source::Hierarchy(hierarchy) => hierarchy.overlapping(range),
-            Source::Built { leaves, .. } => 0..leaves.len(),
-        }
-    }
 }
 
 impl<'a, V: Coords, T: Track<V>> Ranged<'a, V, T> {
@@ -290,14 +235,21 @@ impl<'a, V: Coords, T: Track<V>> Ranged<'a, V, T> {
     fn index(&self) -> &Index<'a, V> {
         self.index.get_or_init(|| {
             let (bounded, range) = (&self.bounded, self.range);
-            let (source, isometry, origin, period) = match bounded.bounding {
+            let (hierarchy, built, isometry, origin, period) = match bounded.bounding {
                 Bounding::Curve(curve, isometry) => {
                     let origin = bounded.track.origin();
                     let local = (range.0 - origin, range.1 - origin);
                     match curve.leaves_over(local) {
-                        Some(leaves) => (Source::built(leaves), isometry, origin, None),
+                        Some((leaves, proven)) => (
+                            Cow::Owned(CurveHierarchy::new(leaves, proven)),
+                            true,
+                            isometry,
+                            origin,
+                            None,
+                        ),
                         None => (
-                            Source::Hierarchy(curve.hierarchy()),
+                            curve.hierarchy(),
+                            false,
                             isometry,
                             origin,
                             closed_period(curve),
@@ -305,10 +257,11 @@ impl<'a, V: Coords, T: Track<V>> Ranged<'a, V, T> {
                     }
                 }
                 Bounding::Built(built) => (
-                    Source::built((
+                    Cow::Owned(CurveHierarchy::new(
                         built_leaves(bounded.track, built, range),
                         matches!(built, Built::Second(_)),
                     )),
+                    true,
                     golf_spaces::Rigid::IDENTITY,
                     0.,
                     None,
@@ -316,7 +269,9 @@ impl<'a, V: Coords, T: Track<V>> Ranged<'a, V, T> {
             };
             let local = (range.0 - origin, range.1 - origin);
             let turns = match period {
-                None => vec![(origin, source.overlapping(local))],
+                // Leaves built for the range cover it exactly.
+                None if built => vec![(origin, 0..hierarchy.leaves().len())],
+                None => vec![(origin, hierarchy.overlapping(local))],
                 Some(period) => {
                     let (lo, hi) = local;
                     let (first, last) = ((lo / period).floor(), (hi / period).floor());
@@ -325,13 +280,13 @@ impl<'a, V: Coords, T: Track<V>> Ranged<'a, V, T> {
                         .filter_map(|ahead| {
                             let within = (lo.max(ahead) - ahead, hi.min(ahead + period) - ahead);
                             let any = within.0 < within.1 || (lo == hi && within.0 <= within.1);
-                            any.then(|| (origin + ahead, source.overlapping(within)))
+                            any.then(|| (origin + ahead, hierarchy.overlapping(within)))
                         })
                         .collect()
                 }
             };
             Index {
-                source,
+                hierarchy,
                 isometry,
                 turns,
             }
@@ -345,7 +300,7 @@ impl<'a, V: Coords, T: Track<V>> Ranged<'a, V, T> {
 
     /// Whether every leaf's bounds are proven rather than estimated.
     pub fn proven(&self) -> bool {
-        self.index().source.proven()
+        self.index().hierarchy.proven()
     }
 
     /// Whether [`Self::leaves`] is non-empty and covers the full range without gaps.
@@ -362,7 +317,7 @@ impl<'a, V: Coords, T: Track<V>> Ranged<'a, V, T> {
     /// cut to the range.
     fn leaf(&self, k: usize, ahead: f64) -> ChordLeaf<V> {
         let index = self.index();
-        let own = index.source.leaves()[k];
+        let own = index.hierarchy.leaves()[k];
         let leaf = ChordLeaf {
             domain: (own.domain.0 + ahead, own.domain.1 + ahead),
             ends: own.ends.map(|e| index.isometry.transform_point(e)),
@@ -405,7 +360,7 @@ impl<'a, V: Coords, T: Track<V>> Ranged<'a, V, T> {
         let index = self.index();
         let q = index.isometry.inverse_transform_point(p);
         let mut found = Vec::new();
-        index.source.bvh().visit(
+        index.hierarchy.bvh().visit(
             |aabb| aabb.distance_squared(&q) < reach * reach,
             |k| self.each_of(k, |leaf| found.push(leaf)),
         );
@@ -428,7 +383,7 @@ impl<'a, V: Coords, T: Track<V>> Ranged<'a, V, T> {
         let index = self.index();
         let q = index.isometry.inverse_transform_point(p);
         index
-            .source
+            .hierarchy
             .bvh()
             .find(
                 |b| b.gap(&q) <= distance,
@@ -463,7 +418,7 @@ impl<'a, V: Coords, T: Track<V>> Ranged<'a, V, T> {
             .map(|o| self.own_aabb(o, by))
             .collect::<Vec<_>>();
         self.index()
-            .source
+            .hierarchy
             .bvh()
             .pairs(&boxes, |j, k| self.each_of(k, |leaf| visit(leaf, j)));
     }
@@ -556,13 +511,13 @@ mod tests {
         const DIP_U: f64 = 5.0;
         const DIP_Y: f64 = 0.2;
         const TOL: f64 = 1e-6;
-        let xs = crate::nurbs::NurbsCurve::new(
+        let xs = crate::nurbs::Spline::new(
             crate::nurbs::KnotVector::new(vec![0., 0., 10., 10.], 1, false).expect("x knots"),
             vec![Vector1::new(0.), Vector1::new(10.)],
             None,
         )
         .expect("x nurbs");
-        let ys = crate::nurbs::NurbsCurve::new(
+        let ys = crate::nurbs::Spline::new(
             crate::nurbs::KnotVector::new(
                 vec![0., 0., 0., 0., 4.9, 5.0, 5.1, 10., 10., 10., 10.],
                 3,

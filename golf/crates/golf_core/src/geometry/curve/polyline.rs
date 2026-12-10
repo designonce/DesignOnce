@@ -6,7 +6,7 @@ use golf_spaces::Coords;
 use crate::geometry::CurveHierarchy;
 use crate::geometry::GeometryError;
 use crate::geometry::Umm;
-use crate::geometry::curve::KeptHierarchy;
+use crate::geometry::kept_hierarchy::KeptHierarchy;
 
 /// Points joined by straight segments, with `u` the length along them.
 #[derive(Clone, Debug, PartialEq)]
@@ -14,7 +14,7 @@ pub struct Polyline<V: Coords> {
     points: Vec<V>,
     /// The length from the first point to each point: the corners' `u`.
     corners: Vec<f64>,
-    hierarchy: KeptHierarchy<V>,
+    hierarchy: KeptHierarchy<CurveHierarchy<V>>,
 }
 
 impl<V: Coords> Polyline<V> {

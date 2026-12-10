@@ -3,14 +3,11 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 
 //! The greatest value of one basis function over its support.
 
-use golf_spaces::rounding;
-
 use crate::nurbs::KnotVector;
+use crate::nurbs::bracketed_root;
 
 /// Samples of a span's slope for each degree.
 const SAMPLES: usize = 4;
-/// Steps of regula falsi placing where a basis function's slope is zero on one span.
-const SOLVE_STEPS: usize = 100;
 
 impl KnotVector {
     /// The greatest value of basis function `index`, which is not zero from knot `index` to knot
@@ -38,7 +35,7 @@ impl KnotVector {
             for w in samples.windows(2) {
                 let ((a, (_, rise)), (b, (_, fall))) = (w[0], w[1]);
                 if rise > 0. && fall < 0. {
-                    let u = turning(&piece, (a, rise), (b, fall));
+                    let u = bracketed_root(&|u| piece(u).1, (a, rise), (b, fall));
                     keep(u, piece(u).0);
                 }
             }
@@ -70,44 +67,4 @@ fn piece(knots: &[f64], span: usize, u: f64) -> (f64, f64) {
             .collect();
     }
     (n[0], slope)
-}
-
-/// Where the slope `f` gives is zero between `a` and `b`, at which it rises and falls: by the
-/// Illinois form of regula falsi, which halves the weight of an end kept twice running.
-fn turning(f: &impl Fn(f64) -> (f64, f64), (a, fa): (f64, f64), (b, fb): (f64, f64)) -> f64 {
-    // The point is found to the rounding of the parameter.
-    let size = rounding::range_size(a, b);
-    let stop = rounding::stop(rounding::of(size), size);
-    let (mut a, mut fa, mut b, mut fb) = (a, fa, b, fb);
-    let mut kept = 0i8;
-    for _ in 0..SOLVE_STEPS {
-        let m = (a * fb - b * fa) / (fb - fa);
-        if !(m > a && m < b) {
-            break;
-        }
-        let fm = f(m).1;
-        if fm == 0. {
-            return m;
-        }
-        if fm > 0. {
-            (a, fa) = (m, fm);
-            if kept == -1 {
-                fb /= 2.;
-            }
-            kept = -1;
-        } else {
-            (b, fb) = (m, fm);
-            if kept == 1 {
-                fa /= 2.;
-            }
-            kept = 1;
-        }
-        if b - a <= stop {
-            break;
-        }
-    }
-    match fa.abs() < fb.abs() {
-        true => a,
-        false => b,
-    }
 }

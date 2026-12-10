@@ -38,7 +38,7 @@ use golf_spaces::Vector3;
 fn mapped(mut curve: Curve<Vector2>, depth: u8) -> Curve<Vector2> {
     for _ in 0..depth {
         let span = curve.span();
-        let identity = golf_core::nurbs::NurbsCurve::new(
+        let identity = golf_core::nurbs::Spline::new(
             golf_core::nurbs::KnotVector::new(vec![0., 0., span, span], 1, false)
                 .expect("linear knots"),
             vec![
@@ -364,7 +364,7 @@ fn a_nurbs_side_collapsed_within_rounding_is_spaced_by_its_bend_not_its_angle() 
         .map(|&(x, y)| Point3::new(x, y, 0.))
         .chain(rim.iter().map(|&(x, y)| Point3::new(x, y, 5.)))
         .collect();
-    let nurbs = golf_core::nurbs::NurbsSurface::new(
+    let nurbs = golf_core::nurbs::SplineSurface::new(
         golf_core::nurbs::KnotVector::new(vec![0., 0., 1., 1.], 1, false).expect("linear knots"),
         golf_core::nurbs::KnotVector::new(vec![0., 0., 0., 1., 1., 1.], 2, false)
             .expect("quadratic knots"),
@@ -374,8 +374,8 @@ fn a_nurbs_side_collapsed_within_rounding_is_spaced_by_its_bend_not_its_angle() 
     .expect("one weight per control point");
     let (surface, _) =
         golf_core::geometry::NurbsSurface::standardised(nurbs).expect("the cone has area");
-    let (min, max) = surface.nurbs().domain();
-    let surface = Surface::Nurbs(Box::new(surface));
+    let (min, max) = surface.spline().domain();
+    let surface = Surface::Nurbs(surface);
     let (lo, hi) = (UVmm::new(min.x, min.y), UVmm::new(min.x, max.y));
     let tolerance = MeshTolerance::new(0.01, 0.2);
     let [_, uv, vv] = surface.second_bounds(lo, hi).value;
@@ -396,7 +396,7 @@ fn a_nurbs_side_collapsed_within_its_points_rounding_far_from_the_origin_sets_no
         .map(|&(x, y)| Point3::new(far + x, far + y, 0.))
         .chain(rim.iter().map(|&(x, y)| Point3::new(far + x, far + y, 5.)))
         .collect();
-    let nurbs = golf_core::nurbs::NurbsSurface::new(
+    let nurbs = golf_core::nurbs::SplineSurface::new(
         golf_core::nurbs::KnotVector::new(vec![0., 0., 1., 1.], 1, false).expect("linear knots"),
         golf_core::nurbs::KnotVector::new(vec![0., 0., 0., 1., 1., 1.], 2, false)
             .expect("quadratic knots"),
@@ -404,7 +404,7 @@ fn a_nurbs_side_collapsed_within_its_points_rounding_far_from_the_origin_sets_no
         Some(vec![1., w, 1., 1., w, 1.]),
     )
     .expect("one weight per control point");
-    let surface = Surface::Nurbs(Box::new(golf_core::geometry::NurbsSurface::new(nurbs)));
+    let surface = Surface::Nurbs(golf_core::geometry::NurbsSurface::new(nurbs));
     let (lo, hi) = (UVmm::new(0., 0.), UVmm::new(0., 1.));
     let tolerance = MeshTolerance::new(0.01, 0.2);
     let [_, uv, vv] = surface.second_bounds(lo, hi).value;
@@ -572,15 +572,11 @@ fn a_lofts_point_derivatives_and_projection_agree() {
     let span = 8. * core::f64::consts::PI;
     let v = vec![0., 4., 9.];
     // Three sections take one quadratic span, with no inner knots.
-    let knots = vec![0., 0., 0., 9., 9., 9.];
-    let matrix = nalgebra::DMatrix::from_fn(3, 3, |j, k| {
-        golf_core::geometry::loft_basis(&knots, 2, 3, v[j])
-            .expect("three sections of degree two take six knots")
-            .0[k]
-    });
+    let knots = golf_core::nurbs::KnotVector::new(vec![0., 0., 0., 9., 9., 9.], 2, false)
+        .expect("clamped quadratic knots");
+    let matrix = nalgebra::DMatrix::from_fn(3, 3, |j, k| knots.basis_values(v[j])[k]);
     let spline = golf_core::geometry::LoftSpline {
         knots,
-        degree: 2,
         inverse: matrix
             .try_inverse()
             .expect("the basis is independent at the sections"),
@@ -688,7 +684,7 @@ fn a_box_across_the_end_of_a_periodic_nurbs_holds_the_bend_just_past_its_start()
         .iter()
         .flat_map(|&(x, y)| [Point3::new(x, y, 0.), Point3::new(x, y, 3.)])
         .collect::<Vec<_>>();
-    let nurbs = golf_core::nurbs::NurbsSurface::new(
+    let nurbs = golf_core::nurbs::SplineSurface::new(
         golf_core::nurbs::KnotVector::new(vec![0., 0., 0., 1., 2., 3., 4., 5., 5., 5.], 2, true)
             .expect("closed quadratic knots"),
         golf_core::nurbs::KnotVector::new(vec![0., 0., 1., 1.], 1, false).expect("linear knots"),
@@ -698,10 +694,10 @@ fn a_box_across_the_end_of_a_periodic_nurbs_holds_the_bend_just_past_its_start()
     .expect("one point per control point");
     let (surface, _) =
         golf_core::geometry::NurbsSurface::standardised(nurbs).expect("the surface has size");
-    let surface = Surface::Nurbs(Box::new(surface));
+    let surface = Surface::Nurbs(surface);
     let period = surface.periods()[0].expect("the profile closes");
     let (min, max) = match &surface {
-        Surface::Nurbs(n) => n.nurbs().domain(),
+        Surface::Nurbs(n) => n.spline().domain(),
         _ => unreachable!("a NURBS surface"),
     };
     // A tenth of the period either side of the end.
@@ -855,7 +851,7 @@ fn a_nurbs_cylinder_is_recognised_within_a_tenth_of_the_tolerance_as_an_estimate
         .into_iter()
         .flat_map(|w| [w, w])
         .collect::<Vec<_>>();
-    let nurbs = golf_core::nurbs::NurbsSurface::new(
+    let nurbs = golf_core::nurbs::SplineSurface::new(
         golf_core::nurbs::KnotVector::new(vec![0., 0., 0., 1., 1., 1.], 2, false)
             .expect("clamped quadratic knots"),
         golf_core::nurbs::KnotVector::new(vec![0., 0., 1., 1.], 1, false).expect("linear knots"),
@@ -882,7 +878,7 @@ fn arch() -> golf_core::geometry::Extrusion {
         golf_spaces::Point2::new(7., 8.),
         golf_spaces::Point2::new(10., 0.),
     ];
-    let nurbs = golf_core::nurbs::NurbsCurve::new(
+    let nurbs = golf_core::nurbs::Spline::new(
         golf_core::nurbs::KnotVector::bezier(3).expect("degree 3 is valid"),
         points,
         None,
@@ -967,8 +963,8 @@ fn an_extrusions_bounds_are_proven_and_hold_at_sampled_points() {
 
 /// A quarter of the circle of radius 2 about the origin in z = 0, from `+x` to `+y`, as a
 /// rational quadratic.
-fn quarter_circle() -> golf_core::nurbs::NurbsCurve<Vector3> {
-    golf_core::nurbs::NurbsCurve::new(
+fn quarter_circle() -> golf_core::nurbs::Spline<Vector3> {
+    golf_core::nurbs::Spline::new(
         golf_core::nurbs::KnotVector::bezier(2).expect("degree 2 is valid"),
         vec![
             Point3::new(2., 0., 0.),
@@ -996,7 +992,7 @@ fn on(found: &golf_core::geometry::Recognised, point: Point3) -> bool {
 #[test]
 fn a_profile_is_extruded_as_a_plane_a_cylinder_or_an_extrusion_without_end() {
     const TOLERANCE: f64 = 1e-6;
-    let line = golf_core::nurbs::NurbsCurve::new(
+    let line = golf_core::nurbs::Spline::new(
         golf_core::nurbs::KnotVector::bezier(1).expect("degree 1 is valid"),
         vec![Point3::new(0., 0., 0.), Point3::new(10., 0., 5.)],
         None,
@@ -1038,7 +1034,7 @@ fn a_profile_is_extruded_as_a_plane_a_cylinder_or_an_extrusion_without_end() {
     assert!(on(&tilted, Point3::new(2. + 300., 0., 300.)));
 
     // A profile that bends, whose second leg is far along the direction from its start.
-    let bent = golf_core::nurbs::NurbsCurve::new(
+    let bent = golf_core::nurbs::Spline::new(
         golf_core::nurbs::KnotVector::new(vec![0., 0., 1., 2., 2.], 1, false).expect("valid knots"),
         vec![
             Point3::new(0., 0., 0.),
@@ -1092,7 +1088,7 @@ fn a_surface_collapses_at_its_poles_apex_and_degenerate_sides() {
             Point3::new(1., 1., 0.),
         ];
         let linear = || golf_core::nurbs::KnotVector::new(vec![0., 0., 1., 1.], 1, false);
-        let surface = golf_core::nurbs::NurbsSurface::new(
+        let surface = golf_core::nurbs::SplineSurface::new(
             linear().expect("linear knots"),
             linear().expect("linear knots"),
             net,
@@ -1101,7 +1097,7 @@ fn a_surface_collapses_at_its_poles_apex_and_degenerate_sides() {
         .expect("one point per control point");
         let (surface, isometry) =
             golf_core::geometry::NurbsSurface::standardised(surface).expect("the patch has area");
-        (Surface::Nurbs(Box::new(surface)), isometry)
+        (Surface::Nurbs(surface), isometry)
     };
     let (patch, isometry) = nurbs(1e-8);
     let found = points(&patch, 1e-6)
@@ -1110,6 +1106,50 @@ fn a_surface_collapses_at_its_poles_apex_and_degenerate_sides() {
         .collect::<Vec<_>>();
     near(&found, &[Point3::ZERO]);
     assert_eq!(points(&patch, 1e-9), Vec::<Point3>::new());
+}
+
+#[test]
+fn creases_are_lines_of_a_nurbs_surface_and_of_a_nurbs_section_or_profile() {
+    // Quadratic knots with a crease at 1 inside the domain; their start is not one.
+    let creased = || {
+        golf_core::nurbs::KnotVector::new(vec![0., 0., 0., 1., 1., 2., 2., 2.], 2, false)
+            .expect("clamped quadratic knots")
+    };
+    // Linear closed knots: the knot inside is a crease, and so is the start.
+    let closed = golf_core::nurbs::KnotVector::new(vec![0., 0., 1., 2., 2.], 1, true)
+        .expect("closed linear knots");
+    // The last column of control points is the first, so the surface is closed along v.
+    let net = (0..5)
+        .flat_map(|i| (0..3).map(move |j| Point3::new(f64::from(i), f64::from(j % 2), 0.)))
+        .collect();
+    let nurbs = golf_core::nurbs::SplineSurface::new(creased(), closed, net, None)
+        .expect("fifteen points for the knots");
+    let nurbs = Surface::Nurbs(golf_core::geometry::NurbsSurface::new(nurbs));
+    assert_eq!(nurbs.crease_lines(), [vec![1.], vec![0., 1.]]);
+
+    // A curve off the axis, its parameter starting at zero, with a corner at 1.
+    let curve = || {
+        let points = [(1., 0.), (2., 1.), (2., 2.), (2., 3.), (1., 4.)]
+            .map(|(x, y)| Point2::new(x, y))
+            .to_vec();
+        let spline = golf_core::nurbs::Spline::new(creased(), points, None)
+            .expect("five points for the knots");
+        Curve::Nurbs(golf_core::geometry::NurbsCurve::new(spline).expect("it starts at zero"))
+    };
+    let extrusion = golf_core::geometry::Extrusion::new(curve(), Isometry2::IDENTITY)
+        .expect("a section in the plane");
+    assert_eq!(
+        Surface::Extrusion(Box::new(extrusion)).crease_lines(),
+        [vec![1.], vec![]]
+    );
+    let revolution = golf_core::geometry::Revolution::new(curve(), Isometry2::IDENTITY)
+        .expect("a profile off the axis");
+    assert_eq!(
+        Surface::Revolution(Box::new(revolution)).crease_lines(),
+        [vec![], vec![1.]]
+    );
+    let cylinder = Surface::Cylinder(Cylinder::new(1.).expect("the radius is positive"));
+    assert_eq!(cylinder.crease_lines(), [Vec::<f64>::new(), vec![]]);
 }
 
 #[test]
@@ -1129,7 +1169,7 @@ fn rows_and_prepared_points_give_the_surface_s_points_and_derivatives() {
     let weights = (0..7)
         .flat_map(|i| (0..4).map(move |j| 1. + 0.25 * f64::from((i % 6 + j) % 3)))
         .collect();
-    let nurbs = golf_core::nurbs::NurbsSurface::new(
+    let nurbs = golf_core::nurbs::SplineSurface::new(
         golf_core::nurbs::KnotVector::new(vec![0., 0., 0., 1., 1., 2., 2., 3., 3., 3.], 2, true)
             .expect("closed quadratic knots"),
         golf_core::nurbs::KnotVector::new(vec![0., 0., 0., 1., 2., 2., 2.], 2, false)
@@ -1140,10 +1180,10 @@ fn rows_and_prepared_points_give_the_surface_s_points_and_derivatives() {
     .expect("one point and weight per control point");
     let (standard, _) =
         golf_core::geometry::NurbsSurface::standardised(nurbs).expect("the surface has size");
-    let (lo, hi) = standard.nurbs().domain();
+    let (lo, hi) = standard.spline().domain();
     let cylinder = Surface::Cylinder(Cylinder::new(3.).expect("the radius is positive"));
     // A wavy cubic profile turned about the axis.
-    let profile = golf_core::nurbs::NurbsCurve::new(
+    let profile = golf_core::nurbs::Spline::new(
         golf_core::nurbs::KnotVector::new(vec![0., 0., 0., 0., 0.4, 1.5, 3., 3., 3., 3.], 3, false)
             .expect("clamped cubic knots"),
         [
@@ -1167,7 +1207,7 @@ fn rows_and_prepared_points_give_the_surface_s_points_and_derivatives() {
     let (turn, height) = (core::f64::consts::TAU * revolution.u_scale(), 3.);
     let revolution = Surface::Revolution(Box::new(revolution));
     for (surface, lo, hi) in [
-        (Surface::Nurbs(Box::new(standard)), lo, hi),
+        (Surface::Nurbs(standard), lo, hi),
         (cylinder, lo, hi),
         (revolution, Point2::ZERO, Point2::new(turn, height)),
     ] {
@@ -1204,15 +1244,11 @@ const LOFT_GRID_ROUNDING: f64 = 1e-9;
 fn a_loft_projects_points_on_it_and_off_it_to_the_nearest_point_a_dense_grid_finds() {
     let span = 8. * core::f64::consts::PI;
     let v = vec![0., 4., 9.];
-    let knots = vec![0., 0., 0., 9., 9., 9.];
-    let matrix = nalgebra::DMatrix::from_fn(3, 3, |j, k| {
-        golf_core::geometry::loft_basis(&knots, 2, 3, v[j])
-            .expect("three sections of degree two take six knots")
-            .0[k]
-    });
+    let knots = golf_core::nurbs::KnotVector::new(vec![0., 0., 0., 9., 9., 9.], 2, false)
+        .expect("clamped quadratic knots");
+    let matrix = nalgebra::DMatrix::from_fn(3, 3, |j, k| knots.basis_values(v[j])[k]);
     let spline = golf_core::geometry::LoftSpline {
         knots,
-        degree: 2,
         inverse: matrix
             .try_inverse()
             .expect("the basis is independent at the sections"),
@@ -1284,13 +1320,11 @@ fn loft_through(
             knots.push(v[j..j + degree].iter().sum::<f64>() / degree as f64);
         }
         knots.extend(std::iter::repeat_n(v[n - 1], degree + 1));
-        let matrix = nalgebra::DMatrix::from_fn(n, n, |j, k| {
-            golf_core::geometry::loft_basis(&knots, degree, n, v[j])
-                .map_or(0., |(values, _)| values[k])
-        });
+        let knots = golf_core::nurbs::KnotVector::new(knots, degree, false)
+            .expect("clamped increasing knots");
+        let matrix = nalgebra::DMatrix::from_fn(n, n, |j, k| knots.basis_values(v[j])[k]);
         golf_core::geometry::LoftSpline {
             knots,
-            degree,
             inverse: matrix
                 .try_inverse()
                 .unwrap_or_else(|| nalgebra::DMatrix::zeros(n, n)),
@@ -1385,7 +1419,7 @@ fn a_regular_extrusion_takes_sections_whose_tangent_does_not_jump() {
     let section = |points: Vec<golf_spaces::Point2>, knots: Vec<f64>| {
         Curve::Nurbs(
             golf_core::geometry::NurbsCurve::new(
-                golf_core::nurbs::NurbsCurve::new(
+                golf_core::nurbs::Spline::new(
                     golf_core::nurbs::KnotVector::new(knots, 2, false)
                         .expect("clamped quadratic knots"),
                     points,
@@ -1708,7 +1742,7 @@ fn parabolic_offset_base(rational: bool) -> (Arc<Surface>, Isometry3, [UVmm; 2])
     } else {
         ([(-1., 1.), (0., -1.), (1., 1.)], None)
     };
-    let surface = golf_core::nurbs::NurbsSurface::new(
+    let surface = golf_core::nurbs::SplineSurface::new(
         golf_core::nurbs::KnotVector::bezier(2).expect("quadratic knots"),
         golf_core::nurbs::KnotVector::bezier(1).expect("linear knots"),
         points
@@ -1720,7 +1754,7 @@ fn parabolic_offset_base(rational: bool) -> (Arc<Surface>, Isometry3, [UVmm; 2])
     .expect("parabolic cylinder patch");
     let (surface, back) =
         golf_core::geometry::NurbsSurface::standardised(surface).expect("regular parabolic base");
-    let (lo, hi) = surface.nurbs().domain();
+    let (lo, hi) = surface.spline().domain();
     (Arc::new(surface.into()), back, [UVmm(lo), UVmm(hi)])
 }
 
@@ -1833,7 +1867,7 @@ fn analytic_offset_reductions_preserve_points_parameters_and_orientation() {
 #[test]
 fn reduced_offsets_map_pcurves_without_changing_their_edge_parameters() {
     const MAPPING_ROUNDING: f64 = 3e-12;
-    let nurbs = golf_core::nurbs::NurbsCurve::new(
+    let nurbs = golf_core::nurbs::Spline::new(
         golf_core::nurbs::KnotVector::new(vec![0., 0., 0., 3., 3., 3.], 2, false)
             .expect("quadratic knots"),
         vec![
@@ -1845,7 +1879,7 @@ fn reduced_offsets_map_pcurves_without_changing_their_edge_parameters() {
     )
     .expect("rational pcurve");
     // A shape's parameter that runs from 0 to 3 at an uneven rate over 2 of the mapped curve's.
-    let map = golf_core::nurbs::NurbsCurve::new(
+    let map = golf_core::nurbs::Spline::new(
         golf_core::nurbs::KnotVector::new(vec![0., 0., 0., 2., 2., 2.], 2, false)
             .expect("quadratic knots"),
         vec![
@@ -2286,11 +2320,11 @@ fn closed_nurbs_offsets_match_uniform_cubic_reference_on_either_axis() {
                 .map(|(i, j)| controls[i % 4] + 2. * j as f64 * Vector3::Z)
                 .collect();
             let net_weights = rational.then(|| indices.map(|(i, _)| weights[i % 4]).collect());
-            let base = golf_core::nurbs::NurbsSurface::new(u, v, points, net_weights)
+            let base = golf_core::nurbs::SplineSurface::new(u, v, points, net_weights)
                 .expect("periodic tube control net");
             let (base, back) = golf_core::geometry::NurbsSurface::standardised(base)
                 .expect("regular periodic tube");
-            let (lo, hi) = base.nurbs().domain();
+            let (lo, hi) = base.spline().domain();
             let width = hi - lo;
             let parameter = |t, z| {
                 let mut uv = lo;
@@ -2414,7 +2448,7 @@ fn closed_nurbs_offsets_match_uniform_cubic_reference_on_either_axis() {
 #[test]
 fn closed_base_flags_do_not_wrap_bounded_offsets_or_hide_boundary_discontinuity() {
     const EVALUATION_ROUNDING: f64 = 2e-12;
-    let base = golf_core::nurbs::NurbsSurface::new(
+    let base = golf_core::nurbs::SplineSurface::new(
         golf_core::nurbs::KnotVector::new(vec![0., 0., 0., 1., 1., 1.], 2, true)
             .expect("closed flag does not certify matching ends"),
         golf_core::nurbs::KnotVector::new(vec![0., 0., 1., 1.], 1, true)
@@ -2428,7 +2462,7 @@ fn closed_base_flags_do_not_wrap_bounded_offsets_or_hide_boundary_discontinuity(
     .expect("parabolic patch marked closed");
     let (base, back) =
         golf_core::geometry::NurbsSurface::standardised(base).expect("regular patch");
-    let (lo, hi) = base.nurbs().domain();
+    let (lo, hi) = base.spline().domain();
     let base = Arc::new(Surface::from(base));
     let offset = Offset::new(base.clone(), 0.2, [UVmm(lo), UVmm(hi)], &Default::default())
         .expect("finite rectangle does not join its opposite sides");
@@ -2514,7 +2548,7 @@ fn offset_projection_finds_an_interior_foot_and_a_finite_boundary() {
 #[test]
 fn a_saddle_offset_has_the_analytic_mixed_normal_derivatives() {
     const DERIVATIVE_ROUNDING: f64 = 2e-12;
-    let base = golf_core::nurbs::NurbsSurface::new(
+    let base = golf_core::nurbs::SplineSurface::new(
         golf_core::nurbs::KnotVector::bezier(1).expect("linear knots"),
         golf_core::nurbs::KnotVector::bezier(1).expect("linear knots"),
         vec![Point3::ZERO, Point3::Y, Point3::X, Point3::new(1., 1., 1.)],
@@ -2523,7 +2557,7 @@ fn a_saddle_offset_has_the_analytic_mixed_normal_derivatives() {
     .expect("bilinear saddle");
     let (base, back) =
         golf_core::geometry::NurbsSurface::standardised(base).expect("regular graph");
-    let (lo, hi) = base.nurbs().domain();
+    let (lo, hi) = base.spline().domain();
     let width = hi - lo;
     let offset = Offset::new(
         Arc::new(base.into()),
@@ -2566,7 +2600,7 @@ fn a_saddle_offset_has_the_analytic_mixed_normal_derivatives() {
 #[test]
 fn offset_subdomains_use_interior_knot_derivatives_and_reject_internal_creases() {
     const DERIVATIVE_ROUNDING: f64 = 2e-12;
-    let base = golf_core::nurbs::NurbsSurface::new(
+    let base = golf_core::nurbs::SplineSurface::new(
         golf_core::nurbs::KnotVector::new(
             vec![0., 0., 0., 0., 1., 1., 1., 2., 2., 2., 2.],
             3,
@@ -2590,8 +2624,8 @@ fn offset_subdomains_use_interior_knot_derivatives_and_reject_internal_creases()
     )
     .expect("piecewise cubic");
     let (base, _) = golf_core::geometry::NurbsSurface::standardised(base).expect("regular graph");
-    let (lo, hi) = base.nurbs().domain();
-    let u = base.nurbs().u_knots().knots()[4];
+    let (lo, hi) = base.spline().domain();
+    let u = base.spline().u_knots().knots()[4];
     let du = 2. / (hi.x - lo.x);
     let base = Arc::new(Surface::from(base));
     assert!(matches!(
@@ -2628,7 +2662,7 @@ fn offset_subdomains_use_interior_knot_derivatives_and_reject_internal_creases()
 fn offset_second_derivatives_use_the_declared_side_of_a_c2_join() {
     const DERIVATIVE_ROUNDING: f64 = 2e-12;
     // S(u,v)=(u,v,max(u-1,0)³), with one simple cubic knot at u=1.
-    let base = golf_core::nurbs::NurbsSurface::new(
+    let base = golf_core::nurbs::SplineSurface::new(
         golf_core::nurbs::KnotVector::new(vec![0., 0., 0., 0., 1., 2., 2., 2., 2.], 3, false)
             .expect("C2 cubic join"),
         golf_core::nurbs::KnotVector::bezier(1).expect("linear knots"),
@@ -2640,8 +2674,8 @@ fn offset_second_derivatives_use_the_declared_side_of_a_c2_join() {
     )
     .expect("piecewise cubic graph");
     let (base, _) = golf_core::geometry::NurbsSurface::standardised(base).expect("regular graph");
-    let (lo, hi) = base.nurbs().domain();
-    let knot = base.nurbs().u_knots().knots()[4];
+    let (lo, hi) = base.spline().domain();
+    let knot = base.spline().u_knots().knots()[4];
     let du = 2. / (hi.x - lo.x);
     let base = Arc::new(Surface::from(base));
     for whole in [false, true] {
@@ -2847,7 +2881,7 @@ fn a_placed_nurbs_profile_swept_along_a_line_is_where_its_frame_puts_it() {
     )
     .expect("a steady frame along a line");
     let arc = golf_core::geometry::NurbsCurve::new(
-        golf_core::nurbs::NurbsCurve::new(
+        golf_core::nurbs::Spline::new(
             golf_core::nurbs::KnotVector::bezier(2).expect("quadratic knots"),
             vec![
                 golf_spaces::Point2::new(0.3, 0.),
@@ -2916,7 +2950,7 @@ fn a_circle_swept_on_a_shifted_frame_keeps_its_sections_square_to_the_base_path(
     let offset = Pcurve::new(
         Curve::Nurbs(
             golf_core::geometry::NurbsCurve::new(
-                golf_core::nurbs::NurbsCurve::new(
+                golf_core::nurbs::Spline::new(
                     golf_core::nurbs::KnotVector::new(
                         vec![0., 0., 0., length, length, length],
                         2,
@@ -3015,7 +3049,7 @@ fn a_shifted_frame_round_a_circle_bounds_its_origin_and_its_speed_along_the_tang
     let offset = Pcurve::new(
         Curve::Nurbs(
             golf_core::geometry::NurbsCurve::new(
-                golf_core::nurbs::NurbsCurve::new(
+                golf_core::nurbs::Spline::new(
                     golf_core::nurbs::KnotVector::new(vec![0., 0., 6., 6.], 1, false)
                         .expect("linear knots"),
                     vec![Point2::new(d, e), Point2::new(d, e)],
@@ -3053,7 +3087,7 @@ fn a_sweep_on_an_interpolated_frame_breaks_at_its_nodes_within_its_bounds() {
     const ROUNDING: f64 = 1e-12;
     // A planar spline in z = 0, with the frame's x along z all the way.
     let spline = golf_core::geometry::NurbsCurve::new(
-        golf_core::nurbs::NurbsCurve::bezier(vec![
+        golf_core::nurbs::Spline::bezier(vec![
             Point3::new(0., -0.5, 0.),
             Point3::new(4. / 3., 0.5, 0.),
             Point3::new(8. / 3., -0.5, 0.),
@@ -3227,7 +3261,7 @@ fn nurbs_extrusion_clones_reuse_section_preparation_for_local_bounds() {
 
     let section = Curve::Nurbs(
         NurbsCurve::new(
-            golf_core::nurbs::NurbsCurve::bezier(vec![
+            golf_core::nurbs::Spline::bezier(vec![
                 Point2::new(0., 0.),
                 Point2::new(1. / 3., 0.),
                 Point2::new(2. / 3., 0.),
@@ -3275,11 +3309,11 @@ fn a_nurbs_surface_s_projections_stay_in_its_domain_its_clamped_rectangle() {
         .to_vec();
     let knots =
         golf_core::nurbs::KnotVector::new(vec![0., 0., 1., 1.], 1, false).expect("linear knots");
-    let nurbs = golf_core::nurbs::NurbsSurface::new(knots.clone(), knots, corners, None)
+    let nurbs = golf_core::nurbs::SplineSurface::new(knots.clone(), knots, corners, None)
         .expect("one point per control point");
     let (surface, isometry) =
         golf_core::geometry::NurbsSurface::standardised(nurbs).expect("the patch has size");
-    let surface = Surface::Nurbs(Box::new(surface));
+    let surface = Surface::Nurbs(surface);
     // Standardised, each parameter runs along a side of the patch from 0 to its length, 1.
     let Some([UVmm(min), UVmm(max)]) = surface.clamped_rectangle() else {
         panic!("a NURBS surface has a clamped rectangle");
@@ -3298,13 +3332,85 @@ fn a_nurbs_surface_s_projections_stay_in_its_domain_its_clamped_rectangle() {
     );
 }
 
+#[test]
+fn an_imported_nurbs_collapses_sides_that_share_a_corner_to_one_point_and_says_how_far() {
+    /// The length of the two short sides, in millimetres.
+    const SHORT: f64 = 1. / 1024.;
+    // A biquadratic patch whose sides u = 0 and v = 0 each run from the origin to (SHORT, 0, 0),
+    // its other corners millimetres apart.
+    let short = Point3::new(SHORT, 0., 0.);
+    let net = vec![
+        Point3::ZERO,
+        short,
+        short,
+        short,
+        Point3::new(1., 1., 1.),
+        Point3::new(1., 3., 2.),
+        short,
+        Point3::new(3., 1., 2.),
+        Point3::new(3., 3., 4.),
+    ];
+    let size = golf_spaces::rounding::size_of(net.iter().copied());
+    let quadratic = || golf_core::nurbs::KnotVector::bezier(2).expect("degree 2 is valid");
+    let surface = golf_core::nurbs::SplineSurface::new(quadratic(), quadratic(), net, None)
+        .expect("nine points for two quadratics");
+    let (imported, back, moved) = golf_core::geometry::NurbsSurface::imported(surface, 1e-3)
+        .expect("clamped knots in both parameters");
+    // Both sides go to the middle of their box, (SHORT / 2, 0, 0): no control point moves further
+    // than half a side.
+    assert_eq!(moved, SHORT / 2.);
+    assert_eq!(
+        imported.spline().degenerate_edges_within(0.),
+        golf_core::nurbs::DegenerateEdges {
+            u: [Some(0.), None],
+            v: [Some(0.), None]
+        }
+    );
+    let (min, _) = imported.spline().domain();
+    let corner = back * imported.spline().point(min);
+    assert!(
+        (corner - Point3::new(SHORT / 2., 0., 0.)).length() <= golf_spaces::rounding::of(size),
+        "{corner:?}"
+    );
+}
+
+#[test]
+fn an_imported_nurbs_is_closed_where_its_end_edges_meet_and_refused_where_unclamped_ones_do_not() {
+    // Linear both ways; along v on unclamped knots over [1, 4], whose edges there are the first
+    // and the last control points of each row.
+    let surface = |last: Point3| {
+        let row = [Point3::ZERO, Point3::X, Point3::new(1., 1., 0.), last];
+        let net = [0., 1.]
+            .into_iter()
+            .flat_map(|z| row.map(|p| p + Vector3::new(0., 0., z)))
+            .collect();
+        golf_core::nurbs::SplineSurface::new(
+            golf_core::nurbs::KnotVector::new(vec![0., 0., 1., 1.], 1, false)
+                .expect("clamped linear knots"),
+            golf_core::nurbs::KnotVector::unclamped(vec![0., 1., 2., 3., 4., 5.], 1)
+                .expect("knots in order"),
+            net,
+            None,
+        )
+        .expect("eight points for the knots")
+    };
+    let (closed, _, moved) =
+        golf_core::geometry::NurbsSurface::imported(surface(Point3::ZERO), 1e-6)
+            .expect("the ends along v meet");
+    assert!(closed.spline().v_knots().is_closed());
+    assert!(!closed.spline().u_knots().is_closed());
+    assert_eq!(moved, 0.);
+    assert_eq!(
+        golf_core::geometry::NurbsSurface::imported(surface(Point3::Y), 1e-6).err(),
+        Some(GeometryError::UnclampedStart { count: 2 })
+    );
+}
+
 /// `nurbs` as a surface whose knots are its parameters, and its own tolerance.
-fn nurbs_surface(nurbs: golf_core::nurbs::NurbsSurface) -> (Surface, f64) {
-    let tolerance = golf_core::nurbs::IndexedSurface::new(nurbs.clone()).tolerance();
-    (
-        Surface::Nurbs(Box::new(golf_core::geometry::NurbsSurface::new(nurbs))),
-        tolerance,
-    )
+fn nurbs_surface(nurbs: golf_core::nurbs::SplineSurface) -> (Surface, f64) {
+    let surface = golf_core::geometry::NurbsSurface::new(nurbs);
+    let tolerance = surface.tolerance();
+    (Surface::Nurbs(surface), tolerance)
 }
 
 /// The point of `surface` nearest `p` that a projection with `hint` finds to `tolerance`, its
@@ -3318,7 +3424,11 @@ fn projected(surface: &Surface, p: &Point3, hint: Option<UVmm>, tolerance: f64) 
 
 /// The least distance from `p` to points of `surface` at a grid of `count` steps each way over its
 /// domain.
-fn sampled_nearest(surface: &golf_core::nurbs::NurbsSurface, p: &Point3, count: [usize; 2]) -> f64 {
+fn sampled_nearest(
+    surface: &golf_core::nurbs::SplineSurface,
+    p: &Point3,
+    count: [usize; 2],
+) -> f64 {
     let (min, max) = surface.domain();
     (0..=count[0])
         .flat_map(|i| (0..=count[1]).map(move |j| (i, j)))
@@ -3331,8 +3441,8 @@ fn sampled_nearest(surface: &golf_core::nurbs::NurbsSurface, p: &Point3, count: 
 }
 
 /// A parabolic sheet `S(u, v) = (u, v, u²)` over `u` in -2..2 and `v` in 0..1.
-fn parabolic_sheet() -> golf_core::nurbs::NurbsSurface {
-    golf_core::nurbs::NurbsSurface::new(
+fn parabolic_sheet() -> golf_core::nurbs::SplineSurface {
+    golf_core::nurbs::SplineSurface::new(
         golf_core::nurbs::KnotVector::new(vec![-2., -2., -2., 2., 2., 2.], 2, false)
             .expect("valid"),
         golf_core::nurbs::KnotVector::new(vec![0., 0., 1., 1.], 1, false).expect("valid"),
@@ -3355,10 +3465,10 @@ fn parabolic_sheet() -> golf_core::nurbs::NurbsSurface {
 fn a_nurbs_projection_does_not_settle_for_a_hint_that_stopped_short() {
     let on_sheet = Point3::new(-1.5, 0.5, 2.25);
     let stationary_hint = golf_spaces::Point2::new(1., 0.5);
-    let indexed = golf_core::nurbs::IndexedSurface::new(parabolic_sheet());
+    let nurbs = golf_core::geometry::NurbsSurface::new(parabolic_sheet());
     assert_eq!(
-        indexed
-            .refine(
+        nurbs
+            .newton_steps(
                 &on_sheet,
                 stationary_hint,
                 golf_core::nurbs::DEFAULT_TOLERANCE
@@ -3398,7 +3508,7 @@ fn a_point_off_a_nurbs_sheet_a_million_units_out() {
         .iter()
         .map(|h| golf_core::nurbs::Homogeneous::new(h.point() + offset, h.weight))
         .collect();
-    let far = golf_core::nurbs::NurbsSurface::from_homogeneous(
+    let far = golf_core::nurbs::SplineSurface::from_homogeneous(
         sheet.u_knots().clone(),
         sheet.v_knots().clone(),
         net,
@@ -3412,7 +3522,7 @@ fn a_point_off_a_nurbs_sheet_a_million_units_out() {
 
 /// A rational bicubic Bézier patch from `No000261_ASSY`, `#4`: half a sphere of radius 6.35
 /// whose `u` edges are its poles.
-fn half_sphere() -> golf_core::nurbs::NurbsSurface {
+fn half_sphere() -> golf_core::nurbs::SplineSurface {
     const NET: [(f64, f64, f64, f64); 16] = [
         (6.349999904632568, 0.0, -8.881784197001252e-16, 1.0),
         (
@@ -3502,7 +3612,7 @@ fn half_sphere() -> golf_core::nurbs::NurbsSurface {
         ),
     ];
     const END: f64 = 19.949113845825195;
-    golf_core::nurbs::NurbsSurface::new(
+    golf_core::nurbs::SplineSurface::new(
         golf_core::nurbs::KnotVector::new(vec![0., 0., 0., 0., END, END, END, END], 3, false)
             .expect("valid"),
         golf_core::nurbs::KnotVector::bezier(3).expect("valid"),
@@ -3516,7 +3626,7 @@ fn half_sphere() -> golf_core::nurbs::NurbsSurface {
 
 /// A rational bicubic Bézier patch from `No000261_ASSY`, `#24`: half a sphere of radius 9
 /// whose `u` edges are its poles.
-fn larger_half_sphere() -> golf_core::nurbs::NurbsSurface {
+fn larger_half_sphere() -> golf_core::nurbs::SplineSurface {
     const NET: [(f64, f64, f64, f64); 16] = [
         (9.0, 5.329070518200751e-15, 0.0, 1.0),
         (9.0, 5.329070518200751e-15, 0.0, 0.3333333432674408),
@@ -3546,7 +3656,7 @@ fn larger_half_sphere() -> golf_core::nurbs::NurbsSurface {
         (-9.0, 4.22688837734388e-15, 1.3497838402737923e-31, 1.0),
     ];
     const END: f64 = 28.274333953857422;
-    golf_core::nurbs::NurbsSurface::new(
+    golf_core::nurbs::SplineSurface::new(
         golf_core::nurbs::KnotVector::new(vec![0., 0., 0., 0., END, END, END, END], 3, false)
             .expect("valid"),
         golf_core::nurbs::KnotVector::bezier(3).expect("valid"),
@@ -3578,7 +3688,7 @@ fn points_beside_a_nurbs_degenerate_edge_project_onto_themselves() {
 #[test]
 fn a_point_nearest_an_edge_of_a_skewed_nurbs_patch() {
     const DISTANCE: f64 = 1.118033988749895;
-    let patch = golf_core::nurbs::NurbsSurface::new(
+    let patch = golf_core::nurbs::SplineSurface::new(
         golf_core::nurbs::KnotVector::bezier(1).expect("valid"),
         golf_core::nurbs::KnotVector::bezier(1).expect("valid"),
         vec![
@@ -3618,7 +3728,7 @@ fn a_point_on_a_nurbs_cone_projects_onto_itself() {
         Point3::new(1., 1., 1.),
         Point3::new(0., 1., 1.),
     ];
-    let cone = golf_core::nurbs::NurbsSurface::new(
+    let cone = golf_core::nurbs::SplineSurface::new(
         golf_core::nurbs::KnotVector::bezier(1).expect("valid"),
         golf_core::nurbs::KnotVector::bezier(2).expect("valid"),
         std::iter::repeat_n(Point3::ZERO, 3).chain(rim).collect(),
@@ -3633,17 +3743,17 @@ fn a_point_on_a_nurbs_cone_projects_onto_itself() {
 
 /// A closed quadratic over the domain 2 to 6, its first two control points repeated at its end,
 /// swept along a line: closed along u and open along v.
-fn closed_nurbs_surface() -> golf_core::nurbs::NurbsSurface {
+fn closed_nurbs_surface() -> golf_core::nurbs::SplineSurface {
     let points = [(1., 0., 0.), (0., 2., 1.), (-1., 1., 0.), (-1., -1., 2.)]
         .map(|(x, y, z)| Point3::new(x, y, z));
-    let curve = golf_core::nurbs::NurbsCurve::new(
+    let curve = golf_core::nurbs::Spline::new(
         golf_core::nurbs::KnotVector::new((0..9).map(f64::from).collect(), 2, true)
             .expect("knots in order"),
         points.iter().chain(&points[..2]).copied().collect(),
         None,
     )
     .expect("six points for the knots");
-    golf_core::nurbs::NurbsSurface::new(
+    golf_core::nurbs::SplineSurface::new(
         curve.knots().clone(),
         golf_core::nurbs::KnotVector::bezier(1).expect("linear knots"),
         curve
@@ -3656,7 +3766,7 @@ fn closed_nurbs_surface() -> golf_core::nurbs::NurbsSurface {
 }
 
 /// A rational bicubic-by-quadratic surface with two spans each way.
-fn open_nurbs_surface() -> golf_core::nurbs::NurbsSurface {
+fn open_nurbs_surface() -> golf_core::nurbs::SplineSurface {
     let net = (0..5)
         .flat_map(|i| {
             (0..4).map(move |j| {
@@ -3665,7 +3775,7 @@ fn open_nurbs_surface() -> golf_core::nurbs::NurbsSurface {
             })
         })
         .collect();
-    golf_core::nurbs::NurbsSurface::new(
+    golf_core::nurbs::SplineSurface::new(
         golf_core::nurbs::KnotVector::new(vec![0., 0., 0., 0., 1., 2., 2., 2., 2.], 3, false)
             .expect("clamped"),
         golf_core::nurbs::KnotVector::new(vec![0., 0., 0., 1., 2., 2., 2.], 2, false)
@@ -3716,7 +3826,7 @@ fn a_nurbs_projection_finds_the_nearest_point_of_the_whole_surface() {
         (2.626961193680949, 3.0451152343769636, 2.8245780473960065),
         (2.4028275444062785, 4.421868710107478, 2.2339576264734475),
     ];
-    let nurbs = golf_core::nurbs::NurbsSurface::new(
+    let nurbs = golf_core::nurbs::SplineSurface::new(
         golf_core::nurbs::KnotVector::new(vec![0., 0., 1., 2., 2.], 1, false)
             .expect("linear knots"),
         golf_core::nurbs::KnotVector::new(vec![0., 0., 0., 0., 1., 2., 2., 2., 2.], 3, false)
@@ -3747,7 +3857,7 @@ fn a_projection_onto_a_nurbs_closed_where_its_sides_are_apart_is_within_the_tole
         .iter()
         .flat_map(|&(y, z)| [Point3::new(0., y, z), Point3::new(WIDTH, y, z)])
         .collect::<Vec<_>>();
-    let nurbs = golf_core::nurbs::NurbsSurface::new(
+    let nurbs = golf_core::nurbs::SplineSurface::new(
         golf_core::nurbs::KnotVector::bezier(3).expect("cubic knots"),
         golf_core::nurbs::KnotVector::new(vec![0., 0., 1., 1.], 1, true)
             .expect("closed linear knots"),
@@ -3800,8 +3910,8 @@ fn a_nurbs_surface_carried_on_is_the_same_where_it_was_and_other_kinds_are_not_c
             (0..4).map(move |j| Point3::new(f64::from(i), f64::from(j), f64::from(i * j) / 4.))
         })
         .collect();
-    let nurbs = golf_core::nurbs::NurbsSurface::new(knots(), knots(), net, None).expect("a patch");
-    let surface = Surface::Nurbs(Box::new(golf_core::geometry::NurbsSurface::new(nurbs)));
+    let nurbs = golf_core::nurbs::SplineSurface::new(knots(), knots(), net, None).expect("a patch");
+    let surface = Surface::Nurbs(golf_core::geometry::NurbsSurface::new(nurbs));
     let (longer, shift) = surface.extended(0.25).expect("a NURBS surface carries on");
     assert_eq!(shift, [0., 0.]);
     for i in 0..=8 {
@@ -3819,9 +3929,9 @@ fn a_nurbs_surface_carried_on_is_the_same_where_it_was_and_other_kinds_are_not_c
 
 #[test]
 fn a_nurbs_surface_carried_on_along_its_open_direction_keeps_the_period_of_its_closed_one() {
-    let surface = Surface::Nurbs(Box::new(golf_core::geometry::NurbsSurface::new(
+    let surface = Surface::Nurbs(golf_core::geometry::NurbsSurface::new(
         closed_nurbs_surface(),
-    )));
+    ));
     assert_eq!(surface.periods(), [Some(4.), None]);
     let (longer, shift) = surface.extended(0.25).expect("a NURBS surface carries on");
     assert_eq!(shift, [0., 0.]);
@@ -3839,7 +3949,7 @@ fn a_sized_surface_at_parameters_times_the_factor_is_the_point_times_the_factor(
     const BY: f64 = 2.5;
     // Rounding of the points, a few lengths long.
     const ROUNDING: f64 = 1e-12;
-    let nurbs = golf_core::nurbs::NurbsSurface::new(
+    let nurbs = golf_core::nurbs::SplineSurface::new(
         golf_core::nurbs::KnotVector::new(vec![0., 0., 3., 3.], 1, false).expect("valid knots"),
         golf_core::nurbs::KnotVector::new(vec![0., 0., 2., 2.], 1, false).expect("valid knots"),
         vec![
@@ -3857,7 +3967,7 @@ fn a_sized_surface_at_parameters_times_the_factor_is_the_point_times_the_factor(
         Surface::Cone(Cone::new(2., 0.3).expect("a cone")),
         Surface::Sphere(Sphere::new(3.).expect("a radius")),
         Surface::Torus(Torus::new(5., 1.).expect("radii")),
-        Surface::Nurbs(Box::new(golf_core::geometry::NurbsSurface::new(nurbs))),
+        Surface::Nurbs(golf_core::geometry::NurbsSurface::new(nurbs)),
     ] {
         let sized = surface.sized(BY).expect("the surface sizes");
         for uv in [UVmm::new(0.3, 0.7), UVmm::new(1.1, 1.9)] {
@@ -3889,7 +3999,7 @@ fn a_parameter_request_between_two_sheets_as_near_within_rounding_is_unresolved(
             .iter()
             .flat_map(|&(x, y)| [Point3::new(x, y, 0.), Point3::new(x, y, 1.)])
             .collect::<Vec<_>>();
-        let nurbs = golf_core::nurbs::NurbsSurface::new(
+        let nurbs = golf_core::nurbs::SplineSurface::new(
             golf_core::nurbs::KnotVector::new(vec![0., 0., 1., 2., 3., 3.], 1, false)
                 .expect("three linear spans"),
             golf_core::nurbs::KnotVector::new(vec![0., 0., 1., 1.], 1, false)
@@ -3898,7 +4008,7 @@ fn a_parameter_request_between_two_sheets_as_near_within_rounding_is_unresolved(
             None,
         )
         .expect("one point per control point");
-        Surface::Nurbs(Box::new(golf_core::geometry::NurbsSurface::new(nurbs)))
+        Surface::Nurbs(golf_core::geometry::NurbsSurface::new(nurbs))
     };
     let request = golf_core::geometry::ProjectionRequest::Parameter(NEED);
     for hint in [Some(UVmm::new(0.5, 0.5)), Some(UVmm::new(2.5, 0.5)), None] {
@@ -3914,6 +4024,91 @@ fn a_parameter_request_between_two_sheets_as_near_within_rounding_is_unresolved(
             .project_for(&Point3::new(X + 0.5, apart, 0.5), hint, request)
             .expect("the third sheet is nearer by far more than rounding");
         assert!((found.u() - 2.5).abs() <= NEED && (found.v() - 0.5).abs() <= NEED);
+    }
+}
+
+/// The bowl `S(u, v) = (u, v, u² + v²)` over `u` and `v` in -2..2, as one biquadratic Bézier patch.
+fn bowl() -> Surface {
+    /// The Bézier coefficients of `u²` over -2..2; those of `u` are -2, 0 and 2.
+    const SQUARE: [f64; 3] = [4., -4., 4.];
+    let net = (0..3)
+        .flat_map(|i| {
+            (0..3).map(move |j| {
+                Point3::new(
+                    2. * i as f64 - 2.,
+                    2. * j as f64 - 2.,
+                    SQUARE[i] + SQUARE[j],
+                )
+            })
+        })
+        .collect();
+    let knots = golf_core::nurbs::KnotVector::new(vec![-2., -2., -2., 2., 2., 2.], 2, false)
+        .expect("clamped quadratic knots");
+    Surface::Nurbs(golf_core::geometry::NurbsSurface::new(
+        golf_core::nurbs::SplineSurface::new(knots.clone(), knots, net, None)
+            .expect("one point per control point"),
+    ))
+}
+
+/// Points below the bowl, each moved off `S(u, v)` along the normal by 0.1 or 1 on an 11 by 11
+/// grid of `(u, v)`, with that `(u, v)`. The bowl bounds the convex region above it, so each
+/// point is nearest `S(u, v)`.
+fn below_the_bowl() -> impl Iterator<Item = (Point3, UVmm)> {
+    (0..=10)
+        .flat_map(|i| (0..=10).map(move |j| (i, j)))
+        .flat_map(|(i, j)| {
+            let uv = UVmm::new(-1.8 + 0.36 * i as f64, -1.8 + 0.36 * j as f64);
+            let up = Vector3::new(-2. * uv.u(), -2. * uv.v(), 1.).normalize();
+            let on = Point3::new(uv.u(), uv.v(), uv.0.length_squared());
+            [0.1, 1.].map(|off| (on - up * off, uv))
+        })
+}
+
+/// A parameter request with no hint finds the point below the bowl at its `(u, v)`.
+#[test]
+fn points_below_a_bowl_project_without_a_hint_to_where_they_came_from() {
+    /// How near the parameters found must be to `(u, v)`: the accuracy the request asks for.
+    const NEED: f64 = 1e-6;
+    let surface = bowl();
+    let request = golf_core::geometry::ProjectionRequest::Parameter(NEED);
+    for (p, uv) in below_the_bowl() {
+        let found = surface
+            .project_for(&p, None, request)
+            .expect("the nearest point is unique");
+        assert!(
+            (found.0 - uv.0).length() <= NEED,
+            "{p:?} from {uv:?} came back at {found:?}"
+        );
+    }
+}
+
+/// Parameter and foot requests with no hint at a need far above the coordinates' rounding find the
+/// point below the bowl at its `(u, v)`.
+#[test]
+#[ignore = "a fine request with no hint onto a NURBS surface gives ProjectError::Unsettled for \
+            about 30% of these points, though the nearest point is unique: the unhinted search \
+            refuses answers it should give"]
+fn points_below_a_bowl_project_finely_without_a_hint_to_where_they_came_from() {
+    /// How near the parameters, or the point, found must be to `(u, v)`, or `S(u, v)`.
+    const NEED: f64 = 1e-9;
+    let surface = bowl();
+    for (p, uv) in below_the_bowl() {
+        let parameter = golf_core::geometry::ProjectionRequest::Parameter(NEED);
+        let found = surface
+            .project_for(&p, None, parameter)
+            .expect("the nearest point is unique");
+        assert!(
+            (found.0 - uv.0).length() <= NEED,
+            "{p:?} from {uv:?} came back at {found:?}"
+        );
+        let foot = golf_core::geometry::ProjectionRequest::Foot(NEED);
+        let found = surface
+            .project_for(&p, None, foot)
+            .expect("the nearest point is unique");
+        assert!(
+            (surface.point(found) - surface.point(uv)).length() <= NEED,
+            "{p:?} from {uv:?} came back at {found:?}"
+        );
     }
 }
 
@@ -3958,7 +4153,7 @@ fn a_point_projects_onto_a_surface_on_a_line_at_its_foot_on_the_line() {
         .collect::<Vec<_>>();
     let u = [0.5839274421107752, 2.1075425159803065, 2.28231189300812];
     let v = [1.065271407258996, 3.5971866897542752];
-    let nurbs = golf_core::nurbs::NurbsSurface::new(
+    let nurbs = golf_core::nurbs::SplineSurface::new(
         golf_core::nurbs::KnotVector::new(
             vec![u[0], u[0], u[0], u[0], u[1], u[1], u[2], u[2], u[2], u[2]],
             3,
@@ -3975,7 +4170,7 @@ fn a_point_projects_onto_a_surface_on_a_line_at_its_foot_on_the_line() {
         None,
     )
     .expect("one point per control point");
-    let surface = Surface::Nurbs(Box::new(golf_core::geometry::NurbsSurface::new(nurbs)));
+    let surface = Surface::Nurbs(golf_core::geometry::NurbsSurface::new(nurbs));
     let p = Point3::new(3.0707109425535455, 6.058062449191787, 0.08691809182645502);
     let uv = surface
         .project(&p, None)
@@ -4123,7 +4318,7 @@ fn every_base_says_why_an_offset_is_not_proven() {
         Some(GeometryError::OffsetPatchLimit(2))
     );
     // A profile turned from a point on the axis: there `S_u` vanishes.
-    let nurbs = golf_core::nurbs::NurbsCurve::new(
+    let nurbs = golf_core::nurbs::Spline::new(
         golf_core::nurbs::KnotVector::bezier(3).expect("cubic knots"),
         vec![
             Point2::new(0., 0.),
@@ -4151,7 +4346,7 @@ fn every_base_says_why_an_offset_is_not_proven() {
 
 /// A cubic profile from (2, 0) out to x = 3 and back to (2, 3), turned about z.
 fn turned_cubic() -> Surface {
-    let nurbs = golf_core::nurbs::NurbsCurve::new(
+    let nurbs = golf_core::nurbs::Spline::new(
         golf_core::nurbs::KnotVector::bezier(3).expect("cubic knots"),
         vec![
             Point2::new(2., 0.),
@@ -4266,14 +4461,11 @@ fn sphere_zone() -> golf_core::geometry::Loft {
         .chain((1..6).map(|j| v[j..j + 3].iter().sum::<f64>() / 3.))
         .chain(std::iter::repeat_n(v[8], 4))
         .collect::<Vec<_>>();
-    let matrix = nalgebra::DMatrix::from_fn(9, 9, |j, k| {
-        golf_core::geometry::loft_basis(&knots, 3, 9, v[j])
-            .expect("nine sections of degree three take thirteen knots")
-            .0[k]
-    });
+    let knots =
+        golf_core::nurbs::KnotVector::new(knots, 3, false).expect("clamped increasing knots");
+    let matrix = nalgebra::DMatrix::from_fn(9, 9, |j, k| knots.basis_values(v[j])[k]);
     let spline = golf_core::geometry::LoftSpline {
         knots,
-        degree: 3,
         inverse: matrix
             .try_inverse()
             .expect("the basis is independent at the sections"),
@@ -4298,7 +4490,7 @@ fn every_base_moves_a_loft_through_many_sections() {
 
 /// A circle of radius 0.4 swept along a cubic in the plane z = 0, its frame's x along z.
 fn wavy_pipe() -> Sweep {
-    let nurbs = golf_core::nurbs::NurbsCurve::new(
+    let nurbs = golf_core::nurbs::Spline::new(
         golf_core::nurbs::KnotVector::bezier(3).expect("cubic knots"),
         vec![
             Point3::new(0., 0., 0.),
@@ -4377,7 +4569,7 @@ fn every_base_moves_an_offset_by_the_sum_of_the_distances() {
 
 /// A quadratic in x and z whose second derivative jumps at its middle knot, moved along y.
 fn bent_nurbs() -> Arc<Surface> {
-    let net = golf_core::nurbs::NurbsSurface::new(
+    let net = golf_core::nurbs::SplineSurface::new(
         golf_core::nurbs::KnotVector::new(vec![0., 0., 0., 1., 2., 2., 2.], 2, false)
             .expect("two quadratic spans"),
         golf_core::nurbs::KnotVector::bezier(1).expect("linear knots"),
@@ -4519,7 +4711,7 @@ fn every_base_refuses_an_offset_turned_over_on_one_piece_of_a_nurbs_only() {
 /// the seam once round.
 fn periodic_quadratic() -> (Curve<golf_spaces::Vector2>, Vec<f64>) {
     let corners = [(2., 2.), (-2., 2.), (-2., -2.), (2., -2.)];
-    let nurbs = golf_core::nurbs::NurbsCurve::new(
+    let nurbs = golf_core::nurbs::Spline::new(
         golf_core::nurbs::KnotVector::new((-2..=6).map(f64::from).collect(), 2, true)
             .expect("periodic quadratic knots"),
         (0..6)
@@ -4532,7 +4724,7 @@ fn periodic_quadratic() -> (Curve<golf_spaces::Vector2>, Vec<f64>) {
     )
     .expect("a periodic quadratic");
     let (curve, _) = golf_core::geometry::NurbsCurve::standardised(nurbs).expect("a long curve");
-    let knots = curve.nurbs().knots().knots()[2..=6].to_vec();
+    let knots = curve.spline().knots().knots()[2..=6].to_vec();
     (Curve::Nurbs(curve), knots)
 }
 
@@ -4557,7 +4749,7 @@ fn every_base_breaks_an_extrusion_of_a_periodic_section_at_its_seam() {
 /// whole turn does not close.
 #[test]
 fn every_base_refuses_a_closed_loft_whose_sections_turn_a_corner_where_they_close() {
-    let nurbs = golf_core::nurbs::NurbsCurve::new(
+    let nurbs = golf_core::nurbs::Spline::new(
         golf_core::nurbs::KnotVector::new(vec![0., 0., 0., 1., 2., 2., 2.], 2, false)
             .expect("two quadratic spans"),
         vec![
@@ -4595,7 +4787,7 @@ fn every_base_refuses_a_closed_loft_whose_sections_turn_a_corner_where_they_clos
 /// the closed loft of it at `z = 0` and `z = 4`. Its ends meet with equal first derivatives where
 /// `end` is 1.
 fn clamped_loop_loft(end: f64) -> (Arc<Surface>, golf_core::geometry::NurbsCurve<Vector3>) {
-    let nurbs = golf_core::nurbs::NurbsCurve::new(
+    let nurbs = golf_core::nurbs::Spline::new(
         golf_core::nurbs::KnotVector::new(
             vec![0., 0., 0., 0., 1., 2., 3., 4., 4., 4., 4.],
             3,
@@ -4653,7 +4845,7 @@ fn every_base_moves_a_closed_loft_whose_clamped_sections_close_smoothly() {
     let (base, curve) = clamped_loop_loft(1.);
     assert_eq!(curve.period(), None);
     let span = curve.span();
-    let knots = curve.nurbs().knots().knots()[4..7].to_vec();
+    let knots = curve.spline().knots().knots()[4..7].to_vec();
     // The checks of `agrees_with_its_base` fall between the knots of each range.
     for distance in [0.05, -0.05] {
         let whole = [UVmm::new(0., 0.), UVmm::new(span, 4.)];
@@ -4785,7 +4977,7 @@ fn box_derivative_bounds_hold_over_the_box() {
         golf_core::geometry::Extrusion::new(Curve::Ellipse(ellipse), Isometry2::IDENTITY)
             .expect("an extrusion"),
     );
-    let profile = golf_core::nurbs::NurbsCurve::new(
+    let profile = golf_core::nurbs::Spline::new(
         golf_core::nurbs::KnotVector::bezier(3).expect("cubic knots"),
         vec![
             Point2::new(3., 0.),

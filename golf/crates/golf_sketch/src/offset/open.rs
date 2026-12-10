@@ -282,7 +282,7 @@ mod tests {
             .enumerate()
             .map(|(i, y)| Vector2::new(i as f64 * 0.001 / 5., 100. * y))
             .collect();
-        let net = golf_core::nurbs::NurbsCurve::bezier(points).expect("a quintic");
+        let net = golf_core::nurbs::Spline::bezier(points).expect("a quintic");
         let curve = Curve::Nurbs(NurbsCurve::new(net).expect("finite curve"));
         let path = OffsetPath::Moved(
             OffsetCurve::new(curve, Isometry2::IDENTITY, Vector3::Z, 0.).expect("zero offset"),

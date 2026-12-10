@@ -181,7 +181,7 @@ type Section = Vec<(
 
 /// The NURBS curve through `points` with `knots`, of `degree`, over its whole range.
 fn nurbs(degree: usize, points: &[Point3], knots: Vec<f64>) -> Section {
-    let curve = golf_core::nurbs::NurbsCurve::new(
+    let curve = golf_core::nurbs::Spline::new(
         golf_core::nurbs::KnotVector::new(knots, degree, false).expect("clamped knots"),
         points.to_vec(),
         None,
@@ -294,7 +294,7 @@ fn a_skin_from_a_closed_spline_to_a_triangle_has_corners_at_the_spline_s_quarter
     )
     .expect("the sections skin");
     assert_eq!(part.validate(), Vec::<Issue>::new());
-    let curve = golf_core::nurbs::NurbsCurve::new(
+    let curve = golf_core::nurbs::Spline::new(
         golf_core::nurbs::KnotVector::new(knots, 2, false).expect("clamped knots"),
         spline.to_vec(),
         None,
@@ -309,7 +309,7 @@ fn a_skin_from_a_closed_spline_to_a_triangle_has_corners_at_the_spline_s_quarter
         unreachable!("found as a NURBS surface");
     };
     for (u, v) in [(0., 0.), (1., 0.), (1., 1.), (0., 1.)] {
-        let corner = n.nurbs().point(Point2::new(u, v));
+        let corner = n.spline().point(Point2::new(u, v));
         let nearest = quarters
             .iter()
             .map(|q| (*q - corner).length())

@@ -788,12 +788,10 @@ fn with_a_patch_top(part: Part, z: f64, [low, high]: [f64; 2]) -> Part {
         .flat_map(|&u| [lo.y, hi.y].map(|v| Point3::new(u, v, 0.)))
         .collect();
     let patch =
-        golf_core::nurbs::NurbsSurface::new(knots(lo.x, hi.x), knots(lo.y, hi.y), points, None)
+        golf_core::nurbs::SplineSurface::new(knots(lo.x, hi.x), knots(lo.y, hi.y), points, None)
             .expect("a flat patch");
     let patch = golf_core::geometry::Placed::new(
-        golf_core::geometry::Surface::Nurbs(Box::new(golf_core::geometry::NurbsSurface::new(
-            patch,
-        ))),
+        golf_core::geometry::Surface::Nurbs(golf_core::geometry::NurbsSurface::new(patch)),
         surface.isometry,
     );
     edit_fork(&part, |part| {
@@ -1383,16 +1381,15 @@ fn rational_sector() -> Part {
         .into_iter()
         .flat_map(|w| [w; 2])
         .collect();
-    let patch = golf_core::nurbs::NurbsSurface::new(
+    let patch = golf_core::nurbs::SplineSurface::new(
         golf_core::nurbs::KnotVector::bezier(2).expect("degree 2"),
         golf_core::nurbs::KnotVector::bezier(1).expect("degree 1"),
         net,
         Some(weights),
     )
     .expect("a rational patch");
-    let surface = golf_core::geometry::Surface::Nurbs(Box::new(
-        golf_core::geometry::NurbsSurface::new(patch),
-    ));
+    let surface =
+        golf_core::geometry::Surface::Nurbs(golf_core::geometry::NurbsSurface::new(patch));
     let placement = part
         .face_record(wall)
         .expect("the wall")
@@ -1886,11 +1883,11 @@ fn an_aslant_rim_beside_an_offset_top_rounds_as_beside_the_plane() {
         .flat_map(|&u| [-100., 100.].map(|v| Point3::new(u, v, 0.)))
         .collect();
     let patch =
-        golf_core::nurbs::NurbsSurface::new(knots(-100., 100.), knots(-100., 100.), points, None)
+        golf_core::nurbs::SplineSurface::new(knots(-100., 100.), knots(-100., 100.), points, None)
             .expect("a flat patch");
-    let base = std::sync::Arc::new(golf_core::geometry::Surface::Nurbs(Box::new(
+    let base = std::sync::Arc::new(golf_core::geometry::Surface::Nurbs(
         golf_core::geometry::NurbsSurface::new(patch),
-    )));
+    ));
     let options = golf_core::geometry::OffsetOptions {
         bases: golf_core::geometry::OffsetBases::Every,
         ..golf_core::geometry::OffsetOptions::default()
@@ -1968,7 +1965,7 @@ fn a_round_whose_end_face_it_does_not_reach_is_refused() {
 /// the cubic does.
 fn arched_prism() -> Part {
     use golf_sketch::Entity;
-    let cubic = golf_core::nurbs::NurbsCurve::new(
+    let cubic = golf_core::nurbs::Spline::new(
         golf_core::nurbs::KnotVector::bezier(3).expect("cubic knots"),
         vec![
             Point2::new(0., 0.),

@@ -58,7 +58,7 @@ fn circle(radius: f64) -> Region {
 /// The cubic Bézier curve with control points `points`.
 fn bezier(points: [Point3; 4]) -> Placed<Curve<Vector3>> {
     let nurbs =
-        golf_core::nurbs::NurbsCurve::bezier(points.to_vec()).expect("four points make a cubic");
+        golf_core::nurbs::Spline::bezier(points.to_vec()).expect("four points make a cubic");
     let (curve, back) =
         golf_core::geometry::NurbsCurve::standardised(nurbs).expect("the cubic has a length");
     Placed::new(

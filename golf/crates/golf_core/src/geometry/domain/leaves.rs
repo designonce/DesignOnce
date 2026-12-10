@@ -9,18 +9,16 @@ use std::collections::HashMap;
 use golf_bvh::Aabb;
 use golf_bvh::Bvh;
 use golf_spaces::Point2;
-use golf_spaces::Point3;
 use golf_spaces::Vector3;
 
 use super::Domain;
 use super::face::Location;
 use crate::geometry::Isometry;
-use crate::geometry::LeafData;
-use crate::geometry::QuadBounds;
 use crate::geometry::QuadLeaf;
 use crate::geometry::Surface;
 use crate::geometry::SurfaceHierarchy;
 use crate::geometry::UVmm;
+use crate::nurbs::LeafData;
 
 /// The leaves of a face's surface's hierarchy over the face's box of parameters that may hold part
 /// of the face, in the surface's own frame.
@@ -336,21 +334,9 @@ impl<'s> FaceLeafParts<'s> {
     /// union of its parts' corners there, grown by their sags.
     pub fn bounds(&self, isometry: golf_spaces::Rigid<Isometry<3>>) -> Aabb<Vector3> {
         self.parts()
-            .map(|part| placed_leaf(part, isometry).aabb())
+            .map(|part| part.placed(isometry).aabb())
             .reduce(|a, b| a.union(&b))
             .unwrap_or_else(|| Aabb::around(std::iter::empty()))
-    }
-}
-
-/// `leaf` moved by `isometry`: its corners and heading, as its sag and spread do not change.
-pub fn placed_leaf(leaf: &QuadLeaf, isometry: golf_spaces::Rigid<Isometry<3>>) -> QuadLeaf {
-    QuadLeaf {
-        corners: leaf.corners.map(|c: Point3| isometry * c),
-        bounds: QuadBounds {
-            heading: isometry.rotation() * leaf.bounds.heading,
-            ..leaf.bounds
-        },
-        ..*leaf
     }
 }
 

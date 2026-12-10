@@ -4,24 +4,20 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 
 //! The contract in src/nurbs/CONTRACT.md: parameters outside the domain, curve and surface leaves,
 //! lengths, interpolation, editing ends, derivative bounds, splitting patches, derivatives from the
-//! left of a knot, the greatest value of a basis function and arcs of ellipses.
+//! left of a knot, the greatest value of a basis function, arcs of ellipses and moving control
+//! points.
 
+use golf_core::geometry::GeometryError;
+use golf_core::geometry::NURBS_LIMITS;
 use golf_core::nurbs::ChordLeaf;
 use golf_core::nurbs::EndEdit;
 use golf_core::nurbs::EndTangent;
-use golf_core::nurbs::IndexedCurve;
-use golf_core::nurbs::IndexedSurface;
 use golf_core::nurbs::KnotVector;
 use golf_core::nurbs::LeafLimits;
 use golf_core::nurbs::MIN_DOMAIN_SHARE;
-use golf_core::nurbs::NURBS_LIMITS;
 use golf_core::nurbs::NormalSign;
-use golf_core::nurbs::NurbsCurve;
-use golf_core::nurbs::NurbsError;
-use golf_core::nurbs::NurbsSurface;
-use golf_core::nurbs::PivotEquations;
-use golf_core::nurbs::StationaryEquations;
-use golf_core::nurbs::pivot_boxes;
+use golf_core::nurbs::Spline;
+use golf_core::nurbs::SplineSurface;
 use golf_spaces::Point2;
 use golf_spaces::Point3;
 use golf_spaces::Vector3;
@@ -57,10 +53,10 @@ fn a_patch_control_hull_proves_separation_in_one_direction() {
 }
 
 /// A closed quadratic over the domain 2 to 6, its first two control points repeated at its end.
-fn closed_curve() -> NurbsCurve {
+fn closed_curve() -> Spline {
     let points = [(1., 0., 0.), (0., 2., 1.), (-1., 1., 0.), (-1., -1., 2.)]
         .map(|(x, y, z)| Point3::new(x, y, z));
-    NurbsCurve::new(
+    Spline::new(
         KnotVector::new((0..9).map(f64::from).collect(), 2, true).expect("knots in order"),
         points.iter().chain(&points[..2]).copied().collect(),
         None,
@@ -69,8 +65,8 @@ fn closed_curve() -> NurbsCurve {
 }
 
 /// An open cubic over the domain 0 to 3.
-fn open_curve() -> NurbsCurve {
-    NurbsCurve::new(
+fn open_curve() -> Spline {
+    Spline::new(
         KnotVector::new(vec![0., 0., 0., 0., 1., 2., 3., 3., 3., 3.], 3, false)
             .expect("clamped knots"),
         [
@@ -89,9 +85,9 @@ fn open_curve() -> NurbsCurve {
 }
 
 /// A surface swept from [`closed_curve`] along a line, closed along u and open along v.
-fn closed_surface() -> NurbsSurface {
+fn closed_surface() -> SplineSurface {
     let curve = closed_curve();
-    NurbsSurface::new(
+    SplineSurface::new(
         curve.knots().clone(),
         KnotVector::bezier(1).expect("linear knots"),
         curve
@@ -104,7 +100,7 @@ fn closed_surface() -> NurbsSurface {
 }
 
 /// A rational bicubic-by-quadratic surface with two spans each way.
-fn open_surface() -> NurbsSurface {
+fn open_surface() -> SplineSurface {
     let net = (0..5)
         .flat_map(|i| {
             (0..4).map(move |j| {
@@ -113,7 +109,7 @@ fn open_surface() -> NurbsSurface {
             })
         })
         .collect();
-    NurbsSurface::new(
+    SplineSurface::new(
         KnotVector::new(vec![0., 0., 0., 0., 1., 2., 2., 2., 2.], 3, false).expect("clamped"),
         KnotVector::new(vec![0., 0., 0., 1., 2., 2., 2.], 2, false).expect("clamped"),
         net,
@@ -158,7 +154,7 @@ fn around(lo: Point3, hi: Point3, count: usize) -> Vec<Point3> {
 fn a_length_is_within_its_tolerance_for_the_whole_curve() {
     const TOLERANCE: f64 = 1e-9;
     let w = std::f64::consts::FRAC_1_SQRT_2;
-    let circle = NurbsCurve::new(
+    let circle = Spline::new(
         KnotVector::new(
             vec![0., 0., 0., 1., 1., 2., 2., 3., 3., 4., 4., 4.],
             2,
@@ -194,7 +190,7 @@ fn a_length_is_within_its_tolerance_for_the_whole_curve() {
 #[test]
 fn a_length_that_does_not_converge_says_so() {
     const TOLERANCE: f64 = 1e-12;
-    let cusp = NurbsCurve::bezier(vec![
+    let cusp = Spline::bezier(vec![
         Point2::new(0., 0.),
         Point2::new(1., 1.),
         Point2::new(0., 1.),
@@ -213,7 +209,7 @@ const LENGTH_SHARE: f64 = 1e-9;
 #[test]
 fn a_curve_parameterised_by_length_runs_its_length() {
     // A quarter of a circle of radius 2.
-    let arc = NurbsCurve::new(
+    let arc = Spline::new(
         KnotVector::bezier(2).expect("a quadratic"),
         vec![
             Point2::new(12., 20.),
@@ -237,7 +233,7 @@ fn a_curve_parameterised_by_length_runs_its_length() {
 #[test]
 fn a_surface_of_no_length_one_way_takes_the_least_domain() {
     // Every isocurve along u is a point, and every one along v is 3 long.
-    let flat = NurbsSurface::new(
+    let flat = SplineSurface::new(
         KnotVector::bezier(1).expect("linear knots"),
         KnotVector::bezier(1).expect("linear knots"),
         vec![
@@ -254,7 +250,7 @@ fn a_surface_of_no_length_one_way_takes_the_least_domain() {
         by_length.domain(),
         (Point2::ZERO, Point2::new(MIN_DOMAIN_SHARE * 3., 3.))
     );
-    let point = NurbsSurface::new(
+    let point = SplineSurface::new(
         KnotVector::bezier(1).expect("linear knots"),
         KnotVector::bezier(1).expect("linear knots"),
         vec![Point3::new(1., 2., 3.); 4],
@@ -268,7 +264,7 @@ fn a_surface_of_no_length_one_way_takes_the_least_domain() {
 #[test]
 fn a_parabolas_bound_is_its_constant_second_derivative() {
     // C(t) = (2t, 4t(1 - t)), so C'' = (0, -8) everywhere.
-    let parabola = NurbsCurve::bezier(vec![
+    let parabola = Spline::bezier(vec![
         Point2::new(0., 0.),
         Point2::new(1., 2.),
         Point2::new(2., 0.),
@@ -284,7 +280,7 @@ const BOUND_ROUNDING: f64 = 1e-12;
 
 /// Asserts that each span's bound holds at points across it, up to just short of its end, as a
 /// knot is evaluated in the span after it.
-fn assert_bounds_hold<V: golf_spaces::Coords>(curve: &NurbsCurve<V>) {
+fn assert_bounds_hold<V: golf_spaces::Coords>(curve: &Spline<V>) {
     for span in curve.second_bounds() {
         let (a, b) = span.domain;
         let most = (0..=2000)
@@ -313,7 +309,7 @@ fn a_polynomial_bound_holds_at_every_sampled_point() {
     .to_vec();
     let knots = KnotVector::new(vec![0., 0., 0., 0., 1., 3., 4., 4., 4., 4.], 3, false)
         .expect("clamped cubic knots");
-    let curve = NurbsCurve::new(knots, points, None).expect("six points for the knots");
+    let curve = Spline::new(knots, points, None).expect("six points for the knots");
     assert_bounds_hold(&curve);
 }
 
@@ -321,7 +317,7 @@ fn a_polynomial_bound_holds_at_every_sampled_point() {
 /// span and jumps at the knot between them.
 #[test]
 fn a_rational_bound_holds_up_to_the_end_of_its_span() {
-    let curve = NurbsCurve::new(
+    let curve = Spline::new(
         KnotVector::new(vec![0., 0., 0., 1., 2., 2., 2.], 2, false).expect("clamped knots"),
         [
             (0.7290891747328319, 2.6783046325051676),
@@ -345,7 +341,7 @@ fn a_rational_bound_holds_up_to_the_end_of_its_span() {
 /// A rational cubic whose weights differ by a factor of 150.
 #[test]
 fn a_rational_bound_holds_where_the_weights_differ_greatly() {
-    let curve = NurbsCurve::new(
+    let curve = Spline::new(
         KnotVector::bezier(3).expect("a cubic"),
         [
             (0.973608473518444, 2.9011506828432214),
@@ -368,7 +364,7 @@ fn a_rational_bound_holds_where_the_weights_differ_greatly() {
 
 /// `leaves`, in order, cover `curve`'s domain, and at points sampled across each the curve is within
 /// the leaf's sag of its chord and its tangent within its spread of its heading.
-fn assert_leaves_hold<V: golf_spaces::Coords>(curve: &NurbsCurve<V>, leaves: &[ChordLeaf<V>]) {
+fn assert_leaves_hold<V: golf_spaces::Coords>(curve: &Spline<V>, leaves: &[ChordLeaf<V>]) {
     let domain = curve.domain();
     assert_eq!(leaves[0].domain.0, domain.0);
     assert_eq!(leaves[leaves.len() - 1].domain.1, domain.1);
@@ -408,8 +404,8 @@ fn assert_leaves_hold<V: golf_spaces::Coords>(curve: &NurbsCurve<V>, leaves: &[C
 }
 
 /// A rational cubic whose weights differ by a factor of 150.
-fn uneven_cubic() -> NurbsCurve<golf_spaces::Vector2> {
-    NurbsCurve::new(
+fn uneven_cubic() -> Spline<golf_spaces::Vector2> {
+    Spline::new(
         KnotVector::bezier(3).expect("a cubic"),
         [(0., 0.), (3., 1.), (1., 3.), (4., 2.)]
             .map(|(x, y)| Point2::new(x, y))
@@ -432,8 +428,8 @@ fn a_curve_s_chord_leaves_bound_it_and_meet_the_limits_they_are_cut_to() {
     assert!(coarser.iter().all(|leaf| leaf.meets(&coarse)));
     assert!(fine.iter().all(|leaf| leaf.meets(&NURBS_LIMITS)));
     assert_eq!((fine.len(), coarser.len()), (20, 15));
-    kept_leaves_hold(closed_curve());
-    kept_leaves_hold(uneven_cubic());
+    own_leaves_hold(closed_curve());
+    own_leaves_hold(uneven_cubic());
 }
 
 #[test]
@@ -453,18 +449,17 @@ fn a_leaf_at_one_point_to_rounding_meets_any_limits_and_one_past_its_rounding_do
     assert!(!leaf(rounding * 2.).meets(&NURBS_LIMITS));
 }
 
-/// The curve's leaves cut to its own limits hold and meet them, and the indexed curve keeps them.
-fn kept_leaves_hold<V: golf_spaces::Coords>(curve: NurbsCurve<V>) {
+/// The curve's leaves cut to a NURBS's own limits hold and meet them.
+fn own_leaves_hold<V: golf_spaces::Coords>(curve: Spline<V>) {
     let leaves = curve.chord_leaves(&NURBS_LIMITS);
     assert_leaves_hold(&curve, &leaves);
     assert!(leaves.iter().all(|leaf| leaf.meets(&NURBS_LIMITS)));
-    assert_eq!(IndexedCurve::new(curve).hierarchy().leaves(), leaves);
 }
 
 #[test]
 fn a_span_of_no_length_is_one_leaf() {
     // Lines from (0, 0) to (1, 0), along no length at (1, 0), and on to (1, 1).
-    let curve = NurbsCurve::new(
+    let curve = Spline::new(
         KnotVector::new(vec![0., 0., 1., 2., 3., 3.], 1, false).expect("clamped linear knots"),
         [(0., 0.), (1., 0.), (1., 0.), (1., 1.)]
             .map(|(x, y)| Point2::new(x, y))
@@ -493,7 +488,7 @@ fn a_rational_patch_bound_holds_at_every_sampled_point() {
         })
         .collect();
     let weights = (0..16).map(|k| 1. + 0.8 * ((k * 7) % 5) as f64).collect();
-    let surface = NurbsSurface::new(
+    let surface = SplineSurface::new(
         KnotVector::new(vec![0., 0., 0., 1., 2., 2., 2.], 2, false).expect("clamped knots"),
         KnotVector::bezier(3).expect("a cubic"),
         net,
@@ -533,7 +528,7 @@ fn a_twisted_bilinear_patch_bounds_only_its_cross_derivative() {
         .map(|(x, y, z)| Point3::new(x, y, z))
         .to_vec();
     let linear = || KnotVector::new(vec![0., 0., 1., 1.], 1, false).expect("linear knots");
-    let surface = NurbsSurface::new(linear(), linear(), net, None).expect("a 2 by 2 net");
+    let surface = SplineSurface::new(linear(), linear(), net, None).expect("a 2 by 2 net");
     let bounds = surface.second_bounds();
     assert_eq!(bounds.len(), 1);
     assert_eq!((bounds[0].uu, bounds[0].uv, bounds[0].vv), (0., 1., 0.));
@@ -544,7 +539,7 @@ fn first_derivatives_alone_and_along_rows_are_those_of_the_general_derivatives()
     /// How far apart the two may be, relative to the size of the derivatives, by rounding.
     const DERIVATIVE_ROUNDING: f64 = 1e-14;
     // Degrees 5 and 4, beyond the small arrays the lower degrees are worked in.
-    let high = NurbsSurface::new(
+    let high = SplineSurface::new(
         KnotVector::quasi_uniform(5, 8).expect("clamped"),
         KnotVector::quasi_uniform(4, 6).expect("clamped"),
         (0..8)
@@ -579,7 +574,6 @@ fn first_derivatives_alone_and_along_rows_are_those_of_the_general_derivatives()
                 for (point, [su, sv]) in [
                     surface.point_and_derivatives(uv),
                     row.point_and_derivatives(uv.x),
-                    row.point_and_derivatives_with(&surface.row_basis(uv.x)),
                     surface.row(uv.y).point_and_derivatives(uv.x + period),
                 ] {
                     for (got, want) in [(point, ders[0][0]), (su, ders[1][0]), (sv, ders[0][1])] {
@@ -645,7 +639,7 @@ fn a_quad_leaf_is_no_nearer_than_its_bound_and_seeds_inside_itself() {
 fn patch_bounds_cover_mixed_rational_derivatives_above_the_degrees() {
     let knots = || KnotVector::bezier(1).expect("linear knots");
     // S = (u/(1+u), v/(1+2v), uv/((1+u)(1+2v))).
-    let patch = NurbsSurface::new(
+    let patch = SplineSurface::new(
         knots(),
         knots(),
         vec![
@@ -682,7 +676,7 @@ fn patch_bounds_cover_mixed_rational_derivatives_above_the_degrees() {
 #[test]
 fn patch_subdivision_preserves_rational_geometry_and_parameter_scales() {
     const SUBDIVISION_ROUNDING: f64 = 2e-12;
-    let surface = NurbsSurface::new(
+    let surface = SplineSurface::new(
         KnotVector::new(vec![2., 2., 2., 5., 5., 5.], 2, false).expect("quadratic knots"),
         KnotVector::new(vec![-3., -3., 1., 1.], 1, false).expect("linear knots"),
         vec![
@@ -713,7 +707,7 @@ fn patch_subdivision_preserves_rational_geometry_and_parameter_scales() {
                 )
                 .expect("clamped piece knots")
             };
-            let part = NurbsSurface::from_homogeneous(
+            let part = SplineSurface::from_homogeneous(
                 knots(piece.u, piece.degrees[0]),
                 knots(piece.v, piece.degrees[1]),
                 piece.net,
@@ -745,7 +739,7 @@ fn patch_subdivision_preserves_rational_geometry_and_parameter_scales() {
 #[test]
 fn polynomial_patch_bounds_keep_zero_high_derivatives_and_reject_invalid_patches() {
     let linear = || KnotVector::bezier(1).expect("linear knots");
-    let surface = NurbsSurface::new(
+    let surface = SplineSurface::new(
         linear(),
         linear(),
         vec![Point3::ZERO, Point3::Y, Point3::X, Point3::new(1., 1., 1.)],
@@ -788,7 +782,7 @@ fn polynomial_patch_bounds_keep_zero_high_derivatives_and_reject_invalid_patches
 #[test]
 fn unequal_patch_degrees_bound_the_mixed_cubic_derivatives() {
     // S(u,v)=(2u,3v,u²v³); the last coordinate has just one nonzero Bézier coefficient.
-    let base = NurbsSurface::new(
+    let base = SplineSurface::new(
         KnotVector::bezier(2).expect("quadratic knots"),
         KnotVector::bezier(3).expect("cubic knots"),
         (0..=2)
@@ -809,11 +803,128 @@ fn unequal_patch_degrees_bound_the_mixed_cubic_derivatives() {
     );
 }
 
+/// A rational surface whose lower end knots are repeated once more than clamping needs, so its
+/// first row and column of control points weigh nothing anywhere: quadratic along u with a double
+/// knot at 1, where it creases, and linear along v.
+fn surface_with_repeated_lower_ends() -> SplineSurface {
+    let (count_u, count_v) = (6, 3);
+    SplineSurface::new(
+        KnotVector::new(vec![0., 0., 0., 0., 1., 1., 2., 2., 2.], 2, false)
+            .expect("a quadratic with a repeated lower end"),
+        KnotVector::new(vec![0., 0., 0., 1., 1.], 1, false).expect("a line with a repeated end"),
+        (0..count_u)
+            .flat_map(|i| {
+                (0..count_v).map(move |j| {
+                    Point3::new(i as f64, j as f64, ((i * 7 + j * 3) % 5) as f64 / 2.)
+                })
+            })
+            .collect(),
+        Some(
+            (0..count_u * count_v)
+                .map(|k| 1. + (k % 4) as f64 / 4.)
+                .collect(),
+        ),
+    )
+    .expect("a 6 by 3 net matches the knots")
+}
+
+#[test]
+fn surface_derivatives_from_the_left_at_the_domain_s_ends_are_those_of_the_span_inside() {
+    let surface = surface_with_repeated_lower_ends();
+    for u in [0., 2.] {
+        for v in [0., 1.] {
+            let uv = Point2::new(u, v);
+            let left = surface.derivatives_from_left::<3>(uv, [true; 2]);
+            assert!(
+                left.iter().flatten().all(|d| d.is_finite()),
+                "{left:?} at {uv:?}"
+            );
+            assert_eq!(left, surface.derivatives::<3>(uv), "at {uv:?}");
+        }
+    }
+}
+
+#[test]
+fn surface_derivatives_from_the_left_of_a_crease_are_those_at_the_end_of_the_part_before_it() {
+    let surface = surface_with_repeated_lower_ends();
+    let uv = Point2::new(1., 0.25);
+    let left = surface.derivatives_from_left::<3>(uv, [true, false]);
+    let before = surface
+        .isocurve_v(uv.y)
+        .segment(0., uv.x)
+        .expect("the part before the crease")
+        .derivatives::<3>(uv.x);
+    let size = rounding::size_of(surface.homogeneous().iter().map(|h| h.weighted));
+    for (k, expected) in before.into_iter().enumerate() {
+        let actual = left[k][0];
+        assert!(
+            (actual - expected).length() <= rounding::of(size.max(expected.length())),
+            "derivative {k}: {actual:?} against {expected:?}"
+        );
+    }
+    // The crease is a jump in the first derivative, which the right side sees.
+    assert_ne!(surface.derivatives::<3>(uv)[1][0], left[1][0]);
+}
+
+/// A rational cubic whose lower end knot is repeated once more than clamping needs, with a double
+/// knot at 1, where its second derivative jumps.
+fn curve_with_a_repeated_lower_end() -> Spline {
+    Spline::new(
+        KnotVector::new(vec![0., 0., 0., 0., 0., 1., 1., 2., 2., 2., 2.], 3, false)
+            .expect("a cubic with a repeated lower end"),
+        [
+            (4., 4., 4.),
+            (0., 0., 0.),
+            (1., 2., 0.),
+            (2., -1., 1.),
+            (3., 1., 0.),
+            (4., 3., 2.),
+            (5., 0., 1.),
+        ]
+        .map(|(x, y, z)| Point3::new(x, y, z))
+        .to_vec(),
+        Some(vec![1., 1., 0.5, 2., 1.5, 0.75, 1.]),
+    )
+    .expect("seven control points match the knots")
+}
+
+#[test]
+fn curve_derivatives_from_the_left_of_a_crease_are_those_at_the_end_of_the_part_before_it() {
+    let curve = curve_with_a_repeated_lower_end();
+    let left = curve.derivatives_from_left::<3>(1., true);
+    let before = curve
+        .segment(0., 1.)
+        .expect("the part before the crease")
+        .derivatives::<3>(1.);
+    let size = rounding::size_of(curve.control_points());
+    for (k, (actual, expected)) in left.into_iter().zip(before).enumerate() {
+        assert!(
+            (actual - expected).length() <= rounding::of(size.max(expected.length())),
+            "derivative {k}: {actual:?} against {expected:?}"
+        );
+    }
+    assert_ne!(curve.derivatives::<3>(1.)[2], left[2]);
+    assert_eq!(
+        curve.derivatives_from_left::<3>(1., false),
+        curve.derivatives::<3>(1.)
+    );
+}
+
+#[test]
+fn curve_derivatives_from_the_left_at_the_domain_s_ends_are_those_of_the_span_inside() {
+    let curve = curve_with_a_repeated_lower_end();
+    for t in [0., 2.] {
+        let left = curve.derivatives_from_left::<3>(t, true);
+        assert!(left.iter().all(|d| d.is_finite()), "{left:?} at {t}");
+        assert_eq!(left, curve.derivatives::<3>(t), "at {t}");
+    }
+}
+
 #[test]
 fn surface_derivatives_can_select_either_side_without_moving_the_parameter() {
     // S(u,v) = (u,v,u³) up to u=1, then (u,v,1+3t+3t²+2t³), t=u-1.
     const DERIVATIVE_ROUNDING: f64 = 2e-13;
-    let surface = NurbsSurface::new(
+    let surface = SplineSurface::new(
         KnotVector::new(vec![0., 0., 0., 0., 1., 1., 1., 2., 2., 2., 2.], 3, false)
             .expect("two cubic spans"),
         KnotVector::bezier(1).expect("linear knots"),
@@ -847,7 +958,7 @@ fn surface_derivatives_can_select_either_side_without_moving_the_parameter() {
 
 #[test]
 fn positive_weight_bezier_bounds_cover_high_rational_derivatives() {
-    let curve = NurbsCurve::new(
+    let curve = Spline::new(
         KnotVector::bezier(2).expect("quadratic knots"),
         vec![Point2::ZERO, Point2::new(1., 2.), Point2::new(3., 0.)],
         Some(vec![1., 0.25, 2.]),
@@ -873,7 +984,7 @@ const INTERPOLATION_ROUNDING: f64 = 1e-10;
 fn interpolation_reproduces_a_cubic_with_nonuniform_parameters() {
     let polynomial = |t: f64| Point3::new(t, t * t, t * t * t);
     let parameters = [0., 0.2, 0.7, 1.3, 2.];
-    let curve = NurbsCurve::interpolate(&parameters, &parameters.map(polynomial), 3, [None, None])
+    let curve = Spline::interpolate(&parameters, &parameters.map(polynomial), 3, [None, None])
         .expect("distinct cubic interpolation sites determine a curve");
     assert_eq!(curve.domain(), (0., 2.));
     for i in 0..=20 {
@@ -887,7 +998,7 @@ fn endpoint_derivatives_keep_the_supplied_parameter_scale() {
     let polynomial = |t: f64| Point2::new(t * t, t * t * t);
     let derivative = |t: f64| Point2::new(2. * t, 3. * t * t);
     let parameters = [2., 5.];
-    let curve = NurbsCurve::interpolate(
+    let curve = Spline::interpolate(
         &parameters,
         &parameters.map(polynomial),
         3,
@@ -911,9 +1022,8 @@ fn interpolation_accepts_either_endpoint_constraint_without_the_other() {
         [Some(Point2::new(1., 0.)), None],
         [None, Some(Point2::new(1., 3.))],
     ] {
-        let curve =
-            NurbsCurve::interpolate(&parameters, &parameters.map(polynomial), 3, derivatives)
-                .expect("three positions and one derivative determine a cubic");
+        let curve = Spline::interpolate(&parameters, &parameters.map(polynomial), 3, derivatives)
+            .expect("three positions and one derivative determine a cubic");
         for i in 0..=10 {
             let t = i as f64 / 10.;
             assert!((curve.point(t) - polynomial(t)).length() <= INTERPOLATION_ROUNDING);
@@ -928,7 +1038,7 @@ fn interpolation_on_given_knots_keeps_them_and_reproduces_a_cubic() {
     let parameters = [1., 1.5, 2.5, 4.];
     let knots = KnotVector::new(vec![1., 1., 1., 1., 1.5, 2.5, 4., 4., 4., 4.], 3, false)
         .expect("clamped cubic knots");
-    let curve = NurbsCurve::interpolate_on(
+    let curve = Spline::interpolate_on(
         knots.clone(),
         &parameters,
         &parameters.map(polynomial),
@@ -964,7 +1074,7 @@ fn interpolation_solves_a_well_conditioned_system_to_rounding() {
         false,
     )
     .expect("clamped cubic knots");
-    let curve = NurbsCurve::interpolate_on(
+    let curve = Spline::interpolate_on(
         knots,
         &parameters,
         &parameters.map(polynomial),
@@ -988,7 +1098,7 @@ fn interpolation_on_given_knots_takes_one_end_derivative_for_a_quadratic() {
         [Some(Point2::new(3., 0.)), None],
         [None, Some(Point2::new(3., -2.))],
     ] {
-        let curve = NurbsCurve::interpolate_on(
+        let curve = Spline::interpolate_on(
             knots.clone(),
             &parameters,
             &parameters.map(polynomial),
@@ -1008,31 +1118,31 @@ fn interpolation_on_given_knots_refuses_knots_that_do_not_fit() {
     let cubic = KnotVector::new(vec![0., 0., 0., 0., 0.5, 1., 1., 1., 1.], 3, false)
         .expect("clamped cubic knots");
     assert_eq!(
-        NurbsCurve::interpolate_on(cubic, &[0., 0.5, 1.], &points, [None, None]),
-        Err(NurbsError::ControlPointCount {
+        Spline::interpolate_on(cubic, &[0., 0.5, 1.], &points, [None, None]),
+        Err(GeometryError::ControlPointCount {
             expected: 3,
             got: 5
         }),
     );
     let open = KnotVector::unclamped(vec![0., 1., 2., 3., 4., 5.], 2).expect("open knots");
     assert_eq!(
-        NurbsCurve::interpolate_on(open, &[2., 2.5, 3.], &points, [None, None]),
-        Err(NurbsError::NotClamped {
+        Spline::interpolate_on(open, &[2., 2.5, 3.], &points, [None, None]),
+        Err(GeometryError::NotClamped {
             end: golf_core::nurbs::CurveEnd::Start
         }),
     );
     let clamped_at_start =
         KnotVector::unclamped(vec![0., 0., 0., 1., 2., 3.], 2).expect("knots clamped at the start");
     assert_eq!(
-        NurbsCurve::interpolate_on(clamped_at_start, &[0., 0.5, 1.], &points, [None, None]),
-        Err(NurbsError::NotClamped {
+        Spline::interpolate_on(clamped_at_start, &[0., 0.5, 1.], &points, [None, None]),
+        Err(GeometryError::NotClamped {
             end: golf_core::nurbs::CurveEnd::End
         }),
     );
     let bezier = KnotVector::bezier(2).expect("a quadratic Bézier's knots");
     assert_eq!(
-        NurbsCurve::interpolate_on(bezier, &[0., 0.5, 1.5], &points, [None, None]),
-        Err(NurbsError::ParameterOutsideDomain { t: 1.5 }),
+        Spline::interpolate_on(bezier, &[0., 0.5, 1.5], &points, [None, None]),
+        Err(GeometryError::ParameterOutsideDomain { t: 1.5 }),
     );
 }
 
@@ -1040,12 +1150,12 @@ fn interpolation_on_given_knots_refuses_knots_that_do_not_fit() {
 fn interpolation_refuses_repeated_parameters_and_rank_deficient_constraints() {
     let points = [Point2::ZERO; 4];
     assert_eq!(
-        NurbsCurve::interpolate(&[0., 0.5, 0.5, 1.], &points, 3, [None, None]),
-        Err(NurbsError::InterpolationParameter { index: 2 }),
+        Spline::interpolate(&[0., 0.5, 0.5, 1.], &points, 3, [None, None]),
+        Err(GeometryError::InterpolationParameter { index: 2 }),
     );
     assert_eq!(
-        NurbsCurve::interpolate(&[0., 1e-16, 0.5, 1.], &points, 3, [None, None]),
-        Err(NurbsError::InterpolationCondition),
+        Spline::interpolate(&[0., 1e-16, 0.5, 1.], &points, 3, [None, None]),
+        Err(GeometryError::InterpolationCondition),
     );
 }
 
@@ -1057,7 +1167,7 @@ fn interpolation_accepts_a_solve_within_the_rounding_of_its_control_points() {
     let parameters = [0., gap, 2. * gap, 0.5, 1. - gap, 1.];
     let points = [(0., 0.), (1., 1.), (0., 0.3), (2., -1.), (0., 1.), (1., 0.)]
         .map(|(x, y)| Point2::new(x, y));
-    let curve = NurbsCurve::interpolate(&parameters, &points, 5, [None, None])
+    let curve = Spline::interpolate(&parameters, &points, 5, [None, None])
         .expect("the solve is within the rounding of its control points");
     let allowance = rounding::over(
         points.len(),
@@ -1074,23 +1184,23 @@ fn interpolation_on_given_knots_takes_a_parameter_within_rounding_of_an_end_as_t
     let points = [Point2::ZERO, Point2::X, Point2::Y];
     let bezier = || KnotVector::bezier(2).expect("a quadratic Bézier's knots");
     let past = 1. + 1e-13;
-    let curve = NurbsCurve::interpolate_on(bezier(), &[0., 0.5, past], &points, [None, None])
+    let curve = Spline::interpolate_on(bezier(), &[0., 0.5, past], &points, [None, None])
         .expect("a parameter within rounding of the domain's end");
     assert_eq!(curve.point(1.), Point2::Y);
     let outside = 1. + 1e-11;
     assert_eq!(
-        NurbsCurve::interpolate_on(bezier(), &[0., 0.5, outside], &points, [None, None]),
-        Err(NurbsError::ParameterOutsideDomain { t: outside }),
+        Spline::interpolate_on(bezier(), &[0., 0.5, outside], &points, [None, None]),
+        Err(GeometryError::ParameterOutsideDomain { t: outside }),
     );
     assert_eq!(
-        NurbsCurve::interpolate_on(bezier(), &[0., 1. - 1e-13, 1.], &points, [None, None]),
-        Err(NurbsError::InterpolationParameter { index: 2 }),
+        Spline::interpolate_on(bezier(), &[0., 1. - 1e-13, 1.], &points, [None, None]),
+        Err(GeometryError::InterpolationParameter { index: 2 }),
     );
 }
 
 #[test]
 fn a_segments_bounds_refuse_orders_past_the_limit_and_weights_not_positive() {
-    let curve = NurbsCurve::new(
+    let curve = Spline::new(
         KnotVector::bezier(2).expect("quadratic knots"),
         vec![Point2::ZERO, Point2::new(1., 2.), Point2::new(3., 0.)],
         Some(vec![1., 0.25, 2.]),
@@ -1118,7 +1228,7 @@ const EXTENDED_ROUNDING: f64 = 1e-12;
 fn a_bezier_carried_on_past_its_ends_follows_its_polynomial() {
     let p = [(0., 0., 0.), (1., 2., 0.), (3., 2., 1.), (4., 0., 1.)]
         .map(|(x, y, z)| Point3::new(x, y, z));
-    let curve = NurbsCurve::bezier(p.to_vec()).expect("a cubic");
+    let curve = Spline::bezier(p.to_vec()).expect("a cubic");
     let longer = curve.extended(0.5, 0.25).expect("it carries on");
     assert_eq!(longer.domain(), (-0.5, 1.25));
     // The cubic's Bernstein form, which holds for any t.
@@ -1145,7 +1255,7 @@ fn a_rational_curve_of_several_spans_carried_on_is_unchanged_over_its_domain() {
         (5., 0., 0.),
     ]
     .map(|(x, y, z)| Point3::new(x, y, z));
-    let curve = NurbsCurve::new(
+    let curve = Spline::new(
         KnotVector::new(vec![0., 0., 0., 0., 1., 2.5, 4., 4., 4., 4.], 3, false).expect("in order"),
         points.to_vec(),
         Some(vec![1., 1.2, 0.9, 1., 1.1, 1.]),
@@ -1173,7 +1283,7 @@ fn a_surface_carried_on_past_its_sides_is_unchanged_over_its_domain() {
             })
         })
         .collect();
-    let surface = NurbsSurface::new(knots(), knots(), net, None).expect("a quadratic patch");
+    let surface = SplineSurface::new(knots(), knots(), net, None).expect("a quadratic patch");
     let longer = surface
         .extended((0.2, 0.1), (0., 0.3))
         .expect("it carries on");
@@ -1196,7 +1306,7 @@ fn a_surface_carried_on_past_its_sides_is_unchanged_over_its_domain() {
 fn a_curve_whose_weights_would_fall_below_zero_is_not_carried_on() {
     let points = [(0., 0., 0.), (1., 1., 0.), (2., -1., 1.), (3., 0., 0.)]
         .map(|(x, y, z)| Point3::new(x, y, z));
-    let curve = NurbsCurve::new(
+    let curve = Spline::new(
         KnotVector::bezier(3).expect("degree 3"),
         points.to_vec(),
         Some(vec![1., 0.5, 2., 0.1]),
@@ -1204,17 +1314,17 @@ fn a_curve_whose_weights_would_fall_below_zero_is_not_carried_on() {
     .expect("a rational cubic");
     assert!(matches!(
         curve.extended(0., 1.),
-        Err(NurbsError::Weight { .. })
+        Err(GeometryError::Weight { .. })
     ));
 }
 
 /// The quadratic arc of points (0, 0, 0), (1, 2, 0), (2, 0, 0) with weights 1, 0.2, 1, whose
 /// weight `1 - 1.6 t + 1.6 t²` is positive for every `t`, but whose one span over 0 to 2 has the
 /// middle weight -0.6.
-fn low_middle_weight() -> (NurbsCurve<Point3>, impl Fn(f64) -> Point3) {
+fn low_middle_weight() -> (Spline<Point3>, impl Fn(f64) -> Point3) {
     let p = [(0., 0., 0.), (1., 2., 0.), (2., 0., 0.)].map(|(x, y, z)| Point3::new(x, y, z));
     let w = [1., 0.2, 1.];
-    let curve = NurbsCurve::new(
+    let curve = Spline::new(
         KnotVector::bezier(2).expect("degree 2"),
         p.to_vec(),
         Some(w.to_vec()),
@@ -1235,7 +1345,7 @@ fn a_rational_curve_carried_on_in_pieces_keeps_positive_weights_where_one_span_h
     let (curve, exact) = low_middle_weight();
     assert!(matches!(
         curve.extended(0., 1.),
-        Err(NurbsError::Weight { .. })
+        Err(GeometryError::Weight { .. })
     ));
     let longer = curve
         .extended_in_pieces(0., 1., 1)
@@ -1261,7 +1371,7 @@ fn a_curve_carried_on_in_pieces_keeps_its_knots_and_runs_on_its_end_spans_polyno
         (5., 0., 0.),
     ]
     .map(|(x, y, z)| Point3::new(x, y, z));
-    let curve = NurbsCurve::new(
+    let curve = Spline::new(
         KnotVector::new(vec![0., 0., 0., 0., 1., 2.5, 4., 4., 4., 4.], 3, false).expect("in order"),
         points.to_vec(),
         Some(vec![1., 1.2, 0.9, 1., 1.1, 1.]),
@@ -1303,7 +1413,7 @@ fn a_surface_carried_on_with_positive_weights_follows_its_rational_rows() {
         .iter()
         .flat_map(|h| [h.weight; 2])
         .collect();
-    let surface = NurbsSurface::new(
+    let surface = SplineSurface::new(
         KnotVector::bezier(2).expect("degree 2"),
         KnotVector::bezier(1).expect("degree 1"),
         net,
@@ -1312,7 +1422,7 @@ fn a_surface_carried_on_with_positive_weights_follows_its_rational_rows() {
     .expect("a rational strip");
     assert!(matches!(
         surface.extended((0., 1.), (0., 0.)),
-        Err(NurbsError::Weight { .. })
+        Err(GeometryError::Weight { .. })
     ));
     // Carried on along its straight rows only, each row keeps its weight against the others.
     let taller = surface
@@ -1351,7 +1461,7 @@ fn a_surface_carried_on_with_positive_weights_follows_its_rational_rows() {
 #[test]
 fn a_closed_direction_wraps_and_only_the_open_one_is_carried_on() {
     let (radius, height) = (2., 3.);
-    let circle = NurbsCurve::arc(
+    let circle = Spline::arc(
         Point3::new(0., 0., 0.),
         [Vector3::new(radius, 0., 0.), Vector3::new(0., radius, 0.)],
         0.,
@@ -1372,7 +1482,7 @@ fn a_closed_direction_wraps_and_only_the_open_one_is_carried_on() {
         .iter()
         .flat_map(|_| circle.homogeneous().iter().map(|h| h.weight))
         .collect();
-    let cylinder = NurbsSurface::new(
+    let cylinder = SplineSurface::new(
         KnotVector::bezier(1).expect("degree 1"),
         circle.knots().clone(),
         net,
@@ -1415,7 +1525,7 @@ fn a_surface_whose_weight_falls_to_zero_is_not_carried_on_in_any_pieces() {
         .flat_map(|p| [*p, *p + Vector3::new(0., 0., 1.)])
         .collect();
     let weights = [1., 0.5, 2., 0.1].iter().flat_map(|&w| [w; 2]).collect();
-    let surface = NurbsSurface::new(
+    let surface = SplineSurface::new(
         KnotVector::bezier(3).expect("degree 3"),
         KnotVector::bezier(1).expect("degree 1"),
         net,
@@ -1424,7 +1534,7 @@ fn a_surface_whose_weight_falls_to_zero_is_not_carried_on_in_any_pieces() {
     .expect("a rational strip");
     assert!(matches!(
         surface.extended_smoothly((0., 1.), (0., 0.)),
-        Err(NurbsError::Weight { .. })
+        Err(GeometryError::Weight { .. })
     ));
 }
 
@@ -1432,7 +1542,7 @@ fn a_surface_whose_weight_falls_to_zero_is_not_carried_on_in_any_pieces() {
 fn an_edit_of_the_ends_moves_them_and_sets_their_derivatives() {
     /// Rounding in evaluating a rational curve at its ends and dividing by its weights.
     const END_ROUNDING: f64 = 1e-12;
-    let curve = NurbsCurve::new(
+    let curve = Spline::new(
         open_curve().knots().clone(),
         open_curve().control_points().collect(),
         Some(vec![1., 2., 0.5, 1., 3., 1.]),
@@ -1474,7 +1584,7 @@ fn an_edit_of_the_ends_moves_them_and_sets_their_derivatives() {
             };
             assert!((got - expected).length() <= END_ROUNDING * expected.length());
         }
-        let kept = |c: &NurbsCurve| c.homogeneous()[2..4].to_vec();
+        let kept = |c: &Spline| c.homogeneous()[2..4].to_vec();
         assert_eq!(kept(&edited), kept(&curve));
         assert_eq!(edited.knots(), curve.knots());
     }
@@ -1488,18 +1598,18 @@ fn an_edit_refuses_an_unclamped_end_and_a_zero_direction() {
     };
     assert!(matches!(
         closed_curve().with_ends(EndEdit::KEPT, EndEdit::KEPT),
-        Err(NurbsError::NotClamped { .. })
+        Err(GeometryError::NotClamped { .. })
     ));
     assert!(matches!(
         open_curve().with_ends(along(Vector3::ZERO), EndEdit::KEPT),
-        Err(NurbsError::EndDirection { .. })
+        Err(GeometryError::EndDirection { .. })
     ));
 }
 
 /// A curve of one dimension on `knots` of `degree`, padded at each end so that each of the
 /// knots' basis functions is one of its, whose only coefficient that is not zero is basis
 /// function `index`'s: that function, evaluated by the curve.
-fn basis_curve(knots: &[f64], degree: usize, index: usize) -> NurbsCurve<golf_spaces::Vector1> {
+fn basis_curve(knots: &[f64], degree: usize, index: usize) -> Spline<golf_spaces::Vector1> {
     let (first, last) = (knots[0], knots[knots.len() - 1]);
     let padded = std::iter::repeat_n(first, degree + 1)
         .chain(knots.iter().copied())
@@ -1509,7 +1619,7 @@ fn basis_curve(knots: &[f64], degree: usize, index: usize) -> NurbsCurve<golf_sp
     let points = (0..count)
         .map(|j| golf_spaces::Vector1::new(if j == index + degree + 1 { 1. } else { 0. }))
         .collect();
-    NurbsCurve::new(
+    Spline::new(
         KnotVector::new(padded, degree, false).expect("clamped knots"),
         points,
         None,
@@ -1567,42 +1677,17 @@ fn a_basis_function_s_maximum_is_the_greatest_of_dense_samples() {
     }
 }
 
-/// `z = (x - ½)² + (y - ½)²` over `[0, 1]²`, at `(u, v) = (x, y)`.
-fn bowl() -> NurbsSurface {
-    let knots = || KnotVector::new(vec![0., 0., 0., 1., 1., 1.], 2, false).expect("clamped knots");
-    // The Bernstein coefficients of `(t - ½)²` are ¼, -¼ and ¼.
-    let height = [0.25, -0.25, 0.25];
-    let points = (0..3)
-        .flat_map(|i| (0..3).map(move |j| (i, j)))
-        .map(|(i, j)| Point3::new(i as f64 / 2., j as f64 / 2., height[i] + height[j]))
-        .collect();
-    NurbsSurface::new(knots(), knots(), points, None).expect("nine points for the knots")
-}
-
-/// Asserts that `boxes` give the bowl's middle as its only solution inside, proven to be the only
-/// one in each part given with it.
-fn assert_only_the_middle(boxes: &golf_core::nurbs::StationaryBoxes) {
-    let middle = Point2::new(0.5, 0.5);
-    assert!(!boxes.single.is_empty());
-    assert!(boxes.single.iter().all(|&(at, (lo, hi))| {
-        (at - middle).abs().max_element() <= rounding::over(4, 1.) && at.clamp(lo, hi) == at
-    }));
-    assert!(boxes.unresolved.is_empty(), "{:?}", boxes.unresolved);
-    assert!(boxes.wide.is_empty(), "{:?}", boxes.wide);
-    assert!(!boxes.crowded);
-}
-
 /// The bilinear patch through `corners`, at `(u, v)` = (0, 0), (1, 0), (1, 1), (0, 1) in turn.
-fn bilinear(corners: [Point3; 4]) -> NurbsSurface {
+fn bilinear(corners: [Point3; 4]) -> SplineSurface {
     let knots = || KnotVector::bezier(1).expect("linear knots");
     let [a, b, c, d] = corners;
-    NurbsSurface::new(knots(), knots(), vec![a, d, b, c], None).expect("four points")
+    SplineSurface::new(knots(), knots(), vec![a, d, b, c], None).expect("four points")
 }
 
 #[test]
 fn a_surface_normal_keeps_its_sign_between_collinear_corner_tangents() {
     let p = |x, y, z| Point3::new(x, y, z);
-    let surface = NurbsSurface::new(
+    let surface = SplineSurface::new(
         KnotVector::bezier(2).expect("quadratic knots"),
         KnotVector::bezier(2).expect("quadratic knots"),
         vec![
@@ -1625,7 +1710,7 @@ fn a_surface_normal_keeps_its_sign_between_collinear_corner_tangents() {
         assert_eq!(moved.normal_sign(Vector3::Z), Some(NormalSign::Along));
         assert_eq!(moved.normal_sign(-Vector3::Z), Some(NormalSign::Against));
     }
-    let rational = NurbsSurface::new(
+    let rational = SplineSurface::new(
         KnotVector::bezier(1).expect("linear knots"),
         KnotVector::bezier(1).expect("linear knots"),
         vec![p(0., 0., 0.), p(0., 2., 0.), p(2., 0., 0.), p(1., 1., 0.)],
@@ -1665,126 +1750,12 @@ fn a_surface_s_normal_sign_against_a_direction_is_proven_or_refused() {
 }
 
 #[test]
-fn stationary_boxes_hold_the_only_stationary_point_of_a_bowl() {
-    for equations in [
-        StationaryEquations::DistanceTo(Point3::new(0.5, 0.5, -1.)),
-        StationaryEquations::Along(Vector3::Z),
-    ] {
-        let boxes = bowl().stationary_boxes(equations, Point2::ZERO, Point2::ONE);
-        assert_only_the_middle(&boxes);
-        // Along each side, the stationary point is at its middle.
-        for side in &boxes.sides {
-            assert!(!side.is_empty());
-            assert!(
-                side.iter()
-                    .all(|&(a, b)| a <= 0.5 + 1e-6 && b >= 0.5 - 1e-6)
-            );
-        }
-    }
-    let empty = bowl().stationary_boxes(
-        StationaryEquations::Along(Vector3::Z),
-        Point2::ONE,
-        Point2::ZERO,
-    );
-    assert_eq!(empty, golf_core::nurbs::StationaryBoxes::default());
-}
-
-#[test]
-fn the_normal_s_component_along_the_bowl_s_axis_is_stationary_only_at_its_middle() {
-    let equations = StationaryEquations::NormalAlong(Vector3::Z);
-    let boxes = bowl().stationary_boxes(equations, Point2::ZERO, Point2::ONE);
-    assert!(boxes.held.is_empty(), "{:?}", boxes.held);
-    assert_only_the_middle(&boxes);
-    // The same boxes come from the polynomials kept for any direction.
-    let indexed = IndexedSurface::new(bowl());
-    assert_eq!(
-        indexed.stationary_boxes(equations, Point2::ZERO, Point2::ONE),
-        boxes
-    );
-}
-
-/// The bowl moved by `offset`.
-fn moved_bowl(offset: Vector3) -> NurbsSurface {
-    let bowl = bowl();
-    let points = bowl
-        .homogeneous()
-        .iter()
-        .map(|h| h.point() + offset)
-        .collect();
-    NurbsSurface::new(bowl.u_knots().clone(), bowl.v_knots().clone(), points, None)
-        .expect("nine points for the knots")
-}
-
-#[test]
-fn the_angle_about_the_bowl_s_axis_is_stationary_only_where_the_axis_meets_it() {
-    // Centred on z, `(S × S_u)·z = -(y - ½)` and `(S × S_v)·z = x - ½`: both zero only at the
-    // middle, on the axis, and neither along a side.
-    let centred = moved_bowl(Vector3::new(-0.5, -0.5, 0.));
-    let equations = StationaryEquations::AngleAround(Vector3::Z);
-    let boxes = centred.stationary_boxes(equations, Point2::ZERO, Point2::ONE);
-    assert_only_the_middle(&boxes);
-    assert!(boxes.sides.iter().all(Vec::is_empty), "{:?}", boxes.sides);
-    // Off the axis, with `x` from 1 to 2, `(S × S_v)·z = x` is never zero: the angle has no
-    // stationary point inside or along a side.
-    let off = moved_bowl(Vector3::new(1., -0.5, 0.));
-    let boxes = off.stationary_boxes(equations, Point2::ZERO, Point2::ONE);
-    assert!(boxes.single.is_empty(), "{:?}", boxes.single);
-    assert!(
-        boxes.unresolved.is_empty() && boxes.wide.is_empty(),
-        "{boxes:?}"
-    );
-    assert!(boxes.sides.iter().all(Vec::is_empty), "{:?}", boxes.sides);
-}
-
-#[test]
-fn the_height_of_the_centred_bowl_over_y_zero_is_least_at_its_middle() {
-    // `y = v - ½` is zero along `v = ½`, where `z = (u - ½)²` is stationary only at `u = ½`; that
-    // line meets the sides `u = 0` and `u = 1` at `v = ½` and no other side.
-    let centred = moved_bowl(Vector3::new(-0.5, -0.5, 0.));
-    let equations = StationaryEquations::Directed {
-        along: Vector3::Z,
-        across: Vector3::Y,
-    };
-    let boxes = centred.stationary_boxes(equations, Point2::ZERO, Point2::ONE);
-    assert_only_the_middle(&boxes);
-    for side in &boxes.sides[..2] {
-        assert!(!side.is_empty(), "{:?}", boxes.sides);
-        assert!(
-            side.iter().all(|&(a, b)| a <= 0.5 + rounding::over(4, 1.) && b >= 0.5 - rounding::over(4, 1.)),
-            "{:?}",
-            boxes.sides
-        );
-    }
-    assert!(
-        boxes.sides[2..].iter().all(Vec::is_empty),
-        "{:?}",
-        boxes.sides
-    );
-}
-
-#[test]
-fn a_flat_patch_holds_the_normal_s_component_over_all_of_it() {
-    let knots = || KnotVector::new(vec![0., 0., 1., 1.], 1, false).expect("clamped knots");
-    let points = [(0., 0.), (0., 1.), (1., 0.), (1., 1.)]
-        .map(|(x, y)| Point3::new(x, y, 0.))
-        .to_vec();
-    let plane = NurbsSurface::new(knots(), knots(), points, None).expect("four points");
-    let boxes = plane.stationary_boxes(
-        StationaryEquations::NormalAlong(Vector3::X),
-        Point2::ZERO,
-        Point2::ONE,
-    );
-    assert!(boxes.single.is_empty(), "{:?}", boxes.single);
-    assert_eq!(boxes.held, vec![(Point2::ZERO, Point2::ONE)]);
-}
-
-#[test]
 fn an_arc_is_the_ellipse_it_names_with_a_knot_at_each_quarter_turn_or_less() {
     use core::f64::consts::TAU;
     let centre = Point3::new(1e3, -2e3, 5e2);
     let axes = [Vector3::new(3., 0., 4.), Vector3::new(0., 2., 0.)];
     let (from, to) = (0.3, 0.3 + 0.8 * TAU);
-    let arc = NurbsCurve::arc(centre, axes, from, to, false).expect("the arc is valid");
+    let arc = Spline::arc(centre, axes, from, to, false).expect("the arc is valid");
     let at = |theta: f64| centre + axes[0] * theta.cos() + axes[1] * theta.sin();
     let bound = rounding::of(rounding::size_of([centre + axes[0] + axes[1]]));
     // 0.8 of a turn is four pieces of at most a quarter turn.
@@ -1808,7 +1779,7 @@ fn an_arc_is_the_ellipse_it_names_with_a_knot_at_each_quarter_turn_or_less() {
             "{p:?} is off the ellipse"
         );
     }
-    let turn = NurbsCurve::arc(centre, axes, 0., TAU, true).expect("the turn is valid");
+    let turn = Spline::arc(centre, axes, 0., TAU, true).expect("the turn is valid");
     assert!(turn.knots().is_closed());
 }
 
@@ -1817,7 +1788,7 @@ fn an_arc_is_the_ellipse_it_names_with_a_knot_at_each_quarter_turn_or_less() {
 #[test]
 fn the_difference_of_two_curves_is_their_difference_at_each_pair_of_parameters() {
     let a = closed_curve();
-    let b = NurbsCurve::arc(
+    let b = Spline::arc(
         Point3::new(0.5, -1., 2.),
         [Vector3::new(2., 0., 1.), Vector3::new(0., 3., 0.)],
         0.2,
@@ -1825,7 +1796,7 @@ fn the_difference_of_two_curves_is_their_difference_at_each_pair_of_parameters()
         false,
     )
     .expect("the arc is valid");
-    let d = NurbsSurface::difference(&a, &b).expect("both curves are valid");
+    let d = SplineSurface::difference(&a, &b).expect("both curves are valid");
     assert_eq!(d.u_knots(), a.knots());
     assert_eq!(d.v_knots(), b.knots());
     assert_eq!(d.v_knots().creases(), [1., 2.]);
@@ -1852,70 +1823,40 @@ fn the_difference_of_two_curves_is_their_difference_at_each_pair_of_parameters()
 }
 
 #[test]
-fn pivot_boxes_hold_the_pairs_half_a_turn_apart_and_equally_far_from_the_axis() {
-    // The line along x from 1 to 3 and the line x = -2 from y = -1 to 1 are half a turn apart
-    // about the z axis only at (2, 0, 0) and (-2, 0, 0), halfway along each. Equally far from the
-    // axis, the second's ends at radius √5 meet the first at `(√5 - 1) / 2` along it.
-    let radial = NurbsCurve::bezier(vec![Point3::new(1., 0., 0.), Point3::new(3., 0., 0.)])
-        .expect("a segment");
-    let upright = NurbsCurve::bezier(vec![Point3::new(-2., -1., 0.), Point3::new(-2., 1., 0.)])
-        .expect("a segment");
-    let axis = (Point3::ZERO, Vector3::Z);
-    let (lo, hi) = (Point2::ZERO, Point2::ONE);
-    let opposite = pivot_boxes(&radial, &upright, axis, PivotEquations::Opposite, lo, hi);
-    assert_eq!(opposite.single.len(), 1, "{opposite:?}");
-    let at = opposite.single[0].0;
-    assert!(
-        (at - Point2::splat(0.5)).abs().max_element() <= rounding::over(8, 1.),
-        "{at}"
-    );
-    assert!(opposite.unresolved.is_empty() && opposite.wide.is_empty() && !opposite.crowded);
-    let touch = pivot_boxes(&radial, &upright, axis, PivotEquations::Touch, lo, hi);
-    let along = (5f64.sqrt() - 1.) / 2.;
-    for side in [2, 3] {
-        assert!(
-            touch.sides[side]
-                .iter()
-                .any(|&(a, b)| a <= along && along <= b),
-            "{side}: {touch:?}"
-        );
-    }
-    // Along the first's ends, at radii 1 and 3, the second, from √4 to √5, has no pair.
-    assert!(
-        touch.sides[0].is_empty() && touch.sides[1].is_empty(),
-        "{touch:?}"
-    );
-}
-
-#[test]
-fn pivot_boxes_of_a_curve_against_itself_leave_out_the_pairs_of_one_parameter_twice() {
-    // The circle of radius 2 about (3, 0, 0) against itself about the z axis: the pairs equally
-    // far are the pairs of one point twice and each point with its mirror in the x axis, and the
-    // angle between those is stationary only at the tangent points from the origin, `s` and `t`
-    // either way round. Divided by `s - t`, the pairs of one point twice are not solutions.
-    let circle = NurbsCurve::arc(
-        Point3::new(3., 0., 0.),
-        [Vector3::X * 2., Vector3::Y * 2.],
-        0.,
-        std::f64::consts::TAU,
-        true,
+fn a_mapped_curve_moves_each_control_point_on_the_same_knots_and_weights() {
+    let curve = Spline::new(
+        KnotVector::bezier(2).expect("degree 2 is valid"),
+        vec![
+            Point2::new(1., 0.),
+            Point2::new(1., 1.),
+            Point2::new(0., 1.),
+        ],
+        Some(vec![1., 2., 1.]),
     )
-    .expect("a circle");
-    let axis = (Point3::ZERO, Vector3::Z);
-    let (lo, hi) = (Point2::ZERO, Point2::splat(4.));
-    let found = pivot_boxes(&circle, &circle, axis, PivotEquations::Touch, lo, hi);
-    assert!(!found.crowded && found.held.is_empty(), "{found:?}");
-    let off = found
-        .single
-        .iter()
-        .map(|&(at, _)| at)
-        .filter(|at| (at.x - at.y).abs() > rounding::over(8, 4.))
-        .collect::<Vec<_>>();
-    assert_eq!(off.len(), 2, "{found:?}");
-    // A point and its mirror are at parameters summing to 4.
-    assert!(
-        off.iter()
-            .all(|at| (at.x + at.y - 4.).abs() <= rounding::over(8, 4.)),
-        "{off:?}"
+    .expect("three points for a quadratic");
+    let raised = curve
+        .mapped(|p| Point3::new(p.x, p.y, 2.))
+        .expect("every moved point is finite");
+    assert_eq!(raised.knots(), curve.knots());
+    assert_eq!(
+        raised
+            .homogeneous()
+            .iter()
+            .map(|h| h.weight)
+            .collect::<Vec<_>>(),
+        [1., 2., 1.]
+    );
+    assert_eq!(
+        raised.control_points().collect::<Vec<_>>(),
+        [
+            Point3::new(1., 0., 2.),
+            Point3::new(1., 1., 2.),
+            Point3::new(0., 1., 2.),
+        ]
+    );
+    // The last point divided by its x, zero, is not finite.
+    assert_eq!(
+        curve.mapped(|p| p / p.x).err(),
+        Some(GeometryError::ControlPointNotFinite { index: 2 })
     );
 }

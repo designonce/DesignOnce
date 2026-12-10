@@ -143,7 +143,7 @@ fn circle3(c: [f64; 3], r: f64, x: [f64; 3], y: [f64; 3]) -> (Curve<Vector3>, Is
 
 fn nurbs2(points: &[[f64; 2]]) -> Curve<Vector2> {
     let points = points.iter().map(|p| Point2::new(p[0], p[1])).collect();
-    let n = golf_core::nurbs::NurbsCurve::bezier(points).expect("a Bézier curve");
+    let n = golf_core::nurbs::Spline::bezier(points).expect("a Bézier curve");
     Curve::Nurbs(NurbsCurve::new(n).expect("a valid curve"))
 }
 
@@ -1323,7 +1323,7 @@ fn a_circle_is_near_a_point_by_its_nearest_point_not_its_leaves_boxes() {
 /// A closed quadratic in the plane over 0 to 4, its first two control points repeated at its end.
 fn closed_nurbs2() -> Curve<Vector2> {
     let points = [(1., 0.), (0., 2.), (-1., 1.), (-1., -1.)].map(|(x, y)| Point2::new(x, y));
-    let n = golf_core::nurbs::NurbsCurve::new(
+    let n = golf_core::nurbs::Spline::new(
         golf_core::nurbs::KnotVector::new((0..9).map(f64::from).collect(), 2, true)
             .expect("knots in order"),
         points.iter().chain(&points[..2]).copied().collect(),
@@ -1468,7 +1468,7 @@ fn leaves_a_range_cuts_end_at_the_curve_s_points_and_hold_it() {
 /// `x = u`, and `y` a triangle of height one between `u = 0.03` and `0.09`, both linear maps.
 fn coordinates_with_a_short_feature() -> Curve<Vector2> {
     let x = Map::nurbs(
-        golf_core::nurbs::NurbsCurve::bezier(vec![
+        golf_core::nurbs::Spline::bezier(vec![
             golf_spaces::Vector1::new(0.),
             golf_spaces::Vector1::new(1.),
         ])
@@ -1476,7 +1476,7 @@ fn coordinates_with_a_short_feature() -> Curve<Vector2> {
     )
     .expect("x map");
     let y = Map::nurbs(
-        golf_core::nurbs::NurbsCurve::new(
+        golf_core::nurbs::Spline::new(
             golf_core::nurbs::KnotVector::new(vec![0., 0., 0.03, 0.06, 0.09, 1., 1.], 1, false)
                 .expect("linear pieces"),
             [0., 0., 1., 0., 0.].map(golf_spaces::Vector1::new).to_vec(),
@@ -1647,7 +1647,7 @@ fn parabola() -> Curve<Vector2> {
 
 /// An arc of a circle whose angle runs unevenly along it.
 fn mapped_arc() -> Curve<Vector2> {
-    let map = golf_core::nurbs::NurbsCurve::bezier(vec![
+    let map = golf_core::nurbs::Spline::bezier(vec![
         golf_spaces::Vector1::new(0.),
         golf_spaces::Vector1::new(0.5),
         golf_spaces::Vector1::new(3.),
@@ -1658,7 +1658,7 @@ fn mapped_arc() -> Curve<Vector2> {
 }
 
 fn rational_quarter_circle() -> Curve<Vector2> {
-    let n = golf_core::nurbs::NurbsCurve::new(
+    let n = golf_core::nurbs::Spline::new(
         golf_core::nurbs::KnotVector::bezier(2).expect("a knot vector"),
         vec![
             Point2::new(1., 0.),
@@ -1673,7 +1673,7 @@ fn rational_quarter_circle() -> Curve<Vector2> {
 
 /// A cubic of two spans in space.
 fn two_span_cubic() -> Curve<Vector3> {
-    let n = golf_core::nurbs::NurbsCurve::new(
+    let n = golf_core::nurbs::Spline::new(
         golf_core::nurbs::KnotVector::new(vec![0., 0., 0., 0., 1., 2., 2., 2., 2.], 3, false)
             .expect("clamped cubic knots"),
         [
@@ -2009,7 +2009,7 @@ fn an_extent_along_a_direction_square_to_a_meridians_plane_halves_widest_first()
         .expect("a rigid placement"),
     );
     let span = 0.7593132552889086;
-    let segment = golf_core::nurbs::NurbsCurve::new(
+    let segment = golf_core::nurbs::Spline::new(
         golf_core::nurbs::KnotVector::new(vec![0., 0., span, span], 1, false)
             .expect("a clamped degree 1 knot vector"),
         vec![

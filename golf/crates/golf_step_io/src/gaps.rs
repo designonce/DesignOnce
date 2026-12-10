@@ -89,7 +89,7 @@ fn samples(curve: &Curve, (from, to): (Umm, Umm)) -> Vec<f64> {
         Curve::Nurbs(n) => [from]
             .into_iter()
             .chain(
-                n.nurbs()
+                n.spline()
                     .knots()
                     .breakpoints()
                     .filter(|&k| k > from && k < to),
@@ -211,7 +211,7 @@ mod tests {
             .into_iter()
             .flat_map(|x| [0., 0.125, 1.].map(|y| Point3::new(x, y, 0.)))
             .collect();
-        let patch = golf_core::nurbs::NurbsSurface::new(linear, quadratic, points, None)
+        let patch = golf_core::nurbs::SplineSurface::new(linear, quadratic, points, None)
             .expect("a regular planar patch");
         let surface = Surface::from(golf_core::geometry::NurbsSurface::new(patch));
         let height = FILE * (1. - 1e-10);

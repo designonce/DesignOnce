@@ -80,7 +80,7 @@ impl Revolution {
         } else {
             // A positive-weight spline stays inside its placed control polygon.
             let clear = match &profile {
-                Curve::Nurbs(n) => n.nurbs().control_points().all(|p| {
+                Curve::Nurbs(n) => n.spline().control_points().all(|p| {
                     let bound = rounding::of(rounding::size_of([p, placed.translation()]));
                     (placed * p).x > bound
                 }),
@@ -390,7 +390,7 @@ mod tests {
                 .map(|(x, y)| Vector2::new(x, y))
                 .to_vec();
             let knots = crate::nurbs::KnotVector::bezier(2).expect("degree 2 is valid");
-            let nurbs = crate::nurbs::NurbsCurve::new(knots, points, None).expect("a quadratic");
+            let nurbs = crate::nurbs::Spline::new(knots, points, None).expect("a quadratic");
             let profile = Curve::Nurbs(crate::geometry::NurbsCurve::new(nurbs).expect("from zero"));
             Revolution::new(profile, Isometry2::IDENTITY).expect("the spline reaches the axis")
         };

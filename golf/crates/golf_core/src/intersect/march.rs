@@ -1575,19 +1575,12 @@ fn speeds(known: &Known<'_>, lo: f64, hi: f64) -> Option<Speeds> {
             })
         }
         crate::geometry::Curve::Nurbs(n) => {
-            let second = |a: f64, b: f64| {
-                n.span_bounds()
-                    .iter()
-                    .filter(|s| s.domain.0 <= b && s.domain.1 >= a)
-                    .map(|s| s.bound)
-                    .fold(0., f64::max)
-            };
             let (slowest, fastest) = (0..SPEED_PIECES)
                 .map(|k| {
                     let a = lo + (hi - lo) * k as f64 / SPEED_PIECES as f64;
                     let b = lo + (hi - lo) * (k + 1) as f64 / SPEED_PIECES as f64;
                     let middle = speed((a + b) / 2.);
-                    let moved = second(a, b) * (b - a) / 2. + rounding::of(middle);
+                    let moved = n.second_most(a, b) * (b - a) / 2. + rounding::of(middle);
                     (middle - moved, middle + moved)
                 })
                 .fold((f64::INFINITY, 0_f64), |(slow, fast), (s, f)| {
@@ -1596,7 +1589,7 @@ fn speeds(known: &Known<'_>, lo: f64, hi: f64) -> Option<Speeds> {
             (slowest > 0.).then(|| Speeds {
                 slowest,
                 fastest,
-                tangent_turn: second(lo, hi) / slowest,
+                tangent_turn: n.second_most(lo, hi) / slowest,
             })
         }
         _ => None,
@@ -1737,12 +1730,12 @@ mod tests {
             .map(|(x, y)| Point3::new(x, y, x * y))
             .to_vec();
         let knots = crate::nurbs::KnotVector::new(vec![0., 0., 1., 1.], 1, false).expect("valid");
-        let nurbs = crate::nurbs::NurbsSurface::new(knots.clone(), knots, corners, None)
+        let nurbs = crate::nurbs::SplineSurface::new(knots.clone(), knots, corners, None)
             .expect("four corners");
         let (surface, isometry) =
             crate::geometry::NurbsSurface::standardised(nurbs).expect("the saddle has size");
         Placed::new(
-            Surface::Nurbs(Box::new(surface)),
+            Surface::Nurbs(surface),
             golf_spaces::Rigid::new(isometry).expect("finite fixture placement"),
         )
     }
@@ -1759,7 +1752,7 @@ mod tests {
         let points = [-0.58, -0.43, -0.205, 0.245, 0.67]
             .map(|x| Vector3::new(x, 0., 0.))
             .to_vec();
-        let nurbs = crate::nurbs::NurbsCurve::new(knots, points, None).expect("a quadratic");
+        let nurbs = crate::nurbs::Spline::new(knots, points, None).expect("a quadratic");
         let axis = crate::geometry::SpaceCurve::free(
             crate::geometry::Curve::Nurbs(crate::geometry::NurbsCurve::new(nurbs).expect("from 0")),
             golf_spaces::Rigid::IDENTITY,
@@ -1823,7 +1816,7 @@ mod tests {
             let knots = crate::nurbs::KnotVector::new(vec![0., 0., 1., 1.], 1, false)
                 .expect("linear knots");
             let v = Vector3::new(1., rise, 0.);
-            let patch = crate::nurbs::NurbsSurface::new(
+            let patch = crate::nurbs::SplineSurface::new(
                 knots.clone(),
                 knots,
                 vec![Point3::ZERO, v, Point3::X, Point3::X + v],
@@ -1831,7 +1824,7 @@ mod tests {
             )
             .expect("four corners");
             let surface = Placed::new(
-                Surface::Nurbs(Box::new(crate::geometry::NurbsSurface::new(patch))),
+                Surface::Nurbs(crate::geometry::NurbsSurface::new(patch)),
                 golf_spaces::Rigid::IDENTITY,
             );
             let found = nearest(
@@ -1980,7 +1973,7 @@ mod tests {
         let Surface::Nurbs(nurbs) = saddle.as_geometry() else {
             panic!("the saddle is a NURBS");
         };
-        let (lo, hi) = nurbs.nurbs().domain();
+        let (lo, hi) = nurbs.spline().domain();
         let domains = [
             crate::intersect::face::tests::rectangle(lo, hi),
             crate::intersect::face::tests::rectangle(
@@ -2039,7 +2032,7 @@ mod tests {
         let points = (0..4)
             .map(|i| Point3::new(0., 10. * i as f64 / 3., 0.))
             .collect();
-        let line = crate::nurbs::NurbsCurve::new(knots, points, None).expect("a straight cubic");
+        let line = crate::nurbs::Spline::new(knots, points, None).expect("a straight cubic");
         let path = Placed::new(
             crate::geometry::Curve::Nurbs(crate::geometry::NurbsCurve::new(line).expect("a path")),
             golf_spaces::Rigid::IDENTITY,

@@ -127,7 +127,7 @@ mod along_curves {
 
     fn bezier(points: &[[f64; 2]]) -> Curve<Vector2> {
         let points = points.iter().map(|p| Point2::new(p[0], p[1])).collect();
-        let n = golf_core::nurbs::NurbsCurve::bezier(points).expect("a Bézier curve");
+        let n = golf_core::nurbs::Spline::bezier(points).expect("a Bézier curve");
         Curve::Nurbs(NurbsCurve::new(n).expect("a valid curve"))
     }
 
@@ -271,7 +271,7 @@ mod along_curves {
             .iter()
             .map(|&c| golf_spaces::Point3::from(c))
             .collect();
-        let nurbs = golf_core::nurbs::NurbsCurve::new(knots, points, None).expect("a NURBS");
+        let nurbs = golf_core::nurbs::Spline::new(knots, points, None).expect("a NURBS");
         let curve = Curve::Nurbs(NurbsCurve::new(nurbs).expect("a valid curve"));
         let p = golf_spaces::Point3::from(corners[2]);
         let track = Searched(placed(&curve, golf_spaces::Rigid::IDENTITY));
@@ -451,7 +451,7 @@ mod along_curves {
         let knots = golf_core::nurbs::KnotVector::new(vec![0., 0., 1., 2., 3., 3.], 1, false)
             .expect("clamped knots");
         let points = corners.iter().map(|c| Point2::new(c[0], c[1])).collect();
-        let nurbs = golf_core::nurbs::NurbsCurve::new(knots, points, None).expect("a NURBS");
+        let nurbs = golf_core::nurbs::Spline::new(knots, points, None).expect("a NURBS");
         let curve = Curve::Nurbs(NurbsCurve::new(nurbs).expect("a valid curve"));
         let track = placed(&curve, golf_spaces::Rigid::IDENTITY);
         let found = stationary(
@@ -539,7 +539,7 @@ mod along_curves {
             .iter()
             .map(|p| golf_spaces::Point3::new(p[0], p[1], p[2]))
             .collect();
-        let nurbs = golf_core::nurbs::NurbsCurve::new(knots, points, None).expect("a NURBS");
+        let nurbs = golf_core::nurbs::Spline::new(knots, points, None).expect("a NURBS");
         let curve = Curve::Nurbs(NurbsCurve::new(nurbs).expect("a valid curve"));
         let track = placed(&curve, golf_spaces::Rigid::IDENTITY);
         let p = golf_spaces::Vector3::from(corners[0]);
@@ -565,8 +565,7 @@ mod along_curves {
             false,
         )
         .expect("clamped knots");
-        let nurbs =
-            golf_core::nurbs::NurbsCurve::new(knots, points, Some(weights)).expect("a NURBS");
+        let nurbs = golf_core::nurbs::Spline::new(knots, points, Some(weights)).expect("a NURBS");
         Curve::Nurbs(NurbsCurve::new(nurbs).expect("a valid curve"))
     }
 
@@ -673,7 +672,7 @@ mod along_curves {
         let knots =
             golf_core::nurbs::KnotVector::new(vec![0., 0., 0., 0., 1., 1., 1., 1.], 3, false)
                 .expect("clamped knots");
-        let nurbs = golf_core::nurbs::NurbsCurve::new(knots, vec![at; 4], None).expect("a NURBS");
+        let nurbs = golf_core::nurbs::Spline::new(knots, vec![at; 4], None).expect("a NURBS");
         let curve = Curve::Nurbs(NurbsCurve::new(nurbs).expect("a valid curve"));
         let track = Searched(placed(&curve, golf_spaces::Rigid::IDENTITY));
         let p = Vector2::new(0., 0.);
@@ -802,7 +801,7 @@ mod along_curves {
             false,
         )
         .expect("clamped knots");
-        let n = golf_core::nurbs::NurbsCurve::new(knots, points, Some(weights)).expect("a NURBS");
+        let n = golf_core::nurbs::Spline::new(knots, points, Some(weights)).expect("a NURBS");
         Curve::Nurbs(NurbsCurve::new(n).expect("a valid curve"))
     }
 
@@ -969,8 +968,8 @@ mod on_surfaces {
             .collect::<Vec<_>>();
         let weights = rational.then(|| (0..15).map(|_| random.between(0.5, 2.)).collect());
         let nurbs =
-            golf_core::nurbs::NurbsSurface::new(u, v, points, weights).expect("a valid net");
-        Surface::Nurbs(Box::new(NurbsSurface::new(nurbs)))
+            golf_core::nurbs::SplineSurface::new(u, v, points, weights).expect("a valid net");
+        Surface::Nurbs(NurbsSurface::new(nurbs))
     }
 
     const UNIT: [UVmm; 2] = [
@@ -1461,8 +1460,8 @@ mod on_surfaces {
             .into_iter()
             .flat_map(|(x, z)| [Point3::new(x, 0., z), Point3::new(x, 1., z)])
             .collect();
-        let nurbs = golf_core::nurbs::NurbsSurface::new(u, v, points, None).expect("a valid net");
-        let tent = Surface::Nurbs(Box::new(NurbsSurface::new(nurbs)));
+        let nurbs = golf_core::nurbs::SplineSurface::new(u, v, points, None).expect("a valid net");
+        let tent = Surface::Nurbs(NurbsSurface::new(nurbs));
         let top = tent
             .farthest_along(&Vector3::Z, UNIT)
             .found
@@ -1556,7 +1555,7 @@ mod on_surfaces {
     /// A curve in space of degree `degree` with these knots and control points.
     fn space_nurbs(degree: usize, knots: Vec<f64>, points: Vec<Point3>) -> Curve {
         let knots = KnotVector::new(knots, degree, false).expect("clamped knots");
-        let nurbs = golf_core::nurbs::NurbsCurve::new(knots, points, None).expect("a valid net");
+        let nurbs = golf_core::nurbs::Spline::new(knots, points, None).expect("a valid net");
         Curve::Nurbs(golf_core::geometry::NurbsCurve::new(nurbs).expect("a valid curve"))
     }
 
@@ -1708,13 +1707,13 @@ mod on_surfaces {
     }
 
     /// The polyline through `points`, one span between each two, with knots 0, 1, 2 and so on.
-    fn polyline(points: &[Point3]) -> golf_core::nurbs::NurbsCurve {
+    fn polyline(points: &[Point3]) -> golf_core::nurbs::Spline {
         let last = (points.len() - 1) as f64;
         let knots = std::iter::once(0.)
             .chain((0..points.len()).map(|k| k as f64))
             .chain(std::iter::once(last))
             .collect();
-        golf_core::nurbs::NurbsCurve::new(
+        golf_core::nurbs::Spline::new(
             KnotVector::new(knots, 1, false).expect("clamped linear knots"),
             points.to_vec(),
             None,
@@ -1723,9 +1722,9 @@ mod on_surfaces {
     }
 
     /// The surface `a(s) - b(t)` of two curves.
-    fn difference(a: &golf_core::nurbs::NurbsCurve, b: &golf_core::nurbs::NurbsCurve) -> Surface {
-        let nurbs = golf_core::nurbs::NurbsSurface::difference(a, b).expect("two valid curves");
-        Surface::Nurbs(Box::new(NurbsSurface::new(nurbs)))
+    fn difference(a: &golf_core::nurbs::Spline, b: &golf_core::nurbs::Spline) -> Surface {
+        let nurbs = golf_core::nurbs::SplineSurface::difference(a, b).expect("two valid curves");
+        Surface::Nurbs(NurbsSurface::new(nurbs))
     }
 
     /// On the difference of the x axis from -2 to 2 and the line through `(0, 0, 1)` along y from -2
@@ -1805,7 +1804,7 @@ mod on_surfaces {
     #[test]
     fn a_common_normal_of_two_curves_in_one_plane_is_a_minimum_of_their_difference() {
         let a = polyline(&[Point3::new(-1., 0., 0.), Point3::new(1., 0., 0.)]);
-        let b = golf_core::nurbs::NurbsCurve::arc(
+        let b = golf_core::nurbs::Spline::arc(
             Point3::new(0., 3., 0.),
             [Vector3::X, Vector3::Y],
             1.25 * PI,
@@ -1839,13 +1838,8 @@ mod on_surfaces {
         let loop_from = |start: Vector3| {
             let d1 = Vector3::new(-47.95634900482637, -22.663498745023425, 34.37713751122867);
             let d2 = Vector3::new(-46.49756379951641, 43.70579610385788, 16.361810002164503);
-            golf_core::nurbs::NurbsCurve::bezier(vec![
-                start,
-                start + d1 / 3.,
-                start - d2 / 3.,
-                start,
-            ])
-            .expect("four points")
+            golf_core::nurbs::Spline::bezier(vec![start, start + d1 / 3., start - d2 / 3., start])
+                .expect("four points")
         };
         let a = loop_from(Vector3::new(
             -39.36669888783345,
@@ -1859,7 +1853,7 @@ mod on_surfaces {
         ));
         let n =
             Vector3::new(0.10966136526450898, 0.905746358057852, -0.40938724923141123).normalize();
-        let d = golf_core::nurbs::NurbsSurface::difference(&a, &b).expect("two valid curves");
+        let d = golf_core::nurbs::SplineSurface::difference(&a, &b).expect("two valid curves");
         let net = d
             .homogeneous()
             .iter()
@@ -1868,13 +1862,13 @@ mod on_surfaces {
                 weight: h.weight,
             })
             .collect();
-        let seen = golf_core::nurbs::NurbsSurface::from_homogeneous(
+        let seen = golf_core::nurbs::SplineSurface::from_homogeneous(
             d.u_knots().clone(),
             d.v_knots().clone(),
             net,
         )
         .expect("the same knots");
-        let surface = Surface::Nurbs(Box::new(NurbsSurface::new(seen)));
+        let surface = Surface::Nurbs(NurbsSurface::new(seen));
         let greatest = surface
             .farthest(&Point3::ZERO, UNIT)
             .found
@@ -1990,9 +1984,9 @@ mod on_surfaces {
             .flat_map(|i| (0..=m).map(move |j| (i, j)))
             .map(|(i, j)| Point3::new(i as f64 / n as f64, j as f64 / m as f64, f[i] + g[j]))
             .collect();
-        let nurbs = golf_core::nurbs::NurbsSurface::new(knots(n), knots(m), points, None)
+        let nurbs = golf_core::nurbs::SplineSurface::new(knots(n), knots(m), points, None)
             .expect("a valid net");
-        Surface::Nurbs(Box::new(NurbsSurface::new(nurbs)))
+        Surface::Nurbs(NurbsSurface::new(nurbs))
     }
 
     /// The stationary points inside of the height of `graph(f, g)`, which must be `expected`, with
@@ -2082,9 +2076,9 @@ mod on_surfaces {
                 Point3::new(i as f64 / 2., j as f64 / 2., height)
             })
             .collect();
-        let nurbs = golf_core::nurbs::NurbsSurface::new(knots(), knots(), points, None)
+        let nurbs = golf_core::nurbs::SplineSurface::new(knots(), knots(), points, None)
             .expect("a valid net");
-        let trough = Surface::Nurbs(Box::new(NurbsSurface::new(nurbs)));
+        let trough = Surface::Nurbs(NurbsSurface::new(nurbs));
         assert!(
             trough
                 .stationary(Objective::Along(Vector3::Z), UNIT)
@@ -2111,7 +2105,7 @@ mod on_surfaces {
         let degrees = |d: f64| d.to_radians();
         let centre = Point3::new(degrees(20.).cos(), degrees(20.).sin(), 0.);
         let circle = |c: Point3| {
-            golf_core::nurbs::NurbsCurve::arc(c, [Vector3::X, Vector3::Y], 0., TAU, false)
+            golf_core::nurbs::Spline::arc(c, [Vector3::X, Vector3::Y], 0., TAU, false)
                 .expect("a circle")
         };
         let (a, b) = (circle(Point3::ZERO), circle(centre));
@@ -2159,7 +2153,7 @@ mod on_surfaces {
         let degrees = |d: f64| d.to_radians();
         let centre = Point3::new(4. * degrees(20.).cos(), 4. * degrees(20.).sin(), 0.);
         let circle = |c: Point3| {
-            golf_core::nurbs::NurbsCurve::arc(c, [Vector3::X, Vector3::Y], 0., TAU, false)
+            golf_core::nurbs::Spline::arc(c, [Vector3::X, Vector3::Y], 0., TAU, false)
                 .expect("a circle")
         };
         let (a, b) = (circle(Point3::ZERO), circle(centre));
@@ -2200,7 +2194,7 @@ mod on_surfaces {
     fn the_distance_along_x_between_pairs_at_the_same_height_is_least_where_the_tangents_are_parallel()
      {
         let a = polyline(&[Point3::new(5., -2., 0.), Point3::new(5., 2., 0.)]);
-        let b = golf_core::nurbs::NurbsCurve::bezier(vec![
+        let b = golf_core::nurbs::Spline::bezier(vec![
             Point3::new(0., -1., 0.),
             Point3::new(2., 0., 0.),
             Point3::new(0., 1., 0.),
@@ -2250,7 +2244,7 @@ mod on_surfaces {
     /// The pairs at the same `y` of `a`, from `y = -1` to `1`, and the segment `x = -5` from
     /// `y = -2` to `2`, whose distance along x is `5 + x` for `a`'s point `(x, y)`: the points
     /// inside, with their kind along the pairs, and the pairs at the ends of `a`.
-    fn directed_against_a_segment(a: &golf_core::nurbs::NurbsCurve) -> Vec<Stationary<UVmm>> {
+    fn directed_against_a_segment(a: &golf_core::nurbs::Spline) -> Vec<Stationary<UVmm>> {
         let b = polyline(&[Point3::new(-5., -2., 0.), Point3::new(-5., 2., 0.)]);
         let objective = golf_core::geometry::SurfaceObjective::Directed {
             along: Vector3::X,
@@ -2305,7 +2299,7 @@ mod on_surfaces {
     fn the_distance_along_x_from_a_segment_to_a_parabola_bulging_towards_x_is_greatest_at_its_tip()
     {
         // `x = 1 - y²`: `5 + x = 6 - y²`, greatest, 6, at `y = 0`, and 5 at the ends.
-        let a = golf_core::nurbs::NurbsCurve::bezier(vec![
+        let a = golf_core::nurbs::Spline::bezier(vec![
             Point3::new(0., -1., 0.),
             Point3::new(2., 0., 0.),
             Point3::new(0., 1., 0.),
@@ -2324,7 +2318,7 @@ mod on_surfaces {
      {
         // `x = y³`, whose control points are those of `y³` and `y` from -1 to 1: `5 + y³` is
         // stationary, 5, at `y = 0` and neither least nor greatest; 4 and 6 at the ends.
-        let a = golf_core::nurbs::NurbsCurve::bezier(vec![
+        let a = golf_core::nurbs::Spline::bezier(vec![
             Point3::new(-1., -1., 0.),
             Point3::new(1., -1. / 3., 0.),
             Point3::new(-1., 1. / 3., 0.),
@@ -2345,13 +2339,13 @@ mod on_surfaces {
     /// gives the crossing, of `x` -3, and where the lines meet the sides `r = ±½`.
     #[test]
     fn where_the_pairs_lined_up_across_cross_themselves_the_directed_distance_is_found() {
-        let a = golf_core::nurbs::NurbsCurve::bezier(vec![
+        let a = golf_core::nurbs::Spline::bezier(vec![
             Point3::new(-1., 1., 0.),
             Point3::new(0., -1., 0.),
             Point3::new(1., 1., 0.),
         ])
         .expect("a parabola");
-        let b = golf_core::nurbs::NurbsCurve::bezier(vec![
+        let b = golf_core::nurbs::Spline::bezier(vec![
             Point3::new(2., 0.25, 0.),
             Point3::new(3., -0.25, 0.),
             Point3::new(4., 0.25, 0.),
@@ -2408,7 +2402,7 @@ mod on_surfaces {
     #[test]
     fn an_extrusion_through_the_origin_has_a_root_of_the_angle_about_an_axis_there() {
         let (sine, cosine) = 0.7_f64.sin_cos();
-        let section = golf_core::nurbs::NurbsCurve::bezier(vec![
+        let section = golf_core::nurbs::Spline::bezier(vec![
             Point2::new(-0.3 * cosine, -0.3 * sine),
             Point2::new(0.7 * cosine, 0.7 * sine),
         ])
@@ -2636,10 +2630,10 @@ mod meetings {
             .map(|p| p + Vector3::new(0., 0., random.between(-0.5, 0.5)))
             .collect::<Vec<_>>();
         let weights = Some((0..25).map(|_| random.between(0.5, 2.)).collect());
-        let nurbs = golf_core::nurbs::NurbsSurface::new(knots(), knots(), points, weights)
+        let nurbs = golf_core::nurbs::SplineSurface::new(knots(), knots(), points, weights)
             .expect("a valid net");
         let place = golf_spaces::Rigid::new(place).expect("a rigid placement");
-        Placed::new(Surface::Nurbs(Box::new(NurbsSurface::new(nurbs))), place)
+        Placed::new(Surface::Nurbs(NurbsSurface::new(nurbs)), place)
     }
 
     const UNIT: [UVmm; 2] = [uv(0., 0.), uv(1., 1.)];
@@ -2769,7 +2763,7 @@ mod tangents_through {
     }
 
     fn bezier(points: Vec<Point3>) -> Curve<Vector3> {
-        let bezier = golf_core::nurbs::NurbsCurve::bezier(points).expect("a Bézier curve");
+        let bezier = golf_core::nurbs::Spline::bezier(points).expect("a Bézier curve");
         Curve::Nurbs(NurbsCurve::new(bezier).expect("a valid curve"))
     }
 
@@ -2856,7 +2850,7 @@ mod tangents_through {
         ]
         .map(|(x, y, z)| Point3::new(x, y, z))
         .to_vec();
-        let nurbs = golf_core::nurbs::NurbsCurve::new(knots, points, None).expect("a cubic");
+        let nurbs = golf_core::nurbs::Spline::new(knots, points, None).expect("a cubic");
         let curve = Curve::Nurbs(NurbsCurve::new(nurbs).expect("a valid curve"));
         let track = placed(&curve, golf_spaces::Rigid::IDENTITY);
         let n = Vector3::new(1., 2., 3.).normalize();
@@ -2933,7 +2927,7 @@ mod pivot_touches {
     use golf_core::geometry::StationaryKind;
     use golf_core::geometry::UVmm;
     use golf_core::geometry::meet::pivot_touches;
-    use golf_core::nurbs::NurbsCurve;
+    use golf_core::nurbs::Spline;
     use golf_spaces::Vector3;
 
     /// How far a pair found is from its closed form, in parameters and radians: solved to the
@@ -2947,14 +2941,14 @@ mod pivot_touches {
     /// The axis through the origin along `z`.
     const AXIS: (Vector3, Vector3) = (Vector3::ZERO, Vector3::Z);
 
-    fn segment(from: Vector3, to: Vector3) -> NurbsCurve<Vector3> {
-        NurbsCurve::bezier(vec![from, to]).expect("a segment")
+    fn segment(from: Vector3, to: Vector3) -> Spline<Vector3> {
+        Spline::bezier(vec![from, to]).expect("a segment")
     }
 
     /// The circle of radius 2 about (3, 0, 0), from (5, 0, 0) round to it, its parameter a
     /// quarter turn per unit.
-    fn circle() -> NurbsCurve<Vector3> {
-        NurbsCurve::arc(
+    fn circle() -> Spline<Vector3> {
+        Spline::arc(
             Vector3::new(3., 0., 0.),
             [Vector3::X * 2., Vector3::Y * 2.],
             0.,
@@ -3011,6 +3005,45 @@ mod pivot_touches {
     }
 
     #[test]
+    fn a_line_turned_about_an_oblique_axis_touches_a_circle_where_lines_from_the_axis_do() {
+        // The line and circle of the test about `z`, in the plane square to the axis along
+        // (1, 1, 0), which is not of unit length: `x` along (1, -1, 0) and `y` along `-z`, so that
+        // `x × y` is along the axis. The touches are those about `z`, each found to rounding, and
+        // `TOUCHES` holds their exact values.
+        const TOUCHES: [(f64, f64, f64); 8] = [
+            (0.0, 1.6978408168233852, 0.6341838408240408),
+            (0.0, 2.3021591831766153, -0.6341838408240412),
+            (0.29442719099992615, 1.46639119614404, 0.7297276562269663),
+            (0.29442719099992615, 2.53360880385596, -0.7297276562269666),
+            (0.8422205101855957, 1.0, 0.5880026035475676),
+            (0.8422205101855957, 3.0, -0.5880026035475676),
+            (1.0, 0.8293495885310959, 0.5053605102841573),
+            (1.0, 3.170650411468905, -0.5053605102841571),
+        ];
+        let x = Vector3::new(1., -1., 0.).normalize();
+        let y = -Vector3::Z;
+        let line = segment(x * 1.5, x * 4.);
+        let circle = Spline::arc(x * 3., [x * 2., y * 2.], 0., TAU, true).expect("a circle");
+        let axis = (Vector3::ZERO, Vector3::new(1., 1., 0.));
+        let found = pivot_touches(&line, (0., 1.), &circle, (0., 4.), axis, TOLERANCE);
+        assert!(!found.crowded);
+        let touches = &found.found.touches;
+        let angle = (2f64 / 3.).asin();
+        let minimum = of_kind(touches, StationaryKind::Minimum);
+        let maximum = of_kind(touches, StationaryKind::Maximum);
+        assert_eq!((minimum.len(), maximum.len()), (1, 1), "{touches:?}");
+        assert!((minimum[0].value + angle).abs() <= SOLVED, "{minimum:?}");
+        assert!((maximum[0].value - angle).abs() <= SOLVED, "{maximum:?}");
+        assert_eq!(of_kind(touches, StationaryKind::Boundary).len(), 6);
+        let found_touches = touches
+            .iter()
+            .map(|s| (s.at.u(), s.at.v(), s.value))
+            .collect::<Vec<_>>();
+        assert_eq!(found_touches, TOUCHES);
+        assert!(found.found.half_turns.is_empty() && found.found.undecided.is_empty());
+    }
+
+    #[test]
     fn curves_running_together_as_seen_are_a_coincident_stretch_not_crowded_parts() {
         // The second line is the first raised along the axis and moved 1e-12 across it: seen
         // along the axis they are one, every pair of one point seen twice at angle 0.
@@ -3032,7 +3065,7 @@ mod pivot_touches {
     fn a_curve_within_the_tolerance_of_another_at_each_parameter_is_taken_as_it() {
         // The circle moved 1e-12 along y: its pairs with the circle are those of the circle with
         // itself, the tangent pairs at `±2 asin(2 / 3)`, without the pairs of one point twice.
-        let moved = NurbsCurve::arc(
+        let moved = Spline::arc(
             Vector3::new(3., 1e-12, 0.),
             [Vector3::X * 2., Vector3::Y * 2.],
             0.,

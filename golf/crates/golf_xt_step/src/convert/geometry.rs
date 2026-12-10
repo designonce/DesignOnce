@@ -652,7 +652,7 @@ fn spline_profile(b: &BCurve, [lo, hi]: [f64; 2]) -> Result<NurbsCurve, Omission
     }
     .map_err(|_| Omission::BadGeometry)?;
     let poles = nurbs.poles().into_iter().map(Vector3::from).collect();
-    let curve = golf_core::nurbs::NurbsCurve::new(knots, poles, Some(nurbs.weights()))
+    let curve = golf_core::nurbs::Spline::new(knots, poles, Some(nurbs.weights()))
         .and_then(|curve| {
             let bound = |t: f64| {
                 if (min..=max).contains(&t) {

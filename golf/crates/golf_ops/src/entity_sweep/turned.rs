@@ -11,13 +11,12 @@ use std::f64::consts::PI;
 use std::f64::consts::TAU;
 
 use golf_core::geometry::Curve;
-use golf_core::geometry::GeometryError;
 use golf_core::geometry::Placed;
 use golf_core::geometry::Surface;
 use golf_core::nurbs::Homogeneous;
 use golf_core::nurbs::KnotVector;
-use golf_core::nurbs::NurbsCurve;
-use golf_core::nurbs::NurbsSurface;
+use golf_core::nurbs::Spline;
+use golf_core::nurbs::SplineSurface;
 use golf_core::part::EdgeKey;
 use golf_core::part::Part;
 use golf_sketch::Combine;
@@ -75,14 +74,9 @@ impl EdgeCurve {
     }
 
     /// The curve as a NURBS curve, from its start to its end.
-    pub(super) fn nurbs(self) -> Result<NurbsCurve<Vector3>, OpError> {
+    pub(super) fn nurbs(self) -> Result<Spline<Vector3>, OpError> {
         match self {
-            Self::Line(ends) => Ok(NurbsCurve::new(
-                KnotVector::bezier(1).map_err(GeometryError::from)?,
-                ends.to_vec(),
-                None,
-            )
-            .map_err(GeometryError::from)?),
+            Self::Line(ends) => Ok(Spline::new(KnotVector::bezier(1)?, ends.to_vec(), None)?),
             Self::Arc {
                 frame,
                 radius,
@@ -90,14 +84,13 @@ impl EdgeCurve {
                 to,
             } => {
                 let axes = [Vector3::X, Vector3::Y].map(|v| frame.rotation() * v * radius);
-                Ok(NurbsCurve::arc(
+                Ok(Spline::arc(
                     frame.translation(),
                     axes,
                     from,
                     to,
                     (to - from).abs() >= TAU,
-                )
-                .map_err(GeometryError::from)?)
+                )?)
             }
         }
     }
@@ -106,14 +99,9 @@ impl EdgeCurve {
 /// The path a point follows under `motion` as a NURBS curve whose control points and weights
 /// depend on the point only through an affine map, with the motion's knots: a line for a
 /// translation, and for a turn an arc in quarter-turn pieces, a point on the axis staying put.
-fn path(p: Point3, motion: Motion) -> Result<NurbsCurve<Vector3>, OpError> {
+fn path(p: Point3, motion: Motion) -> Result<Spline<Vector3>, OpError> {
     match motion {
-        Motion::Translate(t) => Ok(NurbsCurve::new(
-            KnotVector::bezier(1).map_err(GeometryError::from)?,
-            vec![p, p + t],
-            None,
-        )
-        .map_err(GeometryError::from)?),
+        Motion::Translate(t) => Ok(Spline::new(KnotVector::bezier(1)?, vec![p, p + t], None)?),
         Motion::Turn {
             origin,
             direction,
@@ -121,10 +109,13 @@ fn path(p: Point3, motion: Motion) -> Result<NurbsCurve<Vector3>, OpError> {
         } => {
             let foot = origin + direction * (p - origin).dot(direction);
             let out = p - foot;
-            Ok(
-                NurbsCurve::arc(foot, [out, direction.cross(out)], 0., angle, angle >= TAU)
-                    .map_err(GeometryError::from)?,
-            )
+            Ok(Spline::arc(
+                foot,
+                [out, direction.cross(out)],
+                0.,
+                angle,
+                angle >= TAU,
+            )?)
         }
     }
 }
@@ -132,9 +123,9 @@ fn path(p: Point3, motion: Motion) -> Result<NurbsCurve<Vector3>, OpError> {
 /// The surface `curve` sweeps under `motion`: `u` the curve's, `v` the motion's, from 0 to the
 /// number of the path's pieces.
 pub(super) fn swept_surface(
-    curve: &NurbsCurve<Vector3>,
+    curve: &Spline<Vector3>,
     motion: Motion,
-) -> Result<NurbsSurface, OpError> {
+) -> Result<SplineSurface, OpError> {
     let paths = curve
         .homogeneous()
         .iter()
@@ -155,21 +146,20 @@ pub(super) fn swept_surface(
             })
         })
         .collect();
-    Ok(
-        NurbsSurface::from_homogeneous(curve.knots().clone(), v, net)
-            .map_err(GeometryError::from)?,
-    )
+    Ok(SplineSurface::from_homogeneous(
+        curve.knots().clone(),
+        v,
+        net,
+    )?)
 }
 
 /// The sheet of the face on `surface` over its `u` and the `v` from `v[0]` to `v[1]`.
-fn sheet_on(surface: &NurbsSurface, v: [f64; 2], tolerance: f64) -> Result<Part, OpError> {
+fn sheet_on(surface: &SplineSurface, v: [f64; 2], tolerance: f64) -> Result<Part, OpError> {
     let (u0, u1) = surface.u_knots().domain();
     // Centred on the origin, so that the rounding of its points is that of its size.
-    let (centred, translation) = surface
-        .recentred()
-        .map_err(golf_core::geometry::GeometryError::from)?;
+    let (centred, translation) = surface.recentred()?;
     let placed = Placed::new(
-        Surface::Nurbs(Box::new(golf_core::geometry::NurbsSurface::new(centred))),
+        Surface::Nurbs(golf_core::geometry::NurbsSurface::new(centred)),
         Rigid::new(golf_spaces::Isometry3::from_translation(-translation))?,
     );
     let (sheet, _) = crate::sheets::face_on_domain(placed, true, [u0, v[0], u1, v[1]], tolerance)?;

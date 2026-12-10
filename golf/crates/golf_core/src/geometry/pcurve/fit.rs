@@ -39,9 +39,7 @@ use crate::geometry::Turning;
 use crate::geometry::UVmm;
 use crate::geometry::Umm;
 use crate::geometry::check_parameter_range;
-use crate::nurbs::Homogeneous;
 use crate::nurbs::KnotVector;
-use crate::nurbs::NurbsError;
 
 mod numerical;
 
@@ -214,11 +212,9 @@ pub enum FitError {
         /// The last fit's error, in millimetres.
         error: f64,
     },
-    /// A NURBS pcurve could not be made: see [`NurbsError`].
-    #[error(transparent)]
-    Nurbs(#[from] NurbsError),
-    /// A pcurve could not be made or placed, or the range of [`fit_pcurve_range`] is not within
-    /// the edge: see [`GeometryError`].
+    /// A pcurve could not be made or placed, the knots or control points of a NURBS pcurve were
+    /// refused, or the range of [`fit_pcurve_range`] is not within the edge: see
+    /// [`GeometryError`].
     #[error(transparent)]
     Geometry(#[from] GeometryError),
 }
@@ -368,7 +364,7 @@ fn nurbs_breakpoints_in(
     from: f64,
     to: f64,
 ) -> Vec<f64> {
-    let knots = nurbs.nurbs().knots();
+    let knots = nurbs.spline().knots();
     if let Some(period) = nurbs.period().filter(|&p| p.is_finite() && p > 0.) {
         let (min, max) = knots.domain();
         let first = ((from - max) / period).floor() as i64;
@@ -460,7 +456,7 @@ fn interior_knots(breaks: impl Iterator<Item = f64>) -> Vec<f64> {
 
 fn curve_interior_breaks<V: Coords>(curve: &Curve<V>) -> Vec<f64> {
     match curve {
-        Curve::Nurbs(n) => interior_knots(n.nurbs().knots().breakpoints()),
+        Curve::Nurbs(n) => interior_knots(n.spline().knots().breakpoints()),
         Curve::Polyline(p) => interior_knots(p.corners().iter().copied()),
         _ => Vec::new(),
     }
@@ -469,8 +465,8 @@ fn curve_interior_breaks<V: Coords>(curve: &Curve<V>) -> Vec<f64> {
 fn surface_interior_breaks(surface: &Surface) -> [Vec<f64>; 2] {
     match surface {
         Surface::Nurbs(n) => [
-            interior_knots(n.nurbs().u_knots().breakpoints()),
-            interior_knots(n.nurbs().v_knots().breakpoints()),
+            interior_knots(n.spline().u_knots().breakpoints()),
+            interior_knots(n.spline().v_knots().breakpoints()),
         ],
         Surface::Revolution(r) => [Vec::new(), curve_interior_breaks(r.profile())],
         Surface::Extrusion(e) => [
@@ -1088,10 +1084,10 @@ fn fit_with_env(
 
 /// Extracts `nurbs` over `[from, to]` and reparameterizes its domain to `[0, to - from]`.
 fn nurbs_segment_over(
-    nurbs: &crate::nurbs::NurbsCurve<Vector3>,
+    nurbs: &crate::nurbs::Spline<Vector3>,
     from: f64,
     to: f64,
-) -> Option<crate::nurbs::NurbsCurve<Vector3>> {
+) -> Option<crate::nurbs::Spline<Vector3>> {
     let (min, max) = nurbs.domain();
     let len = to - from;
     if !(from.is_finite() && to.is_finite() && len > 0.) {
@@ -1143,14 +1139,9 @@ fn height(
     let (Surface::Cylinder(_), Curve::Nurbs(nurbs)) = (surface, edge.geometry) else {
         return None;
     };
-    let seg = nurbs_segment_over(nurbs.nurbs(), range.0.0, range.1.0)?;
+    let seg = nurbs_segment_over(nurbs.spline(), range.0.0, range.1.0)?;
     let to_surface = isometry.inverse().ok()?.compose(edge.isometry).ok()?;
-    let heights = seg
-        .homogeneous()
-        .iter()
-        .map(|h| Homogeneous::new(Vector1::new((to_surface * h.point()).z), h.weight))
-        .collect();
-    let height = crate::nurbs::NurbsCurve::from_homogeneous(seg.knots().clone(), heights).ok()?;
+    let height = seg.mapped(|p| Vector1::new((to_surface * p).z)).ok()?;
     let breaks = seg.knots().breakpoints().collect_vec();
     Some((Map::nurbs(height).ok()?, breaks))
 }
@@ -1232,8 +1223,8 @@ fn turning(
         _ => return None,
     };
     let knots = match axis {
-        0 => nurbs.nurbs().u_knots(),
-        _ => nurbs.nurbs().v_knots(),
+        0 => nurbs.spline().u_knots(),
+        _ => nurbs.spline().v_knots(),
     }
     .breakpoints()
     .collect_vec();
@@ -1404,7 +1395,7 @@ impl Along {
         if !samples.iter().all(|s| options.holds(s.gap)) {
             return None;
         }
-        let (low, high) = nurbs.nurbs().domain();
+        let (low, high) = nurbs.spline().domain();
         let periods = track.surface.periods();
         let (first, last) = (samples.first()?, samples.last()?);
         (0..2)
@@ -1816,7 +1807,7 @@ fn straight(samples: &[Sample]) -> Result<Vec<crate::geometry::Pcurve>, FitError
     )?;
     let knots = KnotVector::new(vec![0., 0., span, span], 1, false)?;
     let points = vec![first.uv.0, last.uv.0];
-    let linear = NurbsCurve::new(crate::nurbs::NurbsCurve::new(knots, points, None)?)?;
+    let linear = NurbsCurve::new(crate::nurbs::Spline::new(knots, points, None)?)?;
     let nurbs = crate::geometry::Pcurve::at_origin(
         Curve::Nurbs(linear),
         golf_spaces::Rigid::IDENTITY,
@@ -2218,7 +2209,7 @@ fn on_plane(
                     .chain(params)
                     .chain(core::iter::once(len))
                     .collect_vec();
-                let nurbs = crate::nurbs::NurbsCurve::new(
+                let nurbs = crate::nurbs::Spline::new(
                     KnotVector::new(knots, 1, false).ok()?,
                     local_points,
                     None,
@@ -2228,14 +2219,8 @@ fn on_plane(
             }
         }
         Curve::Nurbs(c) => {
-            let seg = nurbs_segment_over(c.nurbs(), from, to)?;
-            let (points, weights): (Vec<Point2>, Vec<f64>) = seg
-                .homogeneous()
-                .iter()
-                .map(|h| ((to_plane * h.point()).truncate(), h.weight))
-                .unzip();
-            let nurbs =
-                crate::nurbs::NurbsCurve::new(seg.knots().clone(), points, Some(weights)).ok()?;
+            let seg = nurbs_segment_over(c.spline(), from, to)?;
+            let nurbs = seg.mapped(|p| (to_plane * p).truncate()).ok()?;
             Some((
                 Curve::Nurbs(NurbsCurve::new(nurbs).ok()?),
                 Isometry2::IDENTITY,
@@ -2351,7 +2336,9 @@ fn cubic(
                 (Curve::Coordinates(coordinates), Isometry2::IDENTITY)
             }
             (FitMethod::LeastSquares, Target::Free) => {
-                NurbsCurve::fit_and_standardised(&local_breaks, &local_points)?
+                let (curve, isometry) =
+                    NurbsCurve::fit_and_standardised(&local_breaks, &local_points)?;
+                (curve.into(), isometry)
             }
         };
         let isometry = golf_spaces::Rigid::new(isometry).map_err(GeometryError::from)?;
@@ -2547,7 +2534,7 @@ mod tests {
 
     fn cubic_spans(fitted: &Fitted) -> Option<usize> {
         match fitted.pcurve.curve() {
-            Curve::Nurbs(c) => Some(c.nurbs().knots().spans().count()),
+            Curve::Nurbs(c) => Some(c.spline().knots().spans().count()),
             _ => None,
         }
     }
@@ -2570,9 +2557,9 @@ mod tests {
             Point3::X,
             Point3::new(1., width, 0.),
         ];
-        let patch = crate::nurbs::NurbsSurface::new(knots.clone(), knots, points, None)
+        let patch = crate::nurbs::SplineSurface::new(knots.clone(), knots, points, None)
             .expect("bilinear rectangle");
-        let surface = Surface::Nurbs(Box::new(crate::geometry::NurbsSurface::new(patch)));
+        let surface = Surface::Nurbs(crate::geometry::NurbsSurface::new(patch));
         let fitted = fit(
             &surface,
             &Isometry3::IDENTITY,
@@ -2890,7 +2877,7 @@ mod tests {
                     .map(move |&(x, y, wt)| (Point3::new(2. * x, 2. * y, z), wt))
             })
             .unzip();
-        let tube = crate::nurbs::NurbsSurface::new(
+        let tube = crate::nurbs::SplineSurface::new(
             clamped(vec![0., 0., 1., 1.], 1),
             clamped(vec![0., 0., 0., 1., 1., 1.], 2),
             points,
@@ -2901,7 +2888,7 @@ mod tests {
             crate::geometry::NurbsSurface::standardised(tube).expect("the tube has size");
         let arc = Curve::Circle(Circle::new(2., 2. * FRAC_PI_2).expect("the arc is not zero"));
         let fitted = fit(
-            &Surface::Nurbs(Box::new(tube)),
+            &Surface::Nurbs(tube),
             &placed_tube,
             arc,
             Isometry3::translation(0., 0., 1.),
@@ -2944,7 +2931,7 @@ mod tests {
             .chain((1..ARCS).flat_map(|i| [i as f64; 2]))
             .chain([ARCS as f64; 3])
             .collect();
-        let arcs = crate::nurbs::NurbsCurve::new(
+        let arcs = crate::nurbs::Spline::new(
             crate::nurbs::KnotVector::new(knots, 2, false).expect("valid knots"),
             points,
             Some(weights),
@@ -3557,6 +3544,7 @@ mod tests {
             .collect_vec();
         let (nurbs, placed) =
             NurbsCurve::fit_and_standardised(&breaks, &points).expect("enough points");
+        let nurbs = Curve::Nurbs(nurbs);
         let curve_tolerance = largest(
             points
                 .iter()
@@ -3703,7 +3691,7 @@ mod tests {
             .copied()
             .chain(pts.iter().take(3).copied())
             .collect_vec();
-        let periodic = crate::nurbs::NurbsCurve::new(
+        let periodic = crate::nurbs::Spline::new(
             KnotVector::new(knots, 3, true).expect("periodic cubic knots"),
             ctrl,
             None,
@@ -3784,7 +3772,7 @@ mod tests {
             .copied()
             .chain(pts.iter().take(3).copied())
             .collect_vec();
-        let periodic = crate::nurbs::NurbsCurve::new(
+        let periodic = crate::nurbs::Spline::new(
             KnotVector::new(knots, 3, true).expect("periodic knots"),
             ctrl,
             None,
@@ -3820,7 +3808,7 @@ mod tests {
                     .map(move |&(x, y, wt)| (Point3::new(2. * x, 2. * y, z), wt))
             })
             .unzip();
-        let tube = crate::nurbs::NurbsSurface::new(
+        let tube = crate::nurbs::SplineSurface::new(
             clamped(vec![0., 0., 1., 1.], 1),
             clamped(vec![0., 0., 0., 0.5, 0.5, 1., 1., 1.], 2),
             points,
@@ -3831,7 +3819,7 @@ mod tests {
             crate::geometry::NurbsSurface::standardised(tube).expect("has size");
         let arc = Curve::Circle(Circle::new(2., 2. * PI).expect("half circle"));
         let fitted = fit(
-            &Surface::Nurbs(Box::new(tube)),
+            &Surface::Nurbs(tube),
             &placed_tube,
             arc,
             Isometry3::translation(0., 0., 1.),
@@ -3999,7 +3987,10 @@ mod tests {
         )
         .expect("foreshortened polyline trim");
         assert!(
-            matches!(tilted_fit.pcurve.curve(), Curve::Nurbs(n) if n.nurbs().knots().degree() == 1),
+            matches!(
+                tilted_fit.pcurve.curve(),
+                Curve::Nurbs(n) if n.spline().knots().degree() == 1
+            ),
             "{:?}",
             tilted_fit.pcurve
         );
@@ -4208,8 +4199,8 @@ mod tests {
         // midpoint parameters `>= L / 16 > 2 * half_leg` (all on `z = 0`), the rejected simple
         // candidate's midpoint peak gap is carried through into the returned fit.
         let knots = KnotVector::new(vec![0., 0., 1., 1.], 1, false).expect("linear knots");
-        let flat_nurbs = Surface::Nurbs(Box::new(crate::geometry::NurbsSurface::new(
-            crate::nurbs::NurbsSurface::new(
+        let flat_nurbs = Surface::Nurbs(crate::geometry::NurbsSurface::new(
+            crate::nurbs::SplineSurface::new(
                 knots.clone(),
                 knots,
                 vec![
@@ -4221,7 +4212,7 @@ mod tests {
                 None,
             )
             .expect("flat patch"),
-        )));
+        ));
         let bend_y = 0.1;
         // Match total span `2 * GRID_STEPS * half_leg` so the seed midpoint hits `half_leg` exactly.
         let exact_tail_x = (tail_len * tail_len / 4. - bend_y * bend_y).sqrt();
@@ -4334,7 +4325,7 @@ mod tests {
         .expect("spike knots");
         let spike_curve = Curve::Nurbs(
             crate::geometry::NurbsCurve::new(
-                crate::nurbs::NurbsCurve::new(
+                crate::nurbs::Spline::new(
                     spike_knots,
                     vec![
                         Point3::new(0., 0., 1.),
@@ -4436,7 +4427,7 @@ mod tests {
                     .map(move |&(x, y, wt)| (Point3::new(2. * x, 2. * y, z), wt))
             })
             .unzip();
-        let tube = crate::nurbs::NurbsSurface::new(
+        let tube = crate::nurbs::SplineSurface::new(
             clamped(vec![0., 0., 1., 1.], 1),
             clamped(vec![0., 0., 0., 1., 1., 1.], 2),
             points,
@@ -4446,7 +4437,7 @@ mod tests {
         let (tube, placed_tube) =
             crate::geometry::NurbsSurface::standardised(tube).expect("the tube has size");
         let placed_tube = golf_spaces::Rigid::new(placed_tube).expect("finite placement");
-        let nurbs = Surface::Nurbs(Box::new(tube));
+        let nurbs = Surface::Nurbs(tube);
         let circle = Curve::Circle(Circle::full(2.).expect("circle"));
         let from = 0.5;
         let to = 2. * FRAC_PI_2 - 0.3;
@@ -4548,9 +4539,9 @@ mod tests {
             .iter()
             .flat_map(|&x| [Point3::new(x, -1., 0.), Point3::new(x, 1., 0.)])
             .collect_vec();
-        let patch = crate::nurbs::NurbsSurface::new(u_knots, v_knots, points, None)
+        let patch = crate::nurbs::SplineSurface::new(u_knots, v_knots, points, None)
             .expect("multi-span planar nurbs");
-        let surface = Surface::Nurbs(Box::new(crate::geometry::NurbsSurface::new(patch)));
+        let surface = Surface::Nurbs(crate::geometry::NurbsSurface::new(patch));
         let line = Curve::Line(Line::new(SPANS as f64).expect("positive length"));
         let edge = crate::geometry::Placed::borrowing(&line, golf_spaces::Rigid::IDENTITY);
         let options = FitOptions {

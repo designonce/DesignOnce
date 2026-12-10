@@ -303,18 +303,18 @@ impl Shape {
             && radius > 0.
             && let Some((free, isometry)) = curve.as_free()
             && let Curve::Nurbs(n) = free.as_ref()
-            && (1..=MAX_PROOF_DEGREE).contains(&n.nurbs().degree())
+            && (1..=MAX_PROOF_DEGREE).contains(&n.spline().degree())
         {
-            let p = n.nurbs().degree();
+            let p = n.spline().degree();
             let binom = |top: usize, k: usize| -> f64 {
                 let k = k.min(top - k);
                 (0..k).fold(1.0_f64, |acc, i| acc * (top - i) as f64 / (i + 1) as f64)
             };
             let binom_p: Vec<f64> = (0..=p).map(|i| binom(p, i)).collect();
             let binom_2p: Vec<f64> = (0..=2 * p).map(|k| binom(2 * p, k)).collect();
-            let (dom_lo, dom_hi) = n.nurbs().domain();
+            let (dom_lo, dom_hi) = n.spline().domain();
             let in_domain = n.period().is_some() || (lo >= dom_lo && hi <= dom_hi);
-            let segs = n.nurbs().bezier_segments();
+            let segs = n.spline().bezier_segments();
             let r2_sq = radius * radius;
             let all_on_circle = in_domain
                 && !segs.is_empty()
@@ -988,8 +988,7 @@ fn chords_edge(
         .control_points()
         .map(|x| isometry * (x + across * ((q - x).dot(m) / along_d)))
         .collect::<Vec<_>>();
-    let curve = golf_core::nurbs::NurbsCurve::new(fit.curve.knots().clone(), points, None)
-        .map_err(golf_core::geometry::GeometryError::from)?;
+    let curve = golf_core::nurbs::Spline::new(fit.curve.knots().clone(), points, None)?;
     Ok(Some(Path::Curve(Arc::new(SpaceCurve::free(
         Curve::Nurbs(golf_core::geometry::NurbsCurve::new(curve)?),
         Rigid::IDENTITY,
@@ -1614,7 +1613,7 @@ mod tests {
         let pt = |x: f64, y: f64| c0 + Vector3::new(x * r, y * r, 0.);
         let s = core::f64::consts::FRAC_1_SQRT_2;
         let nurbs_circ = golf_core::geometry::NurbsCurve::new(
-            golf_core::nurbs::NurbsCurve::new(
+            golf_core::nurbs::Spline::new(
                 golf_core::nurbs::KnotVector::new(
                     vec![0., 0., 0., 1., 1., 2., 2., 3., 3., 4., 4., 4.],
                     2,
@@ -1696,7 +1695,7 @@ mod tests {
             cubic_w.push(w2);
         }
         let cubic_circ = golf_core::geometry::NurbsCurve::new(
-            golf_core::nurbs::NurbsCurve::new(
+            golf_core::nurbs::Spline::new(
                 golf_core::nurbs::KnotVector::new(
                     vec![
                         0., 0., 0., 0., 1., 1., 1., 2., 2., 2., 3., 3., 3., 4., 4., 4., 4.,
@@ -1749,7 +1748,7 @@ mod tests {
         let bulge = golf_core::geometry::SpaceCurve::free(
             Curve::Nurbs(
                 golf_core::geometry::NurbsCurve::new(
-                    golf_core::nurbs::NurbsCurve::new(
+                    golf_core::nurbs::Spline::new(
                         bulge_knots,
                         vec![
                             on_c(0.),

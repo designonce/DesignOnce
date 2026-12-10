@@ -346,8 +346,7 @@ mod tests {
             ],
         )
         .expect("valid cubic nurbs curve");
-        assert!(matches!(nurbs_curve, Curve::Nurbs(_)));
-        let nurbs_edge = test_edge(3, StoredCurve::Free(Arc::new(nurbs_curve)), (0., 1.));
+        let nurbs_edge = test_edge(3, StoredCurve::Free(Arc::new(nurbs_curve.into())), (0., 1.));
         // Foreign OnSurface whose lifted free curve is analytic (line on plane) vs non-analytic
         // (helix on another cylinder, which has no analytic free curve).
         let foreign_analytic_edge = test_edge(

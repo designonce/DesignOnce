@@ -123,14 +123,14 @@ impl<V: Coords> Curve<V> {
     fn samples(&self) -> Result<Vec<V>, GeometryError> {
         match self {
             Curve::Nurbs(n) => Ok(n
-                .nurbs()
+                .spline()
                 .bezier_segments()
                 .iter()
                 .flat_map(|s| {
                     let (a, b) = s.domain;
                     (0..=SPAN_SAMPLES).map(move |k| a + (b - a) * k as f64 / SPAN_SAMPLES as f64)
                 })
-                .map(|t| n.nurbs().point(t))
+                .map(|t| n.spline().point(t))
                 .collect()),
             Curve::Polyline(p) => Ok(p.points().to_vec()),
             Curve::Mapped(_) | Curve::Coordinates(_) => Err(GeometryError::UnsupportedCurve),
@@ -147,7 +147,7 @@ impl<V: Coords> Curve<V> {
     fn pieces(&self) -> Result<Vec<Piece<V>>, GeometryError> {
         match self {
             Curve::Nurbs(n) => Ok(n
-                .nurbs()
+                .spline()
                 .bezier_segments()
                 .into_iter()
                 .map(|s| Piece::Bezier(s.points))

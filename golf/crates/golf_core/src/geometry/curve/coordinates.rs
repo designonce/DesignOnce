@@ -9,7 +9,7 @@ use super::Map;
 use crate::geometry::CurveHierarchy;
 use crate::geometry::GeometryError;
 use crate::geometry::Umm;
-use crate::geometry::curve::KeptHierarchy;
+use crate::geometry::kept_hierarchy::KeptHierarchy;
 
 /// The most Newton steps a projection takes.
 const MAX_STEPS: usize = 32;
@@ -21,7 +21,7 @@ pub struct Coordinates<V: Coords> {
     /// One for each coordinate, all of one span.
     maps: Vec<Map>,
     of: PhantomData<fn() -> V>,
-    hierarchy: KeptHierarchy<V>,
+    hierarchy: KeptHierarchy<CurveHierarchy<V>>,
 }
 
 impl<V: Coords> Coordinates<V> {

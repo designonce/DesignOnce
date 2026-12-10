@@ -591,7 +591,7 @@ mod tests {
     fn a_parabola_is_its_vertexs_distance_from_a_line_level_with_its_first_end() {
         // y = x² for x from -1 to 1.2, and the line y = 1 over the same x: the parabola is 1 from
         // the line at its vertex, and the line no further than that from the parabola.
-        let bezier = golf_core::nurbs::NurbsCurve::new(
+        let bezier = golf_core::nurbs::Spline::new(
             golf_core::nurbs::KnotVector::bezier(2).expect("degree 2"),
             vec![
                 Vector3::new(-1., 1., 0.),

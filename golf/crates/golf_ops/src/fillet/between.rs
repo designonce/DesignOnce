@@ -384,7 +384,7 @@ pub(super) fn extended(part: &Part, key: FaceKey, reach: f64) -> Result<(Part, b
     let mut short = false;
     // Across a crease the surface has no offset, so the face is carried on up to the creases
     // beside it. A crease within rounding of the face's side is taken as that side.
-    let creases = crease_lines(&surface.geometry);
+    let creases = surface.geometry.crease_lines();
     for axis in 0..2 {
         let range = &mut ranges[axis];
         let size = rounding::range_size(range[0], range[1]);
@@ -424,10 +424,10 @@ pub(super) fn extended(part: &Part, key: FaceKey, reach: f64) -> Result<(Part, b
         // the reach, it is clipped to its patch as other surfaces are.
         let carried = match surface.as_geometry() {
             Surface::Nurbs(n) if over.iter().any(|&(a, b)| a > 0. || b > 0.) => {
-                match n.nurbs().extended_smoothly(over[0], over[1]) {
+                match n.spline().extended_smoothly(over[0], over[1]) {
                     Ok(nurbs) => Some(nurbs),
-                    Err(golf_core::nurbs::NurbsError::Weight { .. }) => None,
-                    Err(error) => return Err(GeometryError::from(error).into()),
+                    Err(GeometryError::Weight { .. }) => None,
+                    Err(error) => return Err(error.into()),
                 }
             }
             _ => None,
@@ -435,7 +435,7 @@ pub(super) fn extended(part: &Part, key: FaceKey, reach: f64) -> Result<(Part, b
         match carried {
             Some(nurbs) => {
                 surface = Placed::new(
-                    Surface::Nurbs(Box::new(golf_core::geometry::NurbsSurface::new(nurbs))),
+                    Surface::Nurbs(golf_core::geometry::NurbsSurface::new(nurbs)),
                     surface.isometry,
                 );
             }
@@ -454,23 +454,6 @@ pub(super) fn extended(part: &Part, key: FaceKey, reach: f64) -> Result<(Part, b
     let [[u0, u1], [v0, v1]] = ranges;
     let (sheet, _) = crate::face_on_domain(surface, same_sense, [u0, v0, u1, v1], tolerance)?;
     Ok((sheet, short))
-}
-
-/// The values of `u` and of `v` where a NURBS, or the NURBS section of an extrusion or profile
-/// of a surface of revolution, has a crease, inside its domain or at the start of a closed one.
-fn crease_lines(surface: &Surface) -> [Vec<f64>; 2] {
-    let of_curve = |curve: &Curve<Vector2>| match curve {
-        Curve::Nurbs(c) => c.nurbs().knots().creases().to_vec(),
-        _ => Vec::new(),
-    };
-    match surface {
-        Surface::Nurbs(n) => {
-            [n.nurbs().u_knots(), n.nurbs().v_knots()].map(|knots| knots.creases().to_vec())
-        }
-        Surface::Extrusion(e) => [of_curve(e.section()), Vec::new()],
-        Surface::Revolution(r) => [Vec::new(), of_curve(r.profile())],
-        _ => [Vec::new(), Vec::new()],
-    }
 }
 
 /// A piece of the curve a ball touching two faces has its centre on, with where it touches each.
@@ -1639,7 +1622,7 @@ impl Reflected<'_, '_> {
             return Err(unproven);
         };
         let offset_spans = curve
-            .nurbs()
+            .spline()
             .bezier_segments()
             .iter()
             .map(|s| {
@@ -1798,7 +1781,7 @@ fn contact_spans(pcurve: &Pcurve) -> Option<SpanBounds> {
     let origin = pcurve.origin();
     match pcurve.curve() {
         Curve::Nurbs(c) => c
-            .nurbs()
+            .spline()
             .bezier_segments()
             .iter()
             .map(|s| {
@@ -1856,7 +1839,7 @@ fn headed(
     most: f64,
 ) -> Result<Option<(NurbsCurve<Vector3>, f64)>, OpError> {
     let clamped = |ends: &[f64]| ends.iter().all(|&k| k == ends[0]);
-    let mut nurbs = curve.nurbs().clone();
+    let mut nurbs = curve.spline().clone();
     let degree = nurbs.degree();
     let knots = nurbs.knots().knots();
     if nurbs.is_rational()
@@ -1871,7 +1854,7 @@ fn headed(
     // which turning moves by its length times the turn. The leg is the end span's length over the
     // degree times the speed, so a knot inserted that share of the span from the end shortens it
     // until turning it moves it by `most / 2`.
-    let move_of = |nurbs: &golf_core::nurbs::NurbsCurve<Vector3>, end: usize| {
+    let move_of = |nurbs: &golf_core::nurbs::Spline<Vector3>, end: usize| {
         let points = nurbs.control_points().collect::<Vec<_>>();
         let [tip, next] = match end {
             0 => [points[0], points[1]],
@@ -1898,7 +1881,7 @@ fn headed(
                     knots[last] - (knots[last] - knots[last - 1]) * most / 2. / moved
                 }
             };
-            nurbs = nurbs.insert_knot(at, 1).map_err(GeometryError::from)?;
+            nurbs = nurbs.insert_knot(at, 1)?;
         }
     }
     let ([first, last], [moved_first, moved_last]) = {
@@ -1910,8 +1893,7 @@ fn headed(
     let count = points.len();
     points[1] = first;
     points[count - 2] = last;
-    let headed = golf_core::nurbs::NurbsCurve::new(nurbs.knots().clone(), points, None)
-        .map_err(GeometryError::from)?;
+    let headed = golf_core::nurbs::Spline::new(nurbs.knots().clone(), points, None)?;
     // Each point of the curve is a weighted mean of its control points, with weights at most one.
     Ok(Some((NurbsCurve::new(headed)?, moved_first + moved_last)))
 }
@@ -1933,10 +1915,9 @@ fn piece(curve: &Curve<Vector3>, from: f64, to: f64) -> Result<Option<Curve<Vect
             )?))
         }
         Curve::Nurbs(n) => Some(Curve::Nurbs(NurbsCurve::new(
-            n.nurbs()
+            n.spline()
                 .segment(from, to)
-                .and_then(|s| s.reparameterized(0., to - from))
-                .map_err(GeometryError::from)?,
+                .and_then(|s| s.reparameterized(0., to - from))?,
         )?)),
         _ => None,
     })
@@ -2087,8 +2068,7 @@ mod tests {
         ]
         .map(|(x, y)| Vector2::new(x, y))
         .to_vec();
-        let section =
-            golf_core::nurbs::NurbsCurve::new(knots, points, None).expect("a closed section");
+        let section = golf_core::nurbs::Spline::new(knots, points, None).expect("a closed section");
         let section = NurbsCurve::new(section).expect("a section");
         let wall = golf_core::geometry::Extrusion::new(Curve::Nurbs(section), Isometry2::IDENTITY)
             .expect("an extrusion");
@@ -2375,7 +2355,7 @@ mod tests {
         let on_floor = Pcurve::new(
             Curve::Nurbs(
                 NurbsCurve::new(
-                    golf_core::nurbs::NurbsCurve::new(knots, points, None).expect("a polyline"),
+                    golf_core::nurbs::Spline::new(knots, points, None).expect("a polyline"),
                 )
                 .expect("a curve of the polyline"),
             ),

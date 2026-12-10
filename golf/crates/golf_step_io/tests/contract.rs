@@ -3906,13 +3906,13 @@ fn a_nurbs_surface_closed_round_is_written_closed_round() {
             .expect("closed quadratic knots");
     let up =
         golf_core::nurbs::KnotVector::new(vec![0., 0., 1., 1.], 1, false).expect("linear knots");
-    let nurbs = golf_core::nurbs::NurbsSurface::new(around, up, net, Some(weights))
+    let nurbs = golf_core::nurbs::SplineSurface::new(around, up, net, Some(weights))
         .expect("one point and weight per control point");
     let (standard, isometry) =
         golf_core::geometry::NurbsSurface::standardised(nurbs).expect("the surface has size");
-    let (lo, hi) = standard.nurbs().domain();
+    let (lo, hi) = standard.spline().domain();
     let surface = Arc::new(golf_core::geometry::Placed::new(
-        golf_core::geometry::Surface::Nurbs(Box::new(standard)),
+        golf_core::geometry::Surface::Nurbs(standard),
         golf_spaces::Rigid::new(isometry).expect("finite placement"),
     ));
     // A patch a third of the way round, between the cylinder's ends.
@@ -4570,7 +4570,7 @@ fn check_bumped_top(part: &golf_core::part::Part) {
         false,
     )
     .expect("Bézier knots");
-    let patch = golf_core::nurbs::NurbsSurface::new(knots.clone(), knots, bump_net(), None)
+    let patch = golf_core::nurbs::SplineSurface::new(knots.clone(), knots, bump_net(), None)
         .expect("the patch is a NURBS");
     for (u, v) in [(0.5, 0.5), (0.3, 0.6), (0.8, 0.2)] {
         let [[p, along_v], [along_u, _]] = patch.derivatives::<2>(golf_spaces::Point2::new(u, v));

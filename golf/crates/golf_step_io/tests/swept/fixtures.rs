@@ -53,7 +53,7 @@ pub fn assembly(part: Arc<Part>) -> Assembly {
 
 pub fn sweep(spline: bool, circle: bool, turns: f64) -> Result<Arc<Part>, Box<dyn Error>> {
     let path: Curve = if spline {
-        golf_core::geometry::NurbsCurve::new(golf_core::nurbs::NurbsCurve::bezier(vec![
+        golf_core::geometry::NurbsCurve::new(golf_core::nurbs::Spline::bezier(vec![
             Point3::new(0., 0., 0.),
             Point3::new(1., 0.2, 0.1),
             Point3::new(2., -0.2, 0.3),
@@ -103,7 +103,7 @@ pub fn sweep(spline: bool, circle: bool, turns: f64) -> Result<Arc<Part>, Box<dy
 }
 
 pub fn offset(rational: bool, distance: f64, trimmed: bool) -> Result<Arc<Part>, Box<dyn Error>> {
-    let base = golf_core::nurbs::NurbsSurface::new(
+    let base = golf_core::nurbs::SplineSurface::new(
         golf_core::nurbs::KnotVector::bezier(2)?,
         golf_core::nurbs::KnotVector::bezier(1)?,
         [(-1., 0.1), (0., -0.1), (1., 0.1)]
@@ -122,7 +122,7 @@ pub fn closed_offset(rational: bool, distance: f64) -> Result<Arc<Part>, Box<dyn
         -3. * Vector3::X,
         -3. * Vector3::Y,
     ];
-    let base = golf_core::nurbs::NurbsSurface::new(
+    let base = golf_core::nurbs::SplineSurface::new(
         golf_core::nurbs::KnotVector::new((-3..=7).map(f64::from).collect(), 3, true)?,
         golf_core::nurbs::KnotVector::bezier(1)?,
         (0..7)
@@ -138,12 +138,12 @@ pub fn closed_offset(rational: bool, distance: f64) -> Result<Arc<Part>, Box<dyn
 }
 
 fn offset_sheet(
-    base: golf_core::nurbs::NurbsSurface,
+    base: golf_core::nurbs::SplineSurface,
     distance: f64,
     trimmed: bool,
 ) -> Result<Arc<Part>, Box<dyn Error>> {
     let (base, back) = golf_core::geometry::NurbsSurface::standardised(base)?;
-    let (lo, hi) = base.nurbs().domain();
+    let (lo, hi) = base.spline().domain();
     let offset = Offset::new(
         Arc::new(base.into()),
         distance,

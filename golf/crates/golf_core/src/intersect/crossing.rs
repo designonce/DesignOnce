@@ -545,14 +545,14 @@ fn relative_spline(
     }
     // Keep the origin inside the control box. In particular, a distant surface origin along a
     // tangent must not round distinct control coordinates to the same value.
-    let bounds = spline.nurbs().control_box();
+    let bounds = spline.control_box();
     let rotation = frame.rotation();
     let surface_origin = rotation.inverse() * -frame.translation();
     let origin = surface_origin.clamp(bounds.min, bounds.max);
     if origin == Vector3::ZERO {
         return None;
     }
-    let shifted = spline.nurbs().translated(&-origin).ok()?;
+    let shifted = spline.spline().translated(&-origin).ok()?;
     // Rotating a distant translation out and back can turn tangential rounding into normal motion.
     let frame = frame.translated(rotation * origin).ok()?;
     // An identity rotation copies its operand exactly. For a rotation, count the size of each
@@ -1345,7 +1345,7 @@ fn extract_meetings(
         let controls = match curve {
             SpaceCurveRef::Free(c) => {
                 if let Curve::Nurbs(spline) = c.as_geometry() {
-                    let spline = spline.nurbs();
+                    let spline = spline.spline();
                     let knots = spline.knots();
                     let degree = knots.degree();
                     let start = knots.span(knots.constrain(s.t)) - degree;
@@ -1745,10 +1745,10 @@ mod tests {
             Point3::new(1., 0., 0.15),
             Point3::new(1., 1., 0.15),
         ];
-        let nurbs = crate::nurbs::NurbsSurface::new(knots_u, knots_v, points, None)
+        let nurbs = crate::nurbs::SplineSurface::new(knots_u, knots_v, points, None)
             .expect("valid wavy patch");
         crate::geometry::Placed::new(
-            Surface::Nurbs(Box::new(crate::geometry::NurbsSurface::new(nurbs))),
+            Surface::Nurbs(crate::geometry::NurbsSurface::new(nurbs)),
             golf_spaces::Rigid::IDENTITY,
         )
     }
@@ -1793,7 +1793,7 @@ mod tests {
             Point3::new(0.5, 0., 0.5),
             Point3::new(1., 0., 1.),
         ];
-        let nurbs = crate::nurbs::NurbsCurve::new(knots, pts, None).expect("valid nurbs");
+        let nurbs = crate::nurbs::Spline::new(knots, pts, None).expect("valid nurbs");
         let curve = SpaceCurve::free(
             Curve::Nurbs(NurbsCurve::new(nurbs).expect("nurbs curve")),
             golf_spaces::Rigid::IDENTITY,
@@ -1926,9 +1926,9 @@ mod tests {
             pts.push(Point3::new(x, 1., z));
         }
         let nurbs_surf =
-            crate::nurbs::NurbsSurface::new(knots_u, knots_v, pts, None).expect("ridged nurbs");
+            crate::nurbs::SplineSurface::new(knots_u, knots_v, pts, None).expect("ridged nurbs");
         let surface = Placed::new(
-            Surface::Nurbs(Box::new(crate::geometry::NurbsSurface::new(nurbs_surf))),
+            Surface::Nurbs(crate::geometry::NurbsSurface::new(nurbs_surf)),
             golf_spaces::Rigid::IDENTITY,
         );
         let (line, iso) = Line::between(&Point3::new(0., 0.5, 0.005), &Point3::new(1., 0.5, 0.005))
@@ -1983,10 +1983,10 @@ mod tests {
             short_pts.push(Point3::new(x, 0.01, z));
         }
         let short_surf = Placed::new(
-            Surface::Nurbs(Box::new(crate::geometry::NurbsSurface::new(
-                crate::nurbs::NurbsSurface::new(short_knots_u, short_knots_v, short_pts, None)
+            Surface::Nurbs(crate::geometry::NurbsSurface::new(
+                crate::nurbs::SplineSurface::new(short_knots_u, short_knots_v, short_pts, None)
                     .expect("short nurbs"),
-            ))),
+            )),
             golf_spaces::Rigid::IDENTITY,
         );
         let (short_line, short_iso) = Line::between(
@@ -2031,10 +2031,10 @@ mod tests {
             long_pts.push(Point3::new(x * LONG_CHORD, LONG_CHORD, z * LONG_CHORD));
         }
         let long_surf = Placed::new(
-            Surface::Nurbs(Box::new(crate::geometry::NurbsSurface::new(
-                crate::nurbs::NurbsSurface::new(long_knots_u, long_knots_v, long_pts, None)
+            Surface::Nurbs(crate::geometry::NurbsSurface::new(
+                crate::nurbs::SplineSurface::new(long_knots_u, long_knots_v, long_pts, None)
                     .expect("long nurbs"),
-            ))),
+            )),
             golf_spaces::Rigid::IDENTITY,
         );
         let (long_line, long_iso) = Line::between(
@@ -2139,7 +2139,7 @@ mod tests {
             Point3::new(0.5, 0.5, 0.),
             Point3::new(0.5, 0.5, 1.),
         ];
-        let nurbs = crate::nurbs::NurbsCurve::new(knots, pts, None).expect("nurbs");
+        let nurbs = crate::nurbs::Spline::new(knots, pts, None).expect("nurbs");
         let curve = SpaceCurve::free(
             Curve::Nurbs(NurbsCurve::new(nurbs).expect("nurbs curve")),
             golf_spaces::Rigid::IDENTITY,

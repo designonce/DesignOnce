@@ -276,9 +276,9 @@ impl CurveRecord {
                 arc: c.arc(),
             },
             g::Curve::Nurbs(c) => Self::Nurbs {
-                knots: Knots::from_kernel(c.nurbs().knots()),
+                knots: Knots::from_kernel(c.spline().knots()),
                 points: c
-                    .nurbs()
+                    .spline()
                     .homogeneous()
                     .iter()
                     .map(WeightedPoint::from_kernel)
@@ -346,7 +346,7 @@ impl CurveRecord {
                 arc,
             } => g::Curve::Ellipse(g::Ellipse::new(*x_radius, *y_radius, *start, *arc)?),
             Self::Nurbs { knots, points } => {
-                g::Curve::Nurbs(g::NurbsCurve::new(n::NurbsCurve::from_homogeneous(
+                g::Curve::Nurbs(g::NurbsCurve::new(n::Spline::from_homogeneous(
                     knots.to_kernel()?,
                     points
                         .iter()
@@ -579,10 +579,10 @@ impl SurfaceRecord {
                 ))?,
             },
             g::Surface::Nurbs(s) => {
-                let u = Knots::from_kernel(s.nurbs().u_knots());
-                let v = Knots::from_kernel(s.nurbs().v_knots());
+                let u = Knots::from_kernel(s.spline().u_knots());
+                let v = Knots::from_kernel(s.spline().v_knots());
                 let net = s
-                    .nurbs()
+                    .spline()
                     .homogeneous()
                     .iter()
                     .map(WeightedPoint::from_kernel)
@@ -629,11 +629,11 @@ impl SurfaceRecord {
                 closed: s.periods()[0].is_some(),
                 spline: s
                     .v_spline()
-                    .map(|(knots, degree, inverse)| {
+                    .map(|spline| {
                         Ok::<_, Error>(LoftSplineRecord {
-                            knots: finite(knots)?.to_vec(),
-                            degree,
-                            inverse: finite(inverse.as_slice())?.to_vec(),
+                            knots: spline.knots.knots().to_vec(),
+                            degree: spline.knots.degree(),
+                            inverse: finite(spline.inverse.as_slice())?.to_vec(),
                         })
                     })
                     .transpose()?,
@@ -662,12 +662,10 @@ impl SurfaceRecord {
                         if count.checked_mul(count) != Some(s.inverse.len()) {
                             return Err(Error::Value(ValueError::LoftInverse));
                         }
-                        let _ = n::KnotVector::new(s.knots.clone(), s.degree, false)?;
-                        finite(&s.knots)?;
+                        let knots = n::KnotVector::new(s.knots.clone(), s.degree, false)?;
                         finite(&s.inverse)?;
                         Ok(g::LoftSpline {
-                            knots: s.knots.clone(),
-                            degree: s.degree,
+                            knots,
                             inverse: nalgebra::DMatrix::from_column_slice(count, count, &s.inverse),
                         })
                     })
@@ -736,11 +734,12 @@ impl SurfaceRecord {
                 g::Surface::Revolution(Box::new(revolution))
             }
             Self::Nurbs { u, v, net } => {
-                g::Surface::Nurbs(Box::new(g::NurbsSurface::new(nurbs_to_kernel(u, v, net)?)))
+                g::Surface::Nurbs(g::NurbsSurface::new(nurbs_to_kernel(u, v, net)?))
             }
-            Self::Canal { u, v, net, canal } => g::Surface::Nurbs(Box::new(
-                g::NurbsSurface::with_canal(nurbs_to_kernel(u, v, net)?, canal.to_kernel()?)?,
-            )),
+            Self::Canal { u, v, net, canal } => g::Surface::Nurbs(g::NurbsSurface::with_canal(
+                nurbs_to_kernel(u, v, net)?,
+                canal.to_kernel()?,
+            )?),
             Self::Mesh {
                 positions,
                 triangles,
@@ -765,8 +764,8 @@ impl SurfaceRecord {
     }
 }
 
-fn nurbs_to_kernel(u: &Knots, v: &Knots, net: &[WeightedPoint]) -> Result<n::NurbsSurface, Error> {
-    Ok(n::NurbsSurface::from_homogeneous(
+fn nurbs_to_kernel(u: &Knots, v: &Knots, net: &[WeightedPoint]) -> Result<n::SplineSurface, Error> {
+    Ok(n::SplineSurface::from_homogeneous(
         u.to_kernel()?,
         v.to_kernel()?,
         net.iter()
@@ -969,9 +968,9 @@ impl MapRecord {
     fn from_kernel(map: &g::Map) -> Result<Self, Error> {
         Ok(match map {
             g::Map::Nurbs(m) => Self::Nurbs {
-                knots: Knots::from_kernel(m.curve().knots()),
+                knots: Knots::from_kernel(m.spline().knots()),
                 points: m
-                    .curve()
+                    .spline()
                     .homogeneous()
                     .iter()
                     .map(WeightedPoint::from_kernel)
@@ -999,7 +998,7 @@ impl MapRecord {
     }
     fn to_kernel(&self) -> Result<g::Map, Error> {
         Ok(match self {
-            Self::Nurbs { knots, points } => g::Map::nurbs(n::NurbsCurve::from_homogeneous(
+            Self::Nurbs { knots, points } => g::Map::nurbs(n::Spline::from_homogeneous(
                 knots.to_kernel()?,
                 points
                     .iter()

@@ -202,8 +202,8 @@ fn spline_trim(
     curve: SpaceCurveRef<'_>,
     from: f64,
     to: f64,
-) -> Option<golf_core::nurbs::NurbsCurve<golf_spaces::Vector3>> {
-    use golf_core::nurbs::NurbsCurve as Net;
+) -> Option<golf_core::nurbs::Spline<golf_spaces::Vector3>> {
+    use golf_core::nurbs::Spline as Net;
     use golf_spaces::Vector3;
     use golf_spaces::real;
     fn restrict<V: golf_spaces::Coords>(net: &Net<V>, from: f64, to: f64) -> Option<Net<V>> {
@@ -252,14 +252,14 @@ fn spline_trim(
         .ok()
     }
     let flat = |profile: &Curve<golf_spaces::Point2>, a, b| match profile {
-        Curve::Nurbs(n) => restrict(n.nurbs(), a, b),
+        Curve::Nurbs(n) => restrict(n.spline(), a, b),
         Curve::Circle(c) => arc(c, a, b, golf_spaces::Point2::X, golf_spaces::Point2::Y),
         _ => None,
     };
     match curve {
         SpaceCurveRef::Free(c) => {
             let net = match c.as_geometry() {
-                Curve::Nurbs(n) => restrict(n.nurbs(), from, to)?,
+                Curve::Nurbs(n) => restrict(n.spline(), from, to)?,
                 Curve::Circle(n) => arc(n, from, to, Vector3::X, Vector3::Y)?,
                 _ => return None,
             };
@@ -281,7 +281,7 @@ fn spline_trim(
             let b = pcurve.point(Umm(to)).0;
             match surface.as_geometry() {
                 Surface::Nurbs(s) => {
-                    let n = s.nurbs();
+                    let n = s.spline();
                     let (lo, hi) = n.domain();
                     let axis = (0..2).find(|&k| {
                         a[k] == b[k]
@@ -365,7 +365,7 @@ fn bilinear_gap(curves: [SpaceCurveRef<'_>; 2], ranges: [(f64, f64); 2]) -> Opti
         let Surface::Nurbs(ref surface) = *surface.as_geometry() else {
             return None;
         };
-        let net = surface.nurbs();
+        let net = surface.spline();
         if !matches!(pcurve.curve(), golf_core::geometry::Curve::Line(_))
             || net.is_rational()
             || net.counts() != (2, 2)
@@ -572,7 +572,7 @@ mod tests {
     #[test]
     fn a_rational_quarter_arc_and_a_circle_have_the_same_trim() {
         let angle = std::f64::consts::FRAC_PI_2;
-        let net = golf_core::nurbs::NurbsCurve::arc(
+        let net = golf_core::nurbs::Spline::arc(
             Vector3::ZERO,
             [Vector3::X, Vector3::Y],
             0.,
@@ -601,7 +601,7 @@ mod tests {
     #[test]
     fn the_gap_between_two_copies_of_a_spline_allows_for_rounding() {
         // A quarter arc of radius 15 about (1000, 0, 0): its largest coordinate is 1015.
-        let net = golf_core::nurbs::NurbsCurve::arc(
+        let net = golf_core::nurbs::Spline::arc(
             Vector3::X * 1000.,
             [Vector3::X * 15., Vector3::Y * 15.],
             0.,
@@ -625,7 +625,7 @@ mod tests {
         // An arc of radius 15 over 3π / 8, as a turned corner sweeps, its middle weight one unit
         // in the last place from the one its circle gives.
         let (radius, angle) = (15., 0.375 * std::f64::consts::PI);
-        let net = golf_core::nurbs::NurbsCurve::arc(
+        let net = golf_core::nurbs::Spline::arc(
             Vector3::ZERO,
             [Vector3::X * radius, Vector3::Y * radius],
             0.,
@@ -635,7 +635,7 @@ mod tests {
         .expect("an arc");
         let mut points = net.homogeneous().to_vec();
         points[1].weight = points[1].weight.next_up();
-        let net = golf_core::nurbs::NurbsCurve::from_homogeneous(net.knots().clone(), points)
+        let net = golf_core::nurbs::Spline::from_homogeneous(net.knots().clone(), points)
             .expect("positive weights");
         let run = |curve, to| crate::assemble::Run {
             curve: Arc::new(SpaceCurve::free(curve, golf_spaces::Rigid::IDENTITY)),

@@ -183,7 +183,7 @@ fn a_radius_too_large_for_the_sides_or_not_positive_and_a_spline_corner_are_refu
     let arch = regions_of(|s| {
         s.segment(p(0., 0.), p(2., 0.));
         s.add(golf_sketch::Entity::Spline(
-            golf_core::nurbs::NurbsCurve::bezier(vec![p(2., 0.), p(1., 2.), p(0., 0.)])
+            golf_core::nurbs::Spline::bezier(vec![p(2., 0.), p(1., 2.), p(0., 0.)])
                 .expect("a quadratic"),
         ));
     });

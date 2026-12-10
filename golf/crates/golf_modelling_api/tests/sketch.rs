@@ -531,7 +531,7 @@ fn a_spline_closed_by_its_chord_has_its_closed_form_area_box_and_combinations() 
     let knots = golf_core::nurbs::KnotVector::new(vec![0., 0., 1., 2., 3., 4., 4.], 1, false)
         .expect("degree one knots");
     let crossing =
-        golf_core::nurbs::NurbsCurve::new(knots, points.to_vec(), None).expect("a closed spline");
+        golf_core::nurbs::Spline::new(knots, points.to_vec(), None).expect("a closed spline");
     let error = Sketch::from_curves(&[SketchCurve::Spline(crossing)])
         .expect_err("the spline crosses itself");
     assert_eq!(error.kind, ErrorKind::InvalidArgument);

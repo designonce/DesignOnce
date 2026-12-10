@@ -15,7 +15,7 @@ use golf_core::geometry::Spiral;
 use golf_core::geometry::SweepFrame;
 use golf_core::geometry::Umm;
 use golf_core::geometry::isometry_from_axes;
-use golf_core::nurbs::NurbsCurve;
+use golf_core::nurbs::Spline;
 use golf_sketch::Profile;
 use golf_spaces::Coords;
 use golf_spaces::Isometry3;
@@ -84,7 +84,7 @@ enum Route {
         spiral: Spiral<Vector3>,
         placement: golf_spaces::Rigid<Isometry3>,
     },
-    Spline(NurbsCurve<Vector3>),
+    Spline(Spline<Vector3>),
 }
 
 impl Path {
@@ -323,11 +323,12 @@ impl Path {
         weights: Option<&[f64]>,
         knots: &[f64],
     ) -> Result<Self> {
-        let invalid = |e: golf_core::nurbs::NurbsError| ModelError::invalid("nurbs", e.to_string());
+        let invalid =
+            |e: golf_core::geometry::GeometryError| ModelError::invalid("nurbs", e.to_string());
         let knots =
             golf_core::nurbs::KnotVector::new(knots.to_vec(), degree, false).map_err(invalid)?;
-        let curve = NurbsCurve::new(knots, points.to_vec(), weights.map(<[f64]>::to_vec))
-            .map_err(invalid)?;
+        let curve =
+            Spline::new(knots, points.to_vec(), weights.map(<[f64]>::to_vec)).map_err(invalid)?;
         Ok(Self {
             route: Route::Spline(curve),
         })
@@ -384,7 +385,7 @@ impl Path {
                 let tangent = c.isometry.rotation() * c.geometry.tangent(Umm(0.));
                 if let Curve::Nurbs(nurbs) = c.as_geometry()
                     && let Some(bounds) = nurbs
-                        .nurbs()
+                        .spline()
                         .bezier_segments()
                         .first()
                         .and_then(|span| span.derivative_bounds::<2>())
@@ -1023,7 +1024,7 @@ mod tests {
     #[test]
     fn a_splines_start_direction_must_be_resolvable_on_its_first_span() {
         let direction = |x| {
-            let curve = NurbsCurve::bezier(vec![Point3::ZERO, x * Vector3::X, Vector3::X])
+            let curve = Spline::bezier(vec![Point3::ZERO, x * Vector3::X, Vector3::X])
                 .expect("quadratic spline");
             Path {
                 route: Route::Spline(curve),

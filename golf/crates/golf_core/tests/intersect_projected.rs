@@ -76,7 +76,7 @@ fn nurbs_circle(c: Point3, r: f64) -> Placed<Curve<Vector3>> {
         false,
     )
     .expect("valid knots");
-    let n = golf_core::nurbs::NurbsCurve::new(knots, points, Some(weights)).expect("a circle");
+    let n = golf_core::nurbs::Spline::new(knots, points, Some(weights)).expect("a circle");
     Placed::new(
         Curve::Nurbs(NurbsCurve::new(n).expect("a curve")),
         Rigid::IDENTITY,
@@ -301,7 +301,7 @@ impl Numbers {
         let knots =
             golf_core::nurbs::KnotVector::new(vec![0., 0., 0., 0., 0.4, 1., 1., 1., 1.], 3, false)
                 .expect("valid knots");
-        let n = golf_core::nurbs::NurbsCurve::new(knots, points, Some(weights)).expect("a curve");
+        let n = golf_core::nurbs::Spline::new(knots, points, Some(weights)).expect("a curve");
         Placed::new(
             Curve::Nurbs(NurbsCurve::new(n).expect("a curve")),
             Rigid::IDENTITY,

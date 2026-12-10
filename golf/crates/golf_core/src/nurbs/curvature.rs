@@ -15,13 +15,13 @@ use golf_spaces::Vector3;
 use golf_spaces::rounding;
 
 use crate::nurbs::BezierPatch;
-use crate::nurbs::NurbsSurface;
+use crate::nurbs::SplineSurface;
 use crate::nurbs::bernstein::Bernstein;
 use crate::nurbs::bernstein::ProductWeights;
 use crate::nurbs::stationary::clipped;
 use crate::nurbs::stationary::valid_rectangle;
 
-impl NurbsSurface {
+impl SplineSurface {
     /// A proven bound on the absolute values of the principal curvatures over the parameters from
     /// `lo` to `hi`; `None` where `lo` is not below `hi` both ways, the box is outside the domain,
     /// or `S_u × S_v` is not proven away from zero over it.
@@ -191,7 +191,7 @@ impl Scalar {
     }
 }
 
-/// The bound of [`NurbsSurface::curvature_bound`] over one Bézier patch.
+/// The bound of [`SplineSurface::curvature_bound`] over one Bézier patch.
 fn patch_curvature(patch: &BezierPatch, weights: &mut ProductWeights) -> Option<f64> {
     let shape = [patch.degrees[0] + 1, patch.degrees[1] + 1];
     let first = patch.net.first()?.weight;
@@ -288,7 +288,7 @@ mod tests {
 
     /// The biquadratic Bézier patch over `[0, 1]²` of `(x, y, x y)`, `x` and `y` affine in the
     /// parameters, from the blossom of `x y`.
-    fn patch(x: impl Fn(f64, f64) -> f64, y: impl Fn(f64, f64) -> f64) -> NurbsSurface {
+    fn patch(x: impl Fn(f64, f64) -> f64, y: impl Fn(f64, f64) -> f64) -> SplineSurface {
         let knots = KnotVector::new(vec![0., 0., 0., 1., 1., 1.], 2, false).expect("Bézier knots");
         let args = [(0., 0.), (0., 1.), (1., 1.)];
         let net = (0..3)
@@ -308,7 +308,7 @@ mod tests {
                 Point3::new(half(&x), half(&y), xy)
             })
             .collect();
-        NurbsSurface::new(knots.clone(), knots, net, None).expect("a valid patch")
+        SplineSurface::new(knots.clone(), knots, net, None).expect("a valid patch")
     }
 
     /// `x` and `y` of a parametrisation whose sides are nearly parallel: `|S_u × S_v|` is about
@@ -323,7 +323,7 @@ mod tests {
     #[test]
     fn a_skewly_parametrised_plane_has_no_curvature() {
         let (x, y) = skew();
-        let plane = NurbsSurface::new(
+        let plane = SplineSurface::new(
             KnotVector::new(vec![0., 0., 1., 1.], 1, false).expect("Bézier knots"),
             KnotVector::new(vec![0., 0., 1., 1.], 1, false).expect("Bézier knots"),
             [(0., 0.), (0., 1.), (1., 0.), (1., 1.)]

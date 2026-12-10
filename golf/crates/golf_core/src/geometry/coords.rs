@@ -58,6 +58,15 @@ impl UVmm {
     }
 }
 
+/// How far apart `a` and `b` are, the shorter way round where there is a `period`.
+pub(in crate::geometry) fn periodic_gap(a: f64, b: f64, period: Option<f64>) -> f64 {
+    let gap = (a - b).abs();
+    period.map_or(gap, |period| {
+        let gap = gap.rem_euclid(period);
+        gap.min(period - gap)
+    })
+}
+
 impl Sub for UVmm {
     type Output = Vector2;
 

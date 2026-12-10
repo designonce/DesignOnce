@@ -730,7 +730,7 @@ fn nurbs_range_box(
     lo: f64,
     hi: f64,
 ) -> (Point2, Point2) {
-    let inner = n.nurbs();
+    let inner = n.spline();
     let (dom_lo, dom_hi) = inner.domain();
     let all_controls = || around_points(inner.control_points().map(|q| isometry * q), 0.);
     let active_box = |a: f64, b: f64| -> (Point2, Point2) {
@@ -981,7 +981,7 @@ pub fn extent_along<'e>(
     let net = match surface {
         Surface::Nurbs(n) => {
             let points = n
-                .nurbs()
+                .spline()
                 .homogeneous()
                 .iter()
                 .map(|h| h.point())
@@ -1038,7 +1038,7 @@ fn leaf_extent(
     let parts = super::FaceLeafParts::of_face(surface, domain)?;
     let placed = parts
         .parts()
-        .map(|part| super::placed_leaf(part, *isometry))
+        .map(|part| part.placed(*isometry))
         .collect_vec();
     let (least, most) = placed
         .iter()
@@ -1097,7 +1097,7 @@ impl Along<'_> {
         };
         let placement = coedge.pcurve.isometry();
         let points = n
-            .nurbs()
+            .spline()
             .control_points()
             .map(|p| placement.transform_point(p))
             .collect::<Vec<_>>();
@@ -1489,7 +1489,7 @@ mod certificate_tests {
         // Open NURBS sub-range is tighter than full control box.
         let open_nurbs = crate::geometry::Curve::Nurbs(
             crate::geometry::NurbsCurve::new(
-                crate::nurbs::NurbsCurve::bezier(vec![
+                crate::nurbs::Spline::bezier(vec![
                     Point2::new(0., 0.),
                     Point2::new(1., 10.),
                     Point2::new(2., 0.),
@@ -1523,8 +1523,7 @@ mod certificate_tests {
         ];
         let closed_nurbs = crate::geometry::Curve::Nurbs(
             crate::geometry::NurbsCurve::new(
-                crate::nurbs::NurbsCurve::new(closed_knots, closed_pts, None)
-                    .expect("closed nurbs"),
+                crate::nurbs::Spline::new(closed_knots, closed_pts, None).expect("closed nurbs"),
             )
             .expect("valid closed nurbs"),
         );

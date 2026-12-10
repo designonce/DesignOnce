@@ -139,7 +139,7 @@ impl Mirror {
             | Surface::Revolution(_) => (placed.as_geometry().clone(), 1, UvMap::NegateU),
             Surface::Extrusion(_) => (placed.as_geometry().clone(), 2, UvMap::NegateV),
             Surface::Nurbs(n) => {
-                let surface = n.nurbs();
+                let surface = n.spline();
                 let net = surface
                     .homogeneous()
                     .iter()
@@ -148,13 +148,13 @@ impl Mirror {
                         weight: h.weight,
                     })
                     .collect();
-                let reflected = crate::nurbs::NurbsSurface::from_homogeneous(
+                let reflected = crate::nurbs::SplineSurface::from_homogeneous(
                     surface.u_knots().clone(),
                     surface.v_knots().clone(),
                     net,
                 )?;
                 (
-                    Surface::Nurbs(Box::new(crate::geometry::NurbsSurface::new(reflected))),
+                    Surface::Nurbs(crate::geometry::NurbsSurface::new(reflected)),
                     2,
                     UvMap::Same,
                 )
@@ -289,7 +289,7 @@ fn reflected<V: golf_spaces::Coords>(
             )?),
         },
         Curve::Nurbs(n) => {
-            let nurbs = n.nurbs();
+            let nurbs = n.spline();
             let net = nurbs
                 .homogeneous()
                 .iter()
@@ -298,7 +298,7 @@ fn reflected<V: golf_spaces::Coords>(
                     weight: h.weight,
                 })
                 .collect();
-            let reflected = crate::nurbs::NurbsCurve::from_homogeneous(nurbs.knots().clone(), net)?;
+            let reflected = crate::nurbs::Spline::from_homogeneous(nurbs.knots().clone(), net)?;
             Curve::Nurbs(NurbsCurve::new(reflected)?)
         }
         Curve::Sinusoid(s) => Curve::Sinusoid(Sinusoid::new(

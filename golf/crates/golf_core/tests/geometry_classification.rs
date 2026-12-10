@@ -31,7 +31,7 @@ const PRECISION: f64 = 1e-9;
 fn nurbs(degree: usize, knots: Vec<f64>, points: Vec<Vector3>) -> Curve<Vector3> {
     let knots = KnotVector::new(knots, degree, false).expect("the knots are clamped and ordered");
     let curve =
-        golf_core::nurbs::NurbsCurve::new(knots, points, None).expect("the points fit the knots");
+        golf_core::nurbs::Spline::new(knots, points, None).expect("the points fit the knots");
     Curve::Nurbs(NurbsCurve::new(curve).expect("the curve has a domain"))
 }
 
@@ -96,7 +96,7 @@ fn nurbs_circle(radius: f64) -> Curve<Vector3> {
         .collect();
     let knots = vec![0., 0., 0., 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1., 1., 1.];
     let knots = KnotVector::new(knots, 2, false).expect("the knots are clamped and ordered");
-    let curve = golf_core::nurbs::NurbsCurve::new(knots, points.to_vec(), Some(weights))
+    let curve = golf_core::nurbs::Spline::new(knots, points.to_vec(), Some(weights))
         .expect("the points fit the knots");
     Curve::Nurbs(NurbsCurve::new(curve).expect("the curve has a domain"))
 }
@@ -226,6 +226,31 @@ fn continuity_at_a_knot_follows_the_control_points_round_it() {
 }
 
 #[test]
+fn a_corner_of_a_closed_curve_is_the_same_corner_a_period_on() {
+    let tolerance = ContinuityTolerance {
+        distance: 1e-9,
+        angle: 1e-9,
+        curvature: 1e-9,
+    };
+    // A triangle with its corners at `u` = 0, 1 and 2, round over a period of 3.
+    let knots = KnotVector::new(vec![0., 0., 1., 2., 3., 3.], 1, true).expect("closed knots");
+    let triangle = golf_core::nurbs::Spline::new(
+        knots,
+        vec![Vector3::ZERO, Vector3::X, Vector3::Y, Vector3::ZERO],
+        None,
+    )
+    .expect("the points fit the knots");
+    let triangle = Curve::Nurbs(NurbsCurve::new(triangle).expect("the curve has a domain"));
+    for u in [1., 4.] {
+        assert_eq!(
+            triangle.continuity(Umm(u), &tolerance),
+            Some(Continuity::G0),
+            "{u}"
+        );
+    }
+}
+
+#[test]
 fn a_short_span_is_found_and_cut_out() {
     let short = Vector3::new(1. + 1e-9, 0., 0.);
     let curve = nurbs(
@@ -242,9 +267,9 @@ fn a_short_span_is_found_and_cut_out() {
         .expect("the parts join")
         .expect("the curve is longer than its short span");
     assert_eq!(runs, 1);
-    assert_eq!(without.nurbs().knots().knots(), &[0., 0., 1., 2., 2.]);
+    assert_eq!(without.spline().knots().knots(), &[0., 0., 1., 2., 2.]);
     assert_eq!(
-        without.nurbs().control_points().collect::<Vec<_>>(),
+        without.spline().control_points().collect::<Vec<_>>(),
         vec![
             Vector3::ZERO,
             Vector3::X.midpoint(short),

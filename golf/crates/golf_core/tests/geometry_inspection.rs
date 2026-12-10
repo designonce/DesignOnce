@@ -269,10 +269,10 @@ fn a_trimmed_nurbs_surface_can_keep_a_different_interior_minimum() {
         .into_iter()
         .flat_map(|(x, z)| [Point3::new(x, 0., z), Point3::new(x, 1., z)])
         .collect();
-    let nurbs = golf_core::nurbs::NurbsSurface::new(u, v, net, None)
+    let nurbs = golf_core::nurbs::SplineSurface::new(u, v, net, None)
         .expect("quartic surface net is regular");
     let surface = Placed::new(
-        Surface::Nurbs(Box::new(NurbsSurface::new(nurbs))),
+        Surface::Nurbs(NurbsSurface::new(nurbs)),
         golf_spaces::Rigid::IDENTITY,
     );
     let domain = Domain::new(vec![rectangle(
@@ -496,7 +496,7 @@ fn a_points_maximum_to_a_nurbs_curve_can_be_inside_its_range() {
     let y = |x: f64| 1. - 2. * x * x;
     let middle = (x0 + x1) / 2.;
     let control = Point3::new(middle, y(x0) - 4. * x0 * (middle - x0), 0.);
-    let nurbs = golf_core::nurbs::NurbsCurve::bezier(vec![
+    let nurbs = golf_core::nurbs::Spline::bezier(vec![
         Point3::new(x0, y(x0), 0.),
         control,
         Point3::new(x1, y(x1), 0.),
@@ -619,7 +619,7 @@ fn a_points_maximum_to_a_nurbs_dome_can_be_inside_the_face() {
         })
         .collect();
     let knots = || golf_core::nurbs::KnotVector::new(vec![0., 0., 0., 1., 1., 1.], 2, false);
-    let nurbs = golf_core::nurbs::NurbsSurface::new(
+    let nurbs = golf_core::nurbs::SplineSurface::new(
         knots().expect("quadratic clamped knots"),
         knots().expect("quadratic clamped knots"),
         net,
@@ -627,7 +627,7 @@ fn a_points_maximum_to_a_nurbs_dome_can_be_inside_the_face() {
     )
     .expect("the net is regular");
     let surface = Placed::new(
-        Surface::Nurbs(Box::new(NurbsSurface::new(nurbs))),
+        Surface::Nurbs(NurbsSurface::new(nurbs)),
         golf_spaces::Rigid::IDENTITY,
     );
     let domain = Domain::new(vec![rectangle(Point2::ZERO, Point2::ONE, false, 0)]);
@@ -668,7 +668,7 @@ fn random_curve(n: &mut Numbers) -> SpaceCurve {
         false,
     )
     .expect("clamped knots");
-    let nurbs = golf_core::nurbs::NurbsCurve::new(knots, points, Some(weights)).expect("a NURBS");
+    let nurbs = golf_core::nurbs::Spline::new(knots, points, Some(weights)).expect("a NURBS");
     SpaceCurve::free(
         Curve::Nurbs(NurbsCurve::new(nurbs).expect("a valid curve")),
         golf_spaces::Rigid::IDENTITY,
@@ -689,9 +689,9 @@ fn random_patch(n: &mut Numbers) -> Placed<Surface> {
         .collect::<Vec<_>>();
     let weights = (0..15).map(|_| n.next(0.5, 2.)).collect();
     let nurbs =
-        golf_core::nurbs::NurbsSurface::new(u, v, points, Some(weights)).expect("a valid net");
+        golf_core::nurbs::SplineSurface::new(u, v, points, Some(weights)).expect("a valid net");
     Placed::new(
-        Surface::Nurbs(Box::new(NurbsSurface::new(nurbs))),
+        Surface::Nurbs(NurbsSurface::new(nurbs)),
         golf_spaces::Rigid::IDENTITY,
     )
 }

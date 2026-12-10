@@ -79,14 +79,13 @@ pub struct Stationary<P> {
     pub kind: StationaryKind,
 }
 
-/// What a search for stationary points over a surface found, and whether it may have missed some.
+/// What a search found, and whether it may have missed some.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Searched<T> {
     /// What the search found.
     pub found: T,
-    /// Whether the parts of a NURBS patch were crowded, as
-    /// [`StationaryBoxes::crowded`](crate::nurbs::StationaryBoxes::crowded) says: isolated points
-    /// there may be missing.
+    /// Whether the search may have missed isolated results: it stopped before testing every part
+    /// of a NURBS patch, or left parts unsearched.
     pub crowded: bool,
 }
 

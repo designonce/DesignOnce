@@ -144,7 +144,7 @@ mod tests {
     #[test]
     fn face_queries_near_the_centre_of_a_nurbs_arc_give_the_ordinary_projection() {
         const TOLERANCE: f64 = 1e-12;
-        let arc = crate::nurbs::NurbsCurve::new(
+        let arc = crate::nurbs::Spline::new(
             crate::nurbs::KnotVector::bezier(2).expect("quadratic knots"),
             vec![
                 golf_spaces::Point2::X,
@@ -198,7 +198,7 @@ mod tests {
     #[test]
     fn a_face_returns_the_foot_on_a_nurbs_sheet_for_near_and_far_points() {
         let basis = crate::nurbs::KnotVector::bezier(1).expect("linear basis");
-        let patch = crate::nurbs::NurbsSurface::new(
+        let patch = crate::nurbs::SplineSurface::new(
             basis.clone(),
             basis,
             vec![
@@ -210,9 +210,7 @@ mod tests {
             None,
         )
         .expect("bilinear sheet");
-        let face = unbounded(Surface::Nurbs(Box::new(
-            crate::geometry::NurbsSurface::new(patch),
-        )));
+        let face = unbounded(Surface::Nurbs(crate::geometry::NurbsSurface::new(patch)));
         let foot = Point3::new(0.25, 0.5, 0.);
         for height in [1e-9, 10.] {
             let query = foot + Vector3::Z * height;

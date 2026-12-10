@@ -106,7 +106,7 @@ impl Surface {
             Surface::Nurbs(n) => {
                 // On a periodic axis the box is taken into the base period, in two parts where it
                 // crosses the end, so that the patches past the end are the ones at the start.
-                let (min, _) = n.nurbs().domain();
+                let (min, _) = n.spline().domain();
                 let periods = n.periods();
                 let ranges = |axis: usize, lo: f64, hi: f64| match periods[axis] {
                     Some(period) => wrapped(lo, hi, min[axis], period),
@@ -174,7 +174,7 @@ impl Surface {
                 (near * far > 0.).then(|| 1. / (near.abs().min(far.abs()) * real::hypot(1., tan)))
             }
             Surface::Nurbs(n) => {
-                let (min, _) = n.nurbs().domain();
+                let (min, _) = n.spline().domain();
                 let periods = n.periods();
                 let ranges = |axis: usize, lo: f64, hi: f64| match periods[axis] {
                     Some(period) => wrapped(lo, hi, min[axis], period),
@@ -184,7 +184,7 @@ impl Surface {
                 us.iter()
                     .flat_map(|u| vs.iter().map(move |v| (u, v)))
                     .map(|(u, v)| {
-                        n.nurbs()
+                        n.spline()
                             .curvature_bound(Point2::new(u.0, v.0), Point2::new(u.1, v.1))
                     })
                     .try_fold(0., |most: f64, bound| Some(most.max(bound?)))

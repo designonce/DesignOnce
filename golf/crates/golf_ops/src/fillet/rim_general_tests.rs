@@ -116,7 +116,7 @@ fn edge_gaps(part: &Part) -> Vec<(f64, f64)> {
 /// is from 5/√2 to 10, its rim one closed edge.
 fn cut_extrusion() -> Part {
     let corners = [(5., 5.), (-5., 5.), (-5., -5.), (5., -5.)];
-    let nurbs = golf_core::nurbs::NurbsCurve::new(
+    let nurbs = golf_core::nurbs::Spline::new(
         golf_core::nurbs::KnotVector::new((-2..=6).map(f64::from).collect(), 2, true)
             .expect("periodic quadratic knots"),
         (0..6)

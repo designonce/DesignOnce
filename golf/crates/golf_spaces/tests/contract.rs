@@ -285,6 +285,23 @@ fn a_gauss_legendre_rule_integrates_polynomials_up_to_twice_its_degree_less_one(
 }
 
 #[test]
+fn a_doubling_rule_is_the_rule_of_eight_times_a_power_of_two_nodes() {
+    use core::num::NonZeroUsize;
+
+    use golf_spaces::quadrature::GaussLegendre;
+    use golf_spaces::quadrature::doubling_rule;
+    for k in 0..8 {
+        let degree = NonZeroUsize::new(8 << k).expect("8 << k is not zero");
+        assert_eq!(doubling_rule(k), Some(&GaussLegendre::new(degree)), "{k}");
+        assert!(core::ptr::eq(
+            doubling_rule(k).expect("built"),
+            doubling_rule(k).expect("built")
+        ));
+    }
+    assert_eq!(doubling_rule(8), None);
+}
+
+#[test]
 fn rigid_placements_require_finite_translation_and_a_unit_rotation() {
     use golf_spaces::Isometry3;
     use golf_spaces::is_rigid;

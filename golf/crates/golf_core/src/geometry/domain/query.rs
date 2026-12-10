@@ -774,7 +774,7 @@ mod tests {
 
     #[test]
     fn a_nurbs_arch_is_crossed_twice_and_touched_at_its_top() {
-        let arch = crate::nurbs::NurbsCurve::bezier(vec![
+        let arch = crate::nurbs::Spline::bezier(vec![
             Point2::new(-1., 0.),
             Point2::new(0., 2.),
             Point2::new(1., 0.),
@@ -811,7 +811,7 @@ mod tests {
 
     #[test]
     fn an_interior_point_is_inside_the_nurbs_arch_whose_ends_are_level() {
-        let arch = crate::nurbs::NurbsCurve::bezier(vec![
+        let arch = crate::nurbs::Spline::bezier(vec![
             Point2::new(-1., 0.),
             Point2::new(0., 2.),
             Point2::new(1., 0.),
@@ -987,7 +987,7 @@ mod tests {
         /// How far an integrated length may be from its closed form, by the rule's error.
         const INTEGRATED_LENGTH: f64 = 1e-12;
         // The parabola v = u² from u = -1 to 1, as a quadratic Bézier curve.
-        let parabola = crate::nurbs::NurbsCurve::bezier(vec![
+        let parabola = crate::nurbs::Spline::bezier(vec![
             Point2::new(-1., 1.),
             Point2::new(0., -1.),
             Point2::new(1., 1.),
@@ -1324,7 +1324,7 @@ mod tests {
 
     #[test]
     fn a_point_s_placement_against_a_nurbs_arch_is_its_distance_to_the_arch_itself() {
-        let arch = crate::nurbs::NurbsCurve::bezier(vec![
+        let arch = crate::nurbs::Spline::bezier(vec![
             Point2::new(-1., 0.),
             Point2::new(0., 2.),
             Point2::new(1., 0.),
@@ -1356,7 +1356,7 @@ mod tests {
             crate::geometry::Line::between(&Point2::new(0., 0.), &Point2::new(4., 4e-16))
                 .expect("the ends are apart");
         let map =
-            crate::nurbs::NurbsCurve::bezier([0., 3., 4.].map(golf_spaces::Vector1::new).to_vec())
+            crate::nurbs::Spline::bezier([0., 3., 4.].map(golf_spaces::Vector1::new).to_vec())
                 .expect("a quadratic");
         let bottom = Pcurve::new(
             Curve::Mapped(

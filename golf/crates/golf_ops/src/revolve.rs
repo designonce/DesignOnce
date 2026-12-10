@@ -941,7 +941,7 @@ mod tests {
         let quad_knots = golf_core::nurbs::KnotVector::new(vec![0., 0., 0., 1., 1., 1.], 2, false)
             .expect("knots");
         let tangent_nurbs = golf_core::geometry::NurbsCurve::new(
-            golf_core::nurbs::NurbsCurve::new(
+            golf_core::nurbs::Spline::new(
                 quad_knots.clone(),
                 vec![
                     Point2::new(1., 0.),
@@ -968,7 +968,7 @@ mod tests {
             golf_core::nurbs::KnotVector::new(vec![0., 0., 0.25, 0.5, 1., 1.], 1, false)
                 .expect("knots");
         let dip_nurbs = golf_core::geometry::NurbsCurve::new(
-            golf_core::nurbs::NurbsCurve::new(
+            golf_core::nurbs::Spline::new(
                 dip_knots,
                 vec![
                     Point2::new(1., 0.),
@@ -994,7 +994,7 @@ mod tests {
             golf_core::nurbs::KnotVector::new(vec![0., 0., 0.25, 0.5, 1., 1.], 1, false)
                 .expect("knots");
         let off_nurbs = golf_core::geometry::NurbsCurve::new(
-            golf_core::nurbs::NurbsCurve::new(
+            golf_core::nurbs::Spline::new(
                 off_knots,
                 vec![
                     Point2::new(0., 0.),

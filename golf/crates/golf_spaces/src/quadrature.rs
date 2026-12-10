@@ -7,8 +7,21 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 mod bogaert;
 
 use core::num::NonZeroUsize;
+use std::sync::OnceLock;
 
 use bogaert::NodeWeightPair;
+
+/// How many rules [`doubling_rule`] gives.
+const DOUBLINGS: usize = 8;
+
+/// The rule of degree `8 << k` for `k` below 8, so of 8 to 1024 nodes, built the first time it is
+/// asked for and shared after; `None` from `k = 8`.
+pub fn doubling_rule(k: usize) -> Option<&'static GaussLegendre> {
+    static RULES: [OnceLock<GaussLegendre>; DOUBLINGS] = [const { OnceLock::new() }; DOUBLINGS];
+    let rule = RULES.get(k)?;
+    let degree = NonZeroUsize::new(8 << k)?;
+    Some(rule.get_or_init(|| GaussLegendre::new(degree)))
+}
 
 /// The rule of a given degree: it integrates polynomials of degree `2 * degree - 1` exactly.
 #[derive(Clone, Debug, PartialEq)]

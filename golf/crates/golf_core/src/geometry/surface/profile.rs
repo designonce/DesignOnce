@@ -56,7 +56,7 @@ impl ProfileBounds {
                 )
             }
             Curve::Nurbs(n) => {
-                let [speed, second] = n.nurbs().bezier_segments().iter().try_fold(
+                let [speed, second] = n.spline().bezier_segments().iter().try_fold(
                     [0f64; 2],
                     |[speed, second], span| {
                         let [_, first, bend] = span
@@ -69,7 +69,7 @@ impl ProfileBounds {
                     speed,
                     second,
                     Slowest::Searched {
-                        allowance: speed_allowance(n.nurbs(), speed),
+                        allowance: speed_allowance(n.spline(), speed),
                     },
                 )
             }
@@ -121,7 +121,7 @@ impl ProfileBounds {
 }
 
 /// The rounding in a speed of `curve` computed from its derivative, where `speed` bounds its speed.
-fn speed_allowance(curve: &crate::nurbs::NurbsCurve<Vector2>, speed: f64) -> f64 {
+fn speed_allowance(curve: &crate::nurbs::Spline<Vector2>, speed: f64) -> f64 {
     let knots = curve.knots();
     let width = knots
         .spans()
@@ -170,7 +170,7 @@ mod tests {
             .expect("a circle has an analytic frame"),
         );
         let sweep = |length| {
-            let line = crate::nurbs::NurbsCurve::bezier(vec![
+            let line = crate::nurbs::Spline::bezier(vec![
                 Point2::new(OFFSET, 0.),
                 Point2::new(OFFSET + length, 0.),
             ])

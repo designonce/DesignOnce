@@ -38,7 +38,7 @@ mod affine_tests {
             crate::nurbs::KnotVector::new(vec![0., 0., 4., 4.], 1, false).expect("one linear span");
         crate::geometry::Curve::Nurbs(
             crate::geometry::NurbsCurve::new(
-                crate::nurbs::NurbsCurve::new(
+                crate::nurbs::Spline::new(
                     knots,
                     vec![Point3::new(2., -1., 0.5), Point3::new(6., 3., 0.5)],
                     weights,
@@ -108,7 +108,7 @@ mod affine_tests {
             crate::nurbs::KnotVector::new(vec![0., 0., 4., 4.], 1, false).expect("one linear span");
         let curve = crate::geometry::Curve::Nurbs(
             crate::geometry::NurbsCurve::new(
-                crate::nurbs::NurbsCurve::new(
+                crate::nurbs::Spline::new(
                     knots,
                     vec![Vector2::new(2., -1.), Vector2::new(6., 3.)],
                     None,
@@ -162,7 +162,7 @@ pub(super) fn nearest_candidates<V: Coords>(
     let origin = curve.origin();
     let (local_lo, local_hi) = (lo - origin, hi - origin);
     if let Some((crate::geometry::Curve::Nurbs(nurbs), placement)) = curve.curve() {
-        let nurbs = nurbs.nurbs();
+        let nurbs = nurbs.spline();
         let (from, to) = nurbs.domain();
         if nurbs.degree() == 1
             && !nurbs.knots().is_closed()

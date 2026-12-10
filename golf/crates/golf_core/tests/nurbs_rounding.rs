@@ -5,8 +5,8 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 //! results that are exact in binary or computed another way.
 
 use golf_core::nurbs::KnotVector;
-use golf_core::nurbs::NurbsCurve;
-use golf_core::nurbs::NurbsSurface;
+use golf_core::nurbs::Spline;
+use golf_core::nurbs::SplineSurface;
 use golf_spaces::Isometry3;
 use golf_spaces::Point2;
 use golf_spaces::Point3;
@@ -19,8 +19,8 @@ const FAR: f64 = 1_073_741_824.;
 /// Parameters whose points on the curves below are exact in binary.
 const DYADIC: [f64; 4] = [0., 0.25, 0.5, 0.75];
 
-fn line(from: Point3, to: Point3) -> NurbsCurve {
-    NurbsCurve::new(
+fn line(from: Point3, to: Point3) -> Spline {
+    Spline::new(
         KnotVector::bezier(1).expect("degree one"),
         vec![from, to],
         None,
@@ -58,7 +58,7 @@ fn scaling_the_knots_by_a_hundred_divides_the_derivative_bound_by_a_hundred() {
             false,
         )
         .expect("clamped knots");
-        let curve = NurbsCurve::new(knots, points.clone(), None).expect("a cubic");
+        let curve = Spline::new(knots, points.clone(), None).expect("a cubic");
         let [segment] = curve.bezier_segments().try_into().expect("one span");
         let [_, first] = segment
             .derivative_bounds::<2>()
@@ -84,7 +84,7 @@ fn scaling_u_and_v_apart_scales_each_derivative_bound_alone() {
             )
             .expect("clamped knots")
         };
-        let surface = NurbsSurface::new(knots(su), knots(sv), net.clone(), None)
+        let surface = SplineSurface::new(knots(su), knots(sv), net.clone(), None)
             .expect("a biquadratic patch");
         let [patch] = surface.second_bounds().try_into().expect("one patch");
         [patch.uu, patch.uv, patch.vv]
@@ -106,7 +106,7 @@ fn a_rational_curve_with_a_large_weight_ratio_is_within_the_rounding_of_its_poin
         Point3::new(1., 1., 0.),
         Point3::new(2., 0., 0.),
     ];
-    let curve = NurbsCurve::new(
+    let curve = Spline::new(
         KnotVector::bezier(2).expect("degree two"),
         points.iter().map(|&p| p + shift).collect(),
         Some(vec![1., weight, 1.]),
@@ -123,7 +123,7 @@ fn a_rational_curve_with_a_large_weight_ratio_is_within_the_rounding_of_its_poin
 fn a_patch_far_from_its_frame_moved_back_needs_the_size_of_its_local_coordinates() {
     let far = 2_f64.powi(40);
     let corner = Vector3::new(far, far, 0.);
-    let surface = NurbsSurface::new(
+    let surface = SplineSurface::new(
         KnotVector::bezier(1).expect("degree one"),
         KnotVector::bezier(1).expect("degree one"),
         [(0., 0.), (0., 1.), (1., 0.), (1., 1.)]

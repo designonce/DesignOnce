@@ -585,7 +585,7 @@ pub fn linear_pcurve((ta, tb): (f64, f64), a: Point2, b: Point2) -> Result<Pcurv
         true => Curve::Line(line),
         false => {
             let knots = golf_core::nurbs::KnotVector::new(vec![0., 0., end, end], 1, false)?;
-            let map = golf_core::nurbs::NurbsCurve::new(
+            let map = golf_core::nurbs::Spline::new(
                 knots,
                 vec![Vector1::new(0.), Vector1::new(rate * end)],
                 None,
@@ -611,6 +611,14 @@ pub struct LoftFace {
 /// The spline through sections at increasing `v`: none for two sections, and for more, of degree
 /// up to three, with knots that average the sections' parameters so that the spline through them
 /// is unique.
+///
+/// # Errors
+///
+/// - [`SurfacingError::Invalid`] where no such spline is unique, as for three or more sections at
+///   one `v`.
+/// - [`SurfacingError::Geometry`] with [`GeometryError::KnotNotFinite`],
+///   [`GeometryError::KnotsDecrease`] or [`GeometryError::KnotOutOfRange`] for knots, averaged
+///   from `v`, that are not finite or do not increase.
 pub fn loft_spline(v: &[f64]) -> Result<Option<LoftSpline>, SurfacingError> {
     let n = v.len();
     if n < 3 {
@@ -622,20 +630,20 @@ pub fn loft_spline(v: &[f64]) -> Result<Option<LoftSpline>, SurfacingError> {
         knots.push(v[j..j + degree].iter().sum::<f64>() / degree as f64);
     }
     knots.extend(std::iter::repeat_n(v[n - 1], degree + 1));
+    let knots =
+        golf_core::nurbs::KnotVector::new(knots, degree, false).map_err(|error| match error {
+            GeometryError::EmptyDomain => SurfacingError::Invalid(InvalidInput::SectionsAtSameV),
+            other => SurfacingError::Geometry(other),
+        })?;
     let rows = v
         .iter()
-        .map(|&at| golf_core::geometry::loft_basis(&knots, degree, n, at).map(|(values, _)| values))
-        .collect::<Option<Vec<_>>>()
-        .ok_or(SurfacingError::Invalid(InvalidInput::LoftKnots))?;
+        .map(|&at| knots.basis_values(at))
+        .collect::<Vec<_>>();
     let matrix = DMatrix::from_fn(n, n, |j, k| rows[j][k]);
     let inverse = matrix
         .try_inverse()
         .ok_or(SurfacingError::Invalid(InvalidInput::SectionsAtSameV))?;
-    Ok(Some(LoftSpline {
-        knots,
-        degree,
-        inverse,
-    }))
+    Ok(Some(LoftSpline { knots, inverse }))
 }
 
 /// The face through `pieces`, piece `k` of every section, at `v`. Its `u` runs along the first
@@ -832,10 +840,10 @@ fn off_plane(c: &LoftSection, o: Point3, n: Vector3, tolerance: f64) -> PlaneChe
             check_bound(linear_max + amplitude(lo).max(amplitude(hi)))
         }
         Curve::Nurbs(nurbs) => {
-            let (dom_lo, dom_hi) = nurbs.nurbs().domain();
+            let (dom_lo, dom_hi) = nurbs.spline().domain();
             if nurbs.period().is_some() || (lo >= dom_lo && hi <= dom_hi) {
                 let cp_max = nurbs
-                    .nurbs()
+                    .spline()
                     .control_points()
                     .map(|cp| from(c.isometry * cp))
                     .fold(0., f64::max);
@@ -1020,7 +1028,7 @@ mod tests {
         ];
         points.extend((1..=per).map(|k| Point3::new(k as f64 / per as f64, 0., 0.)));
         let bumpy = golf_core::geometry::NurbsCurve::new(
-            golf_core::nurbs::NurbsCurve::new(
+            golf_core::nurbs::Spline::new(
                 golf_core::nurbs::KnotVector::new(knots, 1, false).expect("knots rise"),
                 points,
                 None,
@@ -1077,7 +1085,7 @@ mod tests {
     #[test]
     fn a_section_starts_at_the_foot_of_near_and_far_points() {
         let curve = golf_core::geometry::NurbsCurve::new(
-            golf_core::nurbs::NurbsCurve::bezier(vec![Point3::ZERO, Point3::X])
+            golf_core::nurbs::Spline::bezier(vec![Point3::ZERO, Point3::X])
                 .expect("the endpoints differ"),
         )
         .expect("the parameter starts at zero");
@@ -1294,7 +1302,7 @@ mod tests {
             pts.push(Point3::new(k as f64 / 16., 0., 0.));
         }
         let bumpy = golf_core::geometry::NurbsCurve::new(
-            golf_core::nurbs::NurbsCurve::new(
+            golf_core::nurbs::Spline::new(
                 golf_core::nurbs::KnotVector::new(knots, 1, false).expect("knots"),
                 pts,
                 None,
@@ -1317,7 +1325,7 @@ mod tests {
         // rejection on the NURBS must not be erased by the grid fallback on the mapped partner.
         let map_knots =
             golf_core::nurbs::KnotVector::new(vec![0., 0., 1., 1.], 1, false).expect("knots");
-        let map_curve = golf_core::nurbs::NurbsCurve::new(
+        let map_curve = golf_core::nurbs::Spline::new(
             map_knots,
             vec![Vector1::new(0.), Vector1::new(1.)],
             None,
@@ -1345,7 +1353,7 @@ mod tests {
         let make_far_nurbs = |dz: f64| LoftSection {
             curve: Curve::Nurbs(
                 golf_core::geometry::NurbsCurve::new(
-                    golf_core::nurbs::NurbsCurve::bezier(vec![
+                    golf_core::nurbs::Spline::bezier(vec![
                         Point3::new(0., 0., 0.),
                         Point3::new(0.5, 0., dz),
                         Point3::new(1., 0., 0.),
@@ -1388,7 +1396,7 @@ mod tests {
             golf_core::nurbs::KnotVector::new(vec![-1., 0., 1., 2., 3., 4., 5., 6.], 2, true)
                 .expect("closed knots");
         let closed_nurbs = golf_core::geometry::NurbsCurve::new(
-            golf_core::nurbs::NurbsCurve::new(
+            golf_core::nurbs::Spline::new(
                 closed_knots,
                 vec![
                     Point3::new(2., 0., 0.),

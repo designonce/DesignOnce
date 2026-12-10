@@ -6,7 +6,6 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 //! normals point, and a BVH of boxes that hold them, in the surface's own frame.
 
 use core::f64::consts::FRAC_PI_2;
-use core::f64::consts::FRAC_PI_4;
 use core::f64::consts::PI;
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -14,9 +13,11 @@ use std::collections::HashMap;
 use golf_bvh::Aabb;
 use golf_bvh::Bvh;
 use golf_spaces::Coords;
+use golf_spaces::Isometry3;
 use golf_spaces::Matrix2;
 use golf_spaces::Point2;
 use golf_spaces::Point3;
+use golf_spaces::Rigid;
 use golf_spaces::Vector3;
 use golf_spaces::along_segment;
 use golf_spaces::real;
@@ -24,8 +25,7 @@ use golf_spaces::rounding;
 use itertools::Itertools;
 
 use crate::nurbs::Homogeneous;
-use crate::nurbs::NurbsSurface;
-use crate::nurbs::bezier::quarters;
+use crate::nurbs::SplineSurface;
 use crate::nurbs::bezier::split_net;
 use crate::nurbs::chords::cone_unit;
 
@@ -73,12 +73,6 @@ impl QuadLimits {
 /// How far past one a leaf's unevenness may be by rounding and the leaf still meet its limits, as
 /// where it is cut into parts that each turn through the limit.
 const LIMIT_ROUNDING: f64 = 1e-12;
-
-/// The limits a NURBS surface's own leaves are cut to.
-pub const NURBS_SURFACE_LIMITS: QuadLimits = QuadLimits {
-    turn: FRAC_PI_4,
-    sag: 0.4,
-};
 
 /// The most times a leaf is halved to meet its limits.
 const MOST_HALVINGS: usize = 8;
@@ -214,6 +208,18 @@ impl QuadLeaf {
         (lo - self.bounds.sag, hi + self.bounds.sag)
     }
 
+    /// The leaf moved by `isometry`: its corners and heading, as its sag and spread do not change.
+    pub(crate) fn placed(&self, isometry: Rigid<Isometry3>) -> QuadLeaf {
+        QuadLeaf {
+            corners: self.corners.map(|c| isometry * c),
+            bounds: QuadBounds {
+                heading: isometry.rotation() * self.bounds.heading,
+                ..self.bounds
+            },
+            ..*self
+        }
+    }
+
     /// The bilinear patch through the corners at `(s, t)` across the leaf.
     #[inline]
     pub fn at(&self, st: Point2) -> Point3 {
@@ -342,7 +348,7 @@ pub struct SurfaceBounds {
 
 /// What a hierarchy's leaves keep beyond their corners and bounds, for parts of them.
 #[derive(Clone, Debug, Default)]
-pub enum LeafData {
+pub(crate) enum LeafData {
     /// Nothing: the surface's own geometry gives the rest.
     #[default]
     None,
@@ -385,7 +391,11 @@ pub struct SurfaceHierarchy {
 impl SurfaceHierarchy {
     /// The hierarchy of `leaves`, each with a box that holds it, and what they keep, one entry per
     /// leaf in the same order.
-    pub fn new(leaves: Vec<(QuadLeaf, Aabb<Vector3>)>, proven: bool, kept: LeafData) -> Self {
+    pub(crate) fn new(
+        leaves: Vec<(QuadLeaf, Aabb<Vector3>)>,
+        proven: bool,
+        kept: LeafData,
+    ) -> Self {
         let mut samples = Vec::new();
         let mut index = HashMap::new();
         let mut sample = |p: Point3| {
@@ -436,7 +446,7 @@ impl SurfaceHierarchy {
     }
 
     /// The hierarchy of `leaves`, each held by its [`QuadLeaf::aabb`].
-    pub fn boxed(leaves: Vec<QuadLeaf>, proven: bool, kept: LeafData) -> Self {
+    pub(crate) fn boxed(leaves: Vec<QuadLeaf>, proven: bool, kept: LeafData) -> Self {
         let leaves = leaves
             .into_iter()
             .map(|leaf| {
@@ -504,7 +514,7 @@ impl SurfaceHierarchy {
 
     /// Leaf `k` with its Bézier net, where the leaves keep their nets.
     #[inline]
-    pub fn net(&self, k: usize) -> Option<LeafNet> {
+    pub(crate) fn net(&self, k: usize) -> Option<LeafNet> {
         match &self.kept {
             LeafData::Nets { shape, points } => {
                 let n = shape[0] * shape[1];
@@ -578,7 +588,7 @@ impl SurfaceHierarchy {
 
 /// A leaf of a NURBS surface, or a part of one, with its Bézier net.
 #[derive(Clone, Debug)]
-pub struct LeafNet {
+pub(crate) struct LeafNet {
     /// The leaf, or the part of it, the net covers.
     pub leaf: QuadLeaf,
     /// u-major, `shape[0]` by `shape[1]`.
@@ -597,7 +607,7 @@ impl LeafNet {
     }
 
     /// True when the homogeneous squared-distance polynomial at `radius` has a positive definite
-    /// Hessian throughout this part.
+    /// Hessian throughout this part. `false` where that cannot be shown.
     pub fn distance_strictly_convex(&self, p: &Point3, radius: f64) -> bool {
         /// Largest control net examined by the optional convexity certificate.
         const MAX_CONVEX_NET_POINTS: usize = 16;
@@ -607,6 +617,7 @@ impl LeafNet {
 
     /// Whether every point of the part is further than `radius` from `p` along the unit
     /// `direction`, as every control point is to rounding: the part lies in its net's hull.
+    /// `false` where that cannot be shown.
     pub fn beyond(&self, p: &Point3, direction: Vector3, radius: f64) -> bool {
         crate::nurbs::outside::beyond(&self.net, p, direction, radius)
     }
@@ -645,37 +656,6 @@ impl LeafNet {
         })
     }
 
-    /// The part cut in half both ways: low u and low v, low u and high v, high u and low v, then
-    /// high u and high v. Each has its corners and sag from its own net, and the part's normals.
-    pub fn quarters(&self) -> [Self; 4] {
-        let rectangles = quartered(self.leaf.lo, self.leaf.hi);
-        let nets = quarters(&self.net, self.shape);
-        let quarter = |net: Vec<Homogeneous<Vector3>>, (lo, hi): (Point2, Point2)| {
-            let corners = net_corners(&net, self.shape);
-            Self {
-                leaf: QuadLeaf {
-                    lo,
-                    hi,
-                    corners,
-                    bounds: QuadBounds {
-                        sag: net_sag(&net, self.shape, &corners),
-                        ..self.leaf.bounds
-                    },
-                },
-                net,
-                shape: self.shape,
-            }
-        };
-        let [a, b, c, d] = nets;
-        let [ra, rb, rc, rd] = rectangles;
-        [
-            quarter(a, ra),
-            quarter(b, rb),
-            quarter(c, rc),
-            quarter(d, rd),
-        ]
-    }
-
     /// The part from `lo` to `hi`, inside the leaf's rectangle, with its corners and sag from its
     /// own net, split from the leaf's, and the leaf's normals.
     pub fn part(&self, lo: Point2, hi: Point2) -> QuadLeaf {
@@ -711,7 +691,7 @@ impl LeafNet {
     }
 }
 
-impl NurbsSurface {
+impl SplineSurface {
     /// The surface's hierarchy: its Bézier patches cut into leaves that meet `limits`, each keeping
     /// its net and with bounds proven from it.
     pub fn quad_hierarchy(&self, limits: &QuadLimits) -> SurfaceHierarchy {
@@ -932,7 +912,7 @@ fn pairs(count: usize, neighbours: bool) -> impl Iterator<Item = (usize, usize)>
 /// The unit direction that `directions`, unit or not, are about, and the most angle any makes with
 /// it; `None` where that is a right angle or more, or there is no direction. Zero vectors add
 /// nothing.
-pub fn cone(directions: impl Iterator<Item = Vector3>) -> Option<(Vector3, f64)> {
+pub(crate) fn cone(directions: impl Iterator<Item = Vector3>) -> Option<(Vector3, f64)> {
     let units = directions
         .filter(|d| *d != Vector3::ZERO)
         .map(cone_unit)
@@ -1021,10 +1001,18 @@ const FLAT_TRIANGLE: f64 = 1e-12;
 
 #[cfg(test)]
 mod tests {
+    use core::f64::consts::FRAC_PI_4;
+
     use golf_spaces::Vector2;
 
     use super::*;
     use crate::nurbs::KnotVector;
+
+    /// The limits the leaves are cut to in these tests.
+    const TEST_LIMITS: QuadLimits = QuadLimits {
+        turn: FRAC_PI_4,
+        sag: 0.4,
+    };
 
     #[test]
     fn a_part_is_beyond_a_distance_along_a_direction_only_where_its_net_is() {
@@ -1045,7 +1033,7 @@ mod tests {
     }
 
     /// A rational bicubic-by-quadratic surface with three spans each way and a wavy net.
-    fn wavy() -> NurbsSurface {
+    fn wavy() -> SplineSurface {
         let points = (0..6)
             .flat_map(|i| {
                 (0..5).map(move |j| {
@@ -1057,7 +1045,7 @@ mod tests {
         let weights = (0..6)
             .flat_map(|i| (0..5).map(move |j| 1. + 0.3 * ((i + j) % 3) as f64))
             .collect();
-        NurbsSurface::new(
+        SplineSurface::new(
             KnotVector::new(vec![0., 0., 0., 0., 1., 2., 3., 3., 3., 3.], 3, false).expect("valid"),
             KnotVector::new(vec![0., 0., 0., 1., 2., 3., 3., 3.], 2, false).expect("valid"),
             points,
@@ -1067,7 +1055,7 @@ mod tests {
     }
 
     /// Points at a 13 by 13 grid over the rectangle from `lo` to `hi`, sides included.
-    fn grid(surface: &NurbsSurface, lo: Point2, hi: Point2) -> Vec<Point3> {
+    fn grid(surface: &SplineSurface, lo: Point2, hi: Point2) -> Vec<Point3> {
         (0..=12)
             .cartesian_product(0..=12)
             .map(|(i, j)| lo + (hi - lo) * Vector2::new(i as f64 / 12., j as f64 / 12.))
@@ -1079,11 +1067,11 @@ mod tests {
     fn a_nurbs_surface_is_cut_until_each_leaf_meets_the_limits() {
         /// Leaves of the wavy surface's nine patches cut to the limits.
         const LEAVES: usize = 20;
-        let hierarchy = wavy().quad_hierarchy(&NURBS_SURFACE_LIMITS);
+        let hierarchy = wavy().quad_hierarchy(&TEST_LIMITS);
         assert_eq!(hierarchy.len(), LEAVES, "Expected {LEAVES} leaves");
         let uneven = (0..hierarchy.len())
             .map(|k| hierarchy.leaf(k))
-            .filter(|leaf| !NURBS_SURFACE_LIMITS.met_by(leaf))
+            .filter(|leaf| !TEST_LIMITS.met_by(leaf))
             .collect::<Vec<_>>();
         assert_eq!(uneven, Vec::new());
     }
@@ -1093,7 +1081,7 @@ mod tests {
         /// How far outside its box a point on a box's side may be found, by rounding.
         const ON_SIDE: f64 = 1e-9;
         let surface = wavy();
-        let hierarchy = surface.quad_hierarchy(&NURBS_SURFACE_LIMITS);
+        let hierarchy = surface.quad_hierarchy(&TEST_LIMITS);
         let outside = (0..hierarchy.len())
             .flat_map(|k| {
                 let leaf = hierarchy.leaf(k);
@@ -1106,14 +1094,14 @@ mod tests {
         assert_eq!(outside, 0);
     }
 
-    /// No point of a leaf, or of a quarter of one split from its net, is nearer a point than its
+    /// No point of a leaf, or of a half of one split from its net, is nearer a point than its
     /// bound says.
     #[test]
-    fn a_leaf_and_its_quarters_are_no_nearer_than_their_bounds() {
+    fn a_leaf_and_its_halves_are_no_nearer_than_their_bounds() {
         /// How far a bound may be above the nearest of the points sampled from it, by rounding.
         const ROUNDING: f64 = 1e-12;
         let surface = wavy();
-        let hierarchy = surface.quad_hierarchy(&NURBS_SURFACE_LIMITS);
+        let hierarchy = surface.quad_hierarchy(&TEST_LIMITS);
         let points = (0..6)
             .flat_map(|i| (0..4).flat_map(move |j| (0..4).map(move |k| (i, j, k))))
             .map(|(i, j, k)| {
@@ -1127,8 +1115,8 @@ mod tests {
         let above = (0..hierarchy.len())
             .flat_map(|k| {
                 let net = hierarchy.net(k).expect("a NURBS leaf keeps its net");
-                let quarters = net.quarters().map(|quarter| quarter.leaf);
-                std::iter::once(net.leaf).chain(quarters)
+                let halves = net.bisected().map(|half| half.leaf);
+                std::iter::once(net.leaf).chain(halves)
             })
             .flat_map(|leaf| {
                 let samples = grid(&surface, leaf.lo, leaf.hi);
@@ -1152,7 +1140,7 @@ mod tests {
         /// How far a corner split from a net may be from the surface's point, by rounding.
         const ROUNDING: f64 = 1e-12;
         let surface = wavy();
-        let hierarchy = surface.quad_hierarchy(&NURBS_SURFACE_LIMITS);
+        let hierarchy = surface.quad_hierarchy(&TEST_LIMITS);
         let net = hierarchy.net(0).expect("a NURBS leaf keeps its net");
         let (lo, hi) = (net.leaf.lo, net.leaf.hi);
         let (a, b) = (

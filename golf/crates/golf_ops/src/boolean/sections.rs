@@ -2911,7 +2911,7 @@ mod tests {
         // A prism whose bottom has a side from (10, 2) to (4, 2), along the face y = 2 of a box,
         // that then curves away from it to (0, 4).
         let p = golf_spaces::Point2::new;
-        let bend = golf_core::nurbs::NurbsCurve::new(
+        let bend = golf_core::nurbs::Spline::new(
             golf_core::nurbs::KnotVector::new(vec![0., 0., 0., 1., 2., 2., 2.], 2, false)
                 .expect("valid knots"),
             vec![p(10., 2.), p(6., 2.), p(2., 2.), p(0., 4.)],

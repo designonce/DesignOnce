@@ -28,7 +28,6 @@ mod spiral;
 mod swept;
 
 pub use approximate::Approximation;
-pub use approximate::MOST_APPROXIMATION_SPANS;
 pub use circle::Circle;
 pub use continuity::Continuity;
 pub use continuity::ContinuityTolerance;
@@ -45,7 +44,6 @@ pub use hierarchy::ChordLeaf;
 pub use hierarchy::CurveHierarchy;
 pub use hierarchy::ESTIMATED_LIMITS;
 pub use hierarchy::HELIX_LIMITS;
-pub(in crate::geometry) use hierarchy::KeptHierarchy;
 pub use hierarchy::LeafLimits;
 pub use hierarchy::NURBS_LIMITS;
 pub use hierarchy::WAVE_LIMITS;
@@ -55,16 +53,12 @@ pub use line::Line;
 pub use mapped::Angle;
 pub use mapped::Map;
 pub use mapped::Mapped;
-pub use mapped::NurbsMap;
 pub use mapped::Piece;
 pub use mapped::Turning;
 pub use nurbs::NurbsCurve;
 pub use offset::OffsetCurve;
 pub use plan::MOST_STEPS;
 pub use polyline::Polyline;
-pub use search::project_nurbs;
-pub use search::project_nurbs_for;
-pub use search::project_nurbs_for_or;
 pub use sinusoid::Sinusoid;
 pub use spiral::Spiral;
 
@@ -121,10 +115,10 @@ impl Curve<Vector2> {
             Curve::Line(c) => Curve::Line(*c),
             Curve::Circle(c) => Curve::Circle(*c),
             Curve::Ellipse(c) => Curve::Ellipse(*c),
-            Curve::Nurbs(n) => Curve::Nurbs(NurbsCurve::new(
-                crate::nurbs::NurbsCurve::from_homogeneous(
-                    n.nurbs().knots().clone(),
-                    n.nurbs()
+            Curve::Nurbs(n) => {
+                Curve::Nurbs(NurbsCurve::new(crate::nurbs::Spline::from_homogeneous(
+                    n.spline().knots().clone(),
+                    n.spline()
                         .homogeneous()
                         .iter()
                         .map(|h| crate::nurbs::Homogeneous {
@@ -132,8 +126,8 @@ impl Curve<Vector2> {
                             weight: h.weight,
                         })
                         .collect(),
-                )?,
-            )?),
+                )?)?)
+            }
             Curve::Sinusoid(s) => {
                 let [d, a, b] = [s.d(), s.a(), s.b()].map(|p| Vector3::new(p.x, p.y, 0.));
                 Curve::Sinusoid(Sinusoid::new(d, a, b, s.omega(), s.span())?)
@@ -148,7 +142,7 @@ impl Curve<Vector2> {
             Curve::Mapped(m) => Curve::Mapped(m.reshaped(m.shape().in_xy_plane()?)?),
             Curve::Coordinates(c) => {
                 let span = c.span();
-                let zero = crate::nurbs::NurbsCurve::new(
+                let zero = crate::nurbs::Spline::new(
                     crate::nurbs::KnotVector::new(vec![0., 0., span, span], 1, false)?,
                     vec![golf_spaces::Vector1::new(0.); 2],
                     None,
@@ -192,7 +186,7 @@ impl<V: Coords> Curve<V> {
             return None;
         }
         match self {
-            Curve::Nurbs(n) => Some(n.nurbs().derivatives(u.0)),
+            Curve::Nurbs(n) => Some(n.spline().derivatives(u.0)),
             Curve::Spiral(s) => Some(s.derivatives(u)),
             _ => self.sinusoid().map(|s| s.derivatives(u)),
         }
@@ -251,7 +245,7 @@ impl<V: Coords> Curve<V> {
                 inside(m.map().breaks().map(|u| (u, 0)).chain(shape).collect())
             }
             Curve::Nurbs(n) => {
-                let knots = n.nurbs().knots();
+                let knots = n.spline().knots();
                 let (min, max) = knots.domain();
                 knots
                     .knots()
@@ -272,7 +266,7 @@ impl<V: Coords> Curve<V> {
     /// sinusoid. A polyline is [`crate::geometry::GeometryError::UnsupportedCurve`].
     pub fn scaled(&self, by: f64) -> Result<Curve<V>, crate::geometry::GeometryError> {
         match self {
-            Curve::Nurbs(c) => Ok(Curve::Nurbs(NurbsCurve::new(c.nurbs().scaled(by)?)?)),
+            Curve::Nurbs(c) => Ok(Curve::Nurbs(NurbsCurve::new(c.spline().scaled(by)?)?)),
             Curve::Sinusoid(c) => Ok(Curve::Sinusoid(c.scaled(by)?)),
             Curve::Spiral(c) => Ok(Curve::Spiral(c.scaled(by)?)),
             Curve::Coordinates(c) => Ok(Curve::Coordinates(c.scaled(by)?)),
@@ -291,7 +285,7 @@ impl<V: Coords> Curve<V> {
     pub fn sized(&self, by: f64) -> Result<Curve<V>, crate::geometry::GeometryError> {
         Ok(match self {
             Curve::Nurbs(c) => {
-                let scaled = c.nurbs().scaled(by)?;
+                let scaled = c.spline().scaled(by)?;
                 let (min, max) = scaled.domain();
                 Curve::Nurbs(NurbsCurve::new(
                     scaled.reparameterized(min * by, max * by)?,
@@ -774,7 +768,7 @@ mod tests {
         const EXPECTED_START: Point3 = Point3::new(-5., 0., 0.);
         let knots = KnotVector::bezier(1).expect("degree 1 is valid");
         let points = vec![Point3::new(100., 0., 0.), Point3::new(110., 0., 0.)];
-        let nurbs = crate::nurbs::NurbsCurve::new(knots, points, None)
+        let nurbs = crate::nurbs::Spline::new(knots, points, None)
             .expect("two points make a degree 1 curve");
         let (curve, isometry) = NurbsCurve::standardised(nurbs).expect("the curve has length");
         assert_eq!(curve.span(), EXPECTED_SPAN);

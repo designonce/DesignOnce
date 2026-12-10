@@ -3,7 +3,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 
 use golf_core::nurbs::KnotVector;
 use golf_core::nurbs::MAX_DEGREE;
-use golf_core::nurbs::NurbsCurve;
+use golf_core::nurbs::Spline;
 use golf_spaces::Coords;
 
 use crate::ErrorKind;
@@ -182,7 +182,7 @@ impl<V: Coords> SplineBuilder<V> {
 
     /// The spline through the points at their parameters, with the end conditions asked for.
     /// Settings that do not fix one curve are refused.
-    pub fn build(&self) -> Result<NurbsCurve<V>> {
+    pub fn build(&self) -> Result<Spline<V>> {
         let parameters = self.parameters()?;
         let points = self.points.iter().map(|(p, _)| *p).collect::<Vec<_>>();
         let degree = self.degree;
@@ -216,7 +216,7 @@ impl<V: Coords> SplineBuilder<V> {
         let [start, end] = derivatives;
         let derivatives = [start?, end?];
         let conditions = derivatives.iter().flatten().count();
-        let failed = |e: golf_core::nurbs::NurbsError| {
+        let failed = |e: golf_core::geometry::GeometryError| {
             ModelError::new(ErrorKind::Failed, "spline", e.to_string())
         };
         let curve = match self.knots {
@@ -227,7 +227,7 @@ impl<V: Coords> SplineBuilder<V> {
                         format!("a spline of degree {degree} needs more points"),
                     ));
                 }
-                NurbsCurve::interpolate(&parameters, &points, degree, derivatives)
+                Spline::interpolate(&parameters, &points, degree, derivatives)
             }
             Knots::AtParameters => {
                 if conditions + 1 != degree {
@@ -250,7 +250,7 @@ impl<V: Coords> SplineBuilder<V> {
                     false,
                 )
                 .map_err(failed)?;
-                NurbsCurve::interpolate_on(knots, &parameters, &points, derivatives)
+                Spline::interpolate_on(knots, &parameters, &points, derivatives)
             }
         }
         .map_err(failed)?;
@@ -303,7 +303,7 @@ fn one_norm<V: Coords>(v: V) -> f64 {
 pub(crate) fn build123d_spline<V: Coords>(
     points: &[V],
     tangents: Option<[V; 2]>,
-) -> Result<NurbsCurve<V>> {
+) -> Result<Spline<V>> {
     let builder = SplineBuilder::new().points(points.iter().copied());
     let Some(tangents) = tangents else {
         return match points.len() {
@@ -348,7 +348,7 @@ mod tests {
 
     /// Asserts the curve has build123d's degree, knots, each with its multiplicity, and poles.
     fn is_build123ds(
-        curve: &NurbsCurve<Vector3>,
+        curve: &Spline<Vector3>,
         degree: usize,
         knots: &[(f64, usize)],
         poles: &[[f64; 3]],
@@ -390,7 +390,7 @@ mod tests {
         (14.754268258287658, 4),
     ];
 
-    fn spline(points: &[[f64; 3]], tangents: Option<[[f64; 3]; 2]>) -> NurbsCurve<Vector3> {
+    fn spline(points: &[[f64; 3]], tangents: Option<[[f64; 3]; 2]>) -> Spline<Vector3> {
         let points = points
             .iter()
             .map(|p| Vector3::from_array(*p))

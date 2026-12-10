@@ -584,7 +584,7 @@ mod tests {
             .enumerate()
             .map(|(i, y)| Vector2::new(i as f64 * 0.001 / 5., 100. * y))
             .collect();
-        let net = golf_core::nurbs::NurbsCurve::bezier(points).expect("a quintic");
+        let net = golf_core::nurbs::Spline::bezier(points).expect("a quintic");
         let curve = Curve::Nurbs(golf_core::geometry::NurbsCurve::new(net).expect("finite curve"));
         let plain = OffsetPath::Curve(Pcurve::new(curve.clone(), Rigid::IDENTITY));
         assert!(!short(&plain, 0., 1., 0.01));

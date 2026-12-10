@@ -8,9 +8,7 @@ use golf_spaces::Coords;
 use super::NurbsCurve;
 use crate::geometry::GeometryError;
 use crate::geometry::Umm;
-use crate::nurbs::Homogeneous;
-use crate::nurbs::KnotVector;
-use crate::nurbs::NurbsError;
+use crate::nurbs::Meeting;
 
 /// The share of a tolerance to which a span's length is found.
 const LENGTH_SHARE: f64 = 1e-3;
@@ -20,7 +18,7 @@ impl<V: Coords> NurbsCurve<V> {
     /// takes each span after it while the sum stays within `tolerance`, and a span that would take
     /// it past starts the next run. Lengths are found to a thousandth of `tolerance`.
     pub fn degenerate_spans(&self, tolerance: f64) -> Result<Vec<(Umm, Umm)>, GeometryError> {
-        let nurbs = self.nurbs();
+        let nurbs = self.spline();
         let knots = nurbs.knots().knots();
         let mut runs: Vec<(Umm, Umm)> = Vec::new();
         // The length of the run that the last span ended, or `None` where it ended none.
@@ -63,7 +61,7 @@ impl<V: Coords> NurbsCurve<V> {
         tolerance: f64,
     ) -> Result<Option<(Self, usize)>, GeometryError> {
         let runs = self.degenerate_spans(tolerance)?;
-        let nurbs = self.nurbs();
+        let nurbs = self.spline();
         let (min, max) = nurbs.domain();
         let cuts = std::iter::once(min)
             .chain(runs.iter().flat_map(|&(a, b)| [a.0, b.0]))
@@ -78,35 +76,7 @@ impl<V: Coords> NurbsCurve<V> {
         let Some(first) = parts.next() else {
             return Ok(None);
         };
-        let whole = parts.try_fold(first, |a, b| joined(&a, &b))?;
+        let whole = parts.try_fold(first, |a, b| a.joined(Some((b, Meeting::Middle)), false))?;
         Ok(Some((Self::new(whole)?, runs.len())))
     }
-}
-
-/// `a` followed by `b`, both clamped and of one degree, with `b`'s parameters moved on to start
-/// where `a`'s end, and the point where they meet at the middle of `a`'s end and `b`'s start.
-fn joined<V: Coords>(
-    a: &crate::nurbs::NurbsCurve<V>,
-    b: &crate::nurbs::NurbsCurve<V>,
-) -> Result<crate::nurbs::NurbsCurve<V>, NurbsError> {
-    let p = a.degree();
-    let (ka, kb) = (a.knots().knots(), b.knots().knots());
-    let shift = ka[ka.len() - 1] - kb[0];
-    let knots = ka[..ka.len() - 1]
-        .iter()
-        .copied()
-        .chain(kb[p + 1..].iter().map(|k| k + shift))
-        .collect();
-    let (ha, hb) = (a.homogeneous(), b.homogeneous());
-    let (last, first) = (ha[ha.len() - 1], hb[0]);
-    // A rational curve is the same with all its weights scaled, so `b`'s are scaled to meet `a`'s.
-    let scale = last.weight / first.weight;
-    let middle = Homogeneous::new(last.point().midpoint(first.point()), last.weight);
-    let points = ha[..ha.len() - 1]
-        .iter()
-        .copied()
-        .chain(std::iter::once(middle))
-        .chain(hb[1..].iter().map(|h| *h * scale))
-        .collect();
-    crate::nurbs::NurbsCurve::from_homogeneous(KnotVector::new(knots, p, false)?, points)
 }

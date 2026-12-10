@@ -103,7 +103,7 @@ pub trait Track<V: Coords> {
     /// The point and derivative at `u`, evaluated together.
     fn at_and_along(&self, u: f64) -> (V, V) {
         if let Some((Curve::Nurbs(nurbs), isometry)) = self.curve() {
-            let [point, tangent] = nurbs.nurbs().derivatives::<2>(u - self.origin());
+            let [point, tangent] = nurbs.spline().derivatives::<2>(u - self.origin());
             return (
                 isometry.transform_point(point),
                 isometry.transform_vector(tangent),
@@ -1942,7 +1942,7 @@ mod tests {
         const ORIGIN: f64 = 1e8;
         for rational in [false, true] {
             for translation in [Vector2::ZERO, Vector2::splat(1e6)] {
-                let net = crate::nurbs::NurbsCurve::new(
+                let net = crate::nurbs::Spline::new(
                     crate::nurbs::KnotVector::bezier(2).expect("quadratic knots"),
                     vec![Vector2::ZERO, Vector2::X * 0.5, Vector2::ONE],
                     rational.then_some(vec![1., 2., 1.]),
@@ -2025,7 +2025,7 @@ mod tests {
         const EPSILON: f64 = 0.05;
         const SEPARATION: f64 = 0.01;
         let parabola = |shift: Vector2| {
-            let net = crate::nurbs::NurbsCurve::bezier(vec![
+            let net = crate::nurbs::Spline::bezier(vec![
                 shift,
                 shift + Vector2::X * 0.5,
                 shift + Vector2::ONE,
@@ -2091,7 +2091,7 @@ mod tests {
 
     #[test]
     fn reused_trim_search_keeps_the_unique_nearest_parameter_and_point() {
-        let nurbs = crate::nurbs::NurbsCurve::bezier(vec![
+        let nurbs = crate::nurbs::Spline::bezier(vec![
             Vector2::ZERO,
             Vector2::new(0.5, 0.),
             Vector2::new(1.5, 0.),
@@ -2117,7 +2117,7 @@ mod tests {
 
     #[test]
     fn proximity_witnesses_over_a_trim_match_the_nearest_distance() {
-        let nurbs = crate::nurbs::NurbsCurve::bezier(vec![
+        let nurbs = crate::nurbs::Spline::bezier(vec![
             Vector2::ZERO,
             Vector2::new(0., 2.),
             Vector2::new(2., -1.),
@@ -2502,7 +2502,8 @@ mod tests {
             ],
         )
         .expect("open cubic nurbs");
-        let shifted_nurbs = Pcurve::at_origin(nurbs, Rigid::IDENTITY, ORIGIN).expect("origin");
+        let shifted_nurbs =
+            Pcurve::at_origin(nurbs.into(), Rigid::IDENTITY, ORIGIN).expect("origin");
         let (n_lo, n_hi) = (shifted_nurbs.domain().0.0, shifted_nurbs.domain().1.0);
         let n_slack = golf_spaces::rounding::of(golf_spaces::rounding::range_size(n_lo, n_hi));
         assert!(Ranged::new(&shifted_nurbs, (n_lo - 0.5 * n_slack, n_hi + 0.5 * n_slack)).proven());

@@ -225,8 +225,7 @@ impl PipeBlend {
             .control_points()
             .map(|q| q + normal * radius)
             .collect::<Vec<_>>();
-        let on_plane = golf_core::nurbs::NurbsCurve::new(spine.knots().clone(), moved_points, None)
-            .map_err(golf_core::geometry::GeometryError::from)?;
+        let on_plane = golf_core::nurbs::Spline::new(spine.knots().clone(), moved_points, None)?;
         let on_plane = Run {
             curve: Arc::new(SpaceCurve::free(
                 Curve::Nurbs(NurbsCurve::new(on_plane)?),
@@ -390,7 +389,7 @@ impl PipeBlend {
 
 /// The ends of `curve`'s domain and its knots repeated three times or more inside it, where its
 /// curvature may jump.
-fn joins(curve: &golf_core::nurbs::NurbsCurve) -> Vec<f64> {
+fn joins(curve: &golf_core::nurbs::Spline) -> Vec<f64> {
     let (start, end) = curve.domain();
     let knots = curve.knots().knots();
     let mut nodes = vec![start];
@@ -406,15 +405,14 @@ fn joins(curve: &golf_core::nurbs::NurbsCurve) -> Vec<f64> {
 
 /// `curve`, in the frame `isometry` places, in the part's frame.
 fn placed_curve(
-    curve: &golf_core::nurbs::NurbsCurve,
+    curve: &golf_core::nurbs::Spline,
     isometry: Rigid<golf_core::geometry::Isometry<3>>,
-) -> Result<golf_core::nurbs::NurbsCurve, OpError> {
+) -> Result<golf_core::nurbs::Spline, OpError> {
     let points = curve
         .control_points()
         .map(|q| isometry * q)
         .collect::<Vec<_>>();
-    golf_core::nurbs::NurbsCurve::new(curve.knots().clone(), points, None)
-        .map_err(|e| golf_core::geometry::GeometryError::from(e).into())
+    golf_core::nurbs::Spline::new(curve.knots().clone(), points, None).map_err(OpError::from)
 }
 
 /// The pipe of `radius` about `spine`, a curve in the part's frame whose `u` starts at zero, lying
@@ -422,7 +420,7 @@ fn placed_curve(
 /// along it, its `u` the circle's length from `x`. Refuses a curve whose curvature jumps, or that
 /// bends tighter than `radius`.
 pub(crate) fn pipe_about(
-    spine: &golf_core::nurbs::NurbsCurve,
+    spine: &golf_core::nurbs::Spline,
     x: Vector3,
     radius: f64,
 ) -> Result<Placed<Surface>, OpError> {

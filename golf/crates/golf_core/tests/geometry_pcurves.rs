@@ -56,8 +56,8 @@ fn bent(localised: bool) -> Surface {
         .flat_map(|(&x, &bend)| [-2., 2.].map(|v| Point3::new(x, v + bend, 0.)))
         .collect();
     let weights = weights.map(|w| w.iter().flat_map(|&w| [w, w]).collect());
-    let surface = golf_core::nurbs::NurbsSurface::new(u, v, points, weights).expect("a valid net");
-    Surface::Nurbs(Box::new(golf_core::geometry::NurbsSurface::new(surface)))
+    let surface = golf_core::nurbs::SplineSurface::new(u, v, points, weights).expect("a valid net");
+    Surface::Nurbs(golf_core::geometry::NurbsSurface::new(surface))
 }
 
 /// How far a point of [`bent`] may be from its formula by rounding.
@@ -268,14 +268,14 @@ fn dome(collapsed: bool) -> Surface {
             })
         })
         .collect();
-    let surface = golf_core::nurbs::NurbsSurface::new(
+    let surface = golf_core::nurbs::SplineSurface::new(
         knots().expect("valid knots"),
         knots().expect("valid knots"),
         points,
         None,
     )
     .expect("a valid net");
-    Surface::Nurbs(Box::new(golf_core::geometry::NurbsSurface::new(surface)))
+    Surface::Nurbs(golf_core::geometry::NurbsSurface::new(surface))
 }
 
 /// A cubic through `point` at steps of its parameter from 0 to 1, as an edge's curve.
@@ -290,7 +290,9 @@ fn edge_through(point: impl Fn(f64) -> Point3) -> (Curve, Isometry3) {
             (t, point(t))
         })
         .collect::<Vec<_>>();
-    golf_core::geometry::NurbsCurve::fit_and_standardised(&breaks, &points).expect("enough points")
+    let (curve, isometry) = golf_core::geometry::NurbsCurve::fit_and_standardised(&breaks, &points)
+        .expect("enough points");
+    (curve.into(), isometry)
 }
 
 /// The input uncertainty the edges of the tests of a surface's limits are given.
@@ -450,8 +452,8 @@ fn a_curve_meeting_a_twisted_patch_fits_to_its_nearest_points() {
         [-0.2609008071017651, 0.8552747302638364, 0.402223421798368],
     ];
     let points = net.iter().map(|&p| Point3::from(p)).collect();
-    let patch = golf_core::nurbs::NurbsSurface::new(u, v, points, None).expect("a bilinear net");
-    let surface = Surface::Nurbs(Box::new(golf_core::geometry::NurbsSurface::new(patch)));
+    let patch = golf_core::nurbs::SplineSurface::new(u, v, points, None).expect("a bilinear net");
+    let surface = Surface::Nurbs(golf_core::geometry::NurbsSurface::new(patch));
     let cpts = [
         [
             0.03790017391825125,
@@ -474,9 +476,8 @@ fn a_curve_meeting_a_twisted_patch_fits_to_its_nearest_points() {
             -0.07209365954042987,
         ],
     ];
-    let bezier =
-        golf_core::nurbs::NurbsCurve::bezier(cpts.iter().map(|&p| Point3::from(p)).collect())
-            .expect("a cubic");
+    let bezier = golf_core::nurbs::Spline::bezier(cpts.iter().map(|&p| Point3::from(p)).collect())
+        .expect("a cubic");
     let curve = Curve::Nurbs(golf_core::geometry::NurbsCurve::new(bezier).expect("a valid curve"));
     let edge = golf_core::geometry::Placed::borrowing(&curve, golf_spaces::Rigid::IDENTITY);
     let options = FitOptions {

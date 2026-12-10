@@ -16,8 +16,8 @@ use golf_spaces::Coords;
 use golf_spaces::Vector3;
 
 use crate::nurbs::Homogeneous;
-use crate::nurbs::NurbsCurve;
-use crate::nurbs::NurbsSurface;
+use crate::nurbs::Spline;
+use crate::nurbs::SplineSurface;
 use crate::nurbs::bernstein::Bernstein;
 use crate::nurbs::bernstein::ProductWeights;
 
@@ -52,7 +52,7 @@ pub struct PatchBounds {
     pub vv: f64,
 }
 
-impl<V: Coords> NurbsCurve<V> {
+impl<V: Coords> Spline<V> {
     /// A bound on `|C''|` over each span with any width, in order.
     pub fn second_bounds(&self) -> Vec<SpanBound> {
         let mut weights = ProductWeights::default();
@@ -185,7 +185,7 @@ fn polynomial_second<V: Coords>(points: &[Homogeneous<V>], width: f64) -> f64 {
         * scale
 }
 
-impl NurbsSurface {
+impl SplineSurface {
     /// Bounds on the second derivatives over each patch with any area, in order.
     pub fn second_bounds(&self) -> Vec<PatchBounds> {
         let mut weights = ProductWeights::default();

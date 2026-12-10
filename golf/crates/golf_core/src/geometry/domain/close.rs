@@ -694,7 +694,7 @@ fn on_limit(surface: &Surface, c: &Coedge) -> Option<(usize, f64)> {
     let (Surface::Nurbs(nurbs), CoedgeKind::Edge { .. }) = (surface, c.kind) else {
         return None;
     };
-    let (low, high) = nurbs.nurbs().domain();
+    let (low, high) = nurbs.spline().domain();
     let (from, to) = c.ends();
     let ends = [from, to].map(|u| c.pcurve.point(u).0);
     let periods = surface.periods();

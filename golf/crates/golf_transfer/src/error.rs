@@ -60,14 +60,11 @@ pub enum Error {
     /// A part holds geometry the format cannot write.
     #[error("unsupported geometry: {0}")]
     Unsupported(#[from] Unsupported),
-    /// The kernel refused a curve or surface read from the file
+    /// The kernel refused a curve or surface read from the file, among them a NURBS whose knots,
+    /// weights or control points are not valid
     /// ([`GeometryError`](golf_core::geometry::GeometryError)).
     #[error(transparent)]
     Geometry(#[from] golf_core::geometry::GeometryError),
-    /// The kernel refused a NURBS read from the file
-    /// ([`NurbsError`](golf_core::nurbs::NurbsError)).
-    #[error(transparent)]
-    Nurbs(#[from] golf_core::nurbs::NurbsError),
     /// A mesh surface read from the file is not a valid mesh body
     /// ([`FacetError`](golf_facets::FacetError)).
     #[error(transparent)]

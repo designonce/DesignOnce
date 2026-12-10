@@ -72,7 +72,7 @@ impl Surface {
                 },
             )),
             Surface::Nurbs(n) => {
-                let nurbs = n.nurbs();
+                let nurbs = n.spline();
                 let (min, max) = nurbs.domain();
                 let inside = (0..2).all(|i| min[i] <= low.0[i] && high.0[i] <= max[i]);
                 if !inside {
@@ -104,8 +104,8 @@ impl Surface {
 
 /// Whether two curves on the same knots are within `tolerance` of each other at each parameter.
 fn within(
-    first: &crate::nurbs::NurbsCurve<Vector3>,
-    last: &crate::nurbs::NurbsCurve<Vector3>,
+    first: &crate::nurbs::Spline<Vector3>,
+    last: &crate::nurbs::Spline<Vector3>,
     tolerance: f64,
 ) -> bool {
     let mut pieces = first
@@ -184,8 +184,8 @@ fn halves(
 
 /// The lowest continuity across the seam at each knot of `seam` and at points between.
 fn seam_continuity(
-    nurbs: &crate::nurbs::NurbsSurface,
-    seam: &crate::nurbs::NurbsCurve<Vector3>,
+    nurbs: &crate::nurbs::SplineSurface,
+    seam: &crate::nurbs::Spline<Vector3>,
     [low, high]: [UVmm; 2],
     across: usize,
     angle: f64,

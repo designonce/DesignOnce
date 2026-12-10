@@ -149,14 +149,14 @@ mod tests {
             let knots = crate::nurbs::KnotVector::new(vec![0., 0., 1., 1.], 1, false)
                 .expect("linear knots");
             let v = Vector3::new(1., rise, 0.);
-            let patch = crate::nurbs::NurbsSurface::new(
+            let patch = crate::nurbs::SplineSurface::new(
                 knots.clone(),
                 knots,
                 vec![Point3::ZERO, v, Point3::X, Point3::X + v],
                 None,
             )
             .expect("four control points");
-            let surface = Surface::Nurbs(Box::new(NurbsSurface::new(patch)));
+            let surface = Surface::Nurbs(NurbsSurface::new(patch));
             Placed::new(surface, golf_spaces::Rigid::IDENTITY)
                 .outward_normal(UVmm::new(0., 0.), true)
         };

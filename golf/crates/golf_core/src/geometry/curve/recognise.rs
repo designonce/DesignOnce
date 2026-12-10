@@ -38,7 +38,7 @@ impl<V: Coords> Curve<V> {
     ///
     /// A line, circle, ellipse or helix has its own `u`, which is not the NURBS's.
     pub fn recognised(
-        nurbs: crate::nurbs::NurbsCurve<V>,
+        nurbs: crate::nurbs::Spline<V>,
         tolerance: f64,
     ) -> Result<(Self, V::Isometry, Error), GeometryError> {
         let limit = SHARE * tolerance;
@@ -76,7 +76,7 @@ const MAX_SPANS: usize = 256;
 const FIT_POINTS: usize = 64;
 
 /// Parameters along `nurbs` in order, at equal steps along each knot span.
-fn parameters<V: Coords>(nurbs: &crate::nurbs::NurbsCurve<V>) -> Vec<f64> {
+fn parameters<V: Coords>(nurbs: &crate::nurbs::Spline<V>) -> Vec<f64> {
     let breaks = nurbs.knots().breakpoints().collect_vec();
     breaks
         .iter()
@@ -203,7 +203,7 @@ fn ellipse<V: Coords>(samples: &[V]) -> Option<(Curve<V>, V::Isometry)> {
 /// The helix through the first and last of `samples`, which are `nurbs` at `params`, on the
 /// cylinder nearest them, where they turn about its axis in one direction.
 fn helix<V: Coords>(
-    nurbs: &crate::nurbs::NurbsCurve<V>,
+    nurbs: &crate::nurbs::Spline<V>,
     params: &[f64],
     samples: &[V],
     tolerance: f64,
@@ -564,7 +564,7 @@ mod tests {
             .iter()
             .map(|&(x, y)| tilted() * Point3::new(x, y, 0.))
             .collect();
-        crate::nurbs::NurbsCurve::new(
+        crate::nurbs::Spline::new(
             KnotVector::new(knots, 2, false).expect("valid knots"),
             placed,
             Some(weights),
@@ -572,7 +572,7 @@ mod tests {
         .expect("valid control points")
     }
 
-    type NurbsCurve3 = crate::nurbs::NurbsCurve<Vector3>;
+    type NurbsCurve3 = crate::nurbs::Spline<Vector3>;
 
     fn recognised(nurbs: NurbsCurve3) -> (Curve, Isometry<3>) {
         recognised_within(nurbs, TOLERANCE)
@@ -699,7 +699,7 @@ mod tests {
             .chain((1..ARCS).flat_map(|i| [i as f64; 2]))
             .chain([ARCS as f64; 3])
             .collect();
-        crate::nurbs::NurbsCurve::new(
+        crate::nurbs::Spline::new(
             KnotVector::new(knots, 2, false).expect("valid knots"),
             points,
             Some(weights),

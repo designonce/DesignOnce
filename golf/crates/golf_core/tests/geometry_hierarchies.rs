@@ -2,8 +2,8 @@
 SPDX-License-Identifier: MIT OR Apache-2.0 */
 #![allow(clippy::disallowed_methods, reason = "tests use the system math")]
 
-//! The surface hierarchy part of the contract in src/geometry/CONTRACT.md, and the searches through
-//! it.
+//! The hierarchy part of the contract in src/geometry/CONTRACT.md: the leaves a NURBS curve keeps,
+//! and the surfaces' hierarchies and the searches through them.
 
 use core::f64::consts::FRAC_PI_2;
 use core::f64::consts::PI;
@@ -20,6 +20,8 @@ use golf_core::geometry::FrameMode;
 use golf_core::geometry::Line;
 use golf_core::geometry::Loft;
 use golf_core::geometry::LoftSection;
+use golf_core::geometry::NURBS_LIMITS;
+use golf_core::geometry::NurbsCurve;
 use golf_core::geometry::Offset;
 use golf_core::geometry::OffsetOptions;
 use golf_core::geometry::Pcurve;
@@ -157,7 +159,7 @@ fn arch() -> golf_core::geometry::Extrusion {
     let points = [(0., 0.), (3., 8.), (7., 8.), (10., 0.)]
         .map(|(x, y)| Point2::new(x, y))
         .to_vec();
-    let nurbs = golf_core::nurbs::NurbsCurve::new(
+    let nurbs = golf_core::nurbs::Spline::new(
         golf_core::nurbs::KnotVector::bezier(3).expect("degree 3 is valid"),
         points,
         None,
@@ -203,7 +205,7 @@ fn wavy() -> Surface {
     let weights = (0..6)
         .flat_map(|i| (0..5).map(move |j| 1. + 0.3 * ((i + j) % 3) as f64))
         .collect();
-    let nurbs = golf_core::nurbs::NurbsSurface::new(
+    let nurbs = golf_core::nurbs::SplineSurface::new(
         golf_core::nurbs::KnotVector::new(vec![0., 0., 0., 0., 1., 2., 3., 3., 3., 3.], 3, false)
             .expect("cubic knots"),
         golf_core::nurbs::KnotVector::new(vec![0., 0., 0., 1., 2., 3., 3., 3.], 2, false)
@@ -212,12 +214,12 @@ fn wavy() -> Surface {
         Some(weights),
     )
     .expect("a degree 3 by 2 surface with matching knots");
-    Surface::Nurbs(Box::new(golf_core::geometry::NurbsSurface::new(nurbs)))
+    Surface::Nurbs(golf_core::geometry::NurbsSurface::new(nurbs))
 }
 
 /// A parabolic cylinder `(x, y, x²)` over `x` in -1..1 and `y` in 0..1.
 fn parabolic() -> Arc<Surface> {
-    let nurbs = golf_core::nurbs::NurbsSurface::new(
+    let nurbs = golf_core::nurbs::SplineSurface::new(
         golf_core::nurbs::KnotVector::bezier(2).expect("quadratic knots"),
         golf_core::nurbs::KnotVector::bezier(1).expect("linear knots"),
         [(-1., 1.), (0., -1.), (1., 1.)]
@@ -227,8 +229,8 @@ fn parabolic() -> Arc<Surface> {
         None,
     )
     .expect("a parabolic cylinder patch");
-    Arc::new(Surface::Nurbs(Box::new(
-        golf_core::geometry::NurbsSurface::new(nurbs),
+    Arc::new(Surface::Nurbs(golf_core::geometry::NurbsSurface::new(
+        nurbs,
     )))
 }
 
@@ -281,15 +283,11 @@ fn closed_loft() -> Loft {
         })
         .collect();
     let v = vec![0., 4., 9.];
-    let knots = vec![0., 0., 0., 9., 9., 9.];
-    let matrix = nalgebra::DMatrix::from_fn(3, 3, |j, k| {
-        golf_core::geometry::loft_basis(&knots, 2, 3, v[j])
-            .expect("three sections of degree two take six knots")
-            .0[k]
-    });
+    let knots = golf_core::nurbs::KnotVector::new(vec![0., 0., 0., 9., 9., 9.], 2, false)
+        .expect("clamped quadratic knots");
+    let matrix = nalgebra::DMatrix::from_fn(3, 3, |j, k| knots.basis_values(v[j])[k]);
     let spline = golf_core::geometry::LoftSpline {
         knots,
-        degree: 2,
         inverse: matrix.try_inverse().expect("the basis is independent"),
     };
     Loft::new(sections, v, 8. * PI, true, Some(spline)).expect("the sections are apart")
@@ -467,6 +465,43 @@ fn two_leaves_share_a_corner_sample_only_where_their_points_there_are_the_same()
     }
 }
 
+/// `spline` as a geometry curve keeps the leaves of its spline, whose knots start at zero, cut to
+/// [`NURBS_LIMITS`].
+fn keeps_its_leaves<V: Coords>(spline: golf_core::nurbs::Spline<V>) {
+    let curve = NurbsCurve::new(spline).expect("the knots move to start at zero");
+    assert_eq!(
+        curve.hierarchy().leaves(),
+        curve.spline().chord_leaves(&NURBS_LIMITS)
+    );
+}
+
+#[test]
+fn a_nurbs_curve_keeps_its_leaves_cut_to_its_limits() {
+    // A closed quadratic whose domain runs from 2 to 6.
+    let points = [(1., 0., 0.), (0., 2., 1.), (-1., 1., 0.), (-1., -1., 2.)]
+        .map(|(x, y, z)| Point3::new(x, y, z));
+    keeps_its_leaves(
+        golf_core::nurbs::Spline::new(
+            golf_core::nurbs::KnotVector::new((0..9).map(f64::from).collect(), 2, true)
+                .expect("knots in order"),
+            points.iter().chain(&points[..2]).copied().collect(),
+            None,
+        )
+        .expect("six points for the knots"),
+    );
+    // A rational cubic whose weights differ by a factor of 150.
+    keeps_its_leaves(
+        golf_core::nurbs::Spline::new(
+            golf_core::nurbs::KnotVector::bezier(3).expect("a cubic"),
+            [(0., 0.), (3., 1.), (1., 3.), (4., 2.)]
+                .map(|(x, y)| Point2::new(x, y))
+                .to_vec(),
+            Some(vec![2., 7., 270., 300.]),
+        )
+        .expect("four points for a cubic"),
+    );
+}
+
 #[test]
 fn clones_share_a_kept_hierarchy_made_before_or_after_they_were() {
     let mut keeping = Vec::new();
@@ -493,7 +528,7 @@ fn clones_share_a_kept_hierarchy_made_before_or_after_they_were() {
 /// straight one.
 fn bumped_loft() -> Loft {
     let section = |points: Vec<Point3>, knots: Vec<f64>| {
-        let nurbs = golf_core::nurbs::NurbsCurve::new(
+        let nurbs = golf_core::nurbs::Spline::new(
             golf_core::nurbs::KnotVector::new(knots, 1, false).expect("linear pieces"),
             points,
             None,
@@ -615,14 +650,14 @@ fn sampled_distance(
 
 /// The degree one patch through `corners`, in u-major order.
 fn bilinear(corners: [(f64, f64); 4]) -> Surface {
-    let nurbs = golf_core::nurbs::NurbsSurface::new(
+    let nurbs = golf_core::nurbs::SplineSurface::new(
         golf_core::nurbs::KnotVector::bezier(1).expect("linear knots"),
         golf_core::nurbs::KnotVector::bezier(1).expect("linear knots"),
         corners.map(|(x, y)| Point3::new(x, y, 0.)).to_vec(),
         None,
     )
     .expect("a bilinear patch");
-    Surface::Nurbs(Box::new(golf_core::geometry::NurbsSurface::new(nurbs)))
+    Surface::Nurbs(golf_core::geometry::NurbsSurface::new(nurbs))
 }
 
 #[test]

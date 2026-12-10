@@ -145,7 +145,7 @@ pub fn rotation_minimizing_frame(
     }
     let speed_bounds = match path.as_geometry() {
         Curve::Nurbs(n) => n
-            .nurbs()
+            .spline()
             .bezier_segments()
             .into_iter()
             .map(|span| {
@@ -304,7 +304,7 @@ mod tests {
             (0.5e-12, GeometryError::UndefinedFrame),
             (2e-12, GeometryError::ParallelAxes),
         ] {
-            let spline = golf_core::nurbs::NurbsCurve::bezier(vec![
+            let spline = golf_core::nurbs::Spline::bezier(vec![
                 Vector3::ZERO,
                 Vector3::X * (speed / 2.),
                 Vector3::X * 0.5,

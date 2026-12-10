@@ -1443,7 +1443,7 @@ fn exact_curve(
                 finite(e.y_radius())?
             ))))
         }
-        Curve::Nurbs(n) => b_spline_curve(data, n.nurbs(), isometry),
+        Curve::Nurbs(n) => b_spline_curve(data, n.spline(), isometry),
         _ => Ok(None),
     }
 }
@@ -1465,7 +1465,7 @@ fn approximated_curve(
     )?;
     data.approximated(fit.error);
     let placement = Rigid::new(fit.isometry).map_err(GeometryError::from)?;
-    b_spline_curve(data, fit.curve.nurbs(), &placement)?.ok_or(WriteError::Fit)
+    b_spline_curve(data, fit.curve.spline(), &placement)?.ok_or(WriteError::Fit)
 }
 
 /// The knots of a clamped knot vector as STEP gives them: distinct values and how often each
@@ -1500,7 +1500,7 @@ fn reals(values: &[f64]) -> Result<String> {
 /// needs them.
 fn b_spline_curve(
     data: &mut Data,
-    curve: &golf_core::nurbs::NurbsCurve<Vector3>,
+    curve: &golf_core::nurbs::Spline<Vector3>,
     isometry: &Rigid<Isometry<3>>,
 ) -> Result<Option<Ref>> {
     let knots = curve.knots().knots();
@@ -1580,8 +1580,8 @@ fn surface<'a>(
             )))
         }
         Surface::Nurbs(n) => {
-            let closed = [n.nurbs().u_knots(), n.nurbs().v_knots()].map(|k| k.is_closed());
-            b_spline_surface(data, n.nurbs(), isometry, closed)
+            let closed = [n.spline().u_knots(), n.spline().v_knots()].map(|k| k.is_closed());
+            b_spline_surface(data, n.spline(), isometry, closed)
         }
         Surface::Revolution(r) => {
             // The profile is the surface at u = 0, in the plane through its axis.
@@ -1650,7 +1650,7 @@ fn covers_base(offset: &golf_core::geometry::Offset) -> bool {
     let [lo, hi] = offset.rectangle();
     match offset.base().as_ref() {
         Surface::Nurbs(n) => {
-            let (min, max) = n.nurbs().domain();
+            let (min, max) = n.spline().domain();
             lo.0 == min && hi.0 == max
         }
         Surface::Torus(t) => t.periods().iter().enumerate().all(|(axis, period)| {
@@ -1669,12 +1669,13 @@ fn covers_base(offset: &golf_core::geometry::Offset) -> bool {
 fn loft_nurbs(
     loft: &golf_core::geometry::Loft,
     tolerance: f64,
-) -> Result<(golf_core::nurbs::NurbsSurface, f64)> {
+) -> Result<(golf_core::nurbs::SplineSurface, f64)> {
     // Each control point in `v` is a sum of the sections times weights, so a section's error
     // reaches the surface times the largest sum of the weights' sizes.
     let gain = match loft.v_spline() {
         None => 1.,
-        Some((_, _, inverse)) => inverse
+        Some(spline) => spline
+            .inverse
             .row_iter()
             .map(|row| row.iter().map(|w| w.abs()).sum::<f64>())
             .fold(1., f64::max),
@@ -1698,18 +1699,16 @@ fn loft_nurbs(
                 .map(|k| (part(k, count), at(part(k, count))))
                 .collect::<Vec<_>>();
             let (fitted, isometry) = NurbsCurve::fit_and_standardised(&breaks, &points)?;
-            let Curve::Nurbs(n) = &fitted else {
-                return Err(WriteError::Fit);
-            };
             for k in 0..count {
                 for f in CHECKED {
                     let u = part(k, count) + (part(k + 1, count) - part(k, count)) * f;
                     worst = worst.max((isometry * fitted.point(Umm(u)) - at(u)).length());
                 }
             }
-            knots = Some(n.nurbs().knots().clone());
+            knots = Some(fitted.spline().knots().clone());
             rows.push(
-                n.nurbs()
+                fitted
+                    .spline()
                     .control_points()
                     .map(|p| isometry * p)
                     .collect::<Vec<_>>(),
@@ -1724,31 +1723,33 @@ fn loft_nurbs(
         spans *= 2;
     };
     let v = loft.v();
-    let (v_knots, v_degree, columns) = match loft.v_spline() {
-        None => (vec![v[0], v[0], v[1], v[1]], 1, rows),
-        Some((knots, degree, inverse)) => {
+    let (v_knots, columns) = match loft.v_spline() {
+        None => (
+            golf_core::nurbs::KnotVector::new(vec![v[0], v[0], v[1], v[1]], 1, false)
+                .map_err(|_| WriteError::Fit)?,
+            rows,
+        ),
+        Some(spline) => {
             let n = rows.len();
             let control = (0..n)
                 .map(|k| {
                     (0..rows[0].len())
                         .map(|i| {
                             (0..n)
-                                .map(|j| rows[j][i] * inverse[(k, j)])
+                                .map(|j| rows[j][i] * spline.inverse[(k, j)])
                                 .sum::<Vector3>()
                         })
                         .collect::<Vec<_>>()
                 })
                 .collect::<Vec<_>>();
-            (knots.to_vec(), degree, control)
+            (spline.knots.clone(), control)
         }
     };
-    let v_knots =
-        golf_core::nurbs::KnotVector::new(v_knots, v_degree, false).map_err(|_| WriteError::Fit)?;
     // u-major: every v for each u.
     let net = (0..columns[0].len())
         .flat_map(|i| columns.iter().map(move |row| row[i]))
         .collect::<Vec<_>>();
-    let surface = golf_core::nurbs::NurbsSurface::new(u_knots, v_knots, net, None)
+    let surface = golf_core::nurbs::SplineSurface::new(u_knots, v_knots, net, None)
         .map_err(|_| WriteError::Fit)?;
     Ok((surface, worst * gain))
 }
@@ -1794,7 +1795,7 @@ fn fitted_surface(
 /// `surface` placed by `isometry`, written closed along each parameter where `closed` says.
 fn b_spline_surface(
     data: &mut Data,
-    surface: &golf_core::nurbs::NurbsSurface,
+    surface: &golf_core::nurbs::SplineSurface,
     isometry: &Rigid<Isometry<3>>,
     closed: [bool; 2],
 ) -> Result<Ref> {

@@ -13,7 +13,6 @@ use nalgebra::DMatrix;
 
 use super::cells;
 use super::cells::CellSurface;
-use super::hierarchy::KeptSurfaceHierarchy;
 use super::hierarchy::SurfaceHierarchy;
 use super::search;
 use crate::geometry::Curve;
@@ -23,6 +22,8 @@ use crate::geometry::ProjectError;
 use crate::geometry::Sinusoid;
 use crate::geometry::UVmm;
 use crate::geometry::Umm;
+use crate::geometry::kept_hierarchy::KeptHierarchy;
+use crate::nurbs::KnotVector;
 
 /// One section of a loft: a curve, placed, from `range.0` to `range.1` of its `u`, either way.
 #[derive(Clone, Debug, PartialEq)]
@@ -132,7 +133,7 @@ pub struct Loft {
     blend: Arc<Blend>,
     /// The loft as a sum of terms, where every section is a line or an arc.
     expanded: Option<Expanded>,
-    hierarchy: KeptSurfaceHierarchy,
+    hierarchy: KeptHierarchy<SurfaceHierarchy>,
 }
 
 /// The highest degree of a loft's spline: [`Blend`] keeps each section's weight as a cubic per
@@ -154,12 +155,7 @@ impl Blend {
     /// The weights between sections at `v`: linear for two, and otherwise those `spline` gives.
     fn new(v: &[f64], spline: Option<&LoftSpline>) -> Self {
         let (first, last) = (v[0], v[v.len() - 1]);
-        let Some(LoftSpline {
-            knots,
-            degree,
-            inverse,
-        }) = spline
-        else {
+        let Some(LoftSpline { knots, inverse }) = spline else {
             return Self {
                 breaks: vec![first, last],
                 weights: vec![
@@ -170,6 +166,7 @@ impl Blend {
         };
         let n = v.len();
         let mut breaks = knots
+            .knots()
             .iter()
             .copied()
             .filter(|&k| k > first && k < last)
@@ -179,9 +176,10 @@ impl Blend {
         breaks.dedup();
         let mut weights = vec![Vec::with_capacity(breaks.len() - 1); n];
         for span in breaks.windows(2) {
-            // The spline at the span's ends and thirds, the same from either side at a knot.
-            let at = [0., 1. / 3., 2. / 3., 1.]
-                .map(|t| basis(knots, *degree, n, span[0] + (span[1] - span[0]) * t).0);
+            // The spline at the span's ends and thirds, the same from either side at a knot. The
+            // ends are the stored breaks, as a share of the way across could round past the last.
+            let [one, two] = [1. / 3., 2. / 3.].map(|t| span[0] + (span[1] - span[0]) * t);
+            let at = [span[0], one, two, span[1]].map(|t| knots.basis_values(t));
             for (j, weight) in weights.iter_mut().enumerate() {
                 let [w0, w1, w2, w3] = at
                     .each_ref()
@@ -403,15 +401,14 @@ fn combined(c: &[Vector3; 4], weights: &[f64; 4]) -> Vector3 {
     c[0] * weights[0] + c[1] * weights[1] + c[2] * weights[2] + c[3] * weights[3]
 }
 
-/// The spline a loft through three or more sections follows in `v`: its knots and degree, and the
-/// inverse of the matrix of its basis at the sections, which turns the basis into one function per
-/// section. The `golf_surfacing` crate makes it.
+/// The spline a loft through three or more sections follows in `v`: its knots, and the inverse of
+/// the matrix of its basis at the sections, which turns the basis into one function per section.
+/// The `golf_surfacing` crate makes it.
 #[derive(Clone, Debug)]
 pub struct LoftSpline {
-    /// The knots of the spline in `v`.
-    pub knots: Vec<f64>,
-    /// The degree of the spline, at most 3.
-    pub degree: usize,
+    /// The knots of the spline in `v`, open and clamped at both ends. Their degree, at most 3, is
+    /// the spline's.
+    pub knots: KnotVector,
     /// The inverse of the matrix of the spline's basis at the sections' `v`: its row `k` gives
     /// control point `k` as a sum of the sections.
     pub inverse: DMatrix<f64>,
@@ -433,6 +430,17 @@ impl Loft {
     /// The loft through `sections` at increasing `v`, its `u` running from 0 to `length`, round
     /// and round where `closed`, for sections that are each a whole closed curve. Three or more
     /// sections need `spline`, the spline through them; two take none.
+    ///
+    /// # Errors
+    ///
+    /// - [`GeometryError::ParameterRange`] for a section whose range
+    ///   [`LoftSection::validate_range`] refuses.
+    /// - [`GeometryError::Loft`] for fewer than two sections, a `v` that is not one increasing
+    ///   value for each section, a `length` that is not finite and positive, a `spline` given for
+    ///   two sections or missing for more, a `spline` of degree above 3 or with other than one
+    ///   control point and one row and column of its inverse for each section, its knots closed
+    ///   or not clamped at both ends, and a domain that does not hold every section's `v`.
+    /// - [`GeometryError::Depth`] when a section's curve nests too deep.
     pub fn new(
         sections: Vec<LoftSection>,
         v: Vec<f64>,
@@ -455,9 +463,15 @@ impl Loft {
         let fits = match (&spline, n) {
             (None, 2) => true,
             (Some(s), n) if n > 2 => {
-                s.degree <= MOST_DEGREE
+                let knots = &s.knots;
+                knots.degree() <= MOST_DEGREE
                     && s.inverse.shape() == (n, n)
-                    && s.knots.len() == n + s.degree + 1
+                    && knots.control_point_count() == n
+                    && !knots.is_closed()
+                    && knots.clamped_at(false)
+                    && knots.clamped_at(true)
+                    && knots.domain().0 <= v[0]
+                    && v[n - 1] <= knots.domain().1
             }
             _ => false,
         };
@@ -483,7 +497,7 @@ impl Loft {
             spline,
             blend,
             expanded,
-            hierarchy: KeptSurfaceHierarchy::default(),
+            hierarchy: KeptHierarchy::default(),
         })
     }
 
@@ -580,11 +594,10 @@ impl Loft {
         }
     }
 
-    /// For three or more sections, the spline in `v`: its knots, its degree, and the matrix whose
-    /// row `k` gives control point `k` as a sum of the sections.
-    pub fn v_spline(&self) -> Option<(&[f64], usize, &DMatrix<f64>)> {
-        let s = self.spline.as_ref()?;
-        Some((&s.knots, s.degree, &s.inverse))
+    /// For three or more sections, the spline in `v`: its knots, and the matrix whose row `k`
+    /// gives control point `k` as a sum of the sections. `None` for two sections.
+    pub fn v_spline(&self) -> Option<&LoftSpline> {
+        self.spline.as_ref()
     }
 
     /// The point at `uv`.
@@ -775,7 +788,7 @@ impl Loft {
             .copied()
             .collect::<Vec<_>>();
         let knots = crate::nurbs::KnotVector::new(knots, 3, false).ok()?;
-        let nurbs = crate::nurbs::NurbsCurve::new(knots, control, None).ok()?;
+        let nurbs = crate::nurbs::Spline::new(knots, control, None).ok()?;
         Some((
             Curve::Nurbs(crate::geometry::NurbsCurve::new(nurbs).ok()?),
             Isometry3::IDENTITY,
@@ -896,61 +909,6 @@ impl CellSurface for Loft {
     }
 }
 
-/// The value and slope of each of the `count` B-spline basis functions of `degree` on `knots` at
-/// `v`, by the Cox–de Boor recursion. `None` unless there are `count + degree + 1` knots.
-pub fn loft_basis(
-    knots: &[f64],
-    degree: usize,
-    count: usize,
-    v: f64,
-) -> Option<(Vec<f64>, Vec<f64>)> {
-    let fits = count.checked_add(degree).and_then(|n| n.checked_add(1)) == Some(knots.len());
-    fits.then(|| basis(knots, degree, count, v))
-}
-
-/// [`loft_basis`] for `count + degree + 1` knots.
-fn basis(knots: &[f64], degree: usize, count: usize, v: f64) -> (Vec<f64>, Vec<f64>) {
-    let last = knots[knots.len() - 1];
-    // Degree zero: the span holding `v`, the last span closed at the end.
-    let mut values = (0..knots.len() - 1)
-        .map(|i| {
-            let inside = knots[i] <= v && (v < knots[i + 1] || (v == last && knots[i + 1] == last));
-            let empty = knots[i] == knots[i + 1];
-            if inside && !empty { 1. } else { 0. }
-        })
-        .collect::<Vec<_>>();
-    // Only the first non-empty span ending at `last` counts at the end.
-    if v == last
-        && let Some(first) = values.iter().position(|&x| x == 1.)
-    {
-        for x in values.iter_mut().skip(first + 1) {
-            *x = 0.;
-        }
-    }
-    let ratio = |num: f64, den: f64| if den == 0. { 0. } else { num / den };
-    let mut slopes = vec![0.; values.len()];
-    for p in 1..=degree {
-        let next = (0..knots.len() - 1 - p)
-            .map(|i| {
-                ratio(v - knots[i], knots[i + p] - knots[i]) * values[i]
-                    + ratio(knots[i + p + 1] - v, knots[i + p + 1] - knots[i + 1]) * values[i + 1]
-            })
-            .collect::<Vec<_>>();
-        if p == degree {
-            slopes = (0..knots.len() - 1 - p)
-                .map(|i| {
-                    ratio(p as f64, knots[i + p] - knots[i]) * values[i]
-                        - ratio(p as f64, knots[i + p + 1] - knots[i + 1]) * values[i + 1]
-                })
-                .collect();
-        }
-        values = next;
-    }
-    values.truncate(count);
-    slopes.truncate(count);
-    (values, slopes)
-}
-
 #[cfg(test)]
 mod tests {
     use core::f64::consts::TAU;
@@ -1036,16 +994,13 @@ mod tests {
         };
         let v = vec![0., 1., 3., 4.];
         // Four sections take one cubic span, with no inner knots.
-        let knots = vec![0., 0., 0., 0., 4., 4., 4., 4.];
-        let matrix = DMatrix::from_fn(4, 4, |j, k| basis(&knots, 3, 4, v[j]).0[k]);
+        let knots = KnotVector::new(vec![0., 0., 0., 0., 4., 4., 4., 4.], 3, false)
+            .expect("clamped cubic knots");
+        let matrix = DMatrix::from_fn(4, 4, |j, k| knots.basis_values(v[j])[k]);
         let inverse = matrix
             .try_inverse()
             .expect("the basis is independent at the sections");
-        let spline = LoftSpline {
-            knots,
-            degree: 3,
-            inverse,
-        };
+        let spline = LoftSpline { knots, inverse };
         let loft = Loft::new(
             vec![at(0.), at(1.), at(3.), at(4.)],
             v,
@@ -1106,15 +1061,12 @@ mod tests {
         let mut knots = vec![v[0]; degree + 1];
         knots.extend((1..n - degree).map(|j| v[j..j + degree].iter().sum::<f64>() / degree as f64));
         knots.extend(std::iter::repeat_n(v[n - 1], degree + 1));
-        let matrix = DMatrix::from_fn(n, n, |j, k| basis(&knots, degree, n, v[j]).0[k]);
+        let knots = KnotVector::new(knots, degree, false).expect("clamped increasing knots");
+        let matrix = DMatrix::from_fn(n, n, |j, k| knots.basis_values(v[j])[k]);
         let inverse = matrix
             .try_inverse()
             .expect("the basis is independent at the sections");
-        LoftSpline {
-            knots,
-            degree,
-            inverse,
-        }
+        LoftSpline { knots, inverse }
     }
 
     /// The arc of radius `r` from length `from` to `to` along it, turned by `angle` about `axis`
@@ -1267,13 +1219,58 @@ mod tests {
         }
     }
 
+    /// The inner knot at 0.3 leaves the last span from 0.3 to 0.9, whose end, as a share of the
+    /// way across it, rounds to past 0.9.
     #[test]
-    fn a_basis_needs_count_and_degree_and_one_knots() {
-        assert_eq!(loft_basis(&[], 3, 4, 0.), None);
-        assert_eq!(loft_basis(&[0., 0., 1., 1.], 3, 4, 0.), None);
+    fn a_loft_through_sections_at_uneven_v_passes_through_its_last_section() {
+        /// How far from the section the loft's point may be, by rounding in sums of terms about
+        /// this large.
+        const ROUNDING: f64 = 1e-12;
+        let v = [0., 0.1, 0.3, 0.5, 0.9];
+        let sections = v
+            .iter()
+            .map(|&z| line([1., 2., z], [3. + z, 2., z]))
+            .collect();
+        let loft = Loft::new(sections, v.to_vec(), 2., false, Some(spline(&v)))
+            .expect("the sections are apart");
+        for (u, end) in [
+            (0., Point3::new(1., 2., 0.9)),
+            (2., Point3::new(3.9, 2., 0.9)),
+        ] {
+            let p = loft.point(UVmm::new(u, 0.9));
+            assert!((p - end).length() <= ROUNDING, "{u}: {p:?}");
+        }
+    }
+
+    /// Each spline below has the sections' `v` in its domain, except where that is what is tested:
+    /// on the clamped knots from 0 to 2 the basis at `v = [0, 1, 2]` is the identity.
+    #[test]
+    fn a_spline_on_closed_or_unclamped_knots_or_short_of_the_sections_is_refused() {
+        let sections = || {
+            vec![
+                line([0., 0., 0.], [2., 0., 0.]),
+                line([0., 1., 3.], [4., 1., 3.]),
+                line([1., 0., 6.], [3., 2., 6.]),
+            ]
+        };
+        let spline = |knots| LoftSpline {
+            knots,
+            inverse: DMatrix::identity(3, 3),
+        };
+        let new =
+            |v: [f64; 3], knots| Loft::new(sections(), v.to_vec(), 2., false, Some(spline(knots)));
+        // Over 1 to 3.
+        let unclamped = KnotVector::unclamped(vec![0., 1., 2., 3., 4.], 1).expect("open knots");
         assert_eq!(
-            loft_basis(&[0., 0., 1., 1.], 1, 2, 0.25),
-            Some((vec![0.75, 0.25], vec![-1., 1.]))
+            new([1., 2., 3.], unclamped).err(),
+            Some(GeometryError::Loft)
         );
+        let closed = KnotVector::new(vec![0., 0., 1., 2., 2.], 1, true).expect("closed knots");
+        assert_eq!(new([0., 1., 2.], closed).err(), Some(GeometryError::Loft));
+        let open = || KnotVector::new(vec![0., 0., 1., 2., 2.], 1, false).expect("clamped knots");
+        assert!(new([0., 1., 2.], open()).is_ok());
+        for v in [[0., 3., 6.], [-1., 1., 2.]] {
+            assert_eq!(new(v, open()).err(), Some(GeometryError::Loft), "{v:?}");
+        }
     }
 }

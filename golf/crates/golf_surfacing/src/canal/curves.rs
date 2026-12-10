@@ -5,7 +5,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 //! steps of a parameter, with the `s` of the ball each point is measured to fitted alongside on the
 //! same knots, so that every bound is of polynomials in one parameter.
 
-use golf_core::nurbs::NurbsCurve;
+use golf_core::nurbs::Spline;
 use golf_spaces::Point3;
 use golf_spaces::Vector1;
 use golf_spaces::Vector3;
@@ -28,9 +28,9 @@ use crate::UnsupportedInput;
 #[derive(Clone, Debug)]
 pub struct BallFit {
     /// The fitted cubic.
-    pub curve: NurbsCurve<Vector3>,
+    pub curve: Spline<Vector3>,
     /// The `s` of the ball each point of the curve is measured to, on the same knots.
-    pub balls: NurbsCurve<Vector1>,
+    pub balls: Spline<Vector1>,
     /// How far, in millimetres, the curve may be from the curve it fits, proven.
     pub error: f64,
 }
@@ -83,11 +83,11 @@ pub fn fit_on_balls<E: From<SurfacingError>>(
                 .map(|(_, s)| Vector1::new(*s))
                 .collect::<Vec<_>>();
             curves.push(
-                NurbsCurve::interpolate(&parameters, &points, 3, [None, None])
+                Spline::interpolate(&parameters, &points, 3, [None, None])
                     .map_err(SurfacingError::from)?,
             );
             values.push(
-                NurbsCurve::interpolate(&parameters, &ss, 3, [None, None])
+                Spline::interpolate(&parameters, &ss, 3, [None, None])
                     .map_err(SurfacingError::from)?,
             );
         }
@@ -132,7 +132,7 @@ pub fn fit_on_balls<E: From<SurfacingError>>(
 /// `x` is within `h + (|Ψ| + h²) / radius` of the pipe. Where the derivative's coefficients do not
 /// all point one way, the bound is infinite.
 pub fn tube_error(
-    spine: &NurbsCurve<Vector3>,
+    spine: &Spline<Vector3>,
     (u0, u1): (f64, f64),
     x: &[Vector3],
     radius: f64,
@@ -441,7 +441,7 @@ mod tests {
     use super::*;
 
     /// A quarter of the circle of radius 5 in the plane z = 0, as a cubic B-spline on [0, 1].
-    fn bent() -> NurbsCurve<Vector3> {
+    fn bent() -> Spline<Vector3> {
         let points = (0..=12)
             .map(|k| {
                 let a = core::f64::consts::FRAC_PI_2 * f64::from(k) / 12.;
@@ -453,7 +453,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
         let parameters = (0..=12).map(|k| f64::from(k) / 12.).collect::<Vec<_>>();
-        NurbsCurve::interpolate(&parameters, &points, 3, [None, None]).expect("the points fit")
+        Spline::interpolate(&parameters, &points, 3, [None, None]).expect("the points fit")
     }
 
     #[test]
@@ -626,7 +626,7 @@ mod tests {
         ];
         let (u0, u1) = (0.2, 0.5);
         let bound = tube_error(&spine, (u0, u1), &x, radius, 10.).expect("the range is inside");
-        let piece = NurbsCurve::new(
+        let piece = Spline::new(
             KnotVector::new(vec![0., 0., 0., 0., 1., 1., 1., 1.], 3, false).expect("knots"),
             x.to_vec(),
             None,
@@ -690,7 +690,7 @@ mod tests {
         ];
         let bound = canal.chords_offset_error(&radius, (s0, s1), &x, by, 10.);
         assert!(bound.is_finite());
-        let piece = NurbsCurve::new(
+        let piece = Spline::new(
             KnotVector::new(vec![0., 0., 0., 0., 1., 1., 1., 1.], 3, false).expect("knots"),
             x.to_vec(),
             None,

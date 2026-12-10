@@ -519,12 +519,11 @@ fn a_loft_spline_averages_the_sections_v_for_its_knots_and_two_sections_need_non
     let spline = golf_surfacing::loft_spline(&[0., 1., 2., 6., 9.])
         .expect("the sections are apart")
         .expect("five sections take a spline");
-    assert_eq!(spline.degree, 3);
-    assert_eq!(spline.knots, vec![0., 0., 0., 0., 3., 9., 9., 9., 9.]);
+    assert_eq!(spline.knots.degree(), 3);
+    assert_eq!(spline.knots.knots(), [0., 0., 0., 0., 3., 9., 9., 9., 9.]);
     // At each section's `v`, the spline gives that section all the weight.
     for (j, &v) in [0., 1., 2., 6., 9.].iter().enumerate() {
-        let (basis, _) = golf_core::geometry::loft_basis(&spline.knots, spline.degree, 5, v)
-            .expect("the knots fit five sections");
+        let basis = spline.knots.basis_values(v);
         for k in 0..5 {
             let weight = (0..5)
                 .map(|i| basis[i] * spline.inverse[(i, k)])
@@ -533,6 +532,27 @@ fn a_loft_spline_averages_the_sections_v_for_its_knots_and_two_sections_need_non
             assert!((weight - expected).abs() <= NEAR, "{j} {k}: {weight}");
         }
     }
+}
+
+#[test]
+fn a_loft_spline_through_sections_at_one_v_is_refused() {
+    assert_eq!(
+        golf_surfacing::loft_spline(&[0., 0., 0.]).err(),
+        Some(SurfacingError::Invalid(
+            golf_surfacing::InvalidInput::SectionsAtSameV
+        ))
+    );
+}
+
+#[test]
+fn a_loft_spline_through_a_section_at_no_number_gives_the_knots_error() {
+    // The inner knot, the mean of the three middle sections' `v`, is NaN.
+    assert_eq!(
+        golf_surfacing::loft_spline(&[0., 1., f64::NAN, 3., 4.]).err(),
+        Some(SurfacingError::Geometry(
+            golf_core::geometry::GeometryError::KnotNotFinite { index: 4 }
+        ))
+    );
 }
 
 #[test]
@@ -882,7 +902,7 @@ fn transported_helix_frames_match_the_analytic_frame_within_the_tolerance() {
 #[test]
 fn spline_transport_passes_an_inflection_and_straight_regions() {
     let spline = NurbsCurve::new(
-        golf_core::nurbs::NurbsCurve::bezier(vec![
+        golf_core::nurbs::Spline::bezier(vec![
             Point3::new(0., -0.5, 0.),
             Point3::new(4. / 3., 0.5, 0.),
             Point3::new(8. / 3., -0.5, 0.),
@@ -919,7 +939,7 @@ fn spatial_spline_frames_agree_with_independent_runge_kutta_transport() {
     let parameters = [0., 1., 2., 3., 4., 5., 6.];
     let points = parameters.map(|t: f64| Point3::new(t, t.sin(), (t * 0.7).cos()));
     let curve: Curve = NurbsCurve::new(
-        golf_core::nurbs::NurbsCurve::interpolate(&parameters, &points, 3, [None, None])
+        golf_core::nurbs::Spline::interpolate(&parameters, &points, 3, [None, None])
             .expect("regular spatial spline interpolation"),
     )
     .expect("curve domain")
@@ -930,7 +950,7 @@ fn spatial_spline_frames_agree_with_independent_runge_kutta_transport() {
         ..Default::default()
     };
     let rational: Curve = NurbsCurve::new(
-        golf_core::nurbs::NurbsCurve::new(
+        golf_core::nurbs::Spline::new(
             golf_core::nurbs::KnotVector::bezier(3).expect("cubic rational knots"),
             vec![
                 Point3::ZERO,
@@ -1004,7 +1024,7 @@ fn frame_transport_rejects_inadequate_resources_and_discontinuous_paths() {
         golf_core::nurbs::KnotVector::new(vec![0., 0., 0., 0., 1., 1., 2., 2., 2., 2.], 3, false)
             .expect("C1 cubic knot");
     let curve = NurbsCurve::new(
-        golf_core::nurbs::NurbsCurve::new(
+        golf_core::nurbs::Spline::new(
             knots,
             (0..6)
                 .map(|i| Point3::new(i as f64, (i as f64).sin(), 0.))
@@ -1029,7 +1049,7 @@ fn frame_transport_rejects_inadequate_resources_and_discontinuous_paths() {
 #[test]
 fn frame_transport_refuses_closed_nonperiodic_splines() {
     let curve = NurbsCurve::new(
-        golf_core::nurbs::NurbsCurve::bezier(vec![
+        golf_core::nurbs::Spline::bezier(vec![
             Point3::ZERO,
             Point3::new(1., 2., 0.),
             Point3::new(-1., 2., 0.),
@@ -1115,7 +1135,7 @@ fn discs_round_a_helix_are_apart_only_where_they_clear_the_next_turn() {
 /// The offset by 0.1 of the graph `z = max(x - 1, 0)³` over `0 ≤ x ≤ 2`, `0 ≤ y ≤ 1`, a cubic whose
 /// one interior knot, at `x = 1`, leaves its second derivatives continuous.
 fn offset_across_a_knot() -> (Surface, [UVmm; 2], f64) {
-    let base = golf_core::nurbs::NurbsSurface::new(
+    let base = golf_core::nurbs::SplineSurface::new(
         golf_core::nurbs::KnotVector::new(vec![0., 0., 0., 0., 1., 2., 2., 2., 2.], 3, false)
             .expect("a C2 cubic join"),
         golf_core::nurbs::KnotVector::bezier(1).expect("linear knots"),
@@ -1127,8 +1147,8 @@ fn offset_across_a_knot() -> (Surface, [UVmm; 2], f64) {
     )
     .expect("a piecewise cubic graph");
     let (base, _) = golf_core::geometry::NurbsSurface::standardised(base).expect("a regular graph");
-    let (lo, hi) = base.nurbs().domain();
-    let knot = base.nurbs().u_knots().knots()[4];
+    let (lo, hi) = base.spline().domain();
+    let knot = base.spline().u_knots().knots()[4];
     let range = [UVmm(lo), UVmm(hi)];
     let offset = golf_core::geometry::Offset::new(
         std::sync::Arc::new(Surface::from(base)),
@@ -1286,11 +1306,11 @@ fn loft_spacing_uses_checked_section_centres() -> Result<(), golf_core::geometry
     Ok(())
 }
 
-fn bezier(points: &[Point3]) -> golf_core::nurbs::NurbsCurve<Vector3> {
-    golf_core::nurbs::NurbsCurve::bezier(points.to_vec()).expect("a Bézier curve")
+fn bezier(points: &[Point3]) -> golf_core::nurbs::Spline<Vector3> {
+    golf_core::nurbs::Spline::bezier(points.to_vec()).expect("a Bézier curve")
 }
 
-fn lines_round(corners: &[Point3]) -> Vec<golf_core::nurbs::NurbsCurve<Vector3>> {
+fn lines_round(corners: &[Point3]) -> Vec<golf_core::nurbs::Spline<Vector3>> {
     let n = corners.len();
     (0..n)
         .map(|k| bezier(&[corners[k], corners[(k + 1) % n]]))
@@ -1298,8 +1318,8 @@ fn lines_round(corners: &[Point3]) -> Vec<golf_core::nurbs::NurbsCurve<Vector3>>
 }
 
 /// The quarter of the unit circle in the coordinate plane of axes `a` and `b`, from `a` to `b`.
-fn quarter_circle(a: Vector3, b: Vector3) -> golf_core::nurbs::NurbsCurve<Vector3> {
-    golf_core::nurbs::NurbsCurve::arc(Vector3::ZERO, [a, b], 0., FRAC_PI_2, false).expect("an arc")
+fn quarter_circle(a: Vector3, b: Vector3) -> golf_core::nurbs::Spline<Vector3> {
+    golf_core::nurbs::Spline::arc(Vector3::ZERO, [a, b], 0., FRAC_PI_2, false).expect("an arc")
 }
 
 #[test]
@@ -1388,7 +1408,7 @@ fn fill_maps_each_curve_onto_its_side_exactly() -> Result<(), SurfacingError> {
     // pieces start. At each share of every curve's parameters, the patch at the point its map
     // gives is the curve's point.
     let p = |x, y, z| Point3::new(x, y, z);
-    let arc = golf_core::nurbs::NurbsCurve::arc(
+    let arc = golf_core::nurbs::Spline::arc(
         Vector3::ZERO,
         [Vector3::X, Vector3::Y],
         -FRAC_PI_2 / 2.,
@@ -1406,7 +1426,7 @@ fn fill_maps_each_curve_onto_its_side_exactly() -> Result<(), SurfacingError> {
     let curves = [
         arc.clone(),
         cubic.clone(),
-        golf_core::nurbs::NurbsCurve::new(
+        golf_core::nurbs::Spline::new(
             golf_core::nurbs::KnotVector::new(vec![0., 0., 0., 0., 0.3, 1., 1., 1., 1.], 3, false)?,
             vec![
                 p(-0.8, 0.7, 0.2),

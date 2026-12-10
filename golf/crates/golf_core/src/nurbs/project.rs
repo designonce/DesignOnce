@@ -3,6 +3,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 
 //! Finding the nearest point on a curve or surface by Newton iteration.
 
+use golf_bvh::Aabb;
 use golf_spaces::Coords;
 use golf_spaces::Matrix2;
 use golf_spaces::Point2;
@@ -12,9 +13,8 @@ use golf_spaces::Vector3;
 use golf_spaces::real;
 use golf_spaces::rounding;
 
-use crate::nurbs::IndexedSurface;
-use crate::nurbs::NurbsCurve;
-use crate::nurbs::NurbsSurface;
+use crate::nurbs::Spline;
+use crate::nurbs::SplineSurface;
 
 /// How many parts an edge across knots that are not clamped is cut into, to decide whether it
 /// collapses to a point by the points between them.
@@ -26,9 +26,21 @@ const MAX_HALVINGS: i32 = 8;
 /// How near a projection comes to the nearest point, unless told otherwise. A hundred times the
 /// gap between neighbouring values a million units from the origin.
 pub const DEFAULT_TOLERANCE: f64 = 1e-8;
+/// How near a projection comes to the nearest point, unless told otherwise, as a share of the size
+/// of the control points' box: [`DEFAULT_TOLERANCE`] for a curve or surface a metre across.
+pub(crate) const PROJECTION_SHARE: f64 = 1e-11;
 /// Newton iteration stops once the cosine between each derivative and the line to the point is
 /// this small.
 const NORMAL_COSINE: f64 = 1e-10;
+
+/// [`PROJECTION_SHARE`] of the size of `control_box`, or [`DEFAULT_TOLERANCE`] for a box of no
+/// size.
+pub(crate) fn default_tolerance<V: Coords>(control_box: &Aabb<V>) -> f64 {
+    match PROJECTION_SHARE * crate::nurbs::standard::size(control_box) {
+        t if t > 0. => t,
+        _ => DEFAULT_TOLERANCE,
+    }
+}
 
 /// Accuracy needed in the projected point, its parameter, or its distance from the query.
 #[derive(Clone, Copy, Debug)]
@@ -151,9 +163,9 @@ impl ProjectionRequest {
 
 /// The stopping rule for one projection.
 #[derive(Clone, Copy)]
-pub enum ProjectionStop {
+pub(crate) enum ProjectionStop {
     /// Stop within a tenth of this tolerance, or rounding near the point if that is larger, as
-    /// [`NurbsCurve::refine`] does with the tolerance a curve or surface is stored with.
+    /// [`Spline::refine`] does with the tolerance a curve or surface is stored with.
     Stored(f64),
     /// Stop once the accuracy the request asks for is reached, or rounding allows no more.
     Requested(ProjectionRequest),
@@ -238,6 +250,13 @@ pub enum Ending {
     Unsettled,
 }
 
+impl Ending {
+    /// Whether the iteration settled at a nearest point, or against an end, a side or a crease.
+    pub(crate) fn settled(self) -> bool {
+        matches!(self, Ending::Minimum | Ending::Held)
+    }
+}
+
 /// The parameter value of each edge of a surface that collapses to a single point.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DegenerateEdges {
@@ -260,7 +279,7 @@ impl DegenerateEdges {
     }
 }
 
-impl<V: Coords> NurbsCurve<V> {
+impl<V: Coords> Spline<V> {
     /// The nearest point to `p` that Newton iteration reaches from `hint`, which is first wrapped
     /// or clamped into the domain, settling within `tolerance` of it. Only the part of the curve
     /// around `hint` is searched.
@@ -269,7 +288,7 @@ impl<V: Coords> NurbsCurve<V> {
     }
 
     /// Refines a local projection from the constrained hint with the given stopping rule.
-    pub fn refine_with(&self, p: &V, hint: f64, rule: ProjectionStop) -> CurveProjection<V> {
+    pub(crate) fn refine_with(&self, p: &V, hint: f64, rule: ProjectionStop) -> CurveProjection<V> {
         let seed = self.knots().constrain(hint);
         let mut stretch = Stretch::new(self.knots(), seed);
         let mut t = seed;
@@ -353,29 +372,7 @@ impl<V: Coords> NurbsCurve<V> {
     }
 }
 
-impl IndexedSurface {
-    /// The nearest point to `p` that Newton iteration reaches from `hint`, which is first wrapped
-    /// or clamped into the domain, settling within `tolerance` of it. Only the part of the surface
-    /// around `hint` is searched, and the search steps off the surface's collapsed edges.
-    pub fn refine(&self, p: &Point3, hint: Point2, tolerance: f64) -> SurfaceProjection {
-        self.surface().newton_pinned(
-            p,
-            self.constrain(hint),
-            [false; 2],
-            self.degenerate_edges(),
-            tolerance,
-        )
-    }
-
-    /// Newton iteration from `seed`, which must be inside the domain, towards the nearest point to
-    /// `p`, settling within `tolerance` of it and stepping off the surface's collapsed edges.
-    pub fn newton(&self, p: &Point3, seed: Point2, tolerance: f64) -> SurfaceProjection {
-        self.surface()
-            .newton_pinned(p, seed, [false; 2], self.degenerate_edges(), tolerance)
-    }
-}
-
-impl NurbsSurface {
+impl SplineSurface {
     /// The edges of the surface that collapse to within `tolerance` of a point: where the knots
     /// across an edge are clamped, its row of control points, which holds it, is within
     /// `tolerance` of the first; elsewhere points sampled along it are.
@@ -430,22 +427,10 @@ impl NurbsSurface {
     }
 
     /// Newton iteration from `seed`, which must be inside the domain, towards the nearest point to
-    /// `p`, with the parameters `pinned` held where they start. Steps stop at creases, and carry on
-    /// past one only where the distance falls across it. A step that lands on one of `edges` is
-    /// moved off it.
-    pub fn newton_pinned(
-        &self,
-        p: &Point3,
-        seed: Point2,
-        pinned: [bool; 2],
-        edges: &DegenerateEdges,
-        tolerance: f64,
-    ) -> SurfaceProjection {
-        self.newton_with(p, seed, pinned, edges, ProjectionStop::Stored(tolerance))
-    }
-
-    /// Refines from an in-domain seed, holding the pinned parameters fixed.
-    pub fn newton_with(
+    /// `p`, with the parameters `pinned` held where they start, until `rule` is met. Steps stop at
+    /// creases, and carry on past one only where the distance falls across it. A step that lands
+    /// on one of `edges` is moved off it.
+    pub(crate) fn newton_with(
         &self,
         p: &Point3,
         seed: Point2,
@@ -758,10 +743,30 @@ mod tests {
 
     use super::*;
     use crate::nurbs::KnotVector;
+    use crate::nurbs::test_surfaces::nearly_a_cone;
+    use crate::nurbs::test_surfaces::tube;
+
+    /// Newton steps from `hint`, wrapped or clamped into the domain, to `tolerance`, stepping off
+    /// the edges that collapse within the surface's default tolerance.
+    fn refine(
+        surface: &SplineSurface,
+        p: &Point3,
+        hint: Point2,
+        tolerance: f64,
+    ) -> SurfaceProjection {
+        let edges = surface.degenerate_edges_within(default_tolerance(&surface.control_box()));
+        surface.newton_with(
+            p,
+            surface.constrain(hint),
+            [false; 2],
+            &edges,
+            ProjectionStop::Stored(tolerance),
+        )
+    }
 
     /// A parabolic sheet `S(u, v) = (u, v, u²)` over `u` in -2..2 and `v` in 0..1.
-    fn parabolic_sheet() -> NurbsSurface {
-        NurbsSurface::new(
+    fn parabolic_sheet() -> SplineSurface {
+        SplineSurface::new(
             KnotVector::new(vec![-2., -2., -2., 2., 2., 2.], 2, false).expect("valid"),
             KnotVector::new(vec![0., 0., 1., 1.], 1, false).expect("valid"),
             vec![
@@ -856,7 +861,7 @@ mod tests {
                 1.088601753325699,
             ),
         ];
-        let surface = NurbsSurface::new(
+        let surface = SplineSurface::new(
             KnotVector::new(vec![0., 1., 2., 3., 4., 5.], 1, true).expect("valid"),
             KnotVector::new(vec![0., 0., 0., 1., 1., 1.], 2, false).expect("valid"),
             NET.iter()
@@ -866,15 +871,19 @@ mod tests {
         )
         .expect("valid");
         let uv = Point2::new(2.8816918806404317, 0.4618105036551753);
-        let surface = IndexedSurface::new(surface);
-        let refined = surface.refine(&surface.point(uv), Point2::new(2.5, 0.5), DEFAULT_TOLERANCE);
+        let refined = refine(
+            &surface,
+            &surface.point(uv),
+            Point2::new(2.5, 0.5),
+            DEFAULT_TOLERANCE,
+        );
         assert!(refined.distance <= DEFAULT_TOLERANCE, "{refined:?}");
     }
 
     /// A unit circle of four rational quadratic quarters, whose joins are creases.
-    fn circle() -> NurbsCurve<Vector2> {
+    fn circle() -> Spline<Vector2> {
         let w = std::f64::consts::FRAC_1_SQRT_2;
-        NurbsCurve::new(
+        Spline::new(
             KnotVector::new(
                 vec![0., 0., 0., 1., 1., 2., 2., 3., 3., 4., 4., 4.],
                 2,
@@ -931,7 +940,7 @@ mod tests {
     #[test]
     fn a_hint_outside_a_closed_domain_is_wrapped() {
         let open = circle();
-        let closed = NurbsCurve::from_homogeneous(
+        let closed = Spline::from_homogeneous(
             KnotVector::new(open.knots().knots().to_vec(), 2, true).expect("in order"),
             open.homogeneous().to_vec(),
         )
@@ -952,64 +961,15 @@ mod tests {
         let refined = circle.refine(&circle.point(0.5), 2.2, DEFAULT_TOLERANCE);
         assert!(refined.distance <= DEFAULT_TOLERANCE, "{refined:?}");
 
-        let tube = NurbsSurface::new(
-            circle.knots().clone(),
-            KnotVector::bezier(1).expect("valid"),
-            circle
-                .control_points()
-                .flat_map(|p| [Point3::new(p.x, p.y, 0.), Point3::new(p.x, p.y, 1.)])
-                .collect(),
-            Some(
-                circle
-                    .homogeneous()
-                    .iter()
-                    .flat_map(|h| [h.weight; 2])
-                    .collect(),
-            ),
-        )
-        .expect("valid");
+        let tube = tube();
         let uv = Point2::new(0.5, 0.25);
-        let tube = IndexedSurface::new(tube);
-        let refined = tube.refine(&tube.point(uv), Point2::new(2.2, 0.75), DEFAULT_TOLERANCE);
+        let refined = refine(
+            &tube,
+            &tube.point(uv),
+            Point2::new(2.2, 0.75),
+            DEFAULT_TOLERANCE,
+        );
         assert!(refined.distance <= DEFAULT_TOLERANCE, "{refined:?}");
-    }
-
-    /// A quarter of a cone with its apex at the origin: the `u = 0` edge collapses to it.
-    fn cone() -> NurbsSurface {
-        let w = std::f64::consts::FRAC_1_SQRT_2;
-        let rim = [
-            Point3::new(1., 0., 1.),
-            Point3::new(1., 1., 1.),
-            Point3::new(0., 1., 1.),
-        ];
-        let points = std::iter::repeat_n(Point3::ZERO, 3).chain(rim).collect();
-        NurbsSurface::new(
-            KnotVector::bezier(1).expect("valid"),
-            KnotVector::bezier(2).expect("valid"),
-            points,
-            Some(vec![1., w, 1., 1., w, 1.]),
-        )
-        .expect("valid")
-    }
-
-    /// [`cone`] with the middle point of its apex moved by `offset`.
-    fn nearly_a_cone(offset: Vector3) -> NurbsSurface {
-        let w = std::f64::consts::FRAC_1_SQRT_2;
-        let points = [
-            Point3::ZERO,
-            Point3::ZERO + offset,
-            Point3::ZERO,
-            Point3::new(1., 0., 1.),
-            Point3::new(1., 1., 1.),
-            Point3::new(0., 1., 1.),
-        ];
-        NurbsSurface::new(
-            KnotVector::bezier(1).expect("valid"),
-            KnotVector::bezier(2).expect("valid"),
-            points.to_vec(),
-            Some(vec![1., w, 1., 1., w, 1.]),
-        )
-        .expect("valid")
     }
 
     /// The apex is a pole only where its control points, not only its points, are within the
@@ -1026,14 +986,6 @@ mod tests {
             DegenerateEdges::NONE
         );
         assert_eq!(surface.degenerate_edges_within(1.2e-7), APEX);
-        assert_eq!(
-            *IndexedSurface::with_tolerance(surface.clone(), 1.2e-7).degenerate_edges(),
-            APEX
-        );
-        assert_eq!(
-            *IndexedSurface::new(surface).degenerate_edges(),
-            DegenerateEdges::NONE
-        );
         // Apart by more than the tolerance, though by less along each axis.
         let diagonal = nearly_a_cone(Vector3::splat(0.9e-7));
         assert_eq!(
@@ -1042,26 +994,20 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_cone_apex_is_a_degenerate_edge() {
-        assert_eq!(
-            *IndexedSurface::new(cone()).degenerate_edges(),
-            DegenerateEdges {
-                u: [Some(0.), None],
-                v: [None, None]
-            }
-        );
-    }
-
     /// How far a settled projection may be from the nearest point, by rounding.
     const SETTLED: f64 = 1e-12;
 
     #[test]
     fn newton_says_whether_it_settled_at_a_minimum() {
-        let sheet = IndexedSurface::new(parabolic_sheet());
-        let tolerance = sheet.tolerance();
+        let sheet = parabolic_sheet();
+        let tolerance = default_tolerance(&sheet.control_box());
         // Below the sheet's lowest line, which curves away from the point: the nearest point.
-        let below = sheet.refine(&Point3::new(0., 0.5, -1.), Point2::new(0.5, 0.5), tolerance);
+        let below = refine(
+            &sheet,
+            &Point3::new(0., 0.5, -1.),
+            Point2::new(0.5, 0.5),
+            tolerance,
+        );
         assert_eq!(below.ending, Ending::Minimum);
         assert!(
             (below.uv - Point2::new(0., 0.5)).length() <= SETTLED,
@@ -1069,14 +1015,25 @@ mod tests {
         );
         // Above it, where the line to the point is normal to the sheet but the distance is
         // greatest along u.
-        let above = sheet.refine(&Point3::new(0., 0.5, 5.), Point2::new(0., 0.5), tolerance);
+        let above = refine(
+            &sheet,
+            &Point3::new(0., 0.5, 5.),
+            Point2::new(0., 0.5),
+            tolerance,
+        );
         assert_eq!(above.ending, Ending::Saddle);
         // Past the sheet's end in u, where the nearest point of the sheet is on its edge.
-        let past = sheet.refine(&Point3::new(10., 0.5, 4.), Point2::new(1.5, 0.5), tolerance);
+        let past = refine(
+            &sheet,
+            &Point3::new(10., 0.5, 4.),
+            Point2::new(1.5, 0.5),
+            tolerance,
+        );
         assert_eq!(past.ending, Ending::Held);
         assert_eq!(past.uv.x, 2.);
         // A point with no position gives no step.
-        let nowhere = sheet.refine(
+        let nowhere = refine(
+            &sheet,
             &Point3::new(f64::NAN, 0.5, 0.),
             Point2::new(0., 0.5),
             tolerance,
@@ -1087,7 +1044,7 @@ mod tests {
     #[test]
     fn newton_on_a_curve_says_whether_it_settled_at_a_minimum() {
         // The parabola `(t, t²)` for `t` in -2..2.
-        let parabola = NurbsCurve::new(
+        let parabola = Spline::new(
             KnotVector::new(vec![-2., -2., -2., 2., 2., 2.], 2, false).expect("valid"),
             vec![
                 Point2::new(-2., 4.),

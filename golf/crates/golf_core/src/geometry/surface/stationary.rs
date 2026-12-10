@@ -61,8 +61,8 @@ const EXACT_PRODUCT_FLOOR: f64 = f64::MIN_POSITIVE / (f64::EPSILON * f64::EPSILO
 
 /// `relative` must be the result of translating `original` by `-point`.
 fn translation_is_exact(
-    original: &crate::nurbs::NurbsSurface,
-    relative: &crate::nurbs::NurbsSurface,
+    original: &crate::nurbs::SplineSurface,
+    relative: &crate::nurbs::SplineSurface,
     point: Point3,
 ) -> bool {
     original.homogeneous().len() == relative.homogeneous().len()
@@ -184,7 +184,7 @@ impl Surface {
     pub fn farthest(&self, p: &Point3, domain: [UVmm; 2]) -> Searched<Option<Stationary<UVmm>>> {
         if let Surface::Nurbs(n) = self {
             let [lo, hi] = domain.map(|uv| uv.0);
-            let (start, end) = n.nurbs().domain();
+            let (start, end) = n.spline().domain();
             if p.is_finite()
                 && lo.is_finite()
                 && hi.is_finite()
@@ -198,7 +198,7 @@ impl Surface {
                     let point = self.point(found.at);
                     let rounding = rounding::over(4, search.frame().max(p.abs().max_element()));
                     // Positive weights put the surface in its control points' convex hull.
-                    if n.nurbs().homogeneous().iter().all(|h| {
+                    if n.spline().homogeneous().iter().all(|h| {
                         let control = h.point();
                         control == point || (control - p).length() + rounding <= found.value
                     }) {
@@ -363,14 +363,14 @@ struct Search<'s> {
     /// How far outside the rectangle a point found by Newton steps may be and be taken onto it:
     /// the error of a parameter read from a solver that stopped at `stop`.
     solved: f64,
-    /// For a NURBS, the boxes [`crate::nurbs::NurbsSurface::stationary_boxes`] gives for each
+    /// For a NURBS, the boxes [`crate::nurbs::SplineSurface::stationary_boxes`] gives for each
     /// [`System`], once asked for.
     boxes: [OnceCell<StationaryBoxes>; 2],
     /// The largest coordinate of the surface's points over the rectangle, from a NURBS's control
     /// points or another surface's hierarchy, once asked for; 0 for a mesh.
     frame: OnceCell<f64>,
     relative_nurbs:
-        OnceCell<Result<Option<crate::nurbs::IndexedSurface>, crate::nurbs::NurbsError>>,
+        OnceCell<Result<Option<crate::nurbs::SplineSurface>, crate::geometry::GeometryError>>,
 }
 
 impl<'s> Search<'s> {
@@ -403,7 +403,7 @@ impl<'s> Search<'s> {
     fn frame(&self) -> f64 {
         *self.frame.get_or_init(|| match self.surface {
             Surface::Nurbs(n) => {
-                rounding::size_of(n.nurbs().homogeneous().iter().map(|h| h.point()))
+                rounding::size_of(n.spline().homogeneous().iter().map(|h| h.point()))
             }
             _ => self
                 .surface
@@ -444,7 +444,7 @@ impl<'s> Search<'s> {
             {
                 return relative.stationary_boxes(equations, self.lo, self.hi);
             }
-            n.indexed().stationary_boxes(equations, self.lo, self.hi)
+            n.stationary_boxes(equations, self.lo, self.hi)
         }))
     }
 
@@ -452,7 +452,7 @@ impl<'s> Search<'s> {
         self.surface.second_derivatives(uv, DIFFERENCE * self.size)
     }
 
-    fn relative_surface(&self) -> Option<&crate::nurbs::IndexedSurface> {
+    fn relative_surface(&self) -> Option<&crate::nurbs::SplineSurface> {
         let SurfaceObjective::Point(
             Objective::DistanceTo(target) | Objective::DistanceFrom(target, _),
         ) = self.objective
@@ -464,9 +464,8 @@ impl<'s> Search<'s> {
         };
         // Translation can overflow homogeneous coordinates of a finite surface.
         let Ok(Some(relative)) = self.relative_nurbs.get_or_init(|| {
-            let translated = nurbs.nurbs().translated(&-target)?;
-            Ok(translation_is_exact(nurbs.nurbs(), &translated, target)
-                .then(|| crate::nurbs::IndexedSurface::new(translated)))
+            let translated = nurbs.spline().translated(&-target)?;
+            Ok(translation_is_exact(nurbs.spline(), &translated, target).then_some(translated))
         }) else {
             return None;
         };
@@ -866,12 +865,7 @@ impl<'s> Search<'s> {
             add(self.newton_within(system, middle, (a, b)).unwrap_or(middle));
         }
         let reach = Point2::splat(MARGIN * self.size);
-        let mut wide = boxes
-            .wide
-            .iter()
-            .map(|&(a, b)| (a, b, 0))
-            .collect::<Vec<_>>();
-        while let Some((a, b, depth)) = wide.pop() {
+        boxes.search_wide(SPLITS, |(a, b), starts| {
             let in_box = |uv: Point2| {
                 (0..2).all(|k| uv[k] >= a[k] - self.solved && uv[k] <= b[k] + self.solved)
             };
@@ -880,10 +874,9 @@ impl<'s> Search<'s> {
                 (b + (b - a)).min(self.hi + reach),
             );
             let mut settled_inside = false;
-            let corners = [a, b, Point2::new(a.x, b.y), Point2::new(b.x, a.y)];
-            std::iter::once((a + b) / 2.)
-                .chain(corners.into_iter().filter(|_| depth == 0))
-                .filter_map(|start| match self.newton_ends(system, start, bounds) {
+            starts
+                .iter()
+                .filter_map(|&start| match self.newton_ends(system, start, bounds) {
                     Ended::Settled(uv) => Some(uv),
                     Ended::Left | Ended::Stalled => None,
                 })
@@ -891,16 +884,8 @@ impl<'s> Search<'s> {
                     settled_inside |= in_box(uv);
                     add(uv);
                 });
-            if !settled_inside && depth < SPLITS {
-                let m = (a + b) / 2.;
-                wide.extend([
-                    (a, m, depth + 1),
-                    (m, b, depth + 1),
-                    (Point2::new(m.x, a.y), Point2::new(b.x, m.y), depth + 1),
-                    (Point2::new(a.x, m.y), Point2::new(m.x, b.y), depth + 1),
-                ]);
-            }
-        }
+            settled_inside
+        });
         points
     }
 
@@ -1081,7 +1066,7 @@ impl<'s> Search<'s> {
         found
     }
 
-    /// The equations of `system` that [`crate::nurbs::NurbsSurface::stationary_boxes`] bounds.
+    /// The equations of `system` that [`crate::nurbs::SplineSurface::stationary_boxes`] bounds.
     fn nurbs_equations(&self, system: System) -> StationaryEquations {
         match (self.objective, system) {
             (SurfaceObjective::NormalAlong(d), _) => StationaryEquations::NormalAlong(d),
@@ -1222,21 +1207,9 @@ impl<'s> Search<'s> {
             .collect()
     }
 
-    /// The values of `u` and of `v` inside the rectangle where a NURBS, or the NURBS profile of a
-    /// surface of revolution or section of an extrusion, has a crease.
+    /// The surface's [`Surface::crease_lines`] inside the rectangle.
     fn crease_lines(&self) -> [Vec<f64>; 2] {
-        let nurbs_creases = |curve: &crate::geometry::Curve<golf_spaces::Vector2>| match curve {
-            crate::geometry::Curve::Nurbs(c) => c.nurbs().knots().creases().to_vec(),
-            _ => Vec::new(),
-        };
-        let creases = match self.surface {
-            Surface::Nurbs(n) => {
-                [n.nurbs().u_knots(), n.nurbs().v_knots()].map(|knots| knots.creases().to_vec())
-            }
-            Surface::Revolution(r) => [Vec::new(), nurbs_creases(r.profile())],
-            Surface::Extrusion(e) => [nurbs_creases(e.section()), Vec::new()],
-            _ => [Vec::new(), Vec::new()],
-        };
+        let creases = self.surface.crease_lines();
         std::array::from_fn(|k| {
             creases[k]
                 .iter()
@@ -1630,7 +1603,7 @@ mod tests {
     #[test]
     fn an_underflowed_product_residual_does_not_certify_a_translation() {
         let weight = 1_f64.next_up();
-        let surface = crate::nurbs::NurbsSurface::new(
+        let surface = crate::nurbs::SplineSurface::new(
             crate::nurbs::KnotVector::bezier(1).expect("linear u"),
             crate::nurbs::KnotVector::bezier(1).expect("linear v"),
             vec![Point3::ZERO; 4],
@@ -1642,7 +1615,7 @@ mod tests {
             .translated(&-point)
             .expect("finite local coordinates");
         assert!(!translation_is_exact(&surface, &translated, point));
-        let unit = crate::nurbs::NurbsSurface::new(
+        let unit = crate::nurbs::SplineSurface::new(
             crate::nurbs::KnotVector::bezier(1).expect("linear u"),
             crate::nurbs::KnotVector::bezier(1).expect("linear v"),
             vec![Point3::ZERO; 4],
@@ -1658,8 +1631,8 @@ mod tests {
         for middle_weight in [1., 2., 3.] {
             for scale in [1., 100.] {
                 for offset in [Vector3::ZERO, Vector3::splat(1e6)] {
-                    let surface = Surface::Nurbs(Box::new(crate::geometry::NurbsSurface::new(
-                        crate::nurbs::NurbsSurface::new(
+                    let surface = Surface::Nurbs(crate::geometry::NurbsSurface::new(
+                        crate::nurbs::SplineSurface::new(
                             crate::nurbs::KnotVector::bezier(1).expect("linear u"),
                             crate::nurbs::KnotVector::bezier(1).expect("linear v"),
                             [
@@ -1673,7 +1646,7 @@ mod tests {
                             Some(vec![1., middle_weight, 1., middle_weight]),
                         )
                         .expect("a bilinear triangular patch"),
-                    )));
+                    ));
                     let point = offset + Point3::new(0.25, 0.125, 1.) * scale;
                     let domain = [UVmm::new(0., 0.), UVmm::new(1., 1.)];
                     let found = surface.normal_points(&point, domain);
@@ -1704,21 +1677,21 @@ mod tests {
             })
             .collect();
         let weights = rational.then(|| (0..16).map(|i| 1. + (i % 3) as f64 / 4.).collect());
-        Surface::Nurbs(Box::new(crate::geometry::NurbsSurface::new(
-            crate::nurbs::NurbsSurface::new(
+        Surface::Nurbs(crate::geometry::NurbsSurface::new(
+            crate::nurbs::SplineSurface::new(
                 crate::nurbs::KnotVector::bezier(3).expect("a cubic basis"),
                 crate::nurbs::KnotVector::bezier(3).expect("a cubic basis"),
                 points,
                 weights,
             )
             .expect("a finite positive-weight patch"),
-        )))
+        ))
     }
 
     #[test]
     fn a_surface_with_an_interior_bulge_keeps_the_stationary_search() {
-        let surface = Surface::Nurbs(Box::new(crate::geometry::NurbsSurface::new(
-            crate::nurbs::NurbsSurface::new(
+        let surface = Surface::Nurbs(crate::geometry::NurbsSurface::new(
+            crate::nurbs::SplineSurface::new(
                 crate::nurbs::KnotVector::bezier(2).expect("quadratic u"),
                 crate::nurbs::KnotVector::bezier(1).expect("linear v"),
                 [(0., 0.), (0.5, 2.), (1., 0.)]
@@ -1728,7 +1701,7 @@ mod tests {
                 None,
             )
             .expect("a parabolic cylinder patch"),
-        )));
+        ));
         let point = Point3::new(0.5, 0.5, -2.);
         let domain = [UVmm::new(0., 0.), UVmm::new(1., 1.)];
         let actual = surface.farthest(&point, domain);

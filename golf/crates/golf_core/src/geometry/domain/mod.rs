@@ -45,7 +45,6 @@ pub use leaves::FaceLeafParts;
 pub use leaves::FaceLeaves;
 pub use leaves::face_bounds;
 pub use leaves::face_leaves;
-pub use leaves::placed_leaf;
 pub use query::LoopCrossing;
 pub use shape::Curvature;
 pub(in crate::geometry) use shape::Forms;

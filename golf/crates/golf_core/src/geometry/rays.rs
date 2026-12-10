@@ -845,14 +845,14 @@ mod tests {
         for (sine, resolved) in [(0.5e-12, false), (2e-12, true)] {
             let knots = crate::nurbs::KnotVector::bezier(1).expect("linear basis");
             let side = Vector3::new(1., sine, 0.);
-            let patch = crate::nurbs::NurbsSurface::new(
+            let patch = crate::nurbs::SplineSurface::new(
                 knots.clone(),
                 knots,
                 vec![Point3::ZERO, side, Vector3::X, Vector3::X + side],
                 None,
             )
             .expect("bilinear patch");
-            let surface = Surface::Nurbs(Box::new(crate::geometry::NurbsSurface::new(patch)));
+            let surface = Surface::Nurbs(crate::geometry::NurbsSurface::new(patch));
             let uv = Point2::splat(0.5);
             let at = surface.point(UVmm(uv));
             let found = distance(&surface, at, Vector3::Z, 0., uv, NEAR);
@@ -1003,14 +1003,14 @@ mod tests {
             .into_iter()
             .flat_map(|(x, z)| [0, 1].map(|y| Point3::new(x[y], y as f64, z)))
             .collect();
-        let nurbs = crate::nurbs::NurbsSurface::new(knots(2), knots(1), points, None)
+        let nurbs = crate::nurbs::SplineSurface::new(knots(2), knots(1), points, None)
             .expect("a quadratic patch");
         let (surface, isometry) =
             crate::geometry::NurbsSurface::standardised(nurbs).expect("the patch has size");
-        let (lo, hi) = surface.nurbs().domain();
+        let (lo, hi) = surface.spline().domain();
         (
             crate::geometry::Placed::new(
-                Surface::Nurbs(Box::new(surface)),
+                Surface::Nurbs(surface),
                 golf_spaces::Rigid::new(isometry).expect("valid test placement"),
             ),
             patch_domain(lo, hi),

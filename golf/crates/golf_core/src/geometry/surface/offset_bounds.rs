@@ -138,10 +138,11 @@ impl<'a> Bounded<'a> {
                     .copied()
                     .filter(|v| vs.contains(v) && *v != lo.v())
                     .collect::<Vec<_>>();
-                if let Some((knots, degree, _)) = l.v_spline() {
+                if let Some(spline) = l.v_spline() {
+                    let knots = &spline.knots;
                     let tangent_jumps = across.iter().any(|v| {
-                        let repeated = knots.iter().filter(|k| *k == v).count();
-                        degree.saturating_sub(repeated) < 1
+                        let repeated = knots.knots().iter().filter(|k| *k == v).count();
+                        knots.degree().saturating_sub(repeated) < 1
                     });
                     if tangent_jumps {
                         return Err(GeometryError::OffsetContinuity);
@@ -244,7 +245,7 @@ fn curve_breaks<V: Coords>(
     let mut breaks = curve.derivative_breaks();
     let period = curve.period().filter(|p| p.is_finite() && *p > 0.);
     if let (Curve::Nurbs(n), Some(_)) = (curve, period) {
-        let knots = n.nurbs().knots();
+        let knots = n.spline().knots();
         let (min, max) = knots.domain();
         let repeats = |at: f64| knots.knots().iter().filter(|&&k| k == at).count();
         let continuity = knots.degree() as isize - repeats(min).max(repeats(max)) as isize;
@@ -296,7 +297,7 @@ pub(in crate::geometry) fn curve_bounds<V: Coords>(
     let point = |speed: f64| curve.point(Umm(lo + half)).length() + speed * half;
     match curve {
         Curve::Nurbs(n) => {
-            let nurbs = n.nurbs();
+            let nurbs = n.spline();
             let inside = 0. <= lo && hi <= n.span();
             if !inside && n.period().is_none() {
                 return None;
@@ -612,7 +613,7 @@ mod tests {
             false,
         )
         .expect("four clamped cubic spans");
-        let nurbs = crate::nurbs::NurbsCurve::new(knots, points, None).expect("a cubic");
+        let nurbs = crate::nurbs::Spline::new(knots, points, None).expect("a cubic");
         let (curve, back) = NurbsCurve::standardised(nurbs).expect("a long curve");
         let span = curve.span();
         LoftSection {

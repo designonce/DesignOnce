@@ -43,13 +43,15 @@ use crate::geometry::Stationary;
 use crate::geometry::StationaryKind;
 use crate::geometry::Umm;
 use crate::geometry::curve::hierarchy::second_bounds;
+use crate::nurbs::bracketed_root;
+use crate::nurbs::settled;
 use crate::nurbs::too_narrow;
 
 /// The most halvings of a leaf.
 const MOST_HALVINGS: usize = 60;
 /// The most leaves kept and waiting to be halved at once; past it the leaves are kept as they are.
 const MOST_LEAVES: usize = 4096;
-/// Steps of regula falsi, or of golden section search, along one stretch.
+/// Steps of golden section search along one stretch.
 const SOLVE_STEPS: usize = 100;
 /// The share of the range in from an end at which the slope is taken, to tell the kind of a
 /// stationary point at the end: a design value, not a rounding bound.
@@ -1041,7 +1043,10 @@ fn along_stretch(samples: &[f64], f: &impl Fn(f64) -> (f64, f64)) -> Vec<(f64, C
     }
     for ((&a, &fa), (&b, &fb)) in samples.iter().zip(&values).tuple_windows() {
         if fa * fb < 0. {
-            found.push((solve(f, (a, fa), (b, fb)), crossing(Some(fa < 0.))));
+            found.push((
+                bracketed_root(&|u| f(u).0, (a, fa), (b, fb)),
+                crossing(Some(fa < 0.)),
+            ));
         }
     }
     if found.is_empty()
@@ -1065,48 +1070,6 @@ fn crossing(rising: Option<bool>) -> Crossing {
     }
 }
 
-/// Where `f` is zero between `a` and `b`, at which it has opposite signs: by the Illinois form of
-/// regula falsi, which halves the weight of an end kept twice running.
-pub(super) fn solve(
-    f: &impl Fn(f64) -> (f64, f64),
-    (a, fa): (f64, f64),
-    (b, fb): (f64, f64),
-) -> f64 {
-    let stop = settled(a, b);
-    let (mut a, mut fa, mut b, mut fb) = (a, fa, b, fb);
-    let mut kept = 0i8;
-    for _ in 0..SOLVE_STEPS {
-        let m = (a * fb - b * fa) / (fb - fa);
-        if !(m > a && m < b) {
-            break;
-        }
-        let fm = f(m).0;
-        if fm == 0. {
-            return m;
-        }
-        if (fm < 0.) == (fa < 0.) {
-            (a, fa) = (m, fm);
-            if kept == -1 {
-                fb /= 2.;
-            }
-            kept = -1;
-        } else {
-            (b, fb) = (m, fm);
-            if kept == 1 {
-                fa /= 2.;
-            }
-            kept = 1;
-        }
-        if b - a <= stop {
-            break;
-        }
-    }
-    match fa.abs() < fb.abs() {
-        true => a,
-        false => b,
-    }
-}
-
 /// Where the size of the share `f` gives is least between `lo` and `hi`, by golden section
 /// search, and the share there.
 pub(super) fn least(f: &impl Fn(f64) -> (f64, f64), lo: f64, hi: f64) -> (f64, f64) {
@@ -1126,13 +1089,6 @@ pub(super) fn least(f: &impl Fn(f64) -> (f64, f64), lo: f64, hi: f64) -> (f64, f
     }
     let u = (a + b) / 2.;
     (u, f(u).1)
-}
-
-/// The width of an interval from `a` to `b` at which a search along it stops: a point is found to
-/// the rounding of the parameter.
-fn settled(a: f64, b: f64) -> f64 {
-    let size = rounding::range_size(a, b);
-    rounding::stop(rounding::of(size), size)
 }
 
 /// The stationary points, and for [`Objective::DistanceFrom`] the roots, inside `lo` to `hi` of a

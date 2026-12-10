@@ -314,7 +314,7 @@ impl Pcurve {
             Curve::Circle(c) => centre + c.radius(),
             Curve::Ellipse(e) => centre + e.x_radius().max(e.y_radius()),
             Curve::Nurbs(n) => n
-                .nurbs()
+                .spline()
                 .control_points()
                 .map(|p| measure(placement * p))
                 .try_fold(0f64, |most, value| {
@@ -450,7 +450,7 @@ impl Pcurve {
         knots.extend_from_slice(&params);
         knots.push(len);
         let kv = crate::nurbs::KnotVector::new(knots, 1, false)?;
-        let nurbs = crate::nurbs::NurbsCurve::new(kv, points, None)?;
+        let nurbs = crate::nurbs::Spline::new(kv, points, None)?;
         Ok((
             Curve::Nurbs(crate::geometry::NurbsCurve::new(nurbs)?),
             Isometry::<2>::IDENTITY,
@@ -506,7 +506,7 @@ impl Pcurve {
             }
             Curve::Nurbs(n) => Ok((
                 Curve::Nurbs(crate::geometry::NurbsCurve::new(
-                    n.nurbs().segment(from, to)?.reparameterized(0., len)?,
+                    n.spline().segment(from, to)?.reparameterized(0., len)?,
                 )?),
                 Isometry::<2>::IDENTITY,
             )),
@@ -550,9 +550,9 @@ impl Pcurve {
             Curve::Mapped(m) => {
                 matches!(m.shape(), Curve::Line(_))
                     && matches!(m.map(), crate::geometry::Map::Nurbs(n)
-                        if n.curve().degree() == 1
-                            && n.curve().control_points().len() == 2
-                            && !n.curve().is_rational())
+                        if n.spline().degree() == 1
+                            && n.spline().control_points().len() == 2
+                            && !n.spline().is_rational())
             }
             _ => false,
         };
@@ -575,7 +575,7 @@ impl Pcurve {
             Curve::Nurbs(n) => {
                 let placement = self.isometry;
                 let points = n
-                    .nurbs()
+                    .spline()
                     .control_points()
                     .map(|p| placement.transform_point(p))
                     .collect::<Vec<_>>();
@@ -737,7 +737,7 @@ mod tests {
             .copied()
             .chain(pts.iter().take(3).copied())
             .collect::<Vec<_>>();
-        let periodic = crate::nurbs::NurbsCurve::new(
+        let periodic = crate::nurbs::Spline::new(
             crate::nurbs::KnotVector::new(knots, 3, true).expect("periodic cubic knots"),
             ctrl,
             None,
@@ -817,7 +817,7 @@ mod tests {
         let nurbs = Pcurve::at_origin(
             Curve::Nurbs(
                 crate::geometry::NurbsCurve::new(
-                    crate::nurbs::NurbsCurve::new(
+                    crate::nurbs::Spline::new(
                         knots,
                         vec![
                             Vector2::new(0., 0.),
@@ -856,7 +856,7 @@ mod tests {
         let closed_nurbs = Pcurve::at_origin(
             Curve::Nurbs(
                 crate::geometry::NurbsCurve::new(
-                    crate::nurbs::NurbsCurve::new(
+                    crate::nurbs::Spline::new(
                         closed_knots,
                         vec![
                             Vector2::new(0., 0.),
@@ -1058,7 +1058,7 @@ mod tests {
         let neg_nurbs = Pcurve::at_origin(
             Curve::Nurbs(
                 crate::geometry::NurbsCurve::new(
-                    crate::nurbs::NurbsCurve::new(
+                    crate::nurbs::Spline::new(
                         neg_knots,
                         vec![Vector2::new(0., 0.), Vector2::new(200., 0.)],
                         None,

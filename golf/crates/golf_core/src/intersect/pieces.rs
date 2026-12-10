@@ -592,7 +592,7 @@ mod tests {
         let points = [(0., 0.), (4., 4.), (-4., 4.), (0., 0.)]
             .map(|(x, y)| Point2::new(x, y))
             .to_vec();
-        let nurbs = crate::nurbs::NurbsCurve::new(
+        let nurbs = crate::nurbs::Spline::new(
             crate::nurbs::KnotVector::bezier(3).expect("degree 3 is valid"),
             points,
             None,

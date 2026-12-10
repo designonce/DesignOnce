@@ -366,7 +366,7 @@ fn polylines_and_splines_have_their_true_areas() {
     // A quadratic arch from the origin to (2, 0) about (1, 2), closed by the segment under it.
     let mut entities = sketch();
     entities.add(Entity::Spline(
-        golf_core::nurbs::NurbsCurve::bezier(vec![p(0., 0.), p(1., 2.), p(2., 0.)])
+        golf_core::nurbs::Spline::bezier(vec![p(0., 0.), p(1., 2.), p(2., 0.)])
             .expect("the points are valid"),
     ));
     entities.segment(p(2., 0.), p(0., 0.));

@@ -633,7 +633,7 @@ fn reversed(curve: &SpaceCurve, (from, to): (Umm, Umm)) -> Option<(Arc<SpaceCurv
             )
         }
         Curve::Nurbs(nurbs) => {
-            let back = golf_core::geometry::NurbsCurve::new(nurbs.nurbs().reversed()).ok()?;
+            let back = golf_core::geometry::NurbsCurve::new(nurbs.spline().reversed()).ok()?;
             SpaceCurve::free(Curve::Nurbs(back), placed.isometry)
         }
         _ => return None,
@@ -716,7 +716,7 @@ mod tests {
         // A spline from (0, 0, 0) to (1, 0, 0) that runs out to y = 1 at an eighth of the way
         // along, back at a quarter, and on along the line from there.
         let p = Point3::new;
-        let bend = golf_core::nurbs::NurbsCurve::new(
+        let bend = golf_core::nurbs::Spline::new(
             golf_core::nurbs::KnotVector::new(vec![0., 0., 0.125, 0.25, 1., 1.], 1, false)
                 .expect("valid knots"),
             vec![
@@ -782,7 +782,7 @@ mod tests {
         let s_curve = SpaceCurve::free(
             Curve::Nurbs(
                 golf_core::geometry::NurbsCurve::new(
-                    golf_core::nurbs::NurbsCurve::new(
+                    golf_core::nurbs::Spline::new(
                         s_knots,
                         vec![
                             p(0., 0., 0.),
@@ -812,7 +812,7 @@ mod tests {
         let overshoot = SpaceCurve::free(
             Curve::Nurbs(
                 golf_core::geometry::NurbsCurve::new(
-                    golf_core::nurbs::NurbsCurve::new(
+                    golf_core::nurbs::Spline::new(
                         over_knots,
                         vec![p(0., 0., 0.), p(1.5, 0., 0.), p(1., 0., 0.)],
                         None,
@@ -836,7 +836,7 @@ mod tests {
         let gentle = SpaceCurve::free(
             Curve::Nurbs(
                 golf_core::geometry::NurbsCurve::new(
-                    golf_core::nurbs::NurbsCurve::new(
+                    golf_core::nurbs::Spline::new(
                         gentle_knots,
                         vec![p(0., 0., 0.), p(0.5, 0.5 * TOL, 0.), p(1., 0., 0.)],
                         None,

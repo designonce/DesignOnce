@@ -26,8 +26,6 @@ use crate::geometry::ProjectionRequest;
 use crate::geometry::Sinusoid;
 use crate::geometry::UVmm;
 use crate::geometry::Umm;
-use crate::nurbs::Homogeneous;
-use crate::nurbs::SpanBound;
 
 /// A curve in the plane z = 0, moved along z without end. The section, placed by its isometry,
 /// gives `x` and `y`; `u` is the section's `u` and `v` the height.
@@ -178,22 +176,12 @@ impl Extrusion {
             Curve::Ellipse(e) => Some(e.x_radius().max(e.y_radius()) / (e.scale() * e.scale())),
             Curve::Sinusoid(s) => Some(s.second_most_by_sum()),
             Curve::Spiral(s) => Some(s.second_most((lo, hi))),
-            Curve::Nurbs(n) => {
-                let most = |spans: &mut dyn Iterator<Item = &SpanBound>| {
-                    spans.map(|s| s.bound).fold(0., f64::max)
-                };
-                match (0. <= lo && hi <= n.span(), n.period()) {
-                    (true, _) => Some(most(
-                        &mut n
-                            .span_bounds()
-                            .iter()
-                            .filter(|s| s.domain.1 >= lo && s.domain.0 <= hi),
-                    )),
-                    // Every `u` is some span's, a whole number of periods away.
-                    (false, Some(_)) => Some(most(&mut n.span_bounds().iter())),
-                    (false, None) => None,
-                }
-            }
+            Curve::Nurbs(n) => match (0. <= lo && hi <= n.span(), n.period()) {
+                (true, _) => Some(n.second_most(lo, hi)),
+                // Every `u` is some span's, a whole number of periods away.
+                (false, Some(_)) => Some(n.second_most(f64::NEG_INFINITY, f64::INFINITY)),
+                (false, None) => None,
+            },
             // A polyline turns at its corners, which no bound on `|C''|` holds.
             Curve::Polyline(_) | Curve::Mapped(_) | Curve::Coordinates(_) => None,
         }
@@ -234,15 +222,7 @@ impl Extrusion {
             ),
             Curve::Spiral(s) => Curve::Spiral(s.extended()),
             Curve::Nurbs(n) => {
-                let nurbs = n.nurbs();
-                let points = nurbs
-                    .homogeneous()
-                    .iter()
-                    .map(|h| Homogeneous::new(h.point().extend(0.), h.weight))
-                    .collect();
-                let lifted =
-                    crate::nurbs::NurbsCurve::from_homogeneous(nurbs.knots().clone(), points)
-                        .ok()?;
+                let lifted = n.spline().mapped(|p| p.extend(0.)).ok()?;
                 Curve::Nurbs(NurbsCurve::new(lifted).ok()?)
             }
             Curve::Mapped(_) | Curve::Coordinates(_) | Curve::Polyline(_) => {
@@ -272,22 +252,14 @@ impl Surface {
     /// [`Curve::recognised`] finds one. The error is how far the section was found from what it
     /// was recognised as. A section no longer than `tolerance` is [`GeometryError::Length`].
     pub fn extruded(
-        profile: &crate::nurbs::NurbsCurve<Vector3>,
+        profile: &crate::nurbs::Spline<Vector3>,
         along: Vector3,
         tolerance: f64,
     ) -> Result<Recognised, GeometryError> {
         let (low, high) = profile.domain();
         let frame = crate::geometry::isometry_from_axes(profile.point(low), along, across(&along))?;
         // Moving each control point along `along` onto the plane moves the whole curve.
-        let section = profile
-            .homogeneous()
-            .iter()
-            .map(|h| {
-                let local = frame.inverse_transform_point(h.point());
-                Homogeneous::new(local.truncate(), h.weight)
-            })
-            .collect();
-        let section = crate::nurbs::NurbsCurve::from_homogeneous(profile.knots().clone(), section)?;
+        let section = profile.mapped(|p| frame.inverse_transform_point(p).truncate())?;
         let (section, placed, apart) = Curve::recognised(section, tolerance)?;
         // A profile along `along` sweeps no area.
         let span = section.span();

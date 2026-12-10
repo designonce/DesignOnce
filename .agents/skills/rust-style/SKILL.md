@@ -25,6 +25,16 @@ contract test asserts, update the contract and test instead of preserving the ol
 precision, a named design value, or exactly. Read [epsilons.md](epsilons.md) before writing or
 changing a comparison against an epsilon, a tolerance or zero.
 
+**Fix the cause where it is, however many callers that changes.** A small blast radius is never a
+reason to choose a lesser design.
+
+- A refactor that could add a wrapper or change the upstream type or function changes it upstream
+  and updates every caller. Wrappers added to avoid call-site edits pile up.
+- A bug that shows downstream is fixed where it starts. Example: a mesh fault caused by poor
+  sampling in some case is fixed in the sampling, not by extra handling in the mesher.
+- An option that changes results in their last bits, renames a type in many files or moves tests is
+  still the right one when it is the better design. Name the tests that see the change.
+
 ______________________________________________________________________
 
 ## Documentation

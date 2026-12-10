@@ -1606,7 +1606,7 @@ fn certified_map_bounds(map: &crate::geometry::Map, origin: f64, lo: f64, hi: f6
     }
     match map {
         crate::geometry::Map::Nurbs(nm) => {
-            let inner = nm.curve();
+            let inner = nm.spline();
             let (dom_lo, dom_hi) = inner.domain();
             let slack = rounding::of(
                 rounding::range_size(dom_lo, dom_hi).max(rounding::range_size(lo, hi)),
@@ -1731,7 +1731,7 @@ fn certify_in_cell(cell: &Cell<'_>, pcurve: &Pcurve, lo: f64, hi: f64) -> Option
                 .map(|s| CellEscape::Point(origin + s))
         }
         Curve::Nurbs(n) => {
-            let inner = n.nurbs();
+            let inner = n.spline();
             let (dom_lo, dom_hi) = inner.domain();
             let slack = rounding::of(
                 rounding::range_size(dom_lo, dom_hi).max(rounding::range_size(lo, hi)),
@@ -1865,9 +1865,9 @@ fn certify_in_cell(cell: &Cell<'_>, pcurve: &Pcurve, lo: f64, hi: f64) -> Option
 }
 
 fn insert_knot_near<V: golf_spaces::Coords>(
-    curve: &crate::nurbs::NurbsCurve<V>,
+    curve: &crate::nurbs::Spline<V>,
     local_t: f64,
-) -> Option<crate::nurbs::NurbsCurve<V>> {
+) -> Option<crate::nurbs::Spline<V>> {
     if let Ok(next) = curve.insert_knot(local_t, 1) {
         return Some(next);
     }
@@ -1925,7 +1925,7 @@ fn refine_nurbs_hull_in_cell(cell: &Cell<'_>, pcurve: &Pcurve, t0: f64, t1: f64)
             range,
             origin,
             span,
-            n.nurbs().clone(),
+            n.spline().clone(),
             |cur| {
                 Pcurve::at_origin(
                     Curve::Nurbs(crate::geometry::NurbsCurve::new(cur.clone()).ok()?),
@@ -1964,7 +1964,7 @@ fn refine_nurbs_hull_in_cell(cell: &Cell<'_>, pcurve: &Pcurve, t0: f64, t1: f64)
                             continue;
                         }
                         if let crate::geometry::Map::Nurbs(nm) = map
-                            && let Some(next) = insert_knot_near(nm.curve(), local_t)
+                            && let Some(next) = insert_knot_near(nm.spline(), local_t)
                         {
                             *map = crate::geometry::Map::nurbs(next).ok()?;
                             refined_any = true;
@@ -1984,7 +1984,7 @@ fn refine_nurbs_hull_in_cell(cell: &Cell<'_>, pcurve: &Pcurve, t0: f64, t1: f64)
                 range,
                 origin,
                 span,
-                nm.curve().clone(),
+                nm.spline().clone(),
                 |cur| {
                     let cand = crate::geometry::Mapped::new(shape.clone(), cur.clone()).ok()?;
                     Pcurve::at_origin(Curve::Mapped(cand), iso, origin).ok()
@@ -2368,10 +2368,10 @@ fn fit_sliver_straight(
         cand
     } else {
         let knots = crate::nurbs::KnotVector::new(vec![0., 0., len, len], 1, false)
-            .map_err(FitError::Nurbs)
+            .map_err(FitError::Geometry)
             .map_err(DomainError::Fit)?;
-        let nurbs = crate::nurbs::NurbsCurve::new(knots, vec![ends[0], ends[1]], None)
-            .map_err(FitError::Nurbs)
+        let nurbs = crate::nurbs::Spline::new(knots, vec![ends[0], ends[1]], None)
+            .map_err(FitError::Geometry)
             .map_err(DomainError::Fit)?;
         Pcurve::at_origin(
             Curve::Nurbs(crate::geometry::NurbsCurve::new(nurbs)?),
@@ -2507,15 +2507,12 @@ mod tests {
     }
 
     fn fit_world_nurbs(knots: &[f64], samples: &[(f64, Point3)]) -> Curve<Vector3> {
-        let (fitted_curve, iso) = crate::geometry::NurbsCurve::fit_and_standardised(knots, samples)
+        let (nurbs, iso) = crate::geometry::NurbsCurve::fit_and_standardised(knots, samples)
             .expect("fit world curve");
-        let Curve::Nurbs(nurbs) = fitted_curve else {
-            panic!("expected nurbs");
-        };
-        let raw = crate::nurbs::NurbsCurve::new(
-            nurbs.nurbs().knots().clone(),
+        let raw = crate::nurbs::Spline::new(
+            nurbs.spline().knots().clone(),
             nurbs
-                .nurbs()
+                .spline()
                 .control_points()
                 .map(|p| iso * p)
                 .collect_vec(),
@@ -2686,7 +2683,7 @@ mod tests {
             );
             match c.pcurve.curve() {
                 Curve::Line(_) | Curve::Mapped(_) => saw_straight = true,
-                Curve::Nurbs(n) if n.nurbs().degree() == 1 => saw_straight = true,
+                Curve::Nurbs(n) if n.spline().degree() == 1 => saw_straight = true,
                 Curve::Nurbs(_) | Curve::Coordinates(_) => saw_curved = true,
                 _ => {}
             }
@@ -3172,7 +3169,7 @@ mod tests {
         for sign in [1., -1.] {
             let tangent = Curve::Nurbs(
                 crate::geometry::NurbsCurve::new(
-                    crate::nurbs::NurbsCurve::new(
+                    crate::nurbs::Spline::new(
                         tan_knots.clone(),
                         vec![
                             Point3::new(RADIUS * tan_c, sign * RADIUS * tan_s, 0.),
@@ -3278,9 +3275,9 @@ mod tests {
                 [Point3::new(x, y, 0.), Point3::new(x, y, 2.)]
             })
             .collect_vec();
-        let periodic_nurbs = Surface::Nurbs(Box::new(crate::geometry::NurbsSurface::new(
-            crate::nurbs::NurbsSurface::new(u_knots, v_knots, ctrl, None).expect("periodic cyl"),
-        )));
+        let periodic_nurbs = Surface::Nurbs(crate::geometry::NurbsSurface::new(
+            crate::nurbs::SplineSurface::new(u_knots, v_knots, ctrl, None).expect("periodic cyl"),
+        ));
         let nurbs_period = periodic_nurbs.periods()[0].expect("u is periodic");
         const COARSE_BREAKS: usize = 12;
         let accel_nurbs = cylinder_nurbs_curve(1., 1., COARSE_BREAKS, |t| {
@@ -3356,8 +3353,8 @@ mod tests {
                 [Point3::new(x, y, 0.), Point3::new(x, y, NURBS_AXIAL_L)]
             })
             .collect_vec();
-        let long_nurbs_cyl = Surface::Nurbs(Box::new(crate::geometry::NurbsSurface::new(
-            crate::nurbs::NurbsSurface::new(
+        let long_nurbs_cyl = Surface::Nurbs(crate::geometry::NurbsSurface::new(
+            crate::nurbs::SplineSurface::new(
                 crate::nurbs::KnotVector::new(
                     (0..=SEGS + 6).map(|i| i as f64).collect_vec(),
                     3,
@@ -3370,7 +3367,7 @@ mod tests {
                 None,
             )
             .expect("long periodic cyl"),
-        )));
+        ));
         let (long_line, long_iso) = Line::between(
             &Point3::new(1., 0., 0.),
             &Point3::new(1., 0., NURBS_AXIAL_L),
@@ -3451,8 +3448,8 @@ mod tests {
                 ]
             })
             .collect_vec();
-        let sheared_nurbs_cyl = Surface::Nurbs(Box::new(crate::geometry::NurbsSurface::new(
-            crate::nurbs::NurbsSurface::new(
+        let sheared_nurbs_cyl = Surface::Nurbs(crate::geometry::NurbsSurface::new(
+            crate::nurbs::SplineSurface::new(
                 crate::nurbs::KnotVector::new(
                     (0..=SEGS + 6).map(|i| i as f64 * KNOT_SCALE).collect_vec(),
                     3,
@@ -3465,7 +3462,7 @@ mod tests {
                 None,
             )
             .expect("sheared periodic cyl"),
-        )));
+        ));
         let sheared_period = sheared_nurbs_cyl.periods()[0].expect("sheared cylinder u period");
         let sheared_sampled = sample_range_unwrapped(
             &sheared_nurbs_cyl,
@@ -3495,7 +3492,7 @@ mod tests {
             .collect_vec();
         let closed_curve = Curve::Nurbs(
             crate::geometry::NurbsCurve::new(
-                crate::nurbs::NurbsCurve::new(closed_knots, closed_ctrl, None)
+                crate::nurbs::Spline::new(closed_knots, closed_ctrl, None)
                     .expect("closed nurbs curve"),
             )
             .expect("valid closed nurbs curve"),
@@ -4651,7 +4648,7 @@ mod tests {
         let inner_nurbs = Pcurve::new(
             Curve::Nurbs(
                 crate::geometry::NurbsCurve::new(
-                    crate::nurbs::NurbsCurve::bezier(vec![
+                    crate::nurbs::Spline::bezier(vec![
                         Point2::new(0.2, 0.),
                         Point2::new(1.0, 1.),
                         Point2::new(1.8, 0.),
@@ -4668,7 +4665,7 @@ mod tests {
         let escaping_nurbs = Pcurve::new(
             Curve::Nurbs(
                 crate::geometry::NurbsCurve::new(
-                    crate::nurbs::NurbsCurve::bezier(vec![
+                    crate::nurbs::Spline::bezier(vec![
                         Point2::new(1.8, 0.),
                         Point2::new(2.6, 0.5),
                         Point2::new(1.8, 1.),
@@ -4696,7 +4693,7 @@ mod tests {
             crate::nurbs::KnotVector::new(vec![0., 0., 0., 0.25, 0.5, 0.75, 1., 1., 1.], 2, false)
                 .expect("knots");
         let mx = crate::geometry::Map::nurbs(
-            crate::nurbs::NurbsCurve::new(
+            crate::nurbs::Spline::new(
                 knots.clone(),
                 vec![
                     golf_spaces::Vector1::new(1.9),
@@ -4712,7 +4709,7 @@ mod tests {
         )
         .expect("map x");
         let my = crate::geometry::Map::nurbs(
-            crate::nurbs::NurbsCurve::new(
+            crate::nurbs::Spline::new(
                 knots,
                 vec![
                     golf_spaces::Vector1::new(0.),

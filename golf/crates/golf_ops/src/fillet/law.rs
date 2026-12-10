@@ -300,7 +300,7 @@ impl LawBlend {
                         .zip(second.control_points())
                         .flat_map(|(p, q)| [p, q])
                         .collect::<Vec<_>>();
-                    let surface = golf_core::nurbs::NurbsSurface::new(
+                    let surface = golf_core::nurbs::SplineSurface::new(
                         first.knots().clone(),
                         golf_core::nurbs::KnotVector::new(vec![0., 0., 1., 1.], 1, false)
                             .map_err(golf_surfacing::SurfacingError::from)?,
@@ -321,7 +321,7 @@ impl LawBlend {
                         canal.record(&trimmed),
                     )?;
                     Shape::Ruled(Arc::new(Placed::new(
-                        Surface::Nurbs(Box::new(surface)),
+                        Surface::Nurbs(surface),
                         golf_spaces::Rigid::new(Isometry::<3>::identity())?,
                     )))
                 }
@@ -359,7 +359,7 @@ impl LawBlend {
                         canal.record(&refs),
                     )?;
                     Shape::Canal(Arc::new(Placed::new(
-                        Surface::Nurbs(Box::new(surface)),
+                        Surface::Nurbs(surface),
                         golf_spaces::Rigid::new(Isometry::<3>::identity())?,
                     )))
                 }

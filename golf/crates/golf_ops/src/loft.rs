@@ -10,8 +10,7 @@ use golf_core::geometry::Placed;
 use golf_core::geometry::SpaceCurve;
 use golf_core::geometry::Surface;
 use golf_core::geometry::Umm;
-use golf_core::nurbs::Homogeneous;
-use golf_core::nurbs::NurbsCurve;
+use golf_core::nurbs::Spline;
 use golf_core::part::BASE_TOLERANCE;
 use golf_core::part::Batch;
 use golf_core::part::BatchRef;
@@ -132,7 +131,9 @@ pub fn loft_open(
 /// is capped, or the sections have different numbers of loops. [`OpError::Unsupported`] when a
 /// curve lies on a surface, or a cap that is not planar has holes or curves it cannot follow.
 /// [`OpError::Surfacing`] when the sections' pieces cannot be matched, or a side or cap cannot be
-/// fitted. [`OpError::EmptyResult`] when the result has no faces. [`OpError::InvalidResult`],
+/// fitted. [`OpError::Geometry`] when a cap is not planar and an arc of a section cannot be made a
+/// NURBS curve, or the cap's boundary curves or pcurves cannot be made or edited as NURBS curves.
+/// [`OpError::EmptyResult`] when the result has no faces. [`OpError::InvalidResult`],
 /// [`OpError::InsideOut`], [`OpError::CrossingLoops`] or [`OpError::NotPositive`] when the result
 /// is not valid; the first three come in [`OpError::Context`]. [`OpError::Opened`] when the result
 /// would leave a body open. Other errors when the faces cannot be built.
@@ -858,9 +859,7 @@ fn cap(
                 .map(|(side, s)| side_pcurve(side, s.range).map(Some))
                 .collect::<Result<Vec<_>, _>>()?;
             let surface = Arc::new(Placed::new(
-                Surface::Nurbs(Box::new(golf_core::geometry::NurbsSurface::new(
-                    fill.surface,
-                ))),
+                Surface::Nurbs(golf_core::geometry::NurbsSurface::new(fill.surface)),
                 golf_spaces::Rigid::IDENTITY,
             ));
             Ok(CapFace {
@@ -939,8 +938,7 @@ fn plane_through(sections: &[&LoftSection], turning: Vector3) -> Result<Option<P
 /// The pieces as NURBS curves that meet exactly: each curve's ends moved to the vertices where the
 /// pieces meet, and the most that moves a curve. Moving an end control point by `g` moves the curve
 /// by at most `g` times that point's weight over the least weight.
-fn meeting(pieces: &[Piece]) -> Result<(Vec<NurbsCurve<Vector3>>, f64), OpError> {
-    let nurbs = |e: golf_core::nurbs::NurbsError| OpError::Surfacing(e.into());
+fn meeting(pieces: &[Piece]) -> Result<(Vec<Spline<Vector3>>, f64), OpError> {
     let n = pieces.len();
     let mut gap = 0f64;
     let curves = (0..n)
@@ -959,7 +957,7 @@ fn meeting(pieces: &[Piece]) -> Result<(Vec<NurbsCurve<Vector3>>, f64), OpError>
             curve
                 .with_end_point(golf_core::nurbs::CurveEnd::Start, ends[0])
                 .and_then(|c| c.with_end_point(golf_core::nurbs::CurveEnd::End, ends[1]))
-                .map_err(nurbs)
+                .map_err(OpError::from)
         })
         .collect::<Result<Vec<_>, OpError>>()?;
     Ok((curves, gap))
@@ -972,7 +970,6 @@ fn side_pcurve(
     side: &golf_surfacing::Side,
     (a, b): (f64, f64),
 ) -> Result<golf_core::geometry::Pcurve, OpError> {
-    let nurbs = |e: golf_core::nurbs::NurbsError| OpError::Surfacing(e.into());
     let (line, isometry) = golf_core::geometry::Line::between(&side.from, &side.to)?;
     let length = line.length();
     let map = &side.map;
@@ -993,11 +990,8 @@ fn side_pcurve(
         knots.reverse();
         points.reverse();
     }
-    let map = NurbsCurve::from_homogeneous(
-        golf_core::nurbs::KnotVector::new(knots, 1, false).map_err(nurbs)?,
-        points,
-    )
-    .map_err(nurbs)?;
+    let map =
+        Spline::from_homogeneous(golf_core::nurbs::KnotVector::new(knots, 1, false)?, points)?;
     let curve = golf_core::geometry::Mapped::new(Curve::Line(line), map)?;
     Ok(golf_core::geometry::Pcurve::at_origin(
         Curve::Mapped(curve),
@@ -1028,58 +1022,44 @@ fn arc_as_nurbs(s: &LoftSection) -> Result<LoftSection, OpError> {
 
 /// The section's curve over its range as a NURBS curve in space, run the way the range runs:
 /// exact for lines, arcs of circles and ellipses, polylines and NURBS curves.
-fn placed_nurbs(s: &LoftSection) -> Result<NurbsCurve<Vector3>, OpError> {
-    let nurbs = |e: golf_core::nurbs::NurbsError| OpError::Surfacing(e.into());
+fn placed_nurbs(s: &LoftSection) -> Result<Spline<Vector3>, OpError> {
     let local = local_nurbs(s)?;
     let local = match s.range.0 > s.range.1 {
         true => local.reversed(),
         false => local,
     };
-    NurbsCurve::from_homogeneous(
-        local.knots().clone(),
-        local
-            .homogeneous()
-            .iter()
-            .map(|h| Homogeneous::new(s.isometry * h.point(), h.weight))
-            .collect(),
-    )
-    .map_err(nurbs)
+    local.mapped(|p| s.isometry * p).map_err(OpError::from)
 }
 
 /// The section's curve over its range, low end first, as a NURBS curve in its own frame.
-fn local_nurbs(s: &LoftSection) -> Result<NurbsCurve<Vector3>, OpError> {
-    let nurbs = |e: golf_core::nurbs::NurbsError| OpError::Surfacing(e.into());
+fn local_nurbs(s: &LoftSection) -> Result<Spline<Vector3>, OpError> {
     let (a, b) = s.range;
     let (lo, hi) = (a.min(b), a.max(b));
     let local = match &s.curve {
-        Curve::Line(_) => {
-            NurbsCurve::bezier(vec![Vector3::X * lo, Vector3::X * hi]).map_err(nurbs)?
-        }
+        Curve::Line(_) => Spline::bezier(vec![Vector3::X * lo, Vector3::X * hi])?,
         Curve::Circle(c) => {
             // `u` is length along the circle, turning towards the second axis where its arc is
             // positive.
             let (r, turn) = (c.radius(), c.arc().signum());
-            NurbsCurve::arc(
+            Spline::arc(
                 Vector3::ZERO,
                 [Vector3::X * r, Vector3::Y * r],
                 turn * lo / r,
                 turn * hi / r,
                 false,
-            )
-            .map_err(nurbs)?
+            )?
         }
         Curve::Ellipse(e) => {
             // `θ = start ± u / scale`, and the point is `(x cos θ, y sin θ)`: an arc of a circle
             // stretched along its axes, which is exact as a NURBS curve.
             let angle = |u: f64| e.start() + e.arc().signum() * u / e.scale();
-            NurbsCurve::arc(
+            Spline::arc(
                 Vector3::ZERO,
                 [Vector3::X * e.x_radius(), Vector3::Y * e.y_radius()],
                 angle(lo),
                 angle(hi),
                 false,
-            )
-            .map_err(nurbs)?
+            )?
         }
         Curve::Polyline(l) => {
             let corners = l.corners();
@@ -1087,15 +1067,14 @@ fn local_nurbs(s: &LoftSection) -> Result<NurbsCurve<Vector3>, OpError> {
                 .chain(corners.iter().copied())
                 .chain(std::iter::once(corners[corners.len() - 1]))
                 .collect();
-            NurbsCurve::new(
-                golf_core::nurbs::KnotVector::new(knots, 1, false).map_err(nurbs)?,
+            Spline::new(
+                golf_core::nurbs::KnotVector::new(knots, 1, false)?,
                 l.points().to_vec(),
                 None,
             )
-            .and_then(|c| c.segment(lo, hi))
-            .map_err(nurbs)?
+            .and_then(|c| c.segment(lo, hi))?
         }
-        Curve::Nurbs(n) => n.nurbs().segment(lo, hi).map_err(nurbs)?,
+        Curve::Nurbs(n) => n.spline().segment(lo, hi)?,
         _ => {
             return Err(OpError::Unsupported(
                 "a cap across curves that are not planar, other than lines, arcs of circles and \

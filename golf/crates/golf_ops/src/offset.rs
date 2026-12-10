@@ -201,7 +201,7 @@ fn moved_canal(
         .map(|(a, b, r)| (*a, *b, r))
         .collect::<Vec<_>>();
     let surface = NurbsSurface::with_canal(canal.surface(&refs)?, canal.record(&refs))?;
-    Ok(Surface::Nurbs(Box::new(surface)))
+    Ok(Surface::Nurbs(surface))
 }
 
 /// Face `f` turned by the draft: a plane about where it meets the neutral plane, and a cylinder

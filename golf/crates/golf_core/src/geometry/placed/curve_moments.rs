@@ -3,13 +3,10 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 
 //! The length of a curve and the integrals of its points and their products by arc length.
 
-use std::num::NonZeroUsize;
-use std::sync::OnceLock;
-
 use golf_spaces::Matrix3;
 use golf_spaces::Point3;
 use golf_spaces::Vector3;
-use golf_spaces::quadrature::GaussLegendre;
+use golf_spaces::quadrature::doubling_rule;
 use golf_spaces::real;
 
 use crate::geometry::Curve;
@@ -43,18 +40,6 @@ impl CurveMoments {
             converged,
         }
     }
-}
-
-/// Gauss–Legendre rules of increasing degree, tried in turn until two agree.
-fn rules() -> &'static [GaussLegendre] {
-    static RULES: OnceLock<Vec<GaussLegendre>> = OnceLock::new();
-    RULES.get_or_init(|| {
-        [8, 16, 32, 64, 128, 256, 512, 1024]
-            .into_iter()
-            .filter_map(NonZeroUsize::new)
-            .map(GaussLegendre::new)
-            .collect()
-    })
 }
 
 /// `a bᵀ + b aᵀ`.
@@ -149,8 +134,8 @@ impl SpaceCurveRef<'_> {
             ends.windows(2)
                 .fold(([0.; 10], true), |(mut sums, converged), w| {
                     let (a, b) = (w[0], w[1]);
-                    let mut estimates = rules()
-                        .iter()
+                    let mut estimates = (0..)
+                        .map_while(doubling_rule)
                         .map(|rule| rule.integrate_each(a, b, integrand));
                     let mut last = estimates.next().unwrap_or([0.; 10]);
                     let mut agreed = false;

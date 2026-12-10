@@ -8,6 +8,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 use core::f64::consts::FRAC_PI_2;
 use core::f64::consts::PI;
 use std::ops::Range;
+use std::sync::OnceLock;
 
 use golf_bvh::Aabb;
 use golf_bvh::Bvh;
@@ -18,7 +19,7 @@ use golf_spaces::segment_distance;
 use itertools::Itertools;
 
 use crate::nurbs::Homogeneous;
-use crate::nurbs::NurbsCurve;
+use crate::nurbs::Spline;
 
 /// How flat a leaf must be: its tangents within `turn` of its heading, and the curve within `sag`
 /// times its chord's length of its chord.
@@ -42,12 +43,6 @@ impl LeafLimits {
     }
 }
 
-/// The limits a NURBS's own leaves are cut to.
-pub const NURBS_LIMITS: LeafLimits = LeafLimits {
-    turn: 0.35,
-    sag: 0.1,
-};
-
 /// How far a NURBS leaf's point halfway through its domain may be from its chord's middle, as a
 /// fraction of the chord's length, for its first [`EVEN_DEPTH`] halvings.
 const CURVE_EVENNESS: f64 = 0.1;
@@ -61,7 +56,7 @@ const MAX_SEGMENT_LEAVES: usize = 4096;
 
 /// The middle of the range from `lo` to `hi`, which does not overflow for finite ends.
 #[inline]
-pub fn middle((lo, hi): (f64, f64)) -> f64 {
+pub(crate) fn middle((lo, hi): (f64, f64)) -> f64 {
     lo / 2. + hi / 2.
 }
 
@@ -121,8 +116,8 @@ impl<V: Coords> ChordLeaf<V> {
 pub struct CurveHierarchy<V: Coords> {
     /// In order along the curve, each starting where the one before ends.
     leaves: Vec<ChordLeaf<V>>,
-    /// One item for each leaf: its [`ChordLeaf::aabb`].
-    bvh: Bvh<V>,
+    /// One item for each leaf: its [`ChordLeaf::aabb`]. Made the first time it is read.
+    bvh: OnceLock<Bvh<V>>,
     /// Whether every leaf's bounds are proven rather than estimated.
     proven: bool,
 }
@@ -131,10 +126,9 @@ impl<V: Coords> CurveHierarchy<V> {
     /// The hierarchy of `leaves`, which are in order along the curve.
     pub fn new(mut leaves: Vec<ChordLeaf<V>>, proven: bool) -> Self {
         leaves.shrink_to_fit();
-        let boxes = leaves.iter().map(ChordLeaf::aabb).collect::<Vec<_>>();
         Self {
-            bvh: Bvh::new(&boxes),
             leaves,
+            bvh: OnceLock::new(),
             proven,
         }
     }
@@ -149,7 +143,8 @@ impl<V: Coords> CurveHierarchy<V> {
     /// [`ChordLeaf::aabb`].
     #[inline]
     pub fn bvh(&self) -> &Bvh<V> {
-        &self.bvh
+        self.bvh
+            .get_or_init(|| Bvh::new(&self.leaves.iter().map(ChordLeaf::aabb).collect::<Vec<_>>()))
     }
 
     /// Whether every leaf's bounds are proven, rather than estimated from samples.
@@ -175,7 +170,7 @@ impl<V: Coords> CurveHierarchy<V> {
     }
 }
 
-impl<V: Coords> NurbsCurve<V> {
+impl<V: Coords> Spline<V> {
     /// The curve's leaves, in order along its domain, with bounds proven from the control points.
     /// Each Bézier piece is halved until it meets `limits` and, for its first eight halvings, its
     /// point halfway through its domain is within a tenth of its chord's length of the chord's
@@ -325,7 +320,7 @@ mod tests {
         // A rational cubic whose middle weights differ by a factor of 800.
         let points = [(0., 0.), (1., 0.3), (2., -0.2), (3., 0.1)].map(|(x, y)| Point2::new(x, y));
         let weights = [1., 40., 0.05, 2.];
-        let curve = NurbsCurve::new(
+        let curve = Spline::new(
             KnotVector::bezier(3).expect("a cubic's knots"),
             points.to_vec(),
             Some(weights.to_vec()),
@@ -360,13 +355,16 @@ mod tests {
     #[test]
     fn a_piece_that_cannot_meet_its_limits_stops_at_the_most_leaves() {
         let points = [(0., 0.), (1., 1e305), (2., 0.), (3., 0.)].map(|(x, y)| Point2::new(x, y));
-        let curve = NurbsCurve::new(
+        let curve = Spline::new(
             KnotVector::bezier(3).expect("a cubic's knots"),
             points.to_vec(),
             None,
         )
         .expect("four points for a cubic");
-        let leaves = curve.chord_leaves(&crate::nurbs::NURBS_LIMITS);
+        let leaves = curve.chord_leaves(&LeafLimits {
+            turn: 0.35,
+            sag: 0.1,
+        });
         assert_eq!(leaves.len(), MAX_SEGMENT_LEAVES);
     }
 

@@ -6,15 +6,15 @@ use golf_spaces::Coords;
 use golf_spaces::Vector3;
 use golf_spaces::real;
 
+use crate::error::GeometryError;
 use crate::nurbs::Homogeneous;
 use crate::nurbs::KnotVector;
-use crate::nurbs::NurbsError;
 use crate::nurbs::bezier;
 use crate::nurbs::knots::BINOMIAL;
 
 /// A NURBS curve in `D` dimensions.
 #[derive(Clone, Debug, PartialEq)]
-pub struct NurbsCurve<V: Coords = Vector3> {
+pub struct Spline<V: Coords = Vector3> {
     knots: KnotVector,
     points: Vec<Homogeneous<V>>,
     /// False when every weight is one.
@@ -30,13 +30,13 @@ pub struct BezierSegment<V: Coords> {
     pub points: Vec<Homogeneous<V>>,
 }
 
-impl<V: Coords> NurbsCurve<V> {
+impl<V: Coords> Spline<V> {
     /// A curve through `points`, which are not multiplied by their weights.
     pub fn new(
         knots: KnotVector,
         points: Vec<V>,
         weights: Option<Vec<f64>>,
-    ) -> Result<Self, NurbsError> {
+    ) -> Result<Self, GeometryError> {
         let points = crate::nurbs::homogeneous_points(points, weights)?;
         Self::from_homogeneous(knots, points)
     }
@@ -46,14 +46,14 @@ impl<V: Coords> NurbsCurve<V> {
     pub fn from_homogeneous(
         knots: KnotVector,
         points: Vec<Homogeneous<V>>,
-    ) -> Result<Self, NurbsError> {
+    ) -> Result<Self, GeometryError> {
         crate::nurbs::check_count(knots.control_point_count(), points.len())?;
         crate::nurbs::check_points(&points)?;
         Ok(Self::from_valid(knots, points))
     }
 
     /// A single Bézier span over `[0, 1]`, of degree one less than the number of points.
-    pub fn bezier(points: Vec<V>) -> Result<Self, NurbsError> {
+    pub fn bezier(points: Vec<V>) -> Result<Self, GeometryError> {
         let knots = KnotVector::bezier(points.len().saturating_sub(1))?;
         Self::new(knots, points, None)
     }
@@ -68,7 +68,7 @@ impl<V: Coords> NurbsCurve<V> {
         from: f64,
         to: f64,
         closed: bool,
-    ) -> Result<Self, NurbsError> {
+    ) -> Result<Self, GeometryError> {
         let pieces = ((to - from).abs() / core::f64::consts::FRAC_PI_2)
             .ceil()
             .max(1.) as usize;
@@ -137,8 +137,19 @@ impl<V: Coords> NurbsCurve<V> {
         Aabb::around(self.control_points())
     }
 
+    /// The curve with each control point moved by `f`, keeping its weight;
+    /// [`GeometryError::ControlPointNotFinite`] where a moved point is not finite.
+    pub fn mapped<W: Coords>(&self, f: impl Fn(V) -> W) -> Result<Spline<W>, GeometryError> {
+        let points = self
+            .points
+            .iter()
+            .map(|h| Homogeneous::new(f(h.point()), h.weight))
+            .collect();
+        Spline::from_homogeneous(self.knots.clone(), points)
+    }
+
     /// The curve moved by `offset`.
-    pub fn translated(&self, offset: &V) -> Result<Self, NurbsError> {
+    pub fn translated(&self, offset: &V) -> Result<Self, GeometryError> {
         let points = self
             .points
             .iter()
@@ -151,7 +162,7 @@ impl<V: Coords> NurbsCurve<V> {
     }
 
     /// The curve scaled by `factor` about the origin.
-    pub fn scaled(&self, factor: f64) -> Result<Self, NurbsError> {
+    pub fn scaled(&self, factor: f64) -> Result<Self, GeometryError> {
         let points = self
             .points
             .iter()
@@ -183,8 +194,17 @@ impl<V: Coords> NurbsCurve<V> {
     /// The point and its first `COUNT - 1` derivatives at `t`, which is first wrapped or clamped
     /// into the domain.
     pub fn derivatives<const COUNT: usize>(&self, t: f64) -> [V; COUNT] {
+        self.derivatives_from_left(t, false)
+    }
+
+    /// [`Self::derivatives`], taken from the span to the left of an interior knot where `left` is
+    /// set. At the domain's ends both use the span of non-zero width inside the domain.
+    pub fn derivatives_from_left<const COUNT: usize>(&self, t: f64, left: bool) -> [V; COUNT] {
         let t = self.knots.constrain(t);
-        let span = self.knots.span(t);
+        let span = match left {
+            true => self.knots.span_from_left(t),
+            false => self.knots.span(t),
+        };
         let ders = self.knots.basis_derivatives::<COUNT>(span, t);
         let points = &self.points[span - self.degree()..=span];
         let homogeneous: [Homogeneous<V>; COUNT] = std::array::from_fn(|k| {
@@ -235,8 +255,8 @@ mod tests {
     use super::*;
 
     /// A quarter of the unit circle, from (1, 0) to (0, 1).
-    fn quarter_circle() -> NurbsCurve<Vector2> {
-        NurbsCurve::new(
+    fn quarter_circle() -> Spline<Vector2> {
+        Spline::new(
             KnotVector::bezier(2).expect("valid"),
             vec![
                 Point2::new(1., 0.),
@@ -270,7 +290,7 @@ mod tests {
 
     #[test]
     fn equal_weights_are_not_rational() {
-        let curve = NurbsCurve::new(
+        let curve = Spline::new(
             KnotVector::bezier(1).expect("valid"),
             vec![Point2::new(0., 0.), Point2::new(2., 0.)],
             Some(vec![3., 3.]),
@@ -282,7 +302,7 @@ mod tests {
 
     #[test]
     fn bezier_segments_of_a_quadratic() {
-        let curve = NurbsCurve::new(
+        let curve = Spline::new(
             KnotVector::new(vec![0., 0., 0., 1., 2., 2., 2.], 2, false).expect("valid"),
             vec![
                 Point2::new(0., 0.),
@@ -328,7 +348,7 @@ mod tests {
     fn a_curve_moved_by_a_nan_offset_is_refused() {
         assert_eq!(
             quarter_circle().translated(&Point2::new(f64::NAN, 0.)),
-            Err(NurbsError::ControlPointNotFinite { index: 0 })
+            Err(GeometryError::ControlPointNotFinite { index: 0 })
         );
     }
 
@@ -336,36 +356,36 @@ mod tests {
     fn wrong_counts_are_refused() {
         let knots = KnotVector::bezier(2).expect("valid");
         assert_eq!(
-            NurbsCurve::new(knots.clone(), vec![Point2::new(0., 0.); 2], None),
-            Err(NurbsError::ControlPointCount {
+            Spline::new(knots.clone(), vec![Point2::new(0., 0.); 2], None),
+            Err(GeometryError::ControlPointCount {
                 expected: 3,
                 got: 2
             })
         );
         assert_eq!(
-            NurbsCurve::new(
+            Spline::new(
                 knots.clone(),
                 vec![Point2::new(0., 0.); 3],
                 Some(vec![1.; 2])
             ),
-            Err(NurbsError::WeightCount {
+            Err(GeometryError::WeightCount {
                 expected: 3,
                 got: 2
             })
         );
         assert_eq!(
-            NurbsCurve::new(
+            Spline::new(
                 knots.clone(),
                 vec![Point2::new(0., 0.); 3],
                 Some(vec![1., 0., 1.])
             ),
-            Err(NurbsError::Weight {
+            Err(GeometryError::Weight {
                 index: 1,
                 weight: 0.
             })
         );
         assert_eq!(
-            NurbsCurve::new(
+            Spline::new(
                 knots,
                 vec![
                     Point2::new(0., 0.),
@@ -374,15 +394,15 @@ mod tests {
                 ],
                 None
             ),
-            Err(NurbsError::ControlPointNotFinite { index: 1 })
+            Err(GeometryError::ControlPointNotFinite { index: 1 })
         );
         assert_eq!(
-            NurbsCurve::new(
+            Spline::new(
                 KnotVector::bezier(1).expect("valid"),
                 vec![Point2::new(1., 2.); 2],
                 Some(vec![1., f64::INFINITY])
             ),
-            Err(NurbsError::Weight {
+            Err(GeometryError::Weight {
                 index: 1,
                 weight: f64::INFINITY
             })

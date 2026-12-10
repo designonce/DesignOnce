@@ -1031,12 +1031,10 @@ mod tests {
             let ends = [vec![0.; degree + 1], vec![1.; degree + 1]].concat();
             golf_core::nurbs::KnotVector::new(ends, degree, false).expect("clamped knots")
         };
-        let nurbs = golf_core::nurbs::NurbsSurface::new(knots(2), knots(1), net, None)
+        let nurbs = golf_core::nurbs::SplineSurface::new(knots(2), knots(1), net, None)
             .expect("a quadratic by linear net");
         let sheet = golf_core::geometry::Placed::new(
-            golf_core::geometry::Surface::Nurbs(Box::new(golf_core::geometry::NurbsSurface::new(
-                nurbs,
-            ))),
+            golf_core::geometry::Surface::Nurbs(golf_core::geometry::NurbsSurface::new(nurbs)),
             golf_spaces::Rigid::IDENTITY,
         );
         let corners = [(0., 0.), (0.9, 0.), (0.9, 1.), (0., 1.)];

@@ -350,9 +350,9 @@ mod tests {
                 })
             })
             .collect();
-        let patch = crate::nurbs::NurbsSurface::new(knots.clone(), knots, points, None)
+        let patch = crate::nurbs::SplineSurface::new(knots.clone(), knots, points, None)
             .expect("three by three control net");
-        Surface::Nurbs(Box::new(crate::geometry::NurbsSurface::new(patch)))
+        Surface::Nurbs(crate::geometry::NurbsSurface::new(patch))
     }
 
     #[test]

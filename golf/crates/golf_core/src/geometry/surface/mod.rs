@@ -47,7 +47,6 @@ use golf_spaces::Vector3;
 pub use hierarchy::CONE_LIMITS;
 pub use hierarchy::CYLINDER_LIMITS;
 pub use hierarchy::EXTRUSION_LIMITS;
-pub use hierarchy::LeafData;
 pub use hierarchy::NURBS_SURFACE_LIMITS;
 pub use hierarchy::OFFSET_LIMITS;
 pub use hierarchy::QuadBounds;
@@ -62,7 +61,6 @@ pub use limit_normal::limit_normal;
 pub use loft::Loft;
 pub use loft::LoftSection;
 pub use loft::LoftSpline;
-pub use loft::loft_basis;
 pub use mesh::MeshPatch;
 pub use nurbs::CanalPiece;
 pub use nurbs::CanalRecord;
@@ -172,7 +170,7 @@ pub enum Surface {
     /// A mesh face's triangles.
     Mesh(std::sync::Arc<MeshPatch>),
     /// A NURBS surface.
-    Nurbs(Box<NurbsSurface>),
+    Nurbs(NurbsSurface),
 }
 
 impl Surface {
@@ -183,7 +181,7 @@ impl Surface {
     pub fn extended(&self, margin: f64) -> Option<(Surface, [f64; 2])> {
         match self {
             Surface::Nurbs(s) => {
-                let nurbs = s.nurbs();
+                let nurbs = s.spline();
                 let open = |closed: bool| if closed { (0., 0.) } else { (margin, margin) };
                 let longer = nurbs
                     .extended(
@@ -191,16 +189,13 @@ impl Surface {
                         open(nurbs.v_knots().is_closed()),
                     )
                     .ok()?;
-                Some((
-                    Surface::Nurbs(Box::new(NurbsSurface::new(longer))),
-                    [0., 0.],
-                ))
+                Some((Surface::Nurbs(NurbsSurface::new(longer)), [0., 0.]))
             }
             Surface::Extrusion(s) => {
                 let crate::geometry::Curve::Nurbs(section) = s.section() else {
                     return None;
                 };
-                let nurbs = section.nurbs();
+                let nurbs = section.spline();
                 let before = if nurbs.knots().is_closed() {
                     0.
                 } else {
@@ -272,7 +267,7 @@ impl Surface {
     /// surface of revolution its profile; other surfaces evaluate each point alone.
     pub fn row(&self, v: f64) -> SurfaceRow<'_> {
         SurfaceRow(match self {
-            Surface::Nurbs(s) => Row::Nurbs(s.nurbs().row(v)),
+            Surface::Nurbs(s) => Row::Nurbs(s.spline().row(v)),
             Surface::Revolution(s) => Row::Revolution(s, s.section_and_tangent(v)),
             _ => Row::Point(self, v),
         })
@@ -284,7 +279,7 @@ impl Surface {
         RowU {
             u,
             basis: match self {
-                Surface::Nurbs(s) => Some(s.nurbs().row_basis(u)),
+                Surface::Nurbs(s) => Some(s.spline().row_basis(u)),
                 _ => None,
             },
             turn: match self {
@@ -322,7 +317,7 @@ impl Surface {
             Surface::Sweep(s) => Some(s.rectangle()),
             Surface::Offset(o) => Some(o.rectangle()),
             Surface::Nurbs(n) => {
-                let (lo, hi) = n.nurbs().domain();
+                let (lo, hi) = n.spline().domain();
                 Some([UVmm(lo), UVmm(hi)])
             }
             _ => None,
@@ -347,6 +342,24 @@ impl Surface {
         }
     }
 
+    /// The values of `u` and of `v` where a NURBS surface, or the NURBS section of an extrusion or
+    /// profile of a surface of revolution, has a crease, inside its domain or at the start of a
+    /// closed one. Other surfaces have none.
+    pub fn crease_lines(&self) -> [Vec<f64>; 2] {
+        let of_curve = |curve: &crate::geometry::Curve<Vector2>| match curve {
+            crate::geometry::Curve::Nurbs(c) => c.spline().knots().creases().to_vec(),
+            _ => Vec::new(),
+        };
+        match self {
+            Surface::Nurbs(n) => {
+                [n.spline().u_knots(), n.spline().v_knots()].map(|knots| knots.creases().to_vec())
+            }
+            Surface::Extrusion(e) => [of_curve(e.section()), Vec::new()],
+            Surface::Revolution(r) => [Vec::new(), of_curve(r.profile())],
+            _ => [Vec::new(), Vec::new()],
+        }
+    }
+
     /// The value of `u` and of `v` at each of its low and high sides where the surface collapses
     /// to a point within `tolerance`, as at a pole or an apex.
     pub fn singularities(&self, tolerance: f64) -> [[Option<f64>; 2]; 2] {
@@ -361,7 +374,7 @@ impl Surface {
                 None => [[None; 2]; 2],
             },
             Surface::Nurbs(n) => {
-                let degenerate = n.nurbs().degenerate_edges_within(tolerance);
+                let degenerate = n.spline().degenerate_edges_within(tolerance);
                 [degenerate.u, degenerate.v]
             }
             Surface::Revolution(s) => [[None, None], s.poles(tolerance)],
@@ -380,7 +393,7 @@ impl Surface {
     pub fn singular_points(&self, tolerance: f64) -> Vec<Point3> {
         // Any value of the other parameter in the surface's domain gives the point.
         let inside = match self {
-            Surface::Nurbs(n) => n.nurbs().domain().0,
+            Surface::Nurbs(n) => n.spline().domain().0,
             _ => golf_spaces::Point2::ZERO,
         };
         let singular = self.singularities(tolerance);
@@ -415,12 +428,11 @@ impl Surface {
                 Surface::Torus(Torus::new(t.major_radius() * by, t.minor_radius() * by)?)
             }
             Surface::Nurbs(n) => {
-                let scaled = n.nurbs().scaled(by)?;
+                let scaled = n.spline().scaled(by)?;
                 let (min, max) = scaled.domain();
-                Surface::Nurbs(Box::new(NurbsSurface::new(scaled.reparameterized(
-                    (min.x * by, max.x * by),
-                    (min.y * by, max.y * by),
-                )?)))
+                Surface::Nurbs(NurbsSurface::new(
+                    scaled.reparameterized((min.x * by, max.x * by), (min.y * by, max.y * by))?,
+                ))
             }
             _ => return Err(GeometryError::UnsupportedSurface),
         })
@@ -508,19 +520,15 @@ impl Surface {
             Self::Nurbs(s) => s,
             _ => return self.project(p, hint),
         };
-        let surface = nurbs.indexed();
         let rule = crate::nurbs::ProjectionStop::Requested(request);
         let found = match hint {
-            None => search::nearest_with_stop(surface, p, rule, limit)?,
-            Some(h) => match search::near_with_stop(surface, p, h.0, rule) {
+            None => search::nearest_with_stop(nurbs, p, rule, limit)?,
+            Some(h) => match search::near_with_stop(nurbs, p, h.0, rule) {
                 Ok(found) => found,
-                Err(local) => search::nearest_with_hinted(surface, p, local, rule, limit)?,
+                Err(local) => search::nearest_with_hinted(nurbs, p, local, rule, limit)?,
             },
         };
-        if !matches!(
-            found.ending,
-            crate::nurbs::Ending::Minimum | crate::nurbs::Ending::Held
-        ) {
+        if !found.ending.settled() {
             return Err(ProjectError::Unsettled);
         }
         let uv = UVmm(found.uv);
@@ -639,7 +647,7 @@ impl From<Offset> for Surface {
 
 impl From<NurbsSurface> for Surface {
     fn from(s: NurbsSurface) -> Self {
-        Surface::Nurbs(Box::new(s))
+        Surface::Nurbs(s)
     }
 }
 
@@ -686,7 +694,7 @@ mod tests {
         const NEED: f64 = 1e-3;
         const NEAR_CENTRE: f64 = 1e-10;
         const FINE_FOOT: f64 = 1e-12;
-        let arc = crate::nurbs::NurbsCurve::new(
+        let arc = crate::nurbs::Spline::new(
             crate::nurbs::KnotVector::bezier(2).expect("quadratic knots"),
             vec![Point2::X, Point2::ONE, Point2::Y],
             Some(vec![1., FRAC_1_SQRT_2, 1.]),
@@ -734,7 +742,7 @@ mod tests {
     /// the rounding of its span, still projects.
     #[test]
     fn a_point_on_a_short_revolved_profile_far_from_the_axis_projects() {
-        let raw = crate::nurbs::NurbsCurve::new(
+        let raw = crate::nurbs::Spline::new(
             crate::nurbs::KnotVector::bezier(2).expect("quadratic knots"),
             vec![
                 Point2::new(200., 0.),
@@ -761,7 +769,7 @@ mod tests {
     /// quarter circle give a point near its centre, where a fine foot cannot be resolved.
     #[test]
     fn ordinary_projections_on_a_nurbs_profile_near_its_centre_give_a_point() {
-        let arc = crate::nurbs::NurbsCurve::new(
+        let arc = crate::nurbs::Spline::new(
             crate::nurbs::KnotVector::bezier(2).expect("quadratic knots"),
             vec![Point2::X, Point2::ONE, Point2::Y],
             Some(vec![1., FRAC_1_SQRT_2, 1.]),
@@ -769,7 +777,7 @@ mod tests {
         .expect("a quarter circle");
         let curve =
             Curve::Nurbs(crate::geometry::NurbsCurve::new(arc).expect("a unit parameter span"));
-        let identity = crate::nurbs::NurbsCurve::new(
+        let identity = crate::nurbs::Spline::new(
             crate::nurbs::KnotVector::new(vec![0., 0., 1., 1.], 1, false).expect("linear knots"),
             vec![
                 golf_spaces::Vector1::new(0.),

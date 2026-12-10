@@ -96,7 +96,7 @@ fn parts() -> Vec<(&'static str, Part)> {
     let bulge = extruded(
         &region(|s| {
             s.segment(p(0., 0.), p(10., 0.));
-            let spline = golf_core::nurbs::NurbsCurve::new(
+            let spline = golf_core::nurbs::Spline::new(
                 golf_core::nurbs::KnotVector::bezier(3).expect("degree 3"),
                 vec![p(10., 0.), p(10., 6.), p(0., 6.), p(0., 0.)],
                 None,
@@ -185,7 +185,7 @@ fn spring() -> Part {
 /// A rectangle along a spline in the XY plane, its x along z, so that two of its sides are planes.
 fn bar() -> Part {
     let path = golf_core::geometry::NurbsCurve::new(
-        golf_core::nurbs::NurbsCurve::new(
+        golf_core::nurbs::Spline::new(
             golf_core::nurbs::KnotVector::bezier(3).expect("degree 3"),
             vec![
                 Point3::ZERO,

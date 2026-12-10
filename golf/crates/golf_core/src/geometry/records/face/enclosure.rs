@@ -36,7 +36,7 @@ impl FaceQuery<'_> {
         let surface = self.surface_local();
         let bounds = match surface.geometry.as_ref() {
             Surface::Nurbs(n) => Some(Aabb::around(
-                n.nurbs()
+                n.spline()
                     .homogeneous()
                     .iter()
                     .map(|h| surface.isometry * h.point()),

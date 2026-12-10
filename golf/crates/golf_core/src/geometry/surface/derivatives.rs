@@ -28,7 +28,7 @@ impl Surface {
             })
         };
         let (scale, radial, axial): (f64, [f64; COUNT], [f64; COUNT]) = match self {
-            Surface::Nurbs(n) => return Some(n.nurbs().derivatives(uv.0)),
+            Surface::Nurbs(n) => return Some(n.spline().derivatives(uv.0)),
             Surface::Extrusion(e) => return e.partial_derivatives(uv),
             Surface::Sweep(s) => return s.partial_derivatives(uv),
             Surface::Offset(s) => return s.partial_derivatives(uv),

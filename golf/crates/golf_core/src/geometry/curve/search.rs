@@ -12,58 +12,59 @@ use golf_spaces::segment_distance;
 
 use super::ChordLeaf;
 use super::CurveHierarchy;
+use super::NurbsCurve;
+use crate::geometry::ProjectError;
+use crate::geometry::Umm;
+use crate::geometry::coords::periodic_gap;
 use crate::nurbs::CurveProjection;
 use crate::nurbs::Ending;
-use crate::nurbs::IndexedCurve;
 use crate::nurbs::ProjectionRequest;
 use crate::nurbs::ProjectionStop;
 use crate::nurbs::settles_within;
 
-/// The point of `curve` nearest `p`, to the larger of `tolerance` and the curve's own. With a hint
-/// from which Newton steps reach `p`, the curve's hierarchy is not built.
-pub fn project_nurbs<V: Coords>(
-    curve: &IndexedCurve<V>,
-    p: &V,
-    hint: Option<f64>,
-    tolerance: f64,
-) -> CurveProjection<V> {
-    project_with_stop(
-        curve,
-        p,
-        hint,
-        ProjectionStop::Stored(tolerance.max(curve.tolerance())),
-    )
-}
+impl<V: Coords> NurbsCurve<V> {
+    /// The parameter of the point nearest `p`, to the larger of `tolerance` and the curve's own.
+    /// With a hint from which Newton steps reach `p`, the curve's hierarchy is not built.
+    pub fn project(&self, p: &V, hint: Option<Umm>, tolerance: f64) -> Umm {
+        let rule = ProjectionStop::Stored(tolerance.max(self.tolerance()));
+        Umm(project_with_stop(self, p, hint.map(|h| h.0), rule).t)
+    }
 
-/// The nearest NURBS projection reached at the requested accuracy.
-pub fn project_nurbs_for<V: Coords>(
-    curve: &IndexedCurve<V>,
-    p: &V,
-    hint: Option<f64>,
-    request: crate::geometry::ProjectionRequest,
-) -> Result<CurveProjection<V>, crate::geometry::ProjectError> {
-    let found = project_with_stop(curve, p, hint, ProjectionStop::Requested(request));
-    match found.ending {
-        Ending::Minimum | Ending::Held => Ok(found),
-        _ => Err(crate::geometry::ProjectError::Unsettled),
+    /// The parameter of the nearest point reached at the requested accuracy.
+    pub(in crate::geometry) fn project_for(
+        &self,
+        p: &V,
+        hint: Option<Umm>,
+        request: ProjectionRequest,
+    ) -> Result<Umm, ProjectError> {
+        let found = project_with_stop(
+            self,
+            p,
+            hint.map(|h| h.0),
+            ProjectionStop::Requested(request),
+        );
+        match found.ending.settled() {
+            true => Ok(Umm(found.t)),
+            false => Err(ProjectError::Unsettled),
+        }
+    }
+
+    /// The parameter of the nearest point reached at the accuracy `request` asks for, or where
+    /// that cannot be met, [`Self::project`] to `tolerance`, the ordinary projection.
+    pub fn project_for_or(
+        &self,
+        p: &V,
+        hint: Option<Umm>,
+        request: ProjectionRequest,
+        tolerance: f64,
+    ) -> Umm {
+        self.project_for(p, hint, request)
+            .unwrap_or_else(|_| self.project(p, hint, tolerance))
     }
 }
 
-/// [`project_nurbs_for`], or where the request cannot be met, [`project_nurbs`] to `tolerance`,
-/// the ordinary projection.
-pub fn project_nurbs_for_or<V: Coords>(
-    curve: &IndexedCurve<V>,
-    p: &V,
-    hint: Option<f64>,
-    request: crate::geometry::ProjectionRequest,
-    tolerance: f64,
-) -> CurveProjection<V> {
-    project_nurbs_for(curve, p, hint, request)
-        .unwrap_or_else(|_| project_nurbs(curve, p, hint, tolerance))
-}
-
 fn project_with_stop<V: Coords>(
-    curve: &IndexedCurve<V>,
+    curve: &NurbsCurve<V>,
     p: &V,
     hint: Option<f64>,
     rule: ProjectionStop,
@@ -71,7 +72,7 @@ fn project_with_stop<V: Coords>(
     let Some(hint) = hint else {
         return searched(curve, p, rule, None);
     };
-    let hinted = curve.refine_with(p, hint, rule);
+    let hinted = curve.spline().refine_with(p, hint, rule);
     // A distance is answered by any point as near as the nearest, so other leaves are searched
     // only where they could be nearer by more than rounding. A foot or a parameter is answered by
     // one point only, so they are searched where they could be as near within rounding.
@@ -109,7 +110,7 @@ fn project_with_stop<V: Coords>(
 
 /// How far apart the distances of two points of `curve` from `p` can be from rounding alone, for
 /// a requested rule; zero for a stored one.
-fn allowance<V: Coords>(curve: &IndexedCurve<V>, p: &V, rule: ProjectionStop) -> f64 {
+fn allowance<V: Coords>(curve: &NurbsCurve<V>, p: &V, rule: ProjectionStop) -> f64 {
     let bounds = curve.control_box();
     rule.rounding_allowance([*p, bounds.min, bounds.max])
 }
@@ -121,7 +122,7 @@ fn allowance<V: Coords>(curve: &IndexedCurve<V>, p: &V, rule: ProjectionStop) ->
 /// be told apart within the allowance for rounding, differ by more than twice the need: each is
 /// then within the need of its own nearest point, and which is the nearest is not known.
 fn searched<V: Coords>(
-    curve: &IndexedCurve<V>,
+    curve: &NurbsCurve<V>,
     p: &V,
     rule: ProjectionStop,
     hinted: Option<CurveProjection<V>>,
@@ -133,16 +134,16 @@ fn searched<V: Coords>(
         _ => 0.,
     };
     let Some((first, seed)) = first(hierarchy, p) else {
-        let (min, max) = curve.domain();
-        return with_hint(curve.refine_with(p, (min + max) / 2., rule));
+        let (min, max) = curve.spline().domain();
+        return with_hint(curve.spline().refine_with(p, (min + max) / 2., rule));
     };
-    let found = curve.refine_with(p, seed, rule);
+    let found = curve.spline().refine_with(p, seed, rule);
     if found.distance < settles {
         return with_hint(found);
     }
     let allowance = allowance(curve, p, rule);
     let reach = |best: CurveProjection<V>| match rule {
-        ProjectionStop::Requested(_) if !settled(&best) => f64::INFINITY,
+        ProjectionStop::Requested(_) if !best.ending.settled() => f64::INFINITY,
         _ => best.distance + allowance,
     };
     let mut tried = hinted.into_iter().chain([found]).collect::<Vec<_>>();
@@ -151,7 +152,7 @@ fn searched<V: Coords>(
         if best.distance < settles || reach(best) <= nearest_possible {
             break;
         }
-        let next = curve.refine_with(p, at, rule);
+        let next = curve.spline().refine_with(p, at, rule);
         best = best.nearer(next);
         tried.push(next);
     }
@@ -159,35 +160,21 @@ fn searched<V: Coords>(
     let ProjectionStop::Requested(request) = rule else {
         return best;
     };
-    let (lo, hi) = curve.domain();
-    let period = curve.knots().is_closed().then_some(hi - lo);
-    if settled(&best)
+    let (lo, hi) = curve.spline().domain();
+    let period = curve.spline().knots().is_closed().then_some(hi - lo);
+    if best.ending.settled()
         && tried.iter().any(|other| {
-            settled(other)
+            other.ending.settled()
                 && (other.distance - best.distance).abs() <= allowance
                 && request.answered_apart(
                     (other.point - best.point).length(),
-                    apart(other.t, best.t, period),
+                    periodic_gap(other.t, best.t, period),
                 )
         })
     {
         best.ending = Ending::Unsettled;
     }
     best
-}
-
-/// Whether a projection settled at a nearest point, or against an end or a crease.
-fn settled<V: Coords>(found: &CurveProjection<V>) -> bool {
-    matches!(found.ending, Ending::Minimum | Ending::Held)
-}
-
-/// How far apart two parameters are, the shorter way round where the curve has a `period`.
-fn apart(a: f64, b: f64, period: Option<f64>) -> f64 {
-    let gap = (a - b).abs();
-    period.map_or(gap, |period| {
-        let gap = gap.rem_euclid(period);
-        gap.min(period - gap)
-    })
 }
 
 /// The leaf of `hierarchy` whose chord comes nearest `p`, and its seed for `p`.
@@ -316,17 +303,17 @@ mod tests {
         }
         pts.push(pts[0]);
         knots.extend([SEGMENTS as f64; 3]);
-        let raw = crate::nurbs::NurbsCurve::new(
+        let raw = crate::nurbs::Spline::new(
             crate::nurbs::KnotVector::new(knots, 2, false).expect("valid quadratic knots"),
             pts,
             None,
         )
         .expect("valid coiled quadratic nurbs");
-        let indexed = IndexedCurve::new(raw);
+        let curve = NurbsCurve::new(raw).expect("the knots start at zero");
         let expected_t = TARGET_SEG as f64 + 0.5;
-        let expected_dist = indexed.curve().point(expected_t).length();
+        let expected_dist = curve.spline().point(expected_t).length();
         // Verify the target span's chord ranks behind >8 outer leaves.
-        let leaves = indexed.hierarchy().leaves();
+        let leaves = curve.hierarchy().leaves();
         let target_chord = leaves
             .iter()
             .filter(|l| l.domain.0 >= TARGET_SEG as f64 && l.domain.1 <= (TARGET_SEG + 1) as f64)
@@ -341,13 +328,14 @@ mod tests {
             "expected >8 closer chords, got {closer_chords}"
         );
 
-        let found = project_nurbs(&indexed, &Point2::ZERO, None, 1e-7);
+        let found = curve.project(&Point2::ZERO, None, 1e-7);
+        let distance = curve.point(found).length();
         assert!(
-            (found.distance - expected_dist).abs() <= DIST_ROUNDING,
-            "expected global minimum {expected_dist}, got {found:?}"
+            (distance - expected_dist).abs() <= DIST_ROUNDING,
+            "expected global minimum {expected_dist}, got {distance} at {found:?}"
         );
         assert!(
-            (found.t - expected_t).abs() <= PARAM_ROUNDING,
+            (found.0 - expected_t).abs() <= PARAM_ROUNDING,
             "expected t {expected_t}, got {found:?}"
         );
     }

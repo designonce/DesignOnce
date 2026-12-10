@@ -1,30 +1,15 @@
 /* Copyright (C) 2026 Admix Pty. Ltd.
 SPDX-License-Identifier: MIT OR Apache-2.0 */
 
-use std::num::NonZeroUsize;
-use std::sync::OnceLock;
-
 use golf_spaces::Coords;
 use golf_spaces::Error;
 use golf_spaces::Toleranced;
-use golf_spaces::quadrature::GaussLegendre;
+use golf_spaces::quadrature::doubling_rule;
 
-use crate::nurbs::NurbsCurve;
-use crate::nurbs::NurbsSurface;
+use crate::nurbs::Spline;
+use crate::nurbs::SplineSurface;
 
-/// Gauss–Legendre rules of increasing degree, tried in turn until two agree.
-fn rules() -> &'static [GaussLegendre] {
-    static RULES: OnceLock<Vec<GaussLegendre>> = OnceLock::new();
-    RULES.get_or_init(|| {
-        [8, 16, 32, 64, 128, 256, 512, 1024]
-            .into_iter()
-            .filter_map(NonZeroUsize::new)
-            .map(GaussLegendre::new)
-            .collect()
-    })
-}
-
-impl<V: Coords> NurbsCurve<V> {
+impl<V: Coords> Spline<V> {
     /// The length of the curve, with the error estimated from the last two rules of each knot
     /// span. Each span is integrated with rules of increasing degree until two agree within its
     /// share of `tolerance`; where they never do, the error is larger than `tolerance`.
@@ -37,7 +22,9 @@ impl<V: Coords> NurbsCurve<V> {
             .spans()
             .map(|i| {
                 let (a, b) = (knots[i], knots[i + 1]);
-                let mut estimates = rules().iter().map(|rule| rule.integrate(a, b, speed));
+                let mut estimates = (0..)
+                    .map_while(doubling_rule)
+                    .map(|rule| rule.integrate(a, b, speed));
                 let first = estimates.next().unwrap_or(0.);
                 let mut last = (first, f64::INFINITY);
                 for estimate in estimates {
@@ -55,11 +42,11 @@ impl<V: Coords> NurbsCurve<V> {
     }
 }
 
-impl NurbsSurface {
+impl SplineSurface {
     /// The length of the longest isocurve along u and of the longest along v, of those through
-    /// each knot. Each length is found as [`NurbsCurve::arc_length`] finds it.
+    /// each knot. Each length is found as [`Spline::arc_length`] finds it.
     pub fn isocurve_lengths(&self, tolerance: f64) -> (f64, f64) {
-        let longest = |curves: &mut dyn Iterator<Item = NurbsCurve>| {
+        let longest = |curves: &mut dyn Iterator<Item = Spline>| {
             curves
                 .map(|curve| curve.arc_length(tolerance).value)
                 .fold(0., f64::max)
@@ -77,12 +64,12 @@ mod tests {
     use golf_spaces::Point3;
 
     use crate::nurbs::KnotVector;
-    use crate::nurbs::NurbsCurve;
-    use crate::nurbs::NurbsSurface;
+    use crate::nurbs::Spline;
+    use crate::nurbs::SplineSurface;
 
     #[test]
     fn a_quarter_circle() {
-        let circle = NurbsCurve::new(
+        let circle = Spline::new(
             KnotVector::bezier(2).expect("valid"),
             vec![
                 Point2::new(1., 0.),
@@ -103,7 +90,7 @@ mod tests {
 
     #[test]
     fn isocurve_lengths_of_a_flat_patch() {
-        let patch = NurbsSurface::new(
+        let patch = SplineSurface::new(
             KnotVector::bezier(1).expect("valid"),
             KnotVector::bezier(1).expect("valid"),
             vec![

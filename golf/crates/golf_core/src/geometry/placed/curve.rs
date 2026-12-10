@@ -2,9 +2,7 @@
 SPDX-License-Identifier: MIT OR Apache-2.0 */
 
 use std::borrow::Cow;
-use std::num::NonZeroUsize;
 use std::sync::Arc;
-use std::sync::OnceLock;
 
 use golf_spaces::Coords;
 use golf_spaces::Isometry3;
@@ -13,7 +11,7 @@ use golf_spaces::Point3;
 use golf_spaces::Toleranced;
 use golf_spaces::Vector2;
 use golf_spaces::Vector3;
-use golf_spaces::quadrature::GaussLegendre;
+use golf_spaces::quadrature::doubling_rule;
 use golf_spaces::real;
 use golf_spaces::rounding;
 
@@ -50,22 +48,11 @@ const LENGTH_REL_TOL: f64 = 1e-10;
 /// Absolute length floor (in mm) preventing sub-millimetre panels from subdividing to rounding noise.
 const LENGTH_ABS_FLOOR: f64 = 1.0;
 
-/// Nested Gauss–Legendre node counts tried per panel before subdividing.
-const LENGTH_QUAD_ORDERS: [usize; 4] = [8, 16, 32, 64];
+/// How many nested Gauss–Legendre rules, of 8 to 64 nodes, are tried per panel before subdividing.
+const LENGTH_QUAD_RULES: usize = 4;
 
 /// Maximum panel bisections for adaptive Gauss–Legendre arc-length quadrature.
 const MAX_LENGTH_QUAD_DEPTH: u8 = 12;
-
-fn length_rules() -> &'static [GaussLegendre] {
-    static RULES: OnceLock<Vec<GaussLegendre>> = OnceLock::new();
-    RULES.get_or_init(|| {
-        LENGTH_QUAD_ORDERS
-            .into_iter()
-            .filter_map(NonZeroUsize::new)
-            .map(GaussLegendre::new)
-            .collect()
-    })
-}
 
 /// Estimates `∫_a^b speed(u) du` by nested Gauss–Legendre quadrature with adaptive panel bisection
 /// up to [`MAX_LENGTH_QUAD_DEPTH`]. Not a proven error bound; returns the finest panel estimate if
@@ -74,14 +61,16 @@ fn integrate_smooth(a: f64, b: f64, speed: &impl Fn(f64) -> f64) -> f64 {
     if !a.is_finite() || !b.is_finite() || a >= b {
         return 0.;
     }
-    let rules = length_rules();
     let mut total = 0.;
     let mut stack = vec![(a, b, 0u8)];
     while let Some((lo, hi, depth)) = stack.pop() {
-        let mut prev = rules[0].integrate(lo, hi, speed);
+        let mut estimates = (0..)
+            .map_while(doubling_rule)
+            .take(LENGTH_QUAD_RULES)
+            .map(|rule| rule.integrate(lo, hi, speed));
+        let mut prev = estimates.next().unwrap_or(0.);
         let mut converged = false;
-        for rule in &rules[1..] {
-            let cur = rule.integrate(lo, hi, speed);
+        for cur in estimates {
             if (cur - prev).abs() <= LENGTH_REL_TOL * cur.abs().max(LENGTH_ABS_FLOOR) {
                 total += cur;
                 converged = true;
@@ -103,7 +92,7 @@ fn integrate_smooth(a: f64, b: f64, speed: &impl Fn(f64) -> f64) -> f64 {
 }
 
 fn nurbs_length_between(n: &crate::geometry::NurbsCurve<Vector3>, lo: f64, hi: f64) -> f64 {
-    let inner = n.nurbs();
+    let inner = n.spline();
     let (dom_lo, dom_hi) = inner.domain();
     let speed = |u: f64| inner.derivatives::<2>(u)[1].length();
     let integrate_in_domain = |a: f64, b: f64| -> f64 {
@@ -1554,7 +1543,7 @@ mod tests {
         let closed = SpaceCurve::free(
             Curve::Nurbs(
                 crate::geometry::NurbsCurve::new(
-                    crate::nurbs::NurbsCurve::new(closed_knots, square_pts, None)
+                    crate::nurbs::Spline::new(closed_knots, square_pts, None)
                         .expect("closed nurbs"),
                 )
                 .expect("valid nurbs"),
@@ -1594,7 +1583,7 @@ mod tests {
         let circle_nurbs = SpaceCurve::free(
             Curve::Nurbs(
                 crate::geometry::NurbsCurve::new(
-                    crate::nurbs::NurbsCurve::new(
+                    crate::nurbs::Spline::new(
                         crate::nurbs::KnotVector::new(
                             vec![0., 0., 0., 1., 1., 2., 2., 3., 3., 4., 4., 4.],
                             2,

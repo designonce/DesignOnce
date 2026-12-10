@@ -1803,13 +1803,9 @@ fn swept_along_spline(
         }))
         .collect::<Vec<_>>();
     let conditions = points.len() + ends.iter().flatten().count();
-    let spline = golf_core::nurbs::NurbsCurve::interpolate(
-        &parameters,
-        points,
-        (conditions - 1).min(3),
-        ends,
-    )
-    .expect("a spline through the points");
+    let spline =
+        golf_core::nurbs::Spline::interpolate(&parameters, points, (conditions - 1).min(3), ends)
+            .expect("a spline through the points");
     let path = golf_core::geometry::NurbsCurve::new(spline).expect("a path");
     let span = path.span();
     let frame = golf_surfacing::rotation_minimizing_frame(
@@ -3873,7 +3869,7 @@ fn a_cylinder_on_a_box_whose_end_touches_every_side_of_its_top_fuses_cuts_and_sh
 }
 
 /// The region between y = 0 and `top`, a curve above the x axis that runs towards -x.
-fn under(top: golf_core::nurbs::NurbsCurve<golf_spaces::Point2>) -> golf_sketch::Region {
+fn under(top: golf_core::nurbs::Spline<golf_spaces::Point2>) -> golf_sketch::Region {
     let p = golf_spaces::Point2::new;
     let points = top.control_points().collect::<Vec<_>>();
     let (start, end) = (points[0], points[points.len() - 1]);
@@ -3900,7 +3896,7 @@ fn a_spline_side_fuses_with_one_trimmed_shorter_along_it() {
     // the longer one, their tops one surface over x < 6, where the shorter's surface ends. The
     // longer top's part past it keeps its own surface, so the fused top is two faces.
     let p = golf_spaces::Point2::new;
-    let cubic = golf_core::nurbs::NurbsCurve::new(
+    let cubic = golf_core::nurbs::Spline::new(
         golf_core::nurbs::KnotVector::bezier(3).expect("degree 3"),
         vec![p(0., 1.), p(10. / 3., 2.), p(20. / 3., 0.5), p(10., 1.5)],
         None,
@@ -3942,12 +3938,12 @@ fn box_with_a_bump() -> Part {
             })
         })
         .collect();
-    let nurbs =
-        golf_core::nurbs::NurbsSurface::new(knots(), knots(), points, None).expect("a cubic patch");
+    let nurbs = golf_core::nurbs::SplineSurface::new(knots(), knots(), points, None)
+        .expect("a cubic patch");
     let (patch, isometry) =
         golf_core::geometry::NurbsSurface::standardised(nurbs).expect("the patch has size");
     let surface = golf_core::geometry::Placed::new(
-        golf_core::geometry::Surface::Nurbs(Box::new(patch)),
+        golf_core::geometry::Surface::Nurbs(patch),
         golf_spaces::Rigid::new(isometry).expect("finite placement"),
     );
     let part = placed_box(10., 10., 10., [0., 0., 0.]);
@@ -4118,7 +4114,7 @@ fn leaning_block(offset: f64, dip: f64, lean: f64) -> Part {
     let rotation = golf_spaces::Rotation3::from_axis_angle(golf_spaces::Vector3::Y, lean.atan());
     let plane = Isometry3::from_parts(-(rotation * golf_spaces::Vector3::Z), rotation);
     let mut s = golf_sketch::Sketch::new(golf_sketch::SketchSurface::XY);
-    let blend = golf_core::nurbs::NurbsCurve::new(
+    let blend = golf_core::nurbs::Spline::new(
         golf_core::nurbs::KnotVector::bezier(2).expect("degree 2"),
         vec![p(offset, 0.), p(offset + 0.5, 0.), p(offset + 1., -dip)],
         None,
@@ -4418,7 +4414,7 @@ fn a_spline_side_fuses_with_one_a_little_longer_whose_loose_end_is_past_the_shor
     // x = 6.004, the longer's end edges loose and reaching 2e-3. Past x = 6 the longer's top runs
     // beyond where the shorter's surface ends, so it keeps its own surface.
     let p = golf_spaces::Point2::new;
-    let cubic = golf_core::nurbs::NurbsCurve::new(
+    let cubic = golf_core::nurbs::Spline::new(
         golf_core::nurbs::KnotVector::bezier(3).expect("degree 3"),
         vec![p(0., 1.), p(10. / 3., 2.), p(20. / 3., 0.5), p(10., 1.5)],
         None,

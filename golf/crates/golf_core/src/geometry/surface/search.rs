@@ -13,16 +13,18 @@ use golf_spaces::Point2;
 use golf_spaces::Point3;
 use golf_spaces::rounding;
 
+use super::NurbsSurface;
 use super::Surface;
 use super::SurfaceHierarchy;
 use super::cells::CellSurface;
 use crate::geometry::ProjectError;
 use crate::geometry::UVmm;
+use crate::geometry::coords::periodic_gap;
 use crate::nurbs::Ending;
-use crate::nurbs::IndexedSurface;
 use crate::nurbs::LeafNet;
 use crate::nurbs::ProjectionRequest;
 use crate::nurbs::ProjectionStop;
+use crate::nurbs::SplineSurface;
 use crate::nurbs::SurfaceProjection;
 use crate::nurbs::settles_within;
 
@@ -65,7 +67,7 @@ impl Surface {
         }
         let request = ProjectionRequest::Distance(distance);
         let from_leaves = match self {
-            Surface::Nurbs(s) => nurbs_comes_within(s.indexed(), p, distance),
+            Surface::Nurbs(s) => nurbs_comes_within(s, p, distance),
             Surface::Loft(s) => from_leaves(s.hierarchy(), p, distance, |seed| {
                 descend_with(s.as_ref(), p, UVmm(seed), Some(request)).map(|(d, _)| d)
             }),
@@ -87,7 +89,7 @@ impl Surface {
     }
 }
 
-fn patch_boxes_outside(surface: &IndexedSurface, p: &Point3, distance: f64, size: f64) -> bool {
+fn patch_boxes_outside(surface: &SplineSurface, p: &Point3, distance: f64, size: f64) -> bool {
     /// Maximum control points examined by the optional box rejection.
     const BOX_POINTS: usize = 1024;
     let mut remaining = BOX_POINTS;
@@ -151,19 +153,19 @@ fn patch_boxes_outside(surface: &IndexedSurface, p: &Point3, distance: f64, size
 /// sub-net whose lower bound exceeds `distance` (plus rounding) and stopping on the first witness.
 /// Returns `None` only if the hierarchy is unproven, a sub-net hits `MAX_DEPTH` unresolved or the
 /// search examines more than [`SEARCH_LIMIT`] parts.
-fn nurbs_comes_within(surface: &IndexedSurface, p: &Point3, distance: f64) -> Option<bool> {
+fn nurbs_comes_within(surface: &NurbsSurface, p: &Point3, distance: f64) -> Option<bool> {
     if surface.built_hierarchy().is_none() {
-        let bounds = surface.control_box();
+        let bounds = surface.spline().control_box();
         let size = rounding::size_of([bounds.min, bounds.max, *p]);
         let slack = distance + ROUNDINGS * f64::EPSILON * size;
         if bounds.distance_squared(p) > slack * slack {
             return Some(false);
         }
-        let (corner, _) = surface.domain();
-        if (surface.point(corner) - p).length() <= distance {
+        let (corner, _) = surface.spline().domain();
+        if (surface.spline().point(corner) - p).length() <= distance {
             return Some(true);
         }
-        if patch_boxes_outside(surface, p, distance, size) {
+        if patch_boxes_outside(surface.spline(), p, distance, size) {
             return Some(false);
         }
     }
@@ -223,7 +225,7 @@ fn nurbs_comes_within(surface: &IndexedSurface, p: &Point3, distance: f64) -> Op
             }
         }
         if let Some(seed) = part.leaf.seed(p, |_| true) {
-            if (surface.point(seed) - p).length() <= distance {
+            if (surface.spline().point(seed) - p).length() <= distance {
                 return Some(true);
             }
             let found = newton(surface, p, seed, rule);
@@ -294,7 +296,7 @@ fn from_leaves(
 /// Where that finishes on a degenerate edge short of `p`, searches again from seeds off the edge
 /// and takes the nearer.
 pub(super) fn nurbs_nearest(
-    surface: &IndexedSurface,
+    surface: &NurbsSurface,
     p: &Point3,
     tolerance: f64,
     limit: usize,
@@ -309,7 +311,7 @@ pub(super) fn nurbs_nearest(
 
 /// Fails where a search examines more than `limit` parts of the surface.
 pub(super) fn nearest_with_stop(
-    surface: &IndexedSurface,
+    surface: &NurbsSurface,
     p: &Point3,
     rule: ProjectionStop,
     limit: usize,
@@ -317,7 +319,7 @@ pub(super) fn nearest_with_stop(
     let mut best = nearest_found(surface, p, rule, limit)?;
     // A foot or a parameter is unresolved where another leaf holds a point as near within
     // rounding that answers differently.
-    if one_answer(rule) && settled(&best) && rivalled(surface, p, &best, rule, false) {
+    if one_answer(rule) && best.ending.settled() && rivalled(surface, p, &best, rule, false) {
         best.ending = Ending::Unsettled;
     }
     Ok(best)
@@ -328,7 +330,7 @@ pub(super) fn nearest_with_stop(
 /// another leaf, are as near within rounding and answer differently: the hint does not choose
 /// between them.
 pub(super) fn nearest_with_hinted(
-    surface: &IndexedSurface,
+    surface: &NurbsSurface,
     p: &Point3,
     hinted: SurfaceProjection,
     rule: ProjectionStop,
@@ -337,7 +339,7 @@ pub(super) fn nearest_with_hinted(
     let found = nearest_found(surface, p, rule, limit)?;
     let mut best = hinted.nearer(found);
     if one_answer(rule)
-        && settled(&best)
+        && best.ending.settled()
         && (competes(surface, p, rule, &hinted, &found) || rivalled(surface, p, &best, rule, false))
     {
         best.ending = Ending::Unsettled;
@@ -347,7 +349,7 @@ pub(super) fn nearest_with_hinted(
 
 /// The nearest point to `p` found from the hierarchy, before other leaves are checked for a rival.
 fn nearest_found(
-    surface: &IndexedSurface,
+    surface: &NurbsSurface,
     p: &Point3,
     rule: ProjectionStop,
     limit: usize,
@@ -359,10 +361,10 @@ fn nearest_found(
     };
     let hierarchy = surface.hierarchy();
     let first = search(surface, hierarchy, p, |_| true, rule, None, limit)?.unwrap_or_else(|| {
-        let (min, max) = surface.domain();
+        let (min, max) = surface.spline().domain();
         newton(surface, p, min.midpoint(max), rule)
     });
-    let (min, max) = surface.domain();
+    let (min, max) = surface.spline().domain();
     let on_a_bound = (0..2).any(|k| first.uv[k] == min[k] || first.uv[k] == max[k]);
     let best = match !on_a_bound || first.distance < tolerance || !edges.contains(first.uv) {
         true => first,
@@ -388,7 +390,7 @@ fn nearest_found(
 /// search that ends against one keeps stepping across it and back, short of a nearest point that
 /// lies on it.
 fn along_creases(
-    surface: &IndexedSurface,
+    surface: &NurbsSurface,
     p: &Point3,
     best: SurfaceProjection,
     rule: ProjectionStop,
@@ -396,8 +398,8 @@ fn along_creases(
     if matches!(rule, ProjectionStop::Stored(tol) if best.distance < settles_within(p, tol)) {
         return best;
     }
-    let (min, max) = surface.domain();
-    [surface.u_knots(), surface.v_knots()]
+    let (min, max) = surface.spline().domain();
+    [surface.spline().u_knots(), surface.spline().v_knots()]
         .into_iter()
         .enumerate()
         .flat_map(|(axis, knots)| {
@@ -422,9 +424,9 @@ fn along_creases(
             let either_side = [-1., 1.].map(|side| {
                 let mut seed = on;
                 seed[axis] += side * NEAR_A_CREASE * width;
-                newton(surface, p, surface.constrain(seed), rule)
+                newton(surface, p, surface.spline().constrain(seed), rule)
             });
-            std::iter::once(surface.surface().newton_with(
+            std::iter::once(surface.spline().newton_with(
                 p,
                 on,
                 pinned,
@@ -440,7 +442,7 @@ fn along_creases(
 /// the surface's own: `Ok` where no leaf of the surface's hierarchy could hold a point nearer by
 /// more than the tolerance, `Err` where another could.
 pub(super) fn nurbs_near(
-    surface: &IndexedSurface,
+    surface: &NurbsSurface,
     p: &Point3,
     hint: Point2,
     tolerance: f64,
@@ -450,7 +452,7 @@ pub(super) fn nurbs_near(
 }
 
 pub(super) fn near_with_stop(
-    surface: &IndexedSurface,
+    surface: &NurbsSurface,
     p: &Point3,
     hint: Point2,
     rule: ProjectionStop,
@@ -459,7 +461,7 @@ pub(super) fn near_with_stop(
         ProjectionStop::Stored(tol) => tol,
         _ => rule.search_slack(p.abs().max_element()),
     };
-    let hinted = newton(surface, p, surface.constrain(hint), rule);
+    let hinted = newton(surface, p, surface.spline().constrain(hint), rule);
     let alone = match one_answer(rule) {
         false => {
             (matches!(rule, ProjectionStop::Stored(_)) && hinted.distance < tolerance)
@@ -482,7 +484,7 @@ pub(super) fn near_with_stop(
 }
 
 fn stored_boundary_minimum(
-    surface: &IndexedSurface,
+    surface: &NurbsSurface,
     p: &Point3,
     found: SurfaceProjection,
     rule: ProjectionStop,
@@ -507,17 +509,20 @@ fn stored_boundary_minimum(
     .then_some(refined)
 }
 
-fn certified_leaf_minimum(surface: &IndexedSurface, p: &Point3, found: &SurfaceProjection) -> bool {
-    if !settled(found) || surface.u_knots().is_closed() || surface.v_knots().is_closed() {
+fn certified_leaf_minimum(surface: &NurbsSurface, p: &Point3, found: &SurfaceProjection) -> bool {
+    if !found.ending.settled()
+        || surface.spline().u_knots().is_closed()
+        || surface.spline().v_knots().is_closed()
+    {
         return false;
     }
-    let (min, max) = surface.domain();
+    let (min, max) = surface.spline().domain();
     if found.ending == Ending::Held
         && !(0..2).any(|axis| found.uv[axis] == min[axis] || found.uv[axis] == max[axis])
     {
         return false;
     }
-    if [surface.u_knots(), surface.v_knots()]
+    if [surface.spline().u_knots(), surface.spline().v_knots()]
         .into_iter()
         .enumerate()
         .any(|(axis, knots)| knots.creases().contains(&found.uv[axis]))
@@ -554,7 +559,7 @@ fn one_answer(rule: ProjectionStop) -> bool {
 /// as near is searched from its seed; one whose search does not settle counts where `unsettled`
 /// says so. Two such points within one leaf are not told apart.
 fn rivalled(
-    surface: &IndexedSurface,
+    surface: &NurbsSurface,
     p: &Point3,
     best: &SurfaceProjection,
     rule: ProjectionStop,
@@ -574,7 +579,7 @@ fn rivalled(
             return unsettled;
         };
         let found = newton(surface, p, seed, rule);
-        match settled(&found) {
+        match found.ending.settled() {
             false => unsettled,
             true => {
                 found.distance < best.distance - slack || competes(surface, p, rule, best, &found)
@@ -583,14 +588,9 @@ fn rivalled(
     })
 }
 
-/// Whether a projection settled at a nearest point, or against a side or a crease.
-fn settled(found: &SurfaceProjection) -> bool {
-    matches!(found.ending, Ending::Minimum | Ending::Held)
-}
-
 /// How far apart the distances of two points of `surface` from `p` can be from rounding alone,
 /// for a requested rule; zero for a stored one.
-fn allowance(surface: &IndexedSurface, p: &Point3, rule: ProjectionStop) -> f64 {
+fn allowance(surface: &NurbsSurface, p: &Point3, rule: ProjectionStop) -> f64 {
     let bounds = surface.hierarchy().aabb();
     rule.rounding_allowance([*p, bounds.min, bounds.max])
 }
@@ -599,7 +599,7 @@ fn allowance(surface: &IndexedSurface, p: &Point3, rule: ProjectionStop) -> f64 
 /// rounding, answer a requested foot or parameter differently, as
 /// [`ProjectionRequest::answered_apart`] decides.
 fn competes(
-    surface: &IndexedSurface,
+    surface: &NurbsSurface,
     p: &Point3,
     rule: ProjectionStop,
     a: &SurfaceProjection,
@@ -608,21 +608,18 @@ fn competes(
     let ProjectionStop::Requested(request) = rule else {
         return false;
     };
-    if !settled(a) || !settled(b) || (a.distance - b.distance).abs() > allowance(surface, p, rule) {
+    if !a.ending.settled()
+        || !b.ending.settled()
+        || (a.distance - b.distance).abs() > allowance(surface, p, rule)
+    {
         return false;
     }
-    let (min, max) = surface.domain();
-    let closed = [surface.u_knots(), surface.v_knots()].map(|knots| knots.is_closed());
+    let (min, max) = surface.spline().domain();
+    let closed =
+        [surface.spline().u_knots(), surface.spline().v_knots()].map(|knots| knots.is_closed());
     let step = [0, 1].map(|i| {
-        let gap = (a.uv[i] - b.uv[i]).abs();
-        match closed[i] {
-            true => {
-                let period = max[i] - min[i];
-                let gap = gap.rem_euclid(period);
-                gap.min(period - gap)
-            }
-            false => gap,
-        }
+        let period = closed[i].then(|| max[i] - min[i]);
+        periodic_gap(a.uv[i], b.uv[i], period)
     });
     request.answered_apart(
         (a.point - b.point).length(),
@@ -630,14 +627,14 @@ fn competes(
     )
 }
 
-fn newton(
-    surface: &IndexedSurface,
+pub(super) fn newton(
+    surface: &NurbsSurface,
     p: &Point3,
     seed: Point2,
     rule: ProjectionStop,
 ) -> SurfaceProjection {
     surface
-        .surface()
+        .spline()
         .newton_with(p, seed, [false; 2], surface.degenerate_edges(), rule)
 }
 
@@ -681,7 +678,7 @@ impl Eq for Candidate {}
 /// The nearest of `incumbent` and points found from seeds `keep` allows, to `rule`'s stop. Fails
 /// where that examines more than `limit` parts of the surface.
 fn search(
-    surface: &IndexedSurface,
+    surface: &NurbsSurface,
     hierarchy: &SurfaceHierarchy,
     p: &Point3,
     keep: impl Fn(Point2) -> bool,
@@ -696,7 +693,7 @@ fn search(
     // the surface at a known distance bounds the search however Newton ended.
     let from_seed = |seed: Point2| {
         let found = newton(surface, p, seed, rule);
-        let point = surface.point(seed);
+        let point = surface.spline().point(seed);
         let at_seed = SurfaceProjection {
             uv: seed,
             point,
@@ -769,7 +766,7 @@ fn search(
         // A Newton search only from a seed nearer than the best so far: a nearer point elsewhere
         // in the part is found by cutting it finer.
         if let Some(seed) = part.leaf.seed(p, &keep).filter(|_| !candidate.searched)
-            && best.is_none_or(|best| (surface.point(seed) - p).length() < best.distance)
+            && best.is_none_or(|best| (surface.spline().point(seed) - p).length() < best.distance)
         {
             let found = from_seed(seed);
             best = Some(best.map_or(found, |best| best.nearer(found)));
@@ -974,12 +971,8 @@ fn descend_with(
                 r,
                 [rounding::size_of([at, *p]), rounding::size_of([lo.0, hi.0])],
             );
-            match rest {
-                Some(Ending::Minimum | Ending::Held) => {
-                    return Some((here.sqrt(), UVmm::new(u, v)));
-                }
-                Some(_) => return None,
-                None => (),
+            if let Some(ending) = rest {
+                return ending.settled().then(|| (here.sqrt(), UVmm::new(u, v)));
             }
         }
         let halvings = match du.abs() + dv.abs() <= UNHALVED * size {
@@ -1023,8 +1016,8 @@ mod tests {
     fn a_held_boundary_projection_uses_a_convexity_certificate() {
         const NEED: f64 = 1e-8;
         for shift in [Point3::ZERO, Point3::splat(1e6)] {
-            let surface = IndexedSurface::new(
-                crate::nurbs::NurbsSurface::new(
+            let surface = NurbsSurface::new(
+                crate::nurbs::SplineSurface::new(
                     crate::nurbs::KnotVector::bezier(1).expect("linear u knots"),
                     crate::nurbs::KnotVector::bezier(1).expect("linear v knots"),
                     [Point3::ZERO, Point3::Y, Point3::X, Point3::new(1., 1., 0.2)]
@@ -1042,7 +1035,7 @@ mod tests {
                 (Point2::ZERO, -Point3::X - Point3::Y),
                 (Point2::ONE, Point3::X + Point3::Y),
             ] {
-                let point = surface.point(expected);
+                let point = surface.spline().point(expected);
                 let query = point + 1e-3 * outward;
                 let need = NEED.max(rounding::of(rounding::size_of([point, query])));
                 for request in [
@@ -1070,8 +1063,8 @@ mod tests {
     #[test]
     fn a_stored_boundary_certificate_keeps_the_other_leaf_guard() {
         const NEED: f64 = 1e-8;
-        let surface = IndexedSurface::new(
-            crate::nurbs::NurbsSurface::new(
+        let surface = NurbsSurface::new(
+            crate::nurbs::SplineSurface::new(
                 crate::nurbs::KnotVector::new(vec![0., 0., 1., 2., 2.], 1, false)
                     .expect("two linear spans"),
                 crate::nurbs::KnotVector::bezier(1).expect("linear v"),
@@ -1101,8 +1094,8 @@ mod tests {
             .into_iter()
             .flat_map(|(x, z)| [0., 1.].map(|y| Point3::new(x, y, z)))
             .collect();
-        let surface = IndexedSurface::new(
-            crate::nurbs::NurbsSurface::new(
+        let surface = NurbsSurface::new(
+            crate::nurbs::SplineSurface::new(
                 crate::nurbs::KnotVector::bezier(2).expect("quadratic u knots"),
                 crate::nurbs::KnotVector::bezier(1).expect("linear v knots"),
                 points,
@@ -1131,8 +1124,8 @@ mod tests {
     #[test]
     fn a_positive_rational_patch_certifies_a_held_boundary_projection() {
         const NEED: f64 = 1e-8;
-        let surface = IndexedSurface::new(
-            crate::nurbs::NurbsSurface::new(
+        let surface = NurbsSurface::new(
+            crate::nurbs::SplineSurface::new(
                 crate::nurbs::KnotVector::bezier(1).expect("linear u knots"),
                 crate::nurbs::KnotVector::bezier(1).expect("linear v knots"),
                 vec![Point3::ZERO, Point3::Y, Point3::X, Point3::X + Point3::Y],
@@ -1163,8 +1156,8 @@ mod tests {
     #[test]
     fn an_interior_minimum_is_certified_against_its_whole_leaf() {
         const NEED: f64 = 1e-8;
-        let surface = IndexedSurface::new(
-            crate::nurbs::NurbsSurface::new(
+        let surface = NurbsSurface::new(
+            crate::nurbs::SplineSurface::new(
                 crate::nurbs::KnotVector::bezier(1).expect("linear u knots"),
                 crate::nurbs::KnotVector::bezier(1).expect("linear v knots"),
                 vec![Point3::ZERO, Point3::Y, Point3::X, Point3::new(1., 1., 0.2)],
@@ -1173,7 +1166,7 @@ mod tests {
             .expect("a bilinear patch"),
         );
         let expected = Point2::new(0.3, 0.4);
-        let point = surface.point(expected);
+        let point = surface.spline().point(expected);
         let normal = Point3::new(-0.2 * expected.y, -0.2 * expected.x, 1.).normalize();
         let query = point + 1e-3 * normal;
         for request in [
@@ -1280,7 +1273,7 @@ mod tests {
             pts.push(pts[1]);
             let knots: Vec<f64> = (-2..=(SEGMENTS as isize + 2)).map(|k| k as f64).collect();
             let nurbs = crate::geometry::NurbsCurve::new(
-                crate::nurbs::NurbsCurve::new(
+                crate::nurbs::Spline::new(
                     crate::nurbs::KnotVector::new(knots, 2, true).expect("valid closed knots"),
                     pts,
                     None,
@@ -1325,8 +1318,8 @@ mod tests {
                 (1., -1.),
                 (1., 0.),
             ];
-            let surface = IndexedSurface::new(
-                crate::nurbs::NurbsSurface::new(
+            let surface = NurbsSurface::new(
+                crate::nurbs::SplineSurface::new(
                     crate::nurbs::KnotVector::new(
                         vec![0., 0., 0., 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1., 1., 1.],
                         2,
@@ -1367,8 +1360,8 @@ mod tests {
         const DEGREE: usize = crate::nurbs::MAX_DEGREE;
         for scale in [1., 100.] {
             for offset in [Point3::ZERO, Point3::splat(1e6)] {
-                let surface = IndexedSurface::new(
-                    crate::nurbs::NurbsSurface::new(
+                let surface = NurbsSurface::new(
+                    crate::nurbs::SplineSurface::new(
                         crate::nurbs::KnotVector::new(
                             std::iter::repeat_n(0., DEGREE + 1)
                                 .chain([0.25])
@@ -1399,13 +1392,23 @@ mod tests {
                     )
                     .expect("a positive rational planar surface"),
                 );
-                let foot = surface.point(Point2::new(0.375, 0.625));
+                let foot = surface.spline().point(Point2::new(0.375, 0.625));
                 let point = foot + Point3::Z * scale;
                 let distance = (point - foot).length();
-                let bounds = surface.control_box();
+                let bounds = surface.spline().control_box();
                 let size = rounding::size_of([bounds.min, bounds.max, point]);
-                assert!(!patch_boxes_outside(&surface, &point, distance, size));
-                assert!(patch_boxes_outside(&surface, &point, distance / 2., size));
+                assert!(!patch_boxes_outside(
+                    surface.spline(),
+                    &point,
+                    distance,
+                    size
+                ));
+                assert!(patch_boxes_outside(
+                    surface.spline(),
+                    &point,
+                    distance / 2.,
+                    size
+                ));
             }
         }
     }
@@ -1414,8 +1417,8 @@ mod tests {
     fn a_control_box_rejects_a_distant_point_without_building_a_hierarchy() {
         for offset in [Point3::ZERO, Point3::splat(1e6)] {
             for weights in [None, Some(vec![1., 2., 3., 4.])] {
-                let surface = IndexedSurface::new(
-                    crate::nurbs::NurbsSurface::new(
+                let surface = NurbsSurface::new(
+                    crate::nurbs::SplineSurface::new(
                         crate::nurbs::KnotVector::bezier(1).expect("linear u"),
                         crate::nurbs::KnotVector::bezier(1).expect("linear v"),
                         [Point3::ZERO, Point3::Y, Point3::X, Point3::X + Point3::Y]
@@ -1445,8 +1448,8 @@ mod tests {
                 pts.push(Point3::new(u, v, z));
             }
         }
-        let nurbs = crate::nurbs::NurbsSurface::new(knots(), knots(), pts, None).expect("patch");
-        let surf = Surface::Nurbs(Box::new(crate::geometry::NurbsSurface::new(nurbs)));
+        let nurbs = crate::nurbs::SplineSurface::new(knots(), knots(), pts, None).expect("patch");
+        let surf = Surface::Nurbs(crate::geometry::NurbsSurface::new(nurbs));
         let probes = [
             Point3::new(0.5, 0.5, 0.2),
             Point3::new(0.5, 0.5, 0.25),

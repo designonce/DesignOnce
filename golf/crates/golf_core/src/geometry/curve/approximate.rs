@@ -7,13 +7,12 @@ use golf_spaces::Coords;
 use itertools::Itertools;
 
 use super::NurbsCurve;
+use crate::error::MOST_APPROXIMATION_SPANS;
 use crate::geometry::GeometryError;
 use crate::geometry::Umm;
 
 /// The spans an approximation starts with.
 const FIRST_SPANS: usize = 8;
-/// The most spans an approximation may have: none is shorter than its range over this.
-pub const MOST_APPROXIMATION_SPANS: usize = 1 << 16;
 /// Points fitted in each span of an approximation.
 const POINTS_PER_SPAN: usize = 6;
 /// Where between two fitted points an approximation is checked, as shares of the step.
@@ -88,7 +87,7 @@ impl<V: Coords> NurbsCurve<V> {
                 .flat_map(|s| s.fitted)
                 .chain([end])
                 .collect_vec();
-            let (fitted, isometry) = NurbsCurve::fit_standardised(&breaks, &points)?;
+            let (fitted, isometry) = NurbsCurve::fit_and_standardised(&breaks, &points)?;
             let fit = Approximation {
                 curve: fitted,
                 isometry,
@@ -228,7 +227,7 @@ mod tests {
                 .chain([(to, curve(Umm(to)))])
                 .collect_vec();
             let (fit, isometry) =
-                NurbsCurve::fit_standardised(&breaks, &points).expect("the points fit");
+                NurbsCurve::fit_and_standardised(&breaks, &points).expect("the points fit");
             let within = spans
                 .iter()
                 .flat_map(|s| s.fitted.iter().chain(&s.checked))
@@ -254,7 +253,7 @@ mod tests {
         let fit = NurbsCurve::approximate(curve, range, TOLERANCE).expect("a smooth curve fits");
         let breaks = fit
             .curve
-            .nurbs()
+            .spline()
             .knots()
             .knots()
             .iter()

@@ -11,7 +11,6 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 use std::sync::Arc;
 
 use golf_core::geometry::Curve;
-use golf_core::geometry::GeometryError;
 use golf_core::geometry::Pcurve;
 use golf_core::geometry::SpaceCurve;
 use golf_core::geometry::Umm;
@@ -202,10 +201,8 @@ fn closed_blend(part: &Part, e: EdgeKey, kind: Kind) -> Result<ClosedBlend, OpEr
 
 /// The straight pcurve from `from` to `to` whose `u` runs from zero to `length`.
 fn straight(from: Point2, to: Point2, length: f64) -> Result<Pcurve, OpError> {
-    let knots =
-        KnotVector::new(vec![0., 0., length, length], 1, false).map_err(GeometryError::from)?;
-    let line = golf_core::nurbs::NurbsCurve::new(knots, vec![from, to], None)
-        .map_err(GeometryError::from)?;
+    let knots = KnotVector::new(vec![0., 0., length, length], 1, false)?;
+    let line = golf_core::nurbs::Spline::new(knots, vec![from, to], None)?;
     Ok(Pcurve::new(
         Curve::Nurbs(golf_core::geometry::NurbsCurve::new(line)?),
         Rigid::IDENTITY,

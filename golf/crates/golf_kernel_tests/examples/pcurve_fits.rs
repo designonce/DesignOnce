@@ -37,7 +37,7 @@ const CASE_COLUMNS: usize = 4;
 
 fn pieces(curve: &Curve<Vector2>) -> usize {
     match curve {
-        Curve::Nurbs(n) => n.nurbs().knots().breakpoints().count().saturating_sub(1),
+        Curve::Nurbs(n) => n.spline().knots().breakpoints().count().saturating_sub(1),
         Curve::Mapped(m) => m.map().breaks().count().saturating_sub(1),
         Curve::Coordinates(c) => c
             .maps()
@@ -51,11 +51,11 @@ fn pieces(curve: &Curve<Vector2>) -> usize {
 
 fn controls(curve: &Curve<Vector2>) -> usize {
     let map_controls = |map: &Map| match map {
-        Map::Nurbs(n) => n.curve().control_points().len(),
+        Map::Nurbs(n) => n.spline().control_points().len(),
         _ => 0,
     };
     match curve {
-        Curve::Nurbs(n) => n.nurbs().control_points().len(),
+        Curve::Nurbs(n) => n.spline().control_points().len(),
         Curve::Mapped(m) => map_controls(m.map()),
         Curve::Coordinates(c) => c.maps().iter().map(map_controls).sum(),
         _ => 0,

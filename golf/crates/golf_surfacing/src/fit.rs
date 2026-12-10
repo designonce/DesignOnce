@@ -5,7 +5,7 @@ use golf_core::geometry::Surface;
 use golf_core::geometry::SurfaceBounds;
 use golf_core::geometry::UVmm;
 use golf_core::nurbs::KnotVector;
-use golf_core::nurbs::NurbsSurface;
+use golf_core::nurbs::SplineSurface;
 use golf_spaces::Vector3;
 
 use crate::InvalidInput;
@@ -67,7 +67,7 @@ pub fn fit_surface(
     source: &Surface,
     range: [UVmm; 2],
     options: &SurfaceFitOptions,
-) -> Result<(NurbsSurface, f64), SurfacingError> {
+) -> Result<(SplineSurface, f64), SurfacingError> {
     let [lo, hi] = range;
     if !options.tolerance.is_finite() || options.tolerance <= 0. || options.max_patches == 0 {
         return Err(SurfacingError::Invalid(InvalidInput::FitOptions));
@@ -208,7 +208,7 @@ fn normal_variation(bounds: SurfaceBounds, width: [f64; 2], middle_jacobian: f64
     change.map(|n| n / bounds.minimum_jacobian.max(local_minimum))
 }
 
-fn hermite(source: &Surface, axes: &[Vec<f64>; 2]) -> Result<NurbsSurface, SurfacingError> {
+fn hermite(source: &Surface, axes: &[Vec<f64>; 2]) -> Result<SplineSurface, SurfacingError> {
     let knots = axes
         .iter()
         .map(|axis| {
@@ -278,7 +278,7 @@ fn hermite(source: &Surface, axes: &[Vec<f64>; 2]) -> Result<NurbsSurface, Surfa
             }
         }
     }
-    Ok(NurbsSurface::new(
+    Ok(SplineSurface::new(
         knots[0].clone(),
         knots[1].clone(),
         points,

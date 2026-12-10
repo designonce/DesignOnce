@@ -608,7 +608,7 @@ fn a_spline_profile_extrudes_either_way_and_round_trips_without_fitting() {
     let end = sketch.add(golf_sketch::Entity::Point(p(2., 0.)));
     sketch.add(golf_sketch::Entity::Line { start, end });
     sketch.add(golf_sketch::Entity::Spline(
-        golf_core::nurbs::NurbsCurve::bezier(vec![p(2., 0.), p(1., 2.), p(0., 0.)])
+        golf_core::nurbs::Spline::bezier(vec![p(2., 0.), p(1., 2.), p(0., 0.)])
             .expect("a quadratic"),
     ));
     let regions = regions(&wires(&sketch, 0.).expect("a closed profile"));
@@ -631,7 +631,7 @@ fn extrusions_take_polynomial_rational_and_several_holes() {
     polynomial.circle(p(0., 0.), 3.);
     polynomial.segment(p(0., 0.), p(2., 0.));
     polynomial.add(golf_sketch::Entity::Spline(
-        golf_core::nurbs::NurbsCurve::bezier(vec![p(2., 0.), p(1., 2.), p(0., 0.)])
+        golf_core::nurbs::Spline::bezier(vec![p(2., 0.), p(1., 2.), p(0., 0.)])
             .expect("a quadratic"),
     ));
     let mut rational = sketch();
@@ -644,7 +644,7 @@ fn extrusions_take_polynomial_rational_and_several_holes() {
         [p(0., -1.), p(1., -1.), p(1., 0.)],
     ] {
         rational.add(golf_sketch::Entity::Spline(
-            golf_core::nurbs::NurbsCurve::new(
+            golf_core::nurbs::Spline::new(
                 golf_core::nurbs::KnotVector::bezier(2).expect("quadratic knots"),
                 points.to_vec(),
                 Some(vec![1., core::f64::consts::FRAC_1_SQRT_2, 1.]),
@@ -810,7 +810,7 @@ fn a_rectangular_profile_sweeps_an_inflected_spline_with_shared_longitudinal_edg
     use golf_spaces::Point3;
     use golf_spaces::Vector3;
     let curve = NurbsCurve::new(
-        golf_core::nurbs::NurbsCurve::bezier(vec![
+        golf_core::nurbs::Spline::bezier(vec![
             Point3::new(0., -0.5, 0.),
             Point3::new(4. / 3., 0.5, 0.),
             Point3::new(8. / 3., -0.5, 0.),

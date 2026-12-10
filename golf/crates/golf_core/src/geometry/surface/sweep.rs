@@ -10,7 +10,6 @@ use golf_spaces::rounding;
 use super::SurfaceBounds;
 use super::cells;
 use super::cells::CellSurface;
-use super::hierarchy::KeptSurfaceHierarchy;
 use super::hierarchy::SurfaceHierarchy;
 use super::profile::ProfileBounds;
 use super::search;
@@ -22,6 +21,7 @@ use crate::geometry::ProjectError;
 use crate::geometry::SweepFrame;
 use crate::geometry::UVmm;
 use crate::geometry::Umm;
+use crate::geometry::kept_hierarchy::KeptHierarchy;
 
 /// Rounding allowed in bounds from evaluation, relative to them.
 const EVALUATION_ROUNDING: f64 = 64. * f64::EPSILON;
@@ -41,7 +41,7 @@ pub struct Sweep {
     /// How far the profile reaches from the path.
     radius: f64,
     minimum_jacobian: f64,
-    hierarchy: KeptSurfaceHierarchy,
+    hierarchy: KeptHierarchy<SurfaceHierarchy>,
 }
 
 impl Sweep {
@@ -128,7 +128,7 @@ impl Sweep {
             profile_bounds,
             radius,
             minimum_jacobian,
-            hierarchy: KeptSurfaceHierarchy::default(),
+            hierarchy: KeptHierarchy::default(),
         };
         let [lo, hi] = surface.rectangle();
         surface

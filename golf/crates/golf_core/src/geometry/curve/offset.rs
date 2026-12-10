@@ -337,7 +337,7 @@ impl<V: Coords> OffsetCurve<V> {
         }
         let leaves = match curve {
             Curve::Nurbs(c) => c
-                .nurbs()
+                .spline()
                 .segment(a, b)
                 .ok()?
                 .chord_leaves(&curve.leaf_limits()),

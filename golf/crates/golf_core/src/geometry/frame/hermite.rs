@@ -75,7 +75,7 @@ impl HermiteFrame {
         }
         let bounds = match path.as_geometry() {
             Curve::Nurbs(n) => n
-                .nurbs()
+                .spline()
                 .bezier_segments()
                 .iter()
                 .map(|segment| {
@@ -273,7 +273,7 @@ impl HermiteFrame {
         };
         // The control points are compared in the path's own coordinates, where they are given,
         // and only their differences are turned into the placed frame.
-        let points = n.nurbs().control_points().collect::<Vec<_>>();
+        let points = n.spline().control_points().collect::<Vec<_>>();
         let first = *points.first()?;
         let rotation = self.path.isometry.rotation();
         let flat = rounding::of(rounding::size_of(points.iter().copied()));
@@ -513,7 +513,7 @@ mod tests {
     fn a_control_outside_rounding_of_the_path_plane_has_no_constant_axis() {
         let across = (Vector3::Y + Vector3::Z).normalize();
         let normal = Vector3::X.cross(across);
-        let curve = crate::nurbs::NurbsCurve::bezier(vec![
+        let curve = crate::nurbs::Spline::bezier(vec![
             Vector3::ZERO,
             Vector3::X * 0.5,
             Vector3::X + across * 0.2,
@@ -539,7 +539,7 @@ mod tests {
 
     #[test]
     fn a_planar_path_placed_far_from_the_origin_keeps_its_constant_axis() {
-        let curve = crate::nurbs::NurbsCurve::bezier(vec![
+        let curve = crate::nurbs::Spline::bezier(vec![
             Vector3::ZERO,
             Vector3::new(0.5, 0.5, 0.),
             Vector3::X,
@@ -569,7 +569,7 @@ mod tests {
             (0.5e-12, GeometryError::UndefinedFrame),
             (2e-12, GeometryError::FrameInterval { from: 0., to: 1. }),
         ] {
-            let curve = crate::nurbs::NurbsCurve::bezier(vec![
+            let curve = crate::nurbs::Spline::bezier(vec![
                 Vector3::ZERO,
                 Vector3::X * (speed / 2.),
                 Vector3::X * 0.5,

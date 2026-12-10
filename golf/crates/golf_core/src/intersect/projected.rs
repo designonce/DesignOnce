@@ -298,7 +298,7 @@ impl ProjectedCurve {
                 (Curve::Line(line), Rigid::new(isometry)?)
             }
             Curve::Nurbs(n) => (
-                Curve::Nurbs(NurbsCurve::new(n.nurbs().reversed())?),
+                Curve::Nurbs(NurbsCurve::new(n.spline().reversed())?),
                 placement,
             ),
             _ => return Err(GeometryError::UnsupportedCurve),
@@ -366,11 +366,16 @@ fn onto_plane(
     tolerance: f64,
 ) -> Result<Option<Pcurve>, ProjectedCurveError> {
     let (knots, points) = match curve.as_geometry() {
-        Curve::Nurbs(n) => (n.nurbs().knots().clone(), n.nurbs().homogeneous().to_vec()),
+        Curve::Nurbs(n) => (
+            n.spline().knots().clone(),
+            n.spline().homogeneous().to_vec(),
+        ),
         Curve::Line(line) => {
-            let knots =
-                crate::nurbs::KnotVector::new(vec![0., 0., line.length(), line.length()], 1, false)
-                    .map_err(GeometryError::from)?;
+            let knots = crate::nurbs::KnotVector::new(
+                vec![0., 0., line.length(), line.length()],
+                1,
+                false,
+            )?;
             let ends = [Umm(0.), Umm(line.length())]
                 .map(|u| Homogeneous::new(curve.geometry.point(u), 1.));
             (knots, ends.to_vec())
@@ -434,14 +439,11 @@ fn onto_plane(
             separation > 0. && (height - allowed) * distance <= reach * separation
         };
         if !covers(&local, 0.) {
-            let placed = crate::nurbs::NurbsCurve::from_homogeneous(
+            let placed = crate::nurbs::Spline::from_homogeneous(
                 knots.clone(),
                 local.iter().map(|&(p, w)| Homogeneous::new(p, w)).collect(),
-            )
-            .map_err(GeometryError::from)?;
-            let restricted = placed
-                .segment(range.0, range.1)
-                .map_err(GeometryError::from)?;
+            )?;
+            let restricted = placed.segment(range.0, range.1)?;
             let mut pending = vec![restricted];
             let mut remaining = RUN_SAMPLES;
             let mut clipped = false;
@@ -469,7 +471,7 @@ fn onto_plane(
                         return Ok(None);
                     }
                     remaining -= 1;
-                    let (left, right) = span.split(middle).map_err(GeometryError::from)?;
+                    let (left, right) = span.split(middle)?;
                     pending.extend([right, left]);
                 }
             }
@@ -518,8 +520,7 @@ fn onto_plane(
                 .collect::<Vec<_>>()
         }
     };
-    let flat =
-        crate::nurbs::NurbsCurve::from_homogeneous(knots, mapped).map_err(GeometryError::from)?;
+    let flat = crate::nurbs::Spline::from_homogeneous(knots, mapped)?;
     Ok(Some(Pcurve::new(
         Curve::Nurbs(NurbsCurve::new(flat)?),
         Rigid::IDENTITY,

@@ -4,7 +4,6 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 
-use golf_core::geometry::Curve;
 use golf_core::geometry::NurbsCurve;
 use golf_core::geometry::Umm;
 use golf_spaces::Vector3;
@@ -98,12 +97,8 @@ impl Axis {
         &self,
         points: &[(f64, Vector3)],
     ) -> Result<(NurbsCurve, golf_spaces::Isometry3), Omission> {
-        let (curve, place) = NurbsCurve::fit_and_standardised(&self.breaks, points)
-            .map_err(|_| Omission::BlendFitTooLarge)?;
-        match curve {
-            Curve::Nurbs(curve) => Ok((curve, place)),
-            _ => Err(Omission::BlendFitTooLarge),
-        }
+        NurbsCurve::fit_and_standardised(&self.breaks, points)
+            .map_err(|_| Omission::BlendFitTooLarge)
     }
 }
 
@@ -157,7 +152,7 @@ pub(super) fn fit_surface<Section: Fn(f64) -> Result<Vec3, Omission>>(
                 rows.push((
                     su.t,
                     section
-                        .nurbs()
+                        .spline()
                         .control_points()
                         .map(|p| place * p)
                         .collect::<Vec<_>>(),
@@ -173,7 +168,7 @@ pub(super) fn fit_surface<Section: Fn(f64) -> Result<Vec3, Omission>>(
         for j in 0..v.controls() {
             let points = rows.iter().map(|(t, row)| (*t, row[j])).collect::<Vec<_>>();
             let (column, place) = u.solve(&points)?;
-            for (i, pole) in column.nurbs().control_points().enumerate() {
+            for (i, pole) in column.spline().control_points().enumerate() {
                 let p = place * pole;
                 let offset = 3 * (i * v.controls() + j);
                 net[offset..offset + 3].copy_from_slice(&[p[0], p[1], p[2]]);

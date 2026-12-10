@@ -22,6 +22,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+mod error;
 pub mod geometry;
 pub mod intersect;
 pub mod mesh;

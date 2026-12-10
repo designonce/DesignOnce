@@ -43,3 +43,5 @@
   build rotations from these `sin` and `cos`, and `real::angle2` reads the angle of a `Rotation2`.
 - `quadrature::GaussLegendre` is the Gauss–Legendre rule of a given degree, with nodes from
   `real::cos`. It integrates a polynomial of degree `2 * degree - 1` exactly, up to rounding.
+  `quadrature::doubling_rule(k)` is the rule of degree `8 << k` for `k` below 8, built once and
+  shared, and `None` from `k = 8`.

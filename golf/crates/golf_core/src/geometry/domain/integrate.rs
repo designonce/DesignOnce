@@ -309,7 +309,7 @@ fn loft_knots(loft: &crate::geometry::Loft) -> Vec<f64> {
         .iter()
         .filter_map(|s| match &s.curve {
             crate::geometry::Curve::Nurbs(n) => Some((
-                n.nurbs().knots().breakpoints().collect_vec(),
+                n.spline().knots().breakpoints().collect_vec(),
                 n.period(),
                 s.range,
             )),
@@ -344,15 +344,15 @@ fn knot_lines(surface: &Surface, lo: Point2, hi: Point2) -> [Vec<f64>; 2] {
     let breakpoints = |knots: &crate::nurbs::KnotVector| knots.breakpoints().collect_vec();
     let lines = match surface {
         Surface::Nurbs(n) => [
-            breakpoints(n.nurbs().u_knots()),
-            breakpoints(n.nurbs().v_knots()),
+            breakpoints(n.spline().u_knots()),
+            breakpoints(n.spline().v_knots()),
         ],
         Surface::Extrusion(e) => match e.section() {
-            crate::geometry::Curve::Nurbs(n) => [breakpoints(n.nurbs().knots()), Vec::new()],
+            crate::geometry::Curve::Nurbs(n) => [breakpoints(n.spline().knots()), Vec::new()],
             _ => Default::default(),
         },
         Surface::Revolution(r) => match r.profile() {
-            crate::geometry::Curve::Nurbs(n) => [Vec::new(), breakpoints(n.nurbs().knots())],
+            crate::geometry::Curve::Nurbs(n) => [Vec::new(), breakpoints(n.spline().knots())],
             _ => Default::default(),
         },
         Surface::Loft(loft) => [loft_knots(loft), Vec::new()],
@@ -566,7 +566,7 @@ fn smooth_spans(
     let mut cuts = vec![lo, hi];
     match pcurve.curve() {
         Curve::Nurbs(n) => {
-            let knots = n.nurbs().knots();
+            let knots = n.spline().knots();
             let repeats = match coarse {
                 true => knots.degree(),
                 false => 1,
@@ -689,7 +689,7 @@ mod tests {
         )
         .expect("knots of a quadratic");
         let curve = crate::geometry::NurbsCurve::new(
-            crate::nurbs::NurbsCurve::new(knots, points, None).expect("a quadratic"),
+            crate::nurbs::Spline::new(knots, points, None).expect("a quadratic"),
         )
         .expect("a NURBS curve");
         let section = |z: f64| crate::geometry::LoftSection {
@@ -730,7 +730,7 @@ mod tests {
         let knots = crate::nurbs::KnotVector::new((0..9).map(f64::from).collect(), 2, true)
             .expect("knots in order");
         let curve = crate::geometry::NurbsCurve::new(
-            crate::nurbs::NurbsCurve::new(
+            crate::nurbs::Spline::new(
                 knots,
                 points.iter().chain(&points[..2]).copied().collect(),
                 None,
@@ -971,7 +971,7 @@ mod tests {
         // Shifted Mapped curve with interior knot break at local u = 1 -> edge u = 6.
         let map_knots = crate::nurbs::KnotVector::new(vec![0., 0., 1., 2., 2.], 1, false)
             .expect("linear knots");
-        let map_curve = crate::nurbs::NurbsCurve::new(
+        let map_curve = crate::nurbs::Spline::new(
             map_knots,
             vec![
                 golf_spaces::Vector1::new(0.),
@@ -1010,7 +1010,7 @@ mod tests {
             crate::nurbs::KnotVector::new(vec![-1., 0., 1., 2., 3., 4., 5.], 1, true)
                 .expect("closed linear knots");
         let closed_nurbs = crate::geometry::NurbsCurve::new(
-            crate::nurbs::NurbsCurve::new(
+            crate::nurbs::Spline::new(
                 closed_knots,
                 vec![
                     Point2::new(0., 0.),

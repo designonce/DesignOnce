@@ -10,7 +10,7 @@ use golf_core::geometry::Umm;
 use golf_core::geometry::UvMap;
 use golf_core::geometry::meet::Meet;
 use golf_core::geometry::meet::Ranged;
-use golf_core::nurbs::NurbsCurve;
+use golf_core::nurbs::Spline;
 use golf_sketch::Corners;
 use golf_sketch::Wire;
 use golf_sketch::WireCurve;
@@ -84,7 +84,7 @@ pub enum SketchCurve {
         radius: f64,
     },
     /// A NURBS curve.
-    Spline(NurbsCurve<Vector2>),
+    Spline(Spline<Vector2>),
 }
 
 impl SketchCurve {
@@ -211,7 +211,7 @@ impl SketchCurve {
 }
 
 /// The least and greatest of `p · direction` over the spline's points `p`.
-fn spline_extent(curve: &NurbsCurve<Vector2>, direction: Vector2) -> (f64, f64) {
+fn spline_extent(curve: &Spline<Vector2>, direction: Vector2) -> (f64, f64) {
     let value = |h: &golf_core::nurbs::Homogeneous<Vector2>| (h.weighted / h.weight).dot(direction);
     let size = curve
         .homogeneous()
@@ -1591,7 +1591,7 @@ fn sketch_curve(c: &WireCurve) -> Result<SketchCurve> {
             }
         }
         golf_core::geometry::Curve::Nurbs(n) => {
-            let nurbs = n.nurbs();
+            let nurbs = n.spline();
             let mut placed = nurbs
                 .homogeneous()
                 .iter()
@@ -1608,7 +1608,7 @@ fn sketch_curve(c: &WireCurve) -> Result<SketchCurve> {
                 }
             };
             SketchCurve::Spline(
-                NurbsCurve::from_homogeneous(knots, placed)
+                Spline::from_homogeneous(knots, placed)
                     .map_err(|e| ModelError::new(ErrorKind::Failed, "sketch", e.to_string()))?,
             )
         }
@@ -1672,7 +1672,7 @@ mod tests {
     fn a_splines_box_reaches_the_extremes_between_its_ends() {
         // A cubic Bézier from (0, 0) to (3, 0) through control points at height 3: it peaks at
         // three quarters of that, half way along.
-        let curve = NurbsCurve::new(
+        let curve = Spline::new(
             golf_core::nurbs::KnotVector::bezier(3).expect("degree 3"),
             vec![
                 Point2::new(0., 0.),

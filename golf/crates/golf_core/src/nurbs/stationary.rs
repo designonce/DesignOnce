@@ -12,16 +12,16 @@ use golf_spaces::Vector3;
 use golf_spaces::rounding;
 
 use crate::nurbs::BezierPatch;
-use crate::nurbs::NurbsSurface;
+use crate::nurbs::SplineSurface;
 use crate::nurbs::bernstein::Bernstein;
 use crate::nurbs::bernstein::ProductWeights;
 use crate::nurbs::bernstein::basis;
 use crate::nurbs::bezier::split_net;
 
-/// The equations [`NurbsSurface::stationary_boxes`] finds the solutions of, at a point `S` of the
+/// The equations [`SplineSurface::stationary_boxes`] finds the solutions of, at a point `S` of the
 /// surface, inside the rectangle and along each of its sides.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum StationaryEquations {
+pub(crate) enum StationaryEquations {
     /// Inside, `(S - p)·S_u = 0` and `(S - p)·S_v = 0`, where `|S - p|` is stationary; along a
     /// side, the derivative of `|S - p|²` along it is zero.
     DistanceTo(Point3),
@@ -32,7 +32,7 @@ pub enum StationaryEquations {
     DistanceFrom(Point3, f64),
     /// Inside, the derivatives of `n·d` along `u` and along `v` are zero, for the unit normal `n`
     /// along `S_u × S_v`; along a side, its derivative along the side is zero. Both hold where
-    /// `S_u × S_v` is zero.
+    /// `S_u × S_v` is zero, and all over a patch whose normal is the same everywhere.
     NormalAlong(Vector3),
     /// Inside, `(S × S_u)·n = 0` and `(S × S_v)·n = 0`, where the angle of `S` about the direction
     /// `n` is stationary; along a side, `(S × S')·n = 0` for the derivative `S'` along it. Both
@@ -48,9 +48,9 @@ pub enum StationaryEquations {
     },
 }
 
-/// Where [`NurbsSurface::stationary_boxes`] found that solutions may be.
+/// Where [`SplineSurface::stationary_boxes`] found that solutions may be.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct StationaryBoxes {
+pub(crate) struct StationaryBoxes {
     /// Points where both equations are zero to rounding, each with a rectangle of parameters, low
     /// corner then high, proven to hold no other solution.
     pub single: Vec<(Point2, (Point2, Point2))>,
@@ -66,10 +66,57 @@ pub struct StationaryBoxes {
     /// along the side, together holding every solution on it.
     pub sides: [Vec<(f64, f64)>; 4],
     /// Whether the parts of a patch were crowded: more than 1024 were tested, or over two depths in
-    /// a row each had between 1.5 and 2.5 times as many as the one before, as along a curve, and
-    /// more than 8. `wide` then holds the parts of the first depth quartered into more than 8,
-    /// which hold the parts left untested.
+    /// a row each had between 1.5 and 2.5 times as many as the one before, as along a curve, with
+    /// more than 8 at the last depth. `wide` then holds the parts of the first depth quartered into
+    /// more than 8, which hold the parts left untested.
     pub crowded: bool,
+}
+
+impl StationaryBoxes {
+    /// Calls `settles` with each wide part and the starts to try in it: its middle, and for a
+    /// part of `wide` itself also its corners. A part for which it returns `false` is quartered and
+    /// each quarter is tried, up to `splits` times. Returns the parts refused after `splits`.
+    pub(crate) fn search_wide(
+        &self,
+        splits: usize,
+        mut settles: impl FnMut(Rectangle, &[Point2]) -> bool,
+    ) -> Vec<Rectangle> {
+        let mut refused = Vec::new();
+        let mut parts = self
+            .wide
+            .iter()
+            .map(|&(a, b)| (a, b, 0))
+            .collect::<Vec<_>>();
+        while let Some((a, b, depth)) = parts.pop() {
+            let starts = [
+                (a + b) / 2.,
+                a,
+                b,
+                Point2::new(a.x, b.y),
+                Point2::new(b.x, a.y),
+            ];
+            let tried = if depth == 0 {
+                &starts[..]
+            } else {
+                &starts[..1]
+            };
+            if settles((a, b), tried) {
+                continue;
+            }
+            if depth < splits {
+                let m = (a + b) / 2.;
+                parts.extend([
+                    (a, m, depth + 1),
+                    (m, b, depth + 1),
+                    (Point2::new(m.x, a.y), Point2::new(b.x, m.y), depth + 1),
+                    (Point2::new(a.x, m.y), Point2::new(m.x, b.y), depth + 1),
+                ]);
+            } else {
+                refused.push((a, b));
+            }
+        }
+        refused
+    }
 }
 
 /// Which way a surface's normal points against a direction, all over it.
@@ -83,7 +130,7 @@ pub enum NormalSign {
     Against,
 }
 
-/// The most times [`NurbsSurface::normal_sign`] halves a patch each way.
+/// The most times [`SplineSurface::normal_sign`] halves a patch each way.
 const SIGN_HALVINGS: usize = 4;
 
 /// The sign over the patch, allowing zero sides and the corners certified as zero.
@@ -178,10 +225,13 @@ const CURVE_GROWTH: (f64, f64) = (1.5, 2.5);
 /// design value.
 const MOST_SIDE_PARTS: usize = 8;
 
-impl NurbsSurface {
+impl SplineSurface {
     /// Rectangles and side intervals of the parameters from `lo` to `hi` that together hold every
-    /// solution of `equations` there. Empty where `lo` is not below `hi` both ways.
-    pub fn stationary_boxes(
+    /// solution of `equations` there, proven from each Bézier patch's equations as polynomials, for
+    /// positive weights, to rounding. Unless [`StationaryBoxes::crowded`], each isolated solution
+    /// where neither equation is zero to rounding near it is in `single` or `unresolved`. Empty
+    /// where `lo` is not below `hi` both ways or either is not finite.
+    pub(crate) fn stationary_boxes(
         &self,
         equations: StationaryEquations,
         lo: Point2,
@@ -241,7 +291,7 @@ impl NurbsSurface {
     }
 
     /// For each Bézier patch, the polynomials [`StationaryEquations::NormalAlong`] is made from.
-    pub(in crate::nurbs) fn normal_turns(&self) -> Vec<NormalTurns> {
+    pub(crate) fn normal_turns(&self) -> Vec<NormalTurns> {
         let mut weights = ProductWeights::default();
         self.bezier_patches()
             .iter()
@@ -346,11 +396,29 @@ pub(in crate::nurbs) fn boxes(
     found
 }
 
+/// [`SplineSurface::stationary_boxes`] for [`StationaryEquations::NormalAlong`] with `d`, from
+/// the surface's [`SplineSurface::normal_turns`], which `turns` gives only for a valid rectangle.
+pub(crate) fn normal_along_boxes<'t>(
+    turns: impl FnOnce() -> &'t [NormalTurns],
+    d: Vector3,
+    lo: Point2,
+    hi: Point2,
+) -> StationaryBoxes {
+    if !valid_rectangle(lo, hi) {
+        return StationaryBoxes::default();
+    }
+    boxes(
+        lo,
+        hi,
+        turns().iter().filter_map(|turns| turns.part(d, lo, hi)),
+    )
+}
+
 /// For one Bézier patch over `u` by `v`, the polynomials `V_u` and `V_v` whose dot products with
 /// a unit direction `d` are the numerators of the derivatives of `n·d` along `u` and along `v`,
 /// each with the rounding of that product; `None` where the normal is the same all over it.
 #[derive(Debug)]
-pub(in crate::nurbs) struct NormalTurns {
+pub(crate) struct NormalTurns {
     u: (f64, f64),
     v: (f64, f64),
     turns: Option<[(Bernstein<Vector3>, f64); 2]>,
@@ -419,7 +487,7 @@ pub(in crate::nurbs) fn clip(
 
 /// The part of `patch` from `lo` to `hi`; `None` where they overlap in less than a rectangle, or
 /// where splitting it fails.
-pub(in crate::nurbs) fn clipped(patch: BezierPatch, lo: Point2, hi: Point2) -> Option<BezierPatch> {
+pub(crate) fn clipped(patch: BezierPatch, lo: Point2, hi: Point2) -> Option<BezierPatch> {
     let ranges = [(lo.x, hi.x), (lo.y, hi.y)];
     (0..2).try_fold(patch, |patch, axis| {
         let (from, to) = [patch.u, patch.v][axis];
@@ -1324,6 +1392,8 @@ fn roots(side: &Rounded) -> Vec<(f64, f64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::nurbs::KnotVector;
+    use crate::nurbs::test_surfaces::bowl;
 
     /// A polynomial over `[0, 1]²` with the given coefficients, rounded to the rounding of 1.
     fn rounded(coefficients: Vec<f64>, shape: [usize; 2]) -> Rounded {
@@ -1458,5 +1528,128 @@ mod tests {
         // bounds not centred on zero.
         let two = rounded(vec![0.36, -0.29, 0.06], [3, 1]);
         assert_eq!(zeros(&two, &line_t), Zeros::Unknown);
+    }
+
+    /// Asserts that `boxes` give the bowl's middle as its only solution inside, proven to be the
+    /// only one in each part given with it.
+    fn assert_only_the_middle(boxes: &StationaryBoxes) {
+        let middle = Point2::new(0.5, 0.5);
+        assert!(!boxes.single.is_empty());
+        assert!(boxes.single.iter().all(|&(at, (lo, hi))| {
+            (at - middle).abs().max_element() <= rounding::over(4, 1.) && at.clamp(lo, hi) == at
+        }));
+        assert!(boxes.unresolved.is_empty(), "{:?}", boxes.unresolved);
+        assert!(boxes.wide.is_empty(), "{:?}", boxes.wide);
+        assert!(!boxes.crowded);
+    }
+
+    #[test]
+    fn stationary_boxes_hold_the_only_stationary_point_of_a_bowl() {
+        for equations in [
+            StationaryEquations::DistanceTo(Point3::new(0.5, 0.5, -1.)),
+            StationaryEquations::Along(Vector3::Z),
+        ] {
+            let boxes = bowl().stationary_boxes(equations, Point2::ZERO, Point2::ONE);
+            assert_only_the_middle(&boxes);
+            // Along each side, the stationary point is at its middle.
+            for side in &boxes.sides {
+                assert!(!side.is_empty());
+                assert!(
+                    side.iter()
+                        .all(|&(a, b)| a <= 0.5 + 1e-6 && b >= 0.5 - 1e-6)
+                );
+            }
+        }
+        let empty = bowl().stationary_boxes(
+            StationaryEquations::Along(Vector3::Z),
+            Point2::ONE,
+            Point2::ZERO,
+        );
+        assert_eq!(empty, StationaryBoxes::default());
+    }
+
+    #[test]
+    fn the_normal_s_component_along_the_bowl_s_axis_is_stationary_only_at_its_middle() {
+        let equations = StationaryEquations::NormalAlong(Vector3::Z);
+        let boxes = bowl().stationary_boxes(equations, Point2::ZERO, Point2::ONE);
+        assert!(boxes.held.is_empty(), "{:?}", boxes.held);
+        assert_only_the_middle(&boxes);
+    }
+
+    /// The bowl moved by `offset`.
+    fn moved_bowl(offset: Vector3) -> SplineSurface {
+        let bowl = bowl();
+        let points = bowl
+            .homogeneous()
+            .iter()
+            .map(|h| h.point() + offset)
+            .collect();
+        SplineSurface::new(bowl.u_knots().clone(), bowl.v_knots().clone(), points, None)
+            .expect("nine points for the knots")
+    }
+
+    #[test]
+    fn the_angle_about_the_bowl_s_axis_is_stationary_only_where_the_axis_meets_it() {
+        // Centred on z, `(S × S_u)·z = -(y - ½)` and `(S × S_v)·z = x - ½`: both zero only at the
+        // middle, on the axis, and neither along a side.
+        let centred = moved_bowl(Vector3::new(-0.5, -0.5, 0.));
+        let equations = StationaryEquations::AngleAround(Vector3::Z);
+        let boxes = centred.stationary_boxes(equations, Point2::ZERO, Point2::ONE);
+        assert_only_the_middle(&boxes);
+        assert!(boxes.sides.iter().all(Vec::is_empty), "{:?}", boxes.sides);
+        // Off the axis, with `x` from 1 to 2, `(S × S_v)·z = x` is never zero: the angle has no
+        // stationary point inside or along a side.
+        let off = moved_bowl(Vector3::new(1., -0.5, 0.));
+        let boxes = off.stationary_boxes(equations, Point2::ZERO, Point2::ONE);
+        assert!(boxes.single.is_empty(), "{:?}", boxes.single);
+        assert!(
+            boxes.unresolved.is_empty() && boxes.wide.is_empty(),
+            "{boxes:?}"
+        );
+        assert!(boxes.sides.iter().all(Vec::is_empty), "{:?}", boxes.sides);
+    }
+
+    #[test]
+    fn the_height_of_the_centred_bowl_over_y_zero_is_least_at_its_middle() {
+        // `y = v - ½` is zero along `v = ½`, where `z = (u - ½)²` is stationary only at `u = ½`;
+        // that line meets the sides `u = 0` and `u = 1` at `v = ½` and no other side.
+        let centred = moved_bowl(Vector3::new(-0.5, -0.5, 0.));
+        let equations = StationaryEquations::Directed {
+            along: Vector3::Z,
+            across: Vector3::Y,
+        };
+        let boxes = centred.stationary_boxes(equations, Point2::ZERO, Point2::ONE);
+        assert_only_the_middle(&boxes);
+        for side in &boxes.sides[..2] {
+            assert!(!side.is_empty(), "{:?}", boxes.sides);
+            assert!(
+                side.iter()
+                    .all(|&(a, b)| a <= 0.5 + rounding::over(4, 1.)
+                        && b >= 0.5 - rounding::over(4, 1.)),
+                "{:?}",
+                boxes.sides
+            );
+        }
+        assert!(
+            boxes.sides[2..].iter().all(Vec::is_empty),
+            "{:?}",
+            boxes.sides
+        );
+    }
+
+    #[test]
+    fn a_flat_patch_holds_the_normal_s_component_over_all_of_it() {
+        let knots = || KnotVector::new(vec![0., 0., 1., 1.], 1, false).expect("clamped knots");
+        let points = [(0., 0.), (0., 1.), (1., 0.), (1., 1.)]
+            .map(|(x, y)| Point3::new(x, y, 0.))
+            .to_vec();
+        let plane = SplineSurface::new(knots(), knots(), points, None).expect("four points");
+        let boxes = plane.stationary_boxes(
+            StationaryEquations::NormalAlong(Vector3::X),
+            Point2::ZERO,
+            Point2::ONE,
+        );
+        assert!(boxes.single.is_empty(), "{:?}", boxes.single);
+        assert_eq!(boxes.held, vec![(Point2::ZERO, Point2::ONE)]);
     }
 }

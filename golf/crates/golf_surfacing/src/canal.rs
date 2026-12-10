@@ -20,7 +20,7 @@ use golf_core::geometry::CanalPiece;
 use golf_core::geometry::CanalRecord;
 use golf_core::nurbs::Homogeneous;
 use golf_core::nurbs::KnotVector;
-use golf_core::nurbs::NurbsSurface;
+use golf_core::nurbs::SplineSurface;
 use golf_spaces::Point3;
 use golf_spaces::Vector1;
 use golf_spaces::Vector3;
@@ -350,7 +350,7 @@ impl Canal {
         &self,
         i: usize,
         pieces: &[(f64, f64, &Radius)],
-    ) -> Result<golf_core::nurbs::NurbsCurve, SurfacingError> {
+    ) -> Result<golf_core::nurbs::Spline, SurfacingError> {
         let degree = pieces
             .iter()
             .map(|(_, _, r)| r.coefficients.len().saturating_sub(1).max(1))
@@ -376,7 +376,7 @@ impl Canal {
             knots.extend(std::iter::repeat_n(to, count));
         }
         let knots = KnotVector::new(knots, degree, false)?;
-        Ok(golf_core::nurbs::NurbsCurve::new(knots, points, None)?)
+        Ok(golf_core::nurbs::Spline::new(knots, points, None)?)
     }
 
     /// The characteristic circle at `s` of the ball of radius `r` changing by `slope`: its centre,
@@ -397,7 +397,7 @@ impl Canal {
     /// at 1. The radii must join with their slopes for the surface to be smooth across the joins.
     /// Refuses a piece that could not be proven regular, where its balls' envelope may fold, or
     /// whose radius could not be proven positive.
-    pub fn surface(&self, pieces: &[(f64, f64, &Radius)]) -> Result<NurbsSurface, SurfacingError> {
+    pub fn surface(&self, pieces: &[(f64, f64, &Radius)]) -> Result<SplineSurface, SurfacingError> {
         let degree = pieces
             .iter()
             .map(|(_, _, r)| r.coefficients.len().saturating_sub(1).max(1))
@@ -438,7 +438,7 @@ impl Canal {
         }
         let u = KnotVector::new(knots, p, false)?;
         let v = KnotVector::new(vec![0., 0., 0., 1., 1., 1.], 2, false)?;
-        Ok(NurbsSurface::from_homogeneous(u, v, net)?)
+        Ok(SplineSurface::from_homogeneous(u, v, net)?)
     }
 
     /// Adds the patches of `radius` from `from` to `to`, halving the piece where a weight is not
@@ -522,7 +522,7 @@ impl Canal {
 #[derive(Clone, Debug)]
 pub struct PlaneCut {
     /// The fitted curve, from the first contact to the second.
-    pub curve: golf_core::nurbs::NurbsCurve<Vector3>,
+    pub curve: golf_core::nurbs::Spline<Vector3>,
     /// How far, in millimetres, the curve may be from the plane and from the canal, proven.
     pub error: f64,
     /// The least `s` of the balls the error is measured to.
@@ -684,7 +684,7 @@ impl Canal {
                     i.and_then(|i| self.cut_leaving(i, crossings[i], normal, scale, pieces))
                 });
                 let ends = [first.transpose()?, last.transpose()?];
-                curves.push(golf_core::nurbs::NurbsCurve::interpolate(
+                curves.push(golf_core::nurbs::Spline::interpolate(
                     &parameters,
                     &points,
                     3,
@@ -692,7 +692,7 @@ impl Canal {
                 )?);
                 let ss = along.iter().map(|s| Vector1::new(*s)).collect::<Vec<_>>();
                 // The `s` of the balls each point is measured to, on the curve's knots.
-                values.push(golf_core::nurbs::NurbsCurve::interpolate(
+                values.push(golf_core::nurbs::Spline::interpolate(
                     &parameters,
                     &ss,
                     3,
@@ -917,8 +917,8 @@ impl Canal {
 /// The cubic curves `parts`, each starting at the parameter and the point where the one before
 /// ends, as one curve whose knot at each join is repeated three times.
 fn joined<V: golf_spaces::Coords>(
-    parts: Vec<golf_core::nurbs::NurbsCurve<V>>,
-) -> Result<golf_core::nurbs::NurbsCurve<V>, SurfacingError> {
+    parts: Vec<golf_core::nurbs::Spline<V>>,
+) -> Result<golf_core::nurbs::Spline<V>, SurfacingError> {
     let mut parts = parts.into_iter();
     let first = parts
         .next()
@@ -931,7 +931,7 @@ fn joined<V: golf_spaces::Coords>(
         points.extend(part.control_points().skip(1));
     }
     let knots = KnotVector::new(knots, 3, false)?;
-    Ok(golf_core::nurbs::NurbsCurve::new(knots, points, None)?)
+    Ok(golf_core::nurbs::Spline::new(knots, points, None)?)
 }
 
 /// The radius of the piece over `s`, or of the first or last piece where `s` is before or after

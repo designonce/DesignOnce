@@ -11,7 +11,7 @@ use golf_spaces::Point3;
 use golf_spaces::Vector3;
 use golf_spaces::rounding;
 
-use crate::nurbs::NurbsCurve;
+use crate::nurbs::Spline;
 use crate::nurbs::StationaryBoxes;
 use crate::nurbs::bernstein::Bernstein;
 use crate::nurbs::bernstein::ProductWeights;
@@ -21,10 +21,11 @@ use crate::nurbs::stationary::boxes;
 use crate::nurbs::stationary::clip;
 use crate::nurbs::stationary::valid_rectangle;
 
-/// The equations [`pivot_boxes`] finds the solutions of, for a point of the first curve and one of
-/// the second, seen along the axis from where it meets their plane as the vectors `z1` and `z2`.
+/// The equations [`PivotPair::boxes`] finds the solutions of, for a point of the first curve and
+/// one of the second, seen along the axis from where it meets their plane as the vectors `z1` and
+/// `z2`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PivotEquations {
+pub(crate) enum PivotEquations {
     /// Inside, `|z1|² = |z2|²` and `(z1 × z1')(z2 · z2') = (z2 × z2')(z1 · z1')`, for the
     /// derivatives `z'` along each curve: where the angle from `z1` to `z2` about the axis is
     /// stationary over the pairs equally far from it. Along a side, `|z1|² = |z2|²`. For a curve
@@ -36,56 +37,92 @@ pub enum PivotEquations {
     Opposite,
 }
 
-/// Rectangles and side intervals of the parameters from `lo` to `hi`, `first`'s along `u` and
-/// `second`'s along `v`, that together hold every solution there of `equations` about the line
-/// through `pivot` along `axis`. Empty where `lo` is not below `hi` both ways, or the pivot or axis
-/// is not finite or the axis is zero.
-pub fn pivot_boxes(
-    first: &NurbsCurve<Vector3>,
-    second: &NurbsCurve<Vector3>,
-    (pivot, axis): (Point3, Vector3),
-    equations: PivotEquations,
-    lo: Point2,
-    hi: Point2,
-) -> StationaryBoxes {
-    let Some(axis) = axis.try_normalize() else {
-        return StationaryBoxes::default();
-    };
-    if !valid_rectangle(lo, hi) || !pivot.is_finite() {
-        return StationaryBoxes::default();
-    }
-    // `x × y` is the axis, so a turn from `x` to `y` is positive about it.
-    let x = axis.any_orthonormal_pair().0;
-    let frame = (pivot, [x, axis.cross(x)]);
-    let same = first == second;
-    let mut weights = ProductWeights::default();
-    let spans = |curve: &NurbsCurve<Vector3>, weights: &mut ProductWeights| {
-        curve
-            .bezier_segments()
-            .iter()
-            .map(|segment| Span::new(&segment.points, segment.domain, frame, weights))
-            .collect::<Vec<_>>()
-    };
-    let (spans1, spans2) = (spans(first, &mut weights), spans(second, &mut weights));
-    let mut parts = Vec::new();
-    for (i, a) in spans1.iter().enumerate() {
-        for (j, b) in spans2.iter().enumerate() {
-            let ranges = [a.domain, b.domain];
-            let clipped = [0, 1].map(|k| (ranges[k].0.max(lo[k]), ranges[k].1.min(hi[k])));
-            if clipped.iter().any(|(from, to)| from >= to) {
-                continue;
-            }
-            let (inside, along) = equations_of(a, b, equations, same && i == j, &mut weights);
-            let clip_all =
-                |pair: [Tracked; 2]| pair.map(|t| (clip(t.polynomial, ranges, lo, hi), t.error));
-            parts.push((
-                clipped[0],
-                clipped[1],
-                Polynomials::from_products(clip_all(inside), clip_all(along)),
-            ));
+/// Two curves prepared for the search about one axis: the pivot and the unit axes square to the
+/// axis, whether the curves are one, and each curve's Bézier pieces as seen along the axis.
+pub(crate) struct PivotPair {
+    frame: (Point3, [Vector3; 2]),
+    same: bool,
+    spans: [Vec<Span>; 2],
+}
+
+impl PivotPair {
+    /// `first` and `second` seen about the line through `pivot` along `axis`. `None` where the
+    /// pivot or axis is not finite or the axis is zero.
+    pub(crate) fn new(
+        first: &Spline<Vector3>,
+        second: &Spline<Vector3>,
+        (pivot, axis): (Point3, Vector3),
+    ) -> Option<Self> {
+        if !pivot.is_finite() {
+            return None;
         }
+        let unit = axis.try_normalize()?;
+        // `x × y` is the axis, so a turn from `x` to `y` is positive about it.
+        let x = unit.any_orthonormal_pair().0;
+        let frame = (pivot, [x, unit.cross(x)]);
+        let mut weights = ProductWeights::default();
+        let spans = [first, second].map(|curve| {
+            curve
+                .bezier_segments()
+                .iter()
+                .map(|segment| Span::new(&segment.points, segment.domain, frame, &mut weights))
+                .collect()
+        });
+        Some(Self {
+            frame,
+            same: first == second,
+            spans,
+        })
     }
-    boxes(lo, hi, parts.into_iter())
+
+    /// The pivot and the unit axes square to the axis, the second the axis times the first.
+    pub(crate) fn frame(&self) -> (Point3, [Vector3; 2]) {
+        self.frame
+    }
+
+    /// Whether the two curves are one.
+    pub(crate) fn same(&self) -> bool {
+        self.same
+    }
+
+    /// Rectangles and side intervals of the parameters from `lo` to `hi`, the first curve's along
+    /// `u` and the second's along `v`, that together hold every solution there of `equations`
+    /// about the line through the pivot along the axis, in the lists of
+    /// [`SplineSurface::stationary_boxes`](crate::nurbs::SplineSurface::stationary_boxes). Empty
+    /// where `lo` is not below `hi` both ways or either is not finite.
+    pub(crate) fn boxes(
+        &self,
+        equations: PivotEquations,
+        lo: Point2,
+        hi: Point2,
+    ) -> StationaryBoxes {
+        if !valid_rectangle(lo, hi) {
+            return StationaryBoxes::default();
+        }
+        let mut weights = ProductWeights::default();
+        let [spans1, spans2] = &self.spans;
+        let mut parts = Vec::new();
+        for (i, a) in spans1.iter().enumerate() {
+            for (j, b) in spans2.iter().enumerate() {
+                let ranges = [a.domain, b.domain];
+                let clipped = [0, 1].map(|k| (ranges[k].0.max(lo[k]), ranges[k].1.min(hi[k])));
+                if clipped.iter().any(|(from, to)| from >= to) {
+                    continue;
+                }
+                let diagonal = self.same && i == j;
+                let (inside, along) = equations_of(a, b, equations, diagonal, &mut weights);
+                let clip_all = |pair: [Tracked; 2]| {
+                    pair.map(|t| (clip(t.polynomial, ranges, lo, hi), t.error))
+                };
+                parts.push((
+                    clipped[0],
+                    clipped[1],
+                    Polynomials::from_products(clip_all(inside), clip_all(along)),
+                ));
+            }
+        }
+        boxes(lo, hi, parts.into_iter())
+    }
 }
 
 /// The equations of `equations` over `a` along `u` and `b` along `v`, inside and along the sides
@@ -394,6 +431,111 @@ mod tests {
             };
             let gap = value(&delta.polynomial, s, t) - change;
             assert!(gap.abs() <= PRODUCT_ROUNDING, "{gap} at ({s}, {t})");
+        }
+    }
+
+    #[test]
+    fn a_pivot_pair_s_boxes_hold_the_pairs_half_a_turn_apart_and_equally_far_from_the_axis() {
+        // The line along x from 1 to 3 and the line x = -2 from y = -1 to 1 are half a turn apart
+        // about the z axis only at (2, 0, 0) and (-2, 0, 0), halfway along each. Equally far from
+        // the axis, the second's ends at radius √5 meet the first at `(√5 - 1) / 2` along it.
+        let radial = Spline::bezier(vec![Point3::new(1., 0., 0.), Point3::new(3., 0., 0.)])
+            .expect("a segment");
+        let upright = Spline::bezier(vec![Point3::new(-2., -1., 0.), Point3::new(-2., 1., 0.)])
+            .expect("a segment");
+        let axis = (Point3::ZERO, Vector3::Z);
+        let (lo, hi) = (Point2::ZERO, Point2::ONE);
+        let pair = PivotPair::new(&radial, &upright, axis).expect("the z axis");
+        let opposite = pair.boxes(PivotEquations::Opposite, lo, hi);
+        assert_eq!(opposite.single.len(), 1, "{opposite:?}");
+        let at = opposite.single[0].0;
+        assert!(
+            (at - Point2::splat(0.5)).abs().max_element() <= rounding::over(8, 1.),
+            "{at}"
+        );
+        assert!(opposite.unresolved.is_empty() && opposite.wide.is_empty() && !opposite.crowded);
+        let touch = pair.boxes(PivotEquations::Touch, lo, hi);
+        let along = (5f64.sqrt() - 1.) / 2.;
+        for side in [2, 3] {
+            assert!(
+                touch.sides[side]
+                    .iter()
+                    .any(|&(a, b)| a <= along && along <= b),
+                "{side}: {touch:?}"
+            );
+        }
+        // Along the first's ends, at radii 1 and 3, the second, from √4 to √5, has no pair.
+        assert!(
+            touch.sides[0].is_empty() && touch.sides[1].is_empty(),
+            "{touch:?}"
+        );
+    }
+
+    #[test]
+    fn a_pivot_pair_s_boxes_of_a_curve_against_itself_leave_out_the_pairs_of_one_parameter_twice() {
+        // The circle of radius 2 about (3, 0, 0) against itself about the z axis: the pairs equally
+        // far are the pairs of one point twice and each point with its mirror in the x axis, and
+        // the angle between those is stationary only at the tangent points from the origin, `s`
+        // and `t` either way round. Divided by `s - t`, the pairs of one point twice are not
+        // solutions.
+        let circle = Spline::arc(
+            Point3::new(3., 0., 0.),
+            [Vector3::X * 2., Vector3::Y * 2.],
+            0.,
+            std::f64::consts::TAU,
+            true,
+        )
+        .expect("a circle");
+        let axis = (Point3::ZERO, Vector3::Z);
+        let (lo, hi) = (Point2::ZERO, Point2::splat(4.));
+        let pair = PivotPair::new(&circle, &circle, axis).expect("the z axis");
+        let found = pair.boxes(PivotEquations::Touch, lo, hi);
+        assert!(!found.crowded && found.held.is_empty(), "{found:?}");
+        let off = found
+            .single
+            .iter()
+            .map(|&(at, _)| at)
+            .filter(|at| (at.x - at.y).abs() > rounding::over(8, 4.))
+            .collect::<Vec<_>>();
+        assert_eq!(off.len(), 2, "{found:?}");
+        // A point and its mirror are at parameters summing to 4.
+        assert!(
+            off.iter()
+                .all(|at| (at.x + at.y - 4.).abs() <= rounding::over(8, 4.)),
+            "{off:?}"
+        );
+    }
+
+    #[test]
+    fn a_pivot_pair_asked_for_rectangles_in_turn_gives_the_boxes_of_a_new_pair_for_each() {
+        // A rational circle against a line about an oblique axis, asked for each set of equations
+        // over three rectangles.
+        let circle = Spline::arc(
+            Point3::new(3., 0., 1.),
+            [Vector3::X * 2., Vector3::Y * 2.],
+            0.,
+            std::f64::consts::TAU,
+            true,
+        )
+        .expect("a circle");
+        let line = Spline::bezier(vec![Point3::new(1., -1., 0.), Point3::new(4., 2., 1.)])
+            .expect("a segment");
+        let axis = (Point3::new(0.5, 0., 0.), Vector3::new(1., 1., 0.));
+        let pair = PivotPair::new(&circle, &line, axis).expect("an oblique axis");
+        let rectangles = [
+            (Point2::ZERO, Point2::new(4., 1.)),
+            (Point2::new(0.5, 0.25), Point2::new(2.5, 0.75)),
+            (Point2::new(3., 0.), Point2::new(4., 0.5)),
+        ];
+        for equations in [PivotEquations::Touch, PivotEquations::Opposite] {
+            for (lo, hi) in rectangles {
+                let new = PivotPair::new(&circle, &line, axis).expect("an oblique axis");
+                assert_eq!(
+                    pair.boxes(equations, lo, hi),
+                    new.boxes(equations, lo, hi),
+                    "{equations:?} from {lo} to {hi}"
+                );
+            }
         }
     }
 }

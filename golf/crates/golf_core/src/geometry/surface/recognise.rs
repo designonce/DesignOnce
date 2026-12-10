@@ -31,9 +31,8 @@ use crate::geometry::Curve;
 use crate::geometry::Isometry;
 use crate::geometry::ProjectionRequest;
 use crate::geometry::UVmm;
-use crate::nurbs::Homogeneous;
-use crate::nurbs::NurbsCurve;
-use crate::nurbs::NurbsSurface;
+use crate::nurbs::Spline;
+use crate::nurbs::SplineSurface;
 
 /// How many equal steps along each knot span an isocurve's curvature is measured at.
 const CURVATURE_STEPS: usize = 8;
@@ -59,7 +58,7 @@ pub struct Recognised {
 impl Surface {
     /// `nurbs` as a plane, cylinder, cone, sphere, torus or surface of revolution, where it is one
     /// to within a tenth of `tolerance`.
-    pub fn recognised(nurbs: &NurbsSurface, tolerance: f64) -> Option<Recognised> {
+    pub fn recognised(nurbs: &SplineSurface, tolerance: f64) -> Option<Recognised> {
         let tolerance = SHARE * tolerance;
         let breaks = |knots: &crate::nurbs::KnotVector| knots.breakpoints().collect_vec();
         let (u_breaks, v_breaks) = (breaks(nurbs.u_knots()), breaks(nurbs.v_knots()));
@@ -106,7 +105,7 @@ enum Isocurve {
 }
 
 impl Isocurve {
-    fn of(curve: &NurbsCurve<Vector3>, tolerance: f64) -> Self {
+    fn of(curve: &Spline<Vector3>, tolerance: f64) -> Self {
         let breaks = curve.knots().breakpoints().collect_vec();
         let params = breaks
             .iter()
@@ -176,7 +175,7 @@ impl Isocurve {
 
 /// The shapes the isocurves of `nurbs` along `u` and along `v` suggest, most likely first.
 fn candidates(
-    nurbs: &NurbsSurface,
+    nurbs: &SplineSurface,
     along_u: &[Isocurve],
     along_v: &[Isocurve],
 ) -> Vec<(Surface, Isometry<3>)> {
@@ -260,7 +259,7 @@ pub(super) fn across(axis: &Vector3) -> Vector3 {
 }
 
 /// The plane through the middle of `nurbs`, across its normal there.
-fn plane(nurbs: &NurbsSurface) -> Option<(Surface, Isometry<3>)> {
+fn plane(nurbs: &SplineSurface) -> Option<(Surface, Isometry<3>)> {
     let middle = middle(nurbs);
     let normal = nurbs.normal(middle);
     let (plane, isometry) = Plane::about(nurbs.point(middle), normal, across(&normal)).ok()?;
@@ -268,7 +267,7 @@ fn plane(nurbs: &NurbsSurface) -> Option<(Surface, Isometry<3>)> {
 }
 
 /// The middle of the domain of `nurbs`.
-fn middle(nurbs: &NurbsSurface) -> Point2 {
+fn middle(nurbs: &SplineSurface) -> Point2 {
     let (min, max) = nurbs.domain();
     (min + max) / 2.
 }
@@ -320,7 +319,7 @@ fn torus(
 /// `meridian`, which crosses the circles `parallels`, turned about their axis.
 fn revolution(
     parallels: &[(Point3, Vector3, f64)],
-    meridian: &NurbsCurve<Vector3>,
+    meridian: &Spline<Vector3>,
 ) -> Option<(Surface, Isometry<3>)> {
     let (on_axis, axis, _) = mean(parallels)?;
     let (low, high) = meridian.domain();
@@ -328,15 +327,11 @@ fn revolution(
     let isometry =
         crate::geometry::isometry_from_axes(on_axis, axis, out - axis * out.dot(axis)).ok()?;
     // The meridian in the plane through the axis: its distance out from it, and its height.
-    let section = meridian
-        .homogeneous()
-        .iter()
-        .map(|h| {
-            let local = isometry.inverse_transform_point(h.point());
-            Homogeneous::new(Point2::new(local.x, local.z), h.weight)
+    let profile = meridian
+        .mapped(|p| {
+            let local = isometry.inverse_transform_point(p);
+            Point2::new(local.x, local.z)
         })
-        .collect();
-    let profile = crate::nurbs::NurbsCurve::from_homogeneous(meridian.knots().clone(), section)
         .ok()?
         .parameterized_by_length()
         .ok()?
@@ -347,7 +342,7 @@ fn revolution(
 }
 
 /// The parameters of `nurbs` at which it is checked: `CHECK_STEPS` along each knot span each way.
-fn check_points(nurbs: &NurbsSurface) -> Vec<Point2> {
+fn check_points(nurbs: &SplineSurface) -> Vec<Point2> {
     let steps = |knots: &crate::nurbs::KnotVector| {
         let breaks = knots.breakpoints().collect_vec();
         breaks
@@ -369,7 +364,7 @@ fn check_points(nurbs: &NurbsSurface) -> Vec<Point2> {
 /// How far the check points of `nurbs` are from `surface`, placed by `isometry`, at most, where
 /// each is within `tolerance` of it.
 fn within(
-    nurbs: &NurbsSurface,
+    nurbs: &SplineSurface,
     surface: &Surface,
     isometry: &golf_spaces::Rigid<Isometry<3>>,
     tolerance: f64,
@@ -391,7 +386,7 @@ fn within(
 /// Whether `surface`'s normal points the other way from `nurbs`'s, in the middle of its domain:
 /// `false` where no point of it can be found there.
 fn reversed(
-    nurbs: &NurbsSurface,
+    nurbs: &SplineSurface,
     surface: &Surface,
     isometry: &golf_spaces::Rigid<Isometry<3>>,
 ) -> bool {
@@ -418,7 +413,7 @@ mod tests {
 
     /// `profile`, points `(r, z)` with weights, turned a quarter of the way about z from x, as a
     /// NURBS of degree `degree` along the profile and a rational quadratic round the axis.
-    fn revolved(profile: &[(f64, f64, f64)], degree: usize) -> NurbsSurface {
+    fn revolved(profile: &[(f64, f64, f64)], degree: usize) -> SplineSurface {
         let turn = [(1., 0., 1.), (1., 1., FRAC_1_SQRT_2), (0., 1., 1.)];
         let (points, weights): (Vec<_>, Vec<_>) = profile
             .iter()
@@ -435,7 +430,7 @@ mod tests {
                 .collect();
             KnotVector::new(knots, degree, false).expect("valid knots")
         };
-        NurbsSurface::new(
+        SplineSurface::new(
             clamped(degree, profile.len()),
             clamped(2, 3),
             points,
@@ -451,7 +446,7 @@ mod tests {
             let width = 1e-5;
             let knots = KnotVector::new(vec![0., 0., 0., width, width, width], 2, false)
                 .expect("quadratic knots");
-            let curve = NurbsCurve::new(
+            let curve = Spline::new(
                 knots,
                 vec![
                     Point3::ZERO,
@@ -470,7 +465,7 @@ mod tests {
         ));
     }
 
-    fn found(nurbs: &NurbsSurface) -> Option<(Surface, Point3, bool)> {
+    fn found(nurbs: &SplineSurface) -> Option<(Surface, Point3, bool)> {
         Surface::recognised(nurbs, TOLERANCE)
             .map(|r| (r.surface, r.isometry.translation(), r.reversed))
     }
@@ -578,7 +573,7 @@ mod tests {
         // The same cylinder with a quadratic height along its meridian.
         let knots =
             KnotVector::new(vec![0., 0., 0., 1., 1., 1.], 2, false).expect("quadratic knots");
-        let profile = NurbsCurve::new(
+        let profile = Spline::new(
             knots,
             vec![
                 Point2::new(2., 0.),
@@ -604,7 +599,7 @@ mod tests {
     /// A saddle has straight isocurves both ways, but is not flat.
     #[test]
     fn a_saddle_is_not_recognised() {
-        let saddle = NurbsSurface::new(
+        let saddle = SplineSurface::new(
             KnotVector::new(vec![0., 0., 1., 1.], 1, false).expect("valid"),
             KnotVector::new(vec![0., 0., 1., 1.], 1, false).expect("valid"),
             vec![

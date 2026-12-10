@@ -186,15 +186,14 @@ fn outward_normals_preserve_face_sense_projection_errors_and_undefined_normals()
     // A bilinear patch whose points all lie on one line, `(u + v, 0, 0)`: its two derivatives are
     // parallel everywhere, so it has no normal anywhere.
     let knots = || golf::nurbs::KnotVector::bezier(1).expect("a linear knot vector");
-    let flat = golf::nurbs::NurbsSurface::new(
+    let flat = golf::nurbs::SplineSurface::new(
         knots(),
         knots(),
         vec![Point3::ZERO, Point3::X, Point3::X, Point3::X * 2.],
         None,
     )
     .expect("a valid net");
-    let degenerate =
-        golf::geometry::Surface::Nurbs(Box::new(golf::geometry::NurbsSurface::new(flat)));
+    let degenerate = golf::geometry::Surface::Nurbs(golf::geometry::NurbsSurface::new(flat));
     for (surface, placement, expected) in [
         (
             cylinder,

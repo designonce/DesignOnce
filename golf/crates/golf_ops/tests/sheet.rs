@@ -70,10 +70,10 @@ fn quarter_cylinder(radius: f64, height: f64) -> Placed<Surface> {
         .flat_map(|w| [w, w])
         .collect();
     let nurbs =
-        golf_core::nurbs::NurbsSurface::new(u, v, points, Some(weights)).expect("a valid net");
+        golf_core::nurbs::SplineSurface::new(u, v, points, Some(weights)).expect("a valid net");
     let (surface, isometry) = NurbsSurface::standardised(nurbs).expect("the surface has size");
     Placed::new(
-        Surface::Nurbs(Box::new(surface)),
+        Surface::Nurbs(surface),
         Rigid::new(isometry).expect("a finite placement"),
     )
 }
@@ -490,11 +490,8 @@ fn flat_patch(origin: f64) -> Placed<Surface> {
         .map(|(x, y)| Point3::new(x, y, 0.))
         .to_vec();
     let nurbs =
-        golf_core::nurbs::NurbsSurface::new(knots(), knots(), points, None).expect("a valid net");
-    Placed::new(
-        Surface::Nurbs(Box::new(NurbsSurface::new(nurbs))),
-        Rigid::IDENTITY,
-    )
+        golf_core::nurbs::SplineSurface::new(knots(), knots(), points, None).expect("a valid net");
+    Placed::new(Surface::Nurbs(NurbsSurface::new(nurbs)), Rigid::IDENTITY)
 }
 
 #[test]
@@ -702,7 +699,7 @@ fn bulge_up_the_side(origin: f64, bulge: f64) -> Vec<Arc<Pcurve>> {
         Vector2::new(side + 2. * bulge, origin + 0.5),
         Vector2::new(side, high),
     ];
-    let nurbs = golf_core::nurbs::NurbsCurve::new(knots, points, None).expect("a valid net");
+    let nurbs = golf_core::nurbs::Spline::new(knots, points, None).expect("a valid net");
     let bezier = Arc::new(Pcurve::new(
         Curve::Nurbs(NurbsCurve::new(nurbs).expect("knots from zero")),
         Rigid::IDENTITY,

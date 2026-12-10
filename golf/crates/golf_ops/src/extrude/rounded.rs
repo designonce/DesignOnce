@@ -616,15 +616,14 @@ impl Builder<'_, '_> {
             ))?;
         let weight = shoulder / (1. - shoulder);
         let place = |p: Vector3| self.plane * Point3::new(p.x, p.y, p.z);
-        let nurbs = golf_core::nurbs::NurbsCurve::from_homogeneous(
-            golf_core::nurbs::KnotVector::bezier(2).map_err(GeometryError::from)?,
+        let nurbs = golf_core::nurbs::Spline::from_homogeneous(
+            golf_core::nurbs::KnotVector::bezier(2)?,
             vec![
                 golf_core::nurbs::Homogeneous::new(place(p0), 1.),
                 golf_core::nurbs::Homogeneous::new(place(middle), weight),
                 golf_core::nurbs::Homogeneous::new(place(p2), 1.),
             ],
-        )
-        .map_err(GeometryError::from)?;
+        )?;
         let (curve, back) = golf_core::geometry::NurbsCurve::standardised(nurbs)?;
         let span = curve.span();
         let curve = SpaceCurve::free(

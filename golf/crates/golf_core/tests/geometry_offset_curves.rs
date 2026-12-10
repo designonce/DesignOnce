@@ -139,7 +139,7 @@ fn spline() -> Curve<Vector2> {
     let points = [(0., 0.), (3., 4.), (6., -2.), (9., 3.), (12., 0.)]
         .map(|(x, y)| Vector2::new(x, y))
         .to_vec();
-    let nurbs = golf_core::nurbs::NurbsCurve::new(knots, points, None).expect("valid cubic");
+    let nurbs = golf_core::nurbs::Spline::new(knots, points, None).expect("valid cubic");
     Curve::Nurbs(NurbsCurve::new(nurbs).expect("finite cubic"))
 }
 
@@ -277,7 +277,7 @@ fn where_the_base_has_no_tangent_the_point_moves_along_its_second_derivative() {
         Vector2::new(1e6 + 3., 4.),
         Vector2::new(1e6 + 6., 0.),
     );
-    let nurbs = golf_core::nurbs::NurbsCurve::bezier(vec![p0, p0, p2, p3]).expect("valid cubic");
+    let nurbs = golf_core::nurbs::Spline::bezier(vec![p0, p0, p2, p3]).expect("valid cubic");
     let base = Curve::Nurbs(NurbsCurve::new(nurbs).expect("finite cubic"));
     let offset =
         OffsetCurve::new(base, Isometry2::IDENTITY, Vector3::Z, 0.5).expect("finite distance");

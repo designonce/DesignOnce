@@ -184,7 +184,10 @@ impl<'a> Prepared<'a> {
                         })
                     }
                     Curve::Nurbs(n) => {
-                        hint = [n.nurbs().knots().degree(), n.nurbs().knots().knots().len()];
+                        hint = [
+                            n.spline().knots().degree(),
+                            n.spline().knots().knots().len(),
+                        ];
                         Some(Family::Nurbs)
                     }
                     _ => None,

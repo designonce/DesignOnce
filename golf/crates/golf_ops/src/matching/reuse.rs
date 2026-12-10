@@ -306,7 +306,7 @@ fn same_surface(a: &Arc<Surface>, b: &Arc<Surface>) -> bool {
         (Surface::Torus(a), Surface::Torus(b)) => {
             a.major_radius() == b.major_radius() && a.minor_radius() == b.minor_radius()
         }
-        (Surface::Nurbs(a), Surface::Nurbs(b)) => a.nurbs() == b.nurbs(),
+        (Surface::Nurbs(a), Surface::Nurbs(b)) => a.spline() == b.spline(),
         _ => false,
     }
 }

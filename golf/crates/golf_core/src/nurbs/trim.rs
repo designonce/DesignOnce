@@ -5,10 +5,10 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 
 use golf_spaces::Coords;
 
+use crate::error::GeometryError;
 use crate::nurbs::Homogeneous;
 use crate::nurbs::KnotVector;
-use crate::nurbs::NurbsCurve;
-use crate::nurbs::NurbsError;
+use crate::nurbs::Spline;
 use crate::nurbs::insert;
 
 /// One end of a curve.
@@ -20,12 +20,22 @@ pub enum CurveEnd {
     End,
 }
 
-impl<V: Coords> NurbsCurve<V> {
+/// Where two curves joined by [`Spline::joined`] meet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Meeting {
+    /// At the first curve's end, which is where the second starts.
+    End,
+    /// At the middle of the first curve's end and the second's start, with the first curve's end
+    /// weight.
+    Middle,
+}
+
+impl<V: Coords> Spline<V> {
     /// The curve carried on `before` past the start of its domain and `after` past its end, each
     /// zero or more, along the polynomials of its end spans: over its domain it is unchanged. Carried
     /// on by nothing, it is the same curve, its knots and period kept. An error where a weight
     /// carried on is not positive.
-    pub fn extended(&self, before: f64, after: f64) -> Result<Self, NurbsError> {
+    pub fn extended(&self, before: f64, after: f64) -> Result<Self, GeometryError> {
         if before <= 0. && after <= 0. {
             return Ok(self.clone());
         }
@@ -53,7 +63,7 @@ impl<V: Coords> NurbsCurve<V> {
         before: f64,
         after: f64,
         pieces: usize,
-    ) -> Result<Self, NurbsError> {
+    ) -> Result<Self, GeometryError> {
         if before <= 0. && after <= 0. {
             return Ok(self.clone());
         }
@@ -70,7 +80,7 @@ impl<V: Coords> NurbsCurve<V> {
 
     /// The clamped curve carried on `by` before the start of its domain in `pieces` spans, as
     /// [`Self::extended_at_end_in_pieces`] carries on its end.
-    fn extended_at_start_in_pieces(&self, by: f64, pieces: usize) -> Result<Self, NurbsError> {
+    fn extended_at_start_in_pieces(&self, by: f64, pieces: usize) -> Result<Self, GeometryError> {
         let p = self.degree();
         let (start, _) = self.domain();
         let knots = self.knots().knots();
@@ -106,7 +116,7 @@ impl<V: Coords> NurbsCurve<V> {
     /// The clamped curve carried on `by` past the end of its domain in `pieces` spans. Its end
     /// stays a knot `p - 1` times, so the spans before the last keep their points; each point from
     /// the last span's on is the blossom of the last span's polynomial at its knots.
-    fn extended_at_end_in_pieces(&self, by: f64, pieces: usize) -> Result<Self, NurbsError> {
+    fn extended_at_end_in_pieces(&self, by: f64, pieces: usize) -> Result<Self, GeometryError> {
         let p = self.degree();
         let (_, end) = self.domain();
         let knots = self.knots().knots();
@@ -149,7 +159,7 @@ impl<V: Coords> NurbsCurve<V> {
     }
 
     /// The clamped curve carried on `by` past the end of its domain.
-    fn extended_at_end(&self, by: f64) -> Result<Self, NurbsError> {
+    fn extended_at_end(&self, by: f64) -> Result<Self, GeometryError> {
         let p = self.degree();
         let (_, end) = self.domain();
         let knots = self.knots().knots();
@@ -189,16 +199,16 @@ impl<V: Coords> NurbsCurve<V> {
 
     /// The same curve with `t`, which must be inside the domain, inserted into its knots `times`
     /// more times.
-    pub fn insert_knot(&self, t: f64, times: usize) -> Result<Self, NurbsError> {
+    pub fn insert_knot(&self, t: f64, times: usize) -> Result<Self, GeometryError> {
         let (min, max) = self.domain();
         if !(min < t && t < max) {
-            return Err(NurbsError::ParameterOutsideDomain { t });
+            return Err(GeometryError::ParameterOutsideDomain { t });
         }
         let p = self.degree();
         let knots = self.knots().knots();
         let s = insert::span_and_multiplicity(knots, t).map_or(0, |(_, s)| s);
         if s + times > p {
-            return Err(NurbsError::KnotMultiplicity {
+            return Err(GeometryError::KnotMultiplicity {
                 t,
                 multiplicity: s + times,
                 degree: p,
@@ -212,10 +222,10 @@ impl<V: Coords> NurbsCurve<V> {
     }
 
     /// The parts of the curve before and after `t`, which must be inside the domain.
-    pub fn split(&self, t: f64) -> Result<(Self, Self), NurbsError> {
+    pub fn split(&self, t: f64) -> Result<(Self, Self), GeometryError> {
         let (min, max) = self.domain();
         if !(min < t && t < max) {
-            return Err(NurbsError::ParameterOutsideDomain { t });
+            return Err(GeometryError::ParameterOutsideDomain { t });
         }
         Ok((self.clamped_segment(min, t)?, self.clamped_segment(t, max)?))
     }
@@ -226,16 +236,16 @@ impl<V: Coords> NurbsCurve<V> {
     /// On a closed curve `to` may come before `from`. The segment then runs past the end of the
     /// domain and on from its start, so its domain ends at `to` plus the width of the curve's
     /// domain. `from == to` gives the whole loop starting at `from`, which stays closed.
-    pub fn segment(&self, from: f64, to: f64) -> Result<Self, NurbsError> {
+    pub fn segment(&self, from: f64, to: f64) -> Result<Self, GeometryError> {
         let (min, max) = self.domain();
         if let Some(t) = [from, to].into_iter().find(|t| !(min..=max).contains(t)) {
-            return Err(NurbsError::ParameterOutsideDomain { t });
+            return Err(GeometryError::ParameterOutsideDomain { t });
         }
         if from < to && !(self.knots().is_closed() && from == min && to == max) {
             return self.clamped_segment(from, to);
         }
         if !self.knots().is_closed() {
-            return Err(NurbsError::EmptySegment { from, to });
+            return Err(GeometryError::EmptySegment { from, to });
         }
 
         let from = if from == max { min } else { from };
@@ -250,11 +260,12 @@ impl<V: Coords> NurbsCurve<V> {
             true => Some(self.clamped_segment(min, if whole_loop { from } else { to })?),
             false => None,
         };
-        self.clamped_segment(from, max)?.joined(second, whole_loop)
+        self.clamped_segment(from, max)?
+            .joined(second.map(|s| (s, Meeting::End)), whole_loop)
     }
 
     /// The curve over its domain with clamped ends, as an open curve.
-    pub fn clamped(&self) -> Result<Self, NurbsError> {
+    pub fn clamped(&self) -> Result<Self, GeometryError> {
         let (min, max) = self.domain();
         self.clamped_segment(min, max)
     }
@@ -269,13 +280,13 @@ impl<V: Coords> NurbsCurve<V> {
 
     /// The curve with the control point at `end` moved to `point`, keeping its weight. The curve
     /// must be clamped there, so that control point is where the curve ends.
-    pub fn with_end_point(&self, end: CurveEnd, point: V) -> Result<Self, NurbsError> {
+    pub fn with_end_point(&self, end: CurveEnd, point: V) -> Result<Self, GeometryError> {
         let (high, at) = match end {
             CurveEnd::Start => (false, 0),
             CurveEnd::End => (true, self.homogeneous().len() - 1),
         };
         if !self.knots().clamped_at(high) {
-            return Err(NurbsError::NotClamped { end });
+            return Err(GeometryError::NotClamped { end });
         }
         let mut points = self.homogeneous().to_vec();
         points[at] = Homogeneous::new(point, points[at].weight);
@@ -283,7 +294,7 @@ impl<V: Coords> NurbsCurve<V> {
     }
 
     /// The same curve with its knots mapped linearly so the domain runs from `min` to `max`.
-    pub fn reparameterized(&self, min: f64, max: f64) -> Result<Self, NurbsError> {
+    pub fn reparameterized(&self, min: f64, max: f64) -> Result<Self, GeometryError> {
         Ok(Self::from_valid(
             self.knots().reparameterized(min, max)?,
             self.homogeneous().to_vec(),
@@ -291,25 +302,38 @@ impl<V: Coords> NurbsCurve<V> {
     }
 
     /// The part from `from` to `to`, with `from < to` both inside the domain.
-    fn clamped_segment(&self, from: f64, to: f64) -> Result<Self, NurbsError> {
+    fn clamped_segment(&self, from: f64, to: f64) -> Result<Self, GeometryError> {
         let p = self.degree();
         let (knots, points) =
             insert::clamped(self.knots().knots(), p, self.homogeneous(), 1, (from, to));
         Ok(Self::from_valid(KnotVector::new(knots, p, false)?, points))
     }
 
-    /// This clamped curve followed by `next`, which starts where this one ends, its parameters
-    /// shifted on to follow this curve's.
-    fn joined(self, next: Option<Self>, closed: bool) -> Result<Self, NurbsError> {
+    /// This clamped curve followed by `next`, clamped and of the same degree, its parameters
+    /// shifted on to follow this curve's and its weights scaled to this curve's end weight; the
+    /// [`Meeting`] says where the two meet. Without `next`, this curve with its knots made `closed`
+    /// or open.
+    pub(crate) fn joined(
+        self,
+        next: Option<(Self, Meeting)>,
+        closed: bool,
+    ) -> Result<Self, GeometryError> {
         let p = self.degree();
         let mut points = self.homogeneous().to_vec();
         let mut knots = self.knots().knots().to_vec();
-        if let Some(next) = next {
-            let last = points[points.len() - 1];
+        let mut middle = false;
+        if let Some((next, meeting)) = next {
+            let at = points.len() - 1;
+            let last = points[at];
             let next_points = next.homogeneous();
             // Scaling every homogeneous point of a curve by one factor leaves its shape alone, and
             // this one makes the shared end point carry the same weight in both.
             let scale = last.weight / next_points[0].weight;
+            if meeting == Meeting::Middle {
+                points[at] =
+                    Homogeneous::new(last.point().midpoint(next_points[0].point()), last.weight);
+                middle = true;
+            }
             points.extend(next_points[1..].iter().map(|h| *h * scale));
             let shift = self.domain().1 - next.domain().0;
             knots.pop();
@@ -319,7 +343,11 @@ impl<V: Coords> NurbsCurve<V> {
                     .map(|knot| knot + shift),
             );
         }
-        Ok(Self::from_valid(KnotVector::new(knots, p, closed)?, points))
+        let knots = KnotVector::new(knots, p, closed)?;
+        match middle {
+            true => Self::from_homogeneous(knots, points),
+            false => Ok(Self::from_valid(knots, points)),
+        }
     }
 }
 
@@ -344,8 +372,8 @@ mod tests {
     use super::*;
 
     /// A quadratic with an interior knot at 1, over 0..2.
-    fn quadratic() -> NurbsCurve<Vector2> {
-        NurbsCurve::new(
+    fn quadratic() -> Spline<Vector2> {
+        Spline::new(
             KnotVector::new(vec![0., 0., 0., 1., 2., 2., 2.], 2, false).expect("valid"),
             vec![
                 Point2::new(0., 0.),
@@ -361,7 +389,7 @@ mod tests {
     #[test]
     fn unclamped_knots_are_clamped_over_the_domain() {
         const EXPECTED_KNOTS: [f64; 7] = [2., 2., 2., 3., 4., 4., 4.];
-        let unclamped = NurbsCurve::new(
+        let unclamped = Spline::new(
             KnotVector::unclamped(vec![0., 1., 2., 3., 4., 5., 6.], 2).expect("in order"),
             vec![
                 Point2::new(0., 0.),
@@ -383,7 +411,7 @@ mod tests {
     }
 
     /// A closed cubic: eight control points round a square, the first repeated as the last.
-    fn closed_square() -> NurbsCurve {
+    fn closed_square() -> Spline {
         let corners = [
             (1., 0.),
             (1., 1.),
@@ -396,7 +424,7 @@ mod tests {
             (1., 0.),
         ];
         let knots = [0., 0., 0., 0., 1., 2., 3., 4., 5., 6., 6., 6., 6.].map(|k| k / 6.);
-        NurbsCurve::new(
+        Spline::new(
             KnotVector::new(knots.to_vec(), 3, true).expect("valid"),
             corners.map(|(x, y)| Point3::new(x, y, 0.)).to_vec(),
             None,
@@ -408,11 +436,40 @@ mod tests {
     /// by rounding.
     const CUT_ROUNDING: f64 = 1e-15;
 
-    fn summary<V: Coords>(curve: &NurbsCurve<V>) -> (Vec<f64>, Vec<V>) {
+    fn summary<V: Coords>(curve: &Spline<V>) -> (Vec<f64>, Vec<V>) {
         (
             curve.knots().knots().to_vec(),
             curve.control_points().collect(),
         )
+    }
+
+    #[test]
+    fn rational_curves_joined_at_the_middle_keep_the_first_end_weight_and_scale_the_second() {
+        let quadratic = |points: [(f64, f64); 3], weights: [f64; 3]| {
+            Spline::new(
+                KnotVector::bezier(2).expect("degree 2 is valid"),
+                points.map(|(x, y)| Point2::new(x, y)).to_vec(),
+                Some(weights.to_vec()),
+            )
+            .expect("one weight for each control point")
+        };
+        let first = quadratic([(0., 0.), (1., 1.), (2., 0.)], [1., 2., 4.]);
+        let second = quadratic([(2.5, 0.), (3., 1.), (4., 0.)], [0.5, 1., 2.]);
+        let joined = first
+            .joined(Some((second, Meeting::Middle)), false)
+            .expect("both clamped and of one degree");
+        assert_eq!(joined.knots().knots(), [0., 0., 0., 1., 1., 2., 2., 2.]);
+        // The second curve's weights are scaled by 4 / 0.5 to meet the first's end weight.
+        assert_eq!(
+            joined.homogeneous(),
+            [
+                Homogeneous::new(Point2::new(0., 0.), 1.),
+                Homogeneous::new(Point2::new(1., 1.), 2.),
+                Homogeneous::new(Point2::new(2.25, 0.), 4.),
+                Homogeneous::new(Point2::new(3., 1.), 8.),
+                Homogeneous::new(Point2::new(4., 0.), 16.),
+            ]
+        );
     }
 
     #[test]
@@ -437,7 +494,7 @@ mod tests {
         );
         assert_eq!(
             curve.insert_knot(1., 2),
-            Err(NurbsError::KnotMultiplicity {
+            Err(GeometryError::KnotMultiplicity {
                 t: 1.,
                 multiplicity: 3,
                 degree: 2
@@ -445,7 +502,7 @@ mod tests {
         );
         assert_eq!(
             curve.insert_knot(2., 1),
-            Err(NurbsError::ParameterOutsideDomain { t: 2. })
+            Err(GeometryError::ParameterOutsideDomain { t: 2. })
         );
     }
 
@@ -486,7 +543,7 @@ mod tests {
         assert_eq!(segment.point(1.5), curve.point(1.5));
         assert_eq!(
             curve.segment(1.5, 0.5),
-            Err(NurbsError::EmptySegment { from: 1.5, to: 0.5 })
+            Err(GeometryError::EmptySegment { from: 1.5, to: 0.5 })
         );
     }
 

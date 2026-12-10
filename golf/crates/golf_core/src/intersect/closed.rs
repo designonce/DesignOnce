@@ -709,12 +709,12 @@ mod tests {
             .map(|(x, y)| Point3::new(x, y, rise * x))
             .to_vec();
         let knots = crate::nurbs::KnotVector::new(vec![0., 0., 1., 1.], 1, false).expect("valid");
-        let nurbs = crate::nurbs::NurbsSurface::new(knots.clone(), knots, corners, None)
+        let nurbs = crate::nurbs::SplineSurface::new(knots.clone(), knots, corners, None)
             .expect("four corners");
         let (surface, isometry) =
             crate::geometry::NurbsSurface::standardised(nurbs).expect("the patch has size");
         Placed::new(
-            Surface::Nurbs(Box::new(surface)),
+            Surface::Nurbs(surface),
             golf_spaces::Rigid::new(isometry).expect("finite fixture placement"),
         )
     }

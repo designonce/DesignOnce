@@ -1,8 +1,6 @@
 /* Copyright (C) 2026 Admix Pty. Ltd.
 SPDX-License-Identifier: MIT OR Apache-2.0 */
 
-use std::sync::OnceLock;
-
 use golf_spaces::Coords;
 use golf_spaces::Vector1;
 use golf_spaces::real;
@@ -14,15 +12,13 @@ use nalgebra::DVector;
 
 use super::Curve;
 use super::lsq;
-use super::lsq::FitPoint;
 use crate::geometry::CurveHierarchy;
 use crate::geometry::GeometryError;
+use crate::geometry::NurbsCurve;
 use crate::geometry::ProjectError;
 use crate::geometry::ProjectionRequest;
 use crate::geometry::Umm;
-use crate::geometry::curve::KeptHierarchy;
-use crate::nurbs::IndexedCurve;
-use crate::nurbs::NurbsError;
+use crate::geometry::kept_hierarchy::KeptHierarchy;
 
 /// A curve whose `u` runs along `shape` at a rate of its own: the point at `u` is the shape's at
 /// `map(u)`. The shape is exact; an error in the map moves a point along the shape, never off it.
@@ -31,51 +27,20 @@ pub struct Mapped<V: Coords> {
     shape: Box<Curve<V>>,
     /// From zero to the span, one way.
     map: Map,
-    hierarchy: KeptHierarchy<V>,
+    hierarchy: KeptHierarchy<CurveHierarchy<V>>,
 }
 
 /// How a mapped curve's `u` is taken to its shape's.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Map {
     /// A NURBS of one coordinate.
-    Nurbs(Box<NurbsMap>),
+    Nurbs(NurbsCurve<Vector1>),
     /// In pieces, each a linear fractional function of the tangent of half an angle that turns at
     /// a steady rate: exact for a circle's angle along a rational quadratic arc.
     Turning(Turning),
     /// In pieces, each an angle whose half has a tangent linear fractional in `u`: exact for the
     /// angle round its centre of a point running along a rational quadratic arc.
     Angle(Angle),
-}
-
-impl PartialEq for Map {
-    fn eq(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Map::Nurbs(a), Map::Nurbs(b)) => a.curve == b.curve,
-            (Map::Turning(a), Map::Turning(b)) => a == b,
-            (Map::Angle(a), Map::Angle(b)) => a == b,
-            _ => false,
-        }
-    }
-}
-
-/// A NURBS map of one coordinate, with its hierarchy for projection made the first time it is
-/// projected onto.
-#[derive(Clone, Debug)]
-pub struct NurbsMap {
-    curve: crate::nurbs::NurbsCurve<Vector1>,
-    index: OnceLock<IndexedCurve<Vector1>>,
-}
-
-impl NurbsMap {
-    /// The NURBS of one coordinate that gives the shape's parameter at `u`.
-    pub fn curve(&self) -> &crate::nurbs::NurbsCurve<Vector1> {
-        &self.curve
-    }
-
-    fn index(&self) -> &IndexedCurve<Vector1> {
-        self.index
-            .get_or_init(|| IndexedCurve::new(self.curve.clone()))
-    }
 }
 
 /// A map in pieces, each `(a·T + b) / (c·T + 1)`. `T` is `tan((ω·u − offset) / 2)`, or, where `ω`
@@ -396,7 +361,7 @@ impl Map {
     /// The map times `by`, at the same `u`.
     pub(in crate::geometry) fn scaled(&self, by: f64) -> Result<Self, GeometryError> {
         Ok(match self {
-            Map::Nurbs(m) => Map::nurbs(m.curve.scaled(by)?)?,
+            Map::Nurbs(m) => Map::nurbs(m.spline().scaled(by)?)?,
             Map::Turning(m) => Map::Turning(Turning {
                 pieces: m
                     .pieces
@@ -417,16 +382,8 @@ impl Map {
     }
 
     /// `map`, with its knots moved to start at zero.
-    pub fn nurbs(map: crate::nurbs::NurbsCurve<Vector1>) -> Result<Self, GeometryError> {
-        let (min, max) = map.domain();
-        let map = match min == 0. {
-            true => map,
-            false => map.reparameterized(0., max - min)?,
-        };
-        Ok(Map::Nurbs(Box::new(NurbsMap {
-            curve: map,
-            index: OnceLock::new(),
-        })))
+    pub fn nurbs(map: crate::nurbs::Spline<Vector1>) -> Result<Self, GeometryError> {
+        Ok(Map::Nurbs(NurbsCurve::new(map)?))
     }
 
     /// The clamped cubic map with a knot at each of `breaks`, through the first and last of
@@ -434,27 +391,9 @@ impl Map {
     /// in increasing `u` from the first break to the last, with enough in each span to fix the map
     /// there.
     pub fn fit(breaks: &[f64], points: &[(f64, f64)]) -> Result<Self, GeometryError> {
-        let spans = breaks.len().saturating_sub(1);
-        let (Some(&first), Some(&last)) = (breaks.first(), breaks.last()) else {
-            return Err(NurbsError::EmptyDomain.into());
-        };
-        if spans == 0 {
-            return Err(NurbsError::EmptyDomain.into());
-        }
-        // Also rejects NaN.
-        if let Some(&(t, _)) = points.iter().find(|(t, _)| !(first <= *t && *t <= last)) {
-            return Err(NurbsError::ParameterOutsideDomain { t }.into());
-        }
         let points = points
             .iter()
-            .map(|&(t, s)| FitPoint {
-                span: breaks
-                    .partition_point(|&b| b <= t)
-                    .saturating_sub(1)
-                    .min(spans - 1),
-                t,
-                point: Vector1::new(s),
-            })
+            .map(|&(t, s)| (t, Vector1::new(s)))
             .collect::<Vec<_>>();
         Self::nurbs(lsq::fit(breaks, &points)?)
     }
@@ -462,7 +401,7 @@ impl Map {
     /// The span of `u`: the map runs from zero to it.
     pub fn span(&self) -> f64 {
         match self {
-            Map::Nurbs(m) => m.curve.domain().1,
+            Map::Nurbs(m) => m.span(),
             Map::Turning(m) => m.breaks[m.breaks.len() - 1],
             Map::Angle(m) => m.breaks[m.breaks.len() - 1],
         }
@@ -471,7 +410,7 @@ impl Map {
     /// The shape's parameter at `u`.
     pub fn at(&self, u: f64) -> f64 {
         match self {
-            Map::Nurbs(m) => m.curve.point(u).0,
+            Map::Nurbs(m) => m.spline().point(u).0,
             Map::Turning(m) => m.at(u),
             Map::Angle(m) => m.at(u),
         }
@@ -480,7 +419,7 @@ impl Map {
     /// The derivative of the shape's parameter by `u`, at `u`.
     pub fn rate(&self, u: f64) -> f64 {
         match self {
-            Map::Nurbs(m) => m.curve.derivatives::<2>(u)[1].0,
+            Map::Nurbs(m) => m.spline().derivatives::<2>(u)[1].0,
             Map::Turning(m) => m.rate(u),
             Map::Angle(m) => m.rate(u),
         }
@@ -488,7 +427,7 @@ impl Map {
 
     pub(super) fn second(&self, u: f64) -> f64 {
         match self {
-            Map::Nurbs(m) => m.curve.derivatives::<3>(u)[2].0,
+            Map::Nurbs(m) => m.spline().derivatives::<3>(u)[2].0,
             Map::Turning(m) => {
                 let p = m.pieces[m.piece(u)];
                 let t = half_angle(m.omega, p.offset, u);
@@ -511,7 +450,7 @@ impl Map {
     /// pieces.
     pub fn breaks(&self) -> impl Iterator<Item = f64> + '_ {
         match self {
-            Map::Nurbs(m) => Either::Left(m.curve.knots().breakpoints()),
+            Map::Nurbs(m) => Either::Left(m.spline().knots().breakpoints()),
             Map::Turning(Turning { breaks, .. }) | Map::Angle(Angle { breaks, .. }) => {
                 Either::Right(breaks.iter().copied())
             }
@@ -527,7 +466,7 @@ impl Map {
     pub(in crate::geometry) fn hierarchy_breaks(&self, lo: f64, hi: f64) -> Vec<f64> {
         match self {
             Map::Nurbs(m) => m
-                .curve
+                .spline()
                 .knots()
                 .breakpoints()
                 .filter(|&t| lo < t && t < hi)
@@ -542,12 +481,7 @@ impl Map {
         let Map::Nurbs(m) = self else {
             return None;
         };
-        let spans = m.index().span_bounds();
-        let mid = 0.5 * (lo + hi);
-        let idx = spans
-            .partition_point(|s| s.domain.1 < mid)
-            .min(spans.len().saturating_sub(1));
-        let span = spans.get(idx)?;
+        let span = m.span_bound(0.5 * (lo + hi))?;
         let slack = golf_spaces::rounding::of(golf_spaces::rounding::range_size(lo, hi));
         (lo >= span.domain.0 - slack && hi <= span.domain.1 + slack && span.bound.is_finite())
             .then_some(span.bound)
@@ -567,21 +501,7 @@ impl Map {
                 .collect()
         };
         Ok(match self {
-            Map::Nurbs(m) => {
-                let net = m
-                    .curve
-                    .homogeneous()
-                    .iter()
-                    .map(|h| crate::nurbs::Homogeneous {
-                        weighted: -h.weighted,
-                        weight: h.weight,
-                    })
-                    .collect();
-                Self::nurbs(crate::nurbs::NurbsCurve::from_homogeneous(
-                    m.curve.knots().clone(),
-                    net,
-                )?)?
-            }
+            Map::Nurbs(m) => Self::nurbs(m.spline().scaled(-1.)?)?,
             // `T` does not change, so only the value's numerator turns over.
             Map::Turning(m) => Map::Turning(Turning::new(
                 m.omega,
@@ -604,11 +524,10 @@ impl Map {
         }
         match self {
             Map::Nurbs(n) => {
-                let (a, b) = n.curve.domain();
-                if from.min(to) < a || from.max(to) > b {
+                if from.min(to) < 0. || from.max(to) > n.span() {
                     return None;
                 }
-                let bounds = n.curve.control_box();
+                let bounds = n.control_box();
                 Some((bounds.min.0, bounds.max.0))
             }
             Map::Angle(m) => {
@@ -635,7 +554,7 @@ impl Map {
     pub fn range(&self) -> (f64, f64) {
         match self {
             Map::Nurbs(m) => {
-                let aabb = m.curve.control_box();
+                let aabb = m.control_box();
                 (aabb.min.0, aabb.max.0)
             }
             Map::Turning(_) | Map::Angle(_) => self.range_over(0., self.span()),
@@ -648,18 +567,19 @@ impl Map {
         let (lo, hi) = (from.min(to), from.max(to));
         match self {
             Map::Nurbs(m) => {
-                let (min, max) = m.curve.domain();
+                let spline = m.spline();
+                let (min, max) = spline.domain();
                 if min <= lo
                     && lo < hi
                     && hi <= max
-                    && let Ok(part) = m.curve.segment(lo, hi)
+                    && let Ok(part) = spline.segment(lo, hi)
                 {
                     return values_range(part.control_points());
                 }
-                let knots = m.curve.knots();
+                let knots = spline.knots();
                 let first = knots.span(lo).saturating_sub(knots.degree());
                 let last = knots.span(hi);
-                values_range(m.curve.control_points().take(last + 1).skip(first))
+                values_range(spline.control_points().take(last + 1).skip(first))
             }
             Map::Turning(m) => pieces_range(&m.breaks, lo, hi, |k, u| m.at_in(k, u)),
             Map::Angle(m) => pieces_range(&m.breaks, lo, hi, |k, u| m.at_in(k, u)),
@@ -894,7 +814,7 @@ impl Map {
                 }
             }
             Map::Nurbs(nm) => {
-                let inner = nm.curve();
+                let inner = nm.spline();
                 let (dom_lo, dom_hi) = inner.domain();
                 let (c_lo, c_hi) = (lo.max(dom_lo), hi.min(dom_hi));
                 if c_lo >= c_hi {
@@ -1004,9 +924,7 @@ impl Map {
     /// The `u` at which the map is nearest `s`, near `hint` where there is one.
     pub(in crate::geometry) fn unmap(&self, s: f64, hint: Option<f64>) -> f64 {
         match self {
-            Map::Nurbs(m) => {
-                crate::geometry::project_nurbs(m.index(), &Vector1::new(s), hint, 0.).t
-            }
+            Map::Nurbs(m) => m.project(&Vector1::new(s), hint.map(Umm), 0.).0,
             Map::Turning(m) => m.unmap(s),
             Map::Angle(m) => m.unmap(s),
         }
@@ -1030,7 +948,7 @@ impl Map {
                         ))
                     }
                 };
-                Ok(crate::geometry::project_nurbs_for(m.index(), &Vector1::new(s), hint, need)?.t)
+                Ok(m.project_for(&Vector1::new(s), hint.map(Umm), need)?.0)
             }
             Map::Turning(_) | Map::Angle(_) => Ok(self.unmap(s, hint)),
         }
@@ -1059,10 +977,7 @@ impl<V: Coords> Mapped<V> {
 
     /// `shape` at the parameters `map` gives, with `map`'s knots moved to start at zero. One deeper
     /// than `shape`, and refused past [`crate::geometry::MAX_DEPTH`].
-    pub fn new(
-        shape: Curve<V>,
-        map: crate::nurbs::NurbsCurve<Vector1>,
-    ) -> Result<Self, GeometryError> {
+    pub fn new(shape: Curve<V>, map: crate::nurbs::Spline<Vector1>) -> Result<Self, GeometryError> {
         Ok(Self {
             shape: shallow(shape)?,
             map: Map::nurbs(map)?,
@@ -1383,9 +1298,8 @@ mod tests {
             Curve::<Vector2>::Circle(crate::geometry::Circle::full(1.).expect("positive radius"));
         let knots = crate::nurbs::KnotVector::new(vec![0., 0., 3., 3.], 1, false)
             .expect("clamped linear knots");
-        let map =
-            crate::nurbs::NurbsCurve::new(knots, vec![Vector1::new(5.), Vector1::new(8.)], None)
-                .expect("one point per control point");
+        let map = crate::nurbs::Spline::new(knots, vec![Vector1::new(5.), Vector1::new(8.)], None)
+            .expect("one point per control point");
         let mapped = Mapped::new(circle, map).expect("under the limit");
         let on = mapped.point(Umm(2.));
         let found = mapped.project(&on, None).expect("the shape projects");
@@ -1398,9 +1312,8 @@ mod tests {
         const ROUNDING: f64 = 1e-12;
         let knots = crate::nurbs::KnotVector::new(vec![0., 0., 12., 12.], 1, false)
             .expect("clamped linear knots");
-        let map =
-            crate::nurbs::NurbsCurve::new(knots, vec![Vector1::new(0.), Vector1::new(18.)], None)
-                .expect("one point per control point");
+        let map = crate::nurbs::Spline::new(knots, vec![Vector1::new(0.), Vector1::new(18.)], None)
+            .expect("one point per control point");
         let map = Map::nurbs(map).expect("a valid map");
         for (from, to) in [(3., 12.), (12., 3.)] {
             let (low, high) = map.range_over(from, to);
@@ -1434,7 +1347,7 @@ mod tests {
                 .expect("closed quadratic knots");
         let shape = Curve::Nurbs(
             crate::geometry::NurbsCurve::new(
-                crate::nurbs::NurbsCurve::new(
+                crate::nurbs::Spline::new(
                     closed_knots,
                     vec![
                         Point2::new(1., 0.),
@@ -1452,7 +1365,7 @@ mod tests {
         let period = shape.period().expect("closed period");
         let map_knots = crate::nurbs::KnotVector::new(vec![0., 0., 1., 1.], 1, false)
             .expect("clamped linear knots");
-        let map = crate::nurbs::NurbsCurve::new(
+        let map = crate::nurbs::Spline::new(
             map_knots,
             vec![Vector1::new(period), Vector1::new(2. * period)],
             None,

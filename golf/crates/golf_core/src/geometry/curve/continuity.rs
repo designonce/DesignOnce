@@ -83,15 +83,7 @@ impl<V: Coords> Curve<V> {
     pub fn continuity(&self, u: Umm, tolerance: &ContinuityTolerance) -> Option<Continuity> {
         let after = self.derivatives::<3>(u)?;
         let before = match self {
-            Curve::Nurbs(n) => {
-                let nurbs = n.nurbs();
-                let (min, _) = nurbs.domain();
-                match min < u.0 && nurbs.knots().knots().contains(&u.0) {
-                    // The span before the knot, which ends at it.
-                    true => nurbs.segment(min, u.0).ok()?.derivatives::<3>(u.0),
-                    false => after,
-                }
-            }
+            Curve::Nurbs(n) => n.spline().derivatives_from_left::<3>(u.0, true),
             _ => after,
         };
         Some(Continuity::between(before, after, tolerance))

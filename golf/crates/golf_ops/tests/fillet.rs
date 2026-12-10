@@ -2907,7 +2907,7 @@ fn a_law_whose_radius_nears_zero_at_an_end_keeps_its_surface_where_the_radius_is
                 .geometry
                 .as_ref()
             {
-                golf_core::geometry::Surface::Nurbs(n) => Some(n.nurbs().domain()),
+                golf_core::geometry::Surface::Nurbs(n) => Some(n.spline().domain()),
                 _ => None,
             }
         })

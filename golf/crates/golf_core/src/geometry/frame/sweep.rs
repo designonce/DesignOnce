@@ -508,7 +508,7 @@ mod tests {
             golf_spaces::Point3::new(6., 0., 0.),
         ];
         let path = crate::geometry::NurbsCurve::new(
-            crate::nurbs::NurbsCurve::new(knots, points, Some(vec![1., 0.9, 1.1, 1., 1.]))
+            crate::nurbs::Spline::new(knots, points, Some(vec![1., 0.9, 1.1, 1., 1.]))
                 .expect("positive weights"),
         )
         .expect("a path");
@@ -525,7 +525,7 @@ mod tests {
         let offset = crate::geometry::Pcurve::new(
             Curve::Nurbs(
                 crate::geometry::NurbsCurve::new(
-                    crate::nurbs::NurbsCurve::new(
+                    crate::nurbs::Spline::new(
                         crate::nurbs::KnotVector::new(
                             vec![0., 0., 0., 0., 1., 2., 2., 2., 2.],
                             3,

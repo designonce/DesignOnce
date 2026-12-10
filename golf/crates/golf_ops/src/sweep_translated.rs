@@ -12,7 +12,7 @@ use golf_core::geometry::Surface;
 use golf_core::geometry::Umm;
 use golf_core::nurbs::Homogeneous;
 use golf_core::nurbs::KnotVector;
-use golf_core::nurbs::NurbsCurve;
+use golf_core::nurbs::Spline;
 use golf_core::part::BASE_TOLERANCE;
 use golf_core::part::Batch;
 use golf_core::part::Operation;
@@ -214,12 +214,8 @@ fn span_rises(
         return Ok(false);
     }
     let degree = points.len() - 1;
-    let span = NurbsCurve::from_homogeneous(
-        KnotVector::bezier(degree).map_err(GeometryError::from)?,
-        points,
-    )
-    .map_err(GeometryError::from)?;
-    let (a, b) = span.split(0.5).map_err(GeometryError::from)?;
+    let span = Spline::from_homogeneous(KnotVector::bezier(degree)?, points)?;
+    let (a, b) = span.split(0.5)?;
     Ok(span_rises(a.homogeneous().to_vec(), up, halvings - 1)?
         && span_rises(b.homogeneous().to_vec(), up, halvings - 1)?)
 }
@@ -227,7 +223,7 @@ fn span_rises(
 /// One piece of the path, and the same curve as an exact NURBS in space.
 struct Piece<'a> {
     curve: &'a Placed<Curve<Vector3>>,
-    nurbs: NurbsCurve<Vector3>,
+    nurbs: Spline<Vector3>,
     start: Point3,
     end: Point3,
     /// The unit direction of a line.
@@ -264,11 +260,11 @@ impl<'a> Piece<'a> {
 fn exact_nurbs(
     curve: &Curve<Vector3>,
     place: impl Fn(Vector3) -> Point3,
-) -> Result<NurbsCurve<Vector3>, OpError> {
+) -> Result<Spline<Vector3>, OpError> {
     let span = curve.span();
     let nurbs = match curve {
-        Curve::Line(_) => NurbsCurve::new(
-            KnotVector::new(vec![0., 0., span, span], 1, false).map_err(GeometryError::from)?,
+        Curve::Line(_) => Spline::new(
+            KnotVector::new(vec![0., 0., span, span], 1, false)?,
             vec![curve.point(Umm(0.)), curve.point(Umm(span))],
             None,
         ),
@@ -284,20 +280,14 @@ fn exact_nurbs(
             e.arc() / e.scale(),
             [span, e.period()],
         ),
-        Curve::Nurbs(n) => Ok(n.nurbs().clone()),
+        Curve::Nurbs(n) => Ok(n.spline().clone()),
         _ => {
             return Err(OpError::Unsupported(
                 "translational sweeps of curves other than lines, arcs, ellipses and NURBS",
             ));
         }
-    }
-    .map_err(GeometryError::from)?;
-    let placed = nurbs
-        .homogeneous()
-        .iter()
-        .map(|h| Homogeneous::new(place(h.point()), h.weight))
-        .collect();
-    Ok(NurbsCurve::from_homogeneous(nurbs.knots().clone(), placed).map_err(GeometryError::from)?)
+    }?;
+    Ok(nurbs.mapped(place)?)
 }
 
 /// The arc of the ellipse `(radii[0] cos θ, radii[1] sin θ)` in the plane z = 0 from `θ = start`
@@ -308,9 +298,9 @@ fn conic(
     start: f64,
     turn: f64,
     [span, period]: [f64; 2],
-) -> Result<NurbsCurve<Vector3>, golf_core::nurbs::NurbsError> {
+) -> Result<Spline<Vector3>, GeometryError> {
     let closed = rounding::params_equal(span, period, period);
-    NurbsCurve::arc(
+    Spline::arc(
         Vector3::ZERO,
         [Vector3::X * radii[0], Vector3::Y * radii[1]],
         start,
@@ -450,7 +440,7 @@ impl Sweeping<'_, '_, '_> {
         let origin = self.origin;
         let (surface, apart) = match (piece.straight, pcurve.curve()) {
             (Some(along), _) => recognised(Surface::extruded(
-                &section.translated(&offset).map_err(GeometryError::from)?,
+                &section.translated(&offset)?,
                 along,
                 BASE_TOLERANCE,
             )?),
@@ -459,10 +449,7 @@ impl Sweeping<'_, '_, '_> {
                 let (low, high) = section.domain();
                 let along = (section.point(high) - section.point(low)).normalize();
                 recognised(Surface::extruded(
-                    &piece
-                        .nurbs
-                        .translated(&(start - origin))
-                        .map_err(GeometryError::from)?,
+                    &piece.nurbs.translated(&(start - origin))?,
                     along,
                     BASE_TOLERANCE,
                 )?)
@@ -507,8 +494,8 @@ fn recognised(found: golf_core::geometry::Recognised) -> (Arc<Placed<Surface>>, 
 /// NURBS whose control points are each of the section's moved by each of the path's from its
 /// first, weighted by the product of their weights; as a simpler surface where it is one.
 fn translational(
-    section: &NurbsCurve<Vector3>,
-    path: &NurbsCurve<Vector3>,
+    section: &Spline<Vector3>,
+    path: &Spline<Vector3>,
     origin: Point3,
 ) -> Result<(Arc<Placed<Surface>>, f64), OpError> {
     let net = section
@@ -520,19 +507,18 @@ fn translational(
             })
         })
         .collect();
-    let surface = golf_core::nurbs::NurbsSurface::from_homogeneous(
+    let surface = golf_core::nurbs::SplineSurface::from_homogeneous(
         section.knots().clone(),
         path.knots().clone(),
         net,
-    )
-    .map_err(GeometryError::from)?;
+    )?;
     if let Some(found) = Surface::recognised(&surface, BASE_TOLERANCE) {
         return Ok(recognised(found));
     }
     let (surface, back) = golf_core::geometry::NurbsSurface::standardised(surface)?;
     Ok((
         Arc::new(Placed::new(
-            Surface::Nurbs(Box::new(surface)),
+            Surface::Nurbs(surface),
             golf_spaces::Rigid::new(back)?,
         )),
         0.,

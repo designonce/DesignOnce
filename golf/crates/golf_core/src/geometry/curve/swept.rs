@@ -49,7 +49,7 @@ impl Curve<Vector3> {
                 .map(|w| w[0].cross(w[1]))
                 .fold(Vector3::ZERO, |sum, v| sum + v),
             Curve::Nurbs(n) => {
-                let nurbs = n.nurbs();
+                let nurbs = n.spline();
                 // `p × dp` of a polynomial of degree `d` has degree `2d - 1`, which `d` points
                 // integrate exactly.
                 let rule = rule(match nurbs.is_rational() {
