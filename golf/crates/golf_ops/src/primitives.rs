@@ -97,22 +97,29 @@ pub fn cylinder(radius: f64, height: f64) -> Result<(Part, OperationRecord), OpE
     extrude(&disc, &Isometry3::IDENTITY, height)
 }
 
-/// A cone or truncated cone of radius `bottom` at z = 0 and `top` at `height`; `top` may be zero.
+/// A cone or truncated cone of radius `bottom` at z = 0 and `top` at `height`. One end may be a
+/// point: a radius within 1e-9 mm of zero.
 ///
 /// # Errors
 ///
-/// [`OpError::Invalid`] when `bottom` or `height` is not positive and finite, or `top` is negative
-/// or not finite.
+/// [`OpError::Invalid`] when `height` is not positive and finite, a radius is negative or not
+/// finite, or neither radius is more than 1e-9 mm.
 pub fn cone(bottom: f64, top: f64, height: f64) -> Result<(Part, OperationRecord), OpError> {
-    positive(&[bottom, height])?;
-    if !(top.is_finite() && top >= 0.) {
-        return Err(OpError::Invalid("a cone's top radius cannot be negative"));
+    positive(&[height])?;
+    let radii = [bottom, top];
+    if !(radii.iter().all(|r| (0. ..f64::INFINITY).contains(r)) && bottom.max(top) > JOIN) {
+        return Err(OpError::Invalid(
+            "a cone's radii must be finite, not negative and not both zero",
+        ));
     }
-    let mut corners = vec![p(0., 0.), p(bottom, 0.)];
-    if top > 0. {
-        corners.push(p(top, height));
-    }
-    corners.push(p(0., height));
+    let rims = [p(bottom, 0.), p(top, height)]
+        .into_iter()
+        .filter(|c| c.x > JOIN);
+    let corners: Vec<_> = [p(0., 0.)]
+        .into_iter()
+        .chain(rims)
+        .chain([p(0., height)])
+        .collect();
     revolve(&region(&polygon(&corners))?, &upright()?, UP, TAU)
 }
 

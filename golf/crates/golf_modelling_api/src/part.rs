@@ -581,8 +581,8 @@ impl Part {
         )
     }
 
-    /// A cone about the z axis from `bottom_radius` to `top_radius`, which may be zero, its middle
-    /// at the origin.
+    /// A cone about the z axis from `bottom_radius` to `top_radius`, either but not both of which
+    /// may be zero, its middle at the origin.
     pub fn cone(
         bottom_radius: f64,
         top_radius: f64,

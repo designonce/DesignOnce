@@ -132,6 +132,9 @@ fn cones_sphere_and_torus_are_closed_with_their_volumes_and_areas() {
     let slant = r.hypot(h);
     let (part, _) = cone(r, 0., h).expect("the sizes are valid");
     check(&part, PI * r * r * h / 3., PI * r * (r + slant));
+    let (part, _) = cone(0., r, h).expect("the sizes are valid");
+    check(&part, PI * r * r * h / 3., PI * r * (r + slant));
+    assert!(cone(0., 0., h).is_err());
     let (top, side) = (1., (r - 1_f64).hypot(h));
     let (part, _) = cone(r, top, h).expect("the sizes are valid");
     check(

@@ -41,7 +41,8 @@ below give their APIs.
 ## Parts
 
 - `Part.cuboid(x, y, z)`, `cylinder(radius, height)`, `cone(bottom, top, height)`, `sphere(radius)`,
-  `torus(major, minor)` take an optional `at=location` after centring.
+  `torus(major, minor)` take an optional `at=location` after centring. Either cone radius, but not
+  both, may be zero.
 - `Part.loft([sketch, ...], match_curves=False, ruled=False)`, which matches the outlines at equal
   shares of their lengths, or with `match_curves=True` curve to curve (lines to lines and arcs to
   arcs; every sketch needs as many curves). Through more than two sketches the sides follow a smooth
