@@ -6,8 +6,8 @@ token-free full page (`http://127.0.0.1:PORT/live.html`) with saved models and l
 Page assets reload automatically when HTML, JS or CSS changes; temporary viewer state resets, while
 the server and model worker continue. For a local session with `browser_reachable: true`, give the
 stage URL immediately and say “Open it.” This probes the server, not the user's browser; if they
-cannot open it, use images. Never give a loopback URL to remote users or as a team link. A remote
-workspace may require renders, files or an approved [ChatGPT Site](codex-artifact.md) instead.
+cannot open it, find out why rather than sending images. Never give a loopback URL to remote users
+or as a team link. A remote workspace needs an approved [ChatGPT Site](codex-artifact.md) instead.
 
 For a composed page, write an entry that subscribes to golf's live feed
 ([feed and components](../reference/feed-and-components.md)). Post checked findings with

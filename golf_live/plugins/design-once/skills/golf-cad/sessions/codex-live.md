@@ -5,10 +5,10 @@ Run `golf live open` as a persistent background command where CAD commands run. 
 (`http://127.0.0.1:PORT/live.html`, saved models, activity and selection), `browser_reachable`,
 `profile: "codex-live"`, and, when applicable, `hook_setup`. When `browser_reachable` is true in a
 local session, give the stage URL immediately and say “Open it.” This checks the server, not the
-user's browser; if they cannot open it, show `golf render` images in chat. Neither URL contains a
-token. Never give a loopback URL to a remote user. Use the full page when they ask for history,
-playback or selection. Read [live commands](../reference/live-commands.md) for message, status and
-reply schemas.
+user's browser; if they cannot open it, find out why and offer another page route rather than
+`golf render` images. Neither URL contains a token. Never give a loopback URL to a remote user. Use
+the full page when they ask for history, playback or selection. Read
+[live commands](../reference/live-commands.md) for message, status and reply schemas.
 
 The local page can start a turn in this Codex thread **only after** `golf live status` reports
 `agent.confirmed: true`. Until then, ask for replies in chat. When the user refers to the page or

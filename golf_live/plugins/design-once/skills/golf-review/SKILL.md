@@ -39,8 +39,9 @@ incomplete evidence. Then scale to the request:
 For a full review, use a separate reviewer when the session supports one; otherwise verify findings
 against their sources yourself and state that independent review was unavailable. For a narrower
 check, use a separate reviewer only when requested. Quote the supporting golf command result for
-every number or pass/fail claim; label estimates, assumptions and untested pairs. Do not create
-persistent tests unless the user wants the check kept.
+every number or pass/fail claim; label estimates, assumptions and untested pairs. Show each finding
+in the viewer, framed on its faces or section, not as an image. Do not create persistent tests
+unless the user wants the check kept.
 
 For a requested interactive review, use [golf-pages](../golf-pages/SKILL.md) for publishing and
 host-specific questions. A review in chat does not need a composed page; offline sweep notes are not

@@ -26,10 +26,11 @@ assembly, read [project targets and saved models](reference/saved-models.md).
    one-off variant, add `--param thickness=8 --out build/thick`. Keep source history in Git.
 
 3. Use `golf inspect plate --summary`, `golf features plate`, or `golf validate plate`. For a
-   variant, add `--model build/thick`. Inspect IDs again after a rebuild. Render a selected face
-   with `golf render --part plate --highlight '<face ID>'` (see
-   [live commands](reference/live-commands.md)). For assemblies, use `golf contacts --within 0.5`.
-   See [the modelling API](reference/api.md).
+   variant, add `--model build/thick`. Inspect IDs again after a rebuild. Show a face to the user in
+   the viewer, with a `presentation` or geometry link (see
+   [live commands](reference/live-commands.md)); `golf render --part plate --highlight '<face ID>'`
+   draws it only for your own check or a static file the user asked for. For assemblies, use
+   `golf contacts --within 0.5`. See [the modelling API](reference/api.md).
 
 4. Export STEP only when the user requests it. Use `golf export step` for the entire assembly. Add
    `--part plate` for a single part or `--model build/thick` for a variant.

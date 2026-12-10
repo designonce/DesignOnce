@@ -26,7 +26,7 @@ Use [golf-cad](../../golf-cad/SKILL.md) for commands and measurements, and
   a correction changes the conclusion, re-rank the findings.
 - Ask a short question only where the answer changes a finding or proposed fix; keep working on
   other checks. On hosted pages, ask and receive answers in **chat**, not in page forms or threads.
-  Put the feature and checked evidence on the page when that helps the user see the question.
+  Show the feature and checked evidence in the viewer with the question.
 
 ## Findings and review
 

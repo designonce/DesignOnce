@@ -39,15 +39,16 @@ answers in chat. See [golf-pages](../../golf-pages/SKILL.md) for page compositio
   `golf live --dev-assets FOLDER` or `GOLF_LIVE_DEV_ASSETS` for another source folder, stopping a
   running server first. Rust or compiled viewer changes need a rebuild. Follow the session file for
   background execution and host-specific wake. If the process stops between turns, start it again.
-- If the browser cannot reach the page (including in a container or private network), continue CAD
-  work in chat with screenshots; use `golf live status` to see whether commands still reach the
-  process.
+- If the browser cannot reach the page (including in a container or private network), tell the user,
+  offer another page route and use `golf live status` to see whether commands still reach the
+  process. Do not send screenshots in place of the viewer.
 - Until `golf live status` reports `agent.confirmed: true`, do not promise the user live replies.
   The page server confirms the wake from what it sees: the user's browser loaded the page, and a
   test event reached this session and was answered with its `reply_with` command. The first turn the
   page starts is that test event.
-- If the page does not load for the user, or no event comes after they open it, continue in chat
-  with rendered images. `golf live status` shows whether commands still reach the process.
+- If the page does not load for the user, or no event comes after they open it, continue in chat and
+  fix the page; send rendered images only if the user asks for them. `golf live status` shows
+  whether commands still reach the process.
 - If the open threads are another task's, tell the user, and start a new thread for this task.
 - One agent session has a project's page. If `golf live open` says another session has it, tell the
   user; do not take it over. `golf live message`, `close`, `reply` and `stop` work only from the
@@ -123,12 +124,14 @@ discussing.
 - In Activity, the user can replay a note that has a model view. Give the note a short first line
   that names the inspection.
 - The user can change the page theme with the control beside the view cube.
-- `golf render` returns image paths. Run it whenever you need images; it needs no page and no flag.
-  Cinema JS draws every render, `--model` included, with the script's display settings and part
-  styles: on a page the user has open (out of sight; their view does not change), else in golf's
-  headless browser. `golf live open` keeps one running; without it, `golf render` starts one for the
-  render. Which one drew the images does not matter: do not check, report it, or ask the user to
-  open a page for renders. A headless page never counts as the user watching.
+- `golf render` returns image paths. Run it to look at the model yourself, or for a PDF or other
+  static file the user asked for; never to show geometry to the user in place of the viewer. It
+  needs no page and no flag. Cinema JS draws every render, `--model` included, with the script's
+  display settings and part styles: on a page the user has open (out of sight; their view does not
+  change), else in golf's headless browser. `golf live open` keeps one running; without it,
+  `golf render` starts one for the render. Which one drew the images does not matter: do not check,
+  report it, or ask the user to open a page for renders. A headless page never counts as the user
+  watching.
 - Only where no browser can run, `golf render` fails and says why and how to fix it; that error
   offers `--cpu-fallback` (golf_render on the CPU, whose images differ). Use it only after that
   error. `golf live open --no-browser` or `GOLF_RENDER_BROWSER=none` turns golf's headless browser
@@ -172,8 +175,8 @@ they answer, post a progress note showing how their decision changes the model o
 
 - Use face IDs from the saved model that the link identifies.
 - Answer from the geometry (`golf inspect`, `golf contacts`), with every number's basis.
-- If `golf live open` says the page's files are missing, tell the user and work in the chat with
-  `golf render` images.
+- If `golf live open` says the page's files are missing, tell the user the URL and folder it names
+  and work in chat until the page loads; send images only if the user asks for them.
 
 `golf live close` also takes an optional `history_summary`, `presentation` or `links` alongside its
 JSON `summary`.
