@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 import unittest
 import sys
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import urllib.error
 
 import check_npm
@@ -277,6 +277,30 @@ class NpmTest(unittest.TestCase):
         ):
             self.assertEqual(publish_npm.update_tag(name, "0.2.0", "latest", run=run), "updated")
             run.assert_called_once()
+
+    def test_dist_tag_waits_until_the_registry_serves_the_update(self):
+        name, version = "@design-once/golf-js", "0.2.0-dev.20261207000000"
+        old = "0.2.0-dev.20261206000000"
+        now = [0.0]
+
+        def sleep(seconds):
+            now[0] += seconds
+
+        with patch.object(publish_npm, "registry_tag", side_effect=[old, old, old, version]) as tags:
+            run = Mock()
+            result = publish_npm.update_tag(name, version, "beta", run=run, sleep=sleep, clock=lambda: now[0])
+        self.assertEqual(result, "updated")
+        self.assertEqual(tags.call_count, 4)
+        self.assertEqual(now[0], 2 * publish_npm.VISIBLE_INTERVAL_SECONDS)
+        run.assert_called_once()
+
+        now[0] = 0.0
+        with (
+            patch.object(publish_npm, "registry_tag", return_value=old),
+            self.assertRaisesRegex(ValueError, "did not point to"),
+        ):
+            publish_npm.update_tag(name, version, "beta", run=Mock(), sleep=sleep, clock=lambda: now[0])
+        self.assertEqual(now[0], publish_npm.VISIBLE_TIMEOUT_SECONDS)
 
 
 if __name__ == "__main__":

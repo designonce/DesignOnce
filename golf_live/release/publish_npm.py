@@ -61,7 +61,16 @@ def beta_order(version: str) -> tuple[int, int, int, int]:
     return tuple(map(int, match.groups()))
 
 
-def update_tag(name: str, version: str, tag: str, *, fetch=urllib.request.urlopen, run=None) -> str:
+def update_tag(
+    name: str,
+    version: str,
+    tag: str,
+    *,
+    fetch=urllib.request.urlopen,
+    run=None,
+    sleep=time.sleep,
+    clock=time.monotonic,
+) -> str:
     # npm publishes before the beta wheels, so the beta index does not name this version yet.
     # The tag only moves forward: a stale run's older version leaves it in place.
     found = registry_tag(name, tag, fetch)
@@ -74,9 +83,22 @@ def update_tag(name: str, version: str, tag: str, *, fetch=urllib.request.urlope
         ["npm", "dist-tag", "add", f"{name}@{version}", tag, "--registry", REGISTRY, "--ignore-scripts"],
         check=True,
     )
-    if registry_tag(name, tag, fetch) != version:
-        raise ValueError(f"{name}: {tag} did not point to {version} after update")
-    return "updated"
+    # The registry can serve the old dist-tags for some time after it accepts the change.
+    deadline = clock() + VISIBLE_TIMEOUT_SECONDS
+    while True:
+        found = registry_tag(name, tag, fetch)
+        if found == version:
+            return "updated"
+        if tag == "beta" and found is not None and beta_order(found) > beta_order(version):
+            print(f"{name}@{version}: beta already points to newer {found}")
+            return "newer"
+        remaining = deadline - clock()
+        if remaining <= 0:
+            raise ValueError(
+                f"{name}: {tag} did not point to {version} within {VISIBLE_TIMEOUT_SECONDS}s of the update"
+            )
+        print(f"{name}: {tag} still points to {found}; checking again")
+        sleep(min(VISIBLE_INTERVAL_SECONDS, remaining))
 
 
 def wait_until_visible(
