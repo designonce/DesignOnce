@@ -72,13 +72,23 @@ pytest `model` fixture loads the saved model and gives each test an independent 
 
 Use `golf analyse <module>:<function> --model build/<name>` for a one-off against a saved
 publication. This form does not rebuild inputs. An explicit build entry or parameter override needs
-a separate `--out` in schema 2. For multiple saved inputs, pass the argument names, such as
+a separate `--out` in schema 2. Without `--model` or `--out`, an entry that exactly one target
+declares builds or analyses that target, as its name does; an entry several targets declare is
+refused with their names. For multiple saved inputs, pass the argument names, such as
 `--model before=build/a --model after=build/b`.
 
 ## Inspect and export
 
 - `golf context` identifies the invoking and selected Golf runtimes and lists published models and
   reports.
+
+- `golf targets` lists the project's build targets, analysis targets and snapshots, one table each,
+  with each target's entry, output, parameters and inputs, and `(*default)` after the default. `+`
+  marks a target never built and `~` one whose entry, parameters, inputs, declared files or recorded
+  Python sources and CAD assets changed since its last build. It reads `pyproject.toml` and the
+  outputs' build records without running Python, so it does not check the installed packages or the
+  project's file inventory as a build does. `--tree` shows each analysis and each top-level build
+  target with its inputs below it. `--json` gives the listing as JSON.
 
 - `golf inspect`, `features`, `validate`, `contacts` and `render` open the saved geometry. Feature
   IDs refer to a specific model. Inspect again after changing its fingerprint.

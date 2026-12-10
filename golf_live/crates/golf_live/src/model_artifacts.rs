@@ -6,6 +6,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 pub(crate) mod export;
 mod reports;
 mod snapshots;
+pub(crate) mod targets;
 
 use std::collections::BTreeMap;
 use std::collections::VecDeque;

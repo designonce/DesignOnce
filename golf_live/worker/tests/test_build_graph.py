@@ -6,6 +6,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import golf_py
@@ -13,7 +14,7 @@ import golf_py
 from golf_live_worker.artifact import _locked, save_model
 from golf_live_worker.build_graph import Request
 from golf_live_worker.build_store import cache, generation, manifest, payload, retention
-from golf_live_worker.project import Project
+from golf_live_worker.project import Project, dispatch
 
 
 class BuildGraph(unittest.TestCase):
@@ -245,3 +246,67 @@ class BuildGraph(unittest.TestCase):
         self.assertTrue(retention("auto", slow, 4, False)[0])
         self.assertFalse(retention("auto", slow, 256 * 1024**2, False)[0])
         self.assertTrue(retention("auto", quick, 256 * 1024**2, True)[0])
+
+
+class EntryArguments(unittest.TestCase):
+    """`golf build module:function` builds the configured target with that entry, if one has it."""
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        (self.root / "pyproject.toml").write_text(
+            '[tool.golf]\nschema=2\ndefault="bracket"\n'
+            '[tool.golf.models.bracket]\nentry="bracket:build"\n'
+            '[tool.golf.models.plate]\nentry="plate:build"\nparams={thickness=4}\n'
+            '[tool.golf.models.plate-thick]\nentry="plate:build"\nparams={thickness=8}\n'
+            '[tool.golf.analyses.volume]\nentry="volume:analyse"\ninputs={bracket="bracket"}\n'
+        )
+        self.project = Project(self.root)
+
+    def dispatch(self, command, entry, model=(), param=(), out=None):
+        args = SimpleNamespace(
+            job=None,
+            command=command,
+            entry=entry,
+            model=list(model),
+            param=list(param),
+            out=out,
+            runtime_build="test",
+            runtime_protocol="1",
+        )
+        with (
+            patch("golf_live_worker.build_graph.run_named", return_value="named") as named,
+            patch("golf_live_worker.project.execute", return_value="one-off") as one_off,
+        ):
+            result = dispatch(self.project, args, None)
+        return result, named, one_off
+
+    def test_the_entry_of_one_target_builds_that_target(self):
+        result, named, one_off = self.dispatch("build", "bracket:build")
+        self.assertEqual(result, "named")
+        self.assertEqual(named.call_args.args[:3], (self.project, "build", "bracket"))
+        one_off.assert_not_called()
+        result, named, _ = self.dispatch("analyse", "volume:analyse")
+        self.assertEqual((result, named.call_args.args[2]), ("named", "volume"))
+
+    def test_parameters_go_to_the_target_which_asks_for_an_output(self):
+        _, named, _ = self.dispatch("build", "bracket:build", param=["width=3"])
+        self.assertEqual(named.call_args.args[2:4], ("bracket", ["width=3"]))
+
+    def test_an_entry_of_several_targets_asks_for_a_name(self):
+        with self.assertRaisesRegex(ValueError, "several build targets: plate, plate-thick"):
+            self.dispatch("build", "plate:build")
+
+    def test_other_entries_stay_one_off_runs(self):
+        for command, entry, options in [
+            ("build", "rib:build", {}),
+            ("build", "bracket:build", {"out": "build/trial"}),
+            ("build", "bracket:build", {"model": ["build/bracket"]}),
+            ("build", "plate:build", {"out": "build/plate-trial"}),
+            # A build target's entry is not an analysis.
+            ("analyse", "bracket:build", {}),
+        ]:
+            with self.subTest(command=command, entry=entry, **options):
+                result, named, one_off = self.dispatch(command, entry, **options)
+                self.assertEqual(result, "one-off")
+                named.assert_not_called()
+                self.assertEqual(one_off.call_args.args[2], entry)

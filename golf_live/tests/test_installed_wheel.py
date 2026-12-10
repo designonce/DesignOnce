@@ -1108,9 +1108,11 @@ def analyse(model):
     assert cli("analyse", "clearance")["result"] == {"bracket_volume": 12}
     calls("clearance")
 
+    # The entry names the clearance target, which is current: Golf reuses it and runs nothing.
+    assert cli("analyse", "checks.py:analyse")["result"] == {"bracket_volume": 12}
+    calls()
     report = Path(after["report"]).parent
     published = {p.relative_to(report): p.read_bytes() for p in report.rglob("*") if p.is_file()}
-    refused("analyse", "checks.py:analyse")
     if os.name != "nt":
         (project / "alias").symlink_to(report.parent, target_is_directory=True)
         refused("analyse", "checks.py:analyse", "--out", "alias/analyse")

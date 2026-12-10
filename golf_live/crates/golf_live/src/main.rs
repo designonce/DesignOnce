@@ -338,6 +338,16 @@ enum Command {
         #[arg(long)]
         replace: bool,
     },
+    /// Lists the project's models, analyses and snapshots: each one's entry, parameters, inputs,
+    /// output and last build, read from pyproject.toml without running Python.
+    Targets {
+        /// The listing as JSON.
+        #[arg(long, conflicts_with = "tree")]
+        json: bool,
+        /// Each target with its inputs below it, as a dependency tree.
+        #[arg(long)]
+        tree: bool,
+    },
     /// Inspect intermediate disk use or prune rebuildable pickles.
     Cache {
         #[arg(value_parser = ["status", "prune"])]
@@ -715,6 +725,7 @@ fn tool(
             json: _,
         } => ("docs", json!({"section": section.or(section_option)})),
         Command::Init { .. }
+        | Command::Targets { .. }
         | Command::Snapshot { .. }
         | Command::Cache { .. }
         | Command::Build(_)
@@ -815,6 +826,26 @@ fn main() -> ExitCode {
         }
     };
     let project = Project::new(root);
+    if let Command::Targets { json, tree } = &cli.command {
+        return match model_artifacts::targets::listing(&project.root) {
+            Ok(listing) if *json => {
+                println!("{listing:#}");
+                ExitCode::SUCCESS
+            }
+            Ok(listing) if *tree => {
+                print!("{}", model_artifacts::targets::tree(&listing));
+                ExitCode::SUCCESS
+            }
+            Ok(listing) => {
+                print!("{}", model_artifacts::targets::text(&listing));
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("golf targets: {error:#}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if let Command::Bundle { runtime, .. } = &cli.command {
         let bundled = runtime.is_some();
         let write = || -> anyhow::Result<Value> {
@@ -841,6 +872,7 @@ fn main() -> ExitCode {
     let read_only = matches!(
         &cli.command,
         Command::Context
+            | Command::Targets { .. }
             | Command::Docs { .. }
             | Command::Inspect { .. }
             | Command::Features { .. }

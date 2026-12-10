@@ -444,6 +444,23 @@ def _invoke(project, entry, paths, params, file_modules, destination, provenance
     return publication.publish(value)
 
 
+def configured_target(project, command, entry):
+    """The one named target whose entry is `entry`, so `golf build module:function` builds it.
+
+    `None` when no target has that entry, which leaves a one-off run. Several targets can share an
+    entry with different parameters; the caller must then choose one by name.
+    """
+    names = [
+        name
+        for name, spec in project.targets.specs.items()
+        if spec.get("entry") == entry and project.targets.operations.get(name) == command
+    ]
+    if len(names) > 1:
+        listed = ", ".join(sorted(names))
+        raise ValueError(f"{entry} is the entry of several {command} targets: {listed}. Name one of them.")
+    return names[0] if names else None
+
+
 def dispatch(project, args, exchange):
     from . import build_graph, build_store
 
@@ -458,13 +475,17 @@ def dispatch(project, args, exchange):
         if not project.targets:
             raise ValueError("golf cache requires a schema-2 project.")
         return build_store.cache(project, args.entry == "prune")
-    if project.targets and ":" not in (args.entry or ""):
+    entry = args.entry
+    if project.targets and ":" in (entry or "") and not (args.model or args.out):
+        # Without inputs or an output, a configured target's own entry means that target.
+        entry = configured_target(project, args.command, entry) or entry
+    if project.targets and ":" not in (entry or ""):
         if args.model:
             raise ValueError(
                 "Named targets take inputs from pyproject.toml. Use an explicit Python entry with --model."
             )
         return build_graph.run_named(
-            project, args.command, args.entry, args.param, args.out, exchange, args.runtime_build, args.runtime_protocol
+            project, args.command, entry, args.param, args.out, exchange, args.runtime_build, args.runtime_protocol
         )
     return execute(project, args.command, args.entry, args.model, args.param, args.out)
 
