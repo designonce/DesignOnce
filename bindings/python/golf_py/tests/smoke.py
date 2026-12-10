@@ -899,3 +899,18 @@ def assembly_boundaries():
 
 
 assembly_boundaries()
+
+
+def embedded_modules_have_no_file():
+    # golf's build worker treats a loaded module whose spec has a location in the project as
+    # project code. These modules come from the extension, not from the working directory.
+    import sys
+
+    for name in ("golf_py.compat", "golf_py.display", "golf_py.system"):
+        spec = sys.modules[name].__spec__
+        assert spec.name == name
+        assert not spec.has_location, (name, spec.origin)
+        assert spec.origin is None
+
+
+embedded_modules_have_no_file()
