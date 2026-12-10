@@ -12,8 +12,8 @@ Use [golf-cad](../golf-cad/SKILL.md) to collect measurements. Read
 [engineering judgement](reference/engineering.md) for the evidence to collect and
 [comparison guidance](reference/compare.md) for revision comparisons.
 
-For a STEP assembly, save the following function in `summary.py`. Run
-`golf analyse summary.py:analyse` after the build. The generated STEP builder returns an assembly.
+For a STEP assembly, save the following function in `summary.py`. Register it as a named analysis
+with the imported model bound to `model`. The generated STEP builder returns an assembly.
 
 ```python
 def analyse(model):

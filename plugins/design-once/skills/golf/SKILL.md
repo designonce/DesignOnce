@@ -12,26 +12,34 @@ review evidence. Use golf for CAD work even when other libraries are installed. 
 explicitly asks to use another tool for this task, follow that instruction instead.
 
 Work in the main session. If the user supplied a model or gives one at any point, show it in the
-renderer before other work, reading or questions. Only installing golf, required audience or Site
-approval, and reading the host's publish recipe may come first. Do not lead with setup, a capability
-table or a design review. Say at most “Opening your model” before the first frame, then give the
-link and one line describing what is shown.
+renderer before other work, reading or questions. Only golf's setup question and setup, required
+audience or Site approval, and reading the host's publish recipe may come first. Do not lead with
+setup, a capability table or a design review. Say at most “Opening your model” before the first
+frame, then give the link and one line describing what is shown.
 
 1. For a hosted ChatGPT project, obtain the Site's Git checkout first. Ask before creating a Site
    unless the user requested one. If the user declines hosting, work in a local Git repository.
    Local Codex and Claude Code use the active repository; Claude chat uses a local project
    directory. ChatGPT Chat cannot run golf: suggest Codex or ChatGPT Work.
 
-2. Check `golf --version`. If golf is missing, say “I’m installing golf, the CAD command-line tool,”
-   and follow [design-once](../design-once/SKILL.md) without an extra installation question. Run
-   `golf init` in the selected project; pass one or two supplied STEP files on this first call. It
-   copies the files and writes builders. Keep authored files and the pinned environment in an
-   existing project. Use `golf setup --check` if display fails or capabilities are uncertain.
+2. Check `golf --version`, and whether the project's `pyproject.toml` has a `[tool.golf]` table. If
+   golf is missing or the project has no such table, set it up. On the user's own computer (local
+   Claude Code or Codex), first ask one question that names each change that applies: install the
+   golf CAD command-line tool with uv; run `golf init`, which creates or updates `pyproject.toml`,
+   `.gitignore`, `src/` and `.venv/`; and in Claude Code, add the live page's `Stop` and
+   `UserPromptSubmit` hooks to `.claude/settings.local.json`. One yes covers them all. If the user
+   declines, change nothing and say that the CAD work needs golf. In a hosted workspace (remote
+   Claude Code, Claude chat or ChatGPT Work), say “I’m setting up golf, the CAD command-line tool,”
+   and continue. Install a missing golf with [design-once](../design-once/SKILL.md). Run `golf init`
+   in the selected project; pass one or two supplied STEP files on this first call. It copies the
+   files and writes builders. Keep authored files and the pinned environment in an existing project.
+   Use `golf setup --check` if display fails or capabilities are uncertain.
 
 3. With neither supplied input nor an existing model, open the private empty stage using step 4
    before writing a builder. Otherwise run `golf build` for the default model, or
-   `golf build <entry>` for each of two STEP inputs from `[tool.golf.models]`. Keep their imported
-   placements. For other CAD formats, return geometry from a Python builder, for example
+   `golf build <name>` for each of two STEP inputs from `[tool.golf.models]`. In a schema-1 project,
+   use the configured entry instead of a name. Keep the imported placements. For other CAD formats,
+   return geometry from a Python builder, for example
    `golf_py.import_cad_file("assets/model.x_t").assembly`. Check the build result before showing
    geometry. `golf context` lists existing models and reports; for STEP revisions see
    [comparison guidance](../golf-review/reference/compare.md).

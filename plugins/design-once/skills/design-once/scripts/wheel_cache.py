@@ -122,7 +122,9 @@ def split_names(version):
 
 
 def _release_wheels(version, channel, index, allowed_hashes):
-    tag = f"v{version}" if channel == "beta" else channel
+    if not re.fullmatch(r"branch-[A-Za-z0-9._-]+", channel):
+        raise ValueError("GitHub wheel backup is available only for branch channels")
+    tag = channel
     api = f"https://api.github.com/repos/designonce/golf-live/releases/tags/{tag}"
     with urllib.request.urlopen(api, timeout=30) as response:
         release = json.load(response)
@@ -150,7 +152,7 @@ def obtain_wheels(version, index=PYPI, *, allowed_hashes=(), offline=False):
     index = index.rstrip("/")
     if wheel := _cached(index, filename, allowed_hashes):
         return [wheel]
-    channel = re.fullmatch(r"https://designonce\.github\.io/golf-live/(beta|branch-[A-Za-z0-9._-]+)/simple", index)
+    channel = re.fullmatch(r"https://designonce\.github\.io/golf-live/(branch-[A-Za-z0-9._-]+)/simple", index)
     if channel:
         split = [_cached(index, name, allowed_hashes) for name in split_names(version)]
         if all(split):

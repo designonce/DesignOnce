@@ -41,7 +41,8 @@ below give their APIs.
 ## Parts
 
 - `Part.cuboid(x, y, z)`, `cylinder(radius, height)`, `cone(bottom, top, height)`, `sphere(radius)`,
-  `torus(major, minor)` take an optional `at=location` after centring.
+  `torus(major, minor)` take an optional `at=location` after centring. Either cone radius, but not
+  both, may be zero.
 - `Part.loft([sketch, ...], match_curves=False, ruled=False)`, which matches the outlines at equal
   shares of their lengths, or with `match_curves=True` curve to curve (lines to lines and arcs to
   arcs; every sketch needs as many curves). Through more than two sketches the sides follow a smooth
@@ -787,7 +788,8 @@ variables in their declared units. `set_input(id, value)` holds until set again.
 `reset()` returns to time 0 and keeps the current parameters and inputs. `checkpoint()` gives the
 state as JSON, including recordings, events, monitors and the optional initial operating point.
 `restore(checkpoint)` restores that snapshot and discards any later observations. Checkpoints from
-an older schema or with inconsistent recording history are not accepted.
+an older schema, with inconsistent recording history, or whose parameter digest is not that of their
+parameter values are not accepted.
 
 Read results with `monitors_json()`, `recording_json()`, `events_json()`, `energy_json()`,
 `diagnostics_json()` and `status_json()`; `parameter_digest()` gives the run's parameter digest.

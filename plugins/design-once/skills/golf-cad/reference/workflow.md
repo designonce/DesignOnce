@@ -29,13 +29,16 @@ golf inspect base --summary --model build/stand
 golf validate base --model build/stand
 ```
 
-Inside an initialized project, `golf build` uses the default entry and output from `pyproject.toml`.
-Read the fingerprint from the build reply. Use `golf context` to find the available saved models.
+Inside an initialized project, `golf build` uses the default model in `pyproject.toml`. Use
+`golf context` to find the available saved models. This example uses an explicit entry for a one-off
+build. To build a reusable prerequisite, register a named model and run `golf build <name>`. See
+[project targets and saved models](saved-models.md) for the machine example.
 
 ## Modifiers and analyses
 
-An analysis receives the saved Python value. Edit its source and run it again as often as needed.
-This analysis measures the part and reads its material.
+An analysis receives the saved Python value. A named analysis updates its declared inputs first. An
+explicit entry reads the selected publications without rebuilding them. This one-off analysis
+measures the part and reads its material.
 
 ```python
 # visibility.py

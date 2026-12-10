@@ -6,6 +6,23 @@ incomplete evidence and unchecked regions or pairs. Copy supplied STEP files int
 retaining names and provenance; use those project paths for both import and comparison. Use the
 original STEP files (not flattened or re-exported parts) for assembly identity and world movement.
 
+## Pick the inputs
+
+- For supplied revisions, keep separate import entries for the original assets. Check identity and
+  coordinate frames before choosing the parts for a Boolean.
+- For alternatives, bind sibling builder targets or parameter variants to one named analysis.
+- For an accepted revision, capture the last publication with
+  `golf snapshot bracket --as accepted-bracket`. Bind it as `before = "snapshot:accepted-bracket"`
+  and bind the working target as `after`. Change the feature in the owning builder and rerun the
+  analysis. A snapshot keeps the geometry and serialized state. Python consumers still resolve
+  classes from the current environment. If a class rename breaks loading, use the matching source
+  and runtime. With a compatible runtime, native inspection can still read the geometry.
+- For a contextual overlay, calculate the difference in the part's frame. Apply the selected
+  occurrence's composed location to each region. Bind the overlay to the report's assembly input.
+
+See the [runnable machine example](../../golf-cad/reference/saved-models.md) for the target
+configuration, replacement patterns and contextual report.
+
 ## What changed
 
 - For changed regions, check sections and hole axes in both revisions before naming a feature; added
@@ -61,10 +78,11 @@ installed CLI converts report-derived hashes back for `--corrections`.
 - Pair options must be a **complete** object: start `pair-options.json` from
   `report["configuration"]["pair"]`, change a relevant limit such as `max_verifications`, then pass
   `--pair-options pair-options.json`. Other limits include `--max-candidates N`. Keep reader
-  tolerance unchanged when reusing correction references. Assembly and per-pair angle tolerances are
-  in radians (modelling rotation angles are degrees); position tolerances are in mm.
-  `--timeout-compare` covers the whole comparison including imports and reporting. Timeouts,
-  memory-limit failures and omitted detail are not no-change results.
+  tolerance unchanged when reusing correction references. Assembly angle tolerances and the pair
+  options' angle slacks are in radians (modelling rotation angles are degrees); position tolerances
+  and the pair options' length slacks are in mm. `--timeout-compare` covers the whole comparison
+  including imports and reporting. Timeouts, memory-limit failures and omitted detail are not
+  no-change results.
 
 ## Fit and features
 

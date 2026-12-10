@@ -14,6 +14,10 @@ model. With no host session id, use a new page unless the user supplies a URL. A
 requested team page before sharing. The full UI is available with `golf live open --full` or
 `golf page prepare --full-ui`.
 
+Build the named model and run the named analysis before updating a page. Select the model and report
+in the project catalog. Publish only the selected geometry and public report data. Keep private
+model pickles and cached prerequisites out of page assets.
+
 ## Add what the task needs
 
 1. Use the existing session feed for models, versions and posts. When the user needs more than the

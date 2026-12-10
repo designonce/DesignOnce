@@ -85,10 +85,10 @@ answers in chat. See [golf-pages](../../golf-pages/SKILL.md) for page compositio
   `{"summary":"The plate has four 4 mm holes."}`.
 - A STEP comparison reports `worker: "held"` when the page worker runs it. It reports
   `worker: "local"` when a separate worker runs it.
-- Run `golf build` to update the saved model. Run `golf analyse <module:function>` to update one
-  report. Local Live reads published model fingerprints and report inputs from the project catalog.
-  Use `golf live message` to tell the user what changed. The saved outputs remain available after
-  the viewer closes.
+- Run `golf build` to update the saved model. Run `golf analyse <name>` to update a named report.
+  Local Live reads published model fingerprints and report inputs from the project catalog. Use
+  `golf live message` to tell the user what changed. The saved outputs remain available after the
+  viewer closes.
 - Name faces and features with links, `[bore 6](geometry:bore)`, and give each name a presentation
   in `links`:
   - `parts`, and `faces` of exactly one part, with ids from `golf inspect` on the saved model. The
