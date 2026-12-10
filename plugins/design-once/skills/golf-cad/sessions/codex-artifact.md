@@ -4,7 +4,8 @@ If the user wants a Site, obtain its Git checkout before the first Golf command.
 there, or `golf init <input.step>` to start with an existing assembly. Use `golf build` to save
 geometry and `golf analyse <name>` to update a named report. Edit `pages/index.html` for the
 homepage. Put an additional report in `pages/<name>/index.html` and link to it from the homepage.
-`golf render` draws images here too, in golf's headless browser.
+`golf render` draws images here too, in golf's headless browser, for your own checks or a static
+file the user asked for; show geometry to the user on the Site.
 
 Prepare the Site with `golf site init .`. Connect the project's live process to its Worker. The Site
 receives new builds and reports on that connection. Deploy again after changes to authored HTML or

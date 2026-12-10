@@ -44,8 +44,8 @@ model pickles and cached prerequisites out of page assets.
 
 3. Check the page in its actual host before giving the link: model, evidence, diff modes, posted
    content, empty/error states and selection if present. If the browser is unavailable, say the
-   rendered page was not checked; offer images or files. A static HTTP server alone does not supply
-   a live feed.
+   rendered page was not checked; do not offer images in its place. A static HTTP server alone does
+   not supply a live feed.
 
 Keep the homepage in `pages/index.html`. Put additional pages in `pages/<name>/index.html`. Run
 `golf page prepare` after an edit. Publish exactly the files it returns; do not add runtime files by

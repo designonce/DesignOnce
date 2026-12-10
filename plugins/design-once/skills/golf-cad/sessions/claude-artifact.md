@@ -52,8 +52,8 @@ most 30 seconds. A refused read looks like a missing document. Only `model_shown
 `loaded: true` and matching generation, catalog ID and model fingerprints confirms the complete
 display. For `partial`, report only entries whose fingerprints match in `golf_runtime.models`.
 `ready_no_model` confirms an empty stage, not a model. A missing or failed model acknowledgement
-does not confirm a frame. Golf cannot read this DB itself. If it fails, give `golf render` images
-first and offer `golf setup diagnose` or another working page route.
+does not confirm a frame. Golf cannot read this DB itself. If it fails, say so and offer
+`golf setup diagnose` or another working page route; do not send images in its place.
 
 ## Post and send changes
 
@@ -65,7 +65,8 @@ first and offer `golf setup diagnose` or another working page route.
   post text as text, not HTML; exclude secrets. To post a file, use
   `golf live post simulation --file build/sim/run.json`. Split large content across posts, not model
   bytes inside post JSON. See [golf-pages](../../golf-pages/SKILL.md).
-- `golf render` draws images here too, in golf's headless browser.
+- `golf render` draws images here too, in golf's headless browser, for your own checks or a static
+  file the user asked for; show geometry to the user on the page.
 - After a build, analysis, geometry query, render or export, run `golf page send`. After a send,
   message, post or close, inspect the reply. If it has `page`, deliver it before the next command,
   even after an error or no model change. With no `page` field there is nothing to send.

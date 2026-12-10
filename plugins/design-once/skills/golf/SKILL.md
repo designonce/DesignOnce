@@ -17,6 +17,21 @@ audience or Site approval, and reading the host's publish recipe may come first.
 setup, a capability table or a design review. Say at most “Opening your model” before the first
 frame, then give the link and one line describing what is shown.
 
+## Show geometry in 3D
+
+Talk to the user about geometry in the 3D viewer, not with images or text alone. When you point at,
+explain or ask about a part, face, section, measurement or change, show it on this session's stage
+or page, framed and highlighted, so the user can turn and inspect it. Text in chat names what the
+viewer shows.
+
+Use `golf render` only for:
+
+- images you look at yourself, to check your own work. Do not send them to the user.
+- a PDF, printed sheet or other static file the user asked for, which cannot hold a 3D viewer.
+
+If the viewer cannot be shown, fix the route (`golf setup diagnose`, another page route) instead of
+sending images. Send images only if the user asks for them.
+
 1. For a hosted ChatGPT project, obtain the Site's Git checkout first. Ask before creating a Site
    unless the user requested one. If the user declines hosting, work in a local Git repository.
    Local Codex and Claude Code use the active repository; Claude chat uses a local project
@@ -54,9 +69,9 @@ frame, then give the link and one line describing what is shown.
    | Approved ChatGPT Site             | [Codex Site](../golf-cad/sessions/codex-artifact.md)       |
 
    If golf cannot download the viewer files, tell the user the URL and folder it names; do not look
-   for the files elsewhere. If display cannot be confirmed, show `golf render` images in chat and
-   offer `golf setup diagnose` or another working page route. For a new model, return geometry from
-   the configured build function, build it and show it through the same route.
+   for the files elsewhere. If display cannot be confirmed, say so and offer `golf setup diagnose`
+   or another working page route; do not send images in place of the viewer. For a new model, return
+   geometry from the configured build function, build it and show it through the same route.
 
 5. Continue with only the skill needed for the task:
 
