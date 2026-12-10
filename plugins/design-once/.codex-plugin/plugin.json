@@ -1,6 +1,6 @@
 {
   "name": "design-once-beta",
-  "version": "0.3.3-dev.20261210025451",
+  "version": "0.3.3-dev.20261210043135",
   "description": "CAD modelling, STEP import, measurement, review, and live 3D views with golf.",
   "skills": "./skills/",
   "interface": {
