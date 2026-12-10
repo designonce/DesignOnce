@@ -4,6 +4,7 @@
 [package]
 categories = ["simulation"]
 description = "The code behind the golf_simulation crate; depend on golf_simulation instead."
+documentation = "https://docs.rs/golf_simulation"
 edition = "2024"
 include = ["src/**", "examples/**/*.rs", "/README.md", "/LICENSE-*"]
 keywords = ["cad", "simulation"]

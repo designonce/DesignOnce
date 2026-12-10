@@ -3,10 +3,10 @@
 
 [package]
 categories = ["simulation", "science"]
-description = "A compiled, unit-checked system model run natively: signals, states, clocks, events and a lumped physical network."
+description = "Compiled system models with checked units: signals, states, clocks, events and lumped physical networks, run natively."
 edition = "2024"
 include = ["src/**", "examples/**/*.rs", "/README.md", "/LICENSE-*"]
-keywords = ["simulation", "system-model", "units"]
+keywords = ["simulation", "system-modeling", "units", "ode"]
 license = "MIT OR Apache-2.0"
 name = "golf_simulation_system"
 repository = "https://github.com/designonce/DesignOnce"

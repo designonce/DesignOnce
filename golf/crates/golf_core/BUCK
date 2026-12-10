@@ -8,7 +8,7 @@ rust_library(
     description = "The core of the golf CAD kernel: NURBS, curves and surfaces, the boundary representation, intersections and meshes.",
     cargo_publish = True,
     cargo_keywords = ["cad", "nurbs", "brep", "geometry", "mesh"],
-    cargo_categories = ["graphics", "mathematics"],
+    cargo_categories = ["graphics", "mathematics", "science"],
     clippy_configuration = "oss//golf:clippy",
     srcs = glob(["src/**/*.rs"]) + ["src/part/editing.md"],
     edition = "2024",

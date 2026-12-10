@@ -7,8 +7,8 @@ rust_library(
     name = "golf_simulation_physics",
     description = "Assembly access checks and simulations of jointed mechanisms for golf designs, with Rapier.",
     cargo_publish = True,
-    cargo_keywords = ["cad", "physics", "simulation", "rapier"],
-    cargo_categories = ["simulation"],
+    cargo_keywords = ["cad", "physics", "simulation", "rapier", "kinematics"],
+    cargo_categories = ["simulation", "science"],
     # golf_simulation's crates have their own version, not golf's.
     cargo_version = "0.1.0",
     srcs = glob(["src/**/*.rs"]),

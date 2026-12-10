@@ -7,7 +7,7 @@ rust_library(
     name = "golf_step",
     description = "Reads and writes STEP physical files (ISO 10303-21) as generic entities.",
     cargo_publish = True,
-    cargo_keywords = ["step", "iso-10303", "cad", "parser"],
+    cargo_keywords = ["step", "iso-10303", "cad", "parser", "stp"],
     cargo_categories = ["parser-implementations", "encoding"],
     doctests = True,
     doc_link_style = "static",

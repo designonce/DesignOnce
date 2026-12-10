@@ -7,6 +7,7 @@ rust_library(
     name = "golf_simulation_internal",
     description = "The code behind the golf_simulation crate; depend on golf_simulation instead.",
     cargo_publish = True,
+    cargo_documentation = "https://docs.rs/golf_simulation",
     cargo_keywords = ["cad", "simulation"],
     cargo_categories = ["simulation"],
     # golf_simulation's crates have their own version, not golf's.

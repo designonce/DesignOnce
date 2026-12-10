@@ -2,11 +2,11 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
 [package]
-categories = ["data-structures", "graphics"]
+categories = ["data-structures", "graphics", "mathematics"]
 description = "A bounding volume hierarchy over axis-aligned boxes in one to three dimensions, for the golf CAD kernel."
 edition = "2024"
 include = ["src/**", "examples/**/*.rs", "/README.md", "/LICENSE-*"]
-keywords = ["bvh", "spatial", "geometry", "cad"]
+keywords = ["bvh", "spatial", "collision", "geometry", "cad"]
 license = "MIT OR Apache-2.0"
 name = "golf_bvh"
 repository = "https://github.com/designonce/DesignOnce"

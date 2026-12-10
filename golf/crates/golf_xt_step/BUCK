@@ -7,7 +7,7 @@ rust_library(
     name = "golf_xt_step",
     description = "Converts Parasolid XT files into STEP data (AP214) without building golf parts.",
     cargo_publish = True,
-    cargo_keywords = ["parasolid", "step", "cad", "converter"],
+    cargo_keywords = ["parasolid", "step", "cad", "converter", "x_t"],
     cargo_categories = ["parser-implementations", "encoding"],
     clippy_configuration = "oss//golf:clippy",
     srcs = glob(["src/**/*.rs"]),

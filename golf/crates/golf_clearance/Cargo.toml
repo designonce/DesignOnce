@@ -2,11 +2,11 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
 [package]
-categories = ["graphics", "mathematics"]
+categories = ["graphics", "mathematics", "science"]
 description = "Distances and contacts between parts placed in one frame, for the golf CAD kernel."
 edition = "2024"
 include = ["src/**", "examples/**/*.rs", "/README.md", "/LICENSE-*"]
-keywords = ["cad", "distance", "clearance", "geometry"]
+keywords = ["cad", "distance", "clearance", "geometry", "collision"]
 license = "MIT OR Apache-2.0"
 name = "golf_clearance"
 repository = "https://github.com/designonce/DesignOnce"

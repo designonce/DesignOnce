@@ -51,7 +51,7 @@ rust_library(
 # Writes the Cargo manifest, with `serde` an optional feature.
 rust_library(
     name = "golf_slotmap_manifest",
-    description = "Maps that give a typed key for each value they store, and maps from those keys to more values.",
+    description = "Maps that give a typed key for each value they store, and maps from those keys to more values. Used by the golf CAD kernel.",
     cargo_publish = True,
     cargo_keywords = ["slotmap", "map", "arena", "key"],
     cargo_categories = ["data-structures"],

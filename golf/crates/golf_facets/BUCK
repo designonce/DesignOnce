@@ -8,7 +8,7 @@ rust_library(
     description = "Triangle mesh bodies for the golf CAD kernel: measurements, distances, STL and OBJ files, Booleans and convex hulls.",
     cargo_publish = True,
     cargo_keywords = ["mesh", "stl", "obj", "boolean", "cad"],
-    cargo_categories = ["graphics", "rendering::data-formats"],
+    cargo_categories = ["graphics", "rendering::data-formats", "mathematics"],
     clippy_configuration = "oss//golf:clippy",
     srcs = glob(["src/**/*.rs"]),
     edition = "2024",

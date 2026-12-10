@@ -7,7 +7,7 @@ rust_library(
     name = "golf_xt",
     description = "Reads Parasolid XT transmit files, text and binary, into generic nodes described by the file's schema.",
     cargo_publish = True,
-    cargo_keywords = ["parasolid", "xt", "cad", "parser"],
+    cargo_keywords = ["parasolid", "xt", "cad", "parser", "x_t"],
     cargo_categories = ["parser-implementations"],
     clippy_configuration = "oss//golf:clippy",
     srcs = glob(["src/**/*.rs", "src/schemas/*.txt"]),

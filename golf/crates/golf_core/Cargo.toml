@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
 [package]
-categories = ["graphics", "mathematics"]
+categories = ["graphics", "mathematics", "science"]
 description = "The core of the golf CAD kernel: NURBS, curves and surfaces, the boundary representation, intersections and meshes."
 edition = "2024"
 include = ["src/**", "examples/**/*.rs", "/README.md", "/LICENSE-*"]

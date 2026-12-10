@@ -7,7 +7,7 @@ rust_library(
     name = "golf_ops",
     description = "Modelling operations on parts, and geometric comparisons between parts, for the golf CAD kernel.",
     cargo_publish = True,
-    cargo_keywords = ["cad", "geometry", "brep", "modelling"],
+    cargo_keywords = ["cad", "geometry", "brep", "modelling", "boolean"],
     cargo_categories = ["graphics", "mathematics"],
     clippy_configuration = "oss//golf:clippy",
     srcs = glob(["src/**/*.rs"]),

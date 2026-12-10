@@ -2,11 +2,11 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
 [package]
-categories = ["simulation"]
+categories = ["simulation", "science"]
 description = "Assembly access checks and simulations of jointed mechanisms for golf designs, with Rapier."
 edition = "2024"
 include = ["src/**", "examples/**/*.rs", "/README.md", "/LICENSE-*"]
-keywords = ["cad", "physics", "simulation", "rapier"]
+keywords = ["cad", "physics", "simulation", "rapier", "kinematics"]
 license = "MIT OR Apache-2.0"
 name = "golf_simulation_physics"
 repository = "https://github.com/designonce/DesignOnce"

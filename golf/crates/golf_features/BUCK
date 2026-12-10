@@ -7,7 +7,7 @@ rust_library(
     name = "golf_features",
     description = "Finds features of a part from its faces and edges, including what a machine would cut or a mould would form, for the golf CAD kernel.",
     cargo_publish = True,
-    cargo_keywords = ["cad", "features", "machining", "geometry"],
+    cargo_keywords = ["cad", "features", "machining", "geometry", "manufacturing"],
     cargo_categories = ["graphics", "science"],
     clippy_configuration = "oss//golf:clippy",
     srcs = glob(["src/**/*.rs"]),

@@ -2,11 +2,11 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
 [package]
-categories = ["parser-implementations"]
+categories = ["parser-implementations", "rendering::data-formats"]
 description = "Reads Parasolid files, and the other formats golf_xt_step accepts, into golf CAD kernel assemblies."
 edition = "2024"
 include = ["src/**", "examples/**/*.rs", "/README.md", "/LICENSE-*"]
-keywords = ["parasolid", "xt", "cad", "brep"]
+keywords = ["parasolid", "xt", "cad", "brep", "x_t"]
 license = "MIT OR Apache-2.0"
 name = "golf_xt_io"
 repository = "https://github.com/designonce/DesignOnce"

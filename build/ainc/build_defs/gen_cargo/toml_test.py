@@ -105,6 +105,15 @@ class Package(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 generate(*GOLF, "--publish", "--keywords", *keywords)
 
+    def test_unknown_categories_are_rejected(self):
+        for categories in [["graphic"], ["graphics", "not-a-category"]]:
+            with self.assertRaises(SystemExit):
+                generate(*GOLF, "--publish", "--categories", *categories)
+
+    def test_nested_categories_are_accepted(self):
+        out = generate(*GOLF, "--publish", "--categories", "rendering::data-formats", "science")
+        self.assertIn('categories = ["rendering::data-formats", "science"]\n', out)
+
 
 class Features(unittest.TestCase):
     FEATURES = [*GOLF, "--features", "default=serde", "serde=dep:serde"]

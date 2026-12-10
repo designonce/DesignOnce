@@ -7,7 +7,7 @@ rust_library(
     name = "golf_sw_features",
     description = "Reads the feature tree of SolidWorks part files into data.",
     cargo_publish = True,
-    cargo_keywords = ["solidworks", "cad", "parser"],
+    cargo_keywords = ["solidworks", "cad", "parser", "sldprt", "feature-tree"],
     cargo_categories = ["parser-implementations"],
     clippy_configuration = "oss//golf:clippy",
     srcs = glob(["src/**/*.rs"]),

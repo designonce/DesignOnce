@@ -3,7 +3,7 @@
 
 [package]
 categories = ["data-structures"]
-description = "Maps that give a typed key for each value they store, and maps from those keys to more values."
+description = "Maps that give a typed key for each value they store, and maps from those keys to more values. Used by the golf CAD kernel."
 edition = "2024"
 include = ["src/**", "examples/**/*.rs", "/README.md", "/LICENSE-*"]
 keywords = ["slotmap", "map", "arena", "key"]

@@ -7,8 +7,8 @@ rust_library(
     name = "golf_xt_io",
     description = "Reads Parasolid files, and the other formats golf_xt_step accepts, into golf CAD kernel assemblies.",
     cargo_publish = True,
-    cargo_keywords = ["parasolid", "xt", "cad", "brep"],
-    cargo_categories = ["parser-implementations"],
+    cargo_keywords = ["parasolid", "xt", "cad", "brep", "x_t"],
+    cargo_categories = ["parser-implementations", "rendering::data-formats"],
     unittest = False,  # bargo: no unit tests
     doctests = True,
     doc_link_style = "static",

@@ -5,9 +5,9 @@ load("@oss//build/ainc/build_defs:rust_library.bzl", "rust_library")
 
 rust_library(
     name = "golf_simulation_system",
-    description = "A compiled, unit-checked system model run natively: signals, states, clocks, events and a lumped physical network.",
+    description = "Compiled system models with checked units: signals, states, clocks, events and lumped physical networks, run natively.",
     cargo_publish = True,
-    cargo_keywords = ["simulation", "system-model", "units"],
+    cargo_keywords = ["simulation", "system-modeling", "units", "ode"],
     cargo_categories = ["simulation", "science"],
     # golf_simulation's crates have their own version, not golf's.
     cargo_version = "0.1.0",

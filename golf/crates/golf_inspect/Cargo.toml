@@ -2,11 +2,11 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
 [package]
-categories = ["graphics", "mathematics"]
+categories = ["graphics", "mathematics", "science"]
 description = "Properties and estimated measurements of placed geometry, for the golf CAD kernel."
 edition = "2024"
 include = ["src/**", "examples/**/*.rs", "/README.md", "/LICENSE-*"]
-keywords = ["cad", "geometry", "measurement"]
+keywords = ["cad", "geometry", "measurement", "metrology"]
 license = "MIT OR Apache-2.0"
 name = "golf_inspect"
 repository = "https://github.com/designonce/DesignOnce"

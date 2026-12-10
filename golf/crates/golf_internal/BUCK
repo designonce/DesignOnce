@@ -9,6 +9,7 @@ rust_library(
     name = "golf_internal",
     description = "The code behind the golf CAD kernel; depend on the golf crate instead.",
     cargo_publish = True,
+    cargo_documentation = "https://docs.rs/golf",
     cargo_keywords = ["cad", "geometry"],
     cargo_categories = ["graphics", "mathematics"],
     unittest = False,  # bargo: no unit tests

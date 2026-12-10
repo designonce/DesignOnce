@@ -4,6 +4,7 @@
 [package]
 categories = ["graphics", "mathematics"]
 description = "The code behind the golf CAD kernel; depend on the golf crate instead."
+documentation = "https://docs.rs/golf"
 edition = "2024"
 include = ["src/**", "examples/**/*.rs", "/README.md", "/LICENSE-*"]
 keywords = ["cad", "geometry"]

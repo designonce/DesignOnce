@@ -7,7 +7,7 @@ rust_library(
     name = "golf_xt_extract",
     description = "Finds and decompresses the Parasolid XT streams stored inside SolidWorks files.",
     cargo_publish = True,
-    cargo_keywords = ["parasolid", "solidworks", "cad"],
+    cargo_keywords = ["parasolid", "solidworks", "cad", "sldprt", "sldasm"],
     cargo_categories = ["parser-implementations", "compression"],
     clippy_configuration = "oss//golf:clippy",
     srcs = glob(["src/**/*.rs"]),

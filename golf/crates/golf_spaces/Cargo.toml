@@ -2,11 +2,11 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
 [package]
-categories = ["mathematics"]
+categories = ["mathematics", "graphics"]
 description = "Points, vectors, rotations and isometries, typed by the space they are in, for the golf CAD kernel."
 edition = "2024"
 include = ["src/**", "examples/**/*.rs", "/README.md", "/LICENSE-*"]
-keywords = ["geometry", "vector", "coordinates", "math"]
+keywords = ["geometry", "vector", "coordinates", "math", "cad"]
 license = "MIT OR Apache-2.0"
 name = "golf_spaces"
 repository = "https://github.com/designonce/DesignOnce"

@@ -2,11 +2,11 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
 [package]
-categories = ["parser-implementations", "graphics"]
+categories = ["parser-implementations", "graphics", "rendering::data-formats"]
 description = "Reads STEP files into golf CAD kernel parts and assemblies, and writes them back."
 edition = "2024"
 include = ["src/**", "examples/**/*.rs", "/README.md", "/LICENSE-*"]
-keywords = ["step", "cad", "brep", "iso-10303"]
+keywords = ["step", "cad", "brep", "iso-10303", "stp"]
 license = "MIT OR Apache-2.0"
 name = "golf_step_io"
 repository = "https://github.com/designonce/DesignOnce"

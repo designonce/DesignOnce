@@ -7,7 +7,7 @@ rust_library(
     name = "golf_simulation",
     description = "Engineering tests for golf designs: assembly access checks and simulations of jointed mechanisms.",
     cargo_publish = True,
-    cargo_keywords = ["cad", "simulation", "physics", "mechanism"],
+    cargo_keywords = ["cad", "simulation", "physics", "mechanism", "kinematics"],
     cargo_categories = ["simulation", "science"],
     # golf_simulation's crates have their own version, not golf's.
     cargo_version = "0.1.0",
