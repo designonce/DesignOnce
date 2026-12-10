@@ -602,10 +602,10 @@ class ReleaseTest(unittest.TestCase):
             golf.unlink()
             publish_marketplace.check_version(clone, "0.1.0")  # Legacy source version.
 
-    def test_full_release_version_uses_the_pypi_beta_base(self):
-        self.assertEqual(publish_pypi.final_version("0.3.2.dev20261209000000", None, {"0.3.1": []}), "0.3.2")
+    def test_full_release_version_is_above_every_final(self):
+        self.assertEqual(publish_pypi.final_version("0.3.2", {"0.3.1": []}), "0.3.2")
         with self.assertRaisesRegex(ValueError, "above the highest final"):
-            publish_pypi.final_version("0.3.2.dev20261209000000", "0.3.1", {"0.3.1": []})
+            publish_pypi.final_version("0.3.1", {"0.3.1": []})
 
     def test_pypi_watches_the_dispatched_run_and_links_its_zip(self):
         version = "0.2.0"
@@ -617,17 +617,12 @@ class ReleaseTest(unittest.TestCase):
             patch.object(subprocess, "run", side_effect=[dispatch, subprocess.CompletedProcess([], 0)]) as gh,
             patch.object(subprocess, "check_output", return_value=json.dumps({"artifacts": [artifact]})) as api,
         ):
-            self.assertEqual(publish_pypi.start("0.2.0.dev20261209000000", "b" * 40, "a" * 40, version), 12)
+            self.assertEqual(publish_pypi.start("a" * 40, version), 12)
             self.assertEqual(
                 json.loads(gh.call_args_list[0].kwargs["input"]),
                 {
                     "ref": "main",
-                    "inputs": {
-                        "beta": "0.2.0.dev20261209000000",
-                        "public_commit": "b" * 40,
-                        "commit": "a" * 40,
-                        "version": version,
-                    },
+                    "inputs": {"commit": "a" * 40, "version": version},
                 },
             )
             self.assertEqual(gh.call_args.args[0], ["gh", "run", "watch", "12", "--repo", repo, "--exit-status"])

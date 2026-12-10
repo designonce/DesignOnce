@@ -2061,6 +2061,31 @@ class LiveCall(unittest.TestCase):
         self.assert_saved_model(built)
         self.assert_build_activity(built)
 
+    def test_open_starts_a_server_when_the_old_one_exits_during_attach(self):
+        # A killed server leaves its status behind. Another process holds the lock for 2 s, so open
+        # first tries to attach, then finds the lock free and must start its own server.
+        self.stop_live()
+        holder = subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                "import fcntl, sys, time\n"
+                "lock = open(sys.argv[1], 'a')\n"
+                "fcntl.flock(lock, fcntl.LOCK_EX)\n"
+                "print(flush=True)\n"
+                "time.sleep(2)\n",
+                str(self.root / ".golf/live/.live.lock"),
+            ],
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        self.addCleanup(holder.wait, timeout=10)
+        self.addCleanup(holder.stdout.close)
+        holder.stdout.readline()
+        self.live = self.open_live(HELD)
+        self.assertNotEqual(self.opened.get("already_running"), True, self.opened)
+        self.assertEqual(holder.poll(), 0)
+
     def write(self, name, text):
         path = self.root / name
         path.parent.mkdir(parents=True, exist_ok=True)

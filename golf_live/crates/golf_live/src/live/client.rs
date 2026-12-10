@@ -838,15 +838,20 @@ fn stop_stale_server(project: &Project) -> io::Result<bool> {
 }
 
 /// `golf live open` where a page server runs, or is starting: attaches the session to it.
-fn attach_running(root: &Path, exe: &Path, full: bool) -> ExitCode {
+/// Attaches to the page server that holds the project's lock. `None` when no process holds the lock
+/// any more: the server exited after the caller saw it, so the caller can start a new one.
+fn attach_running(root: &Path, exe: &Path, full: bool) -> Option<ExitCode> {
     let deadline = Instant::now() + STARTING;
     loop {
         let (page, failures, busy) = Page::find_with_busy(root);
         if failures.iter().any(|reason| reason.contains(OLDER_PAGE)) {
-            return failed(OLDER_PAGE);
+            return Some(failed(OLDER_PAGE));
         }
         if let Some(error) = busy {
-            return failed(error);
+            return Some(failed(error));
+        }
+        if page.is_none() && !http::served(&Project::new(root).out()) {
+            return None;
         }
         let attached = page.map(|page| {
             let status = page.request(&json!({"request": "status", "session": session()}), SHORT);
@@ -876,7 +881,7 @@ fn attach_running(root: &Path, exe: &Path, full: bool) -> ExitCode {
                 status["next"] = json!(next(&status));
                 with_setup(&mut status, root);
                 println!("{status:#}");
-                return ExitCode::SUCCESS;
+                return Some(ExitCode::SUCCESS);
             }
             Some((_, Err(e), _))
                 if !matches!(
@@ -886,14 +891,14 @@ fn attach_running(root: &Path, exe: &Path, full: bool) -> ExitCode {
                         | io::ErrorKind::NotFound
                 ) =>
             {
-                return failed(e);
+                return Some(failed(e));
             }
             other if Instant::now() >= deadline => {
                 let e = match other {
                     Some((_, Err(e), _)) => e,
                     _ => io::Error::new(io::ErrorKind::NotFound, failures.join("; ")),
                 };
-                return failed(unreachable_server(&e));
+                return Some(failed(unreachable_server(&e)));
             }
             _ => std::thread::sleep(STARTING_POLL),
         }
@@ -917,13 +922,17 @@ fn open(
                 "stop the live server before selecting development assets",
             ));
         }
-        if status.runtime_id == runtime_id() {
-            return attach_running(&project.root, exe, full);
-        }
-        match stop_stale_server(&project) {
-            Ok(true) => {}
-            Ok(false) => return attach_running(&project.root, exe, full),
-            Err(error) => return failed(error),
+        let attach = if status.runtime_id == runtime_id() {
+            true
+        } else {
+            match stop_stale_server(&project) {
+                Ok(stopped) => !stopped,
+                Err(error) => return failed(error),
+            }
+        };
+        // The server can exit after the check above. Then this process starts a new one.
+        if attach && let Some(code) = attach_running(&project.root, exe, full) {
+            return code;
         }
     }
     let live = Live::new(project.clone());
@@ -952,7 +961,12 @@ fn open(
         ),
         // Another golf live open started one first.
         Err(e) if e.kind() == io::ErrorKind::ResourceBusy => {
-            return attach_running(&project.root, exe, full);
+            return attach_running(&project.root, exe, full).unwrap_or_else(|| {
+                failed(unreachable_server(&io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "the server that started first has exited",
+                )))
+            });
         }
         Err(e) => return failed(e),
     }
