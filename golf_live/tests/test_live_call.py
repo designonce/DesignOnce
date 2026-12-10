@@ -329,24 +329,32 @@ class LiveCall(unittest.TestCase):
 
     def open_live(self, env, golf=GOLF):
         """A `golf live open` that serves the page, once it has printed its status."""
+        log = tempfile.TemporaryFile(mode="w+")
+        self.addCleanup(log.close)
         live = subprocess.Popen(
             [golf, "--project", str(self.root), "live", "open"],
             env=env,
             stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
+            stderr=log,
             text=True,
             start_new_session=True,
         )
-        self.opened = self.read_status(live)
+        self.opened = self.read_status(live, log)
         self.assertTrue(self.opened["url"], self.opened)
         return live
 
-    def read_status(self, live):
+    def read_status(self, live, log=None):
         """`golf live open`'s JSON, which it prints before serving."""
         text = ""
         while True:
             line = live.stdout.readline()
-            self.assertTrue(line, f"golf live open stopped: {text}")
+            if not line:
+                stderr = ""
+                if log is not None:
+                    live.wait(timeout=10)
+                    log.seek(0)
+                    stderr = log.read()
+                self.fail(f"golf live open stopped ({live.poll()}): {text}\nstderr:\n{stderr}")
             text += line
             try:
                 return json.loads(text)

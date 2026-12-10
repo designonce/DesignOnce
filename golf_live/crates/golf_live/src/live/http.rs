@@ -395,10 +395,11 @@ fn lock_file(out: &Path) -> io::Result<fs::File> {
         .open(out.join(LOCK_FILE))
 }
 
-/// Whether a page server runs for the project whose output folder is `out`.
+/// Whether a page server runs for the project whose output folder is `out`. The check holds the
+/// lock shared for a moment, so it never looks like a server to another check or a starting server.
 pub(crate) fn served(out: &Path) -> bool {
     fs::File::open(out.join(LOCK_FILE))
-        .is_ok_and(|file| matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock)))
+        .is_ok_and(|file| matches!(file.try_lock_shared(), Err(fs::TryLockError::WouldBlock)))
 }
 
 #[cfg(test)]
@@ -524,7 +525,7 @@ fn lock_for_start_with(out: &Path, timeout: Duration) -> io::Result<fs::File> {
         match lock.try_lock() {
             Ok(()) => return Ok(lock),
             Err(fs::TryLockError::WouldBlock)
-                if Status::read(out).is_some() || Instant::now() >= deadline =>
+                if Instant::now() >= deadline || (served(out) && Status::read(out).is_some()) =>
             {
                 return Err(io::Error::new(
                     io::ErrorKind::ResourceBusy,
@@ -1518,6 +1519,48 @@ mod tests {
             io::ErrorKind::ResourceBusy
         );
         drop(holder);
+        fs::remove_dir_all(root).expect("remove test folder");
+    }
+
+    #[test]
+    fn startup_waits_for_a_served_check_over_a_killed_servers_status() {
+        let root = std::env::temp_dir().join(format!("golf-lock-{}", random_hex(8)));
+        let out = root.join(".golf/live");
+        fs::create_dir_all(&out).expect("create output folder");
+        let status = Status {
+            format: 1,
+            runtime_id: crate::live::client::runtime_id(),
+            generation: "a".repeat(32),
+            routes: Routes {
+                tcp: Some(1234),
+                unix: None,
+                unix_error: None,
+                queue: None,
+            },
+            url: None,
+            page_access: "unavailable".into(),
+            page_error: None,
+            worker: false,
+        };
+        write_private(
+            &out,
+            STATUS_FILE,
+            &serde_json::to_vec(&status).expect("serialize status"),
+        )
+        .expect("write a killed server's status");
+        assert!(Status::read(&out).is_some());
+        let check = lock_file(&out).expect("open startup lock");
+        check
+            .try_lock_shared()
+            .expect("hold the lock as served does");
+        assert!(!served(&out));
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            drop(check);
+        });
+        lock_for_start_with(&out, Duration::from_secs(10))
+            .expect("a served check is not a page server");
+        release.join().expect("release thread");
         fs::remove_dir_all(root).expect("remove test folder");
     }
 

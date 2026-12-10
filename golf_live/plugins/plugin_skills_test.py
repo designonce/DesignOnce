@@ -86,7 +86,10 @@ class PluginSkillsTest(unittest.TestCase):
                         )
         claude = json.loads((root / ".claude-plugin/plugin.json").read_text())
         codex = json.loads((root / ".codex-plugin/plugin.json").read_text())
-        self.assertEqual(claude["version"], codex["version"])
+        # The publisher sets the version to golf's release version; the organisation's library takes
+        # a commit-based one.
+        self.assertNotIn("version", claude)
+        self.assertNotIn("version", codex)
         self.assertEqual(claude["description"], codex["description"])
         self.assertIn("golf", claude["description"])
         self.assertEqual(codex["skills"], "./skills/")

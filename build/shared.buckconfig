@@ -22,11 +22,8 @@ workspace_versions = buck2 run --console=none -v0 oss//build/ainc/build_defs/gen
 published_docs = buck2 run --console=none -v0 oss//build/ainc/build_defs/gen_cargo:published_docs
 
 # Generated files `bargo chores` writes: `<name>_fix` writes them, and `<name>_check`, which
-# `bargo chores --check` runs, compares them and changes nothing. Golf guidance and the plugin
-# version run after formatting, because they read files the formatter writes.
+# `bargo chores --check` runs, compares them and changes nothing.
 [ainc_generators]
-design_once_plugin_fix = buck2 run --console=none -v0 oss//golf_live:plugin-version
-design_once_plugin_check = buck2 run --console=none -v0 oss//golf_live:plugin-version -- --check
 third_party_licenses_fix = buck2 run --console=none -v0 oss//tools:third_party_licenses
 third_party_licenses_check = buck2 run --console=none -v0 oss//tools:third_party_licenses -- --check
 

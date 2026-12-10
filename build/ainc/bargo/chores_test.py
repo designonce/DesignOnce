@@ -129,8 +129,8 @@ class Order(unittest.TestCase):
             {
                 "notes_fix": "true",
                 "notes_check": "true",
-                "design_once_plugin_fix": "true",
-                "design_once_plugin_check": "true",
+                "golf_guidance_fix": "true",
+                "golf_guidance_check": "true",
             }
             if section == "ainc_generators"
             else {}
@@ -142,8 +142,8 @@ class Order(unittest.TestCase):
             chores.header_tool, chores.lint.checks, chores.cells.config_section, chores.cells.oss_root = saved
         self.assertLess(names.index("generated files"), names.index("notes"))
         self.assertLess(names.index("notes"), names.index("formatting and ruff lints"))
-        # It hashes files the formatter may rewrite.
-        self.assertLess(names.index("formatting and ruff lints"), names.index("design_once_plugin"))
+        # It reads files the formatter may rewrite.
+        self.assertLess(names.index("formatting and ruff lints"), names.index("golf_guidance"))
 
 
 class ChangedFiles(unittest.TestCase):

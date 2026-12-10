@@ -188,8 +188,8 @@ def fmt(level: Level) -> StepResult:
     return StepResult(passed, "" if passed else "".join(output))
 
 
-# Generators that read files the formatter writes: the plugin version hashes the plugin's files.
-AFTER_FORMATTING = {"golf_guidance", "design_once_plugin"}
+# Generators that read files the formatter writes.
+AFTER_FORMATTING = {"golf_guidance"}
 
 
 def generators(section: dict[str, str]) -> list[Chore]:

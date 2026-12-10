@@ -419,12 +419,8 @@ the [published README](release/marketplace-README.md) for installation steps.
 `publish_marketplace.main_catalogs()` defines the default branch's catalogs. Change it and the files
 in `oss/` together; the marketplace check fails if they differ.
 
-Each change to the plugin raises its version: when the plugin's files differ from main's,
-`bargo chores` sets `plugin.json`'s version to main's plus one patch (`plugins/plugin_version.py`),
-and `bargo chores --check` in a pull request's CI fails if it was not run. Two pull requests that
-change the plugin from the same main write the same version, so they merge without a conflict; the
-second then fails its check against the new main until `bargo chores` raises it again. Without
-main's history, as in an export, nothing is checked.
+The source plugin's manifests have no version. The publisher sets each channel's to the golf release
+it installs.
 
 `bargo chores`, CI, and the marketplace publisher check the generated files with pinned Codex and
 Claude CLI versions. The check renders full, beta, and branch releases from the source plugin into a

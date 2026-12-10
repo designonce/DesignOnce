@@ -37,7 +37,6 @@ def make_oss(oss: Path) -> Path:
         json.dumps(
             {
                 "name": "design-once",
-                "version": "0.1.4",
                 "description": DESCRIPTION,
                 "skills": "./skills/",
                 "interface": {"defaultPrompt": "Make a model"},
@@ -50,9 +49,7 @@ def make_oss(oss: Path) -> Path:
     (plugin / "skills" / "design-once" / "scripts" / "wheel_cache.py").write_text("installer")
     (plugin / "README.md").write_text("plugin readme")
     (plugin / ".claude-plugin" / "plugin.json").write_text(
-        json.dumps(
-            {"name": "design-once", "version": "0.1.4", "description": DESCRIPTION, "displayName": "Design once"}
-        )
+        json.dumps({"name": "design-once", "description": DESCRIPTION, "displayName": "Design once"})
     )
     (oss / "golf_live" / "release").mkdir(parents=True)
     (oss / "golf_live" / "release" / "marketplace-README.md").write_text("readme")

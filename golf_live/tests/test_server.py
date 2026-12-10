@@ -1287,14 +1287,29 @@ class SavedInputs(InitializedProject):
 
     def test_project_functions_observe_script_timeout(self):
         self.command("build")
-        (self.root / "slow.py").write_text("import time\ndef run(model=None):\n    time.sleep(25)\n")
+        (self.root / "slow.py").write_text(
+            "import pathlib, time\n"
+            "def run(model=None):\n"
+            "    (pathlib.Path(__file__).parent / 'started').touch()\n"
+            "    time.sleep(600)\n"
+        )
         for operation in ("build", "analyse"):
             with self.subTest(operation=operation):
-                process = self.start("--timeout-script", "1", operation, "slow.py:run", "--out", "build/delay")
-                _, err = process.communicate(timeout=10)
+                started = self.root / "started"
+                started.unlink(missing_ok=True)
+                process = self.start("--timeout-script", "5", operation, "slow.py:run", "--out", f"build/{operation}")
+                _, err = process.communicate(timeout=120)
                 self.assertNotEqual(process.returncode, 0)
                 self.assertIn("timeout", err)
-        report = self.command("context")["catalog"]["reports"]["build/delay"]
+                self.assertTrue(started.exists(), "the limit stopped the command before the function ran")
+
+    def test_an_analysis_that_exits_before_publishing_leaves_a_failed_report(self):
+        self.command("build")
+        (self.root / "exits.py").write_text("import os\ndef run(model=None):\n    os._exit(3)\n")
+        process = self.start("analyse", "exits.py:run", "--out", "build/exits")
+        _, err = process.communicate(timeout=60)
+        self.assertNotEqual(process.returncode, 0, err)
+        report = self.command("context")["catalog"]["reports"]["build/exits"]
         self.assertEqual(report["status"], "failed")
         self.assertIn("stopped", report["error"])
 

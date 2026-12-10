@@ -216,27 +216,6 @@ python_test(
     base_module = "",
 )
 
-# Raises the design-once plugin's version when its files change; `bargo chores` runs it through
-# `[ainc_generators]` in build/shared.buckconfig.
-python_library(
-    name = "plugin_version_lib",
-    srcs = {"plugin_version.py": "plugins/plugin_version.py"},
-    base_module = "",
-)
-
-python_binary(
-    name = "plugin-version",
-    main_module = "plugin_version",
-    deps = [":plugin_version_lib"],
-)
-
-python_test(
-    name = "test-plugin-version",
-    srcs = {"plugin_version_test.py": "plugins/plugin_version_test.py"},
-    base_module = "",
-    deps = [":plugin_version_lib"],
-)
-
 filegroup(
     name = "plugin-skills",
     srcs = glob(["plugins/design-once/skills/**"]) + [
