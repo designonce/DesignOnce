@@ -1,6 +1,5 @@
 {
   "name": "design-once-beta",
-  "version": "0.3.3-dev.20261210043135",
   "description": "CAD modelling, STEP import, measurement, review, and live 3D views with golf.",
   "skills": "./skills/",
   "interface": {
@@ -10,5 +9,6 @@
     "privacyPolicyURL": "https://github.com/designonce/DesignOnce/blob/main/PRIVACY.md",
     "termsOfServiceURL": "https://github.com/designonce/DesignOnce/blob/main/TERMS.md",
     "displayName": "Design once (beta)"
-  }
+  },
+  "version": "0.3.3-dev.20261210051137"
 }
