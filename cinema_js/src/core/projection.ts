@@ -74,31 +74,45 @@ export function project(
   viewport: Viewport,
   point: Vec3Like,
 ): { x: number; y: number; depth: number; visible: boolean } {
+  return projector(input, viewport)(point);
+}
+
+/**
+ * `project` for one camera and viewport, with the camera's axes and extents found once: for code
+ * that projects many points.
+ */
+export function projector(
+  input: CameraState,
+  viewport: Viewport,
+): (point: Vec3Like) => { x: number; y: number; depth: number; visible: boolean } {
   const state = input as CameraState & { distance: number };
   const { right, up, direction } = basis(state);
-  const delta = point.map((v, i) => v - state.target[i]) as [number, number, number];
-  const axial = dot(delta, direction);
-  const depth = state.projection === 'perspective' ? state.distance + axial : axial;
-  const factor = state.projection === 'perspective' ? state.distance / depth : 1;
-  const horizontal = dot(delta, right) * factor;
-  const vertical = dot(delta, up) * factor;
   const extent = projectionExtents(state, viewport);
-  const x =
-    state.projection !== 'perspective' && !state.viewOffset
-      ? viewport.width / 2 + dot(delta, right) * (viewport.height / state.height)
-      : ((horizontal - extent.left) / (extent.right - extent.left)) * viewport.width;
-  const y =
-    state.projection !== 'perspective' && !state.viewOffset
-      ? viewport.height / 2 - dot(delta, up) * (viewport.height / state.height)
-      : ((extent.top - vertical) / (extent.top - extent.bottom)) * viewport.height;
-  return {
-    x,
-    y,
-    depth,
-    visible:
-      depth > 0 || state.projection !== 'perspective'
-        ? x >= 0 && y >= 0 && x <= viewport.width && y <= viewport.height
-        : false,
+  const perspective = state.projection === 'perspective';
+  const axisAligned = !perspective && !state.viewOffset;
+  const scale = viewport.height / state.height;
+  const [tx, ty, tz] = state.target;
+  return (point) => {
+    const delta: [number, number, number] = [point[0] - tx, point[1] - ty, point[2] - tz];
+    const axial = dot(delta, direction);
+    const depth = perspective ? state.distance + axial : axial;
+    const factor = perspective ? state.distance / depth : 1;
+    const x = axisAligned
+      ? viewport.width / 2 + dot(delta, right) * scale
+      : ((dot(delta, right) * factor - extent.left) / (extent.right - extent.left)) *
+        viewport.width;
+    const y = axisAligned
+      ? viewport.height / 2 - dot(delta, up) * scale
+      : ((extent.top - dot(delta, up) * factor) / (extent.top - extent.bottom)) * viewport.height;
+    return {
+      x,
+      y,
+      depth,
+      visible:
+        depth > 0 || !perspective
+          ? x >= 0 && y >= 0 && x <= viewport.width && y <= viewport.height
+          : false,
+    };
   };
 }
 

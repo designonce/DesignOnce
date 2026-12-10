@@ -268,6 +268,36 @@ export const features = {
       instances(model).forEach((i) => i.style({ computedMaterial: 'thickness' })),
   },
 
+  boxDrag: {
+    kind: 'ts-dom',
+    about:
+      'a selection box dragged from a corner across the view in 20 moves, with its face preview (stepMs: each move until drawn). ' +
+      'Under --gpu swiftshader the visible-face pass reads no ids, so no preview is drawn: use hardware or gl',
+    apply: (viewer) => {
+      const canvas = viewer.three.renderer.domElement;
+      const rect = canvas.getBoundingClientRect();
+      const at = (t) => ({
+        clientX: rect.left + rect.width * (0.1 + 0.8 * t),
+        clientY: rect.top + rect.height * (0.1 + 0.8 * t),
+      });
+      const send = (type, t, button, buttons) =>
+        canvas.dispatchEvent(
+          new PointerEvent(type, {
+            ...at(t),
+            pointerId: 1,
+            pointerType: 'mouse',
+            button,
+            buttons,
+            bubbles: true,
+          }),
+        );
+      send('pointerdown', 0, 0, 1);
+      dragged = { send };
+    },
+    steps: 20,
+    step: (_, __, i) => dragged.send('pointermove', (i + 1) / 20, -1, 1),
+  },
+
   explode: {
     kind: 'three',
     about: 'every instance moved from its place (instance offsets)',

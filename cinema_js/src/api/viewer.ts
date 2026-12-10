@@ -2256,19 +2256,17 @@ export class Viewer implements ModelHost, SectionHost {
       const state = cameraState(this.camera);
       const screen = this.screenBox(box);
       const faces = this.boxFaces(state, screen, box);
-      this.port.setBoxPreview(
-        box.add
-          ? faces.filter(
-              (face) =>
-                !this.selected.some(
-                  (item) =>
-                    item.group === this.group &&
-                    sameItem(item, { model: face.model, path: face.instance, entity: face.id }),
-                ),
-            )
-          : faces,
-        groupHex(this.group),
-      );
+      const shown = box.add
+        ? faces.filter(
+            (face) =>
+              !this.selected.some(
+                (item) =>
+                  item.group === this.group &&
+                  sameItem(item, { model: face.model, path: face.instance, entity: face.id }),
+              ),
+          )
+        : faces;
+      this.port.setBoxPreview(shown, groupHex(this.group));
       return false;
     });
   }

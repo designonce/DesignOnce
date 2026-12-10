@@ -10,7 +10,7 @@ import { Bvh, rayEnters } from '../core/bvh.ts';
 import type { CameraState } from '../core/camera.ts';
 import { look } from '../core/look.ts';
 import { moved } from '../core/move.ts';
-import { pixelRay, project } from '../core/projection.ts';
+import { pixelRay, project, projector } from '../core/projection.ts';
 import type { Shape } from '../core/shapes.ts';
 import { Vec3 } from '../core/vec3.ts';
 import type { BodyChanges, EdgeLine, FaceMesh } from '../kernel/mesh.ts';
@@ -83,7 +83,10 @@ const transform = (p: Vec, m: number[]): Vec => {
 
 export class PickScene {
   readonly bodies = new Map<string, PickBody>();
+  /** Counts the changes to the bodies and their instances, so a drawing made from them can tell it is stale. */
+  version = 0;
   updateBody(changes: BodyChanges): void {
+    this.version++;
     const key = `${changes.model}\u0000${changes.body}`;
     let body = this.bodies.get(key);
     if (!body) {
@@ -125,6 +128,7 @@ export class PickScene {
     }
   }
   setInstances(model: string, body: string, instances: PickInstance[]): void {
+    this.version++;
     const entry = this.bodies.get(`${model}\u0000${body}`);
     if (entry)
       entry.instances = instances.map((i) => ({
@@ -167,6 +171,7 @@ export class PickScene {
     return undefined;
   }
   removeBody(model: string, body: string): void {
+    this.version++;
     this.bodies.delete(`${model}\u0000${body}`);
   }
 }
@@ -743,6 +748,65 @@ function clipTriangle(points: Vec[], keep: (point: Vec) => boolean): Vec[] {
   return result;
 }
 
+type Bounds = { min: Vec; max: Vec };
+const boundsOf = new WeakMap<object, Bounds>();
+
+/** The box round a list of points, kept for the list. */
+function pointBounds(key: object, positions: ArrayLike<number>): Bounds {
+  let bounds = boundsOf.get(key);
+  if (!bounds) {
+    const min: Vec = [Infinity, Infinity, Infinity];
+    const max: Vec = [-Infinity, -Infinity, -Infinity];
+    for (let i = 0; i + 2 < positions.length; i += 3)
+      for (let k = 0; k < 3; k++) {
+        min[k] = Math.min(min[k], positions[i + k]);
+        max[k] = Math.max(max[k], positions[i + k]);
+      }
+    bounds = { min, max };
+    boundsOf.set(key, bounds);
+  }
+  return bounds;
+}
+
+/**
+ * Whether the placed `bounds` project wholly outside `box`. False when a corner is at or behind
+ * the eye, where the projection of the corners does not bound the projection of the box.
+ */
+function missesBox(
+  bounds: Bounds,
+  matrix: number[],
+  toScreen: ReturnType<typeof projector>,
+  perspective: boolean,
+  box: ScreenBox,
+): boolean {
+  if (bounds.min[0] > bounds.max[0]) return true;
+  let left = Infinity,
+    right = -Infinity,
+    top = Infinity,
+    bottom = -Infinity;
+  for (let corner = 0; corner < 8; corner++) {
+    const at = toScreen(
+      transform(
+        [
+          corner & 1 ? bounds.max[0] : bounds.min[0],
+          corner & 2 ? bounds.max[1] : bounds.min[1],
+          corner & 4 ? bounds.max[2] : bounds.min[2],
+        ],
+        matrix,
+      ),
+    );
+    if (perspective && at.depth <= 1e-6) return false;
+    left = Math.min(left, at.x);
+    right = Math.max(right, at.x);
+    top = Math.min(top, at.y);
+    bottom = Math.max(bottom, at.y);
+  }
+  return right < box.left || left > box.right || bottom < box.top || top > box.bottom;
+}
+
+/** A face with more points than a box has corners is first tested by its box. */
+const FACE_BOUNDS_POINTS = 8 * 3;
+
 /** Faces whose drawn triangles touch `box`, including faces hidden behind other geometry. */
 export function facesTouchingBox(
   scene: PickScene,
@@ -752,28 +816,46 @@ export function facesTouchingBox(
   keep: (model: string, point: Vec) => boolean = () => true,
 ): BoxFace[] {
   const found: BoxFace[] = [];
-  const size = { width: rect.width, height: rect.height };
+  const toScreen = projector(camera, { width: rect.width, height: rect.height });
+  const perspective = camera.projection === 'perspective';
   for (const body of scene.bodies.values())
     for (const instance of body.instances) {
       if (!instance.pickable || !instance.drawn) continue;
+      if (
+        missesBox(
+          pointBounds(body.positions, body.positions),
+          instance.matrix,
+          toScreen,
+          perspective,
+          box,
+        )
+      )
+        continue;
       for (const face of body.faces.values()) {
         if (instance.excludedFaces.has(face.id)) continue;
         const p = face.positions;
+        if (
+          p.length > FACE_BOUNDS_POINTS &&
+          missesBox(pointBounds(face, p), instance.matrix, toScreen, perspective, box)
+        )
+          continue;
         let touched = false;
         for (let i = 0; i < face.triangles.length && !touched; i += 3) {
           const points = [0, 1, 2].map((n) => {
             const index = face.triangles[i + n] * 3;
             return transform([p[index], p[index + 1], p[index + 2]], instance.matrix);
           });
-          const kept = clipTriangle(points, (point) => keep(body.model, point));
+          const kept = points.every((point) => keep(body.model, point))
+            ? points
+            : clipTriangle(points, (point) => keep(body.model, point));
           if (kept.length < 3) continue;
+          let projected = kept.map(toScreen);
           // Clip against the eye plane before projecting in perspective. A triangle behind
           // the eye cannot overlap the screen even if its unbounded projection does.
-          const front =
-            camera.projection === 'perspective'
-              ? clipTriangle(kept, (point) => project(camera, size, point).depth > 1e-6)
-              : kept;
-          const projected = front.map((point) => project(camera, size, point));
+          if (perspective && projected.some((at) => at.depth <= 1e-6)) {
+            const front = clipTriangle(kept, (point) => toScreen(point).depth > 1e-6);
+            projected = front.map(toScreen);
+          }
           for (let n = 1; n + 1 < projected.length; n++) {
             if (triangleOverlapsBox([projected[0], projected[n], projected[n + 1]], box)) {
               touched = true;
@@ -800,23 +882,40 @@ export function facesInBox(
   rect: Rect,
   keep: (model: string, point: Vec) => boolean = () => true,
 ): BoxFace[] {
-  const size = { width: rect.width, height: rect.height };
+  const toScreen = projector(camera, { width: rect.width, height: rect.height });
+  const perspective = camera.projection === 'perspective';
   const found: BoxFace[] = [];
   for (const body of scene.bodies.values()) {
     for (const instance of body.instances) {
       if (!instance.pickable || !instance.drawn) continue;
+      // A face whose points all project outside the box has none inside it.
+      if (
+        missesBox(
+          pointBounds(body.positions, body.positions),
+          instance.matrix,
+          toScreen,
+          perspective,
+          box,
+        )
+      )
+        continue;
       for (const face of body.faces.values()) {
         if (instance.excludedFaces.has(face.id)) continue;
         const p = face.positions;
+        if (
+          p.length > FACE_BOUNDS_POINTS &&
+          missesBox(pointBounds(face, p), instance.matrix, toScreen, perspective, box)
+        )
+          continue;
         let kept = 0;
         let inside = p.length > 0;
         for (let i = 0; inside && i < p.length; i += 3) {
           const point = transform([p[i], p[i + 1], p[i + 2]], instance.matrix);
           if (!keep(body.model, point)) continue;
           kept += 1;
-          const at = project(camera, size, point);
+          const at = toScreen(point);
           inside =
-            (camera.projection !== 'perspective' || at.depth > 0) &&
+            (!perspective || at.depth > 0) &&
             at.x >= box.left &&
             at.x <= box.right &&
             at.y >= box.top &&

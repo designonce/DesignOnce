@@ -102,6 +102,8 @@ export function createRenderPort(element: HTMLElement): RenderPort {
     (next) => themeRequest(next),
   );
   let selectionBox: HTMLDivElement | undefined;
+  /** What the box preview draws: its body version, colour and faces; null when it draws nothing. */
+  let boxPreviewKey: string | null = null;
   let dots: GroupDots | undefined;
   let badges: ReferenceBadges | undefined;
   let tool: import('../api/reference-tool.ts').ReferenceTool | undefined;
@@ -405,10 +407,17 @@ export function createRenderPort(element: HTMLElement): RenderPort {
       );
       const visible = new Set<string>();
       for (const id of ids) {
-        const draw = draws.find(
-          (d) => id > d.base && id <= d.base + d.faceCount * d.matrices.length,
-        );
-        if (!draw) continue;
+        // The draws' ids are in ascending runs: find the last draw starting below the id.
+        let low = 0,
+          high = draws.length - 1;
+        while (low < high) {
+          const mid = (low + high + 1) >> 1;
+          if (draws[mid].base < id) low = mid;
+          else high = mid - 1;
+        }
+        const draw = draws[low];
+        if (!draw || id <= draw.base || id > draw.base + draw.faceCount * draw.matrices.length)
+          continue;
         const index = id - draw.base - 1;
         const instance = Math.floor(index / draw.faceCount);
         const face = draw.faceIds[index % draw.faceCount];
@@ -436,6 +445,16 @@ export function createRenderPort(element: HTMLElement): RenderPort {
       );
     },
     setBoxPreview(faces, color) {
+      // A move that changes neither the faces, their colour nor the bodies draws the same lines.
+      const key = faces?.length
+        ? [
+            picks.version,
+            color,
+            ...faces.map((f) => `${f.model}\u0000${f.instance}\u0000${f.id}`),
+          ].join('\u0001')
+        : null;
+      if (key === boxPreviewKey) return;
+      boxPreviewKey = key;
       if (!faces?.length) {
         port.setOverlay('box-preview', null);
         return;
