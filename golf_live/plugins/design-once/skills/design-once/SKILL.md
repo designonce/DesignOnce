@@ -77,7 +77,7 @@ of a working golf. ChatGPT Chat cannot install golf: suggest Codex or ChatGPT Wo
    `golf --version` against the recorded platform build ID. Linux x86_64 requires glibc 2.34 or
    newer. Windows x64 is also supported.
 
-   If DNS, a connection failure or a host block prevents access to designonce.github.io, the branch
+   If DNS, a connection failure or a host block prevents access to the Design Once index, the branch
    installer tries the branch channel's exact GitHub release. It verifies both the launcher and the
    platform wheel. Report when this fallback runs. A reachable 404, missing version, incompatible
    wheel, bad hash or invalid metadata stops installation. Beta has no GitHub fallback; report a

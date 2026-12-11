@@ -35,10 +35,8 @@ answers in chat. See [golf-pages](../../golf-pages/SKILL.md) for page compositio
   `stage_url` is `http://127.0.0.1:PORT/`, and `full_page_url` is `http://127.0.0.1:PORT/live.html`;
   neither contains a token. Old token URLs still work. The browser reloads either page when its
   HTML, JS or CSS changes (checks once a second); the server and model worker remain running, but
-  temporary viewer state resets. `tools/golf-live` serves page sources directly. Use
-  `golf live --dev-assets FOLDER` or `GOLF_LIVE_DEV_ASSETS` for another source folder, stopping a
-  running server first. Rust or compiled viewer changes need a rebuild. Follow the session file for
-  background execution and host-specific wake. If the process stops between turns, start it again.
+  temporary viewer state resets. Follow the session file for background execution and host-specific
+  wake. If the process stops between turns, start it again.
 - If the browser cannot reach the page (including in a container or private network), tell the user,
   offer another page route and use `golf live status` to see whether commands still reach the
   process. Do not send screenshots in place of the viewer.
@@ -53,21 +51,18 @@ answers in chat. See [golf-pages](../../golf-pages/SKILL.md) for page compositio
 - One agent session has a project's page. If `golf live open` says another session has it, tell the
   user; do not take it over. `golf live message`, `close`, `reply` and `stop` work only from the
   session that has the page.
-- `golf live stop` stops the page server. Where the page server cannot see the agent's process
-  (Codex, or `CLAUDE_PID` unset), it stops after 2 hours with no command, no request and no browser
-  on the page. If the session that has the page has ended and the page server still runs, a new
-  session cannot attach: tell the user, and offer `golf live stop --force`, which stops it from any
-  session, then `golf live open`. TCP agent commands need the private `.golf/live/live-call-token`
-  file. Unix socket and file-queue commands use private folders instead. The browser has only the
-  token-free page URL. It can answer questions and submit captures. Only the agent can attach, reply
-  to events or stop the process.
+- `golf live stop` stops the page server. Where the page server cannot see the agent's process (as
+  in Codex), it stops after 2 hours with no command, no request and no browser on the page. If the
+  session that has the page has ended and the page server still runs, a new session cannot attach:
+  tell the user, and offer `golf live stop --force`, which stops it from any session, then
+  `golf live open`. Agent commands use a private token file or private folders. The browser has only
+  the token-free page URL. It can answer questions and submit captures. Only the agent can attach,
+  reply to events or stop the process.
 - If golf reports a live process from a different golf, stop that process outside golf (for example,
   stop its background job). `golf live stop --force` cannot stop it. Then start `golf live open`
   with this build.
 - The file queue needs write access to `.golf/live/live-queue/`. Read-only access cannot send
   commands or wake the agent.
-- `XDG_RUNTIME_DIR` or `HOME/.cache` supplies a private socket folder when the project's path is too
-  long for a Unix socket. Without one, commands can use TCP or the file queue instead.
 
 ## 2. Work in threads
 
@@ -141,31 +136,22 @@ discussing.
 
 When the next step depends on the user, ask one question in the main chat. Show the same question on
 the live root with `golf live message`. Set `ask_in_chat` and frame the relevant geometry. Use face
-IDs from the saved model. This example reads the JSON replies from the build and feature commands.
-Replace `plate` with the name of the inspected part.
+IDs from the saved model. This note asks about a hole in the part `plate`. Copy `artifact` and
+`fingerprint` from the `golf build` result, and the hole's `id` from `golf features plate`. Write
+the note to `note.json`, then run `golf live message note.json`.
 
-```sh
-golf build > build-result.json
-golf features plate > features.json
-python - <<'PYTHON'
-import json
-from pathlib import Path
-
-build = json.loads(Path("build-result.json").read_text())
-features = json.loads(Path("features.json").read_text())
-hole = {
-    "artifact": build["artifact"],
-    "fingerprint": build["fingerprint"],
-    "show_features": [{"part": "plate", "id": features["holes"][0]["id"]}],
+```json
+{
+  "message": "Should I widen [this hole](geometry:hole)?",
+  "ask_in_chat": true,
+  "links": {
+    "hole": {
+      "artifact": "<artifact from golf build>",
+      "fingerprint": "<fingerprint from golf build>",
+      "show_features": [{ "part": "plate", "id": "<hole id from golf features plate>" }]
+    }
+  }
 }
-note = {
-    "message": "Should I widen [this hole](geometry:hole)?",
-    "ask_in_chat": True,
-    "links": {"hole": hole},
-}
-Path("note.json").write_text(json.dumps(note))
-PYTHON
-golf live message note.json
 ```
 
 The link shows the selected hole. On a hosted Site, only the main chat delivers their reply. When

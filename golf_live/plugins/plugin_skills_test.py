@@ -130,7 +130,7 @@ class PluginSkillsTest(unittest.TestCase):
         self.assertIn("from PyPI for beta", guidance)
         self.assertIn("Beta has no GitHub fallback", guidance)
         self.assertIn("DNS, a connection failure or a host block", guidance)
-        self.assertIn("designonce.github.io", guidance)
+        self.assertIn("prevents access to the Design Once index", guidance)
         self.assertIn("Report when this fallback runs", guidance)
         self.assertIn(
             "A reachable 404, missing version, incompatible wheel, bad hash or invalid metadata stops installation",
