@@ -6,9 +6,9 @@
 
 import * as THREE from 'three';
 import { listenToCanvas } from '../api/canvas-input.ts';
-import type { PortInput, RenderPort } from '../api/port.ts';
+import type { CurveStyle, InputHandler, RenderPort } from '../api/port.ts';
 import type { CameraState } from '../core/camera.ts';
-import type { SchemeName } from '../core/options.ts';
+import { look } from '../core/look.ts';
 import { overlayLabels } from '../core/overlay-labels.ts';
 import { OverlayControls } from '../ui/controls.ts';
 import { ControlsHint } from '../ui/controls-hint.ts';
@@ -33,33 +33,24 @@ import {
 } from './pick.ts';
 import { pickReference, type ReferenceGizmo, ReferenceGizmos } from './reference-gizmos.ts';
 import { Scene } from './scene.ts';
+import { TransformInput } from './transform-input.ts';
 import { ViewCube } from './view-cube.ts';
-
-/** Keep camera motion and clicks from gizmos and section handles, but end a recorded press. */
-export function forwardsCanvasInput(
-  type: PortInput['type'],
-  sectionBusy: boolean,
-  referenceBusy: boolean,
-): boolean {
-  if (type === 'pointerup' || type === 'pointercancel') return true;
-  return !(
-    ['pointerdown', 'pointermove', 'click'].includes(type) &&
-    (sectionBusy || referenceBusy)
-  );
-}
 
 /** A drawing layer in an element. */
 export function createRenderPort(element: HTMLElement): RenderPort {
   const holder = document.createElement('div');
   holder.style.cssText = 'position:relative;width:100%;height:100%;overflow:hidden';
   const canvas = document.createElement('canvas');
-  canvas.style.cssText = 'display:block;width:100%;height:100%;touch-action:none;outline:none';
+  canvas.style.cssText = 'display:block;width:100%;height:100%;outline:none';
   canvas.tabIndex = 0;
   holder.append(canvas);
   element.append(holder);
   const scene = new Scene(canvas);
   const picks = new PickScene();
   const faceIds = new FaceIdPass(scene.renderer);
+  scene.beforeDraw.push(() => {
+    if (scene.isAnimating) faceIds.invalidate();
+  });
   // The hits a section has cut away are not hits, nor those on a model a slice-only section hides.
   const kept = <T extends { model: string; point: readonly number[] }>(hits: T[]): T[] =>
     hits.filter(
@@ -74,12 +65,20 @@ export function createRenderPort(element: HTMLElement): RenderPort {
   const labels = overlayLabels(holder);
   const ruler = new Ruler(holder);
   const rings = new OrbitRings(() => scene.redraw());
+  const transforms = new TransformInput();
+  scene.sections.handles?.setInput(transforms);
   const references = new ReferenceGizmos(
     () => scene.camera,
     canvas,
     () => scene.redraw(),
   );
+  transforms.add(
+    { id: 'reference-gizmo', kind: 'reference-gizmo', index: 0 },
+    references.handleControl(),
+  );
   let referenceCandidates: readonly ReferenceGizmo[] = [];
+  let activeGizmo: Pick<ReferenceGizmo, 'name' | 'kind'> | undefined;
+  let handleCancelled: () => void = () => {};
   scene.overlays.push(() => references.draw(scene.renderer));
   // The rings first, so the view cube draws over them.
   scene.overlays.unshift(() => rings.draw(scene.renderer, scene.camera, scene.size.height));
@@ -90,9 +89,9 @@ export function createRenderPort(element: HTMLElement): RenderPort {
     canvas,
     (x, y) =>
       scene.cameraState
-        ? kept(pickAt(picks, scene.cameraState, x, y, port.rect())).find(
-            (hit) => hit.kind === 'face' && picks.isDrawn(hit.model, hit.instance),
-          )
+        ? port
+            .pickAt(scene.cameraState, x, y)
+            .find((hit) => hit.kind === 'face' && picks.isDrawn(hit.model, hit.instance))
         : undefined,
     (shapes, selected) =>
       port.setOverlay(
@@ -113,44 +112,131 @@ export function createRenderPort(element: HTMLElement): RenderPort {
     referenceBusyChange();
   };
   const hint = new ControlsHint(holder);
-  let scheme: SchemeName = 'select';
+  let effectiveBindings: readonly import('../core/binding-types.ts').InputBinding[] | null = null;
+  let controlsEnabled = true;
+  let sectionHandle = false;
+  let referenceHandle = false;
+  const updateTouchAction = () => {
+    canvas.style.touchAction =
+      controlsEnabled ||
+      selectOnClick ||
+      controls.measuring ||
+      tool?.on ||
+      sectionHandle ||
+      referenceHandle
+        ? 'none'
+        : 'auto';
+  };
   let stopDotReferences: (() => void) | undefined;
-  controls.reference.addEventListener('click', () => {
-    if (tool && !tool.on) controls.setActive(false);
-    if (tool) tool.on = !tool.on;
-    controls.reference.setAttribute('aria-pressed', String(tool?.on ?? false));
-    hint.update(scheme, tool?.on ?? false, selectOnClick, controls.measuring);
-    scene.redraw();
-  });
+  let toolRequest: (tool: 'measure' | 'reference', on: boolean) => void = () => {};
+  controls.reference.addEventListener('click', () =>
+    toolRequest('reference', !(tool?.on ?? false)),
+  );
+  controls.onMeasureRequest = (on) => toolRequest('measure', on);
   let selectOnClick = true;
   let measureActiveHandler: (on: boolean) => void = () => {};
   controls.onActiveChange = (on) => {
-    if (on && tool?.on) tool.on = false;
     badges?.element.toggleAttribute('hidden', on);
     controls.reference.setAttribute('aria-pressed', String(tool?.on ?? false));
-    hint.update(scheme, tool?.on ?? false, selectOnClick, on);
+    hint.update(
+      tool?.on ?? false,
+      selectOnClick,
+      on,
+      controlsEnabled,
+      undefined,
+      effectiveBindings,
+    );
+    updateTouchAction();
     measureActiveHandler(on);
     scene.redraw();
   };
-  hint.update(scheme, false);
+  hint.update(false, selectOnClick, false, controlsEnabled, undefined, effectiveBindings);
   let measuring = true;
   let theme: 'light' | 'dark' = 'light';
   let themeRequest: (theme: 'light' | 'dark') => void = () => {};
-  let handler: (input: PortInput) => void = () => {};
-  // A press on a section handle or reference gizmo drags it, not the camera.
+  let handler: InputHandler = () => ({ consumed: false });
   const input = listenToCanvas(holder, canvas, (event) => {
-    if (event.type === 'pointermove' || event.type === 'pointerleave') references.onBusyChange();
-    if (!forwardsCanvasInput(event.type, !!scene.sections.handles?.busy(), references.busy()))
-      return;
-    handler(event);
+    if (event.type === 'pointerleave') {
+      references.clearHover();
+      scene.sections.handles?.clearHover();
+    }
+    return handler(event);
   });
+
+  const temporaryEdges = (
+    name: string,
+    faces: readonly { model: string; instance: string; id: string }[],
+    styles: readonly CurveStyle[],
+  ) => {
+    const rows: Array<{
+      model: string;
+      body: string;
+      instance: number;
+      group: { ids: string[]; color: string; width: number; shape: 'tube'; radius: number };
+    }> = [];
+    faces.forEach((face, index) => {
+      const style = styles[index];
+      if (style?.shape !== 'tube' || !style.radius) return;
+      for (const [key, body] of picks.bodies) {
+        if (body.model !== face.model) continue;
+        const instance = body.instances.findIndex((i) => i.path === face.instance);
+        if (instance < 0) continue;
+        const ids = body.faces.get(face.id)?.edges?.filter((id) => body.edges.has(id)) ?? [];
+        if (ids.length)
+          rows.push({
+            model: face.model,
+            body: key.slice(key.indexOf('\u0000') + 1),
+            instance,
+            group: {
+              ids,
+              color: style.color,
+              width: style.width,
+              shape: 'tube',
+              radius: style.radius,
+            },
+          });
+      }
+    });
+    scene.setTemporaryEdges(name, rows);
+  };
+
+  const temporaryContours = (
+    name: string,
+    faces: readonly { model: string; instance: string; id: string }[],
+    color: string,
+  ) => {
+    const rows: Array<{
+      model: string;
+      body: string;
+      instance: number;
+      face: string;
+      style: CurveStyle;
+    }> = [];
+    faces.forEach((face) => {
+      for (const [key, body] of picks.bodies) {
+        if (body.model !== face.model || !body.faces.has(face.id)) continue;
+        const instance = body.instances.findIndex((item) => item.path === face.instance);
+        if (instance < 0) continue;
+        rows.push({
+          model: face.model,
+          body: key.slice(key.indexOf('\u0000') + 1),
+          instance,
+          face: face.id,
+          style: { color, width: look.highlightWidth, shape: 'line' },
+        });
+      }
+    });
+    scene.setTemporaryContours(name, rows);
+  };
 
   const port: RenderPort = {
     applyChanges(changes) {
+      faceIds.invalidate();
       scene.applyChanges(changes);
       picks.updateBody(changes);
     },
     setStyles(model, body, instances) {
+      faceIds.invalidate();
       scene.setInstances(
         model,
         body,
@@ -171,39 +257,60 @@ export function createRenderPort(element: HTMLElement): RenderPort {
             .map(({ id }) => id),
         })),
       );
+      // Keep contour styles keyed to their host faces and tube styles on real CAD edge groups.
       scene.styleInstances(model, body, instances);
     },
     removeBody(model, body) {
+      faceIds.invalidate();
       scene.removeBody(model, body);
       picks.removeBody(model, body);
     },
     setViewerControls(options) {
       ruler.set(options.ruler, options.rulerUnit);
       scene.setGrid(options.grid, options.upAxis);
-      scheme = options.scheme ?? 'select';
+      effectiveBindings = options.bindings ?? null;
       selectOnClick = options.selectOnClick;
-      hint.update(scheme, tool?.on ?? false, selectOnClick, controls.measuring);
+      controlsEnabled = options.controls;
+      updateTouchAction();
+      hint.update(
+        tool?.on ?? false,
+        selectOnClick,
+        controls.measuring,
+        controlsEnabled,
+        undefined,
+        effectiveBindings,
+      );
     },
     setReferenceUi(state) {
       stopDotReferences?.();
       dots?.dispose();
       badges?.dispose();
       tool = state.tool;
+      updateTouchAction();
+      const store = state.references;
       dots = new GroupDots(
         holder,
         state.group,
         state.choose,
-        () => state.hasSelection() || state.references.list().length > 0,
+        () => state.hasSelection() || store.list().length > 0,
       );
-      badges = new ReferenceBadges(holder, state.references);
+      badges = new ReferenceBadges(holder, store);
       badges.element.toggleAttribute('hidden', controls.measuring);
-      stopDotReferences = state.references.onChange(() => dots?.update());
+      stopDotReferences = store.onChange(() => dots?.update());
       port.refreshReferenceUi?.();
     },
     refreshReferenceUi() {
       dots?.update();
+      updateTouchAction();
       controls.reference.setAttribute('aria-pressed', String(tool?.on ?? false));
-      hint.update(scheme, tool?.on ?? false, selectOnClick, controls.measuring);
+      hint.update(
+        tool?.on ?? false,
+        selectOnClick,
+        controls.measuring,
+        controlsEnabled,
+        undefined,
+        effectiveBindings,
+      );
     },
     addHint(options) {
       return hint.add(options);
@@ -212,6 +319,7 @@ export function createRenderPort(element: HTMLElement): RenderPort {
       scene.showHiddenEdges = on;
     },
     setCamera(state: CameraState) {
+      faceIds.invalidate();
       scene.setCamera(state);
       labels.setCamera(state);
       // A single mm-per-pixel ruler is not valid across different perspective depths.
@@ -274,6 +382,9 @@ export function createRenderPort(element: HTMLElement): RenderPort {
       scene.redraw();
     },
     setSection(plane) {
+      faceIds.invalidate();
+      sectionHandle = false;
+      updateTouchAction();
       scene.setSections(
         plane
           ? [{ plane, models: null, cap: null, keepEdges: false, show: false, outline: null }]
@@ -281,20 +392,40 @@ export function createRenderPort(element: HTMLElement): RenderPort {
       );
     },
     setSections(list) {
+      faceIds.invalidate();
+      sectionHandle = list.some((section) => section.handle);
+      updateTouchAction();
       scene.setSections(list);
     },
     onContext(handler) {
-      scene.onContext = handler;
+      scene.onContext = (lost) => {
+        faceIds.invalidate();
+        handler(lost);
+      };
     },
     onSectionMove(move) {
-      if (scene.sections.handles) scene.sections.handles.onMove = move;
+      if (scene.sections.handles)
+        scene.sections.handles.onMove = (index, plane) => {
+          faceIds.invalidate();
+          move(index, plane);
+        };
     },
     referenceGizmoBusy: () => references.busy(),
     onReferenceGizmoBusyChange(callback) {
       referenceBusyChange = callback;
     },
     setReferenceGizmos(gizmos) {
+      const next = gizmos[0];
+      if (
+        transforms.activeClaim?.kind === 'reference-gizmo' &&
+        (activeGizmo?.name !== next?.name || activeGizmo?.kind !== next?.kind) &&
+        transforms.cancel()
+      )
+        handleCancelled();
       references.set(gizmos);
+      referenceHandle = gizmos.length > 0;
+      updateTouchAction();
+      activeGizmo = next && { name: next.name, kind: next.kind };
     },
     setReferenceCandidates(gizmos) {
       referenceCandidates = gizmos;
@@ -319,6 +450,18 @@ export function createRenderPort(element: HTMLElement): RenderPort {
     },
     onMeasureActive(handler) {
       measureActiveHandler = handler;
+    },
+    onToolRequest(handler) {
+      toolRequest = handler;
+    },
+    measureAt(at) {
+      controls.measureAt(at);
+    },
+    cancelMeasure() {
+      return controls.cancelMeasure();
+    },
+    clearMeasure() {
+      controls.clearMeasure();
     },
     isMeasureActive() {
       return controls.measuring;
@@ -355,7 +498,35 @@ export function createRenderPort(element: HTMLElement): RenderPort {
       const r = canvas.getBoundingClientRect();
       return { left: r.left, top: r.top, width: r.width, height: r.height };
     },
-    pickAt: (state, x, y) => kept(pickAt(picks, state, x, y, port.rect())),
+    pickAt: (state, x, y) => {
+      const hits = kept(pickAt(picks, state, x, y, port.rect()));
+      if (hits.some((hit) => hit.kind === 'face')) return hits;
+      // The scene checks the visible line against all drawn surfaces, including unpickable ones.
+      const contour = scene.contourHit(x, y, port.rect());
+      if (!contour) return hits;
+      const instance = picks.bodies.get(`${contour.model}\u0000${contour.body}`)?.instances[
+        contour.instance
+      ];
+      if (!instance?.pickable || !instance.drawn) return hits;
+      const depth =
+        state.projection === 'perspective'
+          ? Math.hypot(...contour.point.map((v, i) => v - scene.camera.position.getComponent(i)))
+          : contour.point.reduce(
+              (sum, v, i) => sum + (v - state.target[i]) * state.direction[i],
+              0,
+            );
+      return [
+        {
+          model: contour.model,
+          instance: instance.path,
+          kind: 'face',
+          id: contour.face,
+          point: contour.point,
+          depth,
+        },
+        ...hits,
+      ];
+    },
     pickSurface: (state, x, y) => {
       return pickSurface(
         picks,
@@ -426,7 +597,17 @@ export function createRenderPort(element: HTMLElement): RenderPort {
       }
       return faces.filter((f) => visible.has(`${f.model}\u0000${f.instance}\u0000${f.id}`));
     },
-    setHover(face, color) {
+    setHover(face, color, style) {
+      temporaryContours(
+        'hover',
+        face ? [{ model: face.model, instance: face.path, id: face.faceId }] : [],
+        color,
+      );
+      temporaryEdges(
+        'hover',
+        face ? [{ model: face.model, instance: face.path, id: face.faceId }] : [],
+        style ? [style] : [],
+      );
       port.setOverlay(
         'hover',
         face
@@ -435,41 +616,53 @@ export function createRenderPort(element: HTMLElement): RenderPort {
                 ...shape,
                 style: { ...shape.style, opacity: 0.5, depth: 'offset' as const },
               })),
-              ...faceEdgeLines(
-                picks,
-                [{ model: face.model, instance: face.path, id: face.faceId }],
-                color,
-              ).map((shape) => ({ ...shape, style: { ...shape.style, onTop: true } })),
+              ...(style?.shape === 'tube'
+                ? []
+                : faceEdgeLines(
+                    picks,
+                    [{ model: face.model, instance: face.path, id: face.faceId }],
+                    color,
+                  ).map((shape) => ({ ...shape, style: { ...shape.style, onTop: true } }))),
             ]
           : null,
       );
     },
-    setBoxPreview(faces, color) {
-      // A move that changes neither the faces, their colour nor the bodies draws the same lines.
+    setBoxPreview(faces, color, styles = []) {
+      // A move that changes neither the faces, their colour, their curve styles nor the bodies
+      // draws the same lines and tubes.
       const key = faces?.length
         ? [
             picks.version,
             color,
+            JSON.stringify(styles),
             ...faces.map((f) => `${f.model}\u0000${f.instance}\u0000${f.id}`),
           ].join('\u0001')
         : null;
       if (key === boxPreviewKey) return;
       boxPreviewKey = key;
+      temporaryContours('box', faces ?? [], color);
+      temporaryEdges('box', faces ?? [], styles);
       if (!faces?.length) {
         port.setOverlay('box-preview', null);
         return;
       }
-      const shapes = faceEdgeLines(picks, faces, color);
+      const shapes = faceEdgeLines(
+        picks,
+        faces.filter((_, i) => styles[i]?.shape !== 'tube'),
+        color,
+      );
       port.setOverlay('box-preview', shapes.length ? shapes : null);
     },
     setSelectionBox(box) {
       hint.setBoxDrag(box !== null);
       if (!box) {
+        faceIds.end();
         selectionBox?.remove();
         selectionBox = undefined;
         return;
       }
       if (!selectionBox) {
+        faceIds.begin();
         selectionBox = document.createElement('div');
         selectionBox.className = 'golf-selection-box';
         selectionBox.style.cssText =
@@ -488,6 +681,24 @@ export function createRenderPort(element: HTMLElement): RenderPort {
     three: () => ({ THREE, scene: scene.three, camera: scene.camera, renderer: scene.renderer }),
     onInput(next) {
       handler = next;
+    },
+    probeHandle(at) {
+      return transforms.probe(at);
+    },
+    beginHandle(claim, event) {
+      transforms.begin(claim, event);
+    },
+    updateHandle(event) {
+      transforms.update(event);
+    },
+    endHandle(event, cancel) {
+      transforms.end(event, cancel);
+    },
+    cancelHandle() {
+      return transforms.cancel();
+    },
+    onHandleCancelled(callback) {
+      handleCancelled = callback;
     },
     animate(step) {
       const frame = (now: number) => {
@@ -509,6 +720,7 @@ export function createRenderPort(element: HTMLElement): RenderPort {
       host?.dispose();
       input.detach();
       rings.dispose();
+      transforms.dispose();
       references.dispose();
       labels.dispose();
       for (const name of [...namedOverlays.keys()]) port.setOverlay(name, null);

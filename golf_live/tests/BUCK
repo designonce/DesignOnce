@@ -1,6 +1,7 @@
 # Copyright (C) 2026 Admix Pty. Ltd.
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
+load("@oss//build/ainc/build_defs:local_gpu_test.bzl", "local_gpu_test")
 load("@oss//build/ainc/build_defs:rust_library.bzl", "rust_binary")
 
 rust_binary(
@@ -300,6 +301,30 @@ python_test(
         "GOLF_WHEEL_PYPI": "$(location :pypi-wheels)",
         "GOLF_WHEEL_UV": "$(location :uv-linux)/uv",
     },
+)
+
+# A browser opens the real stage, selects a face and places a point. CI excludes cinema_local.
+python_test(
+    name = "live-stage-selection-runner",
+    srcs = ["test_live_stage_selection.py"],
+    base_module = "",
+    labels = ["cinema_local"],
+    env = {
+        "GOLF_DIST": "$(location :release-dist)",
+        "GOLF_WHEEL_PYPI": "$(location :pypi-wheels)",
+        "GOLF_WHEEL_UV": "$(location :uv-linux)/uv",
+        "GOLF_TEST_NODE": read_root_config("cinema", "node", ""),
+        "GOLF_TEST_PLAYWRIGHT_MODULE": read_root_config("cinema", "playwright_module", ""),
+        "GOLF_TEST_CHROMIUM_BROWSERS": read_root_config("cinema", "playwright_browsers", ""),
+        "GOLF_TEST_STAGE_SCENARIO": "$(location :live-stage-selection-scenario)",
+    },
+)
+
+export_file(name = "live-stage-selection-scenario", src = "live_stage_selection.mjs")
+
+local_gpu_test(
+    name = "test-live-stage-selection",
+    test = ":live-stage-selection-runner",
 )
 
 # golf live open runs commands on the worker it holds, with the distribution's build id.

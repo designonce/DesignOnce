@@ -92,6 +92,14 @@ export type DisplayRecord = {
   frame_box: [number, number, number, number, number, number] | null;
 };
 
+export type FaceIdentity = Readonly<{
+  path: string;
+  face: string;
+  leaf: string;
+  part: string;
+  body: string;
+}>;
+
 export type TransferModel = {
   source: OwnedModel;
   display?: DisplayRecord | null;
@@ -593,6 +601,30 @@ function bounds(faces: FaceMesh[], other: Float32Array[] = []): { min: number[];
     }
   }
   return min[0] <= max[0] ? { min, max } : { min: [0, 0, 0], max: [0, 0, 0] };
+}
+
+/** Resolve a face against its occurrence, part definition and owning body. */
+export function faceIdentity(file: TransferModel, path: string, face: string): FaceIdentity | null {
+  const index = /^\/(0|[1-9]\d*)$/.exec(path);
+  const use = index && instances(file)[Number(index[1])];
+  if (!use?.leaf) return null;
+  const leaf = file.source.tree.leaves.find((row) => row.key === use.leaf);
+  const part = file.source.parts.find(
+    (row) => JSON.stringify([row.ownership.part.index, row.ownership.part.version]) === leaf?.part,
+  );
+  if (
+    !part ||
+    !leaf ||
+    !file.bodies[use.body]?.faces?.some((row) => idText('Face', row.id) === face)
+  )
+    return null;
+  return {
+    path,
+    face,
+    leaf: use.leaf,
+    part: JSON.stringify([part.ownership.part.index, part.ownership.part.version]),
+    body: leaf.body,
+  };
 }
 
 /** The scene's events for a model file: its tree, and each instance's whole body. */

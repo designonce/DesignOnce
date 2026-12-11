@@ -8,7 +8,10 @@ import {
   asTransform,
   type Colour,
   type DisplayRecord,
+  type FaceIdentity,
+  faceIdentity,
   type Id,
+  instances,
   type Reference,
   row,
   type TransferBody,
@@ -652,6 +655,69 @@ function occurrenceHistory(before: Assembly, after: Leaf[], steps: unknown) {
     return bad('missing leaf retirement or creation');
   return history;
 }
+/* A proof exists only across an applied change, never across a full reload or a kernel event. */
+export function faceSuccessors(
+  before: TransferModel,
+  after: TransferModel,
+  change: TransferChange,
+): (old: FaceIdentity) => FaceIdentity | null {
+  const previous = instances(before);
+  const current = instances(after);
+  return (old) => {
+    const source = faceIdentity(before, old.path, old.face);
+    if (!source || JSON.stringify(source) !== JSON.stringify(old)) return null;
+    if (change.occurrences?.authoring != null) return null;
+    if (
+      change.occurrences &&
+      row(change.occurrences.leaves, 'occurrence edits').some((edit) => {
+        const [from, to] = row(edit, 'occurrence edit', 2);
+        return [from, to].some(
+          (leaf) => leaf != null && JSON.stringify(row(leaf, 'leaf')[0]) === old.leaf,
+        );
+      })
+    )
+      return null;
+    const prior = previous[Number(old.path.slice(1))];
+    const index = current.findIndex((use) => use.leaf === old.leaf);
+    if (!prior || index < 0) return null;
+    const next = faceIdentity(after, `/${index}`, old.face);
+    if (!next || next.leaf !== old.leaf || next.body !== old.body) return null;
+    const edits = change.bodies.filter((edit) =>
+      [edit.versions[0], edit.versions[2]].some((version) => fileKey(version) === old.part),
+    );
+    if (!edits.length) return next.part === old.part ? next : null;
+    if (edits.length !== 1 || fileKey(edits[0].versions[1]) !== next.part) return null;
+    const requested = fileKey(edits[0].versions[0]);
+    const from = before.source.parts.some((part) => key(part.ownership.part) === requested)
+      ? requested
+      : fileKey(edits[0].versions[2]);
+    if (old.part !== from) return null;
+    // Each successor step must keep the same body. A later reuse of its ID is not continuity.
+    for (const step of row(edits[0].versions[3], 'body successor steps')) {
+      const [adds, pairs] = row(step, 'body successor step', 2);
+      if (row(adds, 'created bodies').some((body) => ownerId(body) === old.body)) return null;
+      const rule = row(pairs, 'body successors').find(
+        (pair) => ownerId(row(pair, 'body successor', 2)[0]) === old.body,
+      );
+      if (
+        !rule ||
+        JSON.stringify(row(row(rule, 'body successor', 2)[1], 'targets').map(ownerId)) !==
+          JSON.stringify([old.body])
+      )
+        return null;
+    }
+    const id = /^Face\((\d+)v(\d+)\)$/.exec(old.face);
+    if (!id) return null;
+    const sameFace = (face: Id) => face.index === Number(id[1]) && face.version === Number(id[2]);
+    if (
+      edits[0].removed.faces?.some(sameFace) ||
+      edits[0].added.faces?.some((face) => sameFace(face.id))
+    )
+      return null;
+    return next;
+  };
+}
+
 export function replayOwned(model: TransferModel, change: TransferChange): TransferModel {
   const source = model.source;
   let parts = [...source.parts];

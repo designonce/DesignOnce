@@ -74,6 +74,11 @@ export class BodyBuffers {
     return out;
   }
 
+  /** The current mesh of one face, without freed index ranges. */
+  faceMesh(id: string): FaceMesh | undefined {
+    return this.slots.get(id)?.face;
+  }
+
   /** Writes a change into the buffers. */
   apply(changes: BodyChanges): ApplyResult {
     if (changes.whole || !this.geometry.index) {

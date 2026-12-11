@@ -39,14 +39,38 @@ function click(renderer: FakeRenderer) {
   renderer.send({ type: 'click', x: 200, y: 150, clientX: 200, clientY: 150 });
 }
 
+test('select replaces all groups by default and add targets a group without changing active group', async () => {
+  const { viewer } = make();
+  await viewer.show(golf.Part.cuboid(10, 10, 10), 'a');
+  const a = viewer.shown.find('a') as Instance;
+  viewer.select(a.faces(a.faceIds[0]));
+  viewer.select(a.faces(a.faceIds[1]), { group: 'green', add: true });
+  assert.equal(viewer.selectionGroup, 'orange');
+  assert.deepEqual(
+    viewer.selectionGroups.map((g) => g.selection.length),
+    [1, 1, 0],
+  );
+  viewer.select(a.faces(a.faceIds[2]));
+  assert.deepEqual(
+    viewer.selectionGroups.map((g) => g.selection.length),
+    [1, 0, 0],
+  );
+  viewer.select([], { add: true });
+  assert.deepEqual(
+    viewer.selectionGroups.map((g) => g.selection.length),
+    [0, 0, 0],
+  );
+  viewer.dispose();
+});
+
 test('click selects into the current group', async () => {
   const { viewer, renderer, last } = make();
   await viewer.show(golf.Part.cuboid(10, 10, 10), 'a');
   const a = viewer.shown.find('a') as Instance;
-  viewer.group = 'green';
+  viewer.selectionGroup = 'green';
   click(renderer);
   const face = viewer.selection[0];
-  assert.equal(viewer.groupOf(face), 'green');
+  assert.equal(viewer.selectionGroupOf(face), 'green');
   await Promise.resolve();
   assert.equal(
     last(a.path)?.faces.find((f) => f.id === (face as { ids: string[] }).ids[0])?.style.color,
@@ -61,11 +85,11 @@ test('groupOf prefers the current group across every face in a selection', async
   const a = viewer.shown.find('a') as Instance;
   const [first, second] = a.faceIds;
   viewer.select(a.faces(first));
-  viewer.group = 'green';
-  viewer.select(a.faces(second));
-  assert.equal(viewer.groupOf(a.faces([first, second])), 'green');
-  viewer.group = 'blue';
-  assert.equal(viewer.groupOf(a.faces([first, second])), 'orange');
+  viewer.selectionGroup = 'green';
+  viewer.select(a.faces(second), { add: true });
+  assert.equal(viewer.selectionGroupOf(a.faces([first, second])), 'green');
+  viewer.selectionGroup = 'blue';
+  assert.equal(viewer.selectionGroupOf(a.faces([first, second])), 'orange');
   viewer.dispose();
 });
 
@@ -76,22 +100,25 @@ test('removing a model clears only its selection and notifies listeners', async 
   const a = viewer.shown.find('a') as Instance;
   const b = viewer.models.find((model) => model.name === 'other')?.find('b') as Instance;
   viewer.select(a.faces(a.faceIds[0]));
-  viewer.group = 'green';
-  viewer.select(b.faces(b.faceIds[0]));
+  viewer.selectionGroup = 'green';
+  viewer.select(b.faces(b.faceIds[0]), { add: true });
   const changes: unknown[] = [];
   viewer.on('selectionchange', (event) => changes.push(event));
   await viewer.removeModel('shown');
   assert.equal(changes.length, 1);
   assert.deepEqual(
-    viewer.groups.map((group) => group.colour),
+    viewer.selectionGroups.filter((g) => g.selection.length).map((group) => group.colour),
     ['green'],
   );
   assert.equal(viewer.selection.length, 1);
-  assert.equal(viewer.groupOf(b.faces(b.faceIds[0])), 'green');
+  assert.equal(viewer.selectionGroupOf(b.faces(b.faceIds[0])), 'green');
   await viewer.removeModel('other');
   assert.equal(changes.length, 2);
   assert.deepEqual(viewer.selection, []);
-  assert.deepEqual(viewer.groups, []);
+  assert.deepEqual(
+    viewer.selectionGroups.map((g) => g.selection.length),
+    [0, 0, 0],
+  );
   await viewer.show(golf.Part.cuboid(10, 10, 10), 'a');
   assert.deepEqual(viewer.selection, [], 'reusing the name does not restore stale selections');
   viewer.dispose();
@@ -102,11 +129,11 @@ test('plain click replaces only the current group', async () => {
   await viewer.show(golf.Part.cuboid(10, 10, 10), 'a');
   const a = viewer.shown.find('a') as Instance;
   viewer.select(a.faces(a.faceIds[0]));
-  viewer.group = 'green';
+  viewer.selectionGroup = 'green';
   click(renderer);
-  assert.equal(viewer.groupOf(a.faces(a.faceIds[0])), 'orange');
-  assert.equal(viewer.groups.length, 2);
-  assert.equal(viewer.groups.find((g) => g.colour === 'green')?.selection.length, 1);
+  assert.equal(viewer.selectionGroupOf(a.faces(a.faceIds[0])), 'orange');
+  assert.equal(viewer.selectionGroups.length, 3);
+  assert.equal(viewer.selectionGroups.find((g) => g.colour === 'green')?.selection.length, 1);
   viewer.dispose();
 });
 
@@ -116,55 +143,63 @@ test('groups return models and instances selected by page code', async () => {
   const model = viewer.shown;
   const node = model.find('a') as Instance;
   viewer.select(model);
-  viewer.group = 'green';
-  viewer.select(node);
-  assert.ok(viewer.groups[0].selection[0] instanceof Model);
-  assert.equal((viewer.groups[0].selection[0] as Model).name, model.name);
-  assert.ok(viewer.groups[1].selection[0] instanceof Instance);
-  assert.equal((viewer.groups[1].selection[0] as Instance).path, node.path);
+  viewer.selectionGroup = 'green';
+  viewer.select(node, { add: true });
+  assert.ok(viewer.selectionGroups[0].selection[0] instanceof Model);
+  assert.equal((viewer.selectionGroups[0].selection[0] as Model).name, model.name);
+  assert.ok(viewer.selectionGroups[1].selection[0] instanceof Instance);
+  assert.equal((viewer.selectionGroups[1].selection[0] as Instance).path, node.path);
   viewer.dispose();
 });
 
-test('empty select clears all groups but nonempty select replaces only the current group', async () => {
+test('empty select clears all groups but nonempty select replaces every group', async () => {
   const { viewer } = make();
   await viewer.show(golf.Part.cuboid(10, 10, 10), 'a');
   const a = viewer.shown.find('a') as Instance;
   viewer.select(a.faces(a.faceIds[0]));
-  viewer.group = 'green';
-  viewer.select(a.faces(a.faceIds[1]));
+  viewer.selectionGroup = 'green';
+  viewer.select(a.faces(a.faceIds[1]), { add: true });
   viewer.select(a.faces(a.faceIds[2]));
   assert.deepEqual(
-    viewer.groups.map((g) => [g.colour, (g.selection[0] as { ids: string[] }).ids]),
-    [
-      ['orange', [a.faceIds[0]]],
-      ['green', [a.faceIds[2]]],
-    ],
+    viewer.selectionGroups
+      .filter((g) => g.selection.length)
+      .map((g) => [g.colour, (g.selection[0] as { ids: string[] }).ids]),
+    [['green', [a.faceIds[2]]]],
   );
   viewer.select(null);
-  assert.deepEqual(viewer.groups, []);
+  assert.deepEqual(
+    viewer.selectionGroups.map((g) => g.selection.length),
+    [0, 0, 0],
+  );
   viewer.select(a.faces(a.faceIds[0]));
-  viewer.group = 'blue';
+  viewer.selectionGroup = 'blue';
   viewer.select(a.faces(a.faceIds[1]));
   viewer.select([]);
-  assert.deepEqual(viewer.groups, []);
+  assert.deepEqual(
+    viewer.selectionGroups.map((g) => g.selection.length),
+    [0, 0, 0],
+  );
   assert.deepEqual(viewer.selection, []);
   viewer.dispose();
 });
 
-test('stopping a tour clears every group', async () => {
+test('tour selection replaces prior groups and stopping clears every group', async () => {
   const { viewer } = make();
   await viewer.show(golf.Part.cuboid(10, 10, 10), 'a');
   const a = viewer.shown.find('a') as Instance;
   viewer.select(a.faces(a.faceIds[0]));
-  viewer.group = 'green';
+  viewer.selectionGroup = 'green';
   const tour = viewer.addTour([{ select: [a.faces(a.faceIds[1])] }], { panel: false });
   tour.go(0);
   assert.deepEqual(
-    viewer.groups.map((g) => g.colour),
-    ['orange', 'green'],
+    viewer.selectionGroups.filter((g) => g.selection.length).map((g) => g.colour),
+    ['green'],
   );
   tour.stop();
-  assert.deepEqual(viewer.groups, []);
+  assert.deepEqual(
+    viewer.selectionGroups.map((g) => g.selection.length),
+    [0, 0, 0],
+  );
   viewer.dispose();
 });
 
@@ -174,18 +209,18 @@ test('Shift-click removes a face only from the current group', async () => {
   const a = viewer.shown.find('a') as Instance;
   click(renderer);
   const face = viewer.selection[0] as { ids: string[] };
-  viewer.group = 'green';
+  viewer.selectionGroup = 'green';
   click(renderer);
   assert.deepEqual(
-    viewer.groups.map((g) => g.colour),
+    viewer.selectionGroups.filter((g) => g.selection.length).map((g) => g.colour),
     ['orange', 'green'],
   );
   renderer.send({ type: 'click', x: 200, y: 150, clientX: 200, clientY: 150, shiftKey: true });
   assert.deepEqual(
-    viewer.groups.map((g) => g.colour),
+    viewer.selectionGroups.filter((g) => g.selection.length).map((g) => g.colour),
     ['orange'],
   );
-  assert.equal(viewer.groupOf(a.faces(face.ids[0])), 'orange');
+  assert.equal(viewer.selectionGroupOf(a.faces(face.ids[0])), 'orange');
   viewer.dispose();
 });
 
@@ -231,22 +266,22 @@ test('shared edges use the current group, otherwise the face added last', async 
   const shared = first.edges?.find((edge) => second.edges?.includes(edge));
   assert.ok(shared);
   viewer.select(box.faces(first.id));
-  viewer.group = 'green';
-  viewer.select(box.faces(second.id));
+  viewer.selectionGroup = 'green';
+  viewer.select(box.faces(second.id), { add: true });
   await Promise.resolve();
   assert.ok(
     last(box.path)
       ?.edges.find((g) => g.color === groupHex('green'))
       ?.ids.includes(shared),
   );
-  viewer.group = 'blue';
+  viewer.selectionGroup = 'blue';
   await Promise.resolve();
   assert.ok(
     last(box.path)
       ?.edges.find((g) => g.color === groupHex('green'))
       ?.ids.includes(shared),
   );
-  viewer.group = 'orange';
+  viewer.selectionGroup = 'orange';
   await Promise.resolve();
   assert.ok(
     last(box.path)
@@ -264,15 +299,15 @@ test('groups survive a model change and drop missing faces', async () => {
   const b = viewer.shown.find('b') as Instance;
   const lost = a.faceIds.at(-1) as string;
   viewer.select(a.faces(lost));
-  viewer.group = 'green';
-  viewer.select(b.faces(b.faceIds[0]));
+  viewer.selectionGroup = 'green';
+  viewer.select(b.faces(b.faceIds[0]), { add: true });
   await viewer.show(golf.Part.cylinder(4, 10), 'a');
-  assert.equal(viewer.group, 'green');
-  assert.equal(viewer.groupOf(b.faces(b.faceIds[0])), 'green');
+  assert.equal(viewer.selectionGroup, 'green');
+  assert.equal(viewer.selectionGroupOf(b.faces(b.faceIds[0])), 'green');
   assert.deepEqual(
-    viewer.groups.map((g) => g.colour),
+    viewer.selectionGroups.filter((g) => g.selection.length).map((g) => g.colour),
     ['green'],
   );
-  assert.equal(viewer.groupOf(a.faces(lost)), undefined);
+  assert.equal(viewer.selectionGroupOf(a.faces(lost)), undefined);
   viewer.dispose();
 });

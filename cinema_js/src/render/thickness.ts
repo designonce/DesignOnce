@@ -1,185 +1,246 @@
 // Copyright (C) 2026 Admix Pty. Ltd.
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// Thickness colouring (Cinema's `computed-material: thickness`). Each vertex of a body is given
-// the wall thickness under it: the distance along a ray from the vertex into the body, against
-// its normal, to the first triangle the ray meets, found through a bounding volume hierarchy over
-// the body's triangles (core/bvh.ts). The values are a vertex attribute of the body's geometry,
-// shared by every instance; a material maps them to colours over a range. A vertex whose ray
-// meets nothing, as on an open sheet, has no thickness and is drawn grey.
-
+// Depth-tested entry and exit passes measure only the first solid along each camera ray.
 import {
-  BufferAttribute,
-  type BufferGeometry,
   Color,
-  type MeshStandardMaterial,
+  FloatType,
+  Mesh,
+  MeshStandardMaterial,
+  NearestFilter,
+  OrthographicCamera,
+  PlaneGeometry,
+  RGBAFormat,
+  Scene,
+  ShaderMaterial,
   Vector2,
+  type WebGLRenderer,
+  WebGLRenderTarget,
 } from 'three';
-import { Bvh } from '../core/bvh.ts';
+import { type StyleTexture, useStyleTexture } from './style-texture.ts';
 
-/** The value of a vertex with no thickness. */
-export const NO_THICKNESS = -1;
-/** The colour of a vertex with no thickness. */
 const NO_THICKNESS_COLOR = new Color('#9a9a9a');
 
-/**
- * The thickness under each vertex of `geometry`, in its own units: its `position` and `normal`
- * attributes, and its index of triangles (or every three vertices without one).
- */
-export function measureThickness(geometry: BufferGeometry): Float32Array {
-  const position = geometry.getAttribute('position');
-  const normal = geometry.getAttribute('normal');
-  const index = geometry.getIndex();
-  const vertices = position.count;
-  const triangles = index ? index.count / 3 : vertices / 3;
-  const corner = (t: number, j: number) => (index ? index.getX(t * 3 + j) : t * 3 + j);
-  const p = new Float64Array(vertices * 3);
-  for (let v = 0; v < vertices; v++) {
-    p[v * 3] = position.getX(v);
-    p[v * 3 + 1] = position.getY(v);
-    p[v * 3 + 2] = position.getZ(v);
+// At grazing silhouettes, neighbouring triangles can rasterize entry and exit on different
+// pixels. Smooth the measured lengths across their boundary without including empty pixels.
+// Every sample still comes from the nearest entry and its first exit.
+const thicknessSamples = `uniform sampler2D thicknessFront;
+uniform sampler2D thicknessBack;
+float measuredThickness(ivec2 p) {
+  vec4 a = texelFetch(thicknessFront, p, 0);
+  vec4 b = texelFetch(thicknessBack, p, 0);
+  return a.a > 0.5 && b.a > 0.5 && b.r > a.r + 0.0001 ? b.r - a.r : -1.0;
+}
+float stableThickness(ivec2 p) {
+  float centre = measuredThickness(p);
+  if (centre < 0.0) return centre;
+  float entryDepth = texelFetch(thicknessFront, p, 0).r;
+  float total = 0.0;
+  float weight = 0.0;
+  ivec2 size = textureSize(thicknessFront, 0);
+  for (int y = -2; y <= 2; ++y) for (int x = -2; x <= 2; ++x) {
+    ivec2 neighbour = clamp(p + ivec2(x, y), ivec2(0), size - 1);
+    // Do not blend an object behind a silhouette into the visible front volume.
+    vec4 nearby = texelFetch(thicknessFront, neighbour, 0);
+    vec4 centreFace = texelFetch(thicknessFront, p, 0);
+    if (abs(nearby.r - entryDepth) > 1.0 || any(notEqual(nearby.gb, centreFace.gb))) continue;
+    float value = measuredThickness(neighbour);
+    float wx = x == 0 ? 6.0 : abs(x) == 1 ? 4.0 : 1.0;
+    float wy = y == 0 ? 6.0 : abs(y) == 1 ? 4.0 : 1.0;
+    if (value >= 0.0) { total += value * wx * wy; weight += wx * wy; }
   }
-  const boxes = new Float64Array(triangles * 6);
-  let low = [Infinity, Infinity, Infinity];
-  let high = [-Infinity, -Infinity, -Infinity];
-  for (let t = 0; t < triangles; t++) {
-    for (let k = 0; k < 3; k++) {
-      const a = p[corner(t, 0) * 3 + k];
-      const b = p[corner(t, 1) * 3 + k];
-      const c = p[corner(t, 2) * 3 + k];
-      boxes[t * 6 + k] = Math.min(a, b, c);
-      boxes[t * 6 + 3 + k] = Math.max(a, b, c);
-    }
-  }
-  for (let v = 0; v < vertices; v++) {
-    low = low.map((x, k) => Math.min(x, p[v * 3 + k]));
-    high = high.map((x, k) => Math.max(x, p[v * 3 + k]));
-  }
-  const size = Math.hypot(...high.map((x, k) => x - low[k])) || 1;
-  // The ray starts this far inside, so the triangles at its own vertex are behind it.
-  const start = size * 1e-5;
-  const bvh = new Bvh(boxes);
-  const out = new Float32Array(vertices);
-  const origin = [0, 0, 0];
-  const direction = [0, 0, 0];
-  for (let v = 0; v < vertices; v++) {
-    const n = [normal.getX(v), normal.getY(v), normal.getZ(v)];
-    const length = Math.hypot(n[0], n[1], n[2]);
-    if (!(length > 0)) {
-      out[v] = NO_THICKNESS;
-      continue;
-    }
-    for (let k = 0; k < 3; k++) {
-      direction[k] = -n[k] / length;
-      origin[k] = p[v * 3 + k] + direction[k] * start;
-    }
-    const hit = bvh.castRay(origin, direction, (t, far) =>
-      meet(p, corner, t, origin, direction, far),
+  return total / weight;
+}`;
+
+/** Write distance from the eye (perspective) or along the view axis (orthographic). */
+export function depthShader(
+  shader: { uniforms: Record<string, unknown>; vertexShader: string; fragmentShader: string },
+  perspective: boolean,
+  entry?: { value: WebGLRenderTarget['texture'] | null },
+  identity = 0,
+  cap = false,
+): void {
+  if (entry) shader.uniforms.lookEntry = entry;
+  shader.uniforms.lookIdentity = { value: identity };
+  shader.vertexShader = shader.vertexShader
+    .replace(
+      '#include <common>',
+      '#include <common>\nout vec3 vLookPosition;\nflat out float vLookIdentity;\nflat out float vLookInstance;\nuniform float lookIdentity;',
+    )
+    .replace(
+      '#include <project_vertex>',
+      `#include <project_vertex>
+vLookPosition = mvPosition.xyz;
+vLookIdentity = lookIdentity;
+#ifdef USE_INSTANCING
+vLookInstance = float(gl_InstanceID);
+#else
+vLookInstance = 0.0;
+#endif`,
     );
-    out[v] = hit ? hit.t + start : NO_THICKNESS;
+  shader.fragmentShader = shader.fragmentShader
+    .replace(
+      '#include <common>',
+      `#include <common>
+in vec3 vLookPosition;
+flat in float vLookIdentity;
+flat in float vLookInstance;
+${entry ? 'uniform sampler2D lookEntry;' : ''}`,
+    )
+    .replace(
+      '#include <dithering_fragment>',
+      `float distanceAlongRay = ${perspective ? 'length(vLookPosition)' : '-vLookPosition.z'};
+${
+  entry
+    ? `vec4 first = texelFetch(lookEntry, ivec2(gl_FragCoord.xy), 0);
+if (first.a < 0.5 || distanceAlongRay <= first.r + 0.0001${cap && identity === 0 ? '' : ' || (first.g != 0.0 && (first.g != vLookIdentity || first.b != vLookInstance))'}) discard;`
+    : ''
+}
+gl_FragColor = vec4(distanceAlongRay, ${cap && entry ? 'first.gb' : 'vec2(vLookIdentity, vLookInstance)'}, 1.0);`,
+    );
+}
+
+export function depthSurface(
+  styles: () => StyleTexture,
+  background: () => string,
+  perspective: boolean,
+  entry?: { value: WebGLRenderTarget['texture'] | null },
+  identity = 0,
+): MeshStandardMaterial {
+  const material = new MeshStandardMaterial();
+  useStyleTexture(material, styles, background, 'all');
+  const styled = material.onBeforeCompile;
+  material.onBeforeCompile = (shader, renderer) => {
+    styled.call(material, shader, renderer);
+    depthShader(shader, perspective, entry, identity);
+  };
+  return material;
+}
+
+/** Depth targets and a GPU reduction of the largest visible first-volume thickness. */
+export class ThicknessTargets {
+  front?: WebGLRenderTarget;
+  back?: WebGLRenderTarget;
+  private levels: WebGLRenderTarget[] = [];
+  size = new Vector2();
+  private readonly reduceMaterial = new ShaderMaterial({
+    uniforms: {
+      thicknessFront: { value: null },
+      thicknessBack: { value: null },
+      previous: { value: null },
+      firstLevel: { value: true },
+    },
+    vertexShader: `void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+    fragmentShader: `${thicknessSamples}
+uniform sampler2D previous;
+uniform bool firstLevel;
+void main() {
+  float largest = 0.0;
+  ivec2 size = firstLevel ? textureSize(thicknessFront, 0) : textureSize(previous, 0);
+  ivec2 origin = ivec2(gl_FragCoord.xy) * 2;
+  for (int y = 0; y < 2; ++y) for (int x = 0; x < 2; ++x) {
+    ivec2 pixel = origin + ivec2(x, y);
+    if (any(greaterThanEqual(pixel, size))) continue;
+    if (firstLevel) {
+      largest = max(largest, stableThickness(pixel));
+    } else {
+      largest = max(largest, texelFetch(previous, pixel, 0).r);
+    }
   }
-  return out;
+  gl_FragColor = vec4(largest, 0.0, 0.0, 1.0);
+}`,
+    depthTest: false,
+    depthWrite: false,
+  });
+  private readonly quad = new Mesh(new PlaneGeometry(2, 2), this.reduceMaterial);
+  private readonly scene = new Scene();
+  private readonly camera = new OrthographicCamera(-1, 1, 1, -1, 0, 1);
+
+  constructor() {
+    this.scene.add(this.quad);
+  }
+
+  fit(width: number, height: number): void {
+    if (this.front && this.size.x === width && this.size.y === height) return;
+    this.dispose();
+    this.size.set(width, height);
+    const make = (w: number, h: number, depth: boolean) =>
+      new WebGLRenderTarget(w, h, {
+        type: FloatType,
+        format: RGBAFormat,
+        minFilter: NearestFilter,
+        magFilter: NearestFilter,
+        depthBuffer: depth,
+        stencilBuffer: depth,
+      });
+    this.front = make(width, height, true);
+    this.back = make(width, height, true);
+    do {
+      width = Math.ceil(width / 2);
+      height = Math.ceil(height / 2);
+      this.levels.push(make(width, height, false));
+    } while (width > 1 || height > 1);
+  }
+
+  /** Return the one-pixel float texture; the colour shader reads its maximum without CPU readback. */
+  reduce(renderer: WebGLRenderer): WebGLRenderTarget['texture'] {
+    const uniforms = this.reduceMaterial.uniforms;
+    if (!this.front || !this.back) throw new Error('Thickness targets must be fitted first');
+    uniforms.thicknessFront.value = this.front.texture;
+    uniforms.thicknessBack.value = this.back.texture;
+    this.levels.forEach((level, i) => {
+      uniforms.firstLevel.value = i === 0;
+      if (i) uniforms.previous.value = this.levels[i - 1].texture;
+      renderer.setRenderTarget(level);
+      renderer.render(this.scene, this.camera);
+    });
+    return this.levels[this.levels.length - 1].texture;
+  }
+
+  destroy(): void {
+    this.dispose();
+    this.quad.geometry.dispose();
+    this.reduceMaterial.dispose();
+  }
+
+  dispose(): void {
+    this.front?.dispose();
+    this.back?.dispose();
+    for (const level of this.levels) level.dispose();
+    this.levels = [];
+    this.front = undefined;
+    this.back = undefined;
+  }
 }
 
-/** Where a ray meets triangle `t`, either side, as its `t` from 0 to `far`; `Infinity` if not. */
-function meet(
-  p: Float64Array,
-  corner: (t: number, j: number) => number,
-  t: number,
-  o: number[],
-  d: number[],
-  far: number,
-): number {
-  const a = corner(t, 0) * 3;
-  const b = corner(t, 1) * 3;
-  const c = corner(t, 2) * 3;
-  const e1 = [p[b] - p[a], p[b + 1] - p[a + 1], p[b + 2] - p[a + 2]];
-  const e2 = [p[c] - p[a], p[c + 1] - p[a + 1], p[c + 2] - p[a + 2]];
-  const h = [d[1] * e2[2] - d[2] * e2[1], d[2] * e2[0] - d[0] * e2[2], d[0] * e2[1] - d[1] * e2[0]];
-  const det = e1[0] * h[0] + e1[1] * h[1] + e1[2] * h[2];
-  if (Math.abs(det) < 1e-18) return Infinity;
-  const s = [o[0] - p[a], o[1] - p[a + 1], o[2] - p[a + 2]];
-  const u = (s[0] * h[0] + s[1] * h[1] + s[2] * h[2]) / det;
-  if (u < 0 || u > 1) return Infinity;
-  const q = [s[1] * e1[2] - s[2] * e1[1], s[2] * e1[0] - s[0] * e1[2], s[0] * e1[1] - s[1] * e1[0]];
-  const v = (d[0] * q[0] + d[1] * q[1] + d[2] * q[2]) / det;
-  if (v < 0 || u + v > 1) return Infinity;
-  const along = (e2[0] * q[0] + e2[1] * q[1] + e2[2] * q[2]) / det;
-  return along > 0 && along <= far ? along : Infinity;
-}
-
-/** Puts the thickness of each vertex on `geometry`, as its `thickness` attribute. */
-export function setThickness(geometry: BufferGeometry): Float32Array {
-  const values = measureThickness(geometry);
-  // Frees the GPU's copy of the old values: Three.js frees only the attributes a geometry has.
-  if (geometry.getAttribute('thickness')) geometry.dispose();
-  geometry.setAttribute('thickness', new BufferAttribute(values, 1));
-  return values;
-}
-
-/** The share of vertices, at each end, that the automatic range leaves out. */
-export const RANGE_CUT = 0.05;
-
-/**
- * The automatic range of the thickness look over every vertex of `lists` with a thickness: from the
- * 5th to the 95th percentile. A ray from a vertex on an edge can run the length of the part, so a
- * few vertices are far thicker than any wall, and a range to the greatest would colour every wall
- * as thin; the vertices left out take the colour at the end nearer them.
- */
-export function thicknessRange(...lists: Float32Array[]): [number, number] | null {
-  let count = 0;
-  for (const values of lists) for (const x of values) if (x !== NO_THICKNESS) count += 1;
-  if (count === 0) return null;
-  const all = new Float32Array(count);
-  let at = 0;
-  for (const values of lists) for (const x of values) if (x !== NO_THICKNESS) all[at++] = x;
-  all.sort();
-  const cut = Math.floor(RANGE_CUT * (count - 1));
-  return [all[cut], all[count - 1 - cut]];
-}
-
-/** The uniforms of a thickness material: its range and its colours, thinnest first. */
+/** Uniforms of the opaque thickness material. */
 export type ThicknessUniforms = {
   thicknessRange: { value: Vector2 };
   thicknessColors: { value: Color[] };
   thicknessCount: { value: number };
+  thicknessFront: { value: WebGLRenderTarget['texture'] | null };
+  thicknessBack: { value: WebGLRenderTarget['texture'] | null };
+  thicknessMaximum: { value: WebGLRenderTarget['texture'] | null };
+  thicknessAuto: { value: boolean };
 };
 
-/**
- * Makes a material, already reading a style texture, colour its surface by the `thickness`
- * attribute: from `colors[0]` at the range's least to the last colour at its greatest, between
- * them in equal steps. Gives the uniforms, to set the range and colours later; `shared` are the
- * uniforms of another material to use, so that both change together.
- */
-export function useThickness(
-  material: MeshStandardMaterial,
-  colors: string[],
-  shared?: ThicknessUniforms,
-): ThicknessUniforms {
-  const uniforms: ThicknessUniforms = shared ?? {
+export function useThickness(material: MeshStandardMaterial, colors: string[]): ThicknessUniforms {
+  const uniforms: ThicknessUniforms = {
     thicknessRange: { value: new Vector2(0, 1) },
     thicknessColors: {
       value: [0, 1, 2, 3].map((i) => new Color(colors[Math.min(i, colors.length - 1)])),
     },
     thicknessCount: { value: colors.length },
+    thicknessFront: { value: null },
+    thicknessBack: { value: null },
+    thicknessMaximum: { value: null },
+    thicknessAuto: { value: true },
   };
   const styled = material.onBeforeCompile;
   material.onBeforeCompile = (shader, renderer) => {
     styled.call(material, shader, renderer);
     Object.assign(shader.uniforms, uniforms);
     shader.uniforms.thicknessNone = { value: NO_THICKNESS_COLOR };
-    shader.vertexShader = shader.vertexShader
-      .replace(
-        '#include <common>',
-        `#include <common>
-attribute float thickness;
-out float vThickness;`,
-      )
-      .replace(
-        '#include <begin_vertex>',
-        `#include <begin_vertex>
-vThickness = thickness;`,
-      );
     shader.fragmentShader = shader.fragmentShader
       .replace(
         '#include <common>',
@@ -188,19 +249,29 @@ uniform vec2 thicknessRange;
 uniform vec3 thicknessColors[4];
 uniform int thicknessCount;
 uniform vec3 thicknessNone;
-in float vThickness;`,
+uniform sampler2D thicknessMaximum;
+uniform bool thicknessAuto;
+${thicknessSamples}`,
       )
       .replace(
         'diffuseColor.a *= vStyle.a - 2.0 * styleMode;',
         `diffuseColor.a *= vStyle.a - 2.0 * styleMode;
-if (vThickness < 0.0) {
+float thickness = stableThickness(ivec2(gl_FragCoord.xy));
+if (thickness < 0.0) {
   diffuseColor.rgb = thicknessNone;
 } else {
-  float span = max(thicknessRange.y - thicknessRange.x, 1e-9);
-  float at = clamp((vThickness - thicknessRange.x) / span, 0.0, 1.0) * float(thicknessCount - 1);
+  float upper = thicknessAuto ? max(texelFetch(thicknessMaximum, ivec2(0), 0).r, 1e-6) : thicknessRange.y;
+  float span = max(upper - thicknessRange.x, 1e-9);
+  float at = clamp((thickness - thicknessRange.x) / span, 0.0, 1.0) * float(thicknessCount - 1);
   int below = min(int(floor(at)), thicknessCount - 2);
   diffuseColor.rgb = mix(thicknessColors[below], thicknessColors[below + 1], at - float(below));
 }`,
+      )
+      .replace(
+        '#include <tonemapping_fragment>',
+        `gl_FragColor.rgb = diffuseColor.rgb;
+gl_FragColor.a = 1.0;
+#include <tonemapping_fragment>`,
       );
   };
   return uniforms;

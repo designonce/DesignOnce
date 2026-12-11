@@ -21,11 +21,14 @@ import {
   type WebGLRenderer,
 } from 'three';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
+import type { Point2 } from '../core/actions.ts';
 import type { CameraState } from '../core/camera.ts';
+import type { PointerInput } from '../core/input.ts';
 import { COPY_KEY } from '../core/placement-keys.ts';
 import { pixelRay, project } from '../core/projection.ts';
 import { Vec3 } from '../core/vec3.ts';
 import { depthRings } from './depth-rings.ts';
+import { type HandleControl, threeControl } from './transform-input.ts';
 
 const PARALLEL_RAY_TOLERANCE = 1e-10;
 const RING_RADIUS_CSS = 60;
@@ -213,12 +216,7 @@ export class ReferenceGizmos {
     this.camera = camera;
     this.element = element;
     this.redraw = redraw;
-    // Choose between the rotation rings and the normal arrow before the arrow's listener runs.
-    element.addEventListener('pointerdown', this.chooseControl, { capture: true });
-    element.addEventListener('pointercancel', this.cancelDrag);
-    element.addEventListener('pointermove', this.trackPointer, true);
-    element.addEventListener('pointerleave', this.leavePointer);
-    element.addEventListener('pointerup', this.endRingDrag, true);
+    // Canvas input is routed through TransformInput; controls never listen on this element.
     this.ringGroup.add(...this.rings.rings);
     this.layer.add(this.ringGroup);
     window.addEventListener('keydown', this.onKey, true);
@@ -227,6 +225,11 @@ export class ReferenceGizmos {
 
   set(gizmos: readonly ReferenceGizmo[]): void {
     const next = gizmos[0];
+    if (
+      (this.current?.name !== next?.name || this.current?.kind !== next?.kind) &&
+      (this.activeDrag || this.ringDrag || this.controls.some((control) => control.dragging))
+    )
+      this.cancelDrag();
     if (this.controls.some((control) => control.dragging) || this.activeDrag || this.ringDrag)
       return;
     if (!next) {
@@ -248,6 +251,7 @@ export class ReferenceGizmos {
         translate.showY = false;
         translate.setSize(1.5);
         translate.attach(proxy);
+        translate.disconnect();
         this.listen(translate);
         this.layer.add(translate.getHelper());
         this.controls = [translate];
@@ -266,6 +270,80 @@ export class ReferenceGizmos {
     this.ringGroup.position.copy(proxy.position);
     this.ringGroup.quaternion.copy(proxy.quaternion);
     this.redraw();
+  }
+
+  /** Adapter for the single routed pointer, including full rotation rings. */
+  handleControl(): HandleControl {
+    let arrow: HandleControl | undefined;
+    let arrowProxy: Object3D | undefined;
+    let ring = false;
+    const eventAt = (input: PointerInput): PointerEvent =>
+      ({
+        clientX: this.element.getBoundingClientRect().left + input.x,
+        clientY: this.element.getBoundingClientRect().top + input.y,
+        button: input.button,
+        ctrlKey: input.ctrlKey,
+        metaKey: input.metaKey,
+        stopImmediatePropagation() {},
+        preventDefault() {},
+      }) as PointerEvent;
+    const ensureArrow = (): HandleControl | undefined => {
+      const proxy = this.proxy;
+      const control = this.controls[0];
+      if (!proxy || !control) return undefined;
+      if (arrowProxy !== proxy) {
+        arrow = threeControl(
+          control,
+          proxy,
+          () => this.element.getBoundingClientRect(),
+          () => this.sync(),
+          () => {
+            this.moved = false;
+            this.onClearPreview();
+            this.redraw();
+          },
+        );
+        arrowProxy = proxy;
+      }
+      return arrow;
+    };
+    return {
+      hit: (at: Point2) => {
+        if (!this.proxy) return false;
+        this.sync();
+        const position = { clientX: at[0], clientY: at[1] } as PointerEvent;
+        this.setHoveredRing(this.pickRing(position));
+        const arrowHit = ensureArrow()?.hit(at) ?? false;
+        this.onBusyChange();
+        return !!this.hoveredRing || arrowHit;
+      },
+      begin: (input) => {
+        const event = eventAt(input);
+        ring = !!this.pickRing(event);
+        if (ring) this.chooseControl(event);
+        else {
+          this.copyHeld = COPY_KEY === 'Cmd' ? input.metaKey : input.ctrlKey;
+          ensureArrow()?.begin(input);
+        }
+        this.onBusyChange();
+      },
+      update: (input) => {
+        if (ring) this.moveRing(eventAt(input));
+        else arrow?.update(input);
+      },
+      end: (input, cancel) => {
+        if (ring) {
+          if (cancel) this.cancelDrag();
+          else this.endRingDrag(eventAt(input));
+        } else arrow?.end(input, cancel);
+        ring = false;
+        this.onBusyChange();
+      },
+    };
+  }
+
+  clearHover(): void {
+    this.leavePointer();
   }
 
   busy(): boolean {
@@ -299,7 +377,7 @@ export class ReferenceGizmos {
   private readonly chooseControl = (event: PointerEvent): void => {
     if (event.button !== 0 || this.activeDrag || this.ringDrag) return;
     this.setHoveredRing(this.pickRing(event));
-    if (this.hoveredRing && !this.controls.some((control) => control.axis !== null)) {
+    if (this.hoveredRing) {
       const proxy = this.proxy;
       if (!proxy) return;
       const axis = this.hoveredRing;
@@ -334,10 +412,7 @@ export class ReferenceGizmos {
       };
       this.copyHeld = COPY_KEY === 'Cmd' ? event.metaKey : event.ctrlKey;
       this.moved = false;
-      for (const control of this.controls) {
-        control.axis = null;
-        control.disconnect();
-      }
+      for (const control of this.controls) control.axis = null;
       this.updateSnap();
       event.stopImmediatePropagation();
       event.preventDefault();
@@ -361,7 +436,6 @@ export class ReferenceGizmos {
     for (const control of this.controls) {
       if (control !== chosen) {
         control.axis = null;
-        control.disconnect();
       }
     }
   }
@@ -376,25 +450,6 @@ export class ReferenceGizmos {
   };
 
   private readonly onKey = (event: KeyboardEvent): void => {
-    if (event.key === 'Escape' && event.type === 'keydown' && this.ringDrag) {
-      const drag = this.ringDrag;
-      this.ringDrag = undefined;
-      this.proxy?.quaternion.copy(drag.quaternion);
-      this.ringGroup.quaternion.copy(drag.quaternion);
-      this.moved = false;
-      this.endRing();
-      this.setHoveredRing(undefined);
-      event.stopImmediatePropagation();
-      return;
-    }
-    if (event.key === 'Escape' && event.type === 'keydown' && this.activeDrag) {
-      const control = this.activeDrag;
-      control.reset();
-      this.moved = false;
-      this.onClearPreview();
-      this.cancelDrag();
-      return;
-    }
     if (event.key !== (COPY_KEY === 'Cmd' ? 'Meta' : 'Control')) return;
     const held = event.type === 'keydown';
     if (held === this.copyHeld) return;
@@ -455,8 +510,6 @@ export class ReferenceGizmos {
     this.moved = false;
     control.dragging = false;
     control.axis = null;
-    control.disconnect();
-    control.connect(this.element);
     this.finishDrag(control);
   };
 
@@ -503,12 +556,7 @@ export class ReferenceGizmos {
       this.ringGroup.quaternion.copy(proxy.quaternion);
     }
     this.moved = false;
-    for (const other of this.controls) {
-      if (other !== control) {
-        other.axis = null;
-        other.connect(this.element);
-      }
-    }
+    for (const other of this.controls) if (other !== control) other.axis = null;
     this.onBusyChange();
     this.redraw();
   }
@@ -654,7 +702,6 @@ export class ReferenceGizmos {
     }
     this.onClearPreview();
     this.moved = false;
-    for (const control of this.controls) control.connect(this.element);
     this.onBusyChange();
     this.redraw();
   }
@@ -746,11 +793,7 @@ export class ReferenceGizmos {
   }
 
   dispose(): void {
-    this.element.removeEventListener('pointerdown', this.chooseControl, true);
-    this.element.removeEventListener('pointercancel', this.cancelDrag);
-    this.element.removeEventListener('pointermove', this.trackPointer, true);
-    this.element.removeEventListener('pointerleave', this.leavePointer);
-    this.element.removeEventListener('pointerup', this.endRingDrag, true);
+    this.cancelDrag();
     window.removeEventListener('keydown', this.onKey, true);
     window.removeEventListener('keyup', this.onKey, true);
     this.remove();

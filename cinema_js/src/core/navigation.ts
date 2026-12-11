@@ -1,14 +1,11 @@
 // Copyright (C) 2026 Admix Pty. Ltd.
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// How input moves the camera (DESIGN.md §5.6): Cinema's default control scheme, written out here
-// in TypeScript so it can be read and changed with the rest of the viewer. It follows Cinema's
+// How input moves the camera (DESIGN.md §5.6). The camera mathematics follows Cinema's
 // `camera_motion` crate (`camera_motion/src/motion.rs`); `navigation-cases.json`
 // holds that crate's replies to scripted input, and the unit tests check this file against them.
 //
-// - Left drag orbits about a pivot, middle drag rolls, right drag pans. The `select` scheme, the
-//   viewer's default, leaves the left button to selection: right drag orbits, Shift and right
-//   drag rolls, middle drag pans.
+// - Drag actions orbit, roll, pan or zoom. The binding resolver chooses mouse actions.
 // - The wheel zooms about the cursor.
 // - Keys: arrows turn 5 degrees, Shift + arrows pan a tenth of the view, + and - zoom a step,
 //   1 to 6 and I go to named views, Space spins, Escape stops.
@@ -17,26 +14,18 @@
 // Screen points are CSS pixels from the canvas's top left corner. Perspective input moves the
 // eye at fixed field of view; orthographic input keeps the original height-based behaviour.
 
+import type { Action, CameraGesture, DragAction } from './actions.ts';
 import type { CameraState } from './camera.ts';
-import type { InputEvent } from './controls.ts';
-import type { SchemeName } from './options.ts';
 import { pixelRay, projectionExtents, unproject } from './projection.ts';
+import { cameraPolicy } from './schemes.ts';
 import { interpolateView } from './smoothing.ts';
 import { cross, dot, normalize } from './vec3.ts';
-import { type Box, boxCenter, type Vec3Like, type ViewName } from './views.ts';
+import type { Box, Vec3Like, ViewName } from './views.ts';
 
-/** Radians an orbit or roll turns for each CSS pixel of drag, before `orbitSensitivity`. */
-export const ORBIT_GAIN = 0.003;
 /** CSS pixels a mouse moves before a press becomes a drag. */
 const DRAG_THRESHOLD = 4;
 /** The wheel's zoom: each CSS pixel of wheel changes the height by this share of a percent. */
 const WHEEL_GAIN = 0.05;
-/** The turn of an arrow key. */
-const KEY_TURN = (5 * Math.PI) / 180;
-/** Shift + arrow pans this share of the view's height. */
-const KEY_PAN = 0.1;
-/** + and - zoom as a wheel of this many CSS pixels does. */
-const KEY_ZOOM = 48;
 /** How long a key's named view takes, in ms, when `navigationAnimation` is on. */
 const NAMED_VIEW_MS = 200;
 /** The spin's rate about the up axis, in radians a second. */
@@ -63,8 +52,6 @@ export type NavigationView = {
   /** The box of everything shown; the pivot falls back to its centre. */
   bounds: Box | null;
   orbitSensitivity: number;
-  /** Which buttons and keys do what (DESIGN.md §8.1.2); `default` when left out. */
-  scheme?: SchemeName;
   zoomToCursor: boolean;
   minHeight: number;
   maxHeight: number;
@@ -83,58 +70,36 @@ export type NavigationReply = {
   moving: boolean;
   /** The point a running orbit turns about. */
   pivot: V3 | null;
-  /** Whether a pan, by the right button or two fingers, runs. */
+  /** Whether a mouse drag or two fingers are panning. */
   panning: boolean;
 };
 
-type Action = 'orbit' | 'pan' | 'roll' | 'zoom' | 'constrained';
-
-/** The keys held with a press. */
-type Keys = { shiftKey: boolean; ctrlKey: boolean; altKey: boolean; metaKey: boolean };
-
-/**
- * What a press does in each of Cinema's schemes, by the buttons held (`MouseEvent.buttons`: left
- * 1, right 2, middle 4) and the keys: Cinema's `camera_motion` scheme table. `constrained` turns
- * about the world's up and tilts, keeping the view upright; `zoom` zooms by the drag's height.
- */
-export function schemeAction(
-  scheme: SchemeName | undefined,
-  buttons: number,
-  keys: Keys,
-): Action | null {
-  const alt = keys.altKey || keys.metaKey;
-  switch (scheme ?? 'default') {
-    case 'select':
-      return buttons === 2 ? (keys.shiftKey ? 'roll' : 'orbit') : buttons === 4 ? 'pan' : null;
-    case 'default':
-      return ({ 1: 'orbit', 2: 'pan', 4: 'roll' } as const)[buttons] ?? null;
-    case 'catia':
-      return buttons === 5 || buttons === 6 ? 'orbit' : buttons === 4 ? 'pan' : null;
-    case 'creo':
-      if (!keys.ctrlKey) return null;
-      return buttons === 1 ? 'orbit' : buttons === 4 ? 'pan' : null;
-    case 'fusion360':
-      return buttons === 4 ? (keys.shiftKey ? 'constrained' : 'pan') : null;
-    case 'onshape':
-      if (buttons === 2) return keys.ctrlKey ? 'pan' : alt ? 'constrained' : 'orbit';
-      return buttons === 4 ? 'pan' : null;
-    case 'siemens-nx':
-      return buttons === 6 ? 'pan' : buttons === 4 ? 'orbit' : null;
-    case 'solidworks':
-      if (buttons !== 4) return null;
-      return keys.ctrlKey ? 'pan' : alt ? 'constrained' : keys.shiftKey ? 'zoom' : 'orbit';
+export type CameraAction = Extract<
+  Action,
+  {
+    type:
+      | DragAction
+      | 'zoom'
+      | 'transformTouch'
+      | 'turn'
+      | 'panStep'
+      | 'zoomStep'
+      | 'setView'
+      | 'toggleSpin'
+      | 'stopMotion';
   }
-}
+>;
 
-/** The turn for each CSS pixel of drag: Onshape's is its own. */
+type LegacyAction = 'orbit' | 'pan' | 'roll' | 'zoom' | 'constrained';
+
 function orbitGain(view: NavigationView): number {
-  return (view.scheme === 'onshape' ? (2 * Math.PI) / 850 : ORBIT_GAIN) * view.orbitSensitivity;
+  return cameraPolicy().orbitGain * view.orbitSensitivity;
 }
 
 /** A press: its action, where it started and was last, and the pivot it turns about. */
 type Drag = {
   id: number;
-  action: Action;
+  action: LegacyAction;
   start: [number, number];
   last: [number, number];
   /** False until the pointer has moved `DRAG_THRESHOLD` (at once for two fingers). */
@@ -151,11 +116,7 @@ type Pair = {
 };
 
 export class Navigation {
-  /** The mouse buttons held, as `MouseEvent.buttons` gives them. */
-  private buttons = 0;
   private drag: Drag | null = null;
-  /** The fingers down, by id. */
-  private readonly fingers = new Map<number, [number, number]>();
   private pair: Pair | null = null;
   /** A named view easing in: from, to, and when it started, in ms. */
   private eased: { from: CameraState; to: CameraState; start: number } | null = null;
@@ -183,32 +144,143 @@ export class Navigation {
     this.pair = null;
     this.eased = null;
     this.spinAt = null;
-    this.buttons = 0;
-    this.fingers.clear();
   }
 
-  /** One input event at `now` (ms). */
-  handle(event: InputEvent, view: NavigationView, now: number): NavigationReply {
+  /** End a one-finger orbit before a second contact starts a touch pair. */
+  finishDrag(view: NavigationView): NavigationReply {
+    const drag = this.drag;
+    this.drag = null;
+    const camera =
+      drag?.active &&
+      (drag.action === 'orbit' || drag.action === 'constrained') &&
+      view.camera.projection !== 'perspective'
+        ? atDepth(view.camera, drag.pivot)
+        : null;
+    return this.reply(camera);
+  }
+
+  preparePress(gesture: CameraGesture, view: NavigationView, _now: number): NavigationReply {
+    if (gesture.policy.stopEasingOnPress) this.eased = null;
+    const action = gesture.action;
+    this.drag = action
+      ? {
+          id: gesture.id,
+          action:
+            action === 'orbitConstrained' ? 'constrained' : action === 'zoomDrag' ? 'zoom' : action,
+          start: [...gesture.at],
+          last: [...gesture.at],
+          active: false,
+          pivot:
+            action === 'pan' && view.camera.projection === 'perspective' && gesture.cursorHit
+              ? [...gesture.cursorHit]
+              : [...gesture.pivot],
+        }
+      : null;
+    return this.reply(null);
+  }
+
+  action(action: CameraAction, view: NavigationView, now: number): NavigationReply {
     let camera: CameraState | null = null;
-    switch (event.type) {
-      case 'pointerdown':
-      case 'pointermove':
-      case 'pointerup':
-      case 'pointercancel':
-        camera = event.device === 'touch' ? this.finger(event) : this.pointer(event, view);
+    switch (action.type) {
+      case 'orbit':
+      case 'orbitConstrained':
+      case 'pan':
+      case 'roll':
+      case 'zoomDrag': {
+        const { step, at, gesture } = action.payload;
+        if (step === 'begin') return this.preparePress(gesture, view, now);
+        const drag = this.drag;
+        if (!drag || drag.id !== gesture.id) break;
+        if (step !== 'update') {
+          this.drag = null;
+          if (
+            drag.active &&
+            (drag.action === 'orbit' || drag.action === 'constrained') &&
+            view.camera.projection !== 'perspective'
+          )
+            camera = atDepth(view.camera, drag.pivot);
+          break;
+        }
+        if (
+          !drag.active &&
+          Math.hypot(at[0] - drag.start[0], at[1] - drag.start[1]) < DRAG_THRESHOLD
+        )
+          break;
+        const from = drag.active ? drag.last : drag.start;
+        drag.active = true;
+        drag.last = [...at];
+        camera =
+          drag.action === 'zoom'
+            ? zoom(view, drag.start, ((at[1] - from[1]) * 48) / 100)
+            : moved(view, drag.action, [at[0] - from[0], at[1] - from[1]], drag.pivot);
         break;
-      case 'touchpair':
-        camera = this.pinch(event.contacts, view);
-        break;
-      case 'wheel':
-        // CATIA's and Creo's wheel zooms only with Ctrl.
-        if ((view.scheme === 'catia' || view.scheme === 'creo') && !event.ctrlKey) break;
+      }
+      case 'zoom':
         this.eased = null;
-        // Onshape's wheel zooms twice as fast.
-        camera = zoom(view, [event.x, event.y], event.deltaY * (view.scheme === 'onshape' ? 2 : 1));
+        camera = zoom(view, [...action.payload.at], action.payload.delta);
         break;
-      case 'keydown':
-        camera = this.key(event, view, now);
+      case 'transformTouch': {
+        const { gesture, contacts, step } = action.payload;
+        if (step === 'begin' || !this.pair) {
+          const [a, b] = contacts;
+          const observed = Math.hypot(b[0] - a[0], b[1] - a[1]);
+          this.pair = {
+            drag: {
+              id: -1,
+              action: 'pan',
+              start: [...gesture.at],
+              last: [...gesture.at],
+              active: false,
+              pivot: [...gesture.pivot],
+            },
+            spread: Math.max(observed, SPREAD_FLOOR),
+            observed,
+            angle: Math.atan2(b[1] - a[1], b[0] - a[0]),
+          };
+          if (step === 'begin') break;
+        }
+        camera = this.pinch(
+          contacts.map(([x, y]) => ({ x, y })) as [
+            { x: number; y: number },
+            { x: number; y: number },
+          ],
+          view,
+        );
+        if (step === 'end' || step === 'cancel') this.pair = null;
+        break;
+      }
+      case 'turn':
+        camera = upright(constrained(view, action.payload.yaw, action.payload.pitch));
+        break;
+      case 'panStep':
+        camera = moved(
+          view,
+          'pan',
+          [action.payload.x * view.height, action.payload.y * view.height],
+          view.camera.target,
+        );
+        break;
+      case 'zoomStep':
+        camera = zoom(view, [view.width / 2, view.height / 2], action.payload.delta);
+        break;
+      case 'setView': {
+        const to = { ...view.camera, ...namedView(action.payload.view, view.upAxis) };
+        if (
+          action.payload.transition === 'instant' ||
+          view.reducedMotion ||
+          view.navigationAnimation <= 0
+        ) {
+          this.eased = null;
+          camera = to;
+        } else this.eased = { from: view.camera, to, start: now };
+        break;
+      }
+      case 'toggleSpin':
+        this.eased = null;
+        this.spinning = !this.spinning;
+        break;
+      case 'stopMotion':
+        this.stop();
         break;
     }
     return this.reply(camera);
@@ -254,90 +326,6 @@ export class Navigation {
           : null,
       panning: drag?.action === 'pan',
     };
-  }
-
-  /** A mouse or pen: the buttons pick the action, as `buttons` is 1 orbit, 2 pan, 4 roll. */
-  private pointer(
-    event: Extract<InputEvent, { type: `pointer${string}` }>,
-    view: NavigationView,
-  ): CameraState | null {
-    const at: [number, number] = [event.x, event.y];
-    if (event.type === 'pointerdown') {
-      this.buttons |= buttonBit(event.button);
-      this.eased = null;
-      const action = schemeAction(view.scheme, this.buttons, event);
-      this.drag = action
-        ? {
-            id: event.id,
-            action,
-            start: at,
-            last: at,
-            active: false,
-            pivot:
-              action === 'pan' && view.camera.projection === 'perspective' && view.cursorHit
-                ? ([...view.cursorHit] as V3)
-                : pivotOf(view),
-          }
-        : null;
-      return null;
-    }
-    const drag = this.drag;
-    if (event.type === 'pointermove') {
-      if (!drag || drag.id !== event.id) {
-        return null;
-      }
-      if (
-        !drag.active &&
-        Math.hypot(at[0] - drag.start[0], at[1] - drag.start[1]) < DRAG_THRESHOLD
-      ) {
-        return null;
-      }
-      const from = drag.active ? drag.last : drag.start;
-      drag.active = true;
-      drag.last = at;
-      if (drag.action === 'zoom') {
-        // Down zooms out, about where the drag started (Cinema's vertical drag zoom).
-        return zoom(view, drag.start, ((at[1] - from[1]) * 48) / 100);
-      }
-      return moved(view, drag.action, [at[0] - from[0], at[1] - from[1]], drag.pivot);
-    }
-    // A release or cancel ends the drag. An orbit ends with the target at the pivot's depth,
-    // which in orthographic changes nothing on the screen.
-    this.buttons = event.type === 'pointercancel' ? 0 : this.buttons & ~buttonBit(event.button);
-    this.drag = null;
-    if (drag?.active && (drag.action === 'orbit' || drag.action === 'constrained')) {
-      return view.camera.projection === 'perspective' ? null : atDepth(view.camera, drag.pivot);
-    }
-    return null;
-  }
-
-  /** A finger: two make a pair, whose moves come as `touchpair`. */
-  private finger(event: Extract<InputEvent, { type: `pointer${string}` }>): CameraState | null {
-    if (event.type === 'pointerdown') {
-      this.fingers.set(event.id, [event.x, event.y]);
-      if (this.fingers.size === 2) {
-        const [a, b] = [...this.fingers.values()];
-        const centre = middle([a, b]);
-        const observed = Math.hypot(b[0] - a[0], b[1] - a[1]);
-        this.pair = {
-          drag: {
-            id: -1,
-            action: 'pan',
-            start: centre,
-            last: centre,
-            active: false,
-            pivot: [0, 0, 0],
-          },
-          spread: Math.max(observed, SPREAD_FLOOR),
-          observed,
-          angle: Math.atan2(b[1] - a[1], b[0] - a[0]),
-        };
-      }
-    } else if (event.type !== 'pointermove') {
-      this.fingers.delete(event.id);
-      this.pair = null;
-    }
-    return null;
   }
 
   /** Two fingers moved: the pan of their midpoint, the pinch of their spread, the twist. */
@@ -404,61 +392,6 @@ export class Navigation {
     const target = sub(anchor, screenOffset(view, centre, to, height));
     return { direction: to.direction, up: to.up, target, height };
   }
-
-  private key(
-    event: Extract<InputEvent, { type: 'keydown' }>,
-    view: NavigationView,
-    now: number,
-  ): CameraState | null {
-    const step = KEY_PAN * view.height;
-    const middle: [number, number] = [view.width / 2, view.height / 2];
-    const turn = (yaw: number, pitch: number) => upright(constrained(view, yaw, pitch));
-    const named = (name: ViewName) => {
-      const to = { ...view.camera, ...namedView(name, view.upAxis) };
-      if (view.reducedMotion || view.navigationAnimation <= 0) {
-        this.eased = null;
-        return to;
-      }
-      this.eased = { from: view.camera, to, start: now };
-      return null;
-    };
-    const shift = event.shiftKey;
-    // Turns, pans and zooms repeat while a key is held; the rest act once a press.
-    const actions: Record<string, (() => CameraState | null) | undefined> = {
-      ArrowLeft: () =>
-        shift ? moved(view, 'pan', [-step, 0], view.camera.target) : turn(KEY_TURN, 0),
-      ArrowRight: () =>
-        shift ? moved(view, 'pan', [step, 0], view.camera.target) : turn(-KEY_TURN, 0),
-      ArrowUp: () =>
-        shift ? moved(view, 'pan', [0, -step], view.camera.target) : turn(0, KEY_TURN),
-      ArrowDown: () =>
-        shift ? moved(view, 'pan', [0, step], view.camera.target) : turn(0, -KEY_TURN),
-      '+': () => zoom(view, middle, -KEY_ZOOM),
-      '=': () => zoom(view, middle, -KEY_ZOOM),
-      '-': () => zoom(view, middle, KEY_ZOOM),
-    };
-    const once: Record<string, (() => CameraState | null) | undefined> = {
-      '1': () => named('front'),
-      '2': () => named('back'),
-      '3': () => named('right'),
-      '4': () => named('left'),
-      '5': () => named('top'),
-      '6': () => named('bottom'),
-      i: () => named('iso'),
-      I: () => named('iso'),
-      ' ': () => {
-        this.eased = null;
-        this.spinning = !this.spinning;
-        return null;
-      },
-      Escape: () => {
-        this.stop();
-        return null;
-      },
-    };
-    const act = actions[event.key] ?? (event.repeat ? undefined : once[event.key]);
-    return act ? act() : null;
-  }
 }
 
 /** The direction and up of one of Cinema's 27 named views. */
@@ -487,18 +420,10 @@ export function namedView(name: ViewName, upAxis: 'z' | 'y'): { direction: V3; u
   return { direction: turn(direction), up: turn(up) };
 }
 
-/** The point an orbit turns about: the press's pick, else the box's centre, else the target. */
-function pivotOf(view: NavigationView): V3 {
-  if (view.pivotHit) {
-    return [...view.pivotHit] as V3;
-  }
-  return view.bounds ? boxCenter(view.bounds) : ([...view.camera.target] as V3);
-}
-
 /** One drag sample of `delta` CSS pixels. */
 function moved(
   view: NavigationView,
-  action: Action,
+  action: LegacyAction,
   delta: [number, number],
   pivot: Vec3Like,
 ): CameraState {
@@ -706,11 +631,6 @@ function rotate(v: Vec3Like, axis: Vec3Like, angle: number): V3 {
 
 function worldUp(axis: 'z' | 'y'): V3 {
   return axis === 'y' ? [0, 1, 0] : [0, 0, 1];
-}
-
-/** The `buttons` bit of a `PointerEvent.button`: left 1, middle 4, right 2. */
-function buttonBit(button: number): number {
-  return ({ 0: 1, 1: 4, 2: 2 } as Record<number, number>)[button] ?? 0;
 }
 
 function middle(points: Array<[number, number]>): [number, number] {

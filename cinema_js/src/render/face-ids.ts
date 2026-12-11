@@ -5,16 +5,19 @@ import type { BufferGeometry, Mesh } from 'three';
 import {
   type Camera,
   Color,
+  DepthStencilFormat,
+  DepthTexture,
   DoubleSide,
   GLSL3,
   InstancedMesh,
-  type Matrix4,
+  Matrix4,
   MeshBasicMaterial,
-  OrthographicCamera,
-  PerspectiveCamera,
+  NearestFilter,
   type Plane,
   Scene,
   ShaderMaterial,
+  UnsignedInt248Type,
+  Vector4,
   type WebGLRenderer,
   WebGLRenderTarget,
 } from 'three';
@@ -72,22 +75,63 @@ out vec4 outColor;
 void main() {
   #include <clipping_planes_fragment>
   ${STYLE_FACE_TEST}
+  // The all pass still counts opaque and see-through faces, but only their drawn sides.
+  if (vSide < 0.5 && !gl_FrontFacing) discard;
+  if (vSide > 0.5 && vSide < 1.5 && gl_FrontFacing) discard;
   outColor = vec4(float(vId & 255u), float((vId >> 8u) & 255u),
                   float((vId >> 16u) & 255u), float((vId >> 24u) & 255u)) / 255.0;
 }`;
 
-/**
- * Reads the visible face ids in a cropped view of the selection box. A box drag reads once a
- * frame, so the pass keeps each body's material and mesh, the section caps' materials and its
- * render target between reads, and frees a body's when the body is no longer drawn.
- */
+/** Reuses a full-view face ID target when it fits; otherwise draws bounded box tiles. */
 export class FaceIdPass {
   private target?: WebGLRenderTarget;
+  private cached?: { numbers: number[]; objects: object[] };
+
+  begin(): void {
+    this.end();
+  }
+
+  end(): void {
+    this.invalidate();
+    this.target?.dispose();
+    this.target = undefined;
+  }
+  /** Contour shutdown also frees kept meshes and section-cap materials; selection keeps its cache. */
+  release(): void {
+    this.end();
+    for (const entry of this.entries.values()) this.free(entry);
+    this.entries.clear();
+    for (const material of this.caps.values()) material.dispose();
+    this.caps.clear();
+  }
   private readonly renderer: WebGLRenderer;
+  private readonly withDepth: boolean;
   private readonly entries = new Map<BufferGeometry, IdEntry>();
   private readonly caps = new Map<Mesh, MeshBasicMaterial>();
-  constructor(renderer: WebGLRenderer) {
+  constructor(renderer: WebGLRenderer, withDepth = false) {
     this.renderer = renderer;
+    this.withDepth = withDepth;
+  }
+
+  /** Full-view GPU textures for contours. No readback; only rendered when contours are visible. */
+  contourTextures(
+    draws: readonly IdDraw[],
+    camera: Camera,
+    width: number,
+    height: number,
+    occluders: readonly Mesh[] = [],
+  ): { ids: WebGLRenderTarget['texture']; depth: DepthTexture } {
+    this.read(
+      draws,
+      camera,
+      { left: 0, top: 0, right: width, bottom: height },
+      { left: 0, top: 0, width, height },
+      1,
+      occluders,
+      true,
+    );
+    if (!this.target?.depthTexture) throw new Error('contour depth target is missing');
+    return { ids: this.target.texture, depth: this.target.depthTexture };
   }
 
   read(
@@ -97,6 +141,7 @@ export class FaceIdPass {
     rect: Rect,
     dpr: number,
     occluders: readonly Mesh[] = [],
+    gpuOnly = false,
   ): Uint32Array {
     const left = Math.max(0, Math.floor(box.left * dpr));
     const top = Math.max(0, Math.floor(box.top * dpr));
@@ -105,50 +150,62 @@ export class FaceIdPass {
     const width = right - left,
       height = bottom - top;
     if (width <= 0 || height <= 0) return new Uint32Array();
-    // The target grows to the largest box read and is drawn in its lower left corner, so a box
-    // that changes size each frame does not make a new target each frame.
-    if (!this.target)
-      this.target = new WebGLRenderTarget(width, height, {
-        depthBuffer: true,
-        stencilBuffer: true,
-      });
-    else if (width > this.target.width || height > this.target.height)
-      this.target.setSize(Math.max(width, this.target.width), Math.max(height, this.target.height));
-    this.target.viewport.set(0, 0, width, height);
-    this.target.scissor.set(0, 0, width, height);
-    this.target.scissorTest = true;
+    camera.updateMatrixWorld();
+    const numbers = [
+      rect.width,
+      rect.height,
+      dpr,
+      ...camera.matrixWorld.elements,
+      ...camera.projectionMatrix.elements,
+    ];
+    const objects: object[] = [camera];
+    for (const draw of draws) {
+      objects.push(draw.geometry, draw.styles.texture);
+      numbers.push(draw.base, draw.faceCount, draw.styles.texture.version, draw.matrices.length);
+      for (const matrix of draw.matrices) numbers.push(...matrix.elements);
+      for (const plane of draw.planes) numbers.push(...plane.normal.toArray(), plane.constant);
+      numbers.push(draw.clipIntersection ? 1 : 0);
+    }
+    for (const source of occluders) {
+      source.updateWorldMatrix(true, false);
+      objects.push(source, source.geometry);
+      numbers.push(...source.matrixWorld.elements);
+      if (source instanceof InstancedMesh) {
+        numbers.push(source.count, source.instanceMatrix.version);
+      }
+    }
+    const fullWidth = Math.ceil(rect.width * dpr);
+    const fullHeight = Math.ceil(rect.height * dpr);
+    const gl = this.renderer.getContext();
+    const limit = Math.min(
+      gl.getParameter(gl.MAX_RENDERBUFFER_SIZE) as number,
+      this.withDepth ? (gl.getParameter(gl.MAX_TEXTURE_SIZE) as number) : Infinity,
+    );
+    if (!Number.isInteger(limit) || limit < 1)
+      throw new RangeError('invalid MAX_RENDERBUFFER_SIZE');
+    const fullView = fullWidth <= limit && fullHeight <= limit;
+    if (gpuOnly && !fullView) throw new RangeError('contour viewport exceeds GPU texture size');
+    const targetWidth = fullView ? fullWidth : Math.min(width, limit);
+    const targetHeight = fullView ? fullHeight : Math.min(height, limit);
+    this.sizeTarget(targetWidth, targetHeight);
+    const cache = this.cached;
+    const valid =
+      fullView &&
+      cache &&
+      numbers.length === cache.numbers.length &&
+      numbers.every((n, i) => n === cache.numbers[i]) &&
+      objects.length === cache.objects.length &&
+      objects.every((o, i) => o === cache.objects[i]);
+    if (valid)
+      return gpuOnly ? new Uint32Array() : this.readIds(left, top, width, height, fullHeight);
+    this.cached = undefined;
     const originalTarget = this.renderer.getRenderTarget();
     const clear = this.renderer.getClearColor(new Color()).clone();
     const alpha = this.renderer.getClearAlpha();
-    const originalOffset =
-      camera instanceof PerspectiveCamera && camera.view ? { ...camera.view } : undefined;
-    const bounds =
-      camera instanceof OrthographicCamera
-        ? { left: camera.left, right: camera.right, top: camera.top, bottom: camera.bottom }
-        : undefined;
+    const scissor = this.renderer.getScissor(new Vector4());
+    const scissorTest = this.renderer.getScissorTest();
     const scene = new Scene();
     try {
-      if (camera instanceof PerspectiveCamera) {
-        const view = originalOffset;
-        if (view?.enabled) {
-          camera.setViewOffset(
-            view.fullWidth,
-            view.fullHeight,
-            view.offsetX + (left * view.width) / (rect.width * dpr),
-            view.offsetY + (top * view.height) / (rect.height * dpr),
-            (width * view.width) / (rect.width * dpr),
-            (height * view.height) / (rect.height * dpr),
-          );
-        } else camera.setViewOffset(rect.width * dpr, rect.height * dpr, left, top, width, height);
-      } else if (camera instanceof OrthographicCamera && bounds) {
-        const dx = (bounds.right - bounds.left) / (rect.width * dpr);
-        const dy = (bounds.top - bounds.bottom) / (rect.height * dpr);
-        camera.left = bounds.left + left * dx;
-        camera.right = bounds.left + right * dx;
-        camera.top = bounds.top - top * dy;
-        camera.bottom = bounds.top - bottom * dy;
-        camera.updateProjectionMatrix();
-      }
       const drawn = new Set<BufferGeometry>();
       for (const draw of draws) {
         if (!draw.faceCount || !draw.matrices.length) continue;
@@ -205,44 +262,128 @@ export class FaceIdPass {
           material.dispose();
           this.caps.delete(source);
         }
-      this.renderer.setRenderTarget(this.target);
-      this.renderer.setClearColor(0x000000, 0);
-      this.renderer.clear(true, true, true);
-      this.renderer.render(scene, camera);
-      const pixels = new Uint8Array(width * height * 4);
-      this.renderer.readRenderTargetPixels(this.target, 0, 0, width, height, pixels);
       const found = new Set<number>();
-      for (let i = 0; i < pixels.length; i += 4) {
-        const id =
-          (pixels[i] | (pixels[i + 1] << 8) | (pixels[i + 2] << 16) | (pixels[i + 3] << 24)) >>> 0;
-        if (id) found.add(id);
+      for (let y = top; y < bottom; y += targetHeight) {
+        for (let x = left; x < right; x += targetWidth) {
+          const tileWidth = fullView ? fullWidth : Math.min(targetWidth, right - x);
+          const tileHeight = fullView ? fullHeight : Math.min(targetHeight, bottom - y);
+          this.sizeTarget(tileWidth, tileHeight);
+          const target = this.target;
+          if (!target) throw new Error('face ID render target is missing');
+          this.renderer.setRenderTarget(target);
+          if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+            this.target?.dispose();
+            this.target = undefined;
+            throw new Error('face ID framebuffer is incomplete');
+          }
+          this.renderer.setScissor(0, 0, tileWidth, tileHeight);
+          this.renderer.setScissorTest(true);
+          this.renderer.setClearColor(0x000000, 0);
+          this.renderer.clear(true, true, true);
+          const tileCamera = fullView
+            ? camera
+            : this.cropCamera(camera, fullWidth, fullHeight, x, y, tileWidth, tileHeight);
+          this.renderer.render(scene, tileCamera);
+          const ids = gpuOnly
+            ? new Uint32Array()
+            : fullView
+              ? this.readIds(left, top, width, height, fullHeight)
+              : this.readIds(0, 0, tileWidth, tileHeight, tileHeight);
+          for (const id of ids) found.add(id);
+          if (fullView) break;
+        }
+        if (fullView) break;
       }
+      if (fullView) this.cached = { numbers, objects };
       return Uint32Array.from(found);
     } finally {
-      if (camera instanceof PerspectiveCamera) {
-        if (originalOffset) {
-          camera.setViewOffset(
-            originalOffset.fullWidth,
-            originalOffset.fullHeight,
-            originalOffset.offsetX,
-            originalOffset.offsetY,
-            originalOffset.width,
-            originalOffset.height,
-          );
-          if (!originalOffset.enabled && camera.view) {
-            camera.view.enabled = false;
-            camera.updateProjectionMatrix();
-          }
-        } else camera.clearViewOffset();
-      } else if (camera instanceof OrthographicCamera && bounds) {
-        Object.assign(camera, bounds);
-        camera.updateProjectionMatrix();
-      }
       // The kept meshes leave the scene so it holds no reference to them.
       scene.clear();
       this.renderer.setRenderTarget(originalTarget);
       this.renderer.setClearColor(clear, alpha);
+      this.renderer.setScissor(scissor);
+      this.renderer.setScissorTest(scissorTest);
     }
+  }
+
+  private sizeTarget(width: number, height: number): void {
+    if (!this.target) {
+      this.target = new WebGLRenderTarget(width, height, {
+        depthBuffer: true,
+        stencilBuffer: true,
+        magFilter: NearestFilter,
+        minFilter: NearestFilter,
+        ...(this.withDepth && {
+          depthTexture: new DepthTexture(width, height, UnsignedInt248Type),
+        }),
+      });
+      if (this.target.depthTexture) this.target.depthTexture.format = DepthStencilFormat;
+    } else if (this.target.width !== width || this.target.height !== height) {
+      this.target.setSize(width, height);
+      this.invalidate();
+    }
+  }
+
+  private cropCamera(
+    camera: Camera,
+    fullWidth: number,
+    fullHeight: number,
+    left: number,
+    top: number,
+    width: number,
+    height: number,
+  ): Camera {
+    const cropped = camera.clone();
+    cropped.projectionMatrix.premultiply(
+      new Matrix4().set(
+        fullWidth / width,
+        0,
+        0,
+        (fullWidth - 2 * left - width) / width,
+        0,
+        fullHeight / height,
+        0,
+        (2 * top + height - fullHeight) / height,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+      ),
+    );
+    cropped.projectionMatrixInverse.copy(cropped.projectionMatrix).invert();
+    return cropped;
+  }
+
+  private readIds(
+    left: number,
+    top: number,
+    width: number,
+    height: number,
+    rows: number,
+  ): Uint32Array {
+    const pixels = new Uint8Array(width * height * 4);
+    const target = this.target;
+    if (!target) throw new Error('face ID render target is missing');
+    // WebGL reads from the bottom; box coordinates start at the top.
+    this.renderer.readRenderTargetPixels(target, left, rows - top - height, width, height, pixels);
+    const found = new Set<number>();
+    for (let row = 0; row < height; row++) {
+      const offset = row * width * 4;
+      for (let i = offset; i < offset + width * 4; i += 4) {
+        const id =
+          (pixels[i] | (pixels[i + 1] << 8) | (pixels[i + 2] << 16) | (pixels[i + 3] << 24)) >>> 0;
+        if (id) found.add(id);
+      }
+    }
+    return Uint32Array.from(found);
+  }
+
+  invalidate(): void {
+    this.cached = undefined;
   }
 
   /** The body's kept material and mesh, made again when it has more instances than before. */
@@ -261,7 +402,7 @@ export class FaceIdPass {
           idBase: { value: 0 },
           idFaceCount: { value: 0 },
         },
-        // The all pass excludes hidden faces and preserves both sides for depth occlusion.
+        // The all pass excludes hidden faces and tests the visible side in the fragment shader.
         defines: { STYLE_PASS: stylePassDefine('all') },
         vertexShader: ID_VERTEX,
         fragmentShader: ID_FRAGMENT,
@@ -299,11 +440,6 @@ export class FaceIdPass {
   }
 
   dispose(): void {
-    for (const entry of this.entries.values()) this.free(entry);
-    this.entries.clear();
-    for (const material of this.caps.values()) material.dispose();
-    this.caps.clear();
-    this.target?.dispose();
-    this.target = undefined;
+    this.release();
   }
 }

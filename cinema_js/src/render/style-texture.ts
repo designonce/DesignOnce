@@ -34,6 +34,7 @@ function sideOf(alpha: number): number {
 
 export class StyleTexture {
   texture: DataTexture;
+  private readonly maxTextureSize: number;
   private faces = 1;
   private instances = 1;
   private readonly faceStyles = new Map<number, FaceStyle>();
@@ -41,9 +42,10 @@ export class StyleTexture {
   /** How many texels have an opacity between 0 and 1, kept as texels are written. */
   private seeThrough = 0;
   /** How many texels draw each of `SIDES`, kept as texels are written. */
-  private sideCounts = [0, 0, 0];
+  private sideCounts = [1, 0, 0];
 
-  constructor() {
+  constructor(maxTextureSize = 16384) {
+    this.maxTextureSize = maxTextureSize;
     this.texture = this.make();
   }
 
@@ -65,8 +67,8 @@ export class StyleTexture {
 
   /** The style of a face in every instance that has none of its own. */
   setFace(faceIndex: number, style: FaceStyle): void {
-    this.faceStyles.set(faceIndex, { ...this.faceStyles.get(faceIndex), ...style });
     this.fit(faceIndex + 1, this.instances);
+    this.faceStyles.set(faceIndex, { ...this.faceStyles.get(faceIndex), ...style });
     for (let i = 0; i < this.instances; i += 1) {
       this.write(i, faceIndex);
     }
@@ -93,16 +95,44 @@ export class StyleTexture {
     return style.visible !== false && style.surface !== 'wireframe';
   }
 
+  /** Whether this face may show its contour, including when it has no fill in wireframe. */
+  contourShown(instance: number, face: number): boolean {
+    const style = {
+      ...OWN_COLOUR,
+      ...this.faceStyles.get(face),
+      ...this.instanceStyles.get(`${instance}:${face}`),
+    };
+    return (
+      style.visible !== false &&
+      style.surface !== 'edges' &&
+      (style.surface === 'wireframe' || (style.opacity ?? 1) > 0)
+    );
+  }
+
+  dispose(): void {
+    this.texture.dispose();
+  }
+
   /** Makes room for at least this many faces and instances. */
   fit(faces: number, instances: number): void {
-    if (faces <= this.faces && instances <= this.instances) {
-      return;
+    // Test the allocated dimensions before replacing either texture. Doubling must stop at the
+    // device limit even when the requested face count still fits.
+    const nextFaces =
+      faces > this.faces
+        ? Math.min(this.maxTextureSize, Math.max(faces, this.faces * 2))
+        : this.faces;
+    const nextInstances = Math.max(instances, this.instances);
+    if (faces > this.maxTextureSize || nextInstances > this.maxTextureSize) {
+      throw new RangeError('style textures exceed MAX_TEXTURE_SIZE');
     }
-    // Columns grow by doubling, so new faces seldom remake the texture.
-    this.faces = faces > this.faces ? Math.max(faces, this.faces * 2) : this.faces;
-    this.instances = Math.max(instances, this.instances);
+    if (nextFaces === this.faces && nextInstances === this.instances) return;
+    const texture = this.make(nextFaces, nextInstances);
     this.texture.dispose();
-    this.texture = this.make();
+    this.faces = nextFaces;
+    this.instances = nextInstances;
+    this.texture = texture;
+    this.seeThrough = 0;
+    this.sideCounts = [nextFaces * nextInstances, 0, 0];
     for (let i = 0; i < this.instances; i += 1) {
       for (let f = 0; f < this.faces; f += 1) {
         this.write(i, f);
@@ -110,16 +140,14 @@ export class StyleTexture {
     }
   }
 
-  private make(): DataTexture {
+  private make(faces = this.faces, instances = this.instances): DataTexture {
     // Every texel starts opaque, drawing its front.
-    this.seeThrough = 0;
-    this.sideCounts = [this.faces * this.instances, 0, 0];
-    const data = new Float32Array(this.faces * this.instances * 4);
+    const data = new Float32Array(faces * instances * 4);
     for (let i = 0; i < data.length; i += 4) {
       data[i] = -1;
       data[i + 3] = 1;
     }
-    const texture = new DataTexture(data, this.faces, this.instances, RGBAFormat, FloatType);
+    const texture = new DataTexture(data, faces, instances, RGBAFormat, FloatType);
     texture.needsUpdate = true;
     return texture;
   }
@@ -259,9 +287,9 @@ if (vStyle.r >= 0.0) diffuseColor.rgb = vStyle.rgb;
 diffuseColor.a *= vStyle.a - 2.0 * styleMode;`,
       )
       .replace(
-        '#include <dithering_fragment>',
-        `#include <dithering_fragment>
-if (styleMode > 0.5) gl_FragColor = vec4(styleBackground, 1.0);`,
+        '#include <colorspace_fragment>',
+        `if (styleMode > 0.5 && styleMode < 1.5) gl_FragColor = vec4(styleBackground, 1.0);
+#include <colorspace_fragment>`,
       );
   };
   material.onBeforeRender = () => {

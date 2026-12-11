@@ -24,8 +24,9 @@ and [THREE-COMPARISON.md](THREE-COMPARISON.md) compares its API with Three.js.
   (`viewer.load`), and run golf scripts in its kernel (`viewer.run`), whose exports the page calls;
 - show a part again under its name as a live edit: only the faces that golf says changed are sent
   again, and styles on the other faces stay;
-- style models, nodes, instances and faces (`style()` or properties): colour, opacity, visibility,
-  surface (`shaded`, `edges`, `wireframe`), edge width, and a move from where the model places it;
+- style models, nodes, instances, faces and CAD edges (`style()` or properties): colour, opacity,
+  visibility, surface (`shaded`, `edges`, `wireframe`), edge width, face bounds, curve shape and a
+  move from where the model places it;
 - turn, pan and zoom with the mouse, touch and the keyboard, with Cinema's controls written out in
   TypeScript (`src/core/navigation.ts`) and 27 named views, and experiment-JS's view cube, dark
   mode, hidden-edge and measure tools;
@@ -41,38 +42,121 @@ and [THREE-COMPARISON.md](THREE-COMPARISON.md) compares its API with Three.js.
   the rest), and walk through a tour of views (`viewer.addTour`);
 - show golf's exact difference and intersection of two instances (`viewer.difference`,
   `viewer.intersection`), load OBJ files, capture WebP, several views at once and a transparent
-  background, use the `select` mouse scheme (the default: left selects, right orbits, Shift and
-  right rolls, middle pans) or Cinema's seven schemes (`scheme`) and show a scale ruler (`ruler`)
-  and a ground grid (`grid`).
+  background, select with left click, orbit with right drag, roll with Shift and right drag, pan
+  with middle drag, and show a scale ruler (`ruler`) and a ground grid (`grid`).
 
 Selection: by default, hover colours the visible part of the face under the cursor and draws its
 boundary edges through the model in the current group colour. A click selects the face. Shift-click
 adds or removes it. A left box selects fully enclosed visible faces by default. Ctrl (Cmd on macOS)
 takes any face the box touches, and Alt includes hidden faces. Both modes work together. Sections,
 hidden models and faces styled invisible stay excluded. A key held during a drag reverses its mode
-until release. Set the modes from code with `viewer.inclusiveSelect` and `viewer.xraySelect`, in the
-constructor, or with `viewer.set({ inclusiveSelect: true, xraySelect: true })`. During a box drag,
-the edges of the faces that it will select show in the current group colour, also through the model.
-Selected face edges use the group colour and a wider line. The dots set the active group.
+until release. The box reads held modes from the current bindings, not from the reference tool. A
+key change updates a stationary box before the next draw. Set the modes from code with
+`viewer.inclusiveSelect` and `viewer.xraySelect`, in the constructor, or with
+`viewer.set({ inclusiveSelect: true, xraySelect: true })`. During a box drag, the edges of the faces
+that it will select show in the current group colour, also through the model. Selected face edges
+use the group colour and a wider line. The dots set `viewer.selectionGroup`. `viewer.select(face)`
+replaces selections in every group. Use `viewer.select(face, { group: 'green', add: true })` to
+retain other selections without changing the active group. `viewer.select(null)` clears all groups.
+`viewer.selectionGroups` lists orange, green and blue, including empty groups. Use
+`viewer.selectionGroupOf(face)` to find a selected face's group. Pointer clicks replace only the
+active group. `viewer.hovered` returns a copied public face hit, independent of the face highlight.
+Subscribed `hover` events work while the reference tool is on. `pick` and `hover` events carry typed
+hit arrays; `selectionchange` carries the selection, active group and all three groups.
 
-References: the reference tool on the view-cube wheel uses Shift for chains, Ctrl or Cmd to snap,
-Alt-click for an axis, and Alt-Shift-click for a plane. Escape ends a chain. The tool previews the
-point or datum under the cursor. References and their previews show at full strength in front of the
-model and faded where the model covers them. They do not hide the model, and covered references stay
-clickable. Gizmos edit axes and planes. Each has two rotation rings, 60 CSS pixels in radius (2.5
-times the orbit rings). A ring turns yellow on hover. The rings and the plane's normal arrow are
-solid in front of the model and faint behind it. While a handle is hovered or dragged, the placement
-preview and the selection hover are hidden. The datum follows a drag, but its stored value changes
-only on release. Escape cancels the drag. Hold Ctrl (Cmd on macOS) during a ring drag to show 15°
-ruler ticks and snap to them. Badges under the cube count points, axes and planes for each colour. A
-badge's X removes that kind and colour; removing points also removes their lines. Badges use a
-coloured edge and hide while the inspection panel is open.
+Curve styles: use `instance.faces('Face(1v1)').style({ borderCurves: true })` to target one face's
+CAD boundary edges and its contour. The contour is the surface's outline as seen from the camera,
+drawn where no real CAD edge bounds it. It is separate from CAD edges. A model or node style passes
+to its faces. A face's `borderCurves: false` cancels inherited targeting, but selection targets that
+face regardless. A fill colour or an instance `outline` does not turn on contours. Real CAD edges
+remain visible without `borderCurves`. Set `curveShape: 'tube'` with a positive `tubeRadius` in
+model millimetres, either in the same patch or inherited from a parent. A generated contour remains
+a screen-width line; a tube applies only to real CAD edges. `strokeWidth` is in CSS pixels for line
+curves. An overlay `tube` is user-supplied geometry, not a model edge style. Contours are extracted
+from each styled face's mesh and drawn as full-width lines by the CAD curve renderer, including its
+hidden pass and front-depth hover and box previews. They follow the camera, sections and instance
+transforms; clicking a visible contour picks its host face, while surfaces in front block ordinary
+contour picks. Shaded and wireframe surfaces draw contours. Edges-only and computed looks do not.
+Edges-only fills faces in the stage background colour and keeps CAD edges visible. Depth-map uses a
+colour gradient across the shown depth range. Scene-normal colours normals in scene axes that match
+the view cube, independent of camera motion. Thickness colours the length from the visible entry to
+the first exit in that volume; later volumes do not show through. Sections clip the volume, and caps
+can form its entry or exit. Open sheets without a back face in the same solid are grey. Its
+automatic range is zero to the largest first-volume thickness visible in the picture. Styled face
+bounds and directly styled CAD edges draw tubes even without selection or hover. Selection and hover
+use the effective radius. Tubes use straight sampled segments with flat caps, follow instance
+transforms and sections, and replace the thin edge while active. Removing the style restores the
+thin edge.
+
+References: `viewer.addReference({ kind: 'point', model, at: [1, 2, 3] })` returns a handle.
+`viewer.references` lists the current handles. Each handle has detached `options`, `set(patch)` and
+`remove()`. Listen to `referencechange` for add, update and remove events. A removed handle keeps
+its options but rejects writes. A committed rebuild retains an attached reference only when transfer
+history proves that its face and occurrence survive. Kernel rebuilds without provenance remove
+attached references even when the face ID stays the same. Rebuilds also remove unattached
+references. Removing a point removes its dependent lines. Replacing a model name does not restore
+handles from the old model.
+
+The reference tool on the view-cube wheel uses Shift for chains, Ctrl or Cmd to snap, Alt-click for
+an axis, and Alt-Shift-click for a plane. The plane takes priority over the axis and chain modes;
+the axis takes priority over a chain. The tool reads modes from bindings, so a configured axis
+action can place an axis without Alt. Held modes require a modifier key (Shift, Ctrl, Alt or Meta)
+and a binding that requires that modifier. A hold on an ordinary key is rejected because the viewer
+resolves holds from modifier snapshots, not the state of ordinary keys. Use a toggle binding for an
+ordinary key. Escape ends a chain. The tool previews the point or datum under the cursor.
+`viewer.referenceTool.on` uses the same tool state as the wheel; turning it off clears temporary
+holds but keeps placed references. References and their previews show at full strength in front of
+the model and faded where the model covers them. They do not hide the model, and covered references
+stay clickable. Gizmos edit axes and planes. Each has two rotation rings, 60 CSS pixels in radius
+(2.5 times the orbit rings). A ring turns yellow on hover. The rings and the plane's normal arrow
+are solid in front of the model and faint behind it. While a handle is hovered or dragged, the
+placement preview and the selection hover are hidden. The datum follows a drag, but its stored value
+changes only on release. Escape cancels the drag. Hold Ctrl (Cmd on macOS) during a ring drag to
+show 15° ruler ticks and snap to them. Badges under the cube count points, axes and planes for each
+colour. A badge's X removes that kind and colour; removing points also removes their lines. Badges
+use a coloured edge and hide while the inspection panel is open. Hiding an attached occurrence (or
+an ancestor) keeps its reference handles but removes their drawings and gizmos. Restoring visibility
+redraws them. `modelvisibilitychange` reports the affected model and a visibility revision when an
+attached reference's effective visibility changes, including through styles.
 
 Tools: the measure and reference tools turn each other off. During measurement, the viewer keeps the
-selection for sharing but hides its model colours, and clicks and box drags do not select.
+selection for sharing but hides its model colours, and clicks and box drags do not select. A measure
+click takes priority over reference placement and selection, even if it misses a face. The click
+must match an enabled measurement binding; removing the left-click binding disables inspection.
+Escape closes the measure tool before other canvas commands run, including when a measurement result
+has focus. Escape cancels a box or dismisses a reference gizmo before clearing selection. The viewer
+stops a browser default only for input it claims: canvas keys, wheel input, pointer presses and the
+native context menu. An unclaimed press keeps the page's text selection and native context menu.
+When controls and selection are off and no tool or handle owns touch input, the canvas also allows
+native touch scrolling. Re-enabling an owner blocks native touch gestures on the canvas.
 
-Hints: the hint list in the bottom-left corner updates when the scheme, selection mode, reference
-tool or measure tool changes. During a box drag it lists the box keys. Add a page hint with
+A left drag draws a selection box when no canvas camera drag claims it. On touch, one finger orbits,
+two fingers pan, pinch zooms, and twist rolls. Touch navigation is fixed: remapping or removing a
+mouse button does not change one-finger orbit, and touch bindings are not configurable. The camera
+records its pivot at press. Orbit and roll ease with motion smoothing, while pan follows the pointer
+directly. Named-view keys use a 200 ms transition when animation is enabled. The view cube uses 0,
+300 or 550 ms for none, light or full smoothing. Reduced motion makes both immediate. The cube keeps
+its world-Z directions with a Y-up viewer.
+
+Configure input with `viewer.bindings.mouseButtons = { MIDDLE: 'orbit' }`. Commands are strings, not
+numeric `THREE.MOUSE` values. Each slot write replaces that slot. Whole-map writes merge supplied
+slots. Set `mouseButtons.LEFT` to `null` to disable its tap. An unbound click does not pick or
+select a face.
+`viewer.bindings.set({ keys: { f: [{ phase: 'key', command: { action: 'fit' } }] } })` checks all
+changes before installing them. Omitted modifiers mean false; use `'ignore'` to accept both states.
+`viewer.bindings.effectiveBindings` is a read-only list of resolved commands with IDs.
+`viewer.bindings.reset()` restores the default bindings. Use
+`viewer.set({ bindings: { mouseButtons: { MIDDLE: 'pan' } } })` to set bindings with other options.
+Invalid values leave the options and gestures unchanged. Direct map writes, `reset()` and
+`viewer.set` cancel active gestures and holds and stop queued camera motion. Unsupported command and
+phase combinations fail validation. A bound command consumes input only when it runs. An unbound
+`viewer.bindings.keys` entry returns `null`, including names such as `toString`. `viewer.dispose()`
+removes public event listeners and reference visibility data. Later public writes, including
+selection and binding writes, fail with `NotFound`.
+
+Hints include combined modifier chords from the effective bindings, including Cmd on macOS. The hint
+list in the bottom-left corner updates when the bindings, selection mode, reference tool or measure
+tool changes. During a box drag it lists the box keys. Add a page hint with
 `const hint = viewer.addHint({ keys: 'Ctrl + C', text: 'Copy selection', highlight: true })`. Call
 `hint.set({ text: 'Copy faces' })` to change it, or `hint.remove()` to remove it.
 
@@ -80,11 +164,19 @@ Sharing: a page shares
 `{ "golf_selection": { "format": 2, "generation": "…", "groups": [ … ], "omitted": 0, "unsupported": 0 } }`.
 Each group has a `colour`, `faces` and `references`. Faces identify their part and entity ID.
 Project faces also identify their artifact, fingerprint and occurrence. References keep their
-model-space coordinates. When there is a selection or reference, Ctrl+C (Cmd+C on macOS) copies
-readable group lines and the complete JSON record. In an artifact open next to a conversation,
-Ctrl+C instead adds the selection to the chat box as one attachment, with the JSON record if it fits
-in 4 KiB. If even the lines do not fit, it copies to the clipboard. The highlighted hint shows the
-shortcut. Format 1 is refused with `golf selection format 1 is no longer read; reload the page`.
+model-space coordinates. The sharing component converts handle options to plain format 2 fields. It
+checks the current model owner, attached occurrence and face before sharing. Hidden or invalid
+references are omitted and counted as unsupported. Visibility changes trigger a fresh publication; a
+replacement with the same model name never inherits an old reference's identity. When there is a
+selection or reference, Ctrl+C (Cmd+C on macOS) copies readable group lines and the complete JSON
+record. In an artifact open next to a conversation, Ctrl+C instead adds the selection to the chat
+box as one attachment, with the JSON record if it fits in 4 KiB. If even the lines do not fit, it
+copies to the clipboard. The highlighted hint shows the shortcut. The page registers one
+`viewer.onAction('copySelection', () => boolean)` claim for each running share. The handler returns
+`true` only when there is content to copy. The page routes a copy key outside the canvas to the
+active share; a focused canvas routes its own key. Editable fields and selected page text keep the
+browser's copy action. Removing the share unregisters its claim. Format 1 is refused with
+`golf selection format 1 is no longer read; reload the page`.
 
 Difference and intersection leave both input parts and their editing streams unchanged.
 
@@ -134,7 +226,7 @@ before it. Without a hit they dolly towards the target. At the minimum eye–tar
 larger of `minHeight` converted to distance, 0.0001 mm and 0.001% of the model diagonal), the target
 advances with the eye instead of stopping (infinity dolly). Pan uses the depth of the pivot; two
 fingers can pan and roll while pinching. Height and zoom limits use the target-plane height.
-Orthographic controls are unchanged.
+Orthographic controls use the same drag bindings.
 
 `viewer.capture({ camera, width: 1600, height: 1200 })` renders a PNG at exactly that pixel size
 (default `dpr: 1`) using the supplied camera's eye, lens and view offset without moving the live
@@ -172,7 +264,7 @@ Each option is also a property, as in Three.js's controls: `viewer.motionSmoothi
 | Option or call           | What                                                                                                                                                                                                                                                             |
 | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `orbitPivot`             | `'auto'` (default): box centre if its bounding sphere fits on screen, otherwise the centre hit; keeps that choice across orbits until a pan, zoom, code-set view or bounds change. `'viewCenter'`: centre ray hit, kept until a pan; `'modelCenter'`: box centre |
-| `modelClickPivot`        | `true`: a press on the model uses that point instead of `orbitPivot`, including `modelCenter`; the Onshape scheme also uses the pressed point                                                                                                                    |
+| `modelClickPivot`        | `true`: a press on the model uses that point instead of `orbitPivot`, including `modelCenter`                                                                                                                                                                    |
 | `motionGizmo`            | Cinema's orbit rings at the pivot (default on)                                                                                                                                                                                                                   |
 | `motionSmoothing`        | `'none'`, `'light'` (default) or `'full'` (as experiment-JS)                                                                                                                                                                                                     |
 | `zoomOutLimit`           | the least share of the view the model covers zoomed out (default 0.01)                                                                                                                                                                                           |
@@ -378,6 +470,7 @@ Open `/system.html` with the example server for the turntable arm of
 | `oss//cinema_js:browser_scene`             | the scene and its buffers in Chromium                    |
 | `oss//cinema_js:browser_report`            | report walkthrough                                       |
 | `oss//cinema_js:browser_edges_styles`      | CAD edges and styles in Chromium                         |
+| `oss//cinema_js:browser_contours`          | styled surface contours in Chromium                      |
 | `oss//cinema_js:browser_cube_capture`      | the view cube and capture in Chromium                    |
 | `oss//cinema_js:browser_grid`              | the ground grid in both projections and up axes          |
 | `oss//cinema_js:browser_perspective`       | off-centre photo-size capture and face picking           |

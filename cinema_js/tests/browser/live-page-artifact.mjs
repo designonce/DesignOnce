@@ -241,15 +241,36 @@ try {
       ),
     'a real face pick reaches the owner database',
   );
-  window.live.viewer.references.add({
+  window.live.viewer.addReference({
     kind: 'point',
-    colour: 'orange',
+    group: 'orange',
     model: window.live.model.name,
     at: new (await import('/dist/cinema.js')).Vec3(0, 0, 0),
   });
   await until(
     () => contextWrites.at(-1)?.golf_selection?.groups.some((group) => group.references.length),
     'a reference reaches the owner database',
+  );
+  const publishedReference = contextWrites
+    .at(-1)
+    .golf_selection.groups.flatMap((group) => group.references)[0];
+  check(
+    publishedReference.kind === 'point' &&
+      publishedReference.artifact === undefined &&
+      Array.isArray(publishedReference.at) &&
+      publishedReference.at.length === 3 &&
+      !('model' in publishedReference),
+    'reference uses plain format 2 coordinates',
+  );
+  window.live.model.hidden = true;
+  await until(
+    () => contextWrites.at(-1)?.golf_selection?.unsupported === 1,
+    'hiding an attached model updates the shared record',
+  );
+  window.live.model.hidden = false;
+  await until(
+    () => contextWrites.at(-1)?.golf_selection?.groups.some((group) => group.references.length),
+    'showing the model restores its reference publication',
   );
   const shared = presence.find((entry) =>
     entry.golf_selection?.groups.some((group) => group.faces.some((item) => item.id === face)),

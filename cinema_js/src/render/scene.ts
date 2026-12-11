@@ -19,6 +19,7 @@ import {
   type InstancedBufferGeometry,
   InstancedMesh,
   type Material,
+  Matrix3,
   Matrix4,
   Mesh,
   MeshBasicMaterial,
@@ -26,6 +27,7 @@ import {
   type Object3D,
   OrthographicCamera,
   PerspectiveCamera,
+  Raycaster,
   type ShaderMaterial,
   Scene as ThreeScene,
   Vector2,
@@ -33,21 +35,23 @@ import {
   WebGLRenderer,
   type WebGLRenderTarget,
 } from 'three';
+import type { CurveStyle, EdgeGroup } from '../api/port.ts';
 import type { CameraState } from '../core/camera.ts';
 import { look } from '../core/look.ts';
 import { depthRange as perspectiveDepthRange } from '../core/projection.ts';
 import type { Box } from '../core/views.ts';
 import type { BodyChanges } from '../kernel/mesh.ts';
 import { type ApplyResult, BodyBuffers } from './body-buffers.ts';
-import { depthRange, type PlacedBox } from './depth-range.ts';
+import { contourSegments } from './contours.ts';
+import { depthRange, type PlacedBox, shownDepthRange } from './depth-range.ts';
 import { EDGE_COLOR, EdgeLayer, edgeDepthOffset } from './edges.ts';
-import type { IdDraw } from './face-ids.ts';
+import { FaceIdPass, type IdDraw } from './face-ids.ts';
 import { Grid } from './grid.ts';
 import { type OutlineDraw, type OutlineGroups, Outlines } from './outlines.ts';
 import { SectionHandles } from './section-handles.ts';
 import { type SectionBody, type SectionDraw, Sections } from './sections.ts';
 import { type FaceStyle, StyleTexture } from './style-texture.ts';
-import { setThickness, thicknessRange } from './thickness.ts';
+import { depthShader, depthSurface, ThicknessTargets } from './thickness.ts';
 import {
   DEFAULT_RENDER,
   DEPTH_CLEAR_ORDER,
@@ -96,6 +100,21 @@ type Instance = {
   written?: string;
   /** The instance's and its faces' styles as last written, for a transition to start from. */
   faceStyles?: { face: FaceStyle; faces: Map<string, FaceStyle> };
+  /** Per-host-face contour styles, keyed by the body's face index for line extraction. */
+  contours: Map<number, CurveStyle>;
+  contourDraws: Array<{
+    key: string;
+    faces: string[];
+    segmentFaces: string[];
+    layer: EdgeLayer;
+    mesh: EdgeMesh;
+    hidden: EdgeMesh;
+    preview: boolean;
+    style: CurveStyle;
+  }>;
+  contourKey?: string;
+  /** Real CAD curve styles for the edge pass. */
+  curveEdges: EdgeGroup[];
   /** The colour and opacity transition running, which a newer one replaces. */
   fade?: object;
   /** Which of its faces are drawn, as last written: a change cuts the section outlines again. */
@@ -107,11 +126,15 @@ type EdgeHighlight = {
   color: string;
   width: number;
   layer: EdgeLayer;
-  mesh: EdgeMesh;
+  mesh: EdgeMesh | Mesh<BufferGeometry, MeshBasicMaterial>;
+  shape?: 'line' | 'tube';
+  radius?: number;
 };
 
 type Body = {
+  thicknessId: number;
   model: string;
+  name: string;
   /** Whether golf checked the body closed: only a closed body gets a section cap. */
   closed: boolean;
   /** golf's box round the body, in its own frame. The geometry's own box is not used: the buffers keep unused vertices at the origin. */
@@ -137,8 +160,7 @@ type Body = {
   unplaced?: boolean;
   /** Each instance's matrix as last placed, kept for the depth range each frame. */
   placed?: number[][];
-  /** The thickness under each vertex, while an instance has the `thickness` look. */
-  thickness?: Float32Array;
+  contourRevision: number;
 };
 
 const SIDES = { front: FrontSide, back: BackSide, double: DoubleSide } as const;
@@ -152,11 +174,43 @@ export class Scene {
   background: string;
   private defaultEdgeColor: string = EDGE_COLOR;
   private readonly bodies = new Map<string, Body>();
+  private readonly temporaryEdges = new Map<
+    string,
+    Array<{
+      model: string;
+      body: string;
+      instance: number;
+      group: EdgeGroup;
+    }>
+  >();
+  private readonly temporaryContours = new Map<
+    string,
+    Array<{ model: string; body: string; instance: number; face: string; style: CurveStyle }>
+  >();
   /** World bounds only change when a body's box or one of its placements changes. */
   private perspectiveBounds: Box | null = null;
   private perspectiveBoundsStale = true;
-  /** Whether a body's shape or the instances' looks changed since thickness was last measured. */
-  private thicknessStale = false;
+  private thicknessNextId = 1;
+  private readonly thicknessTargets = new ThicknessTargets();
+  private readonly thicknessMaterials = new Map<
+    Mesh,
+    {
+      front: MeshStandardMaterial;
+      back: MeshStandardMaterial;
+      entry: { value: WebGLRenderTarget['texture'] | null };
+      perspective: boolean;
+    }
+  >();
+  private readonly thicknessCaps = new Map<
+    Mesh,
+    {
+      front: MeshStandardMaterial;
+      back: MeshStandardMaterial;
+      entry: { value: WebGLRenderTarget['texture'] | null };
+      perspective: boolean;
+    }
+  >();
+  private readonly contourIds: FaceIdPass;
   private frame = 0;
   private width = 1;
   private height = 1;
@@ -199,6 +253,7 @@ export class Scene {
       preserveDrawingBuffer: true,
     });
     this.renderer.setPixelRatio(globalThis.devicePixelRatio ?? 1);
+    this.contourIds = new FaceIdPass(this.renderer, true);
     this.background = background;
     this.sections = new Sections(
       this.three,
@@ -231,6 +286,7 @@ export class Scene {
     // as nothing else would ask it to.
     canvas.addEventListener('webglcontextlost', () => this.onContext(true));
     canvas.addEventListener('webglcontextrestored', () => {
+      this.contourIds.invalidate();
       this.onContext(false);
       this.redraw();
     });
@@ -264,6 +320,10 @@ export class Scene {
     this.redraw();
   }
 
+  get isAnimating(): boolean {
+    return this.animations.size > 0;
+  }
+
   /** Draws on the next frame; several calls before it draw once. */
   redraw(): void {
     if (this.frame) {
@@ -292,8 +352,11 @@ export class Scene {
     // The sections first: a section outline made again needs the edge resolution below, or its
     // first frame draws its lines over the whole view.
     this.prepareSections();
-    this.updateThickness();
+    this.updateLookRanges(this.camera);
+    const bufferSize = this.renderer.getDrawingBufferSize(new Vector2());
+    this.updateThickness(this.camera, bufferSize.x, bufferSize.y);
     const ratio = this.renderer.getPixelRatio();
+    this.updateContours(this.camera);
     this.setEdgeResolution(this.width * ratio, this.height * ratio, ratio, this.camera);
     (this.three.background as Color).set(this.background);
     if (this.state) {
@@ -301,6 +364,7 @@ export class Scene {
       for (const before of this.beforeDraw)
         before(this.camera, this.state, this.width, this.height);
     }
+    this.prepareContourDepth(this.camera, bufferSize.x, bufferSize.y);
     const outlines = this.outlineDraw();
     if (outlines.groups.size > 0) {
       const size = this.renderer.getDrawingBufferSize(new Vector2());
@@ -362,6 +426,86 @@ export class Scene {
     camera.updateProjectionMatrix();
   }
 
+  /** Normalize computed looks against the shown bounds. */
+  private updateLookRanges(camera: OrthographicCamera | PerspectiveCamera): void {
+    const boxes: PlacedBox[] = [];
+    for (const body of this.bodies.values()) {
+      if (body.bounds.isEmpty() || this.sections.hides(body.model)) continue;
+      const matrices = body.instances.map((i) => placed(i));
+      if (!matrices.length) continue;
+      boxes.push({
+        min: body.bounds.min.toArray(),
+        max: body.bounds.max.toArray(),
+        matrices: matrices.map((m) => m.elements),
+      });
+    }
+    const direction = new Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
+    const { near, far } = shownDepthRange(boxes, camera.position.toArray(), direction.toArray());
+    for (const body of this.bodies.values()) {
+      for (const material of [body.base, ...body.variants.map((v) => solidOf(v.object))]) {
+        const depth = material.userData.depthRange as { value: Vector2 } | undefined;
+        depth?.value.set(near, far);
+        const look = material.userData.thickness as ThicknessLook | undefined;
+        if (look) {
+          look.uniforms.thicknessAuto.value = look.range === null;
+          look.uniforms.thicknessRange.value.set(look.range?.min ?? 0, look.range?.max ?? 1);
+        }
+      }
+    }
+  }
+
+  /** Draw the front face and depth once for the normal visible contour pass. */
+  private prepareContourDepth(
+    camera: OrthographicCamera | PerspectiveCamera,
+    width: number,
+    height: number,
+  ): void {
+    const active = [...this.bodies.values()].some((body) =>
+      body.instances.some((instance) =>
+        instance.contourDraws.some(
+          (draw) =>
+            draw.mesh.visible &&
+            draw.mesh.material.defines?.CONTOUR_DEPTH &&
+            draw.layer.geometry.instanceCount > 0,
+        ),
+      ),
+    );
+    if (!active) {
+      this.contourIds.release();
+      return;
+    }
+    const gl = this.renderer.getContext();
+    const limit = Math.min(
+      gl.getParameter(gl.MAX_TEXTURE_SIZE) as number,
+      gl.getParameter(gl.MAX_RENDERBUFFER_SIZE) as number,
+    );
+    const fits = width <= limit && height <= limit;
+    if (!fits) this.contourIds.release();
+    const draws = this.idDraws();
+    const textures = fits
+      ? this.contourIds.contourTextures(draws, camera, width, height, this.sections.idOccluders())
+      : undefined;
+    const bases = new Map(draws.map((draw) => [`${draw.model}\u0000${draw.body}`, draw]));
+    for (const body of this.bodies.values()) {
+      const id = bases.get(`${body.model}\u0000${body.name}`);
+      if (!id) continue;
+      body.instances.forEach((instance, index) => {
+        for (const draw of instance.contourDraws) {
+          if (!draw.mesh.material.defines?.CONTOUR_DEPTH) continue;
+          const u = draw.mesh.material.uniforms;
+          const base = id.base + 1 + index * id.faceCount;
+          u.faceBase.value.set(base % 65536, Math.floor(base / 65536));
+          // Too large a view uses only the CAD edge depth bias, not the own-face lift.
+          u.sceneDepthOn.value = textures ? 1 : 0;
+          draw.mesh.material.depthTest = !textures;
+          u.sceneIds.value = textures?.ids ?? null;
+          u.sceneDepth.value = textures?.depth ?? null;
+          u.contourProjection.value.copy(camera.projectionMatrix);
+        }
+      });
+    }
+  }
+
   /** Tells the edge shaders the size of what they draw into, in device pixels. */
   setEdgeResolution(
     width: number,
@@ -383,8 +527,18 @@ export class Scene {
             mesh.userData.edgeColor = instance.edgeStyle.color;
           }
         }
+        for (const draw of instance.contourDraws) {
+          for (const mesh of [draw.mesh, draw.hidden]) {
+            const u = mesh.material.uniforms;
+            u.resolution.value.set(width, height);
+            u.width.value = draw.style.width * ratio;
+            u.depthOffset.value = depthOffset;
+            u.color.value.set(draw.style.color);
+          }
+        }
         for (const h of instance.highlights) {
           if (!h.mesh.visible) continue;
+          if (h.mesh.material instanceof MeshBasicMaterial) continue;
           const u = h.mesh.material.uniforms;
           u.resolution.value.set(width, height);
           u.width.value = h.width * ratio;
@@ -452,7 +606,8 @@ export class Scene {
     let body = this.bodies.get(key);
     if (!body) {
       const buffers = new BodyBuffers();
-      const styles = new StyleTexture();
+      const gl = this.renderer.getContext();
+      const styles = new StyleTexture(gl.getParameter(gl.MAX_TEXTURE_SIZE) as number);
       const material = surfaceMaterial(
         DEFAULT_RENDER,
         () => styles,
@@ -460,6 +615,7 @@ export class Scene {
         DEFAULT_PART_COLOR,
       ) as MeshStandardMaterial;
       const made: Body = {
+        thicknessId: this.thicknessNextId++,
         model: changes.model,
         closed: changes.closed,
         bounds: new Box3(),
@@ -471,7 +627,9 @@ export class Scene {
         object: new Mesh(buffers.geometry, material),
         variants: [],
         edges: new EdgeLayer(),
+        name: changes.body,
         instances: [],
+        contourRevision: 0,
       };
       body = made;
       this.bodies.set(key, body);
@@ -479,9 +637,11 @@ export class Scene {
       this.setInstances(changes.model, changes.body, [new Matrix4().elements]);
     }
     const result = body.buffers.apply(changes);
+    // Face buffers can change in place, without changing the geometry object in the ID cache.
+    this.contourIds.invalidate();
+    if (changes.whole || changes.faces.length || changes.removedFaces.length)
+      body.contourRevision++;
     body.unplaced = true;
-    body.thickness = undefined;
-    this.thicknessStale = true;
     body.bounds.set(new Vector3(...changes.bounds.min), new Vector3(...changes.bounds.max));
     this.perspectiveBoundsStale = true;
     if (body.closed !== changes.closed) {
@@ -496,6 +656,8 @@ export class Scene {
           ids: [...h.ids],
           color: h.color,
           width: h.width,
+          shape: h.shape,
+          radius: h.radius,
         }));
         this.setEdgeHighlight(changes.model, changes.body, i, groups);
       }
@@ -527,6 +689,7 @@ export class Scene {
       const gone = body.instances.pop();
       if (gone) {
         this.clearHighlights(gone, body.edges);
+        this.clearContours(gone);
         this.three.remove(gone.edges, gone.hiddenEdges);
         gone.edges.material.dispose();
         gone.hiddenEdges.material.dispose();
@@ -545,6 +708,9 @@ export class Scene {
           showThrough: false,
         },
         highlights: [],
+        contours: new Map(),
+        contourDraws: [],
+        curveEdges: [],
         render: { ...DEFAULT_RENDER },
         surface: 'shaded',
       };
@@ -570,6 +736,10 @@ export class Scene {
     const wanted = matrices.length >= 2 ? 'instanced' : 'single';
     const current = body.object instanceof InstancedMesh ? 'instanced' : 'single';
     if (wanted !== current || (wanted === 'instanced' && body.object.count !== matrices.length)) {
+      const pair = this.thicknessMaterials.get(body.object);
+      pair?.front.dispose();
+      pair?.back.dispose();
+      this.thicknessMaterials.delete(body.object);
       this.three.remove(body.object);
       if (body.object instanceof InstancedMesh) {
         body.object.dispose();
@@ -628,6 +798,7 @@ export class Scene {
       }
     }
     this.updateTransparency(body);
+    this.syncContours(body);
     this.updateEdges(body);
     this.redraw();
   }
@@ -636,12 +807,7 @@ export class Scene {
    * Draws an instance's edges with these ids in their own colour and width (CSS pixels), instead
    * of its black edges. Empty `groups` restores all the black edges.
    */
-  setEdgeHighlight(
-    model: string,
-    name: string,
-    instance: number,
-    groups: Array<{ ids: string[]; color: string; width: number }>,
-  ): void {
+  setEdgeHighlight(model: string, name: string, instance: number, groups: EdgeGroup[]): void {
     const body = this.bodies.get(bodyKey(model, name));
     const target = body?.instances[instance];
     if (!body || !target) {
@@ -657,13 +823,24 @@ export class Scene {
     for (const group of groups.filter((g) => g.ids.length > 0)) {
       const ids = new Set(group.ids);
       const layer = body.edges.subset(ids);
-      const mesh = layer.mesh();
+      const tube =
+        group.shape === 'tube' && group.radius ? body.edges.tube(ids, group.radius) : null;
+      const mesh = tube ?? layer.mesh();
+      if (tube) tube.material.color.set(group.color);
       mesh.renderOrder = 3;
       const clip = this.sections.edgeClip(body.model);
       mesh.material.clippingPlanes = clip.planes;
       mesh.material.clipIntersection = clip.union;
       mesh.material.visible = !this.sections.hides(body.model);
-      target.highlights.push({ ids, color: group.color, width: group.width, layer, mesh });
+      target.highlights.push({
+        ids,
+        color: group.color,
+        width: group.width,
+        shape: group.shape,
+        radius: group.radius,
+        layer,
+        mesh,
+      });
       this.three.add(mesh);
     }
     this.placeInstances(body);
@@ -679,9 +856,190 @@ export class Scene {
     for (const h of instance.highlights) {
       this.three.remove(h.mesh);
       h.mesh.material.dispose();
+      if (h.mesh.material instanceof MeshBasicMaterial) h.mesh.geometry.dispose();
       h.layer.dispose();
     }
     instance.highlights = [];
+  }
+
+  /** Temporary face boundaries use real CAD edge IDs and never change saved styles. */
+  setTemporaryEdges(
+    name: string,
+    rows: Array<{
+      model: string;
+      body: string;
+      instance: number;
+      group: EdgeGroup;
+    }>,
+  ): void {
+    this.temporaryEdges.set(name, rows);
+    for (const body of this.bodies.values()) {
+      body.instances.forEach((_, i) => {
+        this.syncEdgeHighlights(body, i);
+      });
+    }
+  }
+
+  /** Preview contours are temporary styles on their host faces, not CAD edge IDs. */
+  setTemporaryContours(
+    name: string,
+    rows: Array<{ model: string; body: string; instance: number; face: string; style: CurveStyle }>,
+  ): void {
+    this.temporaryContours.set(name, rows);
+    for (const body of this.bodies.values()) this.syncContours(body);
+    this.redraw();
+  }
+
+  private syncContours(body: Body): void {
+    const previews = [...this.temporaryContours.values()].flat();
+    const faces = body.buffers.faces();
+    body.instances.forEach((instance, i) => {
+      const row = new Map(instance.contours);
+      const previewFaces = new Set<string>();
+      for (const preview of previews) {
+        if (
+          preview.model !== body.model ||
+          preview.body !== body.name ||
+          preview.instance !== i ||
+          !faces.has(preview.face)
+        )
+          continue;
+        row.set(body.buffers.faceIndexOf(preview.face), preview.style);
+        previewFaces.add(preview.face);
+      }
+      const groups: Array<{ faces: string[]; style: CurveStyle; preview: boolean }> = [];
+      for (const id of faces.keys()) {
+        const index = body.buffers.faceIndexOf(id);
+        const style = row.get(index);
+        if (style && body.styles.contourShown(i, index))
+          groups.push({ faces: [id], style, preview: previewFaces.has(id) });
+      }
+      const key = JSON.stringify(groups.map((g) => g.faces[0]));
+      if (instance.contourKey === key) {
+        groups.forEach((group, index) => {
+          const draw = instance.contourDraws[index];
+          draw.style = group.style;
+          draw.preview = group.preview;
+        });
+        this.updateEdges(body);
+        return;
+      }
+      this.clearContours(instance);
+      instance.contourKey = key;
+      for (const group of groups) {
+        const layer = new EdgeLayer();
+        const mesh = layer.mesh();
+        const hidden = layer.mesh(true);
+        const clip = this.sections.edgeClip(body.model);
+        for (const line of [mesh, hidden]) {
+          line.material.clippingPlanes = clip.planes;
+          line.material.clipIntersection = clip.union;
+          this.three.add(line);
+        }
+        instance.contourDraws.push({
+          key: '',
+          faces: group.faces,
+          segmentFaces: [],
+          style: group.style,
+          preview: group.preview,
+          layer,
+          mesh,
+          hidden,
+        });
+      }
+      this.updateEdges(body);
+    });
+  }
+
+  private clearContours(instance: Instance): void {
+    for (const draw of instance.contourDraws) {
+      this.three.remove(draw.mesh, draw.hidden);
+      draw.mesh.material.dispose();
+      draw.hidden.material.dispose();
+      draw.layer.dispose();
+    }
+    instance.contourDraws = [];
+    instance.contourKey = undefined;
+  }
+
+  /** Rebuild only when the view, a placement, the mesh or enabled faces changed. */
+  private updateContours(camera: OrthographicCamera | PerspectiveCamera): void {
+    const view =
+      camera instanceof OrthographicCamera
+        ? camera.quaternion.toArray()
+        : [...camera.quaternion.toArray(), ...camera.position.toArray()];
+    for (const body of this.bodies.values()) {
+      body.instances.forEach((instance) => {
+        if (
+          this.sections.hides(body.model) ||
+          !instance.contourDraws.some((draw) => draw.mesh.visible && draw.mesh.material.visible)
+        )
+          return;
+        const matrix = placed(instance);
+        const key = JSON.stringify([view, body.contourRevision, ...matrix.elements]);
+        for (const draw of instance.contourDraws) {
+          if (!draw.mesh.visible || !draw.mesh.material.visible || draw.key === key) continue;
+          const starts: number[] = [],
+            ends: number[] = [];
+          draw.segmentFaces = [];
+          for (const id of draw.faces) {
+            const face = body.buffers.faceMesh(id);
+            if (!face) continue;
+            const segments = contourSegments(face, matrix, camera);
+            for (let n = 0; n < segments.starts.length / 3; n++) draw.segmentFaces.push(id);
+            for (const value of segments.starts) starts.push(value);
+            for (const value of segments.ends) ends.push(value);
+          }
+          const faceIndexes = Float32Array.from(draw.segmentFaces, (id) =>
+            body.buffers.faceIndexOf(id),
+          );
+          draw.layer.setSegments(new Float32Array(starts), new Float32Array(ends), faceIndexes);
+          const size = body.bounds.getSize(new Vector3()).length() * 0.5;
+          const e = matrix.elements;
+          const scale = Math.max(
+            Math.hypot(e[0], e[1], e[2]),
+            Math.hypot(e[4], e[5], e[6]),
+            Math.hypot(e[8], e[9], e[10]),
+          );
+          for (const mesh of [draw.mesh, draw.hidden])
+            mesh.material.uniforms.contourRadius.value = size * scale;
+          draw.key = key;
+          for (const mesh of [draw.mesh, draw.hidden]) {
+            mesh.matrix.copy(matrix);
+            mesh.matrixWorldNeedsUpdate = true;
+          }
+        }
+      });
+    }
+  }
+
+  private syncEdgeHighlights(body: Body, i: number): void {
+    const instance = body.instances[i];
+    if (!instance) return;
+    const persistent = instance.curveEdges;
+    const styled = new Set(persistent.flatMap((group) => group.ids));
+    const temporary = [...this.temporaryEdges.values()]
+      .flat()
+      .filter((row) => row.model === body.model && row.body === body.name && row.instance === i)
+      .map((row) => ({
+        ...row.group,
+        ids: row.group.ids.filter((id) => {
+          if (styled.has(id)) return false;
+          styled.add(id);
+          return true;
+        }),
+      }))
+      .filter((group) => group.ids.length > 0);
+    const groups = [...persistent, ...temporary];
+    const drawn = instance.highlights.map((h) => ({
+      ids: [...h.ids],
+      color: h.color,
+      width: h.width,
+      shape: h.shape,
+      radius: h.radius,
+    }));
+    if (JSON.stringify(drawn) !== JSON.stringify(groups))
+      this.setEdgeHighlight(body.model, body.name, i, groups);
   }
 
   /** Styles an instance's edges (all instances when `instance` is left out). */
@@ -746,9 +1104,10 @@ export class Scene {
     rows: Array<{
       face: FaceStyle;
       faces: Array<{ id: string; style: FaceStyle }>;
+      contours?: Array<{ id: string; style: CurveStyle }>;
       edge: EdgeStyle;
       /** Edges in their own colour and width; left out, the instance keeps the ones it has. */
-      edges?: Array<{ ids: string[]; color: string; width: number }>;
+      edges?: EdgeGroup[];
       /** How the surface is drawn; left out, the default way. */
       render?: RenderStyle;
       offset: Offset;
@@ -825,16 +1184,13 @@ export class Scene {
         instance.surface = row.face.surface;
       }
       Object.assign(instance.edgeStyle, row.edge);
+      instance.contours = new Map(
+        (row.contours ?? []).map(({ id, style }) => [body.buffers.faceIndexOf(id), style]),
+      );
       if (row.edges) {
-        const drawn = instance.highlights.map((h) => ({
-          ids: [...h.ids],
-          color: h.color,
-          width: h.width,
-        }));
-        if (JSON.stringify(drawn) !== JSON.stringify(row.edges)) {
-          this.setEdgeHighlight(model, name, i, row.edges);
-        }
+        instance.curveEdges = row.edges;
       }
+      if (row.edges) this.syncEdgeHighlights(body, i);
       if (row.duration <= 0 && !sameOffset(instance.offset, row.offset)) {
         instance.offset = row.offset;
         moved = true;
@@ -845,6 +1201,8 @@ export class Scene {
         drawnAnotherWay = true;
       }
     });
+    body.styles.fit(body.buffers.faceCount, body.instances.length);
+    this.syncContours(body);
     if (drawnAnotherWay) {
       this.updateVariants(body);
     }
@@ -868,6 +1226,12 @@ export class Scene {
     if (body) {
       this.setInstances(model, name, []);
       this.three.remove(body.object);
+      for (const mesh of [body.object, ...body.variants.map((v) => v.object)]) {
+        const pair = this.thicknessMaterials.get(mesh);
+        pair?.front.dispose();
+        pair?.back.dispose();
+        this.thicknessMaterials.delete(mesh);
+      }
       for (const v of body.variants) {
         this.three.remove(v.object);
         v.object.dispose();
@@ -877,7 +1241,7 @@ export class Scene {
       body.buffers.geometry.dispose();
       body.edges.dispose();
       disposeSurface(body.material);
-      body.styles.texture.dispose();
+      body.styles.dispose();
       this.bodies.delete(key);
       this.perspectiveBoundsStale = true;
       this.rebuildSections();
@@ -887,6 +1251,9 @@ export class Scene {
 
   /** Cuts the bodies at these sections, replacing those set before. */
   setSections(list: readonly SectionDraw[]): void {
+    const shape = (sections: readonly SectionDraw[]) =>
+      JSON.stringify(sections.map((s) => ({ ...s, plane: null })));
+    if (shape(list) !== shape(this.sections.sections)) this.clearThicknessCaps();
     this.sections.set(list);
     this.redraw();
   }
@@ -905,10 +1272,15 @@ export class Scene {
   ): { picture: WebGLRenderTarget; dispose(): void } {
     if (state)
       for (const before of this.beforeDraw) before(camera, state, width / ratio, height / ratio);
-    this.updateThickness();
+    this.prepareSections();
+    this.updateLookRanges(camera);
+    this.updateThickness(camera, width, height);
     // The grid is a tool of the live view, as the view cube is: not in a picture.
     const grid = this.grid.mesh.visible;
     this.grid.mesh.visible = false;
+    this.updateContours(camera);
+    this.setEdgeResolution(width, height, ratio, camera);
+    this.prepareContourDepth(camera, width, height);
     try {
       const outlines = this.outlineDraw();
       if (outlines.groups.size === 0) {
@@ -959,6 +1331,7 @@ export class Scene {
 
   /** Has the sections give the bodies their planes and make their caps again before the next draw. */
   private rebuildSections(): void {
+    this.clearThicknessCaps();
     this.sections.invalidate();
   }
 
@@ -998,6 +1371,7 @@ export class Scene {
           i.edges.material,
           i.hiddenEdges.material,
           ...i.highlights.map((h) => h.mesh.material),
+          ...i.contourDraws.flatMap((d) => [d.mesh.material, d.hidden.material]),
         ]),
     }));
   }
@@ -1030,6 +1404,152 @@ export class Scene {
     return draws;
   }
 
+  /** A hit on the outer half of a contour, where there is no surface triangle to pick. */
+  contourHit(
+    x: number,
+    y: number,
+    rect: { left: number; top: number; width: number; height: number },
+  ):
+    | {
+        model: string;
+        body: string;
+        instance: number;
+        face: string;
+        point: [number, number, number];
+      }
+    | undefined {
+    this.updateContours(this.camera);
+    let best:
+      | {
+          distance: number;
+          depth: number;
+          model: string;
+          body: string;
+          instance: number;
+          face: string;
+          point: [number, number, number];
+        }
+      | undefined;
+    const ray = new Raycaster();
+    ray.setFromCamera(
+      new Vector2(((x - rect.left) / rect.width) * 2 - 1, 1 - ((y - rect.top) / rect.height) * 2),
+      this.camera,
+    );
+    // Orthographic cameras sit at the target; visible geometry can be behind that point.
+    if (this.camera instanceof OrthographicCamera)
+      ray.ray.origin.addScaledVector(ray.ray.direction, -this.camera.far);
+    const start = new Vector3(),
+      end = new Vector3(),
+      a = new Vector3(),
+      b = new Vector3(),
+      point = new Vector3();
+    for (const body of this.bodies.values()) {
+      body.instances.forEach((instance, index) => {
+        for (const draw of instance.contourDraws) {
+          if (!draw.mesh.visible || !draw.mesh.material.visible || this.sections.hides(body.model))
+            continue;
+          const starts = draw.layer.geometry.getAttribute('instanceStart');
+          const ends = draw.layer.geometry.getAttribute('instanceEnd');
+          const matrix = draw.mesh.matrix;
+          for (let n = 0; n < draw.layer.geometry.instanceCount; n++) {
+            start.fromBufferAttribute(starts, n).applyMatrix4(matrix);
+            end.fromBufferAttribute(ends, n).applyMatrix4(matrix);
+            a.copy(start).project(this.camera);
+            b.copy(end).project(this.camera);
+            const ax = rect.left + (a.x + 1) * rect.width * 0.5;
+            const ay = rect.top + (1 - a.y) * rect.height * 0.5;
+            const dx = (b.x - a.x) * rect.width * 0.5;
+            const dy = (a.y - b.y) * rect.height * 0.5;
+            const length = dx * dx + dy * dy;
+            const t = length
+              ? Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / length))
+              : 0;
+            const distance = Math.hypot(ax + t * dx - x, ay + t * dy - y);
+            if (distance > draw.style.width * 0.5 + 0.5) continue;
+            point.copy(start).lerp(end, t);
+            if (!this.sections.keeps(body.model, point.toArray())) continue;
+            // Preview, x-ray and show-through lines are deliberately drawn over other faces.
+            if (
+              !draw.preview &&
+              instance.render.depthMode === 'normal' &&
+              !instance.edgeStyle.showThrough &&
+              !this.contourVisibleOnRay(ray, point, body, index, draw.segmentFaces[n])
+            )
+              continue;
+            const depth = a.z + (b.z - a.z) * t;
+            if (
+              best &&
+              (distance > best.distance + 0.01 ||
+                (Math.abs(distance - best.distance) <= 0.01 && depth >= best.depth))
+            )
+              continue;
+            best = {
+              distance,
+              depth,
+              model: body.model,
+              body: body.name,
+              instance: index,
+              face: draw.segmentFaces[n],
+              point: point.toArray() as [number, number, number],
+            };
+          }
+        }
+      });
+    }
+    return best;
+  }
+
+  /** Test every drawn surface, including unpickable ones, before accepting a contour pick. */
+  private contourVisibleOnRay(
+    ray: Raycaster,
+    point: Vector3,
+    host: Body,
+    hostInstance: number,
+    hostFace: string,
+  ): boolean {
+    const distance = point.distanceTo(ray.ray.origin);
+    for (const body of this.bodies.values()) {
+      if (this.sections.hides(body.model)) continue;
+      if (!body.buffers.geometry.getAttribute('faceIndex')) continue;
+      for (const [index, instance] of body.instances.entries()) {
+        const mesh = new Mesh(body.buffers.geometry, new MeshBasicMaterial({ side: DoubleSide }));
+        mesh.matrixAutoUpdate = false;
+        mesh.matrixWorld.copy(placed(instance));
+        const hits = ray.intersectObject(mesh, false);
+        mesh.material.dispose();
+        for (const hit of hits) {
+          if (hit.distance >= distance - 1e-4 || hit.faceIndex == null) continue;
+          const face = body.buffers.faceAt(hit.faceIndex);
+          if (!face) continue;
+          const faceIndex = body.buffers.faceIndexOf(face);
+          if (!this.sections.keeps(body.model, hit.point.toArray())) continue;
+          const alpha = (body.styles.texture.image.data as Float32Array)[
+            (index * body.styles.texture.image.width + faceIndex) * 4 + 3
+          ];
+          const side = Math.floor(alpha / 6);
+          const mode = Math.floor((alpha - 6 * side) / 2);
+          if (mode > 1 || (mode === 0 && alpha - 6 * side <= 0)) continue;
+          if (!hit.face) continue;
+          const normal = hit.face.normal
+            .clone()
+            .applyMatrix3(new Matrix3().getNormalMatrix(mesh.matrixWorld));
+          const front = normal.dot(ray.ray.direction) < 0;
+          if ((side === 0 && !front) || (side === 1 && front)) continue;
+          // The host surface may lie slightly in front of its line at a curved tangent.
+          if (
+            body === host &&
+            index === hostInstance &&
+            face === hostFace &&
+            distance - hit.distance < body.bounds.getSize(new Vector3()).length() * 0.01
+          )
+            continue;
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
   /** A body's drawn object, for tests and picking. */
   object(model: string, name: string): Mesh | InstancedMesh | undefined {
     return this.bodies.get(bodyKey(model, name))?.object;
@@ -1051,8 +1571,11 @@ export class Scene {
     cancelAnimationFrame(this.frame);
     this.observer?.disconnect();
     this.sections.dispose();
+    this.contourIds.dispose();
     this.outlines.dispose();
     this.grid.dispose();
+    this.thicknessTargets.destroy();
+    this.clearThicknessMaterials();
     for (const [key, body] of [...this.bodies]) {
       const [model, name] = key.split('\u0000');
       this.removeBody(model, name);
@@ -1095,6 +1618,7 @@ export class Scene {
         instance.edges,
         instance.hiddenEdges,
         ...instance.highlights.map((h) => h.mesh),
+        ...instance.contourDraws.flatMap((d) => [d.mesh, d.hidden]),
       ]) {
         mesh.matrix.copy(matrices[i]);
         mesh.matrixWorldNeedsUpdate = true;
@@ -1119,6 +1643,9 @@ export class Scene {
     for (const instance of body.instances) {
       const style = instance.edgeStyle;
       instance.edges.visible = style.visible;
+      for (const h of instance.highlights) {
+        h.mesh.visible = style.visible && !this.sections.hides(body.model);
+      }
       // `wireframe` draws every edge; `showThrough` adds the hidden ones, fainter.
       instance.hiddenEdges.visible =
         style.visible &&
@@ -1131,56 +1658,214 @@ export class Scene {
       const lines: Array<[EdgeMesh, number]> = [
         [instance.edges, 1],
         [instance.hiddenEdges, 2],
-        ...instance.highlights.map((h): [EdgeMesh, number] => [h.mesh, 3]),
+        ...instance.highlights.map((h): [EdgeMesh, number] => [h.mesh as EdgeMesh, 3]),
       ];
+      for (const draw of instance.contourDraws) {
+        const visible =
+          !this.sections.hides(body.model) &&
+          (instance.surface === 'shaded' || instance.surface === 'wireframe') &&
+          instance.render.computedMaterial === 'none';
+        draw.mesh.visible = visible;
+        draw.hidden.visible =
+          visible &&
+          !draw.preview &&
+          (style.showThrough || this.hiddenEdges || instance.surface === 'wireframe');
+        draw.hidden.material.uniforms.opacity.value = instance.surface === 'wireframe' ? 1 : 0.3;
+        draw.mesh.renderOrder = draw.preview
+          ? 7
+          : depth === 'normal'
+            ? 1
+            : renderOrder(instance.render) + 0.1;
+        draw.hidden.renderOrder = depth === 'normal' ? 2 : renderOrder(instance.render) + 0.2;
+        const manualDepth = visible && !draw.preview && depth === 'normal';
+        if (Boolean(draw.mesh.material.defines?.CONTOUR_DEPTH) !== manualDepth) {
+          draw.mesh.material.defines = manualDepth ? { CONTOUR_DEPTH: 1 } : {};
+          draw.mesh.material.needsUpdate = true;
+        }
+        draw.mesh.material.depthTest = !draw.preview && depth !== 'xray' && !manualDepth;
+        draw.mesh.material.transparent = draw.preview || depth !== 'normal';
+        draw.mesh.material.depthWrite = !draw.preview && depth !== 'xray';
+        draw.hidden.material.depthTest = true;
+      }
       for (const [mesh, order] of lines) {
         const hidden = mesh === instance.hiddenEdges;
         mesh.renderOrder = depth === 'normal' ? order : renderOrder(instance.render) + order / 10;
-        mesh.material.transparent = hidden || depth !== 'normal';
-        mesh.material.depthTest = depth !== 'xray' || hidden;
+        const tube = mesh.material instanceof MeshBasicMaterial;
+        mesh.material.transparent = hidden || depth !== 'normal' || (tube && style.showThrough);
+        // Only line edges have a faint hidden pass. Tubes draw once, through other parts when asked.
+        mesh.material.depthTest = tube
+          ? depth !== 'xray' && !style.showThrough
+          : depth !== 'xray' || hidden;
       }
     }
   }
 
-  /**
-   * Measures the thickness of each body an instance draws with the `thickness` look, if its shape
-   * changed, and gives each such material its range: its own, or that of every body drawn with the
-   * look. A body with the look no more drops its values.
-   */
-  updateThickness(): void {
-    if (!this.thicknessStale) return;
-    this.thicknessStale = false;
-    const looks: Array<{ body: Body; look: ThicknessLook }> = [];
-    for (const body of this.bodies.values()) {
-      const materials = [body.base, ...body.variants.map((v) => solidOf(v.object))];
-      const own = materials.flatMap((m) =>
+  /** Depth-test the visible entry, then the nearest exit behind it. */
+  updateThickness(
+    camera: OrthographicCamera | PerspectiveCamera,
+    width: number,
+    height: number,
+  ): void {
+    const looks = [...this.bodies.values()].flatMap((body) =>
+      [body.base, ...body.variants.map((v) => solidOf(v.object))].flatMap((m) =>
         m.userData.thickness ? [m.userData.thickness as ThicknessLook] : [],
-      );
-      if (own.length === 0) {
-        if (body.thickness) {
-          body.buffers.geometry.dispose();
-          body.buffers.geometry.deleteAttribute('thickness');
-          body.thickness = undefined;
+      ),
+    );
+    if (looks.length === 0) {
+      this.thicknessTargets.dispose();
+      this.clearThicknessMaterials();
+      return;
+    }
+    this.thicknessTargets.fit(width, height);
+    const { front, back } = this.thicknessTargets;
+    if (!front || !back) return;
+    const savedTarget = this.renderer.getRenderTarget();
+    const clearColor = this.renderer.getClearColor(new Color()).clone();
+    const clearAlpha = this.renderer.getClearAlpha();
+    const sceneBackground = this.three.background;
+    this.three.background = null;
+    const kept = new Map<Mesh, { visible: boolean; material: Material | Material[] }>();
+    const surfaces = new Map<Mesh, { body: Body; identity: number }>();
+    for (const body of this.bodies.values()) {
+      surfaces.set(body.object, { body, identity: body.thicknessId });
+      for (const v of body.variants) surfaces.set(v.object, { body, identity: body.thicknessId });
+    }
+    const perspective = camera instanceof PerspectiveCamera;
+    const occluders = new Set(this.sections.idOccluders());
+    for (const [mesh, pair] of this.thicknessMaterials) {
+      if (surfaces.has(mesh) && pair.perspective === perspective) continue;
+      pair.front.dispose();
+      pair.back.dispose();
+      this.thicknessMaterials.delete(mesh);
+    }
+    for (const [mesh, pair] of this.thicknessCaps) {
+      if (occluders.has(mesh) && pair.perspective === perspective) continue;
+      pair.front.dispose();
+      pair.back.dispose();
+      this.thicknessCaps.delete(mesh);
+    }
+    for (const child of this.three.children) {
+      if (!(child instanceof Mesh)) continue;
+      kept.set(child, { visible: child.visible, material: child.material });
+      if (!surfaces.has(child) && !occluders.has(child)) child.visible = false;
+    }
+    this.renderer.setClearColor(0x000000, 0);
+    try {
+      for (const [target, side] of [
+        [front, FrontSide],
+        [back, BackSide],
+      ] as const) {
+        for (const [mesh, { body, identity }] of surfaces) {
+          if (this.sections.hides(body.model)) {
+            mesh.visible = false;
+            continue;
+          }
+          mesh.visible = kept.get(mesh)?.visible ?? false;
+          let pair = this.thicknessMaterials.get(mesh);
+          if (!pair) {
+            const entry = { value: front.texture as WebGLRenderTarget['texture'] | null };
+            pair = {
+              front: depthSurface(
+                () => body.styles,
+                () => this.background,
+                perspective,
+                undefined,
+                identity,
+              ),
+              back: depthSurface(
+                () => body.styles,
+                () => this.background,
+                perspective,
+                entry,
+                identity,
+              ),
+              entry,
+              perspective,
+            };
+            pair.front.side = FrontSide;
+            pair.back.side = BackSide;
+            this.thicknessMaterials.set(mesh, pair);
+          }
+          pair.entry.value = front.texture;
+          const material = side === FrontSide ? pair.front : pair.back;
+          // Sections have already set each original material's clipping planes.
+          const saved = kept.get(mesh)?.material;
+          const original = Array.isArray(saved) ? saved[0] : saved;
+          material.clippingPlanes = original?.clippingPlanes ?? null;
+          material.clipIntersection = original?.clipIntersection ?? false;
+          mesh.material = material;
         }
-        continue;
+        for (const mesh of occluders) {
+          if (mesh.name !== 'section cap') continue; // Stencil meshes keep their counting material.
+          // The plane normal points into the retained half-space.
+          const entering =
+            mesh.getWorldDirection(new Vector3()).dot(camera.getWorldDirection(new Vector3())) > 0;
+          mesh.visible = (side === FrontSide) === entering && (kept.get(mesh)?.visible ?? false);
+          if (!mesh.visible) continue;
+          let pair = this.thicknessCaps.get(mesh);
+          if (!pair) {
+            const original = kept.get(mesh)?.material as MeshStandardMaterial;
+            const identity = surfaces.get(mesh.userData.thicknessBody as Mesh)?.identity ?? 0;
+            const entry = { value: front.texture as WebGLRenderTarget['texture'] | null };
+            const make = (isBack: boolean) => {
+              const material = original.clone();
+              material.side = DoubleSide;
+              material.onBeforeCompile = (shader) =>
+                depthShader(shader, perspective, isBack ? entry : undefined, identity, isBack);
+              return material;
+            };
+            pair = { front: make(false), back: make(true), entry, perspective };
+            this.thicknessCaps.set(mesh, pair);
+          }
+          pair.entry.value = front.texture;
+          mesh.material = side === FrontSide ? pair.front : pair.back;
+        }
+        this.renderer.setRenderTarget(target);
+        this.renderer.clear(true, true, true);
+        this.renderer.render(this.three, camera);
       }
-      body.thickness ??= setThickness(body.buffers.geometry);
-      for (const look of own) looks.push({ body, look });
+    } finally {
+      for (const [mesh, state] of kept) {
+        mesh.visible = state.visible;
+        mesh.material = state.material;
+      }
+      this.renderer.setRenderTarget(savedTarget);
+      this.renderer.setClearColor(clearColor, clearAlpha);
+      this.three.background = sceneBackground;
     }
-    const auto = new Set<Float32Array>();
-    for (const { body, look } of looks) {
-      if (!look.range && body.thickness) auto.add(body.thickness);
+    const maximum = this.thicknessTargets.reduce(this.renderer);
+    this.renderer.setRenderTarget(savedTarget);
+    for (const look of looks) {
+      look.uniforms.thicknessFront.value = front.texture;
+      look.uniforms.thicknessBack.value = back.texture;
+      look.uniforms.thicknessMaximum.value = maximum;
     }
-    const shared = thicknessRange(...auto);
-    for (const { look } of looks) {
-      const [min, max] = look.range ? [look.range.min, look.range.max] : (shared ?? [0, 1]);
-      look.uniforms.thicknessRange.value.set(min, max);
+  }
+
+  private clearThicknessCaps(): void {
+    for (const pair of this.thicknessCaps.values()) {
+      pair.front.dispose();
+      pair.back.dispose();
+    }
+    this.thicknessCaps.clear();
+  }
+
+  private clearThicknessMaterials(): void {
+    for (const cache of [this.thicknessMaterials, this.thicknessCaps]) {
+      for (const pair of cache.values()) {
+        pair.front.dispose();
+        pair.back.dispose();
+      }
+      cache.clear();
     }
   }
 
   private updateVariants(body: Body): void {
-    this.thicknessStale = true;
     for (const v of body.variants) {
+      const pair = this.thicknessMaterials.get(v.object);
+      pair?.front.dispose();
+      pair?.back.dispose();
+      this.thicknessMaterials.delete(v.object);
       this.three.remove(v.object);
       v.object.dispose();
       disposeSurface(solidOf(v.object));
@@ -1245,7 +1930,8 @@ export class Scene {
       ...body.variants.map((v) => [v.object, solidOf(v.object)] as const),
     ]) {
       const seeThrough = seeThroughOf(solid);
-      object.material = split && seeThrough ? [solid, seeThrough] : solid;
+      object.material =
+        split && seeThrough && !solid.userData.thickness ? [solid, seeThrough] : solid;
       if (seeThrough) {
         for (const material of [solid, seeThrough]) {
           // The side is compiled into the program (DOUBLE_SIDED, FLIP_SIDED), so it is made again.

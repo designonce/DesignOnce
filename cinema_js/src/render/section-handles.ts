@@ -21,6 +21,7 @@ import {
   type WebGLRenderer,
 } from 'three';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
+import { type TransformInput, threeControl } from './transform-input.ts';
 
 type Handle = { index: number; proxy: Object3D; controls: TransformControls };
 
@@ -33,6 +34,11 @@ export class SectionHandles {
   private readonly element: HTMLElement;
   private readonly redraw: () => void;
   private handles: Handle[] = [];
+  private input: TransformInput | undefined;
+
+  setInput(input: TransformInput): void {
+    this.input = input;
+  }
   /** Called as a handle moves its section: the section's index and its new plane. */
   onMove: (index: number, plane: number[]) => void = () => {};
 
@@ -59,6 +65,26 @@ export class SectionHandles {
       controls.showX = false;
       controls.showY = false;
       controls.attach(proxy);
+      controls.disconnect();
+      this.input?.add(
+        { id: `section:${index}`, kind: 'section', index },
+        threeControl(
+          controls,
+          proxy,
+          () => this.element.getBoundingClientRect(),
+          () => this.sync(),
+          () => {
+            const plane = planes()[index];
+            if (plane)
+              this.onMove(index, [
+                plane.normal.x,
+                plane.normal.y,
+                plane.normal.z,
+                plane.normal.dot(proxy.position),
+              ]);
+          },
+        ),
+      );
       controls.addEventListener('change', () => this.redraw());
       controls.addEventListener('objectChange', () => {
         const normal = planes()[index].normal;
@@ -76,6 +102,10 @@ export class SectionHandles {
     h.proxy.position.copy(centre);
     h.proxy.quaternion.setFromUnitVectors(new Vector3(0, 0, 1), plane.normal);
     h.proxy.updateMatrixWorld();
+  }
+
+  clearHover(): void {
+    for (const h of this.handles) if (!h.controls.dragging) h.controls.axis = null;
   }
 
   /** Whether the pointer is on a handle, or a handle is being dragged. */
@@ -141,6 +171,7 @@ export class SectionHandles {
   }
 
   private remove(h: Handle): void {
+    this.input?.remove(`section:${h.index}`);
     h.controls.detach();
     this.layer.remove(h.controls.getHelper());
     this.layer.remove(h.proxy);

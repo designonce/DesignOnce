@@ -5,6 +5,20 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { EdgeLayer } from '../../src/render/edges.ts';
 
+test('moving contour uploads reuse the edge attributes until they outgrow them', () => {
+  const layer = new EdgeLayer();
+  layer.setSegments(new Float32Array([0, 0, 0, 1, 0, 0]), new Float32Array([0, 1, 0, 1, 1, 0]));
+  const first = layer.geometry.getAttribute('instanceStart');
+  layer.setSegments(new Float32Array([2, 0, 0]), new Float32Array([2, 1, 0]));
+  assert.equal(layer.geometry.getAttribute('instanceStart'), first);
+  assert.equal(first.getX(0), 2);
+  assert.equal(layer.geometry.instanceCount, 1);
+  layer.setSegments(new Float32Array(9), new Float32Array(9));
+  assert.notEqual(layer.geometry.getAttribute('instanceStart'), first);
+  assert.equal(layer.geometry.instanceCount, 3);
+  layer.dispose();
+});
+
 test('an instance can omit highlighted edges and points without changing other instances', () => {
   const edges = new EdgeLayer();
   edges.apply({

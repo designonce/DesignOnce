@@ -1,9 +1,9 @@
 // Copyright (C) 2026 Admix Pty. Ltd.
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-import { schemeAction } from '../core/navigation.ts';
-import type { SchemeName } from '../core/options.ts';
-import { COPY_KEY, REFERENCE_KEYS, SELECTION_KEYS } from '../core/placement-keys.ts';
+import type { BindingContext, InputBinding } from '../core/binding-types.ts';
+import { matchBinding } from '../core/bindings.ts';
+import { defaultBindings } from '../core/schemes.ts';
 
 export type HintOptions = { keys: string; text: string; highlight?: boolean };
 export type Hint = { set(options: Partial<HintOptions>): void; remove(): void };
@@ -12,19 +12,96 @@ const actions: Record<string, string> = {
   orbit: 'Orbit',
   pan: 'Pan',
   roll: 'Roll',
-  constrained: 'Orbit',
-  zoom: 'Zoom',
+  orbitConstrained: 'Orbit',
+  zoomDrag: 'Zoom',
 };
+
+const buttonNames: Record<number, string> = {
+  1: 'Left',
+  2: 'Right',
+  4: 'Middle',
+  5: 'Left + Middle',
+  6: 'Right + Middle',
+};
+const descriptions: Record<string, string> = {
+  selectFace: 'Select face',
+  selectBox: 'Select faces',
+  placeReference: 'Place reference',
+  measureFace: 'Measure face',
+  copySelection: 'Copy selection',
+  chain: 'Chain points',
+  snap: 'Snap to edges',
+  axis: 'Surface-normal axis',
+  plane: 'Surface plane',
+  xraySelect: 'X-ray select',
+  inclusiveSelect: 'Inclusive select',
+  cancel: 'Cancel',
+};
+
+/** Describe commands actually installed in an eligible input context. */
+export function describeBindings(
+  bindings: readonly InputBinding[],
+  context: BindingContext,
+  platform: 'macos' | 'other' = 'other',
+): readonly (HintOptions & { ariaLabel: string })[] {
+  return bindings
+    .filter(
+      (binding) =>
+        (binding.context ?? 'canvas') === context &&
+        (binding.platform === undefined ||
+          binding.platform === 'all' ||
+          binding.platform === platform) &&
+        binding.device !== 'pen',
+    )
+    .flatMap((binding) => {
+      const command = binding.command;
+      const text =
+        command.action === 'setMode'
+          ? descriptions[command.mode]
+          : (descriptions[command.action] ?? actions[command.action]);
+      if (!text || binding.phase === 'release' || command.action === 'copySelection') return []; // Page-owned copy hints appear only while content exists.
+      const modifiers = Object.entries(binding.modifiers ?? {})
+        .filter(([, on]) => on === true)
+        .map(([name]) =>
+          name === 'ctrl'
+            ? 'Ctrl'
+            : name === 'meta'
+              ? platform === 'macos'
+                ? 'Cmd'
+                : 'Meta'
+              : name.charAt(0).toUpperCase() + name.slice(1),
+        );
+      const input =
+        binding.device === 'keyboard'
+          ? ({ ' ': 'Space', Escape: 'Esc', Control: 'Ctrl', Meta: 'Cmd' }[binding.key ?? ''] ??
+            binding.key ??
+            '')
+          : binding.device === 'wheel'
+            ? 'Wheel'
+            : (buttonNames[binding.buttons ?? 1] ?? 'Pointer');
+      const suffix = binding.phase === 'drag' ? ' drag' : binding.phase === 'tap' ? ' click' : '';
+      const keys =
+        (binding.device === 'keyboard'
+          ? [input, ...modifiers.filter((part) => part !== input)]
+          : [...modifiers, input]
+        ).join(' + ') + suffix;
+      return [{ keys, text, ariaLabel: `${keys}: ${text}` }];
+    });
+}
 
 /** Shows the current controls without intercepting input. */
 export class ControlsHint {
   readonly element = document.createElement('div');
   private readonly extra = new Map<Hint, HintOptions>();
-  private scheme: SchemeName = 'select';
   private referenceOn = false;
   private measureOn = false;
   private selectOnClick = true;
   private boxDrag = false;
+  private controlsOn = true;
+  private platform: 'macos' | 'other' = /Mac/.test(globalThis.navigator?.platform ?? '')
+    ? 'macos'
+    : 'other';
+  private cameraBindings: readonly InputBinding[] | null = null;
   constructor(parent: HTMLElement) {
     this.element.className = 'golf-controls-hint';
     this.element.style.cssText =
@@ -48,11 +125,20 @@ export class ControlsHint {
     this.render();
     return hint;
   }
-  update(scheme: SchemeName, referenceOn: boolean, selectOnClick = true, measureOn = false): void {
-    this.scheme = scheme;
+  update(
+    referenceOn: boolean,
+    selectOnClick = true,
+    measureOn = false,
+    controlsOn = true,
+    platform: 'macos' | 'other' = this.platform,
+    cameraBindings: readonly InputBinding[] | null = null,
+  ): void {
     this.referenceOn = referenceOn;
     this.selectOnClick = selectOnClick;
     this.measureOn = measureOn;
+    this.controlsOn = controlsOn;
+    this.platform = platform;
+    this.cameraBindings = cameraBindings;
     this.render();
   }
   /** Shows the box selection keys in place of the list while a selection box is drawn. */
@@ -63,61 +149,80 @@ export class ControlsHint {
   }
   private render(): void {
     const rows: HintOptions[] = [];
-    const ctrl = COPY_KEY === 'Cmd' ? COPY_KEY : 'Ctrl';
+    const bindings = this.cameraBindings ?? defaultBindings;
     if (this.boxDrag && !this.measureOn && !this.referenceOn) {
+      const add = bindings.find(
+        (binding) =>
+          binding.context === 'selection' &&
+          binding.device === 'mouse' &&
+          binding.phase === 'tap' &&
+          binding.command.action === 'selectFace' &&
+          binding.command.mode === 'toggle' &&
+          (binding.platform === undefined ||
+            binding.platform === 'all' ||
+            binding.platform === this.platform),
+      );
+      const addKeys =
+        add &&
+        Object.entries(add.modifiers ?? {})
+          .filter(([, on]) => on === true)
+          .map(([name]) =>
+            name === 'ctrl'
+              ? 'Ctrl'
+              : name === 'meta'
+                ? 'Cmd'
+                : name.charAt(0).toUpperCase() + name.slice(1),
+          )
+          .join(' + ');
       this.show([
-        { keys: SELECTION_KEYS.add, text: 'Add to selection' },
-        { keys: ctrl === 'Cmd' ? ctrl : SELECTION_KEYS.inclusive, text: 'Inclusive select' },
-        { keys: SELECTION_KEYS.xray, text: 'X-ray select' },
+        ...(addKeys ? [{ keys: addKeys, text: 'Add to selection' }] : []),
+        ...describeBindings(bindings, 'boxSelection', this.platform),
+        ...this.extra.values(),
       ]);
       return;
     }
     if (this.measureOn) {
-      rows.push(
-        { keys: 'Click', text: 'Measure face' },
-        { keys: 'Click again', text: 'Compare two faces' },
-        { keys: 'Drag', text: 'Orbit' },
-        { keys: 'Esc', text: 'Exit measure tool' },
-      );
+      rows.push(...describeBindings(bindings, 'measure', this.platform));
     } else if (this.referenceOn) {
-      rows.push(
-        { keys: 'Click', text: 'Place point' },
-        { keys: `${REFERENCE_KEYS.chain} + Click`, text: 'Chain points' },
-        { keys: ctrl === 'Cmd' ? ctrl : REFERENCE_KEYS.snap, text: 'Snap to edge' },
-        { keys: REFERENCE_KEYS.datum, text: 'Place surface normal datum' },
-        { keys: `${REFERENCE_KEYS.datum} + ${REFERENCE_KEYS.chain}`, text: 'Place plane datum' },
-      );
-    } else if (this.scheme === 'select' && this.selectOnClick) {
-      rows.push(
-        { keys: 'Click', text: 'Select face' },
-        { keys: 'Click + drag', text: 'Multi-select' },
-        { keys: `${SELECTION_KEYS.add} + Click`, text: 'Modify selection' },
-      );
+      rows.push(...describeBindings(bindings, 'reference', this.platform));
+    } else if (this.selectOnClick) {
+      rows.push(...describeBindings(bindings, 'selection', this.platform));
     }
-    // Query the scheme table for every supported button/shift combination. Do not describe
-    // gestures that the active scheme does not bind.
-    for (const [name, button] of [
-      ['Left', 1],
-      ['Middle', 4],
-      ['Right', 2],
-      ['Left + Middle', 5],
-      ['Right + Middle', 6],
-    ] as const) {
-      for (const modifiers of [
-        { shiftKey: false, ctrlKey: false, altKey: false, metaKey: false, prefix: '' },
-        { shiftKey: true, ctrlKey: false, altKey: false, metaKey: false, prefix: 'Shift + ' },
-        { shiftKey: false, ctrlKey: true, altKey: false, metaKey: false, prefix: 'Ctrl + ' },
-        { shiftKey: false, ctrlKey: false, altKey: true, metaKey: false, prefix: 'Alt + ' },
-      ]) {
-        const action = schemeAction(this.scheme, button, modifiers);
-        const plain = schemeAction(this.scheme, button, {
-          shiftKey: false,
-          ctrlKey: false,
-          altKey: false,
-          metaKey: false,
-        });
-        if (action && (!modifiers.prefix || action !== plain))
-          rows.push({ keys: `${modifiers.prefix}${name} drag`, text: actions[action] });
+    // Show only camera drags eligible with the current controls and bindings.
+    if (this.controlsOn) {
+      const seen = new Set<string>();
+      for (const binding of bindings) {
+        if (
+          binding.device !== 'mouse' ||
+          binding.phase !== 'drag' ||
+          (binding.context ?? 'canvas') !== 'canvas' ||
+          !actions[binding.command.action]
+        )
+          continue;
+        const modifiers = {
+          shiftKey: binding.modifiers?.shift === true,
+          ctrlKey: binding.modifiers?.ctrl === true,
+          altKey: binding.modifiers?.alt === true,
+          metaKey: binding.modifiers?.meta === true,
+        };
+        if (
+          matchBinding(bindings, {
+            device: 'mouse',
+            phase: 'drag',
+            buttons: binding.buttons ?? 1,
+            pointerCount: 1,
+            modifiers,
+            context: 'canvas',
+            platform: this.platform,
+            repeat: false,
+          }) !== binding
+        )
+          continue;
+        for (const row of describeBindings([binding], 'canvas', this.platform)) {
+          if (seen.has(row.keys)) continue;
+          seen.add(row.keys);
+          rows.push(row);
+        }
       }
     }
     rows.push(...this.extra.values());

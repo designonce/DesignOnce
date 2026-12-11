@@ -4,24 +4,28 @@
 // What the viewer needs from the drawing layer. The browser's is `render/port.ts`; the Node tests
 // use `fake-renderer.ts`.
 
+import type { InputBinding } from '../core/binding-types.ts';
 import type { Camera, CameraState } from '../core/camera.ts';
-import type { InputEvent } from '../core/controls.ts';
 import type { HomeStep } from '../core/home.ts';
-import type { SchemeName } from '../core/options.ts';
+import type { InputEvent, PointerInput } from '../core/input.ts';
 import type { Shape } from '../core/shapes.ts';
 import type { Vec3 } from '../core/vec3.ts';
 import type { BodyChanges } from '../kernel/mesh.ts';
 import type { BoxFace, Hit, PickInstance, ScreenBox } from '../render/pick.ts';
 import type { SectionDraw } from '../render/sections.ts';
 import type { FaceStyle } from '../render/style-texture.ts';
+import type { HandleClaim } from '../render/transform-input.ts';
 import type { RenderStyle } from '../render/variants.ts';
 import type { Hint, HintOptions } from '../ui/controls-hint.ts';
 import type { GroupColour } from './groups.ts';
+import type { ReferenceStore } from './reference-store.ts';
 import type { ReferenceTool } from './reference-tool.ts';
-import type { References } from './references.ts';
 
 export type { Hit } from '../render/pick.ts';
 export type { SectionDraw } from '../render/sections.ts';
+
+export type InputResult = { consumed: boolean };
+export type InputHandler = (input: PortInput) => InputResult;
 
 /** The controls the drawing layer draws itself: the ruler and the ground grid. */
 export type ViewerControls = {
@@ -29,8 +33,9 @@ export type ViewerControls = {
   rulerUnit: 'mm' | 'cm' | 'm' | 'in';
   grid: boolean;
   upAxis: 'z' | 'y';
-  scheme?: SchemeName;
   selectOnClick: boolean;
+  controls: boolean;
+  bindings?: readonly InputBinding[];
 };
 
 /** An instance's edge style. */
@@ -41,8 +46,22 @@ export type EdgeStyle = {
   showThrough?: boolean;
 };
 
-/** Edges drawn in their own colour and width (CSS pixels). */
-export type EdgeGroup = { ids: string[]; color: string; width: number };
+/** The resolved appearance of a face's contour and CAD boundaries. */
+export type CurveStyle = {
+  color: string;
+  width: number;
+  shape: 'line' | 'tube';
+  radius?: number;
+};
+
+/** Real CAD edges drawn in their own style; tubes use model millimetres, lines CSS pixels. */
+export type EdgeGroup = {
+  ids: string[];
+  color: string;
+  width: number;
+  shape?: 'line' | 'tube';
+  radius?: number;
+};
 
 /** A move from where the model places an instance. */
 export type Offset = { position: [number, number, number]; rotation: [number, number, number] };
@@ -59,6 +78,8 @@ export type InstanceStyle = PickInstance & {
   duration: number;
   /** The faces with a style of their own, by face id. */
   faces: Array<{ id: string; style: FaceStyle }>;
+  /** Contours belong to host faces, never synthetic CAD edge IDs. */
+  contours: Array<{ id: string; style: CurveStyle }>;
   /** The edges with a colour or width of their own, a group for each colour and width. */
   edges: EdgeGroup[];
   /** How the surface is drawn: blend mode, depth mode, sides, computed look. */
@@ -71,6 +92,7 @@ export type InstanceStyle = PickInstance & {
  */
 export type CubeActions = {
   move(view: CameraState, kind: 'view' | 'roll'): void;
+  roll(degrees: number): void;
   home(): void;
   homeStep(): HomeStep;
 };
@@ -85,11 +107,15 @@ export type PortInput =
       y: number;
       clientX: number;
       clientY: number;
+      id: number;
+      device: 'mouse' | 'pen' | 'touch';
+      button: number;
+      buttons: number;
       /** Whether Shift was held: a click then adds to the selection or takes from it. */
-      shiftKey?: boolean;
-      ctrlKey?: boolean;
-      altKey?: boolean;
-      metaKey?: boolean;
+      shiftKey: boolean;
+      ctrlKey: boolean;
+      altKey: boolean;
+      metaKey: boolean;
     };
 
 export interface RenderPort {
@@ -109,7 +135,7 @@ export interface RenderPort {
   /** Connects the reference toolbar and group UI to the viewer's state. */
   setReferenceUi?(state: {
     tool: ReferenceTool;
-    references: References;
+    references: ReferenceStore;
     group(): GroupColour;
     choose(colour: GroupColour): void;
     hasSelection(): boolean;
@@ -123,7 +149,11 @@ export interface RenderPort {
   /** Turns inspection on or off; selection remains stored while inspection is on. */
   setMeasureActive?(on: boolean): void;
   onMeasureActive?(handler: (on: boolean) => void): void;
+  onToolRequest?(handler: (tool: 'measure' | 'reference', on: boolean) => void): void;
   isMeasureActive?(): boolean;
+  measureAt?(at: readonly [number, number]): void;
+  cancelMeasure?(): boolean;
+  clearMeasure?(): void;
   /** Shows the current model instances in the shared parts list. */
   setPartsList?(on: boolean, parts: Array<{ model: string; path: string; name: string }>): void;
   /** Cuts the view at a plane `[nx, ny, nz, d]`, keeping where `n·p >= d`; `null` shows it whole. */
@@ -193,9 +223,17 @@ export interface RenderPort {
   /** The faces in `faces` with at least one visible pixel in `box`. */
   visibleFaces(state: CameraState, box: ScreenBox, faces: readonly BoxFace[]): BoxFace[];
   /** Draws the face under the pointer in the named hover overlay, or removes it. */
-  setHover(face: { model: string; path: string; faceId: string } | null, color: string): void;
+  setHover(
+    face: { model: string; path: string; faceId: string } | null,
+    color: string,
+    style?: CurveStyle,
+  ): void;
   /** Draws the edges of faces a box drag will select, or removes them (`null`). */
-  setBoxPreview(faces: readonly BoxFace[] | null, color: string): void;
+  setBoxPreview(
+    faces: readonly BoxFace[] | null,
+    color: string,
+    styles?: readonly CurveStyle[],
+  ): void;
   /** Draws the box a selection drag spans, or removes it (`null`). */
   setSelectionBox(box: ScreenBox | null): void;
   capture(options: {
@@ -208,7 +246,15 @@ export interface RenderPort {
     alpha?: boolean;
   }): Promise<Blob>;
   three(): Record<string, unknown>;
-  onInput(handler: (input: PortInput) => void): void;
+  onInput(handler: InputHandler): void;
+  /** Probe visible controls at press, then send only the owning pointer to that control. */
+  probeHandle?(at: readonly [number, number]): readonly HandleClaim[];
+  beginHandle?(claim: HandleClaim, input: PointerInput): void;
+  updateHandle?(input: PointerInput): void;
+  endHandle?(input: PointerInput, cancel: boolean): void;
+  cancelHandle?(): boolean;
+  /** Called when the port cancels a handle because its visible owner changed. */
+  onHandleCancelled?(handler: () => void): void;
   /** Runs `step` each frame until it returns false. */
   animate(step: (now: number) => boolean): void;
   redraw(): void;

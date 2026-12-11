@@ -59,19 +59,19 @@ These are the methods that worked, and the mistakes that this design avoids.
 
 ### 3.1 Methods to keep
 
-| Feature         | Method                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Meshing         | `Part.mesh(chord, angle)` with chord 0.12 mm and angle 15°. The mesh gives each triangle's face id, so styles and picks map to CAD faces.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| Surfaces        | One `MeshStandardMaterial` per body that reads each face's colour, opacity and sides from a style texture (`render/style-texture.ts`), so faces have their own styles without more meshes. A body with see-through faces is drawn twice: its other faces first, writing depth, then the see-through faces, not writing depth.                                                                                                                                                                                                                                                                                                                                                                                                          |
-| CAD edges       | CAD edges, not mesh edges. Each segment is an instanced screen-space quad with a custom shader, so width is in CSS pixels. Hidden edges use the same buffers with a second draw that passes behind surfaces.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| Picking         | Each body has a bounding volume hierarchy over its triangles and one over its edge segments: `core/bvh.ts`, golf_bvh's design and contract in TypeScript, so the page picks without the kernel. They are made at the body's first pick. A pick moves its ray into each instance's frame, moved by its `position` and `rotation` styles, and tests only the triangles and segments whose boxes it meets. On 200,000 triangles a pick takes 0.08 ms, against 26 ms for testing every triangle; the trees take 170 ms to make.                                                                                                                                                                                                            |
-| Section caps    | The stencil method: back faces increment and front faces decrement the stencil, then a plane quad draws where the stencil is not zero. Only for meshes that are checked to be closed; others get no cap. The renderer is made with `{ stencil: true }`, which Three.js r163 and later do not set by default.                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| Thickness       | Each vertex gets the wall thickness under it: the distance along a ray from the vertex into the body, against its normal, to the first triangle it meets, through the picking hierarchy's code (`core/bvh.ts`). The values are a vertex attribute of the body's geometry, measured when an instance first takes the look and again after the body changes. The material maps them to the look's colours over its range in a short shader patch. A vertex whose ray meets nothing, as on an open sheet, is grey. Rays find the thickness across a wall, not along it, so a vertex on an edge can see the length of the part. Measuring takes about 450 ms on the Boiler (76 bodies) and on 968 blocks, once; a frame costs what it did. |
-| View cube       | Drawn in the viewer's own WebGL context, in a corner viewport, with SVG buttons over it for keyboard and screen reader use.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| Measurement     | `golf_inspect` reports for one or two selections. The values are drawn with the circles, axes, arcs and points they come from, as an SVG overlay clipped to the section and the view.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| Face references | Text such as `bracket v3 Face(12v4)` that the engineer copies into the chat, with feature names from the agent's `features.json`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| Theme           | Light, dark, or the host page's colours, with tokens generated from the golf-examples skill's `style.css`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| Artifact files  | claude.ai artifacts cannot serve binary files, so models are published as base64 text.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| Feature         | Method                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Meshing         | `Part.mesh(chord, angle)` with chord 0.12 mm and angle 15°. The mesh gives each triangle's face id, so styles and picks map to CAD faces.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| Surfaces        | One `MeshStandardMaterial` per body that reads each face's colour, opacity and sides from a style texture (`render/style-texture.ts`), so faces have their own styles without more meshes. A body with see-through faces is drawn twice: its other faces first, writing depth, then the see-through faces, not writing depth.                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| CAD edges       | CAD edges, not mesh edges. Each segment is an instanced screen-space quad with a custom shader, so width is in CSS pixels. Hidden edges use the same buffers with a second draw that passes behind surfaces.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| Picking         | Each body has a bounding volume hierarchy over its triangles and one over its edge segments: `core/bvh.ts`, golf_bvh's design and contract in TypeScript, so the page picks without the kernel. They are made at the body's first pick. A pick moves its ray into each instance's frame, moved by its `position` and `rotation` styles, and tests only the triangles and segments whose boxes it meets. On 200,000 triangles a pick takes 0.08 ms, against 26 ms for testing every triangle; the trees take 170 ms to make.                                                                                                                                                                                                                           |
+| Section caps    | The stencil method: back faces increment and front faces decrement the stencil, then a plane quad draws where the stencil is not zero. Only for meshes that are checked to be closed; others get no cap. The renderer is made with `{ stencil: true }`, which Three.js r163 and later do not set by default.                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| Thickness       | Two depth-tested float passes find the visible entry and nearest exit in the same solid; sections clip both passes and their caps can supply the entry or exit. The exit must belong to the same body and instance as the entry; their difference measures only the first volume, not later volumes. Orthographic rays use view-axis distances; perspective rays use distances along the ray. Open sheets without a back face are grey. A GPU reduction sets the automatic range from zero to the largest first-volume thickness visible, without a CPU readback; explicit `{ min, max }` and `computedMaterialColors` remain available. The passes run only while a thickness look is shown. The look is opaque, and CAD edges remain drawn over it. |
+| View cube       | Drawn in the viewer's own WebGL context, in a corner viewport, with SVG buttons over it for keyboard and screen reader use.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| Measurement     | `golf_inspect` reports for one or two selections. The values are drawn with the circles, axes, arcs and points they come from, as an SVG overlay clipped to the section and the view.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| Face references | Text such as `bracket v3 Face(12v4)` that the engineer copies into the chat, with feature names from the agent's `features.json`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| Theme           | Light, dark, or the host page's colours, with tokens generated from the golf-examples skill's `style.css`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| Artifact files  | claude.ai artifacts cannot serve binary files, so models are published as base64 text.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 
 ### 3.2 Mistakes to avoid
 
@@ -305,9 +305,10 @@ can call `show` again: each call replaces the last one with that name, in the or
 - `handle: true` draws an arrow along the plane's normal, in the middle of what the section cuts
   (Three.js's `TransformControls`, as Cinema's `tool.section_move`). Dragging it moves the plane,
   and the viewer gives a `sectionchange` event for each move. While the pointer is on the arrow, the
-  navigation does not get the press. Captures do not draw it. On a touch screen there is no hover,
-  so the first touch can also turn the view. `capMetalness` and `capRoughness` (0 to 1; 0.16 and 0.7
-  by default) set how the cap reflects light.
+  navigation does not get the press. Captures do not draw it. A touch or pen press tests the handle
+  directly, without requiring a prior hover. Only the chosen handle receives that pointer.
+  `capMetalness` and `capRoughness` (0 to 1; 0.16 and 0.7 by default) set how the cap reflects
+  light.
 - `sliceOnly: true` hides the surfaces and edges of the models the section cuts, so that only its
   caps and outline show: the slice alone. The stencil passes still count the hidden bodies, so the
   caps are drawn as before. Picks skip the hidden models, and instance outlines are not drawn round
@@ -372,30 +373,33 @@ instance.visible = !instance.visible;
 A model's styles apply to every node and instance in it that does not set its own. The option names
 are Cinema's style property names in camelCase, where Cinema has one.
 
-| Option / property            | Values                                                                                                                                                             | Cinema property                |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------ |
-| `color`                      | CSS colour, or a number such as `0xdd3333`; on a section, the cap colour                                                                                           | `color`, `section-fill`        |
-| `opacity`                    | 0 to 1                                                                                                                                                             | `opacity`                      |
-| `visible`                    | `true`, `false`                                                                                                                                                    | `display`                      |
-| `pickable`                   | `true`, `false`                                                                                                                                                    | `pointer-events`               |
-| `surface`                    | `shaded`, `edges`, `wireframe`                                                                                                                                     | —                              |
-| `strokeWidth`, `strokeStyle` | CSS px; `solid`, `dashed`, `dotted`                                                                                                                                | `stroke-width`, `stroke-style` |
-| `outline`                    | CSS colour or `none`: a line round what shows of the instance: where sections cut it and where other surfaces cover it (a mask of the scene, `render/outlines.ts`) | `outline`                      |
-| `outlineDepth`               | `normal` (the default): the outline only where the instance shows; `front`: its whole outline, cut by sections, drawn over everything                              | —                              |
-| `showThrough`                | `true` draws it in front of other parts                                                                                                                            | `depth-mode`                   |
-| `position`, `rotation`       | `[x, y, z]` in mm; degrees about X, then the turned Y, then the turned Z, as golf's `Location.rotation`                                                            | `transform`                    |
-| `duration`                   | ms; eases the change of position, rotation, colour and opacity (reduced motion: 0); whether a face is shown changes at once. Only in `style`                       | `transition`                   |
-| `blendMode`                  | `normal`, `add`, `multiply`, `premultiplied` or `screen`: how the surface mixes with what is behind it                                                             | `blend-mode`                   |
-| `depthMode`                  | `normal`, `overlay` (over the rest, with its own depth) or `xray` (through everything), edges too                                                                  | `depth-mode`                   |
-| `side`                       | `front`, `back` or `double`: the sides of the surface drawn; on a face, that face's sides alone, while the others keep the instance's                              | `side`                         |
-| `computedMaterial`           | `none`, `depth-map`, `scene-normal` or `thickness`: a computed look in place of the colours (faces are not hidden). `thickness` colours by wall thickness          | `computed-material`            |
-| `computedMaterialColors`     | 2 to 4 colours of the `thickness` look, thinnest first; red, yellow and blue by default                                                                            | `computed-material-colors`     |
-| `thickness`                  | `{ min, max }` in mm: the `thickness` look's range, `min` below `max`; `null` (the default) for the 5th to 95th percentile of every vertex drawn with the look     | `computed-material-range`      |
+| Option / property            | Values                                                                                                                                                                                                        | Cinema property                |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
+| `color`                      | CSS colour, or a number such as `0xdd3333`; on a section, the cap colour                                                                                                                                      | `color`, `section-fill`        |
+| `opacity`                    | 0 to 1                                                                                                                                                                                                        | `opacity`                      |
+| `visible`                    | `true`, `false`                                                                                                                                                                                               | `display`                      |
+| `pickable`                   | `true`, `false`                                                                                                                                                                                               | `pointer-events`               |
+| `surface`                    | `shaded`, `edges`, `wireframe`                                                                                                                                                                                | —                              |
+| `strokeWidth`, `strokeStyle` | CSS px; `solid`, `dashed`, `dotted`                                                                                                                                                                           | `stroke-width`, `stroke-style` |
+| `borderCurves`               | `true` targets each face's CAD boundary and camera-view contour; `false` by default. A selected face is also a target.                                                                                        | —                              |
+| `curveShape`, `tubeRadius`   | `line` (default) or `tube`; tubes require an explicit positive radius in model millimetres on the target or an ancestor.                                                                                      | —                              |
+| `outline`                    | CSS colour or `none`: a line round what shows of the instance: where sections cut it and where other surfaces cover it (a mask of the scene, `render/outlines.ts`)                                            | `outline`                      |
+| `outlineDepth`               | `normal` (the default): the outline only where the instance shows; `front`: its whole outline, cut by sections, drawn over everything                                                                         | —                              |
+| `showThrough`                | `true` draws it in front of other parts                                                                                                                                                                       | `depth-mode`                   |
+| `position`, `rotation`       | `[x, y, z]` in mm; degrees about X, then the turned Y, then the turned Z, as golf's `Location.rotation`                                                                                                       | `transform`                    |
+| `duration`                   | ms; eases the change of position, rotation, colour and opacity (reduced motion: 0); whether a face is shown changes at once. Only in `style`                                                                  | `transition`                   |
+| `blendMode`                  | `normal`, `add`, `multiply`, `premultiplied` or `screen`: how the surface mixes with what is behind it                                                                                                        | `blend-mode`                   |
+| `depthMode`                  | `normal`, `overlay` (over the rest, with its own depth) or `xray` (through everything), edges too                                                                                                             | `depth-mode`                   |
+| `side`                       | `front`, `back` or `double`: the sides of the surface drawn; on a face, that face's sides alone, while the others keep the instance's                                                                         | `side`                         |
+| `computedMaterial`           | `none`, `depth-map` (colour gradient across the shown depth range), `scene-normal` (scene-axis normal RGB matching the view cube), or `thickness` (length from the visible front face to the first back face) | `computed-material`            |
+| `computedMaterialColors`     | 2 to 4 colours of the `thickness` look, thinnest first; red, yellow and blue by default                                                                                                                       | `computed-material-colors`     |
+| `thickness`                  | `{ min, max }` in mm: the `thickness` look's range, `min` below `max`; `null` (the default) for 0 to the largest first-volume thickness visible                                                               | `computed-material-range`      |
 
 - `position` and `rotation` move a node or instance from where the model places it, for exploded
   views. They do not change the golf model.
-- `surface: 'edges'` draws edges alone, with those behind surfaces hidden. `'wireframe'` draws every
-  edge. The surface can be picked in both.
+- `surface: 'edges'` fills faces with the stage background colour to hide CAD edges behind them.
+  `'wireframe'` draws every CAD edge and styled surface contours, but does not fill faces. The
+  surface can be picked in both.
 - Rotation is in degrees, as in golf.
 
 **Reading.** `style()` with no argument returns every option with the value in effect on that
@@ -404,7 +408,19 @@ different values, the value is `undefined`.
 
 **Rules.** `style` merges with what is set. A face, edge or vertex style is used before its
 instance's style, and an instance's before its nodes'. A later call is used before an earlier one.
-`style(null)` removes the styles set on that object.
+`style(null)` removes the styles set on that object. Curve shape and radius are checked against the
+final effective style before any target changes. Set a positive `tubeRadius` before `curveShape`, or
+set both in one patch. A shape-first tube write without a radius fails. A face's explicit
+`borderCurves: false` suppresses inherited targeting, but a selected face still has a contour.
+Neither a shaded surface, fill colour, body outline nor a style on one edge implies a contour. CAD
+edges remain visible when `borderCurves` is false. A selected face's group colour and highlight
+width win for its contour and boundary edges. A directly selected or styled edge keeps precedence
+for that edge. Contours belong to their host face for picking. The CAD curve renderer draws them as
+full-width lines with the same colour, clipping and hidden pass as boundary curves; hover and box
+previews draw them in front. Shaded and wireframe surfaces draw contours; edges-only and computed
+looks omit them. Styled CAD boundaries and directly styled edges draw tubes without selection or
+hover. The tube radius is in model millimetres, while line width and generated contour width remain
+CSS pixels.
 
 ### 5.5 Vectors and colours
 
@@ -482,45 +498,80 @@ viewer.addEventListener('pick', event => console.log(event.hits));  // the same,
 ```
 
 - `on(name, listener)` returns a function that removes the listener. `addEventListener` and
-  `removeEventListener` work as on any `EventTarget`. The documentation shows `on`.
+  `removeEventListener` work as on any `EventTarget`. The documentation shows `on`. Disposal removes
+  all public listeners. Later public writes fail with `NotFound`.
 - The listener gets an event with `type`, `target` and the data: `hits` for `pick` and `hover`,
   `camera` for `camerachange`, `model` for `change` (after a `show` replaces a model), `section` for
   `sectionchange` (after its drag handle moves it), `selection` for `selectionchange`, `message` for
   `warning`.
 - A hit is `{ model, instance, kind, id, point }`, nearest first, one for every surface and curve
-  along the ray.
+  along the ray. `viewer.hovered` returns a face hit with a copied point. Subscribed `hover` events
+  work when the reference tool is active. Hover draws the default face highlight. `pick` and `hover`
+  carry typed hit arrays. `selectionchange` carries `selection`, `group` and `groups`, with the
+  three colours in order, including empty groups.
 - `load`, `show`, `remove`, `run`, script methods and `capture` return promises; there are no events
   for them. `error` gives `message` when the kernel worker fails.
 
+Public selection replaces all groups: `viewer.select(face)`. To keep the other selections, use
+`viewer.select(face, { group: 'green', add: true })`. This does not change `viewer.selectionGroup`.
+`viewer.select(null)` and `viewer.select([])` clear all groups, even with `{ add: true }`. Pointer
+clicks and boxes replace only the active group. `viewer.selectionGroups` lists all three colours,
+even when empty. `viewer.selectionGroupOf(face)` prefers the active group when the face is selected
+more than once.
+
 ### 5.8 Viewer functions
 
-| Area         | Functions                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | Cinema command                                         |
-| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------ |
-| Options      | `createViewer(element, options)`, `viewer.set(options)`, and each option as a property of `viewer`: `kernel` (`worker` or `page`, set at creation only), `assets` (`{ kernelBaseUrl }`, set at creation only), `controls`, `scheme`, `orbitSensitivity`, `orbitPivot`, `modelClickPivot`, `motionSmoothing`, `zoomToCursor`, `spin`, `minHeight`, `maxHeight`, `zoomOutLimit`, `panLimit`, `navigationAnimation`, `upAxis`, `viewCube`, `motionGizmo`, `measure`, `partsList`, `selectOnClick`, `inclusiveSelect`, `xraySelect`, `grid`, `ruler`, `rulerUnit`, `theme`, `background`, `modelColours` (on by default; false ignores file colours)                                                 | `viewer.set_input`, `viewer.set_attributes`            |
-| Models       | `show(part, name, options)`, `load(source)`, `run(script, options)`, `add(model)`, `models`, `model.remove()`, `model.info()`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | `model.load`, `model.list`, `model.drop`, `model.info` |
-| Camera       | `viewer.camera` (section 5.6); `viewer.home()` and `viewer.homeStep` (section 8.1.3); `viewer.heightLimits` (section 8.1.2)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | `view.get_camera`, `view.set_camera`                   |
-| Picking      | `pickAt(event)`, `pickRay(origin, direction)`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | `pick.at`, `pick.ray`                                  |
-| Selection    | `select(targets, { add })` keeps its existing programmatic targets; the pointer selects faces only. `null` clears. `selection` lists all groups, `groups` lists orange, green and blue groups, and `selectionchange` gives `selection`, `groups` and `group`. A hover shows the face under the pointer in a light current-group colour. Selected faces and their bounding edges use their group colour. The edge uses `look.highlightWidth`. A click selects a face. Shift adds or removes it in the current group. By default a box keeps fully enclosed visible faces. `inclusiveSelect` (or Ctrl, Cmd on macOS) keeps faces the box touches, and `xraySelect` (or Alt) includes hidden faces. | `selection.get`, `selection.set`                       |
-| Screen       | `screenPosition(point)` returns `{ x, y, visible }` in CSS px, for a page's own HTML; `annotate(options)` places a note (section 5.3)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | `view.screen_positions`                                |
-| Exact        | `inspect(a, b?)` returns `{ values, report }`; `selection.info()` and `instance.info()`, whose values include `volume`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | —                                                      |
-| Capture      | `capture({ camera?, width?, height?, dpr?, background?, alpha?, format?, quality?, views?, columns?, style? })` returns one PNG or WebP `Blob`, without controls, ruler, grid or notes. At `dpr: 1`, width and height are exact output pixels and the supplied perspective camera keeps its eye, fov and crop. `alpha` makes the background transparent; `views` (cameras or view names) are laid out in `columns`; named views inherit the live projection and lens and fit to the capture aspect; `style` gives styles for this picture only                                                                                                                                                   | `capture.snapshot`                                     |
-| Linking      | `viewer.link(other, { rotate?, pan?, zoom? })`; `link([a, b, c], options?)` for a group. Both return an unlink function. All channels default on. A full link copies world orientation, target, height and fitted zoom baseline. A partial `rotate` link passes the source rotation change and keeps the initial relative orientation. Pan shares the target; zoom shares target-plane height (distance in perspective). Projection, fov, film gauge, film offset and view offset remain local. Disposing a viewer removes its links.                                                                                                                                                            | —                                                      |
-| Events       | `on`, `addEventListener`, `removeEventListener` (section 5.7)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | `pick.hover`, `viewer.camera_changed`                  |
-| Overlays     | `viewer.setOverlay(name, shapes \| null)` replaces named boxes, lines, tubes, filled polygons, points, labels and dimensions as data. `null` removes the group.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | Bevy datums and shared DOM labels                      |
-| Datums       | `addPoint({ position, diameter? })`, `addLine({ points, width?, arrows? })`, `addArc({ centre, normal, start, radius, angle? })`, `addPlane({ origin, normal, size? })` and `addMesh({ positions, triangles? })`, each with `color`, `opacity`, `front` and `label`, give a `Datum` with `options`, `set(options)` and `remove()`. They are drawn as overlay shapes                                                                                                                                                                                                                                                                                                                              | Bevy datums                                            |
-| Keyframes    | `animate(target, keyframes, { duration, repeat? })` animates an instance's, node's, model's or selection's styles through keyframes, each with `at` from 0 to 1: numbers, `[x, y, z]` and `#rrggbb` colours ease between the keyframes either side, other values change as a keyframe is passed. `repeat` runs it again (`Infinity` loops); reduced motion shows the last keyframe at once. It gives `stop()`                                                                                                                                                                                                                                                                                    | `animation`                                            |
-| Comparisons  | `difference(a, b, { name?, model? })` and `intersection(a, b, …)` take two instances where they are drawn (placements and `position` and `rotation` styles) and show golf's `cut` or `intersect` of them as a part of another model (`comparison` by default), named `a-minus-b` or `a-and-b`. `a` and `b` stay; a page hides them with a style. They need golf parts: models from golf code, STEP or STL, not OBJ                                                                                                                                                                                                                                                                               | —                                                      |
-| Tours        | `addTour(steps, { panel?, onStep? })` gives a `Tour`. Each step can have a `title`, `text`, a `view` (fitted to `fit`) or `camera`, a `select` list, `style` for that step only, and `overlays`. `go(i)`, `next()`, `previous()`, `stop()` and `remove()`; `step` is the step shown, `-1` when stopped. Moving on or stopping puts back the styles of the targets the step styled, as they were before it, and leaves other styles alone; stopping clears the selection. `viewer.dispose()` removes the viewer's tours. A panel over the viewer shows the title, text and Previous, Next and Close buttons; `panel: false` leaves it out                                                         | `addTour`                                              |
-| Summary      | A region over the viewer, hidden from sight and labelled "Model summary" for screen readers, says which models are shown with their parts (a repeated name once, with its count; `name-2`, `name-3` count as copies of `name` when it is there too; at most eight names, then how many others), how many sections cut them and what is selected. It is written again when the task that changed one of these ends. `viewer.summary` gives the same sentences. Notes are text in the page already                                                                                                                                                                                                 | —                                                      |
-| Context loss | When the browser takes the WebGL context away, the viewer gives a `warning`; Three.js keeps every geometry, texture and material and sends them to the GPU again when the context is back, and the viewer then draws again and gives a second `warning`. Models, styles, sections and the camera stay as they were                                                                                                                                                                                                                                                                                                                                                                               | —                                                      |
-| Three.js     | `viewer.three` gives `{ THREE, scene, camera, renderer }`. It is unsupported and tied to the Three.js version, and gives a `warning` the first time it is read. Call `viewer.redraw()` after a change through it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | —                                                      |
+| Area         | Functions                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | Cinema command                                         |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------ |
+| Options      | `createViewer(element, options)`, `viewer.set(options)`, and each option as a property of `viewer`: `kernel` (`worker` or `page`, set at creation only), `assets` (`{ kernelBaseUrl }`, set at creation only), `controls`, `orbitSensitivity`, `orbitPivot`, `modelClickPivot`, `motionSmoothing`, `zoomToCursor`, `spin`, `minHeight`, `maxHeight`, `zoomOutLimit`, `panLimit`, `navigationAnimation`, `upAxis`, `viewCube`, `motionGizmo`, `measure`, `partsList`, `selectOnClick`, `inclusiveSelect`, `xraySelect`, `grid`, `ruler`, `rulerUnit`, `theme`, `background`, `modelColours` (on by default; false ignores file colours)                                                                                                                                   | `viewer.set_input`, `viewer.set_attributes`            |
+| Models       | `show(part, name, options)`, `load(source)`, `run(script, options)`, `add(model)`, `models`, `model.remove()`, `model.info()`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | `model.load`, `model.list`, `model.drop`, `model.info` |
+| Camera       | `viewer.camera` (section 5.6); `viewer.home()` and `viewer.homeStep` (section 8.1.3); `viewer.heightLimits` (section 8.1.2)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | `view.get_camera`, `view.set_camera`                   |
+| Picking      | `pickAt(event)`, `pickRay(origin, direction)`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | `pick.at`, `pick.ray`                                  |
+| Selection    | `select(targets, { group?, add? })` replaces all groups unless `add` is true; the pointer selects faces only. `null` clears. `selection` lists selected objects, `selectionGroups` lists orange, green and blue, and `selectionGroupOf(target)` finds the target's colour. `selectionchange` gives `selection`, `groups` and `group`. A hover shows the face under the pointer in a light current-group colour. Selected faces and their bounding edges use their group colour. The edge uses `look.highlightWidth`. A click selects a face. Shift adds or removes it in the current group. By default a box keeps fully enclosed visible faces. `inclusiveSelect` (or Ctrl, Cmd on macOS) keeps faces the box touches, and `xraySelect` (or Alt) includes hidden faces. | `selection.get`, `selection.set`                       |
+| Screen       | `screenPosition(point)` returns `{ x, y, visible }` in CSS px, for a page's own HTML; `annotate(options)` places a note (section 5.3)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | `view.screen_positions`                                |
+| Exact        | `inspect(a, b?)` returns `{ values, report }`; `selection.info()` and `instance.info()`, whose values include `volume`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | —                                                      |
+| Capture      | `capture({ camera?, width?, height?, dpr?, background?, alpha?, format?, quality?, views?, columns?, style? })` returns one PNG or WebP `Blob`, without controls, ruler, grid or notes. At `dpr: 1`, width and height are exact output pixels and the supplied perspective camera keeps its eye, fov and crop. `alpha` makes the background transparent; `views` (cameras or view names) are laid out in `columns`; named views inherit the live projection and lens and fit to the capture aspect; `style` gives styles for this picture only                                                                                                                                                                                                                           | `capture.snapshot`                                     |
+| Linking      | `viewer.link(other, { rotate?, pan?, zoom? })`; `link([a, b, c], options?)` for a group. Both return an unlink function. All channels default on. A full link copies world orientation, target, height and fitted zoom baseline. A partial `rotate` link passes the source rotation change and keeps the initial relative orientation. Pan shares the target; zoom shares target-plane height (distance in perspective). Projection, fov, film gauge, film offset and view offset remain local. Disposing a viewer removes its links.                                                                                                                                                                                                                                    | —                                                      |
+| Events       | `on`, `addEventListener`, `removeEventListener` (section 5.7)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | `pick.hover`, `viewer.camera_changed`                  |
+| Overlays     | `viewer.setOverlay(name, shapes \| null)` replaces named boxes, lines, tubes, filled polygons, points, labels and dimensions as data. `null` removes the group.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | Bevy datums and shared DOM labels                      |
+| Datums       | `addPoint({ position, diameter? })`, `addLine({ points, width?, arrows? })`, `addArc({ centre, normal, start, radius, angle? })`, `addPlane({ origin, normal, size? })` and `addMesh({ positions, triangles? })`, each with `color`, `opacity`, `front` and `label`, give a `Datum` with `options`, `set(options)` and `remove()`. They are drawn as overlay shapes                                                                                                                                                                                                                                                                                                                                                                                                      | Bevy datums                                            |
+| Keyframes    | `animate(target, keyframes, { duration, repeat? })` animates an instance's, node's, model's or selection's styles through keyframes, each with `at` from 0 to 1: numbers, `[x, y, z]` and `#rrggbb` colours ease between the keyframes either side, other values change as a keyframe is passed. `repeat` runs it again (`Infinity` loops); reduced motion shows the last keyframe at once. It gives `stop()`                                                                                                                                                                                                                                                                                                                                                            | `animation`                                            |
+| Comparisons  | `difference(a, b, { name?, model? })` and `intersection(a, b, …)` take two instances where they are drawn (placements and `position` and `rotation` styles) and show golf's `cut` or `intersect` of them as a part of another model (`comparison` by default), named `a-minus-b` or `a-and-b`. `a` and `b` stay; a page hides them with a style. They need golf parts: models from golf code, STEP or STL, not OBJ                                                                                                                                                                                                                                                                                                                                                       | —                                                      |
+| Tours        | `addTour(steps, { panel?, onStep? })` gives a `Tour`. Each step can have a `title`, `text`, a `view` (fitted to `fit`) or `camera`, a `select` list, `style` for that step only, and `overlays`. `go(i)`, `next()`, `previous()`, `stop()` and `remove()`; `step` is the step shown, `-1` when stopped. Moving on or stopping puts back the styles of the targets the step styled, as they were before it, and leaves other styles alone; stopping clears the selection. `viewer.dispose()` removes the viewer's tours. A panel over the viewer shows the title, text and Previous, Next and Close buttons; `panel: false` leaves it out                                                                                                                                 | `addTour`                                              |
+| Summary      | A region over the viewer, hidden from sight and labelled "Model summary" for screen readers, says which models are shown with their parts (a repeated name once, with its count; `name-2`, `name-3` count as copies of `name` when it is there too; at most eight names, then how many others), how many sections cut them and what is selected. It is written again when the task that changed one of these ends. `viewer.summary` gives the same sentences. Notes are text in the page already                                                                                                                                                                                                                                                                         | —                                                      |
+| Context loss | When the browser takes the WebGL context away, the viewer gives a `warning`; Three.js keeps every geometry, texture and material and sends them to the GPU again when the context is back, and the viewer then draws again and gives a second `warning`. Models, styles, sections and the camera stay as they were                                                                                                                                                                                                                                                                                                                                                                                                                                                       | —                                                      |
+| Three.js     | `viewer.three` gives `{ THREE, scene, camera, renderer }`. It is unsupported and tied to the Three.js version, and gives a `warning` the first time it is read. Call `viewer.redraw()` after a change through it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | —                                                      |
 
 ### Reference tool
+
+`viewer.addReference({ kind: 'point', model, at: [1, 2, 3] })` returns a reference handle.
+`viewer.references` is a read-only snapshot of the handles. A handle has `options`, `set(patch)` and
+`remove()`. The options contain detached vectors. `viewer.on('referencechange', listener)` reports
+additions, updates and removals. Removing a model removes its references in each viewer that shows
+it. All viewers finish removing the owner before removal events reach page listeners. A listener
+that throws cannot stop another viewer from removing it. Worker loss and rebuilds finish all model
+changes and notifications before they report the first listener error. Removed handles keep their
+options but cannot change them. A reference cannot use a model from another session or a model that
+this viewer does not show. The badge and drawing controls use a private reference store, not methods
+on `viewer.references`.
+
+An attached point, axis or plane records its face, occurrence and part when the viewer adds it. A
+transfer change keeps the reference only when its history proves that the face stays in the same
+occurrence and body. The face ID or path alone does not prove this. A kernel rebuild without this
+proof removes attached references, even when it uses the same face ID. A committed rebuild also
+removes references without a face attachment. A line goes away if either of its points goes away. A
+rejected Shift-click adds neither the point nor its line. Hiding an attached occurrence or an
+ancestor keeps its handle but removes its drawing and gizmo. Restoring visibility redraws them
+without resuming a cancelled drag. `modelvisibilitychange` reports the affected model and a
+monotonically increasing revision only when an attached reference's effective visibility changes,
+including after inherited style writes.
 
 The view-cube wheel has a reference tool. It places points, lines, axes and planes in the current
 orange, green or blue group. Click places a point. Shift-click adds a chain point. Ctrl snaps to an
 edge or vertex. Cmd also snaps on macOS. Alt-click places a surface-normal axis. Alt-Shift-click
-places a plane normal to the surface. The cursor previews the point, axis or plane. Placed and
+places a plane normal to the surface. The binding resolver supplies the tool's modes for both
+placement and preview. Plane takes priority over axis and chain; axis takes priority over chain. A
+remapped axis action does not need Alt. The cursor previews the point, axis or plane. Placed and
 previewed references draw in two depth passes: points, lines, axes with their arrowheads, and plane
 fills and outlines. The covered pass has 30% of the shape's own opacity. Neither pass writes depth.
 This keeps the model visible and the reference clickable where the model covers it. Points, lines
@@ -531,12 +582,18 @@ does nothing, so that ring is absent. The rings have a 60 CSS pixel radius, 2.5 
 rings' radius, and use their solid/front and faint/covered depth passes. The hovered ring turns
 yellow in both passes. The normal arrow uses the same depth passes. Hovering a ring or arrow, or
 dragging one, hides the placement preview and selection hover; they return after the pointer leaves
-the handle. The datum drawing follows the drag; the store and shared record change once on release,
-and Escape restores the original drawing. During a rotation drag, Ctrl (Cmd on macOS) shows ruler
-ticks on the active ring and snaps to 15° steps from the drag start. Release that key to rotate
-freely. Badges under the cube count points, axes and planes for each colour. The badge X removes
-that kind and colour; removing points also removes their lines. The controls hint lists the active
-scheme and reference keys.
+the handle. A released or cancelled handle stops blocking hover, even when no click follows.
+Changing the active datum during a drag cancels the old drag without changing its stored position.
+The datum drawing follows the drag; the store and shared record change once on release, and Escape
+restores the original drawing. During a rotation drag, Ctrl (Cmd on macOS) shows ruler ticks on the
+active ring and snaps to 15° steps from the drag start. Release that key to rotate freely. Badges
+under the cube count points, axes and planes for each colour. The badge X removes that kind and
+colour; removing points also removes their lines. The controls hint lists the active bindings and
+reference keys. `viewer.referenceTool.on` is the checked tool switch used by the wheel. Turning it
+off clears pending placement and held modes without deleting references. Box input reads the same
+mode state: Alt inverts `xraySelect`, and Ctrl (or macOS Meta) inverts `inclusiveSelect` while the
+box is active. The two held modes combine, and a key change refreshes a stationary preview. Saved
+options remain unchanged after a hold ends.
 `viewer.addHint({ keys: 'Ctrl + C', text: 'copy selection', highlight: true })` returns a handle
 with `set({ text })` and `remove()`.
 
@@ -545,17 +602,28 @@ Pages share
 Each group has a `colour`, a `faces` list and a `references` list. A face has `part` and `id`.
 Project faces also have `artifact`, `fingerprint` and `occurrence`. Points have `at`; axes have
 `anchor` and `direction`; planes have `origin` and `normal`. References retain coordinates in mm. A
-reference has artifact identity only when its owning model is loaded. The `on` field identifies its
-face or edge and instance when known. Ctrl+C (Cmd+C on macOS) copies readable lines and the full
-JSON record when there is a selection or reference. In an artifact open next to a conversation, it
-instead adds the selection to the chat box as one attachment, with the record if it fits in 4 KiB;
-if the lines do not fit either, it copies to the clipboard. Format 1 is refused with
-`golf selection format 1 is no longer read; reload the page`.
+reference has artifact identity only when its owning model is loaded. Sharing copies each handle's
+options to plain format 2 fields. It checks the current owner token and attached occurrence and face
+before adding the artifact identity. It does not serialize tokens or wrappers. The `on` field
+identifies a verified face and its instance. Hidden, missing or mismatched attachments are omitted
+and counted as unsupported. The sharing component listens for `modelvisibilitychange` and uses its
+revision to refresh a publication without a selection or reference write. Ctrl+C (Cmd+C on macOS)
+copies readable lines and the full JSON record when there is a selection or reference. In an
+artifact open next to a conversation, it instead adds the selection to the chat box as one
+attachment, with the record if it fits in 4 KiB; if the lines do not fit either, it copies to the
+clipboard. The page registers one `viewer.onAction('copySelection', handler)` claim per live share.
+A claim returns `true` only when there is content. Canvas copy keys go through the input router. One
+page-level listener routes copy from outside a canvas to the active share. Editable controls and
+selected page text keep the browser's copy action. Disposal removes the claim and, after the last
+share, the page listener. Cube camera moves and rolls use widget transitions, not keyboard named
+views. Format 1 is refused with `golf selection format 1 is no longer read; reload the page`.
 
-- `inspect` takes one or two selections or instances. `values` maps field names (`minimumDistance`,
-  `angle`, `radius`) to numbers. `report` is the full `golf_inspect` report, which the measurement
-  drawings use. golf's own `Inspection` class is reached through a script or in page mode, outside
-  the documented API.
+- `inspect` takes one or two current selections or instances shown in this viewer. Boolean
+  comparisons also require two current instances shown in this viewer. Neither operation uses a
+  removed or foreign instance, even if a new model takes its name and path. `values` maps field
+  names (`minimumDistance`, `angle`, `radius`) to numbers. `report` is the full `golf_inspect`
+  report, which the measurement drawings use. golf's own `Inspection` class is reached through a
+  script or in page mode, outside the documented API.
 - `model.remove()` is Cinema's `model.drop`. The library uses `remove()` on every object.
 
 ### 5.9 Built-in tools
@@ -566,8 +634,8 @@ and `viewCube`). The measure and reference tools turn each other off, including 
 but hides its model colors and hover. Clicks and box drags do not change the selection during
 measurement. The controls hint lists the measurement actions. Reference badges show a colored edge
 and hide while the inspection panel is open. Agents must not write their own measurement tool: a
-page's own tool measures the mesh, not the CAD faces. The tools use only the public API, so they can
-become a separate import later without a rewrite.
+page's own tool measures the mesh, not the CAD faces. The built-in widgets dispatch actions through
+the internal input router. Pages use the public API for selection, references and camera changes.
 
 The ground grid (option `grid`, off by default) is drawn as Cinema's Bevy grid was at the tag
 `bevy-web-last` (`viewer_controls/src/grid_c.rs`, `camera_motion/src/layout.rs`):
@@ -723,13 +791,17 @@ draw the same things meanwhile.
 The public API is a thin layer over these. Each layer depends only on the layers above it in the
 table.
 
-| Layer     | Contents                                                                                                                                                                                                        | Needs a browser?     | Tests                                                                                                                          |
-| --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `core/`   | `Vec3`, `Camera`, framing, named views, the controls reducer (input events in, camera out, clock supplied), ruler layout, option checks, style resolution, inspection values, number formats, face references.  | No                   | Node unit tests, run in CI.                                                                                                    |
-| `kernel/` | The kernel host for page and worker mode and the messages to it; the model tree; scripts; the comparison of trees and the change rules of section 6; meshes cut into faces; edge sampling; loading; inspection. | No (worker optional) | Node tests in page mode with `oss//bindings/wasm/golf_js:golf_js-node`, run in CI. Worker mode is tested in the browser tests. |
-| `render/` | Three.js: instances, edges, styles, section caps, comparisons, thickness, outlines, datums, view cube, motion gizmo, capture, picking. Three.js types stay in this layer.                                       | WebGL                | Browser tests, `cinema_local`.                                                                                                 |
-| `ui/`     | Measurement panel, notes, tour, parts list, theme. Uses only the public API.                                                                                                                                    | DOM                  | Browser tests, `cinema_local`.                                                                                                 |
-| `api/`    | `createViewer` and the objects in section 5.3. Checks every option before it changes anything.                                                                                                                  | DOM                  | Node tests with a fake renderer, and browser tests.                                                                            |
+| Layer     | Contents                                                                                                                                                                                                                                                                                                       | Needs a browser?     | Tests                                                                                                                          |
+| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `core/`   | `Vec3`, `Camera`, framing, named views, default bindings, camera action resolution and the navigation reducer (actions in, camera out, clock supplied), ruler layout, option checks, style resolution, inspection values, number formats, face references.                                                     | No                   | Node unit tests, run in CI.                                                                                                    |
+| `kernel/` | The kernel host for page and worker mode and the messages to it; the model tree; scripts; the comparison of trees and the change rules of section 6; meshes cut into faces; edge sampling; loading; inspection.                                                                                                | No (worker optional) | Node tests in page mode with `oss//bindings/wasm/golf_js:golf_js-node`, run in CI. Worker mode is tested in the browser tests. |
+| `render/` | Three.js: instances, edges, styles, section caps, comparisons, thickness, outlines, datums, view cube, motion gizmo, capture, picking. `transform-input.ts` probes real controls at press and forwards only the claimed pointer. Controls stay disconnected from DOM input. Three.js types stay in this layer. | WebGL                | Browser tests, `cinema_local`.                                                                                                 |
+| `ui/`     | Measurement panel, notes, tour, parts list, theme. The canvas router calls the measurement panel through the render port; cube widgets dispatch camera actions with explicit widget transitions.                                                                                                               | DOM                  | Node UI and `cinema_local` browser tests.                                                                                      |
+| `api/`    | `createViewer` and the objects in section 5.3. Checks every option before it changes anything.                                                                                                                                                                                                                 | DOM                  | Node tests with a fake renderer, and browser tests.                                                                            |
+
+The canvas router releases handle ownership at pointer release or capture loss. It consumes a late
+click separately, so hover resumes without waiting for that click. The render port cancels a claimed
+reference drag before it installs a different active gizmo.
 
 ### 7.4 CAD edges
 
@@ -741,7 +813,32 @@ never compared by their points. The edges of a whole-body replace are all sample
 the edges of the changed faces are (section 6). The page draws the polylines as instanced quads,
 grouped by edge, and picks them by distance on screen. For an instance with coloured edges, its
 normal and hidden-edge meshes omit those edge ids. Each coloured edge draws once in its own colour;
-other instances still draw their original edges.
+other instances still draw their original edges. Curve appearance resolves separately from face fill
+and instance `outline`. Each face sends a contour style under its real face id. Its real CAD
+boundary ids carry the curve style to the edge pass. A selected face has a contour even with
+`borderCurves: false`; an unselected face has none by default. A contour is the surface's outline as
+seen from the camera, drawn where no real CAD edge bounds it. It is separate from CAD edges. A
+generated contour stays a full-width line and belongs to its host face. A real CAD edge can use a
+tube with a radius in model millimetres. For each enabled face and instance, the CPU finds sign
+changes of the vertex-normal dot view direction on triangle edges and joins the interpolated
+crossings into line segments. Perspective uses the direction from each vertex to the eye;
+orthographic uses the fixed camera axis, so zoom does not move the contour in model space. Flat
+faces and zero normals produce no segments. Camera, placement and enabled-face changes update the
+lines; colour, width and preview changes reuse their buffers. The CAD curve shader draws them with
+the same CSS-pixel width, colour, clipping and hidden pass as real boundaries. The ordinary visible
+pass tests scene depth per fragment: it allows the large lift against the same face and instance,
+but only the CAD edge's small bias against other surfaces. When the view exceeds the texture limit,
+fixed-function depth uses only the small CAD edge bias, so contours may appear thinner. The ID pass
+keeps only drawn face sides and releases its buffers and cap materials when contours are turned off.
+Hover and box previews draw contours over occluders, like CAD curves. Picking a visible half of a
+contour returns its host face, never an edge; an unpickable surface in front blocks an ordinary
+pick. Only shaded and wireframe surfaces draw contours; edges-only and computed looks omit them.
+Styled CAD edges use straight cylinders between the original sampled points with flat caps. The tube
+has a physical model-space radius, follows instance transforms and section clipping, and replaces
+the matching IDs in both ordinary edge passes. A style change or an edge edit disposes its old
+geometry. Hover and box previews use temporary real-edge groups and do not change saved selection.
+Directly styled edges keep precedence over face-bound styles. Overlay tubes are independent user
+geometry, not styled CAD edges.
 
 A mark is a curve on a face that bounds nothing. A transfer file gives each mark's line, from the
 same chord tolerance as the edges. The viewer draws each mark as an edge with the same colour and
@@ -898,7 +995,7 @@ viewer. Git history has that version.
 | Feature                                                                                                                              | Old Cinema design | First version                                                                                                                                                                                                          |
 | ------------------------------------------------------------------------------------------------------------------------------------ | ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Orthographic `CameraState`, one `frame()` function, 26 named views, `up-axis`                                                        | §7.2              | Take, as the `Camera` object. `fog_view/src/framing.rs` and `camera.rs` are the reference.                                                                                                                             |
-| Control schemes (`default`, `catia`, `creo`, `fusion360`, `onshape`, `siemens-nx`, `solidworks`)                                     | §7.6              | Take all seven (section 8.1.2).                                                                                                                                                                                        |
+| Mouse and keyboard controls                                                                                                          | §7.6              | Use one set of checked bindings (section 8.1.2).                                                                                                                                                                       |
 | Keyboard table, pivot rules, zoom law, limits, 200 ms easing, reduced motion, spin                                                   | §7.6              | Take, in TypeScript (`core/navigation.ts`, section 8.1), checked against `camera_motion`'s replies.                                                                                                                    |
 | View cube (26 regions, accessible buttons) and motion gizmo (orbit rings)                                                            | §7.6              | Take, with Cinema's sizes.                                                                                                                                                                                             |
 | Grid and ruler with a unit selector                                                                                                  | §1 (PF-23)        | Take. `camera_motion/src/layout.rs` has the layout rules. The ruler: laid out by `core/ruler.ts`, an SVG bar with an HTML label. The grid: `render/grid.ts`, from Cinema's Bevy grid at `bevy-web-last` (section 5.8). |
@@ -944,45 +1041,31 @@ one target for each `fog_view` variant, and `viewer_controls` re-exports it. Tha
 Cinema.
 
 Cinema JS then moved to A, so that how input moves the camera is plain TypeScript, read and changed
-with the rest of the viewer, with no Rust and no second WASM module. `src/core/navigation.ts` is
-Cinema's default scheme written out: the orbit, pan, roll and wheel maths, the key table, named
-views and their 200 ms easing, two-finger pairs and spin. `tests/unit/navigation-cases.json` holds
-`camera_motion`'s replies to scripted input, recorded before the WASM module was removed, and
-`navigation.test.ts` checks `navigation.ts` against them to 1e-9, with the 27 named views of both up
-axes. Cinema JS differs from Cinema on purpose in three places, which that test lists:
-`zoomToCursor: false` zooms about the middle (Cinema's option did not reach its zoom anchor), `+`
-zooms in under the default zoom law (Cinema's key path zooms out there, against its own key spec),
-and lifting one finger of two goes on as a one-finger mouse drag. `orbitSensitivity` now scales the
-turn, which it did not through Cinema's reducer. The `inertia` option is gone: Cinema glides only
-for touch and the Onshape scheme, and motion smoothing gives the run-on.
+with the rest of the viewer, with no Rust and no second WASM module. `src/core/navigation.ts` is the
+orbit, pan, roll and wheel maths, the key table, named views and their 200 ms easing, two-finger
+pairs and spin. `src/core/schemes.ts` holds the default bindings and camera gain.
+`tests/unit/navigation-cases.json` holds `camera_motion`'s replies to scripted input, recorded
+before the WASM module was removed, and `navigation.test.ts` checks `navigation.ts` against them to
+1e-9, with the 27 named views of both up axes. Cinema JS differs from Cinema on purpose in three
+places, which that test lists: `zoomToCursor: false` zooms about the middle (Cinema's option did not
+reach its zoom anchor), `+` zooms in under the default zoom law (Cinema's key path zooms out there,
+against its own key spec), and lifting one finger of two goes on as a one-finger mouse drag.
+`orbitSensitivity` now scales the turn, which it did not through Cinema's reducer. The `inertia`
+option is gone: Cinema glides only for touch, and motion smoothing gives the run-on.
 
-### 8.1.2 Control schemes
+### 8.1.2 Controls and bindings
 
-The `scheme` option takes Cinema's seven schemes and `select`, the viewer's default. `schemeAction`
-in `navigation.ts` is Cinema's `camera_motion` table: what a press does by the mouse buttons held
-(left 1, right 2, middle 4) and the keys. `select` is Cinema JS's own: it leaves the left button to
-selection (click and box, `selectOnClick`), and Cinema's replayed cases keep testing `default`.
+`viewer.bindings` exposes checked `mouseButtons` and `keys` maps. A slot assignment replaces that
+slot. A map assignment merges its supplied slots. Actions are strings, not Three.js numeric mouse
+enums. Modifiers omitted from a binding mean false; `'ignore'` matches either state.
+`effectiveBindings` returns frozen resolved entries. `reset()` restores the default bindings. A
+successful change cancels gestures and held modes and stops queued camera motion. The bottom-left
+hint uses the effective bindings. Page hints added with `addHint` stay page-owned.
 
-| Scheme       | Orbit                     | Pan                       | Other                                                  |
-| ------------ | ------------------------- | ------------------------- | ------------------------------------------------------ |
-| `select`     | right                     | middle                    | Shift and right rolls; left selects; one finger orbits |
-| `default`    | left                      | right                     | middle rolls                                           |
-| `catia`      | middle with left or right | middle                    | the wheel zooms only with Ctrl                         |
-| `creo`       | Ctrl and left             | Ctrl and middle           | the wheel zooms only with Ctrl                         |
-| `fusion360`  | —                         | middle                    | Shift and middle: constrained orbit                    |
-| `onshape`    | right                     | Ctrl and right, or middle | Alt or Meta and right: constrained orbit               |
-| `siemens-nx` | middle                    | middle with right         |                                                        |
-| `solidworks` | middle                    | Ctrl and middle           | Alt or Meta and middle: constrained orbit; Shift: zoom |
-
-- A constrained orbit turns about the world's up by the sideways drag and tilts by the upward one,
-  keeping the view upright, as the arrow keys do. A drag zoom zooms by the drag's height about where
-  it started, down zooming out (Cinema's `w = dy·48/100`).
-- Onshape turns `2π/850` a pixel (the others 0.003), its wheel zooms twice as far, and an orbit
-  turns about the point pressed, as `modelClickPivot` does.
-- A second button pressed or released during a drag reaches the page as a `pointermove` with that
-  button; the canvas's input passes it on as a press or a release, so schemes can use two buttons at
-  once.
-- The keys and the touch gestures are the same in every scheme.
+Left click selects a face and left drag draws a selection box. Right drag orbits, Shift and right
+drag rolls, and middle drag pans. On touch, one finger orbits, two fingers pan, pinch zooms, and
+twist rolls. Touch navigation does not use the configurable mouse bindings. Orbit and roll ease with
+motion smoothing. Pan follows the pointer directly.
 
 ### 8.1.1 The orbit pivot
 
@@ -996,8 +1079,8 @@ the page has none.
   the box centre on a miss. The choice stays the same through orbits, even if an orbit changes what
   fits on screen. A pan, zoom, camera change made by code (including fit, home, links and automatic
   refits), or bounds change makes the next orbit choose again. During a pan the rings show the next
-  choice. `'modelCenter'` uses the box centre unless `modelClickPivot` or the Onshape scheme finds a
-  point pressed on the model. With no bounds the camera target is used.
+  choice. `'modelCenter'` uses the box centre unless `modelClickPivot` finds a point pressed on the
+  model. With no bounds the camera target is used.
 - `viewCenter` keeps its point between orbits: an orbit can bring a nearer part of the model to the
   middle of the view, and the next orbit still turns about the point the user was turning about. A
   pan ends with the point moved to what is then at the middle of the view (where the rings showed
@@ -1005,7 +1088,7 @@ the page has none.
   drops it, so the next orbit takes the point at the middle again. Zooms, keys and the view cube
   keep it.
 - `modelClickPivot: true` gives the point under the pointer when the press that starts the orbit is
-  on the model, as Cinema's Onshape scheme picks. A press off the model falls back to `orbitPivot`.
+  on the model. A press off the model falls back to `orbitPivot`.
 
 `motionGizmo` (on by default, as in Cinema) draws Cinema's orbit rings at the pivot while the orbit
 runs: red, green and blue rings about X, Y and Z, 24 CSS pixels in radius, solid where they are in
@@ -1069,40 +1152,35 @@ after an input is not a change.
 `motionSmoothing` is `none`, `light` (the default) or `full`, which is experiment-JS's
 (`core/smoothing.ts`). Under `prefers-reduced-motion` it is `none`.
 
-- Input: orbit and roll drags (a mouse's or one finger's), the wheel, and a two-finger gesture's
-  pinch and twist reach Cinema's reducer a share at a time. Each frame the controls send the
-  pointer's place moved `1 - e^(-dt / tc)` of the way to where it is, and the release once it is
-  there, so the view eases after the pointer and runs on after release, ending where it would
-  without smoothing (wheel zooms within 2%, as Cinema's zoom is not exactly a product of its steps).
-  Pans follow the pointer exactly, as in the experiment. `tc` is 20 ms for `light` and 45 ms for
-  `full`.
+- Orbit and roll ease after a drag. Pan follows the pointer directly. Pinch and twist also ease.
+  Reduced motion makes these moves immediate. `tc` is 20 ms for `light` and 45 ms for `full`.
 - The view cube's views and rolls and `home()`'s steps are animated (`core/camera-moves.ts`), eased
   in and out: the shortest turn between the views, the target in a straight line and the height by
   ratio, over 300 ms and 150 ms for `light` and 550 ms and 250 ms for `full`. Any other change to
   the view ends the move where it is; another home click finishes the running move first.
 - Keyboard views keep the reducer's own easing (`navigationAnimation`).
 
-### 8.1.5 Touch
+### 8.1.5 Touch navigation
 
-Each pointer reaches Cinema's reducer with its own id. One finger goes as a mouse drag with the
-finger's id, so it starts, turns, eases and runs on as the mouse does: Cinema's own one-finger touch
-orbit turns the view the other way vertically in its default scheme, which its contract tests fix.
-When a second finger lands, the first's drag ends and both become Cinema's touch contacts; their
-moves go as one `TouchPair`, from which Cinema pans, pinches to zoom and twists to roll in one
-gesture. Under motion smoothing the pair's midpoint follows the fingers exactly, as a pan does, and
-each finger's place from it eases, so the pinch and twist ease (a pinch ends within 2% of where it
-would, as Cinema takes a pinch step only past a threshold). The gesture counts as a pan, so with
-`viewCenter` it shows the rings at the middle of the view and moves the pivot there. When one of the
-two lifts, the other goes on as a one-finger drag; a third finger is left out. A finger's moves go
-one merged sample at a time (`getCoalescedEvents`). The agent test pages' debug log records each
-drag (travel, events, the turn, and how far the point first under the pointer drifts from it).
+One finger orbits, two fingers pan, pinch zooms, and twist rolls. When a second finger lands, the
+first drag ends and both contacts navigate together. The midpoint follows the fingers while pinch
+and twist ease with motion smoothing. When one finger lifts, the other continues to orbit.
 
 ### 8.1.6 Presses and the page's selection
 
-A press that moves the view, on the canvas or the view cube, clears the page's text selection, and
-its default action is cancelled, so the browser neither starts a selection nor drags a selected text
-along with the pointer. Presses in the measurement panel keep their default, so its text can still
-be selected and copied (`render/port.ts`).
+The canvas listener returns a consumed result from the viewer. It prevents the default wheel or key
+action only when the viewer consumes it. The viewer routes measure clicks before reference placement
+and selection. A measure miss still consumes its click. Escape closes measurement before it reaches
+selection. When focus is inside the measurement panel, its Escape listener calls the same
+cancellation method. It leaves native button keys and editable fields alone. Escape cancels an
+active box or dismisses a reference gizmo before it clears selection on the next press.
+
+A claimed canvas press clears the page's text selection and prevents the default mouse action. An
+unclaimed press does neither and leaves the native context menu available. When camera and selection
+input are disabled and no active tool or drawn drag handle claims touch, the canvas uses
+`touch-action: auto` so the browser can scroll. Enabling an owner sets `touch-action: none` again.
+Presses in the measurement panel keep their default, so its text can still be selected and copied
+(`render/port.ts`).
 
 ### 8.2 Matching experiment-JS's look
 
@@ -1166,8 +1244,8 @@ Its optimised release build goes in `cinema_js/BUCK`, which the first PR writes.
 
 | PR  | Contents                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | Depends on |
 | --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
-| 1   | **The viewer.** The `cinema_js/` build: Three.js from Buck, formatter, linter, `typecheck`, `unit_test`. `core/`: `Vec3`, `Camera`, framing, named views, style resolution, option checks. `kernel/`: page and worker mode, the model tree, `show`, `run` scripts, loading STEP, meshes cut into faces, edge sampling, live-edit comparison, inspection. `render/` and `api/`: `createViewer`, `find`, instances, `faces`, styles and properties (colour, opacity, visible, surface, position, rotation), the `default` scheme and keyboard table, view cube, the camera, picking, capture, events. After this PR a page can show, edit, turn, pick, measure through `inspect` and capture a golf model. | —          |
-| 2   | **The rest of the features.** `ui/`: the measurement panel and its drawings, face references, notes and tour, parts list. Sections with several planes and the drag handle, datums, screen positions, grid and ruler, motion gizmo, linked views, the other six control schemes. `difference()` and `intersection()` on the GPU, thickness, outlines, stroke styles, show-through, transitions.                                                                                                                                                                                                                                                                                                          | 1          |
+| 1   | **The viewer.** The `cinema_js/` build: Three.js from Buck, formatter, linter, `typecheck`, `unit_test`. `core/`: `Vec3`, `Camera`, framing, named views, style resolution, option checks. `kernel/`: page and worker mode, the model tree, `show`, `run` scripts, loading STEP, meshes cut into faces, edge sampling, live-edit comparison, inspection. `render/` and `api/`: `createViewer`, `find`, instances, `faces`, styles and properties (colour, opacity, visible, surface, position, rotation), the default bindings and keyboard table, view cube, the camera, picking, capture, events. After this PR a page can show, edit, turn, pick, measure through `inspect` and capture a golf model. | —          |
+| 2   | **The rest of the features.** `ui/`: the measurement panel and its drawings, face references, notes and tour, parts list. Sections with several planes and the drag handle, datums, screen positions, grid and ruler, motion gizmo, linked views. `difference()` and `intersection()` on the GPU, thickness, outlines, stroke styles, show-through, transitions.                                                                                                                                                                                                                                                                                                                                         | 1          |
 | 3   | **Delivery.** The `golf-examples` workflows and the wheel.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | 2          |
 
 - PR 2 is the largest. If review needs it smaller, it splits into its three groups of features,

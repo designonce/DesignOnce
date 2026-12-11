@@ -176,6 +176,74 @@ class PluginSkillsTest(unittest.TestCase):
             mentions = [str(path) for path in files if "--cpu-fallback" in path.read_text(errors="replace")]
             self.assertEqual(mentions, [], variable)
 
+    def test_pages_guidance_covers_bindings_and_reference_lifetime(self):
+        skills = Path(os.environ["PLUGIN_SKILLS"]) / "plugins/design-once/skills/golf-pages"
+        api = (skills / "reference/cinema-api.md").read_text()
+        sharing = (skills / "reference/feed-and-components.md").read_text()
+        guide = (Path(os.environ["AGENT_GUIDE"]) / "index.html").read_text()
+        docs = Path(os.environ["CINEMA_DOCS"])
+        for name, text in {
+            "cinema API": api,
+            "selection sharing": sharing,
+            "agent guide": guide,
+            "Cinema README": (docs / "README.md").read_text(),
+            "Cinema design": (docs / "DESIGN.md").read_text(),
+        }.items():
+            with self.subTest(document=name):
+                for term in ("addHint", "copySelection", "selectionGroups", "referencechange"):
+                    self.assertIn(term, text)
+                self.assertIn("rebuild", text.lower())
+                self.assertIn("reference", text.lower())
+        for name, text in {
+            "cinema API": api,
+            "selection sharing": sharing,
+            "agent guide": guide,
+            "Cinema README": (docs / "README.md").read_text(),
+            "Cinema design": (docs / "DESIGN.md").read_text(),
+        }.items():
+            with self.subTest(document=name):
+                self.assertIn("effectiveBindings" if name != "selection sharing" else "viewer.bindings", text)
+                if name != "selection sharing":
+                    self.assertIn("addReference", text)
+                    self.assertIn("kernel rebuild", text.lower())
+        for name, text in {
+            "cinema API": api,
+            "agent guide": guide,
+            "Cinema README": (docs / "README.md").read_text(),
+            "Cinema design": (docs / "DESIGN.md").read_text(),
+        }.items():
+            with self.subTest(document=name):
+                for term in ("borderCurves", "curveShape", "tubeRadius"):
+                    self.assertIn(term, text)
+        comparison = (docs / "THREE-COMPARISON.md").read_text()
+        for term in (
+            "effectiveBindings",
+            "selectionGroups",
+            "addReference",
+            "referencechange",
+            "borderCurves",
+            "curveShape",
+            "tubeRadius",
+        ):
+            with self.subTest(document="Three.js comparison", term=term):
+                self.assertIn(term, comparison)
+        self.assertIn("referencechange", sharing)
+        self.assertIn("copySelection", sharing)
+
+    def test_pages_describe_current_controls_without_capture(self):
+        skills = Path(os.environ["PLUGIN_SKILLS"]) / "plugins/design-once/skills"
+        for path in skills.rglob("*.md"):
+            with self.subTest(path=path.relative_to(skills)):
+                self.assertNotIn("viewer.capture", path.read_text())
+        pages = skills / "golf-pages"
+        for relative in ("SKILL.md", "reference/cinema-api.md", "reference/feed-and-components.md"):
+            text = (pages / relative).read_text()
+            with self.subTest(path=relative):
+                self.assertNotRegex(text, r"(?i)(?:\b(?:scheme|long.press|box select)\b|bindings\.touches|`touches`)")
+        api = " ".join((pages / "reference/cinema-api.md").read_text().split())
+        self.assertIn("one finger orbits, two fingers pan, pinch zooms, and twist rolls", api)
+        self.assertIn("only the first volume along the view ray", api)
+
     def test_heading_slugs(self):
         self.assertEqual(
             heading_slugs("# First frame\n## A `model` & view!\n## First frame\n"),

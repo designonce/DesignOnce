@@ -11,7 +11,6 @@ import { Vec3 } from '../../src/core/vec3.ts';
 import { directTransport } from '../../src/kernel/client.ts';
 import { createKernel } from '../../src/kernel/kernel.ts';
 import { dataModuleLoader } from '../../src/kernel/module-loader.ts';
-import { forwardsCanvasInput } from '../../src/render/port.ts';
 import {
   alignFrame,
   pickReference,
@@ -107,48 +106,51 @@ function click(renderer: FakeRenderer, x = 200, y = 150) {
 
 test('an axis move keeps its anchor', async () => {
   const { viewer, renderer } = await setup();
-  const axis = viewer.references.add({
+  const axis = viewer.addReference({
+    model: 'shown',
     kind: 'axis',
-    colour: 'orange',
+    group: 'orange',
     anchor: new Vec3(2, 3, 4),
     direction: new Vec3(0, 0, 1),
   });
   renderer.moveReference?.(axis.name, new Vec3(20, 30, 40), new Vec3(1, 0, 0));
-  const moved = viewer.references.list().find((r) => r.name === axis.name);
+  const moved = viewer.references.find((r) => r.name === axis.name);
   assert.equal(moved?.kind, 'axis');
   if (moved?.kind === 'axis') {
-    assert.deepEqual(moved.anchor.toArray(), [2, 3, 4]);
-    assert.deepEqual(moved.direction.toArray(), [1, 0, 0]);
+    assert.deepEqual(moved.options.anchor.toArray(), [2, 3, 4]);
+    assert.deepEqual(moved.options.direction.toArray(), [1, 0, 0]);
   }
   viewer.dispose();
 });
 
 test('a plane move changes origin only along its normal', async () => {
   const { viewer, renderer } = await setup();
-  const plane = viewer.references.add({
+  const plane = viewer.addReference({
+    model: 'shown',
     kind: 'plane',
-    colour: 'orange',
+    group: 'orange',
     origin: new Vec3(2, 3, 4),
     normal: new Vec3(0, 0, 1),
   });
   renderer.moveReference?.(plane.name, new Vec3(12, 13, 9), new Vec3(0, 0, 1));
-  const moved = viewer.references.list().find((r) => r.name === plane.name);
+  const moved = viewer.references.find((r) => r.name === plane.name);
   assert.equal(moved?.kind, 'plane');
-  if (moved?.kind === 'plane') assert.deepEqual(moved.origin.toArray(), [2, 3, 9]);
+  if (moved?.kind === 'plane') assert.deepEqual(moved.options.origin.toArray(), [2, 3, 9]);
   viewer.dispose();
 });
 
 test('clicking an axis shows its gizmo', async () => {
   const { viewer, renderer } = await setup();
-  const axis = viewer.references.add({
+  const axis = viewer.addReference({
+    model: 'shown',
     kind: 'axis',
-    colour: 'orange',
+    group: 'orange',
     anchor: new Vec3(0, 0, 5),
     direction: new Vec3(1, 0, 0),
   });
   click(renderer, 205, 150);
   assert.deepEqual(renderer.of('setReferenceGizmos').at(-1)?.[0], [
-    { name: axis.name, kind: 'axis', origin: axis.anchor, normal: axis.direction },
+    { name: axis.name, kind: 'axis', origin: axis.options.anchor, normal: axis.options.direction },
   ]);
   click(renderer, 390, 280);
   assert.deepEqual(renderer.of('setReferenceGizmos').at(-1)?.[0], []);
@@ -157,17 +159,51 @@ test('clicking an axis shows its gizmo', async () => {
   viewer.dispose();
 });
 
+test('Escape dismisses the active gizmo before clearing selection', async () => {
+  const { viewer, renderer } = await setup();
+  try {
+    viewer.referenceTool.on = false;
+    const model = viewer.models[0];
+    const instance = model.find('box');
+    assert.ok(instance && 'faces' in instance);
+    viewer.select(instance.faces(instance.faceIds[0]));
+    const plane = viewer.addReference({
+      model: 'shown',
+      kind: 'plane',
+      group: 'orange',
+      origin: new Vec3(0, 0, 5),
+      normal: new Vec3(0, 0, 1),
+    });
+    click(renderer);
+    assert.equal(renderer.of('setReferenceGizmos').at(-1)?.[0]?.[0]?.name, plane.name);
+    const selectionSize = viewer.selection.length;
+    assert.ok(selectionSize);
+    assert.equal(
+      renderer.send({ type: 'keydown', key: 'Escape', shiftKey: false, repeat: false }).consumed,
+      true,
+    );
+    assert.equal(renderer.of('setReferenceGizmos').at(-1)?.[0]?.length, 0);
+    assert.equal(viewer.selection.length, selectionSize);
+    renderer.send({ type: 'keydown', key: 'Escape', shiftKey: false, repeat: false });
+    assert.equal(viewer.selection.length, 0);
+  } finally {
+    viewer.dispose();
+  }
+});
+
 test('clicking an earlier axis changes the visible gizmo', async () => {
   const { viewer, renderer } = await setup();
-  const first = viewer.references.add({
+  const first = viewer.addReference({
+    model: 'shown',
     kind: 'axis',
-    colour: 'orange',
+    group: 'orange',
     anchor: new Vec3(0, 0, 5),
     direction: new Vec3(1, 0, 0),
   });
-  viewer.references.add({
+  viewer.addReference({
+    model: 'shown',
     kind: 'axis',
-    colour: 'orange',
+    group: 'orange',
     anchor: new Vec3(2, 3, 5),
     direction: new Vec3(0, 1, 0),
   });
@@ -206,10 +242,10 @@ test('a plane nearer than the orthographic target can be picked', () => {
 test('a dismissed near plane can be reselected in select mode', async () => {
   const { viewer, renderer } = await setup();
   viewer.referenceTool.on = false;
-  const plane = viewer.references.add({
+  const plane = viewer.addReference({
     kind: 'plane',
-    colour: 'orange',
-    model: 'box',
+    group: 'orange',
+    model: 'shown',
     origin: new Vec3(0, 0, 5),
     normal: new Vec3(0, 0, 1),
   });
@@ -250,25 +286,18 @@ test('perspective plane in front of an axis wins off centre', () => {
   assert.equal(pickReference(gizmos, state, 350, 150, rect), 'plane');
 });
 
-test('the browser port blocks gizmo motion but forwards release', () => {
-  assert.equal(forwardsCanvasInput('pointerdown', false, true), false);
-  assert.equal(forwardsCanvasInput('pointermove', false, true), false);
-  assert.equal(forwardsCanvasInput('click', false, true), false);
-  assert.equal(forwardsCanvasInput('pointerup', false, true), true);
-  assert.equal(forwardsCanvasInput('pointercancel', false, true), true);
-});
-
 test('a drag on a gizmo does not move the camera', async () => {
   const { viewer, renderer } = await setup();
-  viewer.references.add({
+  viewer.addReference({
+    model: 'shown',
     kind: 'axis',
-    colour: 'orange',
+    group: 'orange',
     anchor: new Vec3(0, 0, 5),
     direction: new Vec3(1, 0, 0),
   });
   click(renderer, 205, 150);
   const before = viewer.camera.toJSON();
-  renderer.draggingReference = true;
+  renderer.handleClaim = { id: 'reference-gizmo', kind: 'reference-gizmo', index: 0 };
   renderer.send({
     type: 'pointerdown',
     id: 1,
@@ -276,6 +305,7 @@ test('a drag on a gizmo does not move the camera', async () => {
     x: 205,
     y: 150,
     button: 0,
+    buttons: 1,
     shiftKey: false,
     ctrlKey: false,
     altKey: false,
@@ -288,6 +318,7 @@ test('a drag on a gizmo does not move the camera', async () => {
     x: 290,
     y: 190,
     button: 0,
+    buttons: 1,
     shiftKey: false,
     ctrlKey: false,
     altKey: false,
@@ -300,11 +331,14 @@ test('a drag on a gizmo does not move the camera', async () => {
     x: 290,
     y: 190,
     button: 0,
+    buttons: 0,
     shiftKey: false,
     ctrlKey: false,
     altKey: false,
     metaKey: false,
   });
   assert.deepEqual(viewer.camera.toJSON(), before);
+  assert.equal(renderer.of('beginHandle').length, 1);
+  assert.equal(renderer.of('endHandle').length, 1);
   viewer.dispose();
 });

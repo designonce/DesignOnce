@@ -216,6 +216,7 @@ test('a styled run transfer loads and applies its sparse styles without loading 
 
 test('applyDisplay sets the section', async () => {
   const { viewer, renderer } = make();
+  await viewer.show(golf.Part.cuboid(1, 1, 1), 'part');
   applyDisplay(viewer, viewer.shown, {
     parts: [],
     view: null,
@@ -230,6 +231,7 @@ test('applyDisplay sets the section', async () => {
 
 test('applyDisplay draws every plane as one capped, outlined section view, with its ghost', async () => {
   const { viewer, renderer } = make();
+  await viewer.show(golf.Part.cuboid(1, 1, 1), 'part');
   const scene = applyDisplay(viewer, viewer.shown, {
     parts: [],
     view: null,
@@ -463,6 +465,7 @@ test('applyRender styles only the edges a part draws', async () => {
 
 test('an explicit frame box uses the projected width and capture aspect', async () => {
   const { viewer } = make();
+  await viewer.show(golf.Part.cuboid(1, 1, 1), 'part');
   const scene = applyRender(viewer, viewer.shown, {
     frame_box: [0, 0, 0, 100, 1, 1],
     size: [800, 600],
@@ -473,6 +476,7 @@ test('an explicit frame box uses the projected width and capture aspect', async 
 
 test('a frame box under perspective fits the whole box, as the viewer camera would', async () => {
   const { viewer } = make();
+  await viewer.show(golf.Part.cuboid(1, 1, 1), 'part');
   viewer.camera.projection = 'perspective';
   const scene = applyRender(viewer, viewer.shown, {
     frame_box: [0, 0, 0, 100, 1, 1],

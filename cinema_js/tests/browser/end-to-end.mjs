@@ -54,8 +54,8 @@ try {
   const picked = new Promise((resolve) => viewer.on('pick', (event) => resolve(event.hits)));
   const canvas = viewer.three.renderer.domElement;
   const options = { ...centre, bubbles: true, button: 0, pointerId: 1 };
-  canvas.dispatchEvent(new PointerEvent('pointerdown', options));
-  canvas.dispatchEvent(new PointerEvent('pointerup', options));
+  canvas.dispatchEvent(new PointerEvent('pointerdown', { ...options, buttons: 1 }));
+  canvas.dispatchEvent(new PointerEvent('pointerup', { ...options, buttons: 0 }));
   const hits = await picked;
   check(hits[0]?.id === hit.id, `the click picks ${hit.id}: ${hits[0]?.id}`);
 
@@ -68,8 +68,7 @@ try {
   document.body.append(note);
   getSelection().selectAllChildren(note);
   check(!getSelection().isCollapsed, 'the text is selected');
-  canvas.dispatchEvent(new PointerEvent('pointerdown', { ...options, pointerId: 3 }));
-  canvas.dispatchEvent(new PointerEvent('pointerup', { ...options, pointerId: 3 }));
+  canvas.dispatchEvent(new PointerEvent('pointerdown', { ...options, pointerId: 3, buttons: 1 }));
   check(getSelection().rangeCount === 0, 'a press on the view clears the selection');
   const press = new MouseEvent('mousedown', {
     ...centre,
@@ -78,14 +77,15 @@ try {
     button: 0,
   });
   check(!canvas.dispatchEvent(press), "the press's text selection and drag are cancelled");
+  canvas.dispatchEvent(new PointerEvent('pointerup', { ...options, pointerId: 3, buttons: 0 }));
   note.remove();
 
   // The view cube's measure tool: a click on the face lists golf's values for it.
   const measure = document.querySelector('#a button[aria-label="Measure surfaces"]');
   check(measure, 'the view cube has the measure tool');
   measure.click();
-  canvas.dispatchEvent(new PointerEvent('pointerdown', { ...options, pointerId: 2 }));
-  canvas.dispatchEvent(new PointerEvent('pointerup', { ...options, pointerId: 2 }));
+  canvas.dispatchEvent(new PointerEvent('pointerdown', { ...options, pointerId: 2, buttons: 1 }));
+  canvas.dispatchEvent(new PointerEvent('pointerup', { ...options, pointerId: 2, buttons: 0 }));
   const rows = () => document.querySelectorAll('#a .golf-inspection-row[data-field="Area"]');
   for (let i = 0; i < 100 && rows().length === 0; i += 1) {
     await new Promise((resolve) => setTimeout(resolve, 50));
@@ -212,8 +212,8 @@ try {
   );
   check(said === viewer.summary, 'the region says what viewer.summary says');
 
-  // CATIA: middle, then left with it, orbits; the second button comes as a move with that button.
-  viewer.set({ scheme: 'catia', motionSmoothing: 'none' });
+  // Select: right drag orbits, while a left drag leaves the camera direction unchanged.
+  viewer.set({ motionSmoothing: 'none' });
   const surface = viewer.three.renderer.domElement;
   const box = surface.getBoundingClientRect();
   const cx = box.left + box.width / 2;
@@ -231,18 +231,15 @@ try {
       }),
     );
   const facing = [...viewer.camera.direction];
-  fire('pointerdown', cx, 4, 1);
-  fire('pointermove', cx, 5, 0);
-  fire('pointermove', cx + 60, 5, -1);
-  fire('pointerup', cx + 60, 4, 0);
-  fire('pointerup', cx + 60, 0, 1);
-  check(!near(viewer.camera.direction, facing), 'middle and left together turn the view');
+  fire('pointerdown', cx, 2, 2);
+  fire('pointermove', cx + 60, 2, -1);
+  fire('pointerup', cx + 60, 0, 2);
+  check(!near(viewer.camera.direction, facing), 'right drag turns the view');
   const still = [...viewer.camera.direction];
   fire('pointerdown', cx, 1, 0);
   fire('pointermove', cx + 60, 1, -1);
   fire('pointerup', cx + 60, 0, 0);
-  check(near(viewer.camera.direction, still), 'the left button alone does nothing in CATIA');
-  viewer.set({ scheme: 'default' });
+  check(near(viewer.camera.direction, still), 'left drag selects without turning the view');
 
   // The ruler: off by default, then a round length in the unit asked for, drawn over the canvas.
   const ruler = () => document.querySelector('#a .golf-scale-ruler');

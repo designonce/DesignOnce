@@ -1745,6 +1745,8 @@ async function displayProject() {
   sharedSelection?.dispose();
   sharedSelection = undefined;
   presenter.dispose();
+  // The version's model is no longer owned by this page once the project takes over.
+  model = undefined;
   document.querySelector('#versions').hidden = true;
   const { openProjectViewer } = await import('./components/viewer.js');
   if (closed) return;

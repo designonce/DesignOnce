@@ -3,9 +3,11 @@
 
 import {
   Camera,
+  CameraResolver,
   Controls,
   cameraState,
   capture,
+  defaultBindings,
   loadGolf,
   meshByFace,
   PickScene,
@@ -145,32 +147,53 @@ try {
     }),
   };
   const controls = new Controls(camera, host);
+  const resolver = new CameraResolver({
+    bindings: defaultBindings,
+    platform: 'other',
+    preparePress: (press) => controls.preparePress(press),
+  });
+  const send = (event, now) => {
+    const input = {
+      shiftKey: false,
+      ctrlKey: false,
+      altKey: false,
+      metaKey: false,
+      ...event,
+      ...(event.type.startsWith('pointer')
+        ? {
+            buttons:
+              event.type === 'pointerup' ? 0 : event.button === 2 ? 2 : event.button === 1 ? 4 : 1,
+          }
+        : {}),
+    };
+    for (const command of resolver.handle(input, now)) controls.action(command, now);
+  };
   const cursorX = (a.x + b.x) / 2;
   const surface = host.cursorHit(cursorX, y);
   check(surface, 'no cursor surface before dolly');
   const lens = camera.fov;
-  controls.handle({ type: 'wheel', x: cursorX, y, deltaY: -100 }, 1000);
+  send({ type: 'wheel', x: cursorX, y, deltaY: -100 }, 1000);
   check(camera.fov === lens, 'wheel changed the lens');
   let point = project(cameraState(camera), { width, height }, surface);
   check(Math.hypot(point.x - cursorX, point.y - y) < 0.01, 'wheel moved cursor surface');
   const pointer = {
     id: 1,
     device: 'mouse',
-    button: 2,
+    button: 1,
     shiftKey: false,
     ctrlKey: false,
     altKey: false,
     metaKey: false,
   };
-  controls.handle({ ...pointer, type: 'pointerdown', x: cursorX, y }, 1010);
-  controls.handle({ ...pointer, type: 'pointermove', x: cursorX + 20, y: y + 10 }, 1020);
-  controls.handle({ ...pointer, type: 'pointerup', x: cursorX + 20, y: y + 10 }, 1030);
+  send({ ...pointer, type: 'pointerdown', x: cursorX, y }, 1010);
+  send({ ...pointer, type: 'pointermove', x: cursorX + 20, y: y + 10 }, 1020);
+  send({ ...pointer, type: 'pointerup', x: cursorX + 20, y: y + 10 }, 1030);
   point = project(cameraState(camera), { width, height }, surface);
   check(Math.hypot(point.x - cursorX - 20, point.y - y - 10) < 0.01, 'pan moved cursor surface');
-  const orbitPointer = { ...pointer, button: 0 };
-  controls.handle({ ...orbitPointer, type: 'pointerdown', x: cursorX + 20, y: y + 10 }, 1040);
+  const orbitPointer = { ...pointer, button: 2 };
+  send({ ...orbitPointer, type: 'pointerdown', x: cursorX + 20, y: y + 10 }, 1040);
   const orbitPoint = project(cameraState(camera), { width, height }, [0, 0, 0]);
-  controls.handle({ ...orbitPointer, type: 'pointermove', x: cursorX + 50, y: y + 20 }, 1050);
+  send({ ...orbitPointer, type: 'pointermove', x: cursorX + 50, y: y + 20 }, 1050);
   const afterOrbit = project(cameraState(camera), { width, height }, [0, 0, 0]);
   check(
     Math.hypot(orbitPoint.x - afterOrbit.x, orbitPoint.y - afterOrbit.y) < 0.01,

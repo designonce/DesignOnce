@@ -586,17 +586,43 @@ export function snapAt(
     model: string;
     instance: string;
   };
-  let vertex: Candidate | undefined;
-  let edgeHit: Candidate | undefined;
+  // Screen distance orders checks, but an occluded point must not displace a visible one.
+  // Cap the expensive whole-scene rays even on models with thousands of nearby curves.
+  const vertex: Candidate[] = [];
+  const edgeHits: Candidate[] = [];
+  const maxChecks = 64;
   const size = { width: rect.width, height: rect.height };
+  const cursorRay = pixelRay(camera, size, x - rect.left, y - rect.top);
+  const cursorOrigin: Vec =
+    camera.projection === 'perspective'
+      ? cursorRay.origin
+      : sub(cursorRay.origin, mul(cursorRay.direction, 1e5));
+  let cursorFront: Hit | undefined;
+  let cursorChecked = false;
+  const frontAtCursor = (): Hit | undefined => {
+    if (!cursorChecked) {
+      cursorFront = pickRay(scene, cursorOrigin, cursorRay.direction).find((hit) =>
+        keep(hit.model, hit.point),
+      );
+      cursorChecked = true;
+    }
+    return cursorFront;
+  };
   const visible = (model: string, point: Vec): boolean => {
     if (!keep(model, point)) return false;
     const screen = project(camera, size, point);
     if (!screen.visible || (camera.projection === 'perspective' && screen.depth <= 0)) return false;
-    const ray = pixelRay(camera, size, screen.x, screen.y);
-    const origin: Vec =
-      camera.projection === 'perspective' ? ray.origin : sub(ray.origin, mul(ray.direction, 1e5));
-    const front = pickRay(scene, origin, ray.direction).find((hit) => keep(hit.model, hit.point));
+    const atCursor =
+      Math.abs(screen.x - (x - rect.left)) < 1e-6 && Math.abs(screen.y - (y - rect.top)) < 1e-6;
+    const ray = atCursor ? cursorRay : pixelRay(camera, size, screen.x, screen.y);
+    const origin: Vec = atCursor
+      ? cursorOrigin
+      : camera.projection === 'perspective'
+        ? ray.origin
+        : sub(ray.origin, mul(ray.direction, 1e5));
+    const front = atCursor
+      ? frontAtCursor()
+      : pickRay(scene, origin, ray.direction).find((hit) => keep(hit.model, hit.point));
     return (
       !front ||
       dot(sub(point, origin), ray.direction) <= front.depth + Math.max(1e-4, camera.height * 1e-5)
@@ -606,11 +632,19 @@ export function snapAt(
     for (const instance of body.instances) {
       if (!instance.pickable || !instance.drawn) continue;
       const consider = (point: Vec, kind: 'vertex' | 'edge', id: string, distance: number) => {
-        if (distance > radius || !visible(body.model, point)) return;
+        if (distance > radius) return;
+        const nearest = kind === 'vertex' ? vertex : edgeHits;
+        if (nearest.length === maxChecks && distance >= nearest[maxChecks - 1].distance) return;
         const candidate = { point, kind, id, distance, model: body.model, instance: instance.path };
-        if (kind === 'vertex') {
-          if (!vertex || distance < vertex.distance) vertex = candidate;
-        } else if (!edgeHit || distance < edgeHit.distance) edgeHit = candidate;
+        let lo = 0;
+        let hi = nearest.length;
+        while (lo < hi) {
+          const middle = (lo + hi) >>> 1;
+          if (nearest[middle].distance <= distance) lo = middle + 1;
+          else hi = middle;
+        }
+        nearest.splice(lo, 0, candidate);
+        if (nearest.length > maxChecks) nearest.pop();
       };
       const ends = new Set<string>();
       for (const edge of body.edges.values()) {
@@ -676,7 +710,13 @@ export function snapAt(
           );
       }
     }
-  const best: Candidate | undefined = vertex ?? edgeHit;
+  const firstVisible = (candidates: Candidate[]): Candidate | undefined => {
+    for (const candidate of candidates) {
+      if (visible(candidate.model, candidate.point)) return candidate;
+    }
+    return undefined;
+  };
+  const best = firstVisible(vertex) ?? firstVisible(edgeHits);
   return best
     ? {
         point: new Vec3(...best.point),

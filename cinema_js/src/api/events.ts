@@ -1,63 +1,90 @@
 // Copyright (C) 2026 Admix Pty. Ltd.
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// The viewer's events (DESIGN.md §5.7): `on` returns a function that removes the listener;
-// `addEventListener` and `removeEventListener` do the same as on an EventTarget.
+import type { Camera } from '../core/camera.ts';
+import type { GroupColour, SelectedObject, SelectionGroup } from './groups.ts';
+import type { Model } from './model.ts';
+import type { AnyReference } from './reference-types.ts';
+import type { Section } from './section.ts';
+import type { Viewer, ViewerHit } from './viewer.ts';
 
-export type ViewerEventName =
-  | 'pick'
-  | 'hover'
-  | 'themechange'
-  | 'camerachange'
-  | 'change'
-  | 'sectionchange'
-  | 'selectionchange'
-  | 'warning'
-  | 'error';
+type Base<K extends string> = { type: K; target: Viewer };
+export interface SelectionChangeEvent extends Base<'selectionchange'> {
+  selection: readonly SelectedObject[];
+  group: GroupColour;
+  groups: readonly SelectionGroup[];
+}
+export interface ReferenceChangeEvent extends Base<'referencechange'> {
+  reference: AnyReference;
+  change: 'add' | 'update' | 'remove';
+}
+export interface ModelVisibilityChangeEvent extends Base<'modelvisibilitychange'> {
+  model: Model;
+  revision: number;
+}
+export interface ViewerEventMap {
+  pick: Base<'pick'> & { hits: readonly ViewerHit[] };
+  hover: Base<'hover'> & { hits: readonly ViewerHit[] };
+  themechange: Base<'themechange'> & { theme: 'light' | 'dark' };
+  camerachange: Base<'camerachange'> & { camera: Camera };
+  change: Base<'change'> & { model: Model };
+  sectionchange: Base<'sectionchange'> & { section: Section };
+  selectionchange: SelectionChangeEvent;
+  referencechange: ReferenceChangeEvent;
+  modelvisibilitychange: ModelVisibilityChangeEvent;
+  warning: Base<'warning'> & { message: string };
+  error: Base<'error'> & { message: string };
+}
+export type ViewerEventName = keyof ViewerEventMap;
+export type ViewerEvent = ViewerEventMap[ViewerEventName];
 
-/** What a listener gets: the type, the viewer, and the event's data. */
-export type ViewerEvent = { type: ViewerEventName; target: unknown; [data: string]: unknown };
-
-type Listener = (event: ViewerEvent) => void;
+type Listener = (event: never) => void;
 
 export class Events {
-  private readonly listeners = new Map<string, Set<Listener>>();
-  private readonly target: unknown;
-
-  constructor(target: unknown) {
+  private readonly listeners = new Map<ViewerEventName, Set<Listener>>();
+  private readonly target: Viewer;
+  constructor(target: Viewer) {
     this.target = target;
   }
 
-  on(name: ViewerEventName, listener: Listener): () => void {
+  on<K extends ViewerEventName>(name: K, listener: (event: ViewerEventMap[K]) => void): () => void {
     this.add(name, listener);
     return () => this.remove(name, listener);
   }
 
-  add(name: string, listener: Listener): void {
+  add<K extends ViewerEventName>(name: K, listener: (event: ViewerEventMap[K]) => void): void {
     let set = this.listeners.get(name);
     if (!set) {
       set = new Set();
       this.listeners.set(name, set);
     }
-    set.add(listener);
+    set.add(listener as Listener);
   }
 
-  remove(name: string, listener: Listener): void {
-    this.listeners.get(name)?.delete(listener);
+  remove<K extends ViewerEventName>(name: K, listener: (event: ViewerEventMap[K]) => void): void {
+    this.listeners.get(name)?.delete(listener as Listener);
   }
 
-  /** Whether anything listens for an event. */
   has(name: ViewerEventName): boolean {
     return (this.listeners.get(name)?.size ?? 0) > 0;
   }
 
-  emit(name: ViewerEventName, data: Record<string, unknown> = {}): void {
-    const event: ViewerEvent = { type: name, target: this.target, ...data };
+  clear(): void {
+    this.listeners.clear();
+  }
+
+  emit<K extends ViewerEventName>(name: K, data: Omit<ViewerEventMap[K], 'type' | 'target'>): void {
+    const event = { type: name, target: this.target, ...data };
+    let failure: unknown;
     for (const listener of [...(this.listeners.get(name) ?? [])]) {
-      listener(event);
+      try {
+        listener(event as never);
+      } catch (error) {
+        failure ??= error;
+      }
     }
-    if (name === 'warning' && !this.has('warning')) {
-      console.warn(`cinema: ${String(data.message)}`);
-    }
+    if (name === 'warning' && !this.has('warning'))
+      console.warn(`cinema: ${String('message' in data ? data.message : '')}`);
+    if (failure) throw failure;
   }
 }

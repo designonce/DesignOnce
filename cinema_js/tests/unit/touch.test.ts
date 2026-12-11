@@ -7,8 +7,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Camera, type CameraState, cameraState } from '../../src/core/camera.ts';
-import { Controls, type PointerInput } from '../../src/core/controls.ts';
 import { project, unproject } from '../../src/core/projection.ts';
+import { Controls, type PointerInput } from './action-controls.ts';
 
 const box = { min: [-5, -5, -5] as const, max: [5, 5, 5] as const };
 
@@ -16,7 +16,6 @@ const setup = (
   orbitPivot: 'viewCenter' | 'modelCenter' = 'modelCenter',
   centreHit: () => [number, number, number] | null = () => null,
   motionSmoothing: 'none' | 'light' | 'full' = 'full',
-  scheme: 'default' | 'select' = 'default',
 ) => {
   const camera = new Camera();
   camera.attach({ bounds: () => box, aspect: () => 1, upAxis: () => 'z', changed: () => {} });
@@ -35,7 +34,6 @@ const setup = (
       navigationAnimation: 0,
       upAxis: 'z' as const,
       motionSmoothing,
-      scheme,
     }),
     reducedMotion: () => false,
     pixelRatio: () => 1,
@@ -63,6 +61,7 @@ const setup = (
         x,
         y,
         button,
+        buttons: type === 'pointerup' || type === 'pointercancel' ? 0 : 1 << button,
         shiftKey: false,
         ctrlKey: false,
         altKey: false,
@@ -89,12 +88,8 @@ const angle = (a: readonly number[], b: readonly number[]) =>
   (Math.acos(Math.max(-1, Math.min(1, a[0] * b[0] + a[1] * b[1] + a[2] * b[2]))) * 180) / Math.PI;
 
 /** A 120 px drag right in 12 steps by `device`, from (200, 200). */
-const drag = (
-  device: PointerInput['device'],
-  scheme: 'default' | 'select' = 'default',
-  button = 0,
-) => {
-  const { camera, send, settle } = setup('modelCenter', () => null, 'full', scheme);
+const drag = (device: PointerInput['device'], button = 2) => {
+  const { camera, send, settle } = setup('modelCenter', () => null, 'full');
   const start = cameraState(camera);
   send('pointerdown', 7, 200, 200, device, button);
   for (let i = 1; i <= 12; i += 1) send('pointermove', 7, 200 + i * 10, 200, device, button);
@@ -103,6 +98,54 @@ const drag = (
   return angle(cameraState(camera).direction, start.direction);
 };
 
+test('fixed touch reproduces main select camera results for one and two fingers', () => {
+  // Main's select one-finger path forwards a right-button orbit (0.003 rad/px).
+  const single = setup('modelCenter', () => null, 'none');
+  const start = cameraState(single.camera);
+  single.send('pointerdown', 1, 200, 200);
+  single.send('pointermove', 1, 320, 200);
+  const turned = cameraState(single.camera);
+  const expected = [Math.sin(0.36), Math.cos(0.36), 0];
+  for (const [i, v] of expected.entries()) {
+    assert.ok(Math.abs(turned.direction[i] - v) < 1e-9);
+  }
+  assert.deepEqual(turned.target, start.target);
+  assert.equal(turned.height, start.height);
+  single.send('pointerup', 1, 320, 200);
+
+  // Main's pinch takes the old midpoint as its anchor; the two symmetric
+  // contact moves finish at the original midpoint and 1.5 times the spread.
+  const pair = setup('modelCenter', () => null, 'none');
+  const original = cameraState(pair.camera);
+  pair.send('pointerdown', 1, 150, 200);
+  pair.send('pointerdown', 2, 250, 200);
+  pair.send('pointermove', 1, 125, 200);
+  pair.send('pointermove', 2, 275, 200);
+  const pinched = cameraState(pair.camera);
+  assert.ok(Math.abs(pinched.height - original.height / 1.5) < 1e-9);
+  for (const [i, v] of pinched.target.entries()) {
+    assert.ok(Math.abs(v - original.target[i]) < 1e-9);
+  }
+  assert.deepEqual(pinched.direction, original.direction);
+  assert.deepEqual(pinched.up, original.up);
+});
+
+test('second finger ends the first orbit at the model depth as on main', () => {
+  const pivot: [number, number, number] = [3, -5, 2];
+  const { camera, send } = setup('viewCenter', () => pivot, 'none');
+  send('pointerdown', 1, 200, 200);
+  send('pointermove', 1, 260, 200);
+  const before = cameraState(camera);
+  // Main settles the camera target at the model centre's depth on that release.
+  const depth = (state: CameraState) =>
+    state.direction.reduce((sum, d, i) => sum - d * state.target[i], 0);
+  assert.ok(Math.abs(depth(before)) > 0.01);
+  send('pointerdown', 2, 250, 200);
+  const after = cameraState(camera);
+  assert.ok(Math.abs(depth(after)) < 1e-9, 'main ends an active orbit before starting the pair');
+  assert.deepEqual(after.direction, before.direction);
+});
+
 test('one finger turns the view as far as the mouse does for the same drag', () => {
   const mouse = drag('mouse');
   const finger = drag('touch');
@@ -110,12 +153,12 @@ test('one finger turns the view as far as the mouse does for the same drag', () 
   assert.ok(Math.abs(finger - mouse) < 1e-6, `finger ${finger} against mouse ${mouse}`);
 });
 
-test("in the 'select' scheme the left button leaves the view, and one finger still orbits", () => {
-  assert.equal(drag('mouse', 'select'), 0, 'a left drag does not turn the view');
-  const right = drag('mouse', 'select', 2);
+test('left selects, middle pans, right orbits, and one finger also orbits', () => {
+  assert.equal(drag('mouse', 0), 0, 'a left drag does not turn the view');
+  const right = drag('mouse', 2);
   assert.ok(right > 5, `a right drag turns the view: ${right}`);
-  assert.equal(drag('mouse', 'select', 1), 0, 'a middle drag pans: it does not turn the view');
-  const finger = drag('touch', 'select');
+  assert.equal(drag('mouse', 1), 0, 'a middle drag pans: it does not turn the view');
+  const finger = drag('touch');
   assert.ok(Math.abs(finger - right) < 1e-6, `finger ${finger} against right ${right}`);
 });
 
@@ -190,6 +233,7 @@ test('two-finger perspective pan picks the old midpoint even when both midpoints
         x,
         y: 200,
         button: 0,
+        buttons: type === 'pointerup' || type === 'pointercancel' ? 0 : 1,
         shiftKey: false,
         ctrlKey: false,
         altKey: false,
@@ -221,9 +265,10 @@ test('a second contact that comes and goes does not stop a one-finger orbit', ()
 test('a finger dragged down turns the view as the mouse does', () => {
   const down = (device: PointerInput['device']) => {
     const { camera, send, settle } = setup();
-    send('pointerdown', 4, 200, 150, device);
-    for (let i = 1; i <= 8; i += 1) send('pointermove', 4, 200, 150 + i * 10, device);
-    send('pointerup', 4, 200, 230, device);
+    send('pointerdown', 4, 200, 150, device, device === 'mouse' ? 2 : 0);
+    for (let i = 1; i <= 8; i += 1)
+      send('pointermove', 4, 200, 150 + i * 10, device, device === 'mouse' ? 2 : 0);
+    send('pointerup', 4, 200, 230, device, device === 'mouse' ? 2 : 0);
     settle();
     return cameraState(camera).direction;
   };
@@ -315,6 +360,6 @@ test('motion smoothing eases touch: one finger runs on, a pinch eases, both end 
   };
   const plain = orbit('none');
   const smooth = orbit('full');
-  assert.ok(angle(smooth.held, plain.held) > 1, 'the eased finger lags');
+  assert.ok(angle(smooth.held, plain.held) > 5, 'the default right-orbit finger eases');
   assert.ok(angle(smooth.end, plain.end) < 1e-6, 'and ends where it would');
 });

@@ -4,7 +4,7 @@
 // CAD edges and styles in a browser. The camera looks along +y with z up, 120 mm high on a 400×300
 // canvas: 2.5 px per mm, the origin at pixel (200, 150).
 
-import { loadGolf, meshByFace, Scene, sampleEdges } from '/dist/internals.js';
+import { Camera, cameraState, loadGolf, meshByFace, Scene, sampleEdges } from '/dist/internals.js';
 
 const IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
 const at = (x) => IDENTITY.map((v, i) => (i === 12 ? x : v));
@@ -99,6 +99,130 @@ try {
   const width = across.reduce((a, b) => a + b, 0);
   check(width >= 2 && width <= 4, `edge width ${width}: ${across.join('')}`);
 
+  // A sphere contour and a cube CAD edge use the same quad shader and CSS width in both views.
+  const round = golf.Part.sphere(14);
+  const sphere = meshByFace(round, 0.12, 15);
+  const equalWidth = sceneWith([40]);
+  equalWidth.applyChanges({
+    ...changes,
+    body: 'sphere',
+    faces: sphere.faces,
+    edges: [],
+    bounds: sphere.bounds,
+    closed: sphere.closed,
+  });
+  equalWidth.setInstances('m', 'sphere', [at(0)]);
+  const contourRow = {
+    face: { opacity: 1, visible: true, surface: 'shaded' },
+    faces: [],
+    contours: sphere.faces.map((f) => ({
+      id: f.id,
+      style: { color: '#e00000', width: 5, shape: 'line' },
+    })),
+    edge: { strokeWidth: 1, visible: false, showThrough: false },
+    offset: { position: [0, 0, 0], rotation: [0, 0, 0] },
+    duration: 0,
+    render: {
+      blendMode: 'normal',
+      depthMode: 'normal',
+      side: 'front',
+      computedMaterial: 'none',
+      outline: null,
+    },
+  };
+  equalWidth.styleInstances('m', 'sphere', [contourRow]);
+  equalWidth.setEdgeStyle('m', 'box', undefined, { color: '#e00000', strokeWidth: 5 });
+  const red = ([r, g, b]) => r > g + 65 && r > b + 65;
+  const band = (p, left, right) => {
+    const xs = [];
+    for (let x = left; x < right; x++) if (red(p.px(x, 150))) xs.push(x);
+    const end = xs.at(-1);
+    let start = end;
+    while (start !== undefined && start > left && red(p.px(start - 1, 150))) start--;
+    return end === undefined ? 0 : end - start + 1;
+  };
+  for (const camera of [
+    { direction: [0, 1, 0], up: [0, 0, 1], target: [20, 0, 0], height: 120 },
+    cameraState(
+      new Camera({
+        projection: 'perspective',
+        position: [20, -120, 0],
+        target: [20, 0, 0],
+        up: [0, 0, 1],
+        fov: 50,
+      }),
+    ),
+  ]) {
+    equalWidth.setCamera(camera);
+    const image = picture(equalWidth);
+    const contour = band(image, 70, 220);
+    const edge = band(image, 240, 355);
+    check(
+      contour > 0 && edge > 0 && Math.abs(contour - edge) <= 1,
+      `${camera.projection ?? 'orthographic'} contour ${contour}px vs CAD curve ${edge}px`,
+    );
+  }
+  equalWidth.dispose();
+
+  // Face bounds and directly styled edges produce physical tubes without a selection or hover.
+  const tubeScene = sceneWith([0]);
+  const first = changes.edges.find((edge) => edge.id.startsWith('Edge'));
+  check(first, 'no sampled CAD edge');
+  const base = () => ({
+    face: { opacity: 1, visible: true, surface: 'shaded' },
+    faces: [],
+    contours: [],
+    edge: { strokeWidth: 1, visible: true, showThrough: false },
+    offset: { position: [0, 0, 0], rotation: [0, 0, 0] },
+    duration: 0,
+    render: {
+      blendMode: 'normal',
+      depthMode: 'normal',
+      side: 'front',
+      computedMaterial: 'none',
+      outline: null,
+    },
+  });
+  const tubes = () =>
+    tubeScene.three.children.filter(
+      (child) =>
+        child.material?.type === 'MeshBasicMaterial' &&
+        child.geometry?.getAttribute('position')?.count > 10,
+    );
+  const tubeStyle = { ids: [first.id], color: '#ff0000', width: 1, shape: 'tube', radius: 1 };
+  const thinEdges = tubeScene.three.children.find(
+    (child) =>
+      child.material?.type === 'ShaderMaterial' && child.geometry?.getAttribute('instanceStart'),
+  );
+  const originalSegments = thinEdges.geometry.instanceCount;
+  const direct = { ...base(), edges: [tubeStyle] };
+  tubeScene.styleInstances('m', 'box', [direct]);
+  check(tubes().length === 1, 'unselected styled CAD edge has no tube');
+  const tube = tubes()[0];
+  check(tube.geometry.getIndex().count > 0, 'tube has no triangles');
+  tubeScene.styleInstances('m', 'box', [
+    { ...direct, edge: { ...direct.edge, showThrough: true } },
+  ]);
+  check(tubes()[0].material.depthTest === false, 'showThrough tube still tests depth');
+  tubeScene.styleInstances('m', 'box', [direct]);
+  check(tubes()[0].material.depthTest === true, 'normal tube ignores depth');
+  check(thinEdges.geometry.instanceCount < originalSegments, 'the thin edge was not removed');
+  tubeScene.styleInstances('m', 'box', [{ ...base(), edges: [] }]);
+  check(tubes().length === 0, 'removing the style kept the tube');
+  check(thinEdges.geometry.instanceCount === originalSegments, 'the thin edge did not return');
+  const face = mesh.faces.find((f) => f.id === front);
+  check(face?.edges?.length, 'front face has no CAD boundaries');
+  tubeScene.styleInstances('m', 'box', [
+    {
+      ...base(),
+      contours: [{ id: front, style: { color: '#ff0000', width: 2, shape: 'tube', radius: 1 } }],
+      edges: [{ ...tubeStyle, ids: face.edges }],
+    },
+  ]);
+  check(tubes().length === 1, 'unselected styled face bounds have no tubes');
+  tubeScene.styleInstances('m', 'box', [{ ...base(), edges: [] }]);
+  check(tubes().length === 0, 'face style removal kept tubes');
+
   // Colouring the front face changes only pixels inside it (x 187.5 to 212.5, y 112.5 to 187.5).
   const plain = picture(sceneWith([0]));
   const coloured = sceneWith([0]);
@@ -127,6 +251,23 @@ try {
   const bare = picture(edgesOnly);
   check(white(bare.px(200, 150)), `centre ${bare.px(200, 150)}`);
   check(dark(bare.px(212, 150)) || dark(bare.px(213, 150)), 'the edges are still drawn');
+  // The edges fill must match the stage's actual dark background, not a linear RGB value
+  // written after Three.js's colour-space conversion.
+  const night = sceneWith([0, 40]);
+  night.background = '#1b1c20';
+  night.setTheme('dark');
+  night.setFaceStyle('m', 'box', {}, { surface: 'edges' });
+  const nightPixels = picture(night);
+  const bg = nightPixels.px(40, 40);
+  const centre = nightPixels.px(200, 150);
+  check(
+    centre.every((v, i) => Math.abs(v - bg[i]) <= 2),
+    `dark edges fill ${centre}, background ${bg}`,
+  );
+  check(
+    nightPixels.px(212, 150).some((v, i) => v > bg[i] + 70),
+    'dark CAD edge is legible',
+  );
 
   // `position: [0, 0, 40]` moves the instance up the screen by 40 mm, 100 px.
   const lift = sceneWith([0]);

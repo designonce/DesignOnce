@@ -90,10 +90,7 @@ export class SceneCubeHost extends EventTarget implements CubeHost {
   }
 
   roll(angle: number): void {
-    const state = cameraState(this.live);
-    const direction = new Vector3(...state.direction).normalize();
-    const up = new Vector3(...state.up).applyAxisAngle(direction, angle);
-    this.actions.move({ ...state, up: up.toArray() as [number, number, number] }, 'roll');
+    this.actions.roll((angle * 180) / Math.PI);
   }
 
   invalidate(): void {

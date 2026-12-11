@@ -26,7 +26,7 @@ export class GroupDots {
       button.type = 'button';
       button.dataset.colour = colour;
       button.setAttribute('aria-label', `${colour[0].toUpperCase()}${colour.slice(1)} group`);
-      button.style.cssText = `width:22px;height:22px;border-radius:50%;background:${groupHex(colour)};cursor:pointer;border:3px solid transparent;padding:0`;
+      button.style.cssText = `box-sizing:border-box;min-width:0;min-height:0;flex:none;width:22px;height:22px;border-radius:50%;background:${groupHex(colour)};cursor:pointer;border:3px solid transparent;padding:0`;
       button.addEventListener('click', () => {
         this.choose(colour);
         this.update();

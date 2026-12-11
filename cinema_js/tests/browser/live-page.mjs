@@ -832,6 +832,146 @@ try {
     'live updates advance the selected replay item',
   );
   await window.live.pending;
+
+  // Two independent page shares: document copy belongs to the focused viewer, not both.
+  const { createViewer } = await import('/dist/cinema.js');
+  const { shareSelection, record } = await import('/selection.js');
+  const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+  const copied = [];
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: {
+      writeText: async (line) => {
+        copied.push(line);
+      },
+    },
+  });
+  const shares = [];
+  const originalPlatform = Object.getOwnPropertyDescriptor(navigator, 'platform');
+  try {
+    for (const name of ['first', 'second']) {
+      Object.defineProperty(navigator, 'platform', {
+        configurable: true,
+        value: name === 'second' ? 'MacIntel' : 'Linux x86_64',
+      });
+      const holder = document.createElement('div');
+      holder.style.cssText = 'width:320px;height:240px';
+      const button = document.createElement('button');
+      button.textContent = name;
+      const input = document.createElement('input');
+      const textarea = document.createElement('textarea');
+      const select = document.createElement('select');
+      const editable = document.createElement('div');
+      editable.contentEditable = 'true';
+      const status = document.createElement('span');
+      holder.append(button, input, textarea, select, editable, status);
+      document.body.append(holder);
+      const viewer = createViewer(holder, { preloadKernel: false });
+      const model = await viewer.load('/3.golf-transfer');
+      const presenter = {
+        model,
+        version: 3,
+        identify: () => ({ artifact: name, fingerprint: 'current' }),
+        current: () => 'current',
+      };
+      const feed = { state: { generation: 'copy-test' }, subscribe: () => () => {} };
+      const share = shareSelection({ viewer, feed, presenter, status });
+      shares.push({ holder, button, input, textarea, select, editable, viewer, share, name });
+      viewer.addReference({ kind: 'point', model, at: [1, 2, 3] });
+      const value = record(viewer, feed, presenter);
+      check(value?.groups[0]?.references.length === 1, `${name} has a shareable reference`);
+      await until(() => status.textContent.includes('1 reference'), `${name} share is ready`);
+      const hint = holder.querySelector('.golf-controls-hint');
+      check(
+        hint?.lastElementChild?.textContent ===
+          `${name === 'second' ? 'Cmd' : 'Ctrl'} + C: Copy selection`,
+        `${name} uses its platform copy label through the page share`,
+      );
+    }
+    const key = (target, options = {}) => {
+      if (options.focus !== false) target.focus();
+      const event = new KeyboardEvent('keydown', {
+        key: 'c',
+        code: 'KeyC',
+        ctrlKey: !shares[1].holder.contains(target),
+        metaKey: shares[1].holder.contains(target),
+        bubbles: true,
+        cancelable: true,
+        ...options,
+      });
+      target.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    for (const [
+      index,
+      { holder, button, input, textarea, select, editable, name },
+    ] of shares.entries()) {
+      check(key(button), `${name} owns external button copy`);
+      await until(() => copied.length === 2 * index + 1, `${name} copied once`);
+      check(copied.at(-1).includes('point (1,2,3)'), `${name} copied its reference`);
+      check(
+        JSON.parse(copied.at(-1).split('\n').at(-1)).golf_selection.groups[0].references[0]
+          .artifact === name,
+        `${name} copied only its own record`,
+      );
+      for (const field of [input, textarea, select, editable])
+        check(!key(field), `${field.tagName} keeps native copy`);
+      const canvas = holder.querySelector('canvas');
+      check(key(canvas), `${name} canvas claims copy once`);
+      await until(() => copied.length === 2 * index + 2, `${name} canvas copied once`);
+    }
+    check(copied.length === 4, 'editable fields did not copy');
+    check(!key(shares[0].button, { repeat: true }), 'copy does not repeat');
+    shares[0].button.focus();
+    const selection = window.getSelection();
+    const range = document.createRange();
+    range.selectNodeContents(shares[0].button);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    check(!selection.isCollapsed, 'page text is selected before copy');
+    check(
+      !key(shares[0].button, { focus: false }),
+      `selected page text keeps native copy (collapsed: ${selection.isCollapsed})`,
+    );
+    selection.removeAllRanges();
+    check(copied.length === 4, 'repeat and selected text did not copy');
+    for (const { holder, viewer, name } of shares) {
+      const old = viewer.references[0];
+      old.remove();
+      const current = record(
+        viewer,
+        { state: { generation: 'copy-test' } },
+        {
+          model: old.model,
+          version: 3,
+          identify: () => ({ artifact: name, fingerprint: 'current' }),
+          current: () => 'current',
+        },
+      );
+      check(
+        old.removed && viewer.references.length === 0 && current === null,
+        `${name} removed reference is absent from the format 2 record`,
+      );
+      await until(
+        () => !holder.querySelector('.golf-controls-hint')?.textContent.includes('Copy selection'),
+        'the page removes its copy hint when the record becomes empty',
+      );
+      check(
+        !key(holder.querySelector('canvas')),
+        `${name} copy action is no longer claimed after reference removal`,
+      );
+    }
+  } finally {
+    for (const { share, viewer, holder } of shares) {
+      share.dispose();
+      viewer.dispose();
+      holder.remove();
+    }
+    if (originalPlatform) Object.defineProperty(navigator, 'platform', originalPlatform);
+    else delete navigator.platform;
+    if (originalClipboard) Object.defineProperty(navigator, 'clipboard', originalClipboard);
+    else delete navigator.clipboard;
+  }
   window.__result = { ok: true };
 } catch (error) {
   window.__result = { ok: false, error: String(error?.stack ?? error) };

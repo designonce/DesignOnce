@@ -1,14 +1,14 @@
 // Copyright (C) 2026 Admix Pty. Ltd.
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// Motion smoothing: input eases after the pointer and runs on after release, ending where it would
-// without smoothing; pans follow at once; the controls' moves turn by the shortest way.
+// The default right-button orbit and Shift+right roll ease; middle-button pan is immediate.
+// The controls' moves turn by the shortest way.
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Camera, type CameraState, cameraState } from '../../src/core/camera.ts';
-import { Controls } from '../../src/core/controls.ts';
 import { catchUp, interpolateView, type MotionSmoothing } from '../../src/core/smoothing.ts';
+import { Controls } from './action-controls.ts';
 
 const box = { min: [-5, -5, -5] as const, max: [5, 5, 5] as const };
 const near = (a: readonly number[], b: readonly number[], what: string, tolerance = 1e-9) =>
@@ -49,7 +49,7 @@ test("catchUp covers 1 - e^(-dt/tc) of what is left; 'none' covers it all", () =
   assert.equal(catchUp(500, 45), catchUp(50, 45), 'a long frame counts as 50 ms');
 });
 
-const setup = (motionSmoothing: MotionSmoothing) => {
+const setup = (motionSmoothing: MotionSmoothing, reducedMotion = false) => {
   const camera = new Camera();
   camera.attach({ bounds: () => box, aspect: () => 1, upAxis: () => 'z', changed: () => {} });
   camera.setView('front');
@@ -68,7 +68,7 @@ const setup = (motionSmoothing: MotionSmoothing) => {
       upAxis: 'z' as const,
       motionSmoothing,
     }),
-    reducedMotion: () => false,
+    reducedMotion: () => reducedMotion,
     pixelRatio: () => 1,
     bounds: () => box,
     centreHit: () => null,
@@ -88,18 +88,19 @@ const keys = {
 };
 
 /** A 40 px drag in two moves, then frames every 16 ms until the controls stop. */
-const drag = (controls: Controls, camera: Camera, button: number) => {
+const drag = (controls: Controls, camera: Camera, button: number, shiftKey = false) => {
   const seen: CameraState[] = [];
   let now = 1000;
   const tick = (ms: number) => {
     now += ms;
     return now;
   };
-  controls.handle({ type: 'pointerdown', x: 50, y: 50, button, ...keys }, now);
-  controls.handle({ type: 'pointermove', x: 70, y: 50, button, ...keys }, tick(8));
+  const pointer = { ...keys, shiftKey, button, buttons: [1, 4, 2][button] };
+  controls.handle({ type: 'pointerdown', x: 50, y: 50, ...pointer }, now);
+  controls.handle({ type: 'pointermove', x: 70, y: 50, ...pointer }, tick(8));
   seen.push(cameraState(camera));
-  controls.handle({ type: 'pointermove', x: 90, y: 50, button, ...keys }, tick(8));
-  controls.handle({ type: 'pointerup', x: 90, y: 50, button, ...keys }, tick(1));
+  controls.handle({ type: 'pointermove', x: 90, y: 50, ...pointer }, tick(8));
+  controls.handle({ type: 'pointerup', x: 90, y: 50, ...pointer, buttons: 0 }, tick(1));
   seen.push(cameraState(camera));
   let frames = 0;
   while (controls.running && frames < 500) {
@@ -109,26 +110,158 @@ const drag = (controls: Controls, camera: Camera, button: number) => {
   return { seen, frames, end: cameraState(camera) };
 };
 
-test("with 'full', an orbit lags the pointer and runs on after release, ending where it would", () => {
-  const plain = setup('none');
-  const start = cameraState(plain.camera);
-  const sharp = drag(plain.controls, plain.camera, 0);
-  assert.ok(angle(sharp.end.direction, start.direction) > 5, 'the drag turns the view');
-  const eased = setup('full');
-  const smooth = drag(eased.controls, eased.camera, 0);
-  // Before any frame the view has not moved, though the pointer has.
-  near(smooth.seen[1].direction, start.direction, 'held back until a frame');
-  assert.ok(smooth.frames >= 5, `it runs on for ${smooth.frames} frames`);
-  near(smooth.end.direction, sharp.end.direction, 'the same end', 1e-6);
+test('right-button orbit and Shift+right roll ease, then reach the unsmoothed view', () => {
+  for (const shift of [false, true]) {
+    const plain = setup('none');
+    const start = cameraState(plain.camera);
+    const sharp = drag(plain.controls, plain.camera, 2, shift);
+    const eased = setup('full');
+    const smooth = drag(eased.controls, eased.camera, 2, shift);
+    const axis = shift ? 'up' : 'direction';
+    assert.ok(angle(sharp.end[axis], start[axis]) > 5, `${axis} turns`);
+    near(smooth.seen[1][axis], start[axis], `${axis} waits for a frame`);
+    assert.ok(smooth.frames > sharp.frames, `${axis} eases after release`);
+    near(smooth.end[axis], sharp.end[axis], `${axis} reaches the same end`, 1e-6);
+  }
 });
 
-test('a pan follows the pointer at once under any smoothing', () => {
+test('middle-button pan follows the pointer in the same frame; none and reduced motion stay immediate', () => {
   const plain = setup('none');
-  const sharp = drag(plain.controls, plain.camera, 2);
+  const sharp = drag(plain.controls, plain.camera, 1);
   const eased = setup('full');
-  const smooth = drag(eased.controls, eased.camera, 2);
-  near(smooth.seen[1].target, sharp.seen[1].target, 'the same at the release', 1e-9);
-  assert.equal(smooth.frames, sharp.frames, 'no run-on');
+  const smooth = drag(eased.controls, eased.camera, 1);
+  near(smooth.seen[0].target, sharp.seen[0].target, 'first pan move');
+  near(smooth.seen[1].target, sharp.seen[1].target, 'pan release');
+  assert.equal(smooth.frames, sharp.frames);
+  near(smooth.end.target, sharp.end.target, 'the same end');
+  const reduced = setup('full', true);
+  const reducedOrbit = drag(reduced.controls, reduced.camera, 2);
+  const noSmoothing = setup('none');
+  const noSmoothingOrbit = drag(noSmoothing.controls, noSmoothing.camera, 2);
+  near(reducedOrbit.seen[0].direction, noSmoothingOrbit.seen[0].direction, 'reduced motion');
+  near(reducedOrbit.end.direction, noSmoothingOrbit.end.direction, 'reduced motion end');
+});
+
+test('a direct camera view change cancels an orbit still easing after release', () => {
+  const { camera, controls } = setup('full');
+  const pointer = { ...keys, button: 2, buttons: 2 };
+  controls.handle({ type: 'pointerdown', x: 50, y: 50, ...pointer }, 1000);
+  controls.handle({ type: 'pointermove', x: 90, y: 50, ...pointer }, 1016);
+  controls.handle({ type: 'pointerup', x: 90, y: 50, ...pointer, buttons: 0 }, 1032);
+  assert.equal(controls.running, true);
+  camera.setView('top');
+  const target = cameraState(camera);
+  for (let frame = 1; frame < 20; frame++) controls.step(1032 + frame * 16);
+  near(camera.direction, target.direction, 'new view wins over old eased orbit');
+  assert.equal(controls.running, false);
+});
+
+test('a direct camera change cancels wheel easing, even before its first frame', () => {
+  for (const change of [
+    (camera: Camera) => camera.setView('top'),
+    (camera: Camera) => camera.set({ height: 25 }),
+    (camera: Camera) => camera.fit(),
+  ]) {
+    const { camera, controls } = setup('full');
+    controls.handle({ type: 'wheel', x: 50, y: 50, deltaY: -300 }, 1000);
+    assert.equal(controls.running, true);
+    change(camera);
+    const target = cameraState(camera);
+    for (let frame = 1; frame < 20; frame++) controls.step(1000 + frame * 16);
+    near(camera.direction, target.direction, 'direct direction');
+    assert.equal(camera.height, target.height, 'direct height');
+    assert.equal(controls.running, false);
+  }
+});
+
+test('a direct camera view change cancels an active eased orbit', () => {
+  const { camera, controls } = setup('full');
+  const pointer = { ...keys, button: 2, buttons: 2 };
+  controls.handle({ type: 'pointerdown', x: 50, y: 50, ...pointer }, 1000);
+  controls.handle({ type: 'pointermove', x: 90, y: 50, ...pointer }, 1016);
+  camera.setView('top');
+  const target = cameraState(camera);
+  for (let frame = 1; frame < 20; frame++) controls.step(1016 + frame * 16);
+  near(camera.direction, target.direction, 'new view wins over active orbit');
+  assert.equal(controls.running, false);
+  controls.handle({ type: 'pointermove', x: 110, y: 50, ...pointer }, 1400);
+  controls.step(1416);
+  near(camera.direction, target.direction, 'old pointer cannot resume the orbit');
+  assert.equal(controls.running, false);
+});
+
+test('a direct camera change cancels queued touch pair easing', () => {
+  const { camera, controls } = setup('full');
+  const touch = { ...keys, device: 'touch' as const, button: 0, buttons: 1 };
+  controls.handle({ type: 'pointerdown', id: 1, x: 30, y: 50, ...touch }, 1000);
+  controls.handle({ type: 'pointerdown', id: 2, x: 70, y: 50, ...touch }, 1001);
+  controls.handle({ type: 'pointermove', id: 2, x: 90, y: 50, ...touch }, 1016);
+  assert.equal(controls.running, true);
+  camera.setView('top');
+  const target = cameraState(camera);
+  for (let frame = 1; frame < 20; frame++) controls.step(1016 + frame * 16);
+  near(camera.direction, target.direction, 'new view wins over queued pair');
+  assert.equal(camera.height, target.height, 'pair zoom cancelled');
+  assert.equal(controls.running, false);
+  controls.handle({ type: 'pointermove', id: 2, x: 110, y: 50, ...touch }, 1400);
+  controls.step(1416);
+  assert.equal(camera.height, target.height, 'old pair cannot resume the pinch');
+  assert.equal(controls.running, false);
+});
+
+test('wheel input zooms with and without Ctrl', () => {
+  for (const level of ['none', 'light', 'full'] as const) {
+    const { camera, controls } = setup(level);
+    const initial = camera.height;
+    const event = {
+      type: 'wheel' as const,
+      x: 50,
+      y: 50,
+      deltaY: 100,
+      shiftKey: false,
+      ctrlKey: true,
+      altKey: false,
+      metaKey: false,
+    };
+    controls.handle(event, 1000);
+    controls.step(1100);
+    assert.ok(camera.height > initial, `${level}: Ctrl zooms out`);
+    for (let frame = 1; controls.running && frame < 500; frame++) controls.step(1100 + frame * 16);
+    const zoomed = camera.height;
+    controls.handle({ ...event, ctrlKey: false }, 1200);
+    controls.step(1300);
+    assert.ok(camera.height > zoomed, 'plain wheel also zooms');
+  }
+  const { camera, controls } = setup('full');
+  const initial = camera.height;
+  controls.handle(
+    {
+      type: 'wheel',
+      x: 50,
+      y: 50,
+      deltaY: 100,
+      shiftKey: false,
+      ctrlKey: true,
+      altKey: false,
+      metaKey: false,
+    },
+    1000,
+  );
+  controls.handle(
+    {
+      type: 'wheel',
+      x: 50,
+      y: 50,
+      deltaY: 100,
+      shiftKey: false,
+      ctrlKey: false,
+      altKey: false,
+      metaKey: false,
+    },
+    1010,
+  );
+  controls.step(1100);
+  assert.ok(camera.height > initial, 'both wheel inputs zoom after the next frame');
 });
 
 test('wheel zooms ease over frames to about the same height', () => {

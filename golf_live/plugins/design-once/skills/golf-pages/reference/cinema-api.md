@@ -1,6 +1,8 @@
 # Cinema JS in a page
 
 - [Parts and faces](#parts-and-faces)
+- [Controls and bindings](#controls-and-bindings)
+- [Curve styles](#curve-styles)
 - [Section views, notes and measurements](#section-views-notes-and-measurements)
 - [Switching between models](#switching-between-models)
 - [Camera](#camera)
@@ -43,11 +45,95 @@ file colours. Use `createViewer(element, { modelColours: false })` to draw files
 | `node.hidden = true`                                 | Hides it and all under it over any style, as an assembly tree's eye does  |
 | `node.shown = true`                                  | Draws it and all under it over any style, unless it is also `hidden`      |
 
+`viewer.select(face)` replaces selections in all groups. Use
+`viewer.select(face, { group: 'green', add: true })` to keep other selections. This does not change
+`viewer.selectionGroup`. `viewer.select(null)` clears all groups. `viewer.selectionGroups` lists
+orange, green and blue, including empty groups. `viewer.selectionGroupOf(face)` finds a selected
+face's group. Pointer clicks replace only the active group.
+`viewer.on('selectionchange', event => ...)` reports `selection`, `group` and `groups`.
+`viewer.on('pick', event => ...)` and `viewer.on('hover', event => ...)` report typed hit arrays.
+`viewer.hovered` returns a hit with a copied point. Subscribed hover works while the reference tool
+is active. Faces highlight by default.
+
+Add a reference with `viewer.addReference({ kind: 'point', model, at: [1, 2, 3] })`. The `model` is
+a shown `Model` or its name. The returned handle has `name`, `kind`, `model`, `removed`, detached
+`options`, `set(patch)` and `remove()`. A patch can change the point's coordinates or group, but
+cannot change its name, kind or owner. Use `viewer.references` for a read-only snapshot of handles.
+Subscribe with `viewer.on('referencechange', event => ...)` for `add`, `update` and `remove`
+changes. Do not call collection methods on `viewer.references`. Use `viewer.referenceTool.on` to
+turn placement on or off. It uses the same state as the wheel button. Turning it off clears held
+modes and pending placement, but keeps placed references. There is no `referenceTool.toggles`
+property. The bindings resolve axis, plane, chain and snap for placement and preview. Plane takes
+priority over axis and chain; axis takes priority over chain. A configured axis action can place an
+axis without Alt.
+
+An `on: { path, id }` attachment must name a face in the current model. After a committed rebuild,
+only transfer history that proves the same face, occurrence and body keeps an attached reference. A
+kernel rebuild without this proof removes it. A rebuild also removes references without a face
+attachment and lines whose endpoints were removed. Removing the model removes all its references
+from every viewer that shows it. Removed handles keep their options but cannot change them.
+`modelvisibilitychange` carries the model and increasing visibility revision when an attached
+occurrence changes effective visibility. Sharing rechecks that occurrence and the handle's owner.
+The format 2 record contains only plain option data and current artifact identity, not wrappers or
+owner tokens. Hidden, stale or mismatched attachments are counted as unsupported.
+
 `instance.part` gives an editable fork. `model.instancesOf(part)` and `model.replace(part, edited)`
 look for definitions shown from that stream. If none match, a getter fork selects its source. It
 keeps this association when a transfer change updates the definition. If several match, an exact
 `part_key()` and the part name, when set, must identify one definition. For an ambiguous part, pass
 one of the definition names listed in the error as a string.
+
+## Controls and bindings
+
+Use `viewer.bindings.mouseButtons = { MIDDLE: 'pan' }` to replace one mouse slot.
+`viewer.bindings.reset()` restores the default bindings. For an atomic change, call
+`viewer.set({ bindings: { mouseButtons: { MIDDLE: 'pan' } } })` with any other options. Invalid
+entries leave the options, camera and pending gesture unchanged.
+
+`mouseButtons` and `keys` are checked maps. Whole-map assignments merge the supplied slots; a slot
+write replaces only that slot. String actions such as `'pan'` are not Three.js numeric mouse enums.
+A binding's omitted modifiers mean false; use `'ignore'` for either key state. Read
+`viewer.bindings.effectiveBindings` for the frozen resolved entries and their IDs. A successful
+write cancels active gestures and holds and refreshes applicable control hints. `viewer.dispose()`
+releases the binding facade; later writes fail. Use `viewer.addHint` for page-owned lines, and
+remove a hint when its action is unavailable. The page claims copy with
+`viewer.onAction('copySelection', () => boolean)`, not a canvas clipboard handler.
+
+The reference tool uses the same resolved bindings for axis, plane, chain and snap preview and
+placement. Plane takes priority over axis and chain. Hiding an attached occurrence keeps its handle,
+but removes its drawing and gizmo. See [selection sharing](feed-and-components.md#selection-sharing)
+for current-owner checks before copying a reference.
+
+## Curve styles
+
+Use `instance.faces('Face(12v4)').style({ borderCurves: true })` to target a face's real CAD
+boundary edges and its contour. The contour is the surface's outline as seen from the camera. It is
+drawn where no real CAD edge bounds the surface and is separate from CAD edges. A model, node or
+instance can pass this style to every face. `borderCurves: false` on a face cancels the inherited
+style. Selection still targets that face's contour. A face fill colour, an instance `outline` and a
+style on one CAD edge do not enable contours. Default CAD edges remain visible when `borderCurves`
+is false.
+
+Use
+`instance.faces('Face(12v4)').style({ borderCurves: true, curveShape: 'tube', tubeRadius: 0.5 })` to
+request a tube for real CAD boundary curves. `tubeRadius` is a positive radius in model millimetres.
+A child can inherit a radius. If you set the shape in a separate call, set the radius first. Invalid
+radius and shape writes do not change the target. `strokeWidth` remains a CSS-pixel width for line
+curves. Generated contours remain screen-width lines, not model-space tubes.
+`viewer.setOverlay(name, [{ type: 'tube', ... }])` instead draws independent user-supplied geometry.
+The contour follows the camera as full-width line geometry in shaded and wireframe surfaces. It uses
+the CAD curve renderer's clipping, hidden pass and front-depth previews. A visible contour picks its
+host face; surfaces in front block ordinary picks. Edges-only and computed looks omit contours.
+Edges-only fills the face with the stage background colour. Depth-map uses a colour gradient across
+the shown depth range. Scene-normal uses scene axes matching the view cube and stays fixed as the
+camera moves. Thickness colours only the first volume along the view ray, from its visible front
+face or section cap to its first exit in the same solid, including a cap. Later volumes do not show
+through. Open sheets without their own back face are grey. The automatic range runs from zero to the
+largest first-volume thickness visible. The existing `{ min, max }` range and
+`computedMaterialColors` still apply. CAD edges remain visible over the look. Styled face bounds and
+directly styled CAD edges draw tubes without selection or hover. These tubes follow instance
+transforms and section cuts. Their flat caps and straight joins preserve the sampled CAD segments.
+Removing the style restores thin lines.
 
 ## Section views, notes and measurements
 
@@ -76,7 +162,11 @@ const { values } = await viewer.inspect(plate.faces(['Face(12v4)']), plate.faces
   transfer as it is drawn (`preloadKernel`, on by default), so the first measurement does not wait
   for it. Keep the run's measurement visible if browser inspection fails.
 - The reader can measure too: the viewer's measure tool is on by default
-  (`viewer.set({ measure: false })` turns it off).
+  (`viewer.set({ measure: false })` turns it off). When active, it owns canvas clicks before
+  reference placement or selection, even if the click misses a face. Escape closes it first,
+  including when a measurement result has focus. Escape cancels a box or dismisses a reference gizmo
+  before clearing selection. Unclaimed canvas presses keep page text selection and the native
+  context menu.
 
 `createPresenter(viewer, { model: version => url })` is the **offline bundle** presenter. It applies
 a saved `presentation` with `await presenter.present(presentation, version)`; `presenter.model` and
@@ -132,6 +222,23 @@ viewer.camera.fit(plate);                   // anything with bounds()
 viewer.link(other);                         // move two viewers' cameras together
 ```
 
+Right drag orbits, Shift and right drag rolls, and middle drag pans. On touch, one finger orbits,
+two fingers pan, pinch zooms, and twist rolls. Touch gestures are fixed, not configurable through
+mouse bindings. Orbit and roll ease with motion smoothing. Pan follows the pointer directly. A left
+drag draws a selection box when no camera drag claims it. During a box drag, Alt inverts
+`xraySelect`, and Ctrl (or macOS Meta) inverts `inclusiveSelect`. Both holds combine. A key change
+updates a stationary box before the next draw, without changing the saved options. A camera press
+fixes the pivot before drag recognition. Named-view keys use a 200 ms transition when animation is
+enabled; view-cube moves use the configured motion smoothing duration (none: 0 ms, light: 300 ms,
+full: 550 ms). Reduced motion makes both immediate. The cube's world-Z directions remain unchanged
+when the viewer uses Y-up. Arrow keys turn the camera by 5°. Shift+arrow pans by 0.1 of the viewport
+height. `+` or `=` zooms in and `-` zooms out. `0` or Shift+H fits the view. Keys `1`–`6` and
+`i`/`I` choose named views. Space toggles spin. Only continuous turn, pan and zoom keys repeat; fit,
+views and spin do not. These keys act on the focused canvas. Native Enter and Space activate focused
+buttons once.
+
+The cube's Home and Roll buttons dispatch camera actions with widget timing. Its theme button
+changes the viewer theme. The measure and reference buttons change tools, not keyboard focus.
 `viewer.pickAt(event)` gives the same hits under a pointer event, for a page's own clicks.
 
 `viewer.on('camerachange', fn)` runs `fn` after each camera move. `viewer.on('pick', fn)` runs `fn`

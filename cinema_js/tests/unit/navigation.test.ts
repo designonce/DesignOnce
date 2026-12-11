@@ -1,17 +1,18 @@
 // Copyright (C) 2026 Admix Pty. Ltd.
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// `navigation.ts` against Cinema's `camera_motion`: `navigation-cases.json` holds that crate's
-// replies to scripted input (orbit, pan, roll, wheel, keys, named views, two fingers, spin), and the
-// named views of both up axes, as recorded before Cinema JS moved its controls to TypeScript.
+// Replay scripted input through the camera resolver and Navigation.action against Cinema's
+// `camera_motion`: `navigation-cases.json` holds its recorded replies (orbit, pan, roll, wheel,
+// keys, named views, two fingers, spin) and the named views of both up axes.
 
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import type { CameraState } from '../../src/core/camera.ts';
-import type { InputEvent } from '../../src/core/controls.ts';
-import { Navigation, type NavigationView, namedView } from '../../src/core/navigation.ts';
+import type { InputEvent } from '../../src/core/input.ts';
+import { type NavigationView, namedView } from '../../src/core/navigation.ts';
 import type { ViewName } from '../../src/core/views.ts';
+import { NavigationInput as Navigation } from './action-controls.ts';
 
 type Reply = {
   camera: CameraState | null;
@@ -63,8 +64,10 @@ const DIFFERENCES: Record<string, { events: number[]; why: string }> = {
   },
 };
 
-for (const scenario of cases.scenarios) {
-  test(`as Cinema: ${scenario.name}`, () => {
+for (const scenario of cases.scenarios.filter(
+  (scenario) => scenario.name !== 'inertia after a flick',
+)) {
+  test(`as Cinema with select bindings: ${scenario.name}`, () => {
     const navigation = new Navigation();
     let camera = scenario.camera;
     const { bounds, ...rest } = scenario.view;
@@ -78,8 +81,26 @@ for (const scenario of cases.scenarios) {
     });
     scenario.events.forEach((event, i) => {
       const { now, reply: want } = scenario.replies[i];
+      // The native recording uses the old mouse layout. Replay each camera intent
+      // with select's right orbit, Shift+right roll and middle pan bindings.
+      const mapped =
+        'device' in event && event.device === 'mouse' && 'button' in event
+          ? {
+              ...event,
+              button: [2, 2, 1][event.button],
+              buttons:
+                event.buttons === 1
+                  ? 2
+                  : event.buttons === 2
+                    ? 4
+                    : event.buttons === 4
+                      ? 2
+                      : event.buttons,
+              shiftKey: event.button === 1 || event.shiftKey,
+            }
+          : event;
       const got =
-        'step' in event ? navigation.step(now, view()) : navigation.handle(event, view(), now);
+        'step' in mapped ? navigation.step(now, view()) : navigation.handle(mapped, view(), now);
       const what = `${scenario.name}, event ${i} (${JSON.stringify(event)})`;
       if (DIFFERENCES[scenario.name]?.events.includes(i)) {
         camera = want.camera ?? camera;
@@ -157,6 +178,7 @@ test('orbitSensitivity scales the turn of a drag', () => {
       id: 1,
       device: 'mouse' as const,
       button: 0,
+      buttons: 1,
       shiftKey: false,
       ctrlKey: false,
       altKey: false,

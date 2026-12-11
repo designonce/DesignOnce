@@ -3,7 +3,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { ViewerEvent } from '../../src/api/events.ts';
+import type { SelectionChangeEvent, ViewerEvent } from '../../src/api/events.ts';
 import { FakeRenderer } from '../../src/api/fake-renderer.ts';
 import { golf as pageProxy, setPageGolf, usePageGolfBase } from '../../src/api/golf.ts';
 import { groupHex } from '../../src/api/groups.ts';
@@ -128,9 +128,9 @@ test('a linked automatic fit does not stop the other viewer fitting its own boun
       port: () => new FakeRenderer(),
     },
   );
+  await a.show(golf.Part.cuboid(60, 40, 20), 'plate');
   b.add(a.shownModel);
   const off = a.link(b, { pan: false, zoom: false });
-  await a.show(golf.Part.cuboid(60, 40, 20), 'plate');
   const first = b.camera.height;
   await a.show(golf.Part.cuboid(6, 6, 10), 'bolt', {
     at: [golf.Location.translation(0, 0, 30)],
@@ -689,26 +689,28 @@ test('select takes instances, nodes, entities and hits, draws them in the highli
   assert.throws(() => viewer.select(42 as never), ViewerError);
 });
 
-test('selection events include the current group and all nonempty groups', async () => {
+test('selection events include the current group and all groups', async () => {
   const { viewer, renderer } = make();
   await viewer.show(golf.Part.cuboid(10, 10, 10), 'a');
   const a = viewer.shown.find('a') as Instance;
   const face = a.faces(a.faceIds[0]);
-  const events: ViewerEvent[] = [];
+  const events: SelectionChangeEvent[] = [];
   viewer.on('selectionchange', (event) => events.push(event));
   viewer.select(face);
-  viewer.group = 'blue';
-  viewer.select(a.faces(a.faceIds[1]));
-  assert.equal(viewer.groupOf(face), 'orange');
+  viewer.selectionGroup = 'blue';
+  assert.equal('group' in viewer, false);
+  viewer.select(a.faces(a.faceIds[1]), { add: true });
+  assert.equal(viewer.selectionGroupOf(face), 'orange');
   assert.deepEqual(
-    (events.at(-1)?.groups as typeof viewer.groups).map((g) => [g.colour, g.selection.length]),
+    events.at(-1)?.groups.map((g) => [g.colour, g.selection.length]),
     [
       ['orange', 1],
+      ['green', 0],
       ['blue', 1],
     ],
   );
   assert.equal(events.at(-1)?.group, 'blue');
-  assert.equal((events.at(-1)?.selection as unknown[]).length, 2);
+  assert.equal(events.at(-1)?.selection.length, 2);
   await Promise.resolve();
   const rows = renderer.of('setStyles').flatMap((c) => c[2] as InstanceStyle[]);
   assert.equal(
@@ -716,7 +718,10 @@ test('selection events include the current group and all nonempty groups', async
     groupHex('blue'),
   );
   viewer.clearSelection();
-  assert.deepEqual(viewer.groups, []);
+  assert.deepEqual(
+    viewer.selectionGroups.map((g) => g.selection.length),
+    [0, 0, 0],
+  );
   viewer.dispose();
 });
 
@@ -757,7 +762,10 @@ test('a whole model can be selected, and fitted to', async () => {
 test('a click selects the face under it, Shift adds and removes, and Escape clears', async () => {
   const { viewer, renderer } = make();
   assert.equal(viewer.selectOnClick, true, 'selection is on by default');
-  assert.equal(viewer.scheme, 'select', 'the left button selects by default');
+  assert.ok(
+    viewer.bindings.effectiveBindings.some((binding) => binding.command.action === 'selectBox'),
+    'left box selection is bound by default',
+  );
   await viewer.show(golf.Part.cuboid(10, 10, 10), 'a');
   viewer.camera.fit();
   const { width, height } = renderer.rect();
@@ -803,6 +811,7 @@ test('a left drag selects only visible faces fully inside its box', async () => 
     x,
     y,
     button: 0,
+    buttons: type === 'pointerup' || type === 'pointercancel' ? 0 : 1,
     shiftKey: keys.shiftKey ?? false,
     ctrlKey: false,
     altKey: false,
@@ -842,12 +851,13 @@ test('a left drag selects only visible faces fully inside its box', async () => 
   renderer.send({ type: 'keydown', key: 'Escape', shiftKey: false, repeat: false });
   renderer.send(pointer('pointerup', width - 1, height - 1));
   assert.deepEqual(faces(), []);
-  // In a scheme whose left button orbits, a left drag turns the view and selects nothing.
-  viewer.set({ scheme: 'default' });
+  // A custom left orbit replaces the default box selection.
+  viewer.bindings.mouseButtons.LEFT = 'orbit';
   drag([1, 1], [width - 1, height - 1]);
   assert.deepEqual(faces(), []);
   // With selectOnClick off, nothing selects.
-  viewer.set({ scheme: 'select', selectOnClick: false });
+  viewer.bindings.reset();
+  viewer.set({ selectOnClick: false });
   drag([1, 1], [width - 1, height - 1]);
   assert.deepEqual(faces(), []);
 });
@@ -1065,14 +1075,19 @@ test('the summary names the models and their parts, the sections and the selecti
   );
 });
 
-test("CATIA's and Creo's wheel zooms only with Ctrl", () => {
+test('the default wheel zooms with or without Ctrl', () => {
   const { viewer, renderer } = make();
-  viewer.set({ scheme: 'catia', motionSmoothing: 'none' });
-  const before = viewer.camera.height;
-  renderer.send({ type: 'wheel', x: 10, y: 10, deltaY: 100 });
-  assert.equal(viewer.camera.height, before, 'a plain wheel does nothing');
-  renderer.send({ type: 'wheel', x: 10, y: 10, deltaY: 100, ctrlKey: true });
-  assert.notEqual(viewer.camera.height, before, 'Ctrl and the wheel zoom');
+  try {
+    viewer.set({ motionSmoothing: 'none' });
+    const before = viewer.camera.height;
+    renderer.send({ type: 'wheel', x: 10, y: 10, deltaY: 100 });
+    const plain = viewer.camera.height;
+    assert.notEqual(plain, before);
+    renderer.send({ type: 'wheel', x: 10, y: 10, deltaY: 100, ctrlKey: true });
+    assert.notEqual(viewer.camera.height, plain);
+  } finally {
+    viewer.dispose();
+  }
 });
 
 test('keyframes ease numbers, triples and colours, and repeat', async () => {

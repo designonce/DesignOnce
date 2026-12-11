@@ -1,15 +1,17 @@
 // Copyright (C) 2026 Admix Pty. Ltd.
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+import type { Point2, ReferenceModes } from '../core/actions.ts';
 import { type Camera, cameraState } from '../core/camera.ts';
-import { REFERENCE_KEYS } from '../core/placement-keys.ts';
+import { ViewerError } from '../core/errors.ts';
 import type { Point3, Shape } from '../core/shapes.ts';
 import { cross, normalize, type Vec3 } from '../core/vec3.ts';
 import type { Box } from '../core/views.ts';
 import { type GroupColour, groupHex } from './groups.ts';
-import type { PortInput, RenderPort } from './port.ts';
+import type { RenderPort } from './port.ts';
 import { referenceSize } from './reference-size.ts';
-import type { Reference, References } from './references.ts';
+import type { ReferenceStore } from './reference-store.ts';
+import type { AnyReference, ReferenceOptions } from './reference-types.ts';
 
 /** Places reference geometry and draws the placed shapes and current preview. */
 export class ReferenceTool {
@@ -17,26 +19,28 @@ export class ReferenceTool {
   private readonly host: {
     camera: Camera;
     port: RenderPort;
-    references: References;
+    references: ReferenceStore;
+    addReference(options: ReferenceOptions): AnyReference;
+    addChain(options: Extract<ReferenceOptions, { kind: 'point' }>, previous: string): AnyReference;
     group(): GroupColour;
+    modes(): ReferenceModes;
     bounds(): Box | null;
     beforePick(): void;
     onEnabled(): void;
     onChanged(): void;
+    visible(name: string): boolean;
   };
   private readonly stop: () => void;
   private previous: string | null = null;
-  private altHeld = false;
-  private ctrlHeld = false;
-  private metaHeld = false;
-  private shiftHeld = false;
+  private modes: ReferenceModes = { chain: false, snap: false, axis: false, plane: false };
   private cursor: { x: number; y: number } | null = null;
   private drawingOverride: { name: string; origin: Vec3; normal: Vec3 } | null = null;
 
   constructor(host: ReferenceTool['host']) {
     this.host = host;
-    this.stop = host.references.onChange(() => {
-      const list = host.references.list();
+    const store = host.references;
+    this.stop = store.onChange(() => {
+      const list = store.list();
       if (this.previous && !list.some((r) => r.kind === 'point' && r.name === this.previous))
         this.previous = null;
       this.draw();
@@ -48,86 +52,53 @@ export class ReferenceTool {
     return this.enabled;
   }
   set on(value: boolean) {
+    if (typeof value !== 'boolean')
+      throw new ViewerError('InvalidValue', 'referenceTool.on: expected boolean');
     if (this.enabled === value) return;
     if (!value) {
-      this.previous = null;
+      this.cancel();
       this.host.port.setOverlay('reference-preview', null);
     }
     this.enabled = value;
     this.host.onChanged();
     if (value) {
       this.host.onEnabled();
-      this.preview();
+      this.refreshPreview();
     }
   }
 
-  /** Returns true for inputs used by the tool; navigation still gets pointer moves and keys. */
-  input(input: PortInput): boolean {
-    if (!this.on) return false;
-    if (input.type === 'blur') {
-      this.altHeld = this.ctrlHeld = this.metaHeld = this.shiftHeld = false;
-      this.preview();
-      return true;
-    }
-    if (input.type === 'keydown' || input.type === 'keyup') {
-      const down = input.type === 'keydown';
-      if (input.key === 'Escape' && down) {
-        this.previous = null;
-        this.preview();
-        return true;
-      }
-      if (input.key === REFERENCE_KEYS.datum) this.altHeld = down;
-      if (input.key === REFERENCE_KEYS.chain) this.shiftHeld = down;
-      if (input.key === 'Control') this.ctrlHeld = down;
-      if (input.key === 'Meta') this.metaHeld = down;
-      this.preview();
-      return (
-        input.key === 'Alt' ||
-        input.key === 'Shift' ||
-        input.key === 'Control' ||
-        input.key === 'Meta'
-      );
-    }
-    if (input.type === 'pointermove') {
-      if (input.device === 'mouse' || input.device === 'pen') {
-        const rect = this.host.port.rect();
-        this.cursor = { x: rect.left + input.x, y: rect.top + input.y };
-        this.altHeld = input.altKey;
-        this.shiftHeld = input.shiftKey;
-        this.ctrlHeld = input.ctrlKey;
-        this.metaHeld = input.metaKey;
-        this.preview();
-      }
-      return false;
-    }
-    if (input.type === 'pointerleave') {
-      this.cursor = null;
-      this.preview();
-      return false;
-    }
-    if (input.type !== 'click') return false;
-    this.cursor = { x: input.clientX, y: input.clientY };
+  setModes(modes: ReferenceModes, _reason: 'input' | 'cancel'): void {
+    this.modes = { ...modes };
+    this.refreshPreview();
+  }
+
+  cancel(): boolean {
+    const pending = this.previous !== null;
+    this.previous = null;
+    return pending;
+  }
+
+  place(at: Point2, modes: ReferenceModes, group: GroupColour): void {
+    if (!this.on) return;
+    const [x, y] = at;
+    this.cursor = { x, y };
     this.host.beforePick();
     const state = cameraState(this.host.camera);
-    const snap = input.ctrlKey || input.metaKey || this.ctrlHeld || this.metaHeld;
-    const chain = input.shiftKey || this.shiftHeld;
-    const datum = input.altKey || this.altHeld;
-    const hit = snap ? this.host.port.snapAt(state, input.clientX, input.clientY, 8) : null;
-    const surface = this.host.port.pickSurface(state, input.clientX, input.clientY);
-    if (datum) {
+    const { snap, chain, axis, plane } = modes;
+    const hit = snap ? this.host.port.snapAt(state, x, y, 8) : null;
+    const surface = this.host.port.pickSurface(state, x, y);
+    if (plane || axis) {
       if (surface && (!snap || hit)) {
         const at = hit?.point ?? surface.point;
         const on = {
-          model: surface.model,
           path: surface.instance,
-          instance: surface.instance,
           id: surface.id,
         };
         this.add(
-          chain
+          plane
             ? {
                 kind: 'plane',
-                colour: this.host.group(),
+                group,
                 model: surface.model,
                 origin: at,
                 normal: surface.normal,
@@ -135,7 +106,7 @@ export class ReferenceTool {
               }
             : {
                 kind: 'axis',
-                colour: this.host.group(),
+                group,
                 model: surface.model,
                 anchor: at,
                 direction: surface.normal,
@@ -145,53 +116,53 @@ export class ReferenceTool {
       }
     } else {
       if (hit || (!snap && surface)) {
-        const point = hit
-          ? this.add({
+        const options: Extract<ReferenceOptions, { kind: 'point' }> | null = hit
+          ? {
               kind: 'point',
-              colour: this.host.group(),
+              group,
               model: hit.model,
               at: hit.point,
               snap: hit.kind,
-              on: { model: hit.model, path: hit.instance, instance: hit.instance, id: hit.id },
-            })
+              ...(surface && surface.model === hit.model && surface.instance === hit.instance
+                ? { on: { path: surface.instance, id: surface.id } }
+                : {}),
+            }
           : surface
-            ? this.add({
+            ? {
                 kind: 'point',
-                colour: this.host.group(),
+                group,
                 model: surface.model,
                 at: surface.point,
                 on: {
-                  model: surface.model,
                   path: surface.instance,
-                  instance: surface.instance,
                   id: surface.id,
                 },
-              })
+              }
             : null;
-        if (point) {
-          const previous = this.host.references
-            .list()
-            .find((r) => r.kind === 'point' && r.name === this.previous);
-          if (previous && chain)
-            this.add({
-              kind: 'line',
-              colour: this.host.group(),
-              model: previous.model,
-              from: previous.name,
-              to: point.name,
-            });
-          this.previous = point.name;
+        if (options) {
+          const store = this.host.references;
+          const previous = store.list().find((r) => r.kind === 'point' && r.name === this.previous);
+          try {
+            const point =
+              previous &&
+              chain &&
+              previous.model === options.model &&
+              previous.group === options.group
+                ? this.host.addChain(options, previous.name)
+                : this.add(options);
+            this.previous = point.name;
+          } catch (error) {
+            if (!(error instanceof ViewerError)) throw error;
+            // A rejected placement does not change the current chain.
+          }
         }
       }
     }
-    this.preview();
-    return true;
+    this.preview(at, modes, group);
   }
 
-  private add(
-    r: Reference extends infer R ? (R extends Reference ? Omit<R, 'name'> : never) : never,
-  ): Reference {
-    return this.host.references.add(r as Omit<Reference, 'name'>);
+  private add(options: ReferenceOptions): AnyReference {
+    return this.host.addReference(options);
   }
 
   private size(): number {
@@ -235,11 +206,18 @@ export class ReferenceTool {
     this.draw();
   }
 
+  refreshDrawing(): void {
+    this.draw();
+  }
+
   private draw(): void {
     const shapes: Shape[] = [];
     const points = new Map<string, Vec3>();
-    for (const r of this.host.references.list()) if (r.kind === 'point') points.set(r.name, r.at);
-    for (const r of this.host.references.list()) {
+    const store = this.host.references;
+    for (const r of store.list())
+      if (r.kind === 'point' && this.host.visible(r.name)) points.set(r.name, r.at);
+    for (const r of store.list()) {
+      if (!this.host.visible(r.name)) continue;
       const color = groupHex(r.colour);
       const style = { color, depth: 'model' as const };
       if (r.kind === 'point')
@@ -282,10 +260,16 @@ export class ReferenceTool {
 
   /** Refreshes the cursor overlay when a gizmo takes or releases the pointer. */
   refreshPreview(): void {
-    this.preview();
+    this.preview(
+      this.cursor ? [this.cursor.x, this.cursor.y] : null,
+      this.host.modes(),
+      this.host.group(),
+    );
   }
 
-  private preview(): void {
+  preview(at: Point2 | null, modes: ReferenceModes, group: GroupColour): void {
+    this.modes = { ...modes };
+    this.cursor = at ? { x: at[0], y: at[1] } : null;
     if (!this.on || !this.cursor || this.host.port.referenceGizmoBusy?.()) {
       this.host.port.setOverlay('reference-preview', null);
       return;
@@ -293,15 +277,14 @@ export class ReferenceTool {
     const { x, y } = this.cursor;
     const state = cameraState(this.host.camera);
     const shapes: Shape[] = [];
-    const snap = this.ctrlHeld || this.metaHeld;
+    const { snap, axis, plane } = modes;
     const edge = snap ? this.host.port.snapAt(state, x, y, 8) : null;
     const surface = this.host.port.pickSurface(state, x, y);
     if ((edge || !snap) && surface) {
       const at = edge?.point ?? surface.point;
-      const color = groupHex(this.host.group());
-      if (this.altHeld && this.shiftHeld)
-        shapes.push(...this.plane(at.toArray(), surface.normal.toArray(), color));
-      else if (this.altHeld)
+      const color = groupHex(group);
+      if (plane) shapes.push(...this.plane(at.toArray(), surface.normal.toArray(), color));
+      else if (axis)
         shapes.push({
           type: 'line',
           points: [at.toArray(), at.map((v, i) => v + surface.normal[i] * this.size()) as Point3],
@@ -315,12 +298,12 @@ export class ReferenceTool {
           diameter: 12,
           style: { color, depth: 'model', opacity: 0.6 },
         });
-    } else if (edge && !this.altHeld)
+    } else if (edge && !plane && !axis)
       shapes.push({
         type: 'point',
         position: edge.point.toArray(),
         diameter: 12,
-        style: { color: groupHex(this.host.group()), depth: 'model', opacity: 0.6 },
+        style: { color: groupHex(group), depth: 'model', opacity: 0.6 },
       });
     this.host.port.setOverlay('reference-preview', shapes.length ? shapes : null);
   }

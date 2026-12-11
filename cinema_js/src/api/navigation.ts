@@ -5,17 +5,20 @@
 // `home()`, the home steps and the zoom limits. `PageNavigation` runs them in TypeScript from the
 // page's input.
 
+import type { CameraGesture, CameraPress } from '../core/actions.ts';
 import { type Camera, type CameraState, cameraState } from '../core/camera.ts';
 import { CameraMoves } from '../core/camera-moves.ts';
 import { Controls } from '../core/controls.ts';
 import { type HomeStep, HomeSteps } from '../core/home.ts';
+import type { CameraAction } from '../core/navigation.ts';
 import { namedView } from '../core/navigation.ts';
 import type { ViewerOptions } from '../core/options.ts';
 import { pixelRay } from '../core/projection.ts';
+import type { CameraCommand } from '../core/resolve-camera.ts';
 import { SMOOTHING } from '../core/smoothing.ts';
 import type { HeightLimits } from '../core/view-limits.ts';
 import type { Box } from '../core/views.ts';
-import type { PortInput, RenderPort } from './port.ts';
+import type { RenderPort } from './port.ts';
 
 /** How a move to a view is timed: a view change, or a roll, which is quicker. */
 export type MoveKind = 'view' | 'roll';
@@ -30,8 +33,9 @@ export interface Navigation {
   /** The step the next `home()` takes. */
   homeStep(): HomeStep;
   heightLimits(): HeightLimits | null;
-  /** Input from the canvas. Clicks are not given. */
-  input(input: Exclude<PortInput, { type: 'click' }>): void;
+  preparePress(press: CameraPress): CameraGesture;
+  action(action: CameraCommand, now: number): void;
+  flushPending(now: number): void;
   /** Stops each running move, inertia and spin at the current camera. */
   stop(): void;
   dispose(): void;
@@ -90,6 +94,7 @@ export class PageNavigation implements Navigation {
   }
 
   moveTo(view: CameraState, kind: MoveKind): void {
+    this.controller.stop();
     const timing = SMOOTHING[smoothing(this.host.options())];
     this.moves.to(view, kind === 'roll' ? timing.rollMs : timing.viewMs);
   }
@@ -110,11 +115,50 @@ export class PageNavigation implements Navigation {
     return this.controller.limits();
   }
 
-  input(input: Exclude<PortInput, { type: 'click' | 'pointerleave' }>): void {
-    if (this.disposed) {
-      return;
+  preparePress(press: CameraPress): CameraGesture {
+    this.moves.cancel();
+    return this.controller.preparePress(press);
+  }
+
+  action(action: CameraCommand, now: number): void {
+    if (this.disposed) return;
+    switch (action.type) {
+      case 'fit':
+        this.stop();
+        this.host.camera.fit();
+        break;
+      case 'home':
+        this.home();
+        break;
+      case 'moveCamera':
+        if (action.payload.transition === 'instant')
+          this.host.camera.setState(action.payload.camera);
+        else this.moveTo(action.payload.camera, 'view');
+        break;
+      case 'rollView': {
+        const state = cameraState(this.host.camera);
+        const angle = (action.payload.degrees * Math.PI) / 180;
+        const [x, y, z] = state.up;
+        const [dx, dy, dz] = state.direction;
+        const cross: [number, number, number] = [dy * z - dz * y, dz * x - dx * z, dx * y - dy * x];
+        const next: [number, number, number] = [
+          x * Math.cos(angle) + cross[0] * Math.sin(angle),
+          y * Math.cos(angle) + cross[1] * Math.sin(angle),
+          z * Math.cos(angle) + cross[2] * Math.sin(angle),
+        ];
+        if (action.payload.transition === 'instant')
+          this.host.camera.setState({ ...state, up: next });
+        else this.moveTo({ ...state, up: next }, 'roll');
+        break;
+      }
+      default:
+        this.controller.action(action as CameraAction, now);
     }
-    this.controller.handle(input, performance.now());
+    this.animate();
+  }
+
+  flushPending(now: number): void {
+    this.controller.flushPending(now);
     this.animate();
   }
 

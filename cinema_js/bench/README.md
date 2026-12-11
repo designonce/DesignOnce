@@ -64,9 +64,11 @@ The blocks repeat one small part, so their costs grow with the number of bodies 
 ## Features
 
 `features.mjs` lists them. The base uses `preloadKernel: false`; `preloadKernel` measures the
-default background read separately. `hiddenOverrides` measures tree visibility overrides. Each turns
-on one thing over the base viewer (every optional feature off). Each has a `kind`, so that the costs
-of the three kinds can be told apart:
+default background read separately. `hiddenOverrides` measures tree visibility overrides.
+`faceContours` styles every face through the model's inherited `borderCurves` option, so it compares
+the optional surface shader with the ordinary material. Each turns on one thing over the base viewer
+(every optional feature off). Each has a `kind`, so that the costs of the three kinds can be told
+apart:
 
 - `three`: Three.js classes only;
 - `ts-dom`: TypeScript or page HTML work;

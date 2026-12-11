@@ -392,7 +392,7 @@ export function report(
       tip.hidden = true;
       host.append(tip);
       tour.on('hover', (event) => {
-        const hit = (event.hits as Array<{ instance: string; model: string }> | undefined)?.[0];
+        const hit = event.hits[0];
         tip.hidden = !hit;
         if (!hit) return;
         const ghost = state.ghosts.find(

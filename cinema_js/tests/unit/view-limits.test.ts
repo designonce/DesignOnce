@@ -7,8 +7,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Camera, cameraState } from '../../src/core/camera.ts';
-import { Controls } from '../../src/core/controls.ts';
 import { f32Step, heightLimits, keepInPanArea } from '../../src/core/view-limits.ts';
+import { Controls } from './action-controls.ts';
 
 const cube = { min: [-5, -5, -5] as const, max: [5, 5, 5] as const };
 
@@ -132,7 +132,8 @@ test('a long pan stops with the model at the area edge, and a zoom in keeps it t
   const pointer = {
     id: 1,
     device: 'mouse' as const,
-    button: 2,
+    button: 1,
+    buttons: 4,
     shiftKey: false,
     ctrlKey: false,
     altKey: false,
@@ -147,7 +148,7 @@ test('a long pan stops with the model at the area edge, and a zoom in keeps it t
     controls.handle({ type: 'pointerdown', x: 5, y: 50, ...pointer }, tick(100));
     controls.handle({ type: 'pointermove', x: 50, y: 50, ...pointer }, tick(16));
     controls.handle({ type: 'pointermove', x: 95, y: 50, ...pointer }, tick(16));
-    controls.handle({ type: 'pointerup', x: 95, y: 50, ...pointer }, tick(16));
+    controls.handle({ type: 'pointerup', x: 95, y: 50, ...pointer, buttons: 0 }, tick(16));
     assert.equal(outside(camera), 0, `pan ${i}`);
   }
   // The model is wholly off the viewport, to one side (right is +x).

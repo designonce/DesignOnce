@@ -5,17 +5,18 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { sphereInsideViewport } from '../../src/core/box-viewport.ts';
 import { Camera, cameraState } from '../../src/core/camera.ts';
-import { Controls } from '../../src/core/controls.ts';
-import { Navigation, type NavigationView } from '../../src/core/navigation.ts';
+import type { NavigationView } from '../../src/core/navigation.ts';
 import { project, unproject } from '../../src/core/projection.ts';
 import { interpolateView } from '../../src/core/smoothing.ts';
+import { Controls, NavigationInput as Navigation } from './action-controls.ts';
 
 const viewport = { width: 400, height: 300 };
 const box = { min: [-5, -5, -5] as const, max: [5, 5, 5] as const };
 const pointer = {
   id: 1,
   device: 'mouse' as const,
-  button: 0,
+  button: 2,
+  buttons: 2,
   shiftKey: false,
   ctrlKey: false,
   altKey: false,
@@ -59,8 +60,8 @@ function setup() {
 test('perspective pan keeps a point at the pivot depth under the pointer', () => {
   const { camera, apply } = setup();
   const point = unproject(cameraState(camera), viewport, 230, 120, 80);
-  apply({ ...pointer, type: 'pointerdown', button: 2, x: 230, y: 120 });
-  apply({ ...pointer, type: 'pointermove', button: 2, x: 260, y: 140 });
+  apply({ ...pointer, type: 'pointerdown', button: 1, buttons: 4, x: 230, y: 120 });
+  apply({ ...pointer, type: 'pointermove', button: 1, buttons: 4, x: 260, y: 140 });
   const after = project(cameraState(camera), viewport, point);
   close(after.x, 260, 'pan x');
   close(after.y, 140, 'pan y');
@@ -246,7 +247,7 @@ test('auto pivot stays sticky through a perspective orbit and changes after zoom
   const drag = (now: number) => {
     controls.handle({ ...pointer, type: 'pointerdown', x: 200, y: 150 }, now);
     controls.handle({ ...pointer, type: 'pointermove', x: 230, y: 150 }, now + 1);
-    controls.handle({ ...pointer, type: 'pointerup', x: 230, y: 150 }, now + 2);
+    controls.handle({ ...pointer, type: 'pointerup', buttons: 0, x: 230, y: 150 }, now + 2);
   };
   drag(0);
   drag(10);

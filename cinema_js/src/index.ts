@@ -22,8 +22,16 @@ export type {
   PlaneDatum,
   PointDatum,
 } from './api/datum.ts';
-export type { ViewerEvent, ViewerEventName } from './api/events.ts';
+export type {
+  ModelVisibilityChangeEvent,
+  ReferenceChangeEvent,
+  SelectionChangeEvent,
+  ViewerEvent,
+  ViewerEventMap,
+  ViewerEventName,
+} from './api/events.ts';
 export { golf } from './api/golf.ts';
+export type { GroupColour, SelectedObject, SelectionGroup, SelectOptions } from './api/groups.ts';
 export type { Keyframe } from './api/keyframes.ts';
 export { type LinkOptions, link } from './api/link.ts';
 export type {
@@ -35,6 +43,17 @@ export type {
   Selection,
   Styled,
 } from './api/model.ts';
+export type {
+  AnyReference,
+  Reference,
+  ReferenceData,
+  ReferenceFace,
+  ReferenceFields,
+  ReferenceKind,
+  ReferenceOptions,
+  ReferencePatch,
+  ReferenceVectors,
+} from './api/reference-types.ts';
 export {
   applyDisplay,
   applyModelDisplay,
@@ -156,6 +175,15 @@ export {
   type ViewerHit,
   type ViewerParts,
 } from './api/viewer.ts';
+export type {
+  BindingOverrides,
+  BindingSlot,
+  BindingSpec,
+  InputBinding,
+  Keys,
+  MouseButtons,
+  ViewerBindings,
+} from './core/binding-types.ts';
 export {
   Camera,
   type CameraJson,
@@ -166,7 +194,7 @@ export {
 } from './core/camera.ts';
 export { ViewerError, type ViewerErrorCode } from './core/errors.ts';
 export { look } from './core/look.ts';
-export type { SchemeName, ViewerOptions } from './core/options.ts';
+export type { ViewerConfiguration, ViewerOptions } from './core/options.ts';
 export type { Shape, ShapeStyle } from './core/shapes.ts';
 export type { StyleOptions } from './core/style.ts';
 export { Vec3 } from './core/vec3.ts';

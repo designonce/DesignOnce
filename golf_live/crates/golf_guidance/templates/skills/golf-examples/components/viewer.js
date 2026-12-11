@@ -154,7 +154,7 @@ function showProject(stage, readCatalog, loadGeometry, { viewer: existing, prese
         if (!viewer) {
           viewer = existing ?? createViewer(stage, { theme: 'light', partsList: false, selectOnClick: true });
           sharing = selection?.(viewer, {
-            identify: (model) => identities.get(model?.name),
+            identify: (model) => identities.get(model?.tokenValue),
             current: (entry) => loaded.get(JSON.stringify([entry]))?.fingerprint,
           });
         }
@@ -184,7 +184,7 @@ function showProject(stage, readCatalog, loadGeometry, { viewer: existing, prese
         const item = loaded.get(JSON.stringify([entry]));
         if (item && item.geometry === model.geometry) {
           item.fingerprint = model.fingerprint;
-          identities.set(item.drawn.name, { artifact: entry, fingerprint: model.fingerprint });
+          identities.set(item.drawn.tokenValue, { artifact: entry, fingerprint: model.fingerprint });
         }
       }
       setHidden(hiddenForPlayback);

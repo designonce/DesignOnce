@@ -47,6 +47,12 @@ let dragged;
 export const features = {
   base: { kind: 'three', about: 'the viewer with every optional feature off' },
 
+  faceContours: {
+    kind: 'glsl',
+    about: 'contours on every face through inherited model style',
+    apply: (_, model) => model.style({ borderCurves: true }),
+  },
+
   preloadKernel: {
     kind: 'ts-dom',
     about: 'default background kernel reading, measured separately from the kernel-free base',

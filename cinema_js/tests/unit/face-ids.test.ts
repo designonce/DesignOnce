@@ -14,9 +14,195 @@ import {
   OrthographicCamera,
   type Scene,
   type ShaderMaterial,
+  Texture,
+  Vector3,
   type WebGLRenderer,
+  WebGLRenderTarget,
 } from 'three';
 import { FaceIdPass, type IdDraw } from '../../src/render/face-ids.ts';
+
+test('growing boxes read only their pixels from one full-view face ID render', () => {
+  const geometry = new BufferGeometry();
+  let renders = 0;
+  let pixelsRead = 0;
+  const scissors: number[][] = [];
+  const scissorTests: boolean[] = [];
+  const reads: number[][] = [];
+  let disposedTargets = 0;
+  const originalDispose = WebGLRenderTarget.prototype.dispose;
+  WebGLRenderTarget.prototype.dispose = function () {
+    disposedTargets++;
+    originalDispose.call(this);
+  };
+  const renderer = {
+    getContext: () => ({
+      MAX_RENDERBUFFER_SIZE: 0x84e8,
+      FRAMEBUFFER: 0x8d40,
+      FRAMEBUFFER_COMPLETE: 0x8cd5,
+      getParameter: () => 12,
+      checkFramebufferStatus: () => 0x8cd5,
+    }),
+    getRenderTarget: () => null,
+    getClearColor: () => new Color(),
+    getClearAlpha: () => 1,
+    getScissor: (out: { set: (...values: number[]) => void }) => out,
+    getScissorTest: () => false,
+    setScissor: (...values: number[]) => {
+      scissors.push(values);
+    },
+    setScissorTest: (enabled: boolean) => {
+      scissorTests.push(enabled);
+    },
+    setRenderTarget: () => {},
+    setClearColor: () => {},
+    clear: () => {},
+    render: () => {
+      renders++;
+    },
+    readRenderTargetPixels: (
+      target: WebGLRenderTarget,
+      x: number,
+      y: number,
+      width: number,
+      height: number,
+      pixels: Uint8Array,
+    ) => {
+      assert.deepEqual([target.width, target.height], [10, 10]);
+      reads.push([x, y, width, height]);
+      pixelsRead += width * height;
+      for (let row = 0; row < height; row++) {
+        for (let column = 0; column < width; column++) {
+          pixels[(row * width + column) * 4] = y + row >= 7 ? 2 : 1;
+        }
+      }
+    },
+  } as unknown as WebGLRenderer;
+  const pass = new FaceIdPass(renderer);
+  const texture = new Texture();
+  const draw = {
+    geometry,
+    matrices: [new Matrix4()],
+    styles: { texture },
+    planes: [],
+    clipIntersection: false,
+    faceCount: 1,
+    base: 0,
+    model: 'box',
+    body: 'box',
+    faceIds: ['face'],
+  } as unknown as IdDraw;
+  const camera = new OrthographicCamera(-1, 1, 1, -1);
+  const large = { left: 1, top: 1, right: 9, bottom: 9 };
+  const small = { left: 3, top: 3, right: 7, bottom: 7 };
+  const rect = { left: 0, top: 0, width: 10, height: 10 };
+  try {
+    pass.begin();
+    assert.deepEqual([...pass.read([draw], camera, small, rect, 1)], [1]);
+    assert.deepEqual([...pass.read([draw], camera, large, rect, 1)], [1, 2]);
+    assert.deepEqual([...pass.read([draw], camera, small, rect, 1)], [1]);
+    assert.equal(renders, 1);
+    assert.equal(pixelsRead, 96);
+    assert.deepEqual(reads, [
+      [3, 3, 4, 4],
+      [1, 1, 8, 8],
+      [3, 3, 4, 4],
+    ]);
+    assert.deepEqual(scissors[0], [0, 0, 10, 10]);
+    assert.deepEqual(scissorTests, [true, false]);
+    camera.position.x = 1;
+    assert.deepEqual([...pass.read([draw], camera, large, rect, 1)], [1, 2]);
+    assert.equal(renders, 2);
+    pass.invalidate(); // A model change invalidates the cached face IDs.
+    assert.deepEqual([...pass.read([draw], camera, large, rect, 1)], [1, 2]);
+    assert.equal(renders, 3);
+    assert.equal(pixelsRead, 224);
+    assert.equal(scissorTests.at(-1), false);
+    pass.end();
+    assert.equal(disposedTargets, 1);
+    pass.begin();
+    assert.deepEqual([...pass.read([draw], camera, small, rect, 1)], [1]);
+    assert.equal(renders, 4);
+    pass.end();
+    assert.equal(disposedTargets, 2);
+  } finally {
+    pass.dispose();
+    WebGLRenderTarget.prototype.dispose = originalDispose;
+    geometry.dispose();
+    texture.dispose();
+  }
+});
+
+test('an oversized view uses bounded box targets and renders each changed box', () => {
+  const targets: number[][] = [];
+  let renders = 0;
+  let complete = true;
+  const renderer = {
+    getContext: () => ({
+      MAX_RENDERBUFFER_SIZE: 0x84e8,
+      FRAMEBUFFER: 0x8d40,
+      FRAMEBUFFER_COMPLETE: 0x8cd5,
+      getParameter: () => 12,
+      checkFramebufferStatus: () => (complete ? 0x8cd5 : 0),
+    }),
+    getRenderTarget: () => null,
+    getClearColor: () => new Color(),
+    getClearAlpha: () => 1,
+    getScissor: (out: object) => out,
+    getScissorTest: () => false,
+    setScissor: () => {},
+    setScissorTest: () => {},
+    setRenderTarget: (target: WebGLRenderTarget | null) => {
+      if (target) {
+        assert.ok(target.width <= 12 && target.height <= 12);
+        targets.push([target.width, target.height]);
+      }
+    },
+    setClearColor: () => {},
+    clear: () => {},
+    render: (_scene: object, renderCamera: OrthographicCamera) => {
+      renders++;
+      if (renders === 1) {
+        const corner = new Vector3(-0.8, 0.8, 0).applyMatrix4(renderCamera.projectionMatrix);
+        assert.ok(Math.abs(corner.x + 1) < 1e-8);
+        assert.ok(Math.abs(corner.y - 1) < 1e-8);
+      }
+    },
+    readRenderTargetPixels: (
+      _target: WebGLRenderTarget,
+      _x: number,
+      _y: number,
+      width: number,
+      height: number,
+      pixels: Uint8Array,
+    ) => {
+      assert.equal(pixels.length, width * height * 4);
+      for (let i = 0; i < pixels.length; i += 4) pixels[i] = Math.max(1, renders - 4);
+    },
+  } as unknown as WebGLRenderer;
+  const pass = new FaceIdPass(renderer);
+  const camera = new OrthographicCamera(-1, 1, 1, -1);
+  const rect = { left: 0, top: 0, width: 10, height: 10 };
+  const box = (right: number, bottom: number) => ({ left: 1, top: 1, right, bottom });
+  try {
+    assert.deepEqual([...pass.read([], camera, box(3, 3), rect, 2)], [1]);
+    assert.deepEqual([...pass.read([], camera, box(4, 4), rect, 2)], [1]);
+    assert.equal(renders, 2, 'a changing box needs a new cropped render');
+    camera.position.x = 1;
+    pass.read([], camera, box(4, 4), rect, 2);
+    assert.equal(renders, 3);
+    pass.invalidate();
+    pass.read([], camera, box(4, 4), rect, 2);
+    assert.equal(renders, 4);
+    assert.deepEqual([...pass.read([], camera, box(9, 9), rect, 2)], [1, 2, 3, 4]);
+    assert.equal(renders, 8, 'a box wider and taller than the limit needs four tiles');
+    assert.ok(targets.every(([width, height]) => width <= 12 && height <= 12));
+    complete = false;
+    assert.throws(() => pass.read([], camera, box(3, 3), rect, 2), /framebuffer/i);
+    assert.equal(renders, 8, 'an incomplete target must not be rendered');
+  } finally {
+    pass.dispose();
+  }
+});
 
 /** A renderer that records the scenes it draws, without a drawing context. */
 function fakeRenderer(drawn: Object3D[][] = []): WebGLRenderer {
@@ -24,6 +210,17 @@ function fakeRenderer(drawn: Object3D[][] = []): WebGLRenderer {
     getRenderTarget: () => null,
     getClearColor: () => new Color(),
     getClearAlpha: () => 1,
+    getContext: () => ({
+      MAX_RENDERBUFFER_SIZE: 0x84e8,
+      FRAMEBUFFER: 0x8d40,
+      FRAMEBUFFER_COMPLETE: 0x8cd5,
+      getParameter: () => 4096,
+      checkFramebufferStatus: () => 0x8cd5,
+    }),
+    getScissor: (out: unknown) => out,
+    getScissorTest: () => false,
+    setScissor: () => {},
+    setScissorTest: () => {},
     setRenderTarget: () => {},
     setClearColor: () => {},
     clear: () => {},
@@ -36,7 +233,7 @@ function draw(geometry: BufferGeometry, base = 0, instances = 1): IdDraw {
   return {
     geometry,
     matrices: Array.from({ length: instances }, () => new Matrix4()),
-    styles: { texture: null },
+    styles: { texture: new Texture() },
     planes: [],
     clipIntersection: false,
     faceCount: 1,

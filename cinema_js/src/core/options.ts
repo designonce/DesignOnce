@@ -1,18 +1,10 @@
 // Copyright (C) 2026 Admix Pty. Ltd.
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+import type { BindingOverrides } from './binding-types.ts';
 import { invalid } from './errors.ts';
 
-/** Cinema's control schemes (DESIGN.md §8.1.2). */
-export type SchemeName =
-  | 'select'
-  | 'default'
-  | 'catia'
-  | 'creo'
-  | 'fusion360'
-  | 'onshape'
-  | 'siemens-nx'
-  | 'solidworks';
+export type ViewerConfiguration = Partial<ViewerOptions> & { bindings?: BindingOverrides };
 
 /** The viewer's options (DESIGN.md §5.8). Each is also a property of the viewer. */
 export type ViewerOptions = {
@@ -27,13 +19,12 @@ export type ViewerOptions = {
   /** Use colours from a model file for parts, bodies and faces; false draws them in default grey. */
   modelColours: boolean;
   controls: boolean;
-  scheme: SchemeName;
   orbitSensitivity: number;
   /**
    * What an orbit turns about: `auto` uses the box centre when its bounding sphere fits on screen,
    * otherwise the point at the middle of the view. Its choice stays until a pan, zoom, camera set
    * or bounds change. `modelCenter` uses the box centre unless a model press selects a point
-   * through `modelClickPivot` or the Onshape scheme. A missed centre ray uses the box centre.
+   * through `modelClickPivot` A missed centre ray uses the box centre.
    */
   orbitPivot: 'auto' | 'viewCenter' | 'modelCenter';
   /** An orbit that starts with a press on the model turns about the point pressed. */
@@ -56,8 +47,7 @@ export type ViewerOptions = {
   partsList: boolean;
   /**
    * A click selects the face under the cursor, and a click off the model clears the selection.
-   * Shift and click adds the face or removes it. In a scheme whose left button does not move the
-   * camera (`select`, the default), a left drag draws a box and selects every face that is fully
+   * Shift and click adds the face or removes it. A left drag draws a box and selects every face that is fully
    * inside it, visible faces only by default; Shift adds them. Escape clears.
    */
   selectOnClick: boolean;
@@ -84,7 +74,6 @@ export const defaultOptions: Readonly<ViewerOptions> = Object.freeze({
   preloadKernel: true,
   modelColours: true,
   controls: true,
-  scheme: 'select',
   orbitSensitivity: 1,
   orbitPivot: 'auto',
   modelClickPivot: false,
@@ -113,24 +102,12 @@ export const defaultOptions: Readonly<ViewerOptions> = Object.freeze({
 
 type Kind = 'boolean' | 'number' | 'string' | 'object' | readonly string[];
 
-const SCHEMES = [
-  'select',
-  'default',
-  'catia',
-  'creo',
-  'fusion360',
-  'onshape',
-  'siemens-nx',
-  'solidworks',
-] as const;
-
 const KINDS: Record<keyof ViewerOptions, Kind> = {
   kernel: ['worker', 'page'],
   assets: 'object',
   preloadKernel: 'boolean',
   modelColours: 'boolean',
   controls: 'boolean',
-  scheme: SCHEMES,
   orbitSensitivity: 'number',
   orbitPivot: ['auto', 'viewCenter', 'modelCenter'],
   modelClickPivot: 'boolean',
@@ -183,6 +160,9 @@ export function checkOptions(
   }
   const next: ViewerOptions = { ...current };
   for (const [key, value] of Object.entries(input)) {
+    if (key === 'bindings') continue; // The viewer checks bindings before applying scalar options.
+    if (key === 'scheme')
+      throw invalid('scheme', 'camera schemes are no longer supported; configure bindings instead');
     if (!(key in KINDS)) {
       throw invalid(key, 'is not an option');
     }

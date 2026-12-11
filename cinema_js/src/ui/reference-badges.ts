@@ -2,23 +2,23 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 import { groupHex } from '../api/groups.ts';
-import type { References } from '../api/references.ts';
+import type { ReferenceStore } from '../api/reference-store.ts';
 
 /** A top-aligned list that keeps badges in place when their counts change. */
 export class ReferenceBadges {
   readonly element = document.createElement('div');
   private readonly rows = new Map<string, HTMLElement>();
   private readonly stop: () => void;
-  private readonly references: References;
-  constructor(parent: HTMLElement, references: References) {
-    this.references = references;
+  private readonly store: ReferenceStore;
+  constructor(parent: HTMLElement, store: ReferenceStore) {
+    this.store = store;
     this.element.className = 'golf-reference-badges';
     parent.append(this.element);
-    this.stop = references.onChange(() => this.update());
+    this.stop = store.onChange(() => this.update());
     this.update();
   }
   update(): void {
-    const badges = this.references.badges();
+    const badges = this.store.badges();
     const keys = new Set(badges.map(({ colour, kind }) => `${colour}:${kind}`));
     const old = new Map([...this.rows.keys()].map((key, index) => [key, index]));
     for (const [key, row] of this.rows)
@@ -39,7 +39,7 @@ export class ReferenceBadges {
         remove.textContent = '×';
         remove.className = 'golf-ui-button';
         remove.setAttribute('aria-label', `Remove ${colour} ${plural}`);
-        remove.addEventListener('click', () => this.references.removeKind(colour, kind));
+        remove.addEventListener('click', () => this.store.removeKind(colour, kind));
         row.append(remove);
         this.rows.set(key, row);
       }

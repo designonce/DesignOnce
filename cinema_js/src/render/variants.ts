@@ -15,13 +15,13 @@ import {
   FrontSide,
   type Material,
   type Mesh,
-  MeshDepthMaterial,
-  MeshNormalMaterial,
+  MeshBasicMaterial,
   MeshStandardMaterial,
   NormalBlending,
   OneFactor,
   OneMinusSrcAlphaFactor,
   OneMinusSrcColorFactor,
+  Vector2,
 } from 'three';
 import {
   type BlendMode,
@@ -89,22 +89,26 @@ export function surfaceMaterial(
   baseColor: string,
 ): Material {
   let material: Material;
-  if (r.computedMaterial === 'scene-normal') {
-    material = new MeshNormalMaterial();
-  } else if (r.computedMaterial === 'depth-map') {
-    material = new MeshDepthMaterial();
+  if (r.computedMaterial === 'scene-normal' || r.computedMaterial === 'depth-map') {
+    material = computedSurface(r.computedMaterial);
   } else {
     const solid = standardSurface(r, styles, background, baseColor, 'solid');
-    const shared = (solid.userData.thickness as ThicknessLook | undefined)?.uniforms;
-    const seeThrough = standardSurface(r, styles, background, baseColor, 'seeThrough', shared);
-    delete seeThrough.userData.thickness;
-    applyRender(seeThrough, r);
-    seeThrough.transparent = true;
-    seeThrough.depthWrite = false;
-    solid.userData.seeThrough = seeThrough;
+    if (r.computedMaterial !== 'thickness') {
+      const seeThrough = standardSurface(r, styles, background, baseColor, 'seeThrough');
+      applyRender(seeThrough, r);
+      seeThrough.transparent = true;
+      seeThrough.depthWrite = false;
+      solid.userData.seeThrough = seeThrough;
+    }
     material = solid;
   }
   applyRender(material, r);
+  if (r.computedMaterial === 'thickness') {
+    material.transparent = false;
+    material.depthTest = true;
+    material.depthWrite = true;
+    material.blending = NormalBlending;
+  }
   return material;
 }
 
@@ -114,7 +118,6 @@ function standardSurface(
   background: () => string,
   baseColor: string,
   pass: StylePass,
-  thickness?: ThicknessUniforms,
 ): MeshStandardMaterial {
   const standard = new MeshStandardMaterial({
     color: baseColor,
@@ -124,19 +127,64 @@ function standardSurface(
     polygonOffsetFactor: 1,
     polygonOffsetUnits: 1,
   });
-  useStyleTexture(standard, styles, background, pass);
+  useStyleTexture(standard, styles, background, r.computedMaterial === 'thickness' ? 'all' : pass);
   if (r.computedMaterial === 'thickness') {
-    const uniforms = useThickness(
-      standard,
-      [...(r.thicknessColors ?? THICKNESS_COLORS)],
-      thickness,
-    );
+    const uniforms = useThickness(standard, [...(r.thicknessColors ?? THICKNESS_COLORS)]);
     standard.userData.thickness = {
       uniforms,
       range: r.thickness ?? null,
     } satisfies ThicknessLook;
   }
   return standard;
+}
+
+/** World normals and linear view distance, independent of lighting and clip-plane near/far. */
+function computedSurface(look: 'scene-normal' | 'depth-map'): MeshBasicMaterial {
+  const material = new MeshBasicMaterial();
+  const range = { value: new Vector2(0, 1) };
+  if (look === 'depth-map') material.userData.depthRange = range;
+  material.onBeforeCompile = (shader) => {
+    if (look === 'depth-map') shader.uniforms.lookDepthRange = range;
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+out vec3 vLookNormal;
+out float vLookDistance;`,
+      )
+      .replace(
+        '#include <project_vertex>',
+        `#include <project_vertex>
+mat3 lookTransform = mat3(modelMatrix);
+#ifdef USE_INSTANCING
+lookTransform = mat3(modelMatrix * instanceMatrix);
+#endif
+vLookNormal = transpose(inverse(lookTransform)) * normal;
+vLookDistance = -mvPosition.z;`,
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+in vec3 vLookNormal;
+in float vLookDistance;
+${look === 'depth-map' ? 'uniform vec2 lookDepthRange;' : ''}`,
+      )
+      .replace(
+        '#include <dithering_fragment>',
+        `${
+          look === 'scene-normal'
+            ? 'gl_FragColor.rgb = normalize(vLookNormal) * 0.5 + 0.5;'
+            : `float t = clamp((vLookDistance - lookDepthRange.x) / max(lookDepthRange.y - lookDepthRange.x, 1e-6), 0.0, 1.0);
+gl_FragColor.rgb = t < 0.5
+  ? mix(vec3(0.08, 0.25, 0.85), vec3(0.12, 0.85, 0.52), t * 2.0)
+  : mix(vec3(0.12, 0.85, 0.52), vec3(0.95, 0.20, 0.12), (t - 0.5) * 2.0);`
+        }
+#include <dithering_fragment>`,
+      );
+  };
+  material.customProgramCacheKey = () => look;
+  return material;
 }
 
 /** The partner of a standard surface that draws its see-through faces. */

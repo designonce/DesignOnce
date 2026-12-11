@@ -311,6 +311,133 @@ test('excluded face styles neither pick nor occlude a snap on a visible face', (
   assert.equal(snapAt(scene, camera, 50, 50, 8, rect)?.id, 'Edge(back)');
 });
 
+test('snap checks beyond four occluded candidates, keeping vertex priority', () => {
+  const scene = new PickScene();
+  scene.updateBody({
+    model: 'm',
+    body: 'snap',
+    whole: true,
+    faces: [
+      {
+        id: 'Face(occluder)',
+        positions: new Float32Array([-1, -1, 1, 1, -1, 1, 1, 1, 1, -1, 1, 1]),
+        normals: new Float32Array(12),
+        triangles: new Uint32Array([0, 1, 2, 0, 2, 3]),
+      },
+    ],
+    removedFaces: [],
+    edges: Array.from({ length: 6 }, (_, i) => ({
+      id: `Edge(${i})`,
+      points: new Float32Array([i < 5 ? 0 : 1.2, 0, i < 5 ? 0 : 2, 5, 0, i < 5 ? 0 : 2]),
+      vertices: [`Vertex(${i})`, `Vertex(end${i})`],
+    })),
+    removedEdges: [],
+    bounds: { min: [-1, -1, 0], max: [5, 1, 2] },
+    closed: false,
+    warnings: [],
+  });
+  scene.setInstances('m', 'snap', [{ path: '/snap', matrix: IDENTITY }]);
+  const camera: CameraState = {
+    direction: [0, 0, -1],
+    up: [0, 1, 0],
+    target: [0, 0, 0],
+    height: 20,
+  };
+  const hit = snapAt(scene, camera, 50, 50, 8, { left: 0, top: 0, width: 100, height: 100 });
+  assert.equal(hit?.id, 'Vertex(5)');
+});
+
+test('snap checks beyond four occluded edge points when there are no vertices', () => {
+  const scene = new PickScene();
+  scene.updateBody({
+    model: 'm',
+    body: 'edges',
+    whole: true,
+    faces: [
+      {
+        id: 'Face(occluder)',
+        positions: new Float32Array([-1, -1, 1, 1, -1, 1, 1, 1, 1, -1, 1, 1]),
+        normals: new Float32Array(12),
+        triangles: new Uint32Array([0, 1, 2, 0, 2, 3]),
+      },
+    ],
+    removedFaces: [],
+    edges: Array.from({ length: 5 }, (_, i) => ({
+      id: `Edge(${i})`,
+      points: new Float32Array([
+        i < 4 ? 0 : 1.2,
+        -0.5,
+        i < 4 ? 0 : 2,
+        i < 4 ? 0 : 1.2,
+        0.5,
+        i < 4 ? 0 : 2,
+      ]),
+      vertices: [],
+    })),
+    removedEdges: [],
+    bounds: { min: [-1, -1, 0], max: [1.2, 1, 2] },
+    closed: false,
+    warnings: [],
+  });
+  scene.setInstances('m', 'edges', [{ path: '/edges', matrix: IDENTITY }]);
+  const camera: CameraState = {
+    direction: [0, 0, -1],
+    up: [0, 1, 0],
+    target: [0, 0, 0],
+    height: 20,
+  };
+  const hit = snapAt(scene, camera, 50, 50, 8, { left: 0, top: 0, width: 100, height: 100 });
+  assert.equal(hit?.id, 'Edge(4)');
+});
+
+test('dense Ctrl snap picks the nearest vertex with few whole-scene ray picks', () => {
+  const scene = new PickScene();
+  const edges = Array.from({ length: 300 }, (_, i) => ({
+    id: `Edge(${i})`,
+    points: new Float32Array([i * 0.001, i * 0.001, 0, i * 0.001 + 0.01, i * 0.001, 0]),
+    vertices: [`Vertex(${i * 2})`, `Vertex(${i * 2 + 1})`],
+  }));
+  scene.updateBody({
+    model: 'm',
+    body: 'dense',
+    whole: true,
+    faces: [
+      {
+        id: 'Face(back)',
+        positions: new Float32Array([-10, -10, -1, 10, -10, -1, 10, 10, -1, -10, 10, -1]),
+        normals: new Float32Array(12),
+        triangles: new Uint32Array([0, 1, 2, 0, 2, 3]),
+      },
+    ],
+    removedFaces: [],
+    edges,
+    removedEdges: [],
+    bounds: { min: [-10, -10, -1], max: [10, 10, 0] },
+    closed: false,
+    warnings: [],
+  });
+  scene.setInstances('m', 'dense', [{ path: '/dense', matrix: IDENTITY }]);
+  const camera: CameraState = {
+    direction: [0, 0, -1],
+    up: [0, 1, 0],
+    target: [0, 0, 0],
+    height: 20,
+  };
+  const rect = { left: 0, top: 0, width: 100, height: 100 };
+  // pickRay iterates bodies.values once. snapAt itself also iterates it once.
+  let scans = 0;
+  const values = scene.bodies.values.bind(scene.bodies);
+  scene.bodies.values = () => {
+    scans++;
+    return values();
+  };
+  const run = () => snapAt(scene, camera, 50, 50, 8, rect);
+  const hit = run();
+  assert.equal(hit?.id, 'Vertex(0)');
+  assert.deepEqual(hit?.point.toArray(), [0, 0, 0]);
+  assert.ok(scans - 1 <= 9, `expected at most nine whole-scene ray picks, got ${scans - 1}`);
+});
+
 test('a mark is hit as a mark, with no vertices at its ends', () => {
   const { scene } = stacked();
   const mark = {

@@ -4,6 +4,7 @@
 // A drawing layer that draws nothing and records what it is asked, for the Node tests.
 
 import type { CameraState } from '../core/camera.ts';
+import type { PointerInput } from '../core/input.ts';
 import { pixelRay, project } from '../core/projection.ts';
 import type { Vec3 } from '../core/vec3.ts';
 import {
@@ -17,17 +18,21 @@ import {
   type ScreenBox,
   snapAt,
 } from '../render/pick.ts';
-import { forwardsCanvasInput } from '../render/port.ts';
 import { pickReference, type ReferenceGizmo } from '../render/reference-gizmos.ts';
 import type { SectionDraw } from '../render/sections.ts';
-import type { PortInput, RenderPort, ViewerControls } from './port.ts';
+import type { HandleClaim } from '../render/transform-input.ts';
+import type { InputHandler, InputResult, PortInput, RenderPort, ViewerControls } from './port.ts';
 
 export class FakeRenderer implements RenderPort {
   readonly calls: Array<[string, ...unknown[]]> = [];
   readonly picks = new PickScene();
   camera: CameraState | undefined;
+  referenceUi: Parameters<NonNullable<RenderPort['setReferenceUi']>>[0] | undefined;
+  setReferenceUi(state: Parameters<NonNullable<RenderPort['setReferenceUi']>>[0]): void {
+    this.referenceUi = state;
+  }
   disposed = false;
-  private input: (input: PortInput) => void = () => {};
+  private input: InputHandler = () => ({ consumed: false });
   private sections: readonly SectionDraw[] = [];
   private referenceCandidates: readonly ReferenceGizmo[] = [];
   setReferenceCandidates(gizmos: readonly ReferenceGizmo[]): void {
@@ -35,7 +40,29 @@ export class FakeRenderer implements RenderPort {
     this.record('setReferenceCandidates', gizmos);
   }
   moveReference: ((name: string, origin: Vec3, normal: Vec3) => void) | undefined;
-  draggingReference = false;
+  handleClaim: HandleClaim | undefined;
+  private handlePointer: number | undefined;
+  probeHandle(): readonly HandleClaim[] {
+    return this.handleClaim ? [this.handleClaim] : [];
+  }
+  beginHandle(claim: HandleClaim, input: PointerInput): void {
+    this.handlePointer = input.id;
+    this.record('beginHandle', claim.id);
+  }
+  updateHandle(input: PointerInput): void {
+    if (input.id === this.handlePointer) this.record('updateHandle', input.id);
+  }
+  endHandle(input: PointerInput, cancel: boolean): void {
+    if (input.id !== this.handlePointer) return;
+    this.handlePointer = undefined;
+    this.record('endHandle', cancel);
+  }
+  cancelHandle(): boolean {
+    if (this.handlePointer === undefined) return false;
+    this.handlePointer = undefined;
+    this.record('endHandle', true);
+    return true;
+  }
   setReferenceGizmos(gizmos: readonly ReferenceGizmo[]): void {
     this.record('setReferenceGizmos', gizmos);
   }
@@ -117,6 +144,17 @@ export class FakeRenderer implements RenderPort {
   }
   isMeasureActive(): boolean {
     return this.measuring;
+  }
+  measureAt(at: readonly [number, number]): void {
+    this.record('measureAt', at);
+  }
+  cancelMeasure(): boolean {
+    if (!this.measuring) return false;
+    this.setMeasureActive(false);
+    return true;
+  }
+  clearMeasure(): void {
+    this.record('clearMeasure');
   }
   onMeasureActive(handler: (on: boolean) => void): void {
     this.measureChanged = handler;
@@ -256,13 +294,24 @@ export class FakeRenderer implements RenderPort {
   three(): Record<string, unknown> {
     return { scene: null, camera: null, renderer: null };
   }
-  onInput(handler: (input: PortInput) => void): void {
+  onInput(handler: InputHandler): void {
     this.input = handler;
   }
   /** Sends input as the canvas would. */
-  send(input: PortInput): void {
-    if (!forwardsCanvasInput(input.type, false, this.draggingReference)) return;
-    this.input(input);
+  send(input: PortInput): InputResult {
+    if (input.type === 'click')
+      return this.input({
+        ...input,
+        id: input.id ?? 1,
+        device: input.device ?? 'mouse',
+        button: input.button ?? 0,
+        buttons: input.buttons ?? 1,
+        shiftKey: input.shiftKey ?? false,
+        ctrlKey: input.ctrlKey ?? false,
+        altKey: input.altKey ?? false,
+        metaKey: input.metaKey ?? false,
+      });
+    return this.input(input);
   }
   /** The animation steps asked for; `tick` runs them. */
   readonly steps: Array<(now: number) => boolean> = [];

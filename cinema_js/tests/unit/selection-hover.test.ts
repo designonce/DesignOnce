@@ -6,13 +6,13 @@ import { test } from 'node:test';
 import { FakeRenderer } from '../../src/api/fake-renderer.ts';
 import { groupHex } from '../../src/api/groups.ts';
 import { Session } from '../../src/api/session.ts';
-import { createViewer } from '../../src/api/viewer.ts';
+import { createViewer, type ViewerHit } from '../../src/api/viewer.ts';
 import { directTransport } from '../../src/kernel/client.ts';
 import { createKernel } from '../../src/kernel/kernel.ts';
 import { dataModuleLoader } from '../../src/kernel/module-loader.ts';
 import { golf } from './golf.ts';
 
-async function setup(scheme: 'select' | 'default' = 'select') {
+async function setup() {
   const renderer = new FakeRenderer();
   const session = new Session(async (s) => {
     s.host = createKernel(golf, 'page', dataModuleLoader);
@@ -20,7 +20,7 @@ async function setup(scheme: 'select' | 'default' = 'select') {
   }, 'page');
   const viewer = createViewer(
     {} as HTMLElement,
-    { kernel: 'page', scheme },
+    { kernel: 'page' },
     { session, port: () => renderer },
   );
   await viewer.show(golf.Part.cuboid(10, 10, 10), 'part');
@@ -34,6 +34,7 @@ async function setup(scheme: 'select' | 'default' = 'select') {
       x,
       y,
       button,
+      buttons: button < 0 ? 0 : 1 << button,
       shiftKey: false,
       ctrlKey: false,
       altKey: false,
@@ -48,8 +49,8 @@ test('hover shows the face under the cursor', async () => {
   assert.ok(camera);
   const face = renderer.pickAt(camera, 200, 150).find((hit) => hit.kind === 'face');
   assert.ok(face);
-  viewer.group = 'green';
-  const events: unknown[] = [];
+  viewer.selectionGroup = 'green';
+  const events: ViewerHit[][] = [];
   viewer.on('hover', ({ hits }) => events.push(hits));
   const original = renderer.pickAt.bind(renderer);
   let picks = 0;
@@ -64,12 +65,21 @@ test('hover shows the face under the cursor', async () => {
   renderer.tick(1);
   assert.equal(picks, 1, 'the event and the face share one pick');
   assert.equal(events.length, 1);
-  assert.deepEqual(viewer.hovered, {
-    model: face.model,
-    path: face.instance,
-    entity: face.id,
-    group: 'green',
-  });
+  assert.deepEqual(viewer.hovered?.point.toArray(), [...face.point]);
+  assert.deepEqual(viewer.hovered?.normal, face.normal);
+  const point = viewer.hovered?.point;
+  assert.ok(point);
+  point.set(99, 99, 99);
+  assert.notDeepEqual(viewer.hovered?.point.toArray(), [99, 99, 99]);
+  const eventHit = events[0]?.[0];
+  assert.ok(eventHit);
+  eventHit.point.set(77, 77, 77);
+  if (eventHit.normal) eventHit.normal[0] = 77;
+  assert.deepEqual(viewer.hovered?.point.toArray(), [...face.point]);
+  assert.deepEqual(viewer.hovered?.normal, face.normal);
+  const normal = viewer.hovered?.normal;
+  if (normal) normal[0] = 88;
+  assert.deepEqual(viewer.hovered?.normal, face.normal);
   assert.deepEqual(renderer.of('setHover').at(-1), [
     { model: face.model, path: face.instance, faceId: face.id },
     groupHex('green'),
@@ -113,6 +123,7 @@ test('no hover while a button is down', async () => {
     x: 200,
     y: 150,
     button: 2,
+    buttons: 2,
     shiftKey: false,
     ctrlKey: false,
     altKey: false,
@@ -120,16 +131,51 @@ test('no hover while a button is down', async () => {
   });
   move(201, 150, 2);
   renderer.tick(2);
-  assert.equal(viewer.hovered, null);
+  assert.deepEqual(renderer.of('setHover').at(-1)?.[0], null);
   viewer.dispose();
 });
 
-test('no hover outside select', async () => {
-  const { viewer, renderer, move } = await setup('default');
+test('pen and reference tool preserve subscribed hover', async () => {
+  const { viewer, renderer } = await setup();
+  const events: unknown[] = [];
+  viewer.on('hover', (event) => events.push(event.hits));
+  viewer.referenceTool.on = true;
+  renderer.send({
+    type: 'pointermove',
+    id: 3,
+    device: 'pen',
+    x: 200,
+    y: 150,
+    button: -1,
+    buttons: 0,
+    shiftKey: false,
+    ctrlKey: false,
+    altKey: false,
+    metaKey: false,
+  });
+  renderer.tick(1);
+  assert.equal(events.length, 1);
+  assert.ok(viewer.hovered);
+  assert.equal(renderer.of('setHover').length, 0);
+  viewer.dispose();
+});
+
+test('hovered follows the pointer without listeners or a select highlight', async () => {
+  const { viewer, renderer, move } = await setup();
   move(200, 150);
   renderer.tick(1);
-  assert.equal(viewer.hovered, null);
-  assert.equal(renderer.of('setHover').length, 0);
+  assert.ok(viewer.hovered);
+  viewer.referenceTool.on = true;
+  move(-100, -100);
+  renderer.tick(2);
+  assert.equal(viewer.hovered, null, 'moving off the model clears a prior select hit');
+  move(200, 150);
+  renderer.tick(3);
+  assert.ok(
+    viewer.hovered,
+    'the reference tool still reports the hovered hit without a subscriber',
+  );
+  assert.equal(renderer.of('setHover').at(-1)?.[0], null);
   viewer.dispose();
 });
 
@@ -139,7 +185,7 @@ test('reference tool hides hover', async () => {
   renderer.tick(1);
   assert.ok(viewer.hovered);
   viewer.referenceTool.on = true;
-  assert.equal(viewer.hovered, null, 'turning on the tool clears hover without moving');
+  assert.ok(viewer.hovered, 'the public hit is independent of the highlight');
   assert.deepEqual(renderer.of('setHover').at(-1), [null, groupHex('orange')]);
   viewer.dispose();
 });
@@ -150,6 +196,7 @@ test('hover returns after releasing a reference gizmo drag', async () => {
   renderer.tick(1);
   assert.ok(viewer.hovered);
   viewer.referenceTool.on = true;
+  renderer.handleClaim = { id: 'reference-gizmo', kind: 'reference-gizmo', index: 0 };
   renderer.send({
     type: 'pointerdown',
     id: 1,
@@ -157,13 +204,13 @@ test('hover returns after releasing a reference gizmo drag', async () => {
     x: 200,
     y: 150,
     button: 0,
+    buttons: 1,
     shiftKey: false,
     ctrlKey: false,
     altKey: false,
     metaKey: false,
   });
   const camera = viewer.camera.toJSON();
-  renderer.draggingReference = true;
   move(220, 160, 0);
   renderer.send({
     type: 'pointerup',
@@ -172,12 +219,14 @@ test('hover returns after releasing a reference gizmo drag', async () => {
     x: 220,
     y: 160,
     button: 0,
+    buttons: 0,
     shiftKey: false,
     ctrlKey: false,
     altKey: false,
     metaKey: false,
   });
-  renderer.draggingReference = false;
+  assert.equal(renderer.of('beginHandle').length, 1);
+  assert.equal(renderer.of('endHandle').length, 1);
   assert.deepEqual(viewer.camera.toJSON(), camera, 'gizmo motion must not orbit the camera');
   viewer.referenceTool.on = false;
   move(200, 150);

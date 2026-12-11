@@ -399,6 +399,10 @@ export class Sections {
           };
         }
         cap.name = 'section cap';
+        // A single non-instanced solid can carry its identity through the cap depth pass.
+        if (closed.length === 1 && !(closed[0].object instanceof InstancedMesh)) {
+          cap.userData.thicknessBody = closed[0].object;
+        }
         cap.renderOrder = order + 0.005;
         // Pixels the other planes clip keep their count, so the next section starts from zero.
         cap.onAfterRender = (renderer) => renderer.clearStencil();

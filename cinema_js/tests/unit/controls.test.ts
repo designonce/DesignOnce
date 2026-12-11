@@ -8,9 +8,10 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { sphereInsideViewport } from '../../src/core/box-viewport.ts';
 import { Camera, cameraState } from '../../src/core/camera.ts';
-import { Controls } from '../../src/core/controls.ts';
 import { namedView } from '../../src/core/navigation.ts';
 import { defaultOptions } from '../../src/core/options.ts';
+import { project } from '../../src/core/projection.ts';
+import { Controls } from './action-controls.ts';
 
 const options = {
   orbitSensitivity: 1,
@@ -203,12 +204,13 @@ const centreDepth = (camera: Camera) => {
 /** The time of the next drag, in ms; each drag is a second after the last. */
 let dragClock = 1000;
 
-/** Drags from the middle of the view, 20 px to the right: the left button orbits, the right pans. */
-const orbit = (controls: Controls, button = 0) => {
+/** Drags from the middle of the view: right orbits and middle pans. */
+const orbit = (controls: Controls, button = 2) => {
   const pointer = {
     id: 1,
     device: 'mouse' as const,
     button,
+    buttons: [1, 4, 2][button],
     shiftKey: false,
     ctrlKey: false,
     altKey: false,
@@ -218,7 +220,7 @@ const orbit = (controls: Controls, button = 0) => {
   controls.handle({ type: 'pointerdown', x: 50, y: 50, ...pointer }, dragClock);
   controls.handle({ type: 'pointermove', x: 60, y: 50, ...pointer }, dragClock + 16);
   controls.handle({ type: 'pointermove', x: 70, y: 50, ...pointer }, dragClock + 32);
-  controls.handle({ type: 'pointerup', x: 70, y: 50, ...pointer }, dragClock + 48);
+  controls.handle({ type: 'pointerup', x: 70, y: 50, ...pointer, buttons: 0 }, dragClock + 48);
 };
 
 test("orbitPivot 'modelCenter' turns about the model's centre, and reports it while the orbit runs", () => {
@@ -253,12 +255,12 @@ test("orbitPivot 'viewCenter' turns about the model's centre when the ray misses
 test("a pan with 'viewCenter' shows where the next orbit would turn; with 'modelCenter' nothing", () => {
   const hit: [number, number, number] = [3, -5, 2];
   const view = setup({}, hit);
-  orbit(view.controls, 2);
+  orbit(view.controls, 1);
   assert.ok(view.pivots.length >= 2, `${JSON.stringify(view.pivots)}`);
   assert.deepEqual(view.pivots[0], hit);
   assert.equal(view.pivots.at(-1), null, 'gone when the pan ends');
   const model = setup({ orbitPivot: 'modelCenter' }, hit);
-  orbit(model.controls, 2);
+  orbit(model.controls, 1);
   assert.deepEqual(model.pivots, []);
 });
 
@@ -288,8 +290,74 @@ test('auto is the default; a fully visible sphere pivots at its centre, includin
   orbit(controls);
   assert.deepEqual(pivots, [[0, 0, 0], null]);
   pivots.length = 0;
-  orbit(controls, 2);
+  orbit(controls, 1);
   assert.deepEqual(pivots, [[0, 0, 0], null]);
+});
+
+test('six separate default right orbits preserve the model centre or held point in both projections', () => {
+  const box = { min: [10, -5, -3], max: [20, 5, 3] } as const;
+  const centre = [15, 0, 0] as const;
+  const held: [number, number, number] = [12, -5, 0];
+  const viewport = { width: 100, height: 100 };
+  for (const projection of ['orthographic', 'perspective'] as const) {
+    for (const fits of [true, false]) {
+      for (const smoothing of ['none', 'light'] as const) {
+        const { camera, controls, setBox, pivots } = setup(
+          { ...defaultOptions, motionSmoothing: smoothing, navigationAnimation: 0 },
+          held,
+        );
+        setBox(box);
+        camera.projection = projection;
+        camera.target.set(12, 0, 0);
+        camera.height = fits ? 60 : 8;
+        const point = fits ? centre : held;
+        assert.equal(
+          sphereInsideViewport(box, cameraState(camera), viewport),
+          fits,
+          `${projection} ${fits}: height ${camera.height}`,
+        );
+        const before = project(cameraState(camera), viewport, point);
+        const starts = [
+          [20, 30],
+          [70, 60],
+          [35, 80],
+          [85, 25],
+          [45, 50],
+          [65, 75],
+        ];
+        starts.forEach(([x, y], index) => {
+          const now = 30000 + index * 2000;
+          const pointer = {
+            id: 1,
+            device: 'mouse' as const,
+            button: 2,
+            buttons: 2,
+            shiftKey: false,
+            ctrlKey: false,
+            altKey: false,
+            metaKey: false,
+          };
+          controls.handle({ type: 'pointerdown', x, y, ...pointer }, now);
+          controls.handle({ type: 'pointermove', x: x + 8, y: y + 5, ...pointer }, now + 16);
+          controls.handle({ type: 'pointermove', x: x + 16, y: y + 10, ...pointer }, now + 32);
+          controls.handle(
+            { type: 'pointerup', x: x + 16, y: y + 10, ...pointer, buttons: 0 },
+            now + 48,
+          );
+          for (let frame = 1; controls.running && frame < 500; frame++)
+            controls.step(now + 48 + frame * 16);
+          assert.equal(controls.running, false, `${projection} ${fits} ${smoothing}: settled`);
+          const after = project(cameraState(camera), viewport, point);
+          const drift = Math.hypot(after.x - before.x, after.y - before.y);
+          assert.ok(
+            drift < 1e-5,
+            `${projection} ${fits} ${smoothing} orbit ${index + 1}: ${drift} px (${before.x},${before.y} to ${after.x},${after.y})`,
+          );
+        });
+        assert.equal(pivots.filter((p) => p !== null).length, 6, 'six separate orbit pivots');
+      }
+    }
+  }
 });
 
 test('auto uses the centre hit when the bounding sphere leaves the viewport', () => {
@@ -308,7 +376,7 @@ test('auto uses the camera target when there is no model', () => {
   orbit(controls);
   assert.deepEqual(pivots, [[2, 3, 4], null]);
   pivots.length = 0;
-  orbit(controls, 2);
+  orbit(controls, 1);
   assert.deepEqual(pivots[0], [2, 3, 4], 'pan rings show the next orbit pivot');
 });
 
@@ -355,7 +423,7 @@ test('auto keeps its sphere choice across orbits and changes it after a zoom or 
   assert.deepEqual(pivots, [hit, null, [0, 0, 0], null]);
   camera.height = 8;
   pivots.length = 0;
-  orbit(controls, 2);
+  orbit(controls, 1);
   assert.deepEqual(pivots[0], hit);
 });
 
@@ -368,7 +436,8 @@ test('auto keeps a centre hit when orbiting brings the sphere fully on screen', 
   const pointer = {
     id: 1,
     device: 'mouse' as const,
-    button: 0,
+    button: 2,
+    buttons: 2,
     shiftKey: false,
     ctrlKey: false,
     altKey: false,
@@ -376,7 +445,7 @@ test('auto keeps a centre hit when orbiting brings the sphere fully on screen', 
   };
   controls.handle({ type: 'pointerdown', x: 50, y: 50, ...pointer }, 10000);
   controls.handle({ type: 'pointermove', x: -80, y: 50, ...pointer }, 10016);
-  controls.handle({ type: 'pointerup', x: -80, y: 50, ...pointer }, 10032);
+  controls.handle({ type: 'pointerup', x: -80, y: 50, ...pointer, buttons: 0 }, 10032);
   assert.equal(sphereInsideViewport(box, cameraState(camera), { width: 100, height: 100 }), true);
   orbit(controls);
   assert.deepEqual(pivots, [hit, null, hit, null]);
@@ -407,7 +476,7 @@ test('after a pan, a wheel zoom or a key, the target is back at the depth of the
     const { camera, controls, key } = setup({}, [3, -5, 2]);
     offCentre(camera);
     if (input === 'pan') {
-      orbit(controls, 2);
+      orbit(controls, 1);
     } else if (input === 'wheel') {
       controls.handle({ type: 'wheel', x: 50, y: 50, deltaY: -100 }, 3000);
     } else {
@@ -417,21 +486,12 @@ test('after a pan, a wheel zoom or a key, the target is back at the depth of the
   }
 });
 
-test('the depth reset does not move anything on the screen', () => {
+test('settling the camera depth does not move anything on the screen', () => {
   const { camera, controls } = setup();
   offCentre(camera);
   const corners = [-5, 5].flatMap((x) => [-5, 5].flatMap((y) => [-5, 5].map((z) => [x, y, z])));
   const before = corners.map((p) => screen(camera, p));
-  const hover = {
-    id: 1,
-    device: 'mouse' as const,
-    button: -1,
-    shiftKey: false,
-    ctrlKey: false,
-    altKey: false,
-    metaKey: false,
-  };
-  controls.handle({ type: 'pointermove', x: 10, y: 10, ...hover }, 3000);
+  controls.action({ type: 'stopMotion', payload: undefined }, 3000);
   assert.ok(Math.abs(centreDepth(camera)) < 1e-9, 'reset');
   corners.forEach((p, i) => {
     near(screen(camera, p), before[i], `corner ${p}`);
@@ -449,7 +509,7 @@ test("'viewCenter' keeps its pivot between orbits; a pan moves it; a change to t
   orbit(controls);
   assert.deepEqual(pivots, [first, null, first, null], 'the second orbit keeps the first point');
   pivots.length = 0;
-  orbit(controls, 2);
+  orbit(controls, 1);
   assert.deepEqual(pivots.at(0), second, 'the pan shows the new point');
   pivots.length = 0;
   orbit(controls);

@@ -1,28 +1,22 @@
 // Copyright (C) 2026 Admix Pty. Ltd.
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// Writes `controls-cases.json`: scripted input given to Cinema JS's `Controls`, `HomeSteps` and
-// `CameraMoves`, and the camera after each action. The Rust crate `viewer_navigation` replays the
-// same scripts and compares (`viewer_navigation/tests/parity.rs`, in Cinema's tree);
-// `controls-cases.test.ts` checks that the file is what this script writes now.
-//
-//   node tests/unit/make-controls-cases.ts
+// Replays the camera scripts through the select bindings and records their results for the
+// native viewer's fixture reader. Touch remains fixed navigation, not configurable bindings.
 //
 // The host is a fixed box in a fixed viewport. Its centre and cursor hits are where a line along
 // the view direction, through the target or through the cursor's point on the target's plane,
 // first meets the box.
 
-import { writeFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import { Camera, type CameraState, type CameraValues, cameraState } from '../../src/core/camera.ts';
 import { CameraMoves } from '../../src/core/camera-moves.ts';
-import { Controls, type InputEvent, type PointerInput } from '../../src/core/controls.ts';
 import { type HomeStep, HomeSteps } from '../../src/core/home.ts';
 import { namedView } from '../../src/core/navigation.ts';
 import { pixelRay } from '../../src/core/projection.ts';
 import type { MotionSmoothing } from '../../src/core/smoothing.ts';
 import type { HeightLimits } from '../../src/core/view-limits.ts';
 import type { Box, ViewName } from '../../src/core/views.ts';
+import { Controls, type InputEvent, type PointerInput } from './action-controls.ts';
 
 type V3 = [number, number, number];
 
@@ -181,8 +175,29 @@ function pointer(
   id = 1,
   device: PointerInput['device'] = 'mouse',
 ): ControlsAction {
-  return { event: { type, id, device, x, y, button, ...KEYS }, now };
+  // The recorded scripts use camera intents: orbit, roll and pan. Resolve those
+  // through select's right, Shift+right and middle bindings, respectively.
+  const mapped = device === 'mouse' ? [2, 2, 1][button] : button;
+  return {
+    event: {
+      type,
+      id,
+      device,
+      x,
+      y,
+      button: mapped,
+      ...KEYS,
+      shiftKey: device === 'mouse' && button === 1,
+    },
+    now,
+  };
 }
+
+// A left click belongs to selection; it does not issue a camera command.
+const selectClick = (type: 'pointerdown' | 'pointerup', now: number): ControlsAction => ({
+  event: { type, id: 1, device: 'mouse', x: 200, y: 150, button: 0, ...KEYS },
+  now,
+});
 
 const finger = (type: PointerInput['type'], id: number, x: number, y: number, now: number) =>
   pointer(type, x, y, now, 0, id, 'touch');
@@ -299,6 +314,10 @@ function touchGesture(smoothed: boolean): ControlsAction[] {
 }
 
 const CONTROLS_SCRIPTS: ControlsScript[] = [
+  script('left click selects without moving the camera', [
+    selectClick('pointerdown', 1000),
+    selectClick('pointerup', 1016),
+  ]),
   script(
     'auto keeps the sphere centre across orbits and shows it on a pan',
     [
@@ -335,7 +354,7 @@ const CONTROLS_SCRIPTS: ControlsScript[] = [
     ...drag(2, [200, 150], [-200, 150], 3000, { count: 3 }),
     ...drag(0, [200, 150], [200, 120], 4000, { count: 3 }),
   ]),
-  script('roll with the middle button', [...drag(1, [200, 150], [280, 170], 1000)]),
+  script('roll with Shift and the right button', [...drag(1, [200, 150], [280, 170], 1000)]),
   script('a move under the drag threshold, and a cancel', [
     pointer('pointerdown', 200, 150, 1000),
     pointer('pointermove', 202, 151, 1016),
@@ -344,7 +363,7 @@ const CONTROLS_SCRIPTS: ControlsScript[] = [
     pointer('pointermove', 230, 150, 1116),
     pointer('pointercancel', 230, 150, 1132),
   ]),
-  script('two buttons at once', [
+  script('right orbit interrupted by a middle-button chord', [
     pointer('pointerdown', 200, 150, 1000, 0),
     pointer('pointerdown', 200, 150, 1010, 2),
     pointer('pointermove', 230, 150, 1020, 2),
@@ -998,22 +1017,4 @@ export function perspectiveControlsCases(): { controls: ControlsCase[]; moves: M
     controls: perspective.map(runControls),
     moves: perspectiveMoves.map(runMoves),
   };
-}
-
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const out = new URL('./controls-cases.json', import.meta.url);
-  writeFileSync(out, `${JSON.stringify(controlsCases(), null, 2)}\n`);
-  // One action and its result per line keeps the checked-in TS↔Rust fixture readable.
-  const perspective = perspectiveControlsCases();
-  const cases = (items: Array<ControlsCase | MovesCase>) =>
-    items
-      .map((item) => {
-        const { actions, records, ...setup } = item;
-        return `    ${JSON.stringify(setup).slice(0, -1)},\n      "actions": [\n${actions.map((action) => `        ${JSON.stringify(action)}`).join(',\n')}\n      ],\n      "records": [\n${records.map((record) => `        ${JSON.stringify(record)}`).join(',\n')}\n      ]\n    }`;
-      })
-      .join(',\n');
-  writeFileSync(
-    new URL('./perspective-controls-cases.json', import.meta.url),
-    `{\n  "controls": [\n${cases(perspective.controls)}\n  ],\n  "moves": [\n${cases(perspective.moves)}\n  ]\n}\n`,
-  );
 }

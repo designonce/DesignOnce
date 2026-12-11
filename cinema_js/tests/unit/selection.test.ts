@@ -23,7 +23,9 @@ function shareSelection(...args: Parameters<typeof startShare>) {
 
 import { FakeRenderer } from '../../src/api/fake-renderer.ts';
 import { groupHex } from '../../src/api/groups.ts';
+import { InputRouter } from '../../src/api/input-router.ts';
 import type { Instance } from '../../src/api/model.ts';
+import type { CubeActions } from '../../src/api/port.ts';
 import { Session } from '../../src/api/session.ts';
 import { createViewer } from '../../src/api/viewer.ts';
 import { directTransport } from '../../src/kernel/client.ts';
@@ -59,6 +61,7 @@ function boxViewer(xraySelect = false) {
       x,
       y,
       button: 0,
+      buttons: type === 'pointerup' ? 0 : 1,
       shiftKey: false,
       ctrlKey: false,
       altKey: false,
@@ -70,6 +73,610 @@ function boxViewer(xraySelect = false) {
   };
   return { viewer, renderer, drag };
 }
+
+test('changing bindings and tools cancels taps from the old owner', () => {
+  const { viewer, renderer } = boxViewer();
+  let picks = 0;
+  viewer.on('pick', () => {
+    picks++;
+  });
+  const down = {
+    type: 'pointerdown' as const,
+    id: 1,
+    device: 'mouse' as const,
+    x: 5,
+    y: 6,
+    button: 0,
+    buttons: 1,
+    shiftKey: false,
+    ctrlKey: false,
+    altKey: false,
+    metaKey: false,
+  };
+  const click = { ...down, type: 'click' as const, buttons: 0, clientX: 5, clientY: 6 };
+  try {
+    renderer.send(down);
+    viewer.bindings.mouseButtons.LEFT = null;
+    assert.equal(renderer.send(click).consumed, true);
+    assert.equal(picks, 0);
+    viewer.bindings.reset();
+    renderer.send(down);
+    viewer.measureTool.on = true;
+    assert.equal(renderer.send(click).consumed, true);
+    assert.equal(picks, 0);
+  } finally {
+    viewer.dispose();
+  }
+});
+
+test('enabled reference and measure tools outrank a higher-priority selection binding', () => {
+  const { viewer } = boxViewer();
+  const calls: string[] = [];
+  const router = new InputRouter({
+    measureActive: () => viewer.measureTool.on,
+    measureAt: () => calls.push('measure'),
+    cancelMeasure: () => false,
+    referenceActive: () => viewer.referenceTool.on,
+    selectionActive: () => true,
+    bindings: () => [
+      {
+        id: 'selection',
+        device: 'mouse',
+        phase: 'tap',
+        buttons: 1,
+        context: 'selection',
+        priority: 1000,
+        command: { action: 'selectFace' },
+      },
+      {
+        id: 'reference',
+        device: 'mouse',
+        phase: 'tap',
+        buttons: 1,
+        context: 'reference',
+        command: { action: 'placeReference' },
+      },
+      {
+        id: 'measure',
+        device: 'mouse',
+        phase: 'tap',
+        buttons: 1,
+        context: 'measure',
+        command: { action: 'measureFace' },
+      },
+    ],
+    action: (action) => {
+      calls.push(action.type);
+      return { consumed: true };
+    },
+    canvas: () => {
+      calls.push('legacy');
+      return { consumed: true };
+    },
+  });
+  const click = {
+    type: 'click' as const,
+    id: 1,
+    device: 'mouse' as const,
+    x: 5,
+    y: 6,
+    clientX: 5,
+    clientY: 6,
+    button: 0,
+    buttons: 0,
+    shiftKey: false,
+    ctrlKey: false,
+    altKey: false,
+    metaKey: false,
+  };
+  try {
+    viewer.referenceTool.on = true;
+    assert.equal(router.handle(click, 0).consumed, true);
+    viewer.measureTool.on = true;
+    assert.equal(viewer.referenceTool.on, false);
+    assert.equal(router.handle(click, 1).consumed, true);
+    assert.deepEqual(calls, ['placeReference', 'measure']);
+    assert.equal(viewer.selection.length, 0);
+  } finally {
+    router.dispose();
+    viewer.dispose();
+  }
+});
+
+test('copy claim cleanup leaves unclaimed keyboard copies to the page', () => {
+  const { viewer, renderer } = boxViewer();
+  const copy = () =>
+    renderer.send({
+      type: 'keydown',
+      key: 'c',
+      code: 'KeyC',
+      repeat: false,
+      shiftKey: false,
+      ctrlKey: true,
+      altKey: false,
+      metaKey: false,
+    }).consumed;
+  let count = 0;
+  try {
+    assert.equal(copy(), false);
+    const off = viewer.onAction('copySelection', () => {
+      count++;
+      return true;
+    });
+    assert.equal(copy(), true);
+    assert.equal(count, 1);
+    off();
+    assert.equal(copy(), false);
+    assert.equal(count, 1);
+  } finally {
+    viewer.dispose();
+  }
+});
+
+test('only handled legacy camera commands consume keyboard and wheel input', () => {
+  const { viewer, renderer } = boxViewer();
+  const key = (value: string, repeat = false) =>
+    renderer.send({
+      type: 'keydown',
+      key: value,
+      code: value,
+      repeat,
+      shiftKey: false,
+      ctrlKey: false,
+      altKey: false,
+      metaKey: false,
+    }).consumed;
+  const wheel = (ctrlKey: boolean) =>
+    renderer.send({
+      type: 'wheel',
+      x: 10,
+      y: 10,
+      deltaY: 20,
+      shiftKey: false,
+      ctrlKey,
+      altKey: false,
+      metaKey: false,
+    }).consumed;
+  try {
+    assert.equal(key('Home'), false);
+    assert.equal(key('f'), false);
+    assert.equal(key('ArrowUp'), true);
+    assert.equal(
+      renderer.send({
+        type: 'keydown',
+        key: 'ArrowUp',
+        code: 'ArrowUp',
+        repeat: false,
+        shiftKey: false,
+        ctrlKey: true,
+        altKey: true,
+        metaKey: true,
+      }).consumed,
+      true,
+      'default camera keys ignore non-Shift modifiers',
+    );
+    assert.equal(key('1'), true);
+    assert.equal(key('1', true), false);
+    assert.equal(wheel(false), true);
+    assert.equal(wheel(true), true);
+    viewer.set({ controls: false });
+    assert.equal(wheel(true), false);
+    assert.equal(key('ArrowUp'), false);
+  } finally {
+    viewer.dispose();
+  }
+});
+
+test('viewer routes keyboard and cube actions with distinct timing and repeat policy', () => {
+  const { viewer, renderer } = boxViewer();
+  try {
+    viewer.set({ motionSmoothing: 'full', navigationAnimation: 200 });
+    viewer.camera.setView('iso');
+    const key = (key: string, repeat: boolean) =>
+      renderer.send({
+        type: 'keydown',
+        key,
+        code: key,
+        repeat,
+        shiftKey: false,
+        ctrlKey: false,
+        altKey: false,
+        metaKey: false,
+      });
+    const start = performance.now();
+    assert.equal(key('1', false).consumed, true);
+    assert.equal(key('1', true).consumed, false);
+    renderer.tick(start + 250);
+    assert.ok(
+      renderer.camera?.direction.every((value, index) => Math.abs(value - [0, 1, 0][index]) < 1e-9),
+      'keyboard view finishes in 200 ms',
+    );
+    const actions = (viewer as unknown as { cubeActions: () => CubeActions }).cubeActions();
+    assert.ok(renderer.camera);
+    actions.move({ ...renderer.camera, direction: [1, 0, 0] }, 'view');
+    const moving = performance.now();
+    renderer.tick(moving + 250);
+    const halfway = renderer.camera?.direction.slice();
+    renderer.tick(moving + 600);
+    assert.notDeepEqual(
+      renderer.camera?.direction,
+      halfway,
+      'cube view continues beyond keyboard timing',
+    );
+  } finally {
+    viewer.dispose();
+  }
+});
+
+test('lost capture, blur and tool changes stop camera motion', () => {
+  for (const end of ['pointercancel', 'blur', 'tool'] as const) {
+    const { viewer, renderer } = boxViewer();
+    try {
+      viewer.set({ motionSmoothing: 'full' });
+      const pointer = (type: 'pointerdown' | 'pointermove' | 'pointercancel', x: number) => ({
+        type,
+        id: 1,
+        device: 'mouse' as const,
+        x,
+        y: 100,
+        button: 2,
+        buttons: type === 'pointercancel' ? 0 : 2,
+        shiftKey: false,
+        ctrlKey: false,
+        altKey: false,
+        metaKey: false,
+      });
+      const initial = renderer.camera?.direction.slice();
+      renderer.send(pointer('pointerdown', 100));
+      renderer.send(pointer('pointermove', 180));
+      renderer.tick(performance.now() + 80);
+      assert.notDeepEqual(renderer.camera?.direction, initial, 'the drag must move the camera');
+      if (end === 'blur') renderer.send({ type: 'blur' });
+      else if (end === 'tool') viewer.measureTool.on = true;
+      else renderer.send(pointer('pointercancel', 180));
+      const stopped = renderer.camera?.direction.slice();
+      renderer.tick(performance.now() + 1000);
+      assert.deepEqual(renderer.camera?.direction, stopped, `${end} must stop easing`);
+    } finally {
+      viewer.dispose();
+    }
+  }
+});
+
+test('removing the left box binding prevents a box even without a camera drag', () => {
+  const { viewer, renderer } = boxViewer();
+  try {
+    viewer.bindings.mouseButtons = { LEFT: null };
+    renderer.send({
+      type: 'pointerdown',
+      id: 1,
+      device: 'mouse',
+      x: 1,
+      y: 1,
+      button: 0,
+      buttons: 1,
+      shiftKey: false,
+      ctrlKey: false,
+      altKey: false,
+      metaKey: false,
+    });
+    renderer.send({
+      type: 'pointermove',
+      id: 1,
+      device: 'mouse',
+      x: 100,
+      y: 100,
+      button: -1,
+      buttons: 1,
+      shiftKey: false,
+      ctrlKey: false,
+      altKey: false,
+      metaKey: false,
+    });
+    renderer.send({
+      type: 'pointerup',
+      id: 1,
+      device: 'mouse',
+      x: 100,
+      y: 100,
+      button: 0,
+      buttons: 0,
+      shiftKey: false,
+      ctrlKey: false,
+      altKey: false,
+      metaKey: false,
+    });
+    assert.equal(renderer.of('setSelectionBox').length, 0);
+  } finally {
+    viewer.dispose();
+  }
+});
+
+test('removing a box binding cancels its active rectangle', () => {
+  const { viewer, renderer } = boxViewer();
+  try {
+    renderer.send({
+      type: 'pointerdown',
+      id: 1,
+      device: 'mouse',
+      x: 1,
+      y: 1,
+      button: 0,
+      buttons: 1,
+      shiftKey: false,
+      ctrlKey: false,
+      altKey: false,
+      metaKey: false,
+    });
+    renderer.send({
+      type: 'pointermove',
+      id: 1,
+      device: 'mouse',
+      x: 100,
+      y: 100,
+      button: -1,
+      buttons: 1,
+      shiftKey: false,
+      ctrlKey: false,
+      altKey: false,
+      metaKey: false,
+    });
+    assert.ok(renderer.of('setSelectionBox').some(([box]) => box !== null));
+    viewer.bindings.mouseButtons.LEFT = null;
+    assert.equal((viewer as any).boxDrag, null);
+    assert.equal(renderer.of('setSelectionBox').at(-1)?.[0], null);
+    renderer.send({
+      type: 'pointerup',
+      id: 1,
+      device: 'mouse',
+      x: 100,
+      y: 100,
+      button: 0,
+      buttons: 0,
+      shiftKey: false,
+      ctrlKey: false,
+      altKey: false,
+      metaKey: false,
+    });
+    assert.equal(viewer.selection.length, 0);
+  } finally {
+    viewer.dispose();
+  }
+});
+
+test('a custom left box binding overrides the default box drag', () => {
+  const { viewer, renderer } = boxViewer();
+  try {
+    viewer.bindings.set({
+      entries: {
+        'custom/box': {
+          id: 'custom/box',
+          device: 'mouse',
+          phase: 'drag',
+          buttons: 1,
+          context: 'selection',
+          priority: 100,
+          command: { action: 'selectBox' },
+        },
+      },
+    });
+    const before = [...viewer.camera.position];
+    renderer.send({
+      type: 'pointerdown',
+      id: 1,
+      device: 'mouse',
+      x: 1,
+      y: 1,
+      button: 0,
+      buttons: 1,
+      shiftKey: false,
+      ctrlKey: false,
+      altKey: false,
+      metaKey: false,
+    });
+    renderer.send({
+      type: 'pointermove',
+      id: 1,
+      device: 'mouse',
+      x: 100,
+      y: 100,
+      button: -1,
+      buttons: 1,
+      shiftKey: false,
+      ctrlKey: false,
+      altKey: false,
+      metaKey: false,
+    });
+    assert.ok(renderer.of('setSelectionBox').some(([box]) => box !== null));
+    assert.deepEqual([...viewer.camera.position], before);
+  } finally {
+    viewer.dispose();
+  }
+});
+
+test('removing Escape leaves selection and measurement to the page', async () => {
+  const { viewer, renderer } = boxViewer();
+  try {
+    await viewer.show(golf.Part.cuboid(10, 10, 2), 'block');
+    const camera = renderer.camera;
+    assert.ok(camera);
+    const face = renderer.facesInBox(camera, {
+      left: 1,
+      top: 1,
+      right: 399,
+      bottom: 299,
+    })[0];
+    assert.ok(face);
+    const instance = viewer.models[0].instance(face.instance);
+    assert.ok(instance);
+    viewer.select(instance.faces(face.id));
+    viewer.bindings.keys = { Escape: null };
+    const escapeInput = {
+      type: 'keydown' as const,
+      key: 'Escape',
+      code: 'Escape',
+      repeat: false,
+      shiftKey: false,
+      ctrlKey: false,
+      altKey: false,
+      metaKey: false,
+    };
+    assert.equal(renderer.send(escapeInput).consumed, false);
+    assert.equal(viewer.selection.length, 1);
+    renderer.setMeasureActive(true);
+    assert.equal(renderer.send(escapeInput).consumed, false);
+    assert.equal(renderer.isMeasureActive(), true);
+  } finally {
+    viewer.dispose();
+  }
+});
+
+test('Escape cancels a box before it clears the selected face', async () => {
+  const { viewer, renderer } = boxViewer();
+  try {
+    await viewer.show(golf.Part.cuboid(10, 10, 2), 'block');
+    viewer.camera.setView('top');
+    viewer.camera.fit();
+    const camera = renderer.camera;
+    assert.ok(camera);
+    const face = renderer.facesInBox(camera, {
+      left: 1,
+      top: 1,
+      right: 399,
+      bottom: 299,
+    })[0];
+    assert.ok(face);
+    const instance = viewer.models[0].instance(face.instance);
+    assert.ok(instance);
+    viewer.select(instance.faces(face.id));
+    const before = viewer.selection.length;
+    assert.ok(before);
+    renderer.send({
+      type: 'pointerdown',
+      id: 1,
+      device: 'mouse',
+      x: 1,
+      y: 1,
+      button: 0,
+      buttons: 1,
+      shiftKey: false,
+      ctrlKey: false,
+      altKey: false,
+      metaKey: false,
+    });
+    renderer.send({
+      type: 'pointermove',
+      id: 1,
+      device: 'mouse',
+      x: 399,
+      y: 299,
+      button: -1,
+      buttons: 1,
+      shiftKey: false,
+      ctrlKey: false,
+      altKey: false,
+      metaKey: false,
+    });
+    assert.equal(
+      renderer.send({ type: 'keydown', key: 'Escape', shiftKey: false, repeat: false }).consumed,
+      true,
+    );
+    assert.equal(viewer.selection.length, before);
+    renderer.send({ type: 'keydown', key: 'Escape', shiftKey: false, repeat: false });
+    assert.equal(viewer.selection.length, 0);
+  } finally {
+    viewer.dispose();
+  }
+});
+
+test('Escape is unclaimed when selected faces cannot be cleared', async () => {
+  const { viewer, renderer } = boxViewer();
+  try {
+    await viewer.show(golf.Part.cuboid(10, 10, 2), 'block');
+    const camera = renderer.camera;
+    assert.ok(camera);
+    const face = renderer.facesInBox(camera, {
+      left: 1,
+      top: 1,
+      right: 399,
+      bottom: 299,
+    })[0];
+    assert.ok(face);
+    const instance = viewer.models[0].instance(face.instance);
+    assert.ok(instance);
+    viewer.select(instance.faces(face.id));
+    viewer.set({ controls: false, selectOnClick: false });
+    assert.equal(
+      renderer.send({ type: 'keydown', key: 'Escape', shiftKey: false, repeat: false }).consumed,
+      false,
+    );
+    assert.equal(viewer.selection.length, 1);
+    viewer.set({ selectOnClick: true });
+    assert.equal(
+      renderer.send({ type: 'keydown', key: 'Escape', shiftKey: false, repeat: false }).consumed,
+      true,
+    );
+    assert.equal(viewer.selection.length, 0);
+  } finally {
+    viewer.dispose();
+  }
+});
+
+test('canvas pointer presses need a tool, selection or navigation owner', () => {
+  const { viewer, renderer } = boxViewer();
+  const press = (button: number, buttons: number) =>
+    renderer.send({
+      type: 'pointerdown',
+      id: 1,
+      device: 'mouse',
+      x: 20,
+      y: 30,
+      button,
+      buttons,
+      shiftKey: false,
+      ctrlKey: false,
+      altKey: false,
+      metaKey: false,
+    }).consumed;
+  try {
+    viewer.set({ controls: false, selectOnClick: false });
+    assert.equal(press(0, 1), false);
+    assert.equal(press(2, 2), false);
+    viewer.set({ controls: true });
+    assert.equal(press(2, 2), true);
+  } finally {
+    viewer.dispose();
+  }
+});
+
+test('fit keys consume only dispatched non-repeat commands', () => {
+  const { viewer, renderer } = boxViewer();
+  try {
+    for (const [key, shiftKey] of [
+      ['0', false],
+      ['H', true],
+      ['h', true],
+      ['1', false],
+      ['2', false],
+      ['3', false],
+      ['4', false],
+      ['5', false],
+      ['6', false],
+      ['i', false],
+      ['I', false],
+      [' ', false],
+    ] as const) {
+      assert.equal(renderer.send({ type: 'keydown', key, shiftKey, repeat: false }).consumed, true);
+      assert.equal(renderer.send({ type: 'keydown', key, shiftKey, repeat: true }).consumed, false);
+    }
+    assert.equal(
+      renderer.send({ type: 'keydown', key: 'h', shiftKey: false, repeat: false }).consumed,
+      false,
+    );
+  } finally {
+    viewer.dispose();
+  }
+});
 
 test('box previews visible faces in the current group and clears on exit', async () => {
   const { viewer, renderer } = boxViewer();
@@ -90,6 +697,7 @@ test('box previews visible faces in the current group and clears on exit', async
         x,
         y,
         button: 0,
+        buttons: type === 'pointerup' || type === 'pointercancel' ? 0 : 1,
         shiftKey,
         ctrlKey: false,
         altKey: false,
@@ -107,7 +715,7 @@ test('box previews visible faces in the current group and clears on exit', async
     pointer('pointermove', 399, 299);
     renderer.tick(0);
     assert.deepEqual(renderer.of('setBoxPreview').at(-1), [expected, groupHex('orange')]);
-    viewer.group = 'green';
+    viewer.selectionGroup = 'green';
     renderer.tick(1);
     assert.deepEqual(renderer.of('setBoxPreview').at(-1), [expected, groupHex('green')]);
     pointer('pointerup', 399, 299);
@@ -164,6 +772,7 @@ test('pointercancel and blur discard an active box and keep the selection', asyn
         x,
         y,
         button: 0,
+        buttons: type === 'pointercancel' ? 0 : 1,
         shiftKey: false,
         ctrlKey: false,
         altKey: false,
@@ -249,6 +858,7 @@ test('x-ray box previews and selects hidden faces without a visibility pass', as
       x: 1,
       y: 1,
       button: 0,
+      buttons: 1,
       shiftKey: false,
       ctrlKey: false,
       altKey: false,
@@ -261,6 +871,7 @@ test('x-ray box previews and selects hidden faces without a visibility pass', as
       x: 399,
       y: 299,
       button: 0,
+      buttons: 1,
       shiftKey: false,
       ctrlKey: false,
       altKey: false,
@@ -282,6 +893,7 @@ test('x-ray box previews and selects hidden faces without a visibility pass', as
       x: 399,
       y: 299,
       button: 0,
+      buttons: 0,
       shiftKey: false,
       ctrlKey: false,
       altKey: false,
@@ -326,6 +938,7 @@ test('contained and inclusive boxes combine with x-ray', async () => {
         x: type === 'pointerdown' ? 160 : 240,
         y: type === 'pointerdown' ? 110 : 190,
         button: 0,
+        buttons: type === 'pointerup' ? 0 : 1,
         shiftKey: false,
         ctrlKey: false,
         altKey: false,
@@ -354,7 +967,82 @@ test('contained and inclusive boxes combine with x-ray', async () => {
   }
 });
 
-test('Ctrl, Meta and Alt invert the toggles during a box drag and at release', async () => {
+test('remapped box holds replace the old Alt and Ctrl keys during a real box', () => {
+  const { viewer, renderer } = boxViewer();
+  const pointer = (type: 'pointerdown' | 'pointermove' | 'pointerup') =>
+    renderer.send({
+      type,
+      id: 97,
+      device: 'mouse',
+      x: type === 'pointerdown' ? 10 : 90,
+      y: 10,
+      button: 0,
+      buttons: type === 'pointerup' ? 0 : 1,
+      shiftKey: false,
+      ctrlKey: false,
+      altKey: false,
+      metaKey: false,
+    });
+  let shift = false;
+  let meta = false;
+  const key = (name: string, on: boolean) => {
+    if (name === 'Shift') shift = on;
+    if (name === 'Meta') meta = on;
+    return renderer.send({
+      type: on ? ('keydown' as const) : ('keyup' as const),
+      key: name,
+      code: name,
+      repeat: false,
+      shiftKey: shift,
+      metaKey: meta,
+    });
+  };
+  try {
+    viewer.bindings.set({
+      keys: {
+        Alt: null,
+        Control: null,
+        Shift: [
+          {
+            phase: 'key',
+            context: 'boxSelection',
+            modifiers: { shift: true, meta: 'ignore' },
+            command: { action: 'setMode', mode: 'xraySelect', activation: 'hold' },
+          },
+        ],
+        Meta: [
+          {
+            phase: 'key',
+            context: 'boxSelection',
+            modifiers: { meta: true, shift: 'ignore' },
+            command: { action: 'setMode', mode: 'inclusiveSelect', activation: 'hold' },
+          },
+        ],
+      },
+    });
+    pointer('pointerdown');
+    pointer('pointermove');
+    const modes = () => (viewer as any).modes.boxModes();
+    assert.deepEqual(modes(), { xray: false, inclusive: false });
+    key('Alt', true);
+    key('Control', true);
+    assert.deepEqual(modes(), { xray: false, inclusive: false }, 'old holds no longer apply');
+    key('Alt', false);
+    key('Control', false);
+    key('Shift', true);
+    assert.deepEqual(modes(), { xray: true, inclusive: false });
+    key('Meta', true);
+    assert.deepEqual(modes(), { xray: true, inclusive: true });
+    key('Shift', false);
+    assert.deepEqual(modes(), { xray: false, inclusive: true });
+    pointer('pointerup');
+    assert.deepEqual(modes(), { xray: false, inclusive: false }, 'holds end with the box');
+  } finally {
+    viewer.dispose();
+  }
+});
+
+test('Ctrl and Alt invert box toggles; Meta only does so on macOS', async () => {
   const { viewer, renderer } = boxViewer();
   try {
     await viewer.show(golf.Part.cuboid(20, 20, 2), 'far');
@@ -381,6 +1069,7 @@ test('Ctrl, Meta and Alt invert the toggles during a box drag and at release', a
         x: type === 'pointerdown' ? 160 : 240,
         y: type === 'pointerdown' ? 110 : 190,
         button: 0,
+        buttons: type === 'pointerup' ? 0 : 1,
         shiftKey: false,
         ctrlKey,
         altKey,
@@ -407,8 +1096,22 @@ test('Ctrl, Meta and Alt invert the toggles during a box drag and at release', a
     assert.deepEqual(preview(), []);
     key('keydown', 'Meta');
     renderer.tick(5);
-    assert.deepEqual(preview(), visible, 'Meta is the Ctrl alternative');
+    assert.deepEqual(preview(), [], 'Meta alone is not a box hold off macOS');
     key('keyup', 'Meta');
+    const platform = Object.getOwnPropertyDescriptor(globalThis.navigator, 'platform');
+    try {
+      Object.defineProperty(globalThis.navigator, 'platform', {
+        configurable: true,
+        value: 'MacIntel',
+      });
+      key('keydown', 'Meta');
+      renderer.tick(6);
+      assert.deepEqual(preview(), visible, 'macOS Meta acts as Ctrl');
+      key('keyup', 'Meta');
+    } finally {
+      if (platform) Object.defineProperty(globalThis.navigator, 'platform', platform);
+      else Reflect.deleteProperty(globalThis.navigator, 'platform');
+    }
     viewer.set({ inclusiveSelect: true, xraySelect: true });
     renderer.tick(6);
     assert.deepEqual(preview(), touching);
@@ -584,9 +1287,25 @@ function element() {
 }
 function setup() {
   const handlers = new Map<string, Set<() => void>>();
-  const model = { name: 'version-7', children: [] as any[] };
+  const model = { name: 'version-7', tokenValue: {}, children: [] as any[] };
   const hints: any[] = [];
+  const claims = new Set<() => boolean>();
   const viewer = {
+    get copyClaimCount() {
+      return claims.size;
+    },
+    onAction(_name: string, handler: () => boolean) {
+      claims.add(handler);
+      return () => {
+        claims.delete(handler);
+      };
+    },
+    dispatchCopy(event: any) {
+      if (event.key !== 'c' || !event.ctrlKey || event.altKey || event.metaKey || event.repeat)
+        return false;
+      for (const claim of claims) if (claim()) return true;
+      return false;
+    },
     addHint(options: any) {
       const hint = {
         ...options,
@@ -601,13 +1320,24 @@ function setup() {
       return hint;
     },
     selection: [] as any[],
-    groups: [] as { colour: string; selection: any[] }[],
-    references: {
-      list: (() => [] as any[]) as () => any[],
-      onChange:
-        (_fn: () => void): (() => void) =>
-        () => {},
-    } as any,
+    selectionGroups: [] as { colour: string; selection: any[] }[],
+    models: [model] as any[],
+    _references: [] as any[],
+    get references() {
+      return this._references;
+    },
+    set references(items: any[]) {
+      this._references = items.map((item) =>
+        item.model
+          ? item
+          : {
+              ...item,
+              model: item.options.model
+                ? this.models.find((owner) => owner.name === item.options.model)
+                : model,
+            },
+      );
+    },
     on(name: string, fn: () => void) {
       if (!handlers.has(name)) handlers.set(name, new Set());
       need(handlers.get(name)).add(fn);
@@ -615,7 +1345,7 @@ function setup() {
     },
     select(...picks: any[]) {
       this.selection = picks;
-      this.groups = [{ colour: 'orange', selection: picks }];
+      this.selectionGroups = [{ colour: 'orange', selection: picks }];
       for (const fn of handlers.get('selectionchange') ?? []) fn();
     },
     emit(name: string, event?: any) {
@@ -715,21 +1445,195 @@ async function scope(fn: (s: ReturnType<typeof setup>) => Promise<void>) {
   }
 }
 
+test('a live reference handle records and copies plain format 2', async () => {
+  const { viewer } = boxViewer();
+  try {
+    const model = await viewer.show(golf.Part.cuboid(10, 10, 10), 'plate');
+    const instance = model.find('plate') as Instance;
+    const face = instance.faceIds[0];
+    const handle = viewer.addReference({
+      kind: 'point',
+      model,
+      group: 'green',
+      at: [1, 2, 3],
+      on: { path: instance.path, id: face },
+    });
+    const value = record(
+      viewer,
+      { host: 'artifact', state: { generation: 'g7' } },
+      { model, version: 7 },
+    );
+    assert.ok(value);
+    assert.deepEqual(value.groups[0].references, [
+      {
+        kind: 'point',
+        name: handle.name,
+        at: [1, 2, 3],
+        on: { part: 'plate', id: face, instance: instance.path },
+      },
+    ]);
+    assert.equal(value.groups[0].colour, 'green');
+    assert.equal(readSelection(value).format, 2);
+    assert.match(copyLine(value), /green: point \(1,2,3\)/);
+  } finally {
+    viewer.dispose();
+  }
+});
+
+test('reference handles use current owners, faces and plain format-2 vectors', () => {
+  const s = setup();
+  const owner = { ...s.model, tokenValue: {} };
+  const other = { name: owner.name, tokenValue: {} };
+  const part = {
+    ...s.instance('plate', 'plate', owner),
+    path: '/plate',
+    faceIds: ['Face(12v4)'],
+    visible: true,
+  };
+  (owner as any).traverse = (fn: (item: any) => void) => fn(part);
+  (s.viewer as any).models = [owner];
+  (s.presenter as any).identify = (model: any) =>
+    model.tokenValue === owner.tokenValue
+      ? { artifact: 'plate', fingerprint: 'current' }
+      : undefined;
+  (s.presenter as any).current = () => 'current';
+  const point = {
+    options: {
+      kind: 'point',
+      group: 'orange',
+      model: owner.name,
+      name: 'point',
+      at: Object.assign([1, 2, 3], { onChange() {} }),
+      on: { path: '/plate', id: 'Face(12v4)' },
+    },
+    model: owner,
+  };
+  s.viewer.references = [
+    point,
+    { ...point, model: other },
+    { ...point, options: { ...point.options, on: { instance: '/plate', id: 'Face(12v4)' } } },
+  ];
+  const value = record(s.viewer, s.feed, s.presenter);
+  assert.equal(value?.unsupported, 2);
+  assert.deepEqual(value?.groups[0].references, [
+    {
+      artifact: 'plate',
+      fingerprint: 'current',
+      occurrence: '/plate',
+      kind: 'point',
+      name: 'point',
+      at: [1, 2, 3],
+      on: { part: 'plate', id: 'Face(12v4)', instance: '/plate' },
+    },
+  ]);
+  assert.equal(readSelection(value).format, 2);
+  assert.match(copyLine(value), /orange: point \(1,2,3\)/);
+  part.visible = false;
+  assert.equal(record(s.viewer, s.feed, s.presenter)?.unsupported, 3);
+  part.visible = true;
+  part.faceIds = ['Face(1v1)'];
+  assert.equal(record(s.viewer, s.feed, s.presenter)?.unsupported, 3);
+});
+
+test('a line is omitted when an attached endpoint is hidden', () => {
+  const s = setup();
+  const part = { ...s.instance('plate'), path: '/plate', faceIds: ['Face(1v1)'], visible: false };
+  (s.model as any).traverse = (fn: (item: any) => void) => fn(part);
+  s.viewer.references = [
+    {
+      options: {
+        kind: 'point',
+        name: 'start',
+        model: s.model.name,
+        group: 'orange',
+        at: [1, 2, 3],
+        on: { path: '/plate', id: 'Face(1v1)' },
+      },
+    },
+    {
+      options: { kind: 'point', name: 'end', model: s.model.name, group: 'orange', at: [4, 5, 6] },
+    },
+    {
+      options: {
+        kind: 'line',
+        name: 'between',
+        model: s.model.name,
+        group: 'orange',
+        from: 'start',
+        to: 'end',
+      },
+    },
+  ];
+  const value = record(s.viewer, s.feed, s.presenter);
+  assert.equal(value?.unsupported, 2);
+  assert.deepEqual(
+    value?.groups[0].references.map((ref: any) => ref.name),
+    ['end'],
+  );
+});
+
+test('visibility changes publish and disposal stops the subscription', async () =>
+  scope(async (s) => {
+    const { presence } = artifact();
+    const owner = { ...s.model, tokenValue: {} };
+    (s.viewer as any).models = [owner];
+    (s.presenter as any).identify = (model: any) =>
+      model.tokenValue === owner.tokenValue
+        ? { artifact: 'plate', fingerprint: 'current' }
+        : undefined;
+    s.viewer.references = [
+      {
+        model: owner,
+        options: {
+          kind: 'point',
+          group: 'orange',
+          name: 'point',
+          model: owner.name,
+          at: [1, 2, 3],
+        },
+      },
+    ];
+    const ui = shareSelection(s);
+    s.viewer.emit('referencechange');
+    await until(
+      () => presence.at(-1)?.golf_selection?.groups?.[0]?.references?.length === 1,
+      'reference publication',
+    );
+    (owner as any).hidden = true;
+    s.viewer.emit('modelvisibilitychange', { model: owner, revision: 1 });
+    await until(
+      () => presence.at(-1)?.golf_selection?.unsupported === 1,
+      'hidden reference removal',
+    );
+    assert.equal(presence.at(-1).golf_selection.groups.length, 0);
+    (owner as any).hidden = false;
+    s.viewer.emit('modelvisibilitychange', { model: owner, revision: 2 });
+    await until(
+      () => presence.at(-1)?.golf_selection?.groups?.[0]?.references?.length === 1,
+      'visible reference publication',
+    );
+    ui.dispose();
+    const before = presence.length;
+    (owner as any).hidden = true;
+    s.viewer.emit('modelvisibilitychange', { model: owner, revision: 3 });
+    await wait();
+    assert.equal(presence.length, before);
+  }));
+
 test('record groups faces and references by colour; references carry model-space coordinates', () => {
   const s = setup();
   const part = s.instance('plate');
-  s.viewer.groups = [
+  s.viewer.selectionGroups = [
     { colour: 'orange', selection: [{ instance: part, ids: ['Face(12v4)'] }] },
     { colour: 'blue', selection: [] },
   ];
-  s.viewer.references.list = () => [
+  s.viewer.references = [
     {
       kind: 'point',
       colour: 'orange',
       name: 'orange point 1',
       at: [1, 2, 3],
       model: 'version-7',
-      on: { id: 'Face(12v4)' },
       snap: 'edge',
     },
     {
@@ -740,7 +1644,7 @@ test('record groups faces and references by colour; references carry model-space
       origin: [0, 0, 12],
       normal: [0, 0, 1],
     },
-  ];
+  ].map((options) => ({ options: { ...options, group: options.colour } }));
   const value = record(s.viewer, s.feed, s.presenter, ARTIFACT_LIMITS);
   assert.equal(value?.format, 2);
   assert.deepEqual(
@@ -752,7 +1656,6 @@ test('record groups faces and references by colour; references carry model-space
     name: 'orange point 1',
     at: [1, 2, 3],
     snap: 'edge',
-    on: { part: 'version-7', id: 'Face(12v4)' },
   });
   assert.deepEqual(value?.groups[1].references[0].origin, [0, 0, 12]);
 });
@@ -761,18 +1664,19 @@ test('references use the displayed model identity, or the placed-on model identi
   const s = setup();
   const plate = s.instance('plate');
   (plate as any).path = '/plate';
+  (plate as any).faceIds = ['Face(12v4)'];
   (s.viewer as any).models = [s.model];
   s.model.children = [plate];
   (s.model as any).traverse = (fn: (item: any) => void) => fn(plate);
   (s.presenter as any).identify = (model: any) => ({ artifact: model.name, fingerprint: 'built' });
-  s.viewer.references.list = () => [
+  s.viewer.references = [
     {
       kind: 'point',
       colour: 'orange',
       name: 'orange point 1',
       at: [1, 2, 3],
       model: 'version-7',
-      on: { instance: '/plate', id: 'Face(12v4)' },
+      on: { path: '/plate', id: 'Face(12v4)' },
     },
     {
       kind: 'plane',
@@ -782,7 +1686,7 @@ test('references use the displayed model identity, or the placed-on model identi
       origin: [0, 0, 12],
       normal: [0, 0, 1],
     },
-  ];
+  ].map((options) => ({ options: { ...options, group: options.colour } }));
   const value = record(s.viewer, s.feed, s.presenter, ARTIFACT_LIMITS);
   assert.deepEqual(value?.groups[0].references[0], {
     artifact: 'version-7',
@@ -805,10 +1709,10 @@ test('references use the displayed model identity, or the placed-on model identi
 
 test('a plane on the second model does not acquire the first model identity', () => {
   const s = setup();
-  const second = { name: 'second' };
+  const second = { name: 'second', tokenValue: {} };
   (s.viewer as any).models = [s.model, second];
   (s.presenter as any).identify = (model: any) => ({ artifact: model.name, fingerprint: 'built' });
-  s.viewer.references.list = () => [
+  s.viewer.references = [
     {
       kind: 'plane',
       colour: 'blue',
@@ -817,7 +1721,7 @@ test('a plane on the second model does not acquire the first model identity', ()
       origin: [1, 2, 3],
       normal: [0, 0, 1],
     },
-  ];
+  ].map((options) => ({ options: { ...options, group: options.colour } }));
   assert.deepEqual(record(s.viewer, s.feed, s.presenter)?.groups[0].references[0], {
     artifact: 'second',
     fingerprint: 'built',
@@ -830,7 +1734,7 @@ test('a plane on the second model does not acquire the first model identity', ()
 
 test('artifact record keeps 64 entries and 3072 bytes; live record caps at 4096 entries', () => {
   const s = setup();
-  s.viewer.groups = [
+  s.viewer.selectionGroups = [
     {
       colour: 'orange',
       selection: [
@@ -855,13 +1759,13 @@ test('format 1 is refused; copyLine writes a line per group', () => {
     /golf selection format 1 is no longer read; reload the page/,
   );
   const s = setup();
-  s.viewer.groups = [
+  s.viewer.selectionGroups = [
     { colour: 'orange', selection: [{ instance: s.instance('plate'), ids: ['Face(1v1)'] }] },
     { colour: 'green', selection: [] },
   ];
-  s.viewer.references.list = () => [
+  s.viewer.references = [
     { kind: 'point', colour: 'green', name: 'green point 1', at: [1, 2, 3] },
-  ];
+  ].map((options) => ({ options: { ...options, group: options.colour } }));
   const selection = record(s.viewer, s.feed, s.presenter);
   assert.ok(selection);
   const line = copyLine(selection);
@@ -880,10 +1784,7 @@ test('a changed artifact fingerprint drops old faces but keeps references', asyn
     (s.presenter as any).current = () => fingerprint;
     let fingerprint = 'stand-before';
     let notify = () => {};
-    s.viewer.references.onChange = (fn: () => void) => {
-      notify = fn;
-      return () => {};
-    };
+    notify = () => s.viewer.emit('referencechange');
     const ui = shareSelection(s);
     s.viewer.select({ instance: part, ids: ['Face(1v1)'] });
     await wait();
@@ -892,9 +1793,9 @@ test('a changed artifact fingerprint drops old faces but keeps references', asyn
     s.viewer.emit('change');
     await wait();
     assert.deepEqual(presence.at(-1), { golf_selection: null });
-    s.viewer.references.list = () => [
-      { kind: 'point', colour: 'orange', name: 'point 1', at: [1, 2, 3] },
-    ];
+    s.viewer.references = [{ kind: 'point', colour: 'orange', name: 'point 1', at: [1, 2, 3] }].map(
+      (options) => ({ options: { ...options, group: options.colour } }),
+    );
     notify();
     await wait();
     assert.deepEqual(presence.at(-1).golf_selection.groups[0].faces, []);
@@ -915,11 +1816,11 @@ test('a colour change cannot restore a face invalidated by its fingerprint', asy
     await wait();
     fingerprint = 'after';
     s.viewer.emit('change');
-    s.viewer.groups = [{ colour: 'orange', selection: s.viewer.selection }];
+    s.viewer.selectionGroups = [{ colour: 'orange', selection: s.viewer.selection }];
     s.viewer.emit('selectionchange');
     await wait();
     assert.deepEqual(presence.at(-1), { golf_selection: null });
-    (s.viewer as any).group = 'orange';
+    (s.viewer as any).selectionGroup = 'orange';
     (s.viewer as any).models = [s.model];
     (s.model as any).traverse = (fn: (item: any) => void) => fn(part);
     s.viewer.emit('pick', { hits: [{ id: 'Face(1v1)', model: 'version-7', instance: '/plate' }] });
@@ -972,14 +1873,11 @@ test('a fresh Viewer click shares a face after the stale selection was cleared',
 test('a generation change waits for model presentation before sharing references', async () =>
   scope(async (s) => {
     const { presence } = artifact();
-    s.viewer.references.list = () => [
-      { kind: 'point', colour: 'blue', name: 'point', at: [1, 2, 3] },
-    ];
+    s.viewer.references = [{ kind: 'point', colour: 'blue', name: 'point', at: [1, 2, 3] }].map(
+      (options) => ({ options: { ...options, group: options.colour } }),
+    );
     let notify = () => {};
-    s.viewer.references.onChange = (fn: () => void) => {
-      notify = fn;
-      return () => {};
-    };
+    notify = () => s.viewer.emit('referencechange');
     const ui = shareSelection(s);
     notify();
     await wait();
@@ -997,7 +1895,7 @@ test('a generation change waits for model presentation before sharing references
 
 test('all omitted entries still report their count', () => {
   const s = setup();
-  s.viewer.groups = [
+  s.viewer.selectionGroups = [
     { colour: 'orange', selection: [{ instance: s.instance('plate'), ids: ['Face(1v1)'] }] },
   ];
   const value = record(s.viewer, s.feed, s.presenter, { entries: 0, bytes: 3072 });
@@ -1008,7 +1906,7 @@ test('all omitted entries still report their count', () => {
 test('a reference keeps coordinates without guessing the model identity', () => {
   const s = setup();
   (s.presenter as any).identify = (model: any) => ({ artifact: model.name, fingerprint: 'built' });
-  s.viewer.groups = [
+  s.viewer.selectionGroups = [
     {
       colour: 'orange',
       selection: [
@@ -1016,7 +1914,7 @@ test('a reference keeps coordinates without guessing the model identity', () => 
       ],
     },
   ];
-  s.viewer.references.list = () => [
+  s.viewer.references = [
     {
       kind: 'plane',
       colour: 'blue',
@@ -1025,43 +1923,34 @@ test('a reference keeps coordinates without guessing the model identity', () => 
       origin: [1, 2, 3],
       normal: [0, 0, 1],
     },
-  ];
-  assert.deepEqual(record(s.viewer, s.feed, s.presenter)?.groups[0].references[0], {
-    kind: 'plane',
-    name: 'plane',
-    origin: [1, 2, 3],
-    normal: [0, 0, 1],
-  });
+  ].map((options) => ({ options: { ...options, group: options.colour } }));
+  assert.equal(record(s.viewer, s.feed, s.presenter)?.unsupported, 2);
 });
 
-test('a reference drops on when its occurrence disappears but its model remains', () => {
+test('a reference with a missing occurrence is omitted', () => {
   const s = setup();
   (s.viewer as any).models = [s.model];
   (s.presenter as any).identify = (model: any) => ({ artifact: model.name, fingerprint: 'built' });
-  s.viewer.references.list = () => [
+  s.viewer.references = [
     {
       kind: 'point',
       colour: 'orange',
       name: 'point',
       model: 'version-7',
       at: [1, 2, 3],
-      on: { instance: '/vanished', id: 'Face(12v4)' },
+      on: { path: '/vanished', id: 'Face(12v4)' },
     },
-  ];
-  assert.deepEqual(record(s.viewer, s.feed, s.presenter)?.groups[0].references[0], {
-    artifact: 'version-7',
-    fingerprint: 'built',
-    kind: 'point',
-    name: 'point',
-    at: [1, 2, 3],
-  });
+  ].map((options) => ({ options: { ...options, group: options.colour } }));
+  const value = record(s.viewer, s.feed, s.presenter);
+  assert.equal(value?.unsupported, 1);
+  assert.equal(value?.groups.length, 0);
 });
 
 test('a record with only references is written; copy shows on the artifact host too', async () =>
   scope(async (s) => {
     const { presence } = artifact();
     (s.feed as any).host = 'artifact';
-    s.viewer.references.list = () => [
+    s.viewer.references = [
       {
         kind: 'axis',
         colour: 'blue',
@@ -1069,12 +1958,9 @@ test('a record with only references is written; copy shows on the artifact host 
         anchor: [0, 0, 5],
         direction: [0, 0, 1],
       },
-    ];
+    ].map((options) => ({ options: { ...options, group: options.colour } }));
     let notify = () => {};
-    s.viewer.references.onChange = (fn: () => void) => {
-      notify = fn;
-      return () => {};
-    };
+    notify = () => s.viewer.emit('referencechange');
     const ui = shareSelection(s);
     notify();
     await wait();
@@ -1084,18 +1970,15 @@ test('a record with only references is written; copy shows on the artifact host 
     ui.dispose();
   }));
 
-test('a new model version keeps references and drops missing faces', async () =>
+test('a new model version omits references from the old owner', async () =>
   scope(async (s) => {
     const { presence } = artifact();
     const part = s.instance('plate');
     let notify = () => {};
-    s.viewer.references.list = () => [
+    s.viewer.references = [
       { kind: 'point', colour: 'orange', name: 'orange point 1', at: [1, 2, 3] },
-    ];
-    s.viewer.references.onChange = (fn: () => void) => {
-      notify = fn;
-      return () => {};
-    };
+    ].map((options) => ({ options: { ...options, group: options.colour } }));
+    notify = () => s.viewer.emit('referencechange');
     const ui = shareSelection(s);
     s.viewer.select({ instance: part, ids: ['Face(1v1)'] });
     notify();
@@ -1104,8 +1987,8 @@ test('a new model version keeps references and drops missing faces', async () =>
     s.feed.state.generation = 'g8';
     s.feed.notify();
     await wait();
-    assert.deepEqual(presence.at(-1).golf_selection.groups[0].faces, []);
-    assert.equal(presence.at(-1).golf_selection.groups[0].references.length, 1);
+    assert.equal(presence.at(-1).golf_selection.groups.length, 0);
+    assert.equal(presence.at(-1).golf_selection.unsupported, 2);
     assert.equal(presence.at(-1).golf_selection.version, 8);
     assert.equal(presence.at(-1).golf_selection.generation, 'g8');
     ui.dispose();
@@ -1449,6 +2332,7 @@ test('a second share of one viewer reuses the first and shows it in the new elem
       assert.equal(sets().length, 1, 'the share without elements writes the record');
       const second = shareSelection(s);
       assert.equal(second, first, 'the same share comes back');
+      assert.equal(s.viewer.copyClaimCount, 1, 'one claim for both calls');
       await wait();
       assert.match(s.status.textContent, /1 face on bracket/);
       assert.equal(s.hints.length, 1);
@@ -1457,11 +2341,13 @@ test('a second share of one viewer reuses the first and shows it in the new elem
       await until(() => sets().length === 2, 'second DB write');
       assert.equal(sets().length, 2, 'one writer: one write for each change');
       first.dispose();
+      assert.equal(s.viewer.copyClaimCount, 0, 'disposal releases the claim');
       await wait(20);
       assert.deepEqual(writes.at(-1), ['delete']);
       // Once disposed, a new share starts.
       third = shareSelection(s);
       assert.notEqual(third, first);
+      assert.equal(s.viewer.copyClaimCount, 1, 'restart adds one claim');
     } finally {
       first.dispose();
       third?.dispose();
@@ -1661,6 +2547,97 @@ test('owner db clears after early close even when room or send availability stal
   }
 });
 
+test('external focus sends copy to one live viewer and keeps native keys', async () => {
+  const oldDoc = (globalThis as any).document;
+  const oldWindow = (globalThis as any).window;
+  const oldNavigator = (globalThis as any).navigator;
+  const listeners = new Map<string, (event: any) => void>();
+  const copies: string[] = [];
+  const first = setup();
+  const second = setup();
+  const controls = [{}, {}];
+  const holders = controls.map((control) => ({
+    contains: (target: unknown) => target === control,
+  }));
+  (first.viewer as any).element = holders[0];
+  (second.viewer as any).element = holders[1];
+  (globalThis as any).document = {
+    activeElement: null,
+    addEventListener(name: string, listener: (event: any) => void) {
+      listeners.set(name, listener);
+    },
+    removeEventListener(name: string) {
+      listeners.delete(name);
+    },
+  };
+  (globalThis as any).window = { getSelection: () => ({ isCollapsed: true }) };
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: {
+      clipboard: {
+        async writeText(line: string) {
+          copies.push(line);
+        },
+      },
+    },
+  });
+  const send = (target: any, extra: Record<string, unknown> = {}) => {
+    let prevented = false;
+    listeners.get('focusin')?.({ target });
+    listeners.get('keydown')?.({
+      key: 'c',
+      ctrlKey: true,
+      target,
+      repeat: false,
+      preventDefault() {
+        prevented = true;
+      },
+      ...extra,
+    });
+    return prevented;
+  };
+  let one: { dispose(): void } | undefined;
+  let two: { dispose(): void } | undefined;
+  try {
+    one = shareSelection(first);
+    two = shareSelection(second);
+    assert.equal(send(controls[0]), false, 'an empty share does not claim copy');
+    first.viewer.select({ instance: first.instance('first'), ids: ['Face(1v1)'] });
+    second.viewer.select({ instance: second.instance('second'), ids: ['Face(2v1)'] });
+    assert.equal(send(controls[0]), true);
+    assert.equal(send(controls[1]), true);
+    await wait();
+    assert.equal(copies.length, 2);
+    assert.match(copies[0], /first Face\(1v1\)/);
+    assert.match(copies[1], /second Face\(2v1\)/);
+    for (const tag of ['input', 'textarea', 'select', '[contenteditable]']) {
+      assert.equal(send({ closest: () => ({ tagName: tag }) }), false, `${tag} keeps copy`);
+    }
+    (globalThis as any).window.getSelection = () => ({ isCollapsed: false });
+    assert.equal(send(controls[0]), false, 'selected page text keeps copy');
+    (globalThis as any).window.getSelection = () => ({ isCollapsed: true });
+    assert.equal(send(controls[0], { repeat: true }), false, 'copy does not repeat');
+    assert.equal(copies.length, 2);
+    one.dispose();
+    one = undefined;
+    assert.equal(send(controls[0]), true, 'the remaining active share owns external copy');
+    await wait();
+    assert.equal(copies.length, 3);
+    assert.match(copies[2], /second Face\(2v1\)/);
+    two.dispose();
+    two = undefined;
+    assert.equal(listeners.has('keydown'), false, 'the final share removes the document listener');
+  } finally {
+    one?.dispose();
+    two?.dispose();
+    for (const share of activeShares) share.dispose();
+    activeShares.clear();
+    (globalThis as any).document = oldDoc;
+    (globalThis as any).window = oldWindow;
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: oldNavigator });
+  }
+});
+
 test('off-artifact copies readable lines and the full record, never posts to a server', async () =>
   scope(async (s) => {
     const old = (globalThis as any).navigator;
@@ -1669,11 +2646,11 @@ test('off-artifact copies readable lines and the full record, never posts to a s
     let onKey: (event: any) => void = () => {};
     (globalThis as any).document = {
       activeElement: null,
-      addEventListener(_type: string, fn: (event: any) => void) {
-        onKey = fn;
+      addEventListener(type: string, fn: (event: any) => void) {
+        if (type === 'keydown') onKey = fn;
       },
-      removeEventListener() {
-        onKey = () => {};
+      removeEventListener(type: string) {
+        if (type === 'keydown') onKey = () => {};
       },
     };
     (globalThis as any).window = { getSelection: () => ({ isCollapsed: true }) };
@@ -1760,8 +2737,8 @@ test('beside a conversation, the copy key stages the selection as one chat attac
     let onKey: (event: any) => void = () => {};
     (globalThis as any).document = {
       activeElement: null,
-      addEventListener(_type: string, fn: (event: any) => void) {
-        onKey = fn;
+      addEventListener(type: string, fn: (event: any) => void) {
+        if (type === 'keydown') onKey = fn;
       },
       removeEventListener() {},
     };

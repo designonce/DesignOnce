@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 import type { CubeActions, Hit } from '../api/port.ts';
-import { type Camera, cameraState } from '../core/camera.ts';
+import type { Camera } from '../core/camera.ts';
 import type { Shape } from '../core/shapes.ts';
 import type { InspectReport } from '../kernel/inspect.ts';
 import { CUBE_HOME_ICON, cubeRollArrow } from './cube-icons.ts';
@@ -38,10 +38,10 @@ export class OverlayControls {
   private readonly abort = new AbortController();
   private readonly picks: MeasuredFace[] = [];
   private actions?: CubeActions;
-  private camera?: Camera;
   private inspector?: Inspector;
   private active = false;
   onActiveChange?: (active: boolean) => void;
+  onMeasureRequest?: (on: boolean) => void;
   get measuring(): boolean {
     return this.active;
   }
@@ -59,7 +59,7 @@ export class OverlayControls {
 
   constructor(
     holder: HTMLElement,
-    canvas: HTMLCanvasElement,
+    _canvas: HTMLCanvasElement,
     pick: (x: number, y: number) => Hit | undefined,
     draw: (shapes: Shape[] | null, picks: readonly MeasuredFace[]) => void,
     requestTheme: (theme: Theme) => void,
@@ -107,22 +107,7 @@ export class OverlayControls {
       button.addEventListener(
         'click',
         () => {
-          if (!this.camera) return;
-          const state = cameraState(this.camera);
-          const d = state.direction,
-            u = state.up,
-            angle = ((clockwise ? 1 : -1) * Math.PI) / 4;
-          const cross = [
-            d[1] * u[2] - d[2] * u[1],
-            d[2] * u[0] - d[0] * u[2],
-            d[0] * u[1] - d[1] * u[0],
-          ];
-          const dot = d.reduce((sum, x, i) => sum + x * u[i], 0);
-          const up = u.map(
-            (x, i) =>
-              x * Math.cos(angle) + cross[i] * Math.sin(angle) + d[i] * dot * (1 - Math.cos(angle)),
-          ) as [number, number, number];
-          this.actions?.move({ ...state, up }, 'roll');
+          this.actions?.roll(clockwise ? 45 : -45);
         },
         { signal: this.abort.signal },
       );
@@ -142,7 +127,7 @@ export class OverlayControls {
     this.measure.title = 'Inspect one or two surfaces';
     this.measure.innerHTML =
       '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M3 15 15 3l6 6L9 21Z M7 11l3 3 M10 8l2 2 M13 5l3 3 M4 14l2 2"/></svg>';
-    this.measure.addEventListener('click', () => this.enable(!this.active), {
+    this.measure.addEventListener('click', () => this.onMeasureRequest?.(!this.active), {
       signal: this.abort.signal,
     });
     this.reference.type = 'button';
@@ -215,7 +200,9 @@ export class OverlayControls {
     close.className = 'golf-ui-button golf-inspection-icon';
     close.textContent = '×';
     close.setAttribute('aria-label', 'Close surface inspection');
-    close.addEventListener('click', () => this.enable(false), { signal: this.abort.signal });
+    close.addEventListener('click', () => this.onMeasureRequest?.(false), {
+      signal: this.abort.signal,
+    });
     header.append(title, reset, close);
     this.content.className = 'golf-inspection-content';
     this.panel.append(header, this.content);
@@ -237,47 +224,21 @@ export class OverlayControls {
         signal: this.abort.signal,
       });
     }
-    let down: { id: number; x: number; y: number } | undefined;
-    canvas.addEventListener(
-      'pointerdown',
-      (event) => {
-        down =
-          this.active && event.button === 0 && !event.shiftKey && !event.ctrlKey && !event.metaKey
-            ? { id: event.pointerId, x: event.clientX, y: event.clientY }
-            : undefined;
-      },
-      { capture: true, signal: this.abort.signal },
-    );
-    canvas.addEventListener(
-      'pointerup',
-      (event) => {
-        const start = down;
-        down = undefined;
-        if (
-          !this.active ||
-          !start ||
-          start.id !== event.pointerId ||
-          Math.hypot(event.clientX - start.x, event.clientY - start.y) > 4
-        )
-          return;
-        // Let the renderer receive the release so its navigation gesture also ends.
-        const hit = this.pick(event.clientX, event.clientY);
-        if (hit?.kind === 'face') void this.select(hit);
-        else this.say('No visible CAD surface here.');
-      },
-      { capture: true, signal: this.abort.signal },
-    );
-    canvas.addEventListener(
-      'pointercancel',
-      () => {
-        down = undefined;
-      },
-      { signal: this.abort.signal },
-    );
-    holder.addEventListener(
+    // Canvas Escape uses the router; focused panel controls use the same cancellation method.
+    this.panel.addEventListener(
       'keydown',
       (event) => {
-        if (event.key === 'Escape' && this.active) this.enable(false);
+        if (
+          event.key !== 'Escape' ||
+          (typeof HTMLElement !== 'undefined' &&
+            event.target instanceof HTMLElement &&
+            (event.target.isContentEditable || event.target.closest('input, textarea, select')))
+        )
+          return;
+        if (this.cancelMeasure()) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
       },
       { signal: this.abort.signal },
     );
@@ -286,9 +247,8 @@ export class OverlayControls {
     this.setTheme('light');
   }
 
-  show(on: boolean, camera?: Camera, actions?: CubeActions): void {
+  show(on: boolean, _camera?: Camera, actions?: CubeActions): void {
     this.visible = on;
-    if (camera) this.camera = camera;
     if (actions) this.actions = actions;
     this.element.style.display = on ? '' : 'none';
     if (!on) this.enable(false);
@@ -354,6 +314,20 @@ export class OverlayControls {
     const top = box.height ? box.bottom - holder.top + 8 : CUBE_SIZE + 16;
     const right = box.width ? holder.right - box.right : 8;
     Object.assign(this.panel.style, { left: 'auto', right: `${right}px`, top: `${top}px` });
+  }
+  measureAt(at: readonly [number, number]): void {
+    if (!this.active) return;
+    const hit = this.pick(at[0], at[1]);
+    if (hit?.kind === 'face') void this.select(hit);
+    else this.say('No visible CAD surface here.');
+  }
+  cancelMeasure(): boolean {
+    if (!this.active) return false;
+    this.enable(false);
+    return true;
+  }
+  clearMeasure(): void {
+    this.clear();
   }
   private clear(): void {
     this.version++;

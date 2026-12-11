@@ -229,6 +229,7 @@ await until(
   'catalog model and overlay load',
 );
 const catalogModels = window.live.viewer.models.filter((model) => !beforeCatalog.has(model.name));
+check(window.live.model === undefined, 'project mode releases the old CAD model');
 await until(() => document.querySelector('#simulation-list button'), 'catalog recording appears');
 document.querySelector('#simulation-list button').click();
 await until(

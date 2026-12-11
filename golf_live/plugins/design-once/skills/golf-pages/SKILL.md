@@ -75,8 +75,11 @@ route. Read only the corresponding delivery instructions:
 | Codex local                                   | [codex-live](sessions/codex-live.md)           |
 | ChatGPT Site                                  | [codex-artifact](sessions/codex-artifact.md)   |
 
-For advanced viewer calls, read [Cinema JS API](reference/cinema-api.md). For appearance changes,
-read the short [style guide](reference/style-guide.md). If a **static** review or spin page is
+Before customizing page input or reference controls, read the
+[Cinema JS controls and references](reference/cinema-api.md#controls-and-bindings). For advanced
+viewer calls, read [Cinema JS API](reference/cinema-api.md). For appearance changes, read the short
+[style guide](reference/style-guide.md). For face bounds and CAD curve styles, read
+[the Cinema JS API](reference/cinema-api.md#curve-styles). If a **static** review or spin page is
 explicitly needed, use the optional
 [offline review/spin starters](reference/offline-review-spin.md); `golf bundle` and `prepare.py` are
 not prerequisites for a live custom page.

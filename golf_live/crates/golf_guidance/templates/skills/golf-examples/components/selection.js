@@ -45,27 +45,44 @@ function entries(picks, presenter) {
   return { found, unsupported };
 }
 
-function referenceEntry(ref, presenter, models) {
-  const { colour, model: owner, on, ...entry } = ref;
-  const instance = typeof on?.instance === 'string' && models.find((item) =>
-    item.model?.name === owner && item.path === on.instance);
-  const model = models.find((item) => !item.model && item.name === owner) ?? instance?.model ??
-    (presenter.model?.name === owner ? presenter.model : undefined);
-  const identity = model && presenter.identify?.(model);
+function referenceEntry(ref, presenter, models, references) {
+  const data = ref.options;
+  if (data.kind === 'line' && ![data.from, data.to].every((name) => {
+    const point = references.find((item) => item.options.name === name && item.options.kind === 'point' &&
+      item.model?.tokenValue === ref.model?.tokenValue);
+    return point && referenceEntry(point, presenter, models, references);
+  })) return null;
+  const model = ref.model?.tokenValue && models.find((item) => !item.model &&
+    item.tokenValue === ref.model.tokenValue && item.name === ref.model.name);
+  if (!model || ref.removed || model.hidden || model.visible === false) return null;
+  const identity = presenter.identify?.(model);
+  if (presenter.identify && (!identity || (identity.artifact && presenter.current &&
+      presenter.current(identity.artifact) !== identity.fingerprint))) return null;
+  if (!presenter.identify && presenter.model?.tokenValue !== model.tokenValue) return null;
+  const on = data.on;
+  const instance = on && models.find((item) => item.model?.tokenValue === model.tokenValue &&
+    item.path === on.path);
+  if (on && (!instance || !/^Face\(\d+v\d+\)$/.test(on.id) ||
+      !instance.faceIds?.includes(on.id) || instance.visible === false || instance.hidden)) return null;
   const part = instance?.part;
-  // A reference's points are Cinema Vec3s, which can hold an onChange function. The artifact
-  // runtime copies writes with structured cloning, which refuses functions, so send plain data.
-  return JSON.parse(JSON.stringify({ ...(identity && { ...identity, ...(instance && { occurrence: instance.path }) }), ...entry,
-    ...(model && on && (on.instance === undefined || instance) && {
-      on: { part: (typeof part?.name === 'function' ? part.name() : part?.name) ?? instance?.name ?? model.name,
-        id: on.id,
-        ...(instance && { instance: instance.path }) },
-    }) }));
+  const fields = { point: ['at', 'snap'], line: ['from', 'to'],
+    axis: ['anchor', 'direction'], plane: ['origin', 'normal'] }[data.kind];
+  if (!fields) return null;
+  const entry = { ...(identity && { ...identity, ...(instance && { occurrence: instance.path }) }),
+    kind: data.kind, name: data.name };
+  for (const field of fields) {
+    if (data[field] === undefined) continue;
+    entry[field] = ['at', 'anchor', 'direction', 'origin', 'normal'].includes(field)
+      ? Array.from(data[field]) : data[field];
+  }
+  if (on) entry.on = { part: (typeof part?.name === 'function' ? part.name() : part?.name) ?? instance.name,
+    id: on.id, instance: instance.path };
+  return entry;
 }
 
 export function record(viewer, feed, presenter, limits = feed.host === 'artifact' ? ARTIFACT_LIMITS : OPEN_LIMITS, stale = new Set()) {
-  const groups = viewer.groups ?? [{ colour: 'orange', selection: viewer.selection ?? [] }];
-  const references = viewer.references?.list() ?? [];
+  const groups = viewer.selectionGroups ?? [{ colour: 'orange', selection: viewer.selection ?? [] }];
+  const references = viewer.references ?? [];
   const models = [];
   for (const model of viewer.models ?? []) {
     models.push(model);
@@ -92,8 +109,11 @@ export function record(viewer, feed, presenter, limits = feed.host === 'artifact
       const key = JSON.stringify(face);
       if (!seen.has(key)) { candidates.push({ colour, kind: 'faces', entry: face }); seen.add(key); }
     }
-    for (const ref of references.filter((item) => item.colour === colour))
-      candidates.push({ colour, kind: 'references', entry: referenceEntry(ref, presenter, models) });
+    for (const ref of references.filter((item) => item.options.group === colour)) {
+      const entry = referenceEntry(ref, presenter, models, references);
+      if (entry) candidates.push({ colour, kind: 'references', entry });
+      else unsupported++;
+    }
   }
   if (!candidates.length && !unsupported) return null;
   let size = bytes({ ...base, omitted: candidates.length, unsupported });
@@ -160,6 +180,33 @@ export function selectionAttachment(value, label) {
 // One share for each viewer: `loadViewer` starts it, and a page's own call adds its status and
 // button to it rather than starting a second writer of the same record.
 const shares = new WeakMap();
+const liveShares = new Set();
+let activeShare = null;
+const editable = (target) => target?.closest?.('input, textarea, select, [contenteditable]');
+function copyOwner(target) {
+  for (const share of liveShares) {
+    if (share.viewer.element?.contains?.(target) || share.status?.parentElement?.contains?.(target))
+      return share;
+  }
+  return activeShare;
+}
+function pageCopy(event) {
+  if (event.repeat || editable(event.target) || editable(globalThis.document?.activeElement) ||
+      globalThis.window?.getSelection?.()?.isCollapsed === false) return;
+  const owner = copyOwner(event.target);
+  if (!owner || owner.viewer.element?.querySelector?.('canvas')?.contains?.(event.target)) return;
+  if (owner.viewer.dispatchCopy?.({ type: 'keydown', key: event.key, code: event.code ?? '',
+    shiftKey: !!event.shiftKey, ctrlKey: !!event.ctrlKey, altKey: !!event.altKey,
+    metaKey: !!event.metaKey, repeat: !!event.repeat })) event.preventDefault();
+}
+function pageOwner(event) {
+  for (const share of liveShares) {
+    if (share.viewer.element?.contains?.(event.target) || share.status?.parentElement?.contains?.(event.target)) {
+      activeShare = share;
+      return;
+    }
+  }
+}
 const destinations = new Map();
 function claim(destination) {
   if (!destination) return null;
@@ -194,6 +241,7 @@ export function shareSelection({ feed, viewer, presenter, status }) {
   let generation = feed.state.generation;
   let version = presenter.version;
   let model = presenter.model;
+  let visibilityRevision = 0;
   let awaitingModel = false;
   let value = null;
   let room = null;
@@ -204,7 +252,18 @@ export function shareSelection({ feed, viewer, presenter, status }) {
   let availability;
   let copyStatus = '';
   let hint;
-  const copyKey = /Mac|iPhone|iPad|iPod/.test(globalThis.navigator?.platform ?? '') ? 'Cmd' : 'Ctrl';
+  const macos = /Mac|iPhone|iPad|iPod/.test(globalThis.navigator?.platform ?? '');
+  const copyLabel = () => {
+    const entries = viewer.bindings?.effectiveBindings;
+    if (!entries) return `${macos ? 'Cmd' : 'Ctrl'} + C`;
+    const binding = entries.find((entry) => entry.device === 'keyboard' &&
+      entry.command.action === 'copySelection' && (entry.platform === undefined ||
+        entry.platform === 'all' || entry.platform === (macos ? 'macos' : 'other')));
+    if (!binding) return null;
+    const keys = ['ctrl', 'meta', 'shift', 'alt'].filter(key => binding.modifiers?.[key] === true)
+      .map(key => ({ ctrl: 'Ctrl', meta: 'Cmd', shift: 'Shift', alt: 'Alt' })[key]);
+    return [...keys, binding.key === ' ' ? 'Space' : binding.key?.toUpperCase()].join(' + ');
+  };
   let revision = 0;
   let presencePending;
   let presenceWriting = false;
@@ -257,8 +316,10 @@ export function shareSelection({ feed, viewer, presenter, status }) {
       : `${list.length} selected on ${list[0]?.part ?? 'the model'}`;
   };
   function display() {
-    if (value && !hint) hint = viewer.addHint?.({ keys: `${copyKey} + C`, text: 'Copy selection', highlight: true });
-    if (!value) { hint?.remove(); hint = undefined; }
+    const keys = value ? copyLabel() : null;
+    if (keys && !hint) hint = viewer.addHint?.({ keys, text: 'Copy selection', highlight: true });
+    if (keys && hint) hint.set?.({ keys });
+    if (!keys) { hint?.remove(); hint = undefined; }
     if (sendButton) sendButton.hidden = !value || availability !== 'available_if_opened' || !presenceOk;
     if (!status) return;
     const counts = [(value?.omitted ?? omitted) && `${value?.omitted ?? omitted} omitted`,
@@ -339,7 +400,7 @@ export function shareSelection({ feed, viewer, presenter, status }) {
   }
   function refresh(immediate = false) {
     const next = awaitingModel ? null : record(viewer, feed, presenter, undefined, stale);
-    unsupported = next?.unsupported ?? (viewer.groups ?? [{ selection: viewer.selection ?? [] }])
+    unsupported = next?.unsupported ?? (viewer.selectionGroups ?? [{ selection: viewer.selection ?? [] }])
       .reduce((count, group) => count + entries(group.selection, presenter).unsupported, 0);
     omitted = next?.omitted ?? 0;
     if (JSON.stringify({ ...next, at: 0 }) !== JSON.stringify({ ...value, at: 0 })) publish(next, immediate);
@@ -378,6 +439,7 @@ export function shareSelection({ feed, viewer, presenter, status }) {
       refresh(true);
     }
   }
+  let sendButton;
   const stop = feed.subscribe((_feed, change) => {
     check();
     if (change?.type === 'error') clear();
@@ -394,10 +456,13 @@ export function shareSelection({ feed, viewer, presenter, status }) {
       source?.traverse?.((item) => { if (item.path === hit.instance && item.part) instance = item; });
       if (!instance) continue;
       for (const face of entries([{ instance, ids: [hit.id] }], presenter).found)
-        stale.delete(faceKey(viewer.group ?? 'orange', face));
+        stale.delete(faceKey(viewer.selectionGroup ?? 'orange', face));
     }
   });
-  const stopReferences = viewer.references?.onChange(() => { check(); refresh(); });
+  const stopReferences = viewer.on('referencechange', () => { check(); refresh(); });
+  const stopVisibility = viewer.on('modelvisibilitychange', ({ revision: next }) => {
+    if (next > visibilityRevision) { visibilityRevision = next; check(); refresh(); }
+  });
   const stopChange = viewer.on('change', () => check());
   const stopError = viewer.on('error', () => clear());
   const watch = setInterval(check, 100);
@@ -409,33 +474,30 @@ export function shareSelection({ feed, viewer, presenter, status }) {
     } catch { copyStatus = '; could not copy selection'; }
     if (!disposed) display();
   };
-  const onCopyKey = (event) => {
-    if (!value || event.key?.toLowerCase() !== 'c' ||
-        !(copyKey === 'Cmd' ? event.metaKey : event.ctrlKey) || event.altKey ||
-        (copyKey === 'Cmd' ? event.ctrlKey : event.metaKey)) return;
-    const target = event.target;
-    if (target?.closest?.('input, textarea, select, [contenteditable]') ||
-        document.activeElement?.closest?.('input, textarea, select, [contenteditable]') ||
-        window.getSelection?.()?.isCollapsed === false) return;
-    event.preventDefault();
-    // Beside a conversation, stage the selection as one attachment in its composer. The call must
-    // run inside the key press, before anything is awaited.
+  const stopCopy = viewer.onAction?.('copySelection', () => {
+    if (!value || disposed) return false;
+    // Start the chat attachment during the key press, before an await.
     const attachment = room && availability === 'available' && selectionAttachment(value, label());
     if (attachment) {
       room.sendToClaudeSession(attachment).then(() => {
         copyStatus = '; added to your chat';
         if (!disposed) display();
       }, () => { void copy(); });
-      return;
-    }
-    void copy();
-  };
-  globalThis.document?.addEventListener('keydown', onCopyKey);
+    } else void copy();
+    return true;
+  });
+  const shareOwner = { viewer, status };
+  if (!liveShares.size) {
+    globalThis.document?.addEventListener('keydown', pageCopy);
+    globalThis.document?.addEventListener('focusin', pageOwner);
+    globalThis.document?.addEventListener('pointerdown', pageOwner);
+  }
+  liveShares.add(shareOwner);
+  activeShare = shareOwner;
   const send = async () => {
     if (!value || availability !== 'available_if_opened' || !presenceOk) return;
     try { await room.sendToClaudeSession({ label: label() }); } catch { display(); }
   };
-  let sendButton;
   function addSendButton() {
     if (sendButton || !status?.parentNode || !room) return;
     sendButton = status.ownerDocument.createElement('button');
@@ -483,11 +545,18 @@ export function shareSelection({ feed, viewer, presenter, status }) {
     dispose() {
       if (disposed) return;
       if (shares.get(viewer)?.handle === handle) shares.delete(viewer);
-      stop(); stopSelection(); stopPick(); stopReferences?.(); stopChange(); stopError();
+      stop(); stopSelection(); stopPick(); stopReferences?.(); stopVisibility(); stopChange(); stopError();
       clearInterval(watch);
       clearTimeout(postTimer);
       postPending = undefined;
-      globalThis.document?.removeEventListener('keydown', onCopyKey);
+      stopCopy?.();
+      liveShares.delete(shareOwner);
+      if (activeShare === shareOwner) activeShare = liveShares.values().next().value ?? null;
+      if (!liveShares.size) {
+        globalThis.document?.removeEventListener('keydown', pageCopy);
+        globalThis.document?.removeEventListener('focusin', pageOwner);
+        globalThis.document?.removeEventListener('pointerdown', pageOwner);
+      }
       hint?.remove();
       sendButton?.removeEventListener('click', send);
       sendButton?.remove();
@@ -497,7 +566,7 @@ export function shareSelection({ feed, viewer, presenter, status }) {
       void drainPost();
     },
   };
-  shares.set(viewer, { handle, show });
+  shares.set(viewer, { handle, show: (elements) => { show(elements); shareOwner.status = elements.status ?? shareOwner.status; } });
   return handle;
 }
 

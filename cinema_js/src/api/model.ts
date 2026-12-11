@@ -11,12 +11,15 @@ import { Vec3 } from '../core/vec3.ts';
 import type { Box } from '../core/views.ts';
 import type { GolfLocation, GolfPart } from '../kernel/golf-types.ts';
 import type { TreeNodeData } from '../kernel/tree.ts';
+import type { ModelOwnerToken } from './model-owner.ts';
 import type { DisplayRecord } from './render-request.ts';
 import type { Feature } from './sources.ts';
 
 /** What the model objects need from their viewer. */
 export interface ModelHost {
   readonly styles: StyleTable;
+  ownerToken(model: string): ModelOwnerToken;
+  assertCurrentOwner(model: string, token: ModelOwnerToken): void;
   /** The tree of a model as the kernel last sent it. */
   nodes(model: string): TreeNodeData[];
   /**
@@ -31,9 +34,13 @@ export interface ModelHost {
   toPage(model: string, name: string): Promise<GolfPart>;
   features(model: string): Feature[];
   info(model: string, path: string, ids: string[]): Promise<Record<string, number | string>>;
-  show(part: unknown, name: string, options: { model: string }): Promise<Model>;
-  removeModel(model: string): Promise<void>;
-  applyChange(model: string, source: string | URL | ArrayBuffer | Uint8Array | Blob): Promise<void>;
+  replaceModel(model: string, owner: ModelOwnerToken, name: string, edited: unknown): Promise<void>;
+  removeModel(model: string, owner: ModelOwnerToken): Promise<void>;
+  applyChange(
+    model: string,
+    source: string | URL | ArrayBuffer | Uint8Array | Blob,
+    owner: ModelOwnerToken,
+  ): Promise<void>;
   /** The drawn faces of a definition, by id: each face's points, in the part's frame. */
   drawnFaces(model: string, part: string): ReadonlyMap<string, Float32Array>;
   /** The ids of a part's drawn edges. */
@@ -80,6 +87,9 @@ const PROPERTIES = [
   'pickable',
   'surface',
   'strokeWidth',
+  'borderCurves',
+  'curveShape',
+  'tubeRadius',
   'strokeStyle',
   'outline',
   'outlineDepth',
@@ -96,12 +106,20 @@ const PROPERTIES = [
 
 /** Something with styles: its targets in the style table. */
 export abstract class Styled {
+  declare borderCurves: StyleOptions['borderCurves'];
+  declare curveShape: StyleOptions['curveShape'];
+  declare tubeRadius: StyleOptions['tubeRadius'];
   protected abstract readonly owner: ModelHost;
   protected abstract readonly modelName: string;
+  protected abstract readonly token: ModelOwnerToken;
+  assertCurrent(): void {
+    this.owner.assertCurrentOwner(this.modelName, this.token);
+  }
   protected abstract targets(): Array<{ path: string; entity?: string }>;
 
   /** Sets styles (merged with what is set), or removes them for `null`; with no argument, reads. */
   style(options?: Record<string, unknown> | null): StyleOptions | undefined | this {
+    this.assertCurrent();
     if (options === undefined) {
       const values = this.targets().map((t) =>
         this.owner.styles.resolve({ model: this.modelName, ...t }),
@@ -126,8 +144,21 @@ export abstract class Styled {
       checked = rest;
     }
     const targets = this.targets();
-    for (const t of targets) {
-      this.owner.styles.set({ model: this.modelName, ...t }, checked);
+    if (checked) {
+      for (const t of targets) {
+        this.owner.styles.checkCurve({ model: this.modelName, ...t }, checked, 'style');
+      }
+    }
+    const curveWrite = checked === null || 'curveShape' in checked || 'tubeRadius' in checked;
+    const saved = curveWrite ? this.owner.styles.snapshot() : undefined;
+    try {
+      for (const t of targets) {
+        this.owner.styles.set({ model: this.modelName, ...t }, checked);
+      }
+      if (curveWrite) this.owner.styles.checkAllCurves(this.modelName, 'style');
+    } catch (error) {
+      if (saved) this.owner.styles.restore(saved);
+      throw error;
     }
     this.owner.restyle(
       this.modelName,
@@ -146,11 +177,12 @@ export type OwnStyles = {
   values: Array<{ path: string; entity?: string; style: Partial<StyleOptions> }>;
 };
 
-type StyledInside = { owner: ModelHost; modelName: string; targets: Styled['targets'] };
+type StyledInside = Styled & { owner: ModelHost; modelName: string; targets: Styled['targets'] };
 
 /** The options `keys` as set on `target` itself, without what it inherits, to put back later. */
 export function ownStyles(target: Styled, keys: string[]): OwnStyles {
   const t = target as unknown as StyledInside;
+  t.assertCurrent();
   return {
     target,
     keys,
@@ -170,6 +202,7 @@ export function ownStyles(target: Styled, keys: string[]): OwnStyles {
  */
 export function restoreOwnStyles(saved: OwnStyles): void {
   const t = saved.target as unknown as StyledInside;
+  t.assertCurrent();
   for (const { style, ...at } of saved.values) {
     const where = { model: t.modelName, ...at };
     const next: Record<string, unknown> = { ...t.owner.styles.own(where) };
@@ -212,19 +245,26 @@ function styleProperties(target: { prototype: Styled }): void {
 /** Faces, edges, marks or vertices of one instance. */
 export class Selection extends Styled {
   readonly instance: Instance;
-  readonly ids: string[];
+  private readonly entityIds: string[];
+  get ids(): string[] {
+    this.assertCurrent();
+    return [...this.entityIds];
+  }
   protected readonly owner: ModelHost;
   protected readonly modelName: string;
+  protected readonly token: ModelOwnerToken;
 
   constructor(instance: Instance, ids: string[]) {
     super();
     this.instance = instance;
-    this.ids = ids;
+    this.entityIds = [...ids];
     this.owner = instance.model.owner;
     this.modelName = instance.model.name;
+    this.token = instance.model.tokenValue;
   }
 
   protected targets() {
+    this.assertCurrent();
     return this.ids.map((entity) => ({ path: this.instance.path, entity }));
   }
 
@@ -233,11 +273,13 @@ export class Selection extends Styled {
    * draws nothing. A fit target for the camera.
    */
   bounds(): Box | null {
+    this.assertCurrent();
     return this.owner.boundsOf(this);
   }
 
   /** golf's values for these entities. */
   async info(): Promise<Record<string, number | string>> {
+    this.assertCurrent();
     return this.owner.info(this.modelName, this.instance.path, this.ids);
   }
 }
@@ -249,6 +291,7 @@ export class Node extends Styled {
   readonly path: string;
   protected readonly owner: ModelHost;
   protected readonly modelName: string;
+  protected readonly token: ModelOwnerToken;
 
   constructor(model: Model, path: string) {
     super();
@@ -256,9 +299,11 @@ export class Node extends Styled {
     this.path = path;
     this.owner = model.owner;
     this.modelName = model.name;
+    this.token = model.tokenValue;
   }
 
   protected data(): TreeNodeData {
+    this.assertCurrent();
     const node = this.owner.nodes(this.modelName).find((n) => n.path === this.path);
     if (!node) {
       throw new ViewerError('NotFound', `model ${this.modelName} has no node ${this.path}`);
@@ -267,6 +312,7 @@ export class Node extends Styled {
   }
 
   protected targets() {
+    this.assertCurrent();
     return [{ path: this.path }];
   }
 
@@ -284,10 +330,12 @@ export class Node extends Styled {
    * whatever its views style. Not drawn, and not measured by the ruler, while true.
    */
   get hidden(): boolean {
+    this.assertCurrent();
     return this.owner.styles.isHidden(this.modelName, this.path);
   }
 
   set hidden(on: boolean) {
+    this.assertCurrent();
     this.owner.styles.setHidden(this.modelName, this.path, on);
     this.owner.restyle(this.modelName, 0, [this.path]);
   }
@@ -297,15 +345,18 @@ export class Node extends Styled {
    * user show a part its views hide.
    */
   get shown(): boolean {
+    this.assertCurrent();
     return this.owner.styles.isShown(this.modelName, this.path);
   }
 
   set shown(on: boolean) {
+    this.assertCurrent();
     this.owner.styles.setShown(this.modelName, this.path, on);
     this.owner.restyle(this.modelName, 0, [this.path]);
   }
 
   get children(): Array<Node | Instance> {
+    this.assertCurrent();
     return this.owner
       .nodes(this.modelName)
       .filter((n) => n.parent === this.path)
@@ -317,11 +368,13 @@ export class Node extends Styled {
    * they draw nothing. A fit target for the camera.
    */
   bounds(): Box | null {
+    this.assertCurrent();
     return this.owner.boundsOf(this);
   }
 
   /** Visits this node and everything below it. */
   traverse(fn: (node: Node | Instance) => void): void {
+    this.assertCurrent();
     fn(this);
     for (const child of this.children) {
       child.traverse(fn);
@@ -334,17 +387,22 @@ styleProperties(Node);
 export class Instance extends Node {
   /** The golf part: the definition (in worker mode, a handle with `toPage()`). */
   get part(): GolfPart | { name: string; toPage(): Promise<GolfPart> } {
+    this.assertCurrent();
     const name = this.data().part ?? this.name;
     return (
       this.owner.part(this.modelName, name) ?? {
         name,
-        toPage: () => this.owner.toPage(this.modelName, name),
+        toPage: () => {
+          this.assertCurrent();
+          return this.owner.toPage(this.modelName, name);
+        },
       }
     );
   }
 
   /** The instance's golf location, in page mode. */
   get location(): GolfLocation | undefined {
+    this.assertCurrent();
     return this.owner.location(this.modelName, this.path);
   }
 
@@ -358,19 +416,23 @@ export class Instance extends Node {
   }
 
   faces(idOrIds: string | string[]): Selection {
+    this.assertCurrent();
     return new Selection(this, [idOrIds].flat());
   }
 
   edges(idOrIds: string | string[]): Selection {
+    this.assertCurrent();
     return new Selection(this, [idOrIds].flat());
   }
 
   vertices(idOrIds: string | string[]): Selection {
+    this.assertCurrent();
     return new Selection(this, [idOrIds].flat());
   }
 
   /** Marks, curves on faces that bound nothing, by id: `Mark(<face id>, <index>)`. */
   marks(idOrIds: string | string[]): Selection {
+    this.assertCurrent();
     return new Selection(this, [idOrIds].flat());
   }
 
@@ -387,6 +449,7 @@ export class Instance extends Node {
   }
 
   async info(): Promise<Record<string, number | string>> {
+    this.assertCurrent();
     return this.owner.info(this.modelName, this.path, []);
   }
 
@@ -417,6 +480,7 @@ export class Instance extends Node {
 
   /** The ids of the edges drawn, in key order. */
   get edgeIds(): string[] {
+    this.assertCurrent();
     return this.owner.drawnEdgeIds(this.modelName, this.data().part ?? this.name);
   }
 
@@ -469,6 +533,7 @@ export class Instance extends Node {
   }
 
   private drawn(): ReadonlyMap<string, Float32Array> {
+    this.assertCurrent();
     return this.owner.drawnFaces(this.modelName, this.data().part ?? this.name);
   }
 }
@@ -497,6 +562,10 @@ export class Model extends Styled {
   readonly name: string;
   readonly owner: ModelHost;
   protected readonly modelName: string;
+  protected readonly token: ModelOwnerToken;
+  get tokenValue(): ModelOwnerToken {
+    return this.token;
+  }
   /** The transfer file's display record, or null for models from other sources. */
   readonly display: DisplayRecord | null;
 
@@ -505,10 +574,12 @@ export class Model extends Styled {
     this.owner = owner;
     this.name = name;
     this.modelName = name;
+    this.token = owner.ownerToken(name);
     this.display = display;
   }
 
   protected targets() {
+    this.assertCurrent();
     return [{ path: '' }];
   }
 
@@ -517,7 +588,8 @@ export class Model extends Styled {
    * it removes and adds are redrawn.
    */
   applyChange(source: string | URL | ArrayBuffer | Uint8Array | Blob): Promise<void> {
-    return this.owner.applyChange(this.name, source);
+    this.assertCurrent();
+    return this.owner.applyChange(this.name, source, this.token);
   }
 
   /**
@@ -525,6 +597,7 @@ export class Model extends Styled {
    * nothing, as when it is hidden. A fit target for the camera.
    */
   bounds(): Box | null {
+    this.assertCurrent();
     return this.owner.boundsOf(this);
   }
 
@@ -534,16 +607,19 @@ export class Model extends Styled {
    * as versions of a part, loads each once and hides the others.
    */
   get hidden(): boolean {
+    this.assertCurrent();
     return this.owner.styles.isHidden(this.name, '');
   }
 
   set hidden(on: boolean) {
+    this.assertCurrent();
     this.owner.styles.setHidden(this.name, '', on);
     this.owner.restyle(this.name);
   }
 
   /** The node or instance at a path. */
   node(path: string): Node | Instance {
+    this.assertCurrent();
     const data = this.owner.nodes(this.name).find((n) => n.path === path);
     if (!data) {
       throw new ViewerError('NotFound', `model ${this.name} has no node ${path}`);
@@ -552,6 +628,7 @@ export class Model extends Styled {
   }
 
   get children(): Array<Node | Instance> {
+    this.assertCurrent();
     return this.owner
       .nodes(this.name)
       .filter((n) => n.parent === '')
@@ -560,6 +637,7 @@ export class Model extends Styled {
 
   /** The first node with a name, depth first; an instance when the name is a part's. */
   find(name: string): Node | Instance | undefined {
+    this.assertCurrent();
     const nodes = this.owner.nodes(this.name).filter((n) => n.name === name);
     const best = nodes.find((n) => n.kind === 'instance') ?? nodes[0];
     return best && this.node(best.path);
@@ -567,6 +645,7 @@ export class Model extends Styled {
 
   /** Every instance with a name. */
   findAll(name: string): InstanceList {
+    this.assertCurrent();
     return instanceList(
       this.owner
         .nodes(this.name)
@@ -585,6 +664,7 @@ export class Model extends Styled {
 
   /** Every instance of a definition, by its name or its golf part. */
   instancesOf(part: string | GolfPart): InstanceList {
+    this.assertCurrent();
     const name = typeof part === 'string' ? part : this.owner.definitionName(this.name, part);
     return instanceList(
       this.owner
@@ -602,15 +682,17 @@ export class Model extends Styled {
 
   /** Replaces a definition in every instance of it. */
   async replace(part: string | GolfPart, edited: unknown): Promise<this> {
+    this.assertCurrent();
     const definition = typeof part === 'string' ? part : this.owner.definitionName(this.name, part);
     if (!definition) {
       throw new ViewerError('NotFound', `model ${this.name} does not show that part`);
     }
-    await this.owner.show(edited, definition, { model: this.name });
+    await this.owner.replaceModel(this.name, this.token, definition, edited);
     return this;
   }
 
   async info(): Promise<Record<string, number | string>> {
+    this.assertCurrent();
     const parts = new Set(this.owner.nodes(this.name).map((n) => n.definition ?? n.part));
     parts.delete(undefined);
     return { name: this.name, parts: parts.size, nodes: this.owner.nodes(this.name).length };
@@ -623,11 +705,17 @@ export class Model extends Styled {
    * the kernel never read is removed without it.
    */
   remove(): Promise<void> {
-    return this.owner.removeModel(this.name);
+    this.assertCurrent();
+    return this.owner.removeModel(this.name, this.token);
   }
 }
 
 styleProperties(Model);
+
+/** Returns the identity captured when the model wrapper was made. */
+export function ownerOf(model: Model): ModelOwnerToken {
+  return model.tokenValue;
+}
 
 /** A script running in the kernel: one method per export, its model, and `remove()`. */
 export type Script = {

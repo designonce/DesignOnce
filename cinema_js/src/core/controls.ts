@@ -5,10 +5,12 @@
 // `navigation.ts`; this adds what the viewer puts around it: the orbit pivot and its rings, motion
 // smoothing, touch, the view limits, and the target's depth reset after each input.
 
+import type { CameraGesture, CameraPress } from './actions.ts';
 import { sphereInsideViewport } from './box-viewport.ts';
 import { type Camera, type CameraState, cameraState } from './camera.ts';
+import type { CameraAction } from './navigation.ts';
+
 import { Navigation, type NavigationReply, type NavigationView } from './navigation.ts';
-import type { SchemeName } from './options.ts';
 import { catchUp, type MotionSmoothing, SMOOTHING } from './smoothing.ts';
 import { dot, normalize } from './vec3.ts';
 import { type HeightLimits, heightLimits, keepInPanArea } from './view-limits.ts';
@@ -29,53 +31,10 @@ const keepBounds = (box: Box | null): Box | null =>
     max: [box.max[0], box.max[1], box.max[2]],
   };
 
-/** A pointer's input: its `PointerEvent` id and type, and its place and buttons. */
-export type PointerInput = {
-  type: 'pointerdown' | 'pointermove' | 'pointerup' | 'pointercancel';
-  id: number;
-  device: 'mouse' | 'pen' | 'touch';
-  x: number;
-  y: number;
-  button: number;
-  shiftKey: boolean;
-  ctrlKey: boolean;
-  altKey: boolean;
-  metaKey: boolean;
-};
-
-/** One finger of a two-finger gesture. */
-type Contact = { id: number; x: number; y: number };
-
-/** Pointer, wheel and key input, in CSS pixels from the canvas's top left corner. */
-export type InputEvent =
-  | PointerInput
-  | { type: 'touchpair'; contacts: [Contact, Contact] }
-  | { type: 'wheel'; x: number; y: number; deltaY: number; ctrlKey?: boolean }
-  | {
-      type: 'keydown';
-      key: string;
-      shiftKey: boolean;
-      ctrlKey?: boolean;
-      altKey?: boolean;
-      metaKey?: boolean;
-      repeat: boolean;
-    }
-  | {
-      type: 'keyup';
-      key: string;
-      shiftKey: boolean;
-      ctrlKey?: boolean;
-      altKey?: boolean;
-      metaKey?: boolean;
-      repeat: boolean;
-    }
-  | { type: 'blur' };
-
 /** What the controls read from the viewer. */
 export type ControlsHost = {
   viewport(): { width: number; height: number };
   options(): {
-    scheme?: SchemeName;
     orbitSensitivity: number;
     orbitPivot: 'auto' | 'viewCenter' | 'modelCenter';
     modelClickPivot: boolean;
@@ -119,31 +78,35 @@ export class Controls {
   private auto: { boxFits: boolean; bounds: Box | null } | null = null;
   private cameraSnapshot: number;
   private panning = false;
+  private clock = Number.NEGATIVE_INFINITY;
   /**
    * An orbit or roll drag under motion smoothing: where the pointer is (`at`), where the navigation
    * has been told it is (`shown`), and whether it has been released. `step` moves `shown` towards
    * `at`, and sends the release once it is there.
    */
-  private drag: {
-    /** The press, whose id, device, buttons and keys the eased moves keep. */
-    pointer: Omit<PointerInput, 'type'>;
-    at: [number, number];
+  private actionDrag: {
+    action: Extract<
+      CameraAction,
+      { type: 'orbit' | 'orbitConstrained' | 'pan' | 'roll' | 'zoomDrag' }
+    > | null;
     shown: [number, number];
+    at: [number, number];
+    last: number;
     released: boolean;
+  } | null = null;
+  private actionWheel: {
+    action: Extract<CameraAction, { type: 'zoom' }>;
+    left: number;
     last: number;
   } | null = null;
-  /** The fingers down, by pointer id, and their places. */
-  private readonly touches = new Map<number, [number, number]>();
-  /**
-   * A two-finger gesture under motion smoothing: each finger's place from the pair's midpoint as
-   * the navigation has been told it, eased towards where it is. The midpoint itself follows exactly.
-   */
-  private pair: { shown: Map<number, [number, number]>; last: number; moved: boolean } | null =
-    null;
-  /** Wheel input not yet given to the navigation, under motion smoothing. */
-  private wheel: { x: number; y: number; left: number; last: number } | null = null;
-  /** The last time given to the navigation, which must not go back. */
-  private clock = Number.NEGATIVE_INFINITY;
+  private actionPair: {
+    action: Extract<CameraAction, { type: 'transformTouch' }>;
+    shown: [[number, number], [number, number]];
+    last: number;
+    moved: boolean;
+  } | null = null;
+  private cancelledDrag = false;
+  private cancelledPair = false;
 
   constructor(camera: Camera, host: ControlsHost) {
     this.camera = camera;
@@ -163,7 +126,12 @@ export class Controls {
 
   /** True while an eased move, a spin or smoothed input runs. */
   get running(): boolean {
-    return this.moving || this.drag !== null || this.wheel !== null || this.pair?.moved === true;
+    return (
+      this.moving ||
+      this.actionDrag !== null ||
+      this.actionWheel !== null ||
+      this.actionPair?.moved === true
+    );
   }
 
   /** The smoothing in force: the option's, or none where the user asks for reduced motion. */
@@ -171,259 +139,305 @@ export class Controls {
     return SMOOTHING[this.host.reducedMotion() ? 'none' : this.host.options().motionSmoothing];
   }
 
-  handle(event: InputEvent, now: number): void {
-    if (event.type === 'keyup' || event.type === 'blur') return;
-    if ('device' in event && event.device === 'touch') {
-      this.touch(event, now);
-      return;
-    }
-    // CATIA and Creo zoom with Ctrl and the wheel only, as Cinema's mouse mode does.
-    const { scheme } = this.host.options();
-    if (event.type === 'wheel' && (scheme === 'catia' || scheme === 'creo') && !event.ctrlKey) {
-      return;
-    }
-    const { timeConstant } = this.smoothing();
-    if (event.type === 'pointermove' && this.drag) {
-      // After the release, moves of the free pointer would only cut the drag's run-on short.
-      if (!this.drag.released) {
-        this.drag.at = [event.x, event.y];
-      }
-      return;
-    }
-    if (event.type === 'pointerup' && this.drag && !this.drag.released) {
-      this.drag.at = [event.x, event.y];
-      this.drag.released = true;
-      return;
-    }
-    if (event.type === 'wheel' && timeConstant > 0) {
-      this.wheel ??= { x: event.x, y: event.y, left: 0, last: now };
-      this.wheel.x = event.x;
-      this.wheel.y = event.y;
-      this.wheel.left += event.deltaY;
-      return;
-    }
-    // Anything else first finishes the smoothed input, so the navigation sees events in order.
-    this.flush(now);
-    this.forward(event, now);
-    // A pan follows the pointer exactly; an orbit or roll eases after it.
-    if (event.type === 'pointerdown' && timeConstant > 0 && event.button !== 2) {
-      const { type: _, ...pointer } = event;
-      this.drag = {
-        pointer,
-        at: [event.x, event.y],
-        shown: [event.x, event.y],
-        released: false,
-        last: now,
-      };
-    }
-  }
-
-  /**
-   * A finger's input. One finger is a mouse drag with the finger's id, so it starts, turns, eases
-   * and runs on as the mouse does; Cinema's own touch orbit turns the other way vertically in the
-   * default scheme. In the `select` scheme, whose left button selects, the finger presses the
-   * right button, which orbits there. Two fingers are Cinema's touch contacts, and their moves go as one `touchpair`,
-   * from which Cinema pans, pinches to zoom and twists to roll in one gesture; under motion
-   * smoothing the pinch and twist ease while the pan follows exactly. A third finger is left out.
-   */
-  private touch(event: PointerInput, now: number): void {
-    const fingers = this.touches;
-    const button = this.host.options().scheme === 'select' ? 2 : 0;
-    const as = (type: PointerInput['type'], id: number, device: PointerInput['device']) => {
-      const [x, y] = fingers.get(id) ?? [event.x, event.y];
-      return { ...event, type, id, device, x, y, button: device === 'mouse' ? button : 0 };
-    };
-    const contacts = [...fingers.keys()].slice(0, 2);
-    if (event.type === 'pointerdown') {
-      if (fingers.size >= 2) {
-        return;
-      }
-      fingers.set(event.id, [event.x, event.y]);
-      if (fingers.size === 1) {
-        this.handle(as('pointerdown', event.id, 'mouse'), now);
-        return;
-      }
-      // The second finger: the first's drag ends where the finger is, and both become contacts.
-      const [first, second] = [...fingers.keys()];
-      this.endDrag(now);
-      this.forward(as('pointerdown', first, 'touch'), now);
-      this.forward(as('pointerdown', second, 'touch'), now);
-      this.pair = { shown: this.pairOffsets(), last: now, moved: false };
-      return;
-    }
-    if (!contacts.includes(event.id)) {
-      if (event.type !== 'pointermove') {
-        fingers.delete(event.id);
-      }
-      return;
-    }
-    fingers.set(event.id, [event.x, event.y]);
-    if (contacts.length === 1) {
-      this.handle(as(event.type, event.id, 'mouse'), now);
-      if (event.type !== 'pointermove') {
-        fingers.delete(event.id);
-      }
-      return;
-    }
-    if (event.type === 'pointermove') {
-      if (this.pair && this.smoothing().timeConstant > 0) {
-        this.pair.moved = true;
-      } else {
-        this.sendPair(this.pairOffsets(), now);
-      }
-      return;
-    }
-    // One of two lifts: the gesture ends where the fingers are, and the other finger goes on as a
-    // one-finger drag.
-    this.sendPair(this.pairOffsets(), now);
-    this.pair = null;
-    const other = contacts.find((id) => id !== event.id) as number;
-    this.forward(as(event.type, event.id, 'touch'), now);
-    this.forward(as('pointerup', other, 'touch'), now);
-    fingers.delete(event.id);
-    this.handle(as('pointerdown', other, 'mouse'), now);
-  }
-
-  /** The first two fingers' places from their midpoint, by id. */
-  private pairOffsets(): Map<number, [number, number]> {
-    const ids = [...this.touches.keys()].slice(0, 2);
-    const [mx, my] = this.pairMiddle();
-    return new Map(
-      ids.map((id) => {
-        const [x, y] = this.touches.get(id) as [number, number];
-        return [id, [x - mx, y - my]];
-      }),
-    );
-  }
-
-  private pairMiddle(): [number, number] {
-    const points = [...this.touches.values()].slice(0, 2);
-    return [(points[0][0] + points[1][0]) / 2, (points[0][1] + points[1][1]) / 2];
-  }
-
-  /** Sends the pair at its midpoint plus `offsets`. */
-  private sendPair(offsets: Map<number, [number, number]>, now: number): void {
-    const [mx, my] = this.pairMiddle();
-    const [a, b] = [...offsets]
-      .sort(([i], [j]) => i - j)
-      .map(([id, [dx, dy]]) => ({ id, x: mx + dx, y: my + dy }));
-    this.forward({ type: 'touchpair', contacts: [a, b] }, now);
-  }
-
-  /** Ends a one-finger or mouse drag where the pointer is, smoothed or not. */
-  private endDrag(now: number): void {
-    const drag = this.drag;
-    this.flush(now);
-    if (drag && !drag.released) {
-      this.forward({ ...drag.pointer, type: 'pointerup', x: drag.at[0], y: drag.at[1] }, now);
-    }
-  }
-
-  /** Gives the navigation what smoothed input is left, at once. */
-  private flush(now: number): void {
-    const drag = this.drag;
-    if (drag) {
-      this.drag = null;
-      const pointer = { ...drag.pointer, x: drag.at[0], y: drag.at[1] };
-      this.forward({ type: 'pointermove', ...pointer }, now);
-      if (drag.released) {
-        this.forward({ type: 'pointerup', ...pointer }, now);
-      }
-    }
-    const wheel = this.wheel;
-    if (wheel) {
-      this.wheel = null;
-      this.forward({ type: 'wheel', x: wheel.x, y: wheel.y, deltaY: wheel.left }, now);
-    }
-  }
-
-  /** Moves smoothed input a frame on: a share of what is left, by the time since the last frame. */
-  private ease(now: number): void {
-    const { timeConstant } = this.smoothing();
-    const pair = this.pair;
-    if (pair?.moved) {
-      const share = catchUp(now - pair.last, timeConstant);
-      const target = this.pairOffsets();
-      let close = true;
-      for (const [id, [x, y]] of target) {
-        const [sx, sy] = pair.shown.get(id) ?? [x, y];
-        const next: [number, number] = [sx + (x - sx) * share, sy + (y - sy) * share];
-        const near = Math.hypot(next[0] - x, next[1] - y) < 0.25;
-        close &&= near;
-        pair.shown.set(id, near ? [x, y] : next);
-      }
-      pair.last = now;
-      pair.moved = !close;
-      this.sendPair(pair.shown, now);
-    } else if (pair) {
-      pair.last = now;
-    }
-    const drag = this.drag;
-    if (drag) {
-      const share = catchUp(now - drag.last, timeConstant);
-      drag.last = now;
-      const shown = drag.shown.map((v, i) => v + (drag.at[i] - v) * share) as [number, number];
-      const close = Math.hypot(shown[0] - drag.at[0], shown[1] - drag.at[1]) < 0.25;
-      drag.shown = close ? [...drag.at] : shown;
-      const pointer = { ...drag.pointer, x: drag.shown[0], y: drag.shown[1] };
-      this.forward({ type: 'pointermove', ...pointer }, now);
-      if (close && drag.released) {
-        this.drag = null;
-        this.forward({ type: 'pointerup', ...pointer }, now);
-      }
-    }
-    const wheel = this.wheel;
-    if (wheel) {
-      const share = catchUp(now - wheel.last, timeConstant);
-      wheel.last = now;
-      const part = Math.abs(wheel.left) < 0.5 ? wheel.left : wheel.left * share;
-      wheel.left -= part;
-      if (wheel.left === 0) {
-        this.wheel = null;
-      }
-      this.forward({ type: 'wheel', x: wheel.x, y: wheel.y, deltaY: part }, now);
-    }
-  }
-
-  /** Gives one event to the navigation, with the fit keys and pivots the viewer adds. */
-  private forward(event: InputEvent, at: number): void {
-    const now = Math.max(at, this.clock);
-    this.clock = now;
+  preparePress(press: CameraPress): CameraGesture {
     this.checkExternalCamera();
-    // The fit keys use the camera's own fit, so every fit frames the model the same way.
+    this.cancelledDrag = false;
+    this.cancelledPair = false;
+    const previous = press.id === -1 ? this.actionDrag?.action : null;
+    this.flushActions(press.pressedAt);
+    if (previous)
+      this.apply(
+        this.navigation.action(
+          {
+            ...previous,
+            payload: {
+              ...previous.payload,
+              step: 'end',
+              at: previous.payload.at,
+            },
+          } as CameraAction,
+          this.view(),
+          press.pressedAt,
+        ),
+        true,
+      );
+    // Main's touch path releases the first finger's drag before starting the pair.
+    // In an orthographic orbit this settles the target at the held pivot's depth.
+    if (press.id === -1) this.apply(this.navigation.finishDrag(this.view()), true);
+    const [x, y] = press.at;
+    const pivot =
+      this.pivotHit(x, y) ??
+      boxCenter(
+        this.host.bounds() ?? {
+          min: cameraState(this.camera).target,
+          max: cameraState(this.camera).target,
+        },
+      );
+    const cursorHit = this.camera.projection === 'perspective' ? this.host.cursorHit(x, y) : null;
+    const gesture: CameraGesture = { ...press, pivot, cursorHit };
+    const reply = this.navigation.preparePress(gesture, this.view(), press.pressedAt);
+    // A pair starts in this same input; do not show an idle pivot between its contacts.
+    if (press.id !== -1) this.apply(reply);
+    return gesture;
+  }
+
+  action(action: CameraAction, now: number): void {
+    this.checkExternalCamera();
     if (
-      event.type === 'keydown' &&
-      !event.repeat &&
-      (event.key === '0' || (event.shiftKey && (event.key === 'H' || event.key === 'h')))
+      this.cancelledDrag &&
+      (action.type === 'orbit' ||
+        action.type === 'orbitConstrained' ||
+        action.type === 'pan' ||
+        action.type === 'roll' ||
+        action.type === 'zoomDrag')
+    )
+      return;
+    if (this.cancelledPair && action.type === 'transformTouch') return;
+    if (
+      action.type === 'orbit' ||
+      action.type === 'orbitConstrained' ||
+      action.type === 'pan' ||
+      action.type === 'roll' ||
+      action.type === 'zoomDrag'
     ) {
-      this.navigation.stop();
-      this.moving = false;
-      this.camera.fit();
-      this.auto = null;
-      this.cameraSnapshot = this.camera.revision;
+      const payload = action.payload;
+      const timeConstant = this.smoothing().timeConstant;
+      if (
+        timeConstant > 0 &&
+        payload.gesture.policy.smoothing === 'configured' &&
+        (action.type === 'orbit' || action.type === 'orbitConstrained' || action.type === 'roll')
+      ) {
+        if (payload.step === 'begin') {
+          this.flushActions(now);
+          this.actionDrag = {
+            action: null,
+            shown: [...payload.start],
+            at: [...payload.start],
+            last: now,
+            released: false,
+          };
+          this.apply(this.navigation.action(action, this.view(), now));
+          return;
+        }
+        if (payload.step === 'update' || payload.step === 'end') {
+          this.actionDrag ??= {
+            action,
+            shown: [...payload.start],
+            at: [...payload.at],
+            last: now,
+            released: false,
+          };
+          this.actionDrag.action = action;
+          this.actionDrag.at = [...payload.at];
+          this.actionDrag.released = payload.step === 'end';
+          return;
+        }
+      }
+    } else if (action.type === 'transformTouch') {
+      if (action.payload.step === 'begin') {
+        this.actionPair = {
+          action,
+          shown: action.payload.contacts.map((p) => [...p]) as [[number, number], [number, number]],
+          last: now,
+          moved: false,
+        };
+        this.apply(this.navigation.action(action, this.view(), now));
+      } else if (
+        this.actionPair &&
+        this.smoothing().timeConstant > 0 &&
+        action.payload.step === 'update'
+      ) {
+        this.actionPair.action = action;
+        this.actionPair.moved = true;
+        return;
+      } else {
+        this.actionPair = null;
+        this.apply(
+          this.navigation.action(
+            action,
+            this.view(
+              null,
+              this.camera.projection === 'perspective'
+                ? this.host.cursorHit(
+                    ...(this.navigation.touchPairAnchor() ?? action.payload.previous),
+                  )
+                : null,
+            ),
+            now,
+          ),
+        );
+        return;
+      }
+    } else if (
+      action.type === 'zoom' &&
+      this.smoothing().timeConstant > 0 &&
+      action.payload.policy.smoothing === 'configured'
+    ) {
+      this.actionWheel ??= { action, left: 0, last: now };
+      this.actionWheel.action = action;
+      this.actionWheel.left += action.payload.delta;
       return;
     }
-    // An orbit takes its pivot when it starts, so only a press needs a hit.
-    const hit = event.type === 'pointerdown' ? this.pivotHit(event.x, event.y) : null;
-    const pairAnchor = event.type === 'touchpair' ? this.navigation.touchPairAnchor() : null;
-    const cursor =
-      event.type === 'wheel' || event.type === 'pointerdown'
-        ? this.camera.projection === 'perspective'
-          ? this.host.cursorHit(event.x, event.y)
-          : null
-        : pairAnchor
-          ? this.host.cursorHit(pairAnchor[0], pairAnchor[1])
-          : null;
+    this.flushActions(now);
     this.apply(
-      this.navigation.handle(event, this.view(hit, cursor), now),
-      event.type === 'pointerup' || event.type === 'pointercancel',
+      this.navigation.action(
+        action,
+        this.view(
+          null,
+          this.camera.projection === 'perspective' &&
+            (action.type === 'zoom' || action.type === 'transformTouch')
+            ? this.host.cursorHit(
+                ...(action.type === 'zoom'
+                  ? action.payload.at
+                  : (this.navigation.touchPairAnchor() ?? action.payload.previous)),
+              )
+            : null,
+        ),
+        now,
+      ),
+      action.type === 'orbit' || action.type === 'orbitConstrained',
     );
+  }
+
+  /** Finish queued motion before a claimed camera command. Ignored wheels do not call this. */
+  flushPending(now: number): void {
+    this.checkExternalCamera();
+    this.flushActions(now);
+  }
+
+  private flushActions(now: number): void {
+    const drag = this.actionDrag;
+    this.actionDrag = null;
+    if (drag?.action) {
+      const payload = { ...drag.action.payload, step: 'update' as const, at: drag.at };
+      this.apply(
+        this.navigation.action({ ...drag.action, payload } as CameraAction, this.view(), now),
+      );
+      if (drag.released)
+        this.apply(
+          this.navigation.action(
+            { ...drag.action, payload: { ...payload, step: 'end' } } as CameraAction,
+            this.view(),
+            now,
+          ),
+          true,
+        );
+    }
+    const wheel = this.actionWheel;
+    this.actionWheel = null;
+    if (wheel)
+      this.action(
+        {
+          type: 'zoom',
+          payload: {
+            ...wheel.action.payload,
+            delta: wheel.left,
+            policy: { ...wheel.action.payload.policy, smoothing: 'immediate' },
+          },
+        },
+        now,
+      );
   }
 
   /** Moves smoothed input, eased views and spin on; true while one runs. */
   step(at: number): boolean {
     this.checkExternalCamera();
-    this.ease(at);
+    const pair = this.actionPair;
+    if (pair?.moved) {
+      const target = pair.action.payload.contacts;
+      const share = catchUp(at - pair.last, this.smoothing().timeConstant);
+      const middle = (points: readonly (readonly [number, number])[]): [number, number] => [
+        (points[0][0] + points[1][0]) / 2,
+        (points[0][1] + points[1][1]) / 2,
+      ];
+      const centre = middle(target);
+      const before = middle(pair.shown);
+      let close = true;
+      const next = pair.shown.map((p, i) => {
+        const offset: [number, number] = [p[0] - before[0], p[1] - before[1]];
+        const goal: [number, number] = [target[i][0] - centre[0], target[i][1] - centre[1]];
+        const moved: [number, number] = [
+          offset[0] + (goal[0] - offset[0]) * share,
+          offset[1] + (goal[1] - offset[1]) * share,
+        ];
+        const near = Math.hypot(moved[0] - goal[0], moved[1] - goal[1]) < 0.25;
+        close &&= near;
+        return [
+          centre[0] + (near ? goal[0] : moved[0]),
+          centre[1] + (near ? goal[1] : moved[1]),
+        ] as [number, number];
+      }) as [[number, number], [number, number]];
+      pair.shown = next;
+      pair.last = at;
+      pair.moved = !close;
+      this.apply(
+        this.navigation.action(
+          { ...pair.action, payload: { ...pair.action.payload, contacts: next } },
+          this.view(
+            null,
+            this.camera.projection === 'perspective'
+              ? this.host.cursorHit(
+                  ...(this.navigation.touchPairAnchor() ?? pair.action.payload.previous),
+                )
+              : null,
+          ),
+          at,
+        ),
+      );
+    } else if (pair) pair.last = at;
+    const drag = this.actionDrag;
+    if (drag && !drag.action) drag.last = at;
+    if (drag?.action) {
+      const share = catchUp(at - drag.last, this.smoothing().timeConstant);
+      drag.last = at;
+      const shown = drag.shown.map((v, i) => v + (drag.at[i] - v) * share) as [number, number];
+      const close = Math.hypot(shown[0] - drag.at[0], shown[1] - drag.at[1]) < 0.25;
+      drag.shown = close ? [...drag.at] : shown;
+      this.apply(
+        this.navigation.action(
+          {
+            ...drag.action,
+            payload: { ...drag.action.payload, step: 'update', at: drag.shown },
+          } as CameraAction,
+          this.view(),
+          at,
+        ),
+      );
+      if (close && drag.released) {
+        this.actionDrag = null;
+        this.apply(
+          this.navigation.action(
+            {
+              ...drag.action,
+              payload: { ...drag.action.payload, step: 'end', at: drag.shown },
+            } as CameraAction,
+            this.view(),
+            at,
+          ),
+          true,
+        );
+      }
+    }
+    const wheel = this.actionWheel;
+    if (wheel) {
+      const share = catchUp(at - wheel.last, this.smoothing().timeConstant);
+      wheel.last = at;
+      const part = Math.abs(wheel.left) < 0.5 ? wheel.left : wheel.left * share;
+      wheel.left -= part;
+      if (wheel.left === 0) this.actionWheel = null;
+      this.apply(
+        this.navigation.action(
+          { ...wheel.action, payload: { ...wheel.action.payload, delta: part } },
+          this.view(
+            null,
+            this.camera.projection === 'perspective'
+              ? this.host.cursorHit(...wheel.action.payload.at)
+              : null,
+          ),
+          at,
+        ),
+      );
+    }
     const now = Math.max(at, this.clock);
     this.clock = now;
     this.apply(this.navigation.step(now, this.view()), this.navigation.spinning);
@@ -432,10 +446,11 @@ export class Controls {
 
   /** Stops every motion. */
   stop(): void {
-    this.drag = null;
-    this.wheel = null;
-    this.pair = null;
-    this.touches.clear();
+    this.cancelledDrag ||= this.actionDrag !== null;
+    this.cancelledPair ||= this.actionPair !== null;
+    this.actionDrag = null;
+    this.actionWheel = null;
+    this.actionPair = null;
     this.navigation.stop();
     this.moving = false;
     this.showPivot(null);
@@ -520,6 +535,8 @@ export class Controls {
   private checkExternalCamera(): void {
     const current = this.camera.revision;
     if (this.cameraSnapshot !== current) {
+      // A direct camera write supersedes any queued motion from previous input.
+      if (this.actionDrag || this.actionWheel || this.actionPair || this.moving) this.stop();
       this.auto = null;
       if (this.host.options().orbitPivot === 'auto') this.held = null;
       this.cameraSnapshot = current;
@@ -564,9 +581,8 @@ export class Controls {
 
   /** The point an orbit from a press at (x, y) turns about; `null` for the model's centre. */
   private pivotHit(x: number, y: number): [number, number, number] | null {
-    const { orbitPivot, modelClickPivot, scheme } = this.host.options();
-    // Onshape turns about the point pressed, as `modelClickPivot` does.
-    const clicked = modelClickPivot || scheme === 'onshape' ? this.host.cursorHit(x, y) : null;
+    const { orbitPivot, modelClickPivot } = this.host.options();
+    const clicked = modelClickPivot ? this.host.cursorHit(x, y) : null;
     if (orbitPivot === 'auto') {
       if (clicked) return clicked;
       const box = this.host.bounds();
@@ -629,7 +645,6 @@ export class Controls {
       reducedMotion: this.host.reducedMotion(),
       bounds: this.host.bounds(),
       orbitSensitivity: options.orbitSensitivity,
-      scheme: options.scheme,
       zoomToCursor: options.zoomToCursor,
       minHeight: limits?.min ?? options.minHeight,
       maxHeight: limits?.max ?? options.maxHeight,

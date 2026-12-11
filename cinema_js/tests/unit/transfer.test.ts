@@ -12,11 +12,12 @@ import { fileKind, registerLoad } from '../../src/kernel/load.ts';
 import type { BodyChanges } from '../../src/kernel/mesh.ts';
 import type { KernelEvent } from '../../src/kernel/protocol.ts';
 import { decode } from '../../src/transfer/msgpack.ts';
-import { project, replayOwned } from '../../src/transfer/ownership.ts';
+import { faceSuccessors, project, replayOwned } from '../../src/transfer/ownership.ts';
 import {
   asBody,
   asId,
   asTransform,
+  faceIdentity,
   idText,
   instanceColours,
   instances,
@@ -44,6 +45,209 @@ const model = (bytes: Uint8Array): TransferModel => {
   assert.equal(file.kind, 'model');
   return (file as { model: TransferModel }).model;
 };
+
+test('transfer history proves an unchanged face but not its removal and re-addition', () => {
+  const plate = golf.Part.cuboid(1, 2, 3);
+  const before = plate.fork();
+  const source = model(golf.export_transfer(new golf.Group('').with_part(plate), 0.1, 15));
+  const face = plate.faces().to_array()[0];
+  const id = face.id();
+  const original = faceIdentity(source, '/0', id);
+  assert.ok(original);
+  plate.set_face_colour(face, [1, 0, 0]);
+  const delta = readTransfer(golf.transfer_change(before, plate, 0.1, 15));
+  assert.equal(delta.kind, 'change');
+  const change = delta.change;
+  const next = replayOwned(source, change);
+  assert.deepEqual(faceSuccessors(source, next, change)(original), faceIdentity(next, '/0', id));
+  const parsed = /^Face\((\d+)v(\d+)\)$/.exec(id);
+  assert.ok(parsed);
+  const versioned = { index: Number(parsed[1]), version: Number(parsed[2]) };
+  const sameFace = next.bodies[0].faces?.find(
+    (f) => f.id.index === versioned.index && f.id.version === versioned.version,
+  );
+  assert.ok(sameFace);
+  const replacement = {
+    ...change,
+    bodies: change.bodies.map((row) => ({
+      ...row,
+      removed: { ...row.removed, faces: [...(row.removed.faces ?? []), versioned] },
+      added: {
+        ...row.added,
+        faces: [...(row.added.faces ?? []), sameFace],
+      },
+    })),
+  };
+  const replaced = replayOwned(source, replacement);
+  assert.ok(faceIdentity(replaced, '/0', id)); // The ID and path were reused.
+  assert.equal(faceSuccessors(source, replaced, replacement)(original), null);
+  const missing = {
+    ...next,
+    bodies: next.bodies.map((body) => ({
+      ...body,
+      faces: body.faces?.filter(
+        (face) => face.id.index !== versioned.index || face.id.version !== versioned.version,
+      ),
+    })),
+  };
+  assert.equal(faceSuccessors(source, missing, change)(original), null);
+  const newLeaf = '[999,1]';
+  const occurrence = {
+    ...next,
+    root: {
+      ...next.root,
+      children: next.root.children?.map((node) => ({ ...node, leaf: newLeaf })),
+    },
+    source: {
+      ...next.source,
+      tree: {
+        ...next.source.tree,
+        leaves: next.source.tree.leaves.map((leaf) => ({ ...leaf, key: newLeaf })),
+      },
+    },
+  };
+  assert.equal(faceSuccessors(source, occurrence, change)(original), null);
+  const part = {
+    ...next.source.parts[0],
+    ownership: { ...next.source.parts[0].ownership, part: { index: 999, version: 1 } },
+  };
+  const definition = {
+    ...next,
+    source: {
+      ...next.source,
+      parts: [part],
+      tree: {
+        ...next.source.tree,
+        leaves: next.source.tree.leaves.map((leaf) => ({ ...leaf, part: '[999,1]' })),
+      },
+    },
+  };
+  assert.equal(faceSuccessors(source, definition, change)(original), null);
+});
+
+test('committed transfer recolour keeps proven attachments, while kernel rebuild removes them', async () => {
+  const { viewer } = await transferViewer(false);
+  try {
+    const plate = golf.Part.cuboid(1, 2, 3);
+    const loaded = await viewer.load(
+      golf.export_transfer(new golf.Group('').with_part(plate), 0.1, 15),
+    );
+    const face = loaded.instance('/0').faceIds[0];
+    const on = { path: '/0', id: face };
+    const point = viewer.addReference({ kind: 'point', model: loaded, at: [0, 0, 0], on });
+    const free = viewer.addReference({ kind: 'point', model: loaded, at: [1, 0, 0] });
+    const line = viewer.addReference({
+      kind: 'line',
+      model: loaded,
+      from: point.name,
+      to: free.name,
+    });
+    const axis = viewer.addReference({
+      kind: 'axis',
+      model: loaded,
+      anchor: [0, 0, 0],
+      direction: [1, 0, 0],
+      on,
+    });
+    const plane = viewer.addReference({
+      kind: 'plane',
+      model: loaded,
+      origin: [0, 0, 0],
+      normal: [0, 0, 1],
+      on,
+    });
+    const before = plate.fork();
+    const changed = plate
+      .faces()
+      .to_array()
+      .find((f) => f.id() === face);
+    assert.ok(changed);
+    plate.set_face_colour(changed, [1, 0, 0]);
+    await loaded.applyChange(golf.transfer_change(before, plate, 0.1, 15));
+    assert.deepEqual(
+      viewer.references.map((ref) => ref.name),
+      [point, axis, plane].map((ref) => ref.name),
+    );
+    assert.ok([free, line].every((ref) => ref.removed));
+    // The kernel does not provide proof even if it returns the same face ID.
+    const event = modelEvents(
+      loaded.name,
+      model(golf.export_transfer(new golf.Group('').with_part(plate), 0.1, 15)),
+    );
+    // A committed kernel geometry update has no transfer history.
+    viewer.session.accept({ v: 1, kind: 'changes', payload: event.bodies[0] });
+    assert.deepEqual(
+      viewer.references.map((ref) => ref.name),
+      [],
+    );
+    assert.ok([point, free, line, axis, plane].every((ref) => ref.removed));
+  } finally {
+    viewer.dispose();
+  }
+});
+
+test('a transfer change that re-adds the same face ID removes its attached handles', async () => {
+  const { viewer } = await transferViewer(false);
+  try {
+    const plate = golf.Part.cuboid(1, 2, 3);
+    const bytes = golf.export_transfer(new golf.Group('').with_part(plate), 0.1, 15);
+    const loaded = await viewer.load(bytes);
+    const face = loaded.instance('/0').faceIds[0];
+    const on = { path: '/0', id: face };
+    const point = viewer.addReference({ kind: 'point', model: loaded, at: [0, 0, 0], on });
+    const free = viewer.addReference({ kind: 'point', model: loaded, at: [1, 0, 0] });
+    const line = viewer.addReference({
+      kind: 'line',
+      model: loaded,
+      from: point.name,
+      to: free.name,
+    });
+    const axis = viewer.addReference({
+      kind: 'axis',
+      model: loaded,
+      anchor: [0, 0, 0],
+      direction: [1, 0, 0],
+      on,
+    });
+    const plane = viewer.addReference({
+      kind: 'plane',
+      model: loaded,
+      origin: [0, 0, 0],
+      normal: [0, 0, 1],
+      on,
+    });
+    const before = plate.fork();
+    const changed = plate
+      .faces()
+      .to_array()
+      .find((row) => row.id() === face);
+    assert.ok(changed);
+    plate.set_face_colour(changed, [1, 0, 0]);
+    const [kind, record] = decodeFile(golf.transfer_change(before, plate, 0.1, 15));
+    const edit = (record[0] as unknown[][])[0];
+    const removed = edit[0] as unknown[][];
+    const added = edit[1] as unknown[][];
+    const original = (decodeFile(bytes)[1][0] as unknown[][])[0];
+    const faceRows = original[4] as unknown[][];
+    const row = faceRows.find((row) => idText('Face', asId(row[0])) === face);
+    assert.ok(row);
+    const faceRow = structuredClone(row);
+    const edges = original[3] as unknown[][];
+    for (const loop of faceRow[4] as unknown[][][])
+      for (const coedge of loop) if (typeof coedge[0] === 'number') coedge[0] = edges[coedge[0]][0];
+    removed[4] = [row[0]];
+    added[4] = [faceRow];
+    await loaded.applyChange(fileBytes([kind, record]));
+    assert.ok(loaded.instance('/0').faceIds.includes(face));
+    assert.deepEqual(
+      viewer.references.map((ref) => ref.name),
+      [],
+    );
+    assert.ok([point, free, line, axis, plane].every((ref) => ref.removed));
+  } finally {
+    viewer.dispose();
+  }
+});
 
 test('accepted transfer rotations preserve length', () => {
   assert.deepEqual(

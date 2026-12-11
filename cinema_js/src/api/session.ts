@@ -5,6 +5,7 @@
 // several viewers (`other.add(model)`). The session keeps each model's tree and meshes as the kernel
 // sends them, and passes the kernel's events to the viewers that show that model.
 
+import { ViewerError } from '../core/errors.ts';
 import { directTransport, KernelClient, workerTransport } from '../kernel/client.ts';
 import type { KernelHost } from '../kernel/host.ts';
 import { createKernel } from '../kernel/kernel.ts';
@@ -13,8 +14,14 @@ import { blobModuleLoader } from '../kernel/module-loader.ts';
 import type { KernelEvent, Transport } from '../kernel/protocol.ts';
 import type { TreeNodeData } from '../kernel/tree.ts';
 import { kernelDir } from '../kernel/wasm-loader.ts';
-import type { instanceColours, TransferInstance, TransferModel } from '../transfer/read.ts';
+import type {
+  FaceIdentity,
+  instanceColours,
+  TransferInstance,
+  TransferModel,
+} from '../transfer/read.ts';
 import { pageGolf } from './golf.ts';
+import type { ModelOwnerToken, OwnerCommit } from './model-owner.ts';
 
 /** One body's meshes as the kernel last sent them. */
 export type BodyState = {
@@ -26,7 +33,13 @@ export type BodyState = {
 };
 
 /** One model's tree and bodies. */
-export type ModelState = { name: string; nodes: TreeNodeData[]; bodies: Map<string, BodyState> };
+export type ModelState = {
+  name: string;
+  nodes: TreeNodeData[];
+  bodies: Map<string, BodyState>;
+  readonly owner: ModelOwnerToken;
+  revision: number;
+};
 
 export type PathSuccessors = (path: string) => string[];
 
@@ -34,7 +47,8 @@ export type PathSuccessors = (path: string) => string[];
 export type SessionEvent =
   | { kind: 'tree'; model: string; existed: boolean; paths?: PathSuccessors }
   | { kind: 'changes'; model: string; changes: BodyChanges; gone: string[] }
-  | { kind: 'lost'; models: string[] };
+  | { kind: 'lost'; models: string[] }
+  | { kind: 'commit'; model: string; commit: OwnerCommit; phase?: 'reconcile' | 'notify' };
 
 export class Session {
   readonly client: KernelClient;
@@ -42,6 +56,73 @@ export class Session {
   /** The kernel host, in page mode, once it has started. */
   host: KernelHost | undefined;
   readonly models = new Map<string, ModelState>();
+  private readonly identity = Symbol('session');
+  readonly transferProofs = new Map<
+    string,
+    { successor: (old: FaceIdentity) => FaceIdentity | null }
+  >();
+  private readonly transferReads = new Map<string, Set<symbol>>();
+
+  expectTransferTree(model: string): () => void {
+    const id = Symbol(model);
+    let reads = this.transferReads.get(model);
+    if (!reads) {
+      reads = new Set();
+      this.transferReads.set(model, reads);
+    }
+    reads.add(id);
+    return () => {
+      reads.delete(id);
+      if (reads.size === 0) this.transferReads.delete(model);
+    };
+  }
+
+  ownerFor(name: string): ModelOwnerToken {
+    return (
+      this.models.get(name)?.owner ??
+      Object.freeze({ session: this.identity, incarnation: Symbol(name) })
+    );
+  }
+
+  assertOwner(name: string, owner: ModelOwnerToken): void {
+    if (this.models.get(name)?.owner !== owner)
+      throw new ViewerError('NotFound', `model ${name} is no longer present`);
+  }
+
+  private commit(name: string, kind: OwnerCommit['kind']): void {
+    const state = this.models.get(name);
+    if (!state) return;
+    if (kind !== 'remove') state.revision += 1;
+    this.send({
+      kind: 'commit',
+      model: name,
+      commit: { owner: state.owner, revision: state.revision, kind },
+    });
+  }
+
+  /** Commits a transfer change that had no tree or mesh events. */
+  commitTransfer(name: string): void {
+    this.commit(name, 'geometry');
+  }
+
+  /** Invalidates the owner, reconciles every viewer, then delivers removal notifications. */
+  remove(name: string, owner: ModelOwnerToken): void {
+    this.assertOwner(name, owner);
+    const state = this.models.get(name);
+    if (!state) throw new ViewerError('NotFound', `model ${name} is no longer present`);
+    const commit: OwnerCommit = { owner, revision: state.revision, kind: 'remove' };
+    this.models.delete(name);
+    this.transfers.delete(name);
+    let failure: unknown;
+    for (const phase of ['reconcile', 'notify'] as const) {
+      try {
+        this.send({ kind: 'commit', model: name, commit, phase });
+      } catch (error) {
+        failure ??= error;
+      }
+    }
+    if (failure) throw failure;
+  }
   readonly transfers = new Map<
     string,
     {
@@ -63,17 +144,36 @@ export class Session {
     this.client = new KernelClient(() => factory(this), mode);
     this.client.onChanges((event) => {
       if (event.kind === 'tree') {
-        this.transfers.delete((event.payload as { model: string }).model);
+        const model = (event.payload as { model: string }).model;
+        const pending = this.transferReads.get(model);
+        if (pending?.size) {
+          const id = pending.values().next().value;
+          if (id) pending.delete(id);
+          if (!pending.size) this.transferReads.delete(model);
+        } else this.transfers.delete(model);
       }
       this.receive(event);
     });
     this.client.onLost((models) => {
       for (const entry of this.transfers.values()) entry.read = undefined;
+      let failure: unknown;
       for (const name of models) {
-        if (!this.transfers.has(name)) this.models.delete(name);
+        const state = this.models.get(name);
+        if (state && !this.transfers.has(name)) {
+          try {
+            this.remove(name, state.owner);
+          } catch (error) {
+            failure ??= error;
+          }
+        }
       }
       this.host = undefined;
-      this.send({ kind: 'lost', models });
+      try {
+        this.send({ kind: 'lost', models });
+      } catch (error) {
+        failure ??= error;
+      }
+      if (failure) throw failure;
     });
   }
 
@@ -83,9 +183,15 @@ export class Session {
   }
 
   private send(event: SessionEvent): void {
+    let failure: unknown;
     for (const listener of this.listeners) {
-      listener(event);
+      try {
+        listener(event);
+      } catch (error) {
+        failure ??= error;
+      }
     }
+    if (failure) throw failure;
   }
 
   /** Takes an event made outside the kernel, such as a transfer file's, as the kernel's own. */
@@ -103,12 +209,24 @@ export class Session {
       if (target !== undefined) bodies.set(target, body);
     }
     state.bodies = bodies;
-    this.accept({ v: 1, kind: 'tree', payload: { model, nodes } });
+    let failure: unknown;
+    try {
+      this.accept({ v: 1, kind: 'tree', payload: { model, nodes } });
+    } catch (error) {
+      failure ??= error;
+    }
     for (const [old, name] of names) {
       if (old === name) continue;
       const payload = this.wholeChange(model, name);
-      if (payload) this.accept({ v: 1, kind: 'changes', payload });
+      if (payload) {
+        try {
+          this.accept({ v: 1, kind: 'changes', payload });
+        } catch (error) {
+          failure ??= error;
+        }
+      }
     }
+    if (failure) throw failure;
   }
 
   private receive(event: KernelEvent): void {
@@ -119,6 +237,8 @@ export class Session {
         name: model,
         nodes: [],
         bodies: new Map(),
+        owner: this.ownerFor(model),
+        revision: 0,
       };
       let paths: Map<string, string> | undefined;
       if (state.nodes.some((node) => node.leaf !== undefined)) {
@@ -138,28 +258,55 @@ export class Session {
         }
       }
       this.models.set(model, state);
+      let failure: unknown;
+      if (existed) {
+        try {
+          this.commit(model, 'tree');
+        } catch (error) {
+          failure ??= error;
+        }
+      }
       const byPath = paths;
-      this.send({
-        kind: 'tree',
-        model,
-        existed,
-        paths:
-          byPath &&
-          ((path) => {
-            const next = byPath.get(path);
-            return next === undefined ? [] : [next];
-          }),
-      });
+      try {
+        this.send({
+          kind: 'tree',
+          model,
+          existed,
+          paths:
+            byPath &&
+            ((path) => {
+              const next = byPath.get(path);
+              return next === undefined ? [] : [next];
+            }),
+        });
+      } catch (error) {
+        failure ??= error;
+      }
+      if (failure) throw failure;
       return;
     }
-    this.send(this.storeChanges(event.payload as BodyChanges));
+    const changes = this.storeChanges(event.payload as BodyChanges);
+    let failure: unknown;
+    try {
+      this.commit(changes.model, 'geometry');
+    } catch (error) {
+      failure ??= error;
+    }
+    try {
+      this.send(changes);
+    } catch (error) {
+      failure ??= error;
+    }
+    if (failure) throw failure;
   }
 
-  private storeChanges(changes: BodyChanges): SessionEvent {
+  private storeChanges(changes: BodyChanges): Extract<SessionEvent, { kind: 'changes' }> {
     const state: ModelState = this.models.get(changes.model) ?? {
       name: changes.model,
       nodes: [],
       bodies: new Map(),
+      owner: this.ownerFor(changes.model),
+      revision: 0,
     };
     this.models.set(changes.model, state);
     let body = state.bodies.get(changes.body);

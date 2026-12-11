@@ -18,6 +18,34 @@ export type PlacedBox = {
   matrices: ReadonlyArray<ArrayLike<number>>;
 };
 
+/** Exact depths of the shown box corners, without the camera clipping margin. */
+export function shownDepthRange(
+  boxes: readonly PlacedBox[],
+  eye: readonly [number, number, number],
+  direction: readonly [number, number, number],
+): { near: number; far: number } {
+  const length = Math.hypot(...direction) || 1;
+  const d = direction.map((v) => v / length);
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (const box of boxes) {
+    for (const m of box.matrices) {
+      for (let corner = 0; corner < 8; corner += 1) {
+        const x = corner & 1 ? box.max[0] : box.min[0];
+        const y = corner & 2 ? box.max[1] : box.min[1];
+        const z = corner & 4 ? box.max[2] : box.min[2];
+        const wx = m[0] * x + m[4] * y + m[8] * z + m[12];
+        const wy = m[1] * x + m[5] * y + m[9] * z + m[13];
+        const wz = m[2] * x + m[6] * y + m[10] * z + m[14];
+        const depth = (wx - eye[0]) * d[0] + (wy - eye[1]) * d[1] + (wz - eye[2]) * d[2];
+        lo = Math.min(lo, depth);
+        hi = Math.max(hi, depth);
+      }
+    }
+  }
+  return Number.isFinite(lo) ? { near: lo, far: hi } : { near: 0, far: 0 };
+}
+
 /** `near` and `far` for a camera at `target` looking along `direction`, `height` mm high. */
 export function depthRange(
   boxes: readonly PlacedBox[],
@@ -25,30 +53,7 @@ export function depthRange(
   direction: readonly [number, number, number],
   height: number,
 ): { near: number; far: number } {
-  const length = Math.hypot(...direction) || 1;
-  const d = direction.map((v) => v / length);
-  let lo = Number.POSITIVE_INFINITY;
-  let hi = Number.NEGATIVE_INFINITY;
-  for (const box of boxes) {
-    for (const m of box.matrices) {
-      for (let corner = 0; corner < 8; corner += 1) {
-        const x = corner & 1 ? box.max[0] : box.min[0];
-        const y = corner & 2 ? box.max[1] : box.min[1];
-        const z = corner & 4 ? box.max[2] : box.min[2];
-        // The corner in the world, then its depth along the view from the target.
-        const wx = m[0] * x + m[4] * y + m[8] * z + m[12];
-        const wy = m[1] * x + m[5] * y + m[9] * z + m[13];
-        const wz = m[2] * x + m[6] * y + m[10] * z + m[14];
-        const depth = (wx - target[0]) * d[0] + (wy - target[1]) * d[1] + (wz - target[2]) * d[2];
-        lo = Math.min(lo, depth);
-        hi = Math.max(hi, depth);
-      }
-    }
-  }
-  if (!Number.isFinite(lo) || !Number.isFinite(hi)) {
-    lo = 0;
-    hi = 0;
-  }
+  const { near: lo, far: hi } = shownDepthRange(boxes, target, direction);
   const margin = Math.max(height, 1);
   return { near: lo - margin, far: hi + margin };
 }

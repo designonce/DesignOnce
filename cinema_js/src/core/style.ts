@@ -12,6 +12,12 @@ export type StyleOptions = {
   pickable: boolean;
   surface: 'shaded' | 'edges' | 'wireframe';
   strokeWidth: number;
+  /** Include a face's CAD boundaries and view-dependent contour. */
+  borderCurves: boolean;
+  /** Real CAD curves can be drawn as lines or model-space tubes. */
+  curveShape: 'line' | 'tube';
+  /** Tube radius in model millimetres; there is no implicit radius. */
+  tubeRadius?: number;
   strokeStyle: 'solid' | 'dashed' | 'dotted';
   outline: string;
   /** `front` draws the whole outline over everything; `normal` only where the instance shows. */
@@ -52,6 +58,8 @@ export const defaultStyle: Readonly<StyleOptions> = Object.freeze<StyleOptions>(
   pickable: true,
   surface: 'shaded',
   strokeWidth: 1,
+  borderCurves: false,
+  curveShape: 'line',
   strokeStyle: 'solid',
   outline: 'none',
   outlineDepth: 'normal',
@@ -76,6 +84,8 @@ const SIMPLE: Partial<Record<keyof StyleOptions, Parameters<typeof checkValue>[0
   pickable: 'boolean',
   surface: ['shaded', 'edges', 'wireframe'],
   strokeWidth: 'number',
+  borderCurves: 'boolean',
+  curveShape: ['line', 'tube'],
   strokeStyle: ['solid', 'dashed', 'dotted'],
   outline: 'string',
   outlineDepth: OUTLINE_DEPTHS,
@@ -104,6 +114,10 @@ export function checkStyle(input: unknown, where: string): Partial<StyleOptions>
       const ok = Array.isArray(value) && value.length === 3 && value.every(Number.isFinite);
       if (!ok) {
         throw invalid(`${where}.${key}`, 'needs three finite numbers');
+      }
+    } else if (key === 'tubeRadius') {
+      if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+        throw invalid(`${where}.tubeRadius`, 'needs a positive finite radius in millimetres');
       }
     } else if (key === 'thickness') {
       const ok =
@@ -233,6 +247,22 @@ export class StyleTable {
         entities.add(target.entity);
       }
       paths.set(target.path, entities);
+    }
+  }
+
+  /** Checks a patch against the target's final inherited style before any mutation. */
+  checkCurve(target: StyleTarget, patch: Partial<StyleOptions>, where: string): void {
+    const next = { ...this.resolve(target), ...patch };
+    if (next.curveShape === 'tube' && next.tubeRadius === undefined) {
+      throw invalid(`${where}.tubeRadius`, 'needs a positive radius for tube curves');
+    }
+  }
+
+  /** Checks that a parent style edit has not left a child tube without a radius. */
+  checkAllCurves(model: string, where: string): void {
+    for (const target of this.models.get(model)?.keys() ?? []) {
+      const [path, entity] = target.split('#');
+      this.checkCurve({ model, path, entity }, {}, where);
     }
   }
 

@@ -19,11 +19,35 @@ test('controls-cases.json is what the controls do now', () => {
   assert.deepEqual(now, stored);
 });
 
+test('the recorded mouse cases use select bindings', () => {
+  const controls = controlsCases().controls;
+  const mouseDown = (name: string) => {
+    const scenario = controls.find((item) => item.name === name);
+    assert.ok(scenario, `missing ${name}`);
+    const action = scenario.actions.find(
+      (item) =>
+        'event' in item && item.event.type === 'pointerdown' && item.event.device === 'mouse',
+    );
+    assert.ok(action && 'event' in action && 'button' in action.event);
+    return action.event;
+  };
+  const orbit = mouseDown('orbit drags about the held view centre');
+  assert.equal(orbit.button, 2, 'right orbits');
+  const roll = mouseDown('roll with Shift and the right button');
+  assert.equal(roll.button, 2);
+  assert.equal(roll.shiftKey, true, 'Shift+right rolls');
+  const pan = mouseDown('a pan moves the view centre the next orbit turns about');
+  assert.equal(pan.button, 1, 'middle pans');
+  const select = mouseDown('left click selects without moving the camera');
+  assert.equal(select.button, 0, 'left selects');
+});
+
 test('perspective controls cases match the TypeScript controls', () => {
   const stored = JSON.parse(
     readFileSync(new URL('./perspective-controls-cases.json', import.meta.url), 'utf8'),
   );
-  assert.deepEqual(JSON.parse(JSON.stringify(perspectiveControlsCases())), stored);
+  const now = JSON.parse(JSON.stringify(perspectiveControlsCases()));
+  assert.deepEqual(now, stored);
 });
 
 test('perspective scripts preserve reviewed camera and pivot outcomes independently of the fixture', () => {

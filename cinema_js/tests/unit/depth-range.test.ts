@@ -5,7 +5,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { depthRange } from '../../src/render/depth-range.ts';
+import { depthRange, shownDepthRange } from '../../src/render/depth-range.ts';
 
 const identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
 const cube = { min: [0, 0, 0] as const, max: [10, 10, 10] as const, matrices: [identity] };
@@ -29,4 +29,6 @@ test('every instance counts, and nothing shown gives a range about the target', 
   assert.equal(near, -52);
   assert.equal(far, 12);
   assert.deepEqual(depthRange([], [5, 5, 5], [0, 0, -1], 3), { near: -3, far: 3 });
+  assert.deepEqual(shownDepthRange([two], [0, 0, 0], [1, 0, 0]), { near: -50, far: 10 });
+  assert.deepEqual(shownDepthRange([], [0, 0, 0], [0, 0, -1]), { near: 0, far: 0 });
 });

@@ -10,6 +10,7 @@ import type { Instance } from '../../src/api/model.ts';
 import { Session } from '../../src/api/session.ts';
 import { createViewer } from '../../src/api/viewer.ts';
 import type { CameraState } from '../../src/core/camera.ts';
+import { ViewerError } from '../../src/core/errors.ts';
 import { project } from '../../src/core/projection.ts';
 import { Vec3 } from '../../src/core/vec3.ts';
 import { directTransport } from '../../src/kernel/client.ts';
@@ -78,16 +79,261 @@ function frontEdge(renderer: FakeRenderer) {
   return edge;
 }
 
+test('a touch tap places a reference through the public viewer input path', async () => {
+  const { viewer, renderer } = await setup();
+  try {
+    const pointer = (type: 'pointerdown' | 'pointerup') => ({
+      type,
+      id: 19,
+      device: 'touch' as const,
+      button: 0,
+      buttons: type === 'pointerdown' ? 1 : 0,
+      x: 200,
+      y: 150,
+      shiftKey: false,
+      ctrlKey: false,
+      altKey: false,
+      metaKey: false,
+    });
+    renderer.send(pointer('pointerdown'));
+    renderer.send(pointer('pointerup'));
+    renderer.send({ ...pointer('pointerup'), type: 'click', clientX: 200, clientY: 150 });
+    assert.equal(viewer.references.length, 1);
+    assert.equal(viewer.references[0]?.kind, 'point');
+  } finally {
+    viewer.dispose();
+  }
+});
+
+test('pointer snapshots replace reference holds without keyup', async () => {
+  const { viewer, renderer, click } = await setup();
+  renderer.send({
+    type: 'pointermove',
+    id: 1,
+    device: 'mouse',
+    button: -1,
+    buttons: 0,
+    x: 200,
+    y: 150,
+    shiftKey: false,
+    ctrlKey: false,
+    altKey: true,
+    metaKey: false,
+  });
+  renderer.send({
+    type: 'pointermove',
+    id: 1,
+    device: 'mouse',
+    button: -1,
+    buttons: 0,
+    x: 200,
+    y: 150,
+    shiftKey: false,
+    ctrlKey: false,
+    altKey: false,
+    metaKey: false,
+  });
+  const preview = renderer
+    .of('setOverlay')
+    .filter((row) => row[0] === 'reference-preview')
+    .at(-1)?.[1] as Array<{ type: string }>;
+  assert.equal(preview?.[0]?.type, 'point');
+  click();
+  assert.equal(viewer.references[0]?.kind, 'point');
+  viewer.dispose();
+});
+
+test('a remapped axis binding places an axis without Alt', async () => {
+  const { viewer, renderer, click } = await setup();
+  viewer.bindings.set({
+    entries: {
+      'custom/axis': {
+        id: 'custom/axis',
+        device: 'keyboard',
+        phase: 'key',
+        key: 'a',
+        context: 'reference',
+        command: { action: 'setMode', mode: 'axis', activation: 'toggle' },
+      },
+    },
+  });
+  try {
+    assert.equal(
+      renderer.send({
+        type: 'keydown',
+        key: 'a',
+        code: 'KeyA',
+        shiftKey: false,
+        ctrlKey: false,
+        altKey: false,
+        metaKey: false,
+        repeat: false,
+      }).consumed,
+      true,
+    );
+    renderer.send({
+      type: 'pointermove',
+      id: 1,
+      device: 'mouse',
+      button: -1,
+      buttons: 0,
+      x: 200,
+      y: 150,
+      shiftKey: false,
+      ctrlKey: false,
+      altKey: false,
+      metaKey: false,
+    });
+    const preview = renderer
+      .of('setOverlay')
+      .filter((row) => row[0] === 'reference-preview')
+      .at(-1)?.[1] as Array<{ type: string }>;
+    assert.equal(preview?.[0]?.type, 'line');
+    click();
+    assert.equal(viewer.references[0]?.kind, 'axis');
+  } finally {
+    viewer.dispose();
+  }
+});
+
+test('tool writes check values and blur clears holds but keeps references', async () => {
+  const { viewer, renderer, click } = await setup();
+  click();
+  const point = viewer.references[0]?.name;
+  assert.throws(
+    () => {
+      (viewer.referenceTool as unknown as { on: unknown }).on = 1;
+    },
+    (error: unknown) => error instanceof ViewerError && error.code === 'InvalidValue',
+  );
+  assert.equal(viewer.referenceTool.on, true);
+  renderer.send({
+    type: 'keydown',
+    key: 'Alt',
+    code: 'AltLeft',
+    repeat: false,
+    shiftKey: false,
+    ctrlKey: false,
+    altKey: true,
+    metaKey: false,
+  });
+  renderer.send({ type: 'blur' });
+  click(210);
+  assert.equal(viewer.references[0]?.name, point);
+  assert.equal(viewer.references[1]?.kind, 'point');
+  const key = { type: 'keydown', key: 'r', code: 'KeyR', repeat: false } as const;
+  const dispatch = viewer as unknown as {
+    boundAction(
+      command: { action: 'toggleTool'; tool: 'reference' },
+      input: typeof key,
+    ): { consumed: boolean };
+  };
+  assert.equal(
+    dispatch.boundAction({ action: 'toggleTool', tool: 'reference' }, key).consumed,
+    true,
+  );
+  assert.equal(viewer.referenceTool.on, false);
+  assert.equal(viewer.references.length, 2);
+  viewer.referenceTool.on = true;
+  assert.equal(viewer.referenceTool.on, true);
+  viewer.dispose();
+});
+
+test('bound placement keeps gizmo priority and selection still emits pick', async () => {
+  const { viewer, renderer, click } = await setup();
+  const port = renderer as FakeRenderer & { pickReference: FakeRenderer['pickReference'] };
+  const original = port.pickReference.bind(port);
+  port.pickReference = () => 'existing';
+  click();
+  assert.equal(viewer.references.length, 0);
+  port.pickReference = original;
+  const tool = viewer.referenceTool as typeof viewer.referenceTool & { input: () => boolean };
+  tool.input = () => {
+    throw new Error('private reference input used');
+  };
+  click();
+  assert.equal(viewer.references[0]?.kind, 'point');
+  viewer.referenceTool.on = false;
+  let picks = 0;
+  viewer.on('pick', () => picks++);
+  click();
+  assert.equal(picks, 1);
+  assert.equal(viewer.selection.length, 1);
+  viewer.dispose();
+});
+
+test('bound actions carry resolved placement, face and box modes', async () => {
+  const { viewer, renderer, click } = await setup();
+  const host = viewer as unknown as {
+    selectionAction: (action: {
+      type: string;
+      payload: {
+        modes?: { axis?: boolean; xray?: boolean; inclusive?: boolean };
+        mode?: string;
+        group: string;
+      };
+    }) => boolean;
+  };
+  const original = host.selectionAction.bind(host);
+  const actions: Array<{
+    type: string;
+    modes?: { axis?: boolean; xray?: boolean; inclusive?: boolean };
+    mode?: string;
+    group: string;
+  }> = [];
+  host.selectionAction = (action) => {
+    actions.push({
+      type: action.type,
+      modes: action.payload.modes && { ...action.payload.modes },
+      mode: action.payload.mode,
+      group: action.payload.group,
+    });
+    return original(action);
+  };
+  click(200, 150, { altKey: true });
+  assert.equal(actions.at(-1)?.type, 'placeReference');
+  assert.equal(actions.at(-1)?.modes?.axis, true);
+  viewer.referenceTool.on = false;
+  const pickReference = renderer.pickReference.bind(renderer);
+  renderer.pickReference = () => null;
+  click();
+  renderer.pickReference = pickReference;
+  assert.equal(actions.at(-1)?.type, 'selectFace');
+  assert.equal(actions.at(-1)?.mode, 'replaceGroup');
+  const pointer = (type: 'pointerdown' | 'pointermove' | 'pointerup', x: number) =>
+    renderer.send({
+      type,
+      id: 2,
+      device: 'mouse',
+      button: 0,
+      buttons: type === 'pointerup' ? 0 : 1,
+      x,
+      y: x,
+      shiftKey: false,
+      ctrlKey: true,
+      altKey: true,
+      metaKey: false,
+    });
+  pointer('pointerdown', 100);
+  pointer('pointermove', 170);
+  pointer('pointerup', 170);
+  assert.equal(actions.at(-1)?.type, 'selectBox');
+  assert.equal(actions.at(-1)?.modes?.xray, true);
+  assert.equal(actions.at(-1)?.modes?.inclusive, true);
+  assert.equal(actions.at(-1)?.group, viewer.selectionGroup);
+  viewer.dispose();
+});
+
 test('click places a point on the face', async () => {
   const { viewer, click } = await setup();
-  viewer.group = 'green';
+  viewer.selectionGroup = 'green';
   click();
-  const [point] = viewer.references.list();
+  const [point] = viewer.references;
   assert.equal(point.kind, 'point');
   if (point.kind === 'point') {
-    assert.equal(point.colour, 'green');
-    assert.ok(point.on?.id.startsWith('Face'));
-    assert.equal(point.at[2], 5);
+    assert.equal(point.options.group, 'green');
+    assert.ok(point.options.on?.id.startsWith('Face'));
+    assert.equal(point.options.at[2], 5);
   }
   assert.equal(viewer.selection.length, 0);
   viewer.dispose();
@@ -131,10 +377,63 @@ test('a plain point starts a Shift chain', async () => {
   const { viewer, click } = await setup();
   click(190, 150);
   click(210, 150, { shiftKey: true });
-  const [first, second, line] = viewer.references.list();
+  const [first, second, line] = viewer.references;
   assert.deepEqual([first.kind, second.kind, line.kind], ['point', 'point', 'line']);
-  assert.equal(line.kind === 'line' && line.from, first.name);
-  assert.equal(line.kind === 'line' && line.to, second.name);
+  assert.equal(line.kind === 'line' && line.options.from, first.name);
+  assert.equal(line.kind === 'line' && line.options.to, second.name);
+  viewer.dispose();
+});
+
+test('a rejected Shift chain adds no point or line and does not escape the input handler', async () => {
+  const { viewer, click } = await setup();
+  click(190, 150);
+  const before = viewer.references.map((ref) => ({
+    name: ref.name,
+    kind: ref.kind,
+    removed: ref.removed,
+    options: ref.options,
+  }));
+  let events = 0;
+  const stop = viewer.on('referencechange', () => events++);
+  const store = (
+    viewer as unknown as { referenceStore: { addChain: (...args: unknown[]) => unknown } }
+  ).referenceStore;
+  const addChain = store.addChain;
+  store.addChain = () => {
+    throw new ViewerError('InvalidValue', 'rejected line');
+  };
+  try {
+    assert.doesNotThrow(() => click(210, 150, { shiftKey: true }));
+    assert.deepEqual(
+      viewer.references.map((ref) => ({
+        name: ref.name,
+        kind: ref.kind,
+        removed: ref.removed,
+        options: ref.options,
+      })),
+      before,
+    );
+    assert.equal(events, 0);
+  } finally {
+    stop();
+    store.addChain = addChain;
+    viewer.dispose();
+  }
+});
+
+test('a Shift chain starts fresh after a group change', async () => {
+  const { viewer, click } = await setup();
+  click(190, 150);
+  viewer.selectionGroup = 'green';
+  click(210, 150, { shiftKey: true });
+  assert.deepEqual(
+    viewer.references.map((reference) => reference.kind),
+    ['point', 'point'],
+  );
+  assert.deepEqual(
+    viewer.references.map((reference) => reference.options.group),
+    ['orange', 'green'],
+  );
   viewer.dispose();
 });
 
@@ -143,13 +442,13 @@ test('a plain point replaces the previous chain endpoint', async () => {
   click(180, 150);
   click(200, 150);
   click(220, 150, { shiftKey: true });
-  const [first, second, third, line] = viewer.references.list();
+  const [first, second, third, line] = viewer.references;
   assert.deepEqual(
     [first.kind, second.kind, third.kind, line.kind],
     ['point', 'point', 'point', 'line'],
   );
-  assert.equal(line.kind === 'line' && line.from, second.name);
-  assert.equal(line.kind === 'line' && line.to, third.name);
+  assert.equal(line.kind === 'line' && line.options.from, second.name);
+  assert.equal(line.kind === 'line' && line.options.to, third.name);
   viewer.dispose();
 });
 
@@ -159,7 +458,7 @@ test('Escape ends a chain started by a plain point', async () => {
   key('keydown', 'Escape');
   click(210, 150, { shiftKey: true });
   assert.deepEqual(
-    viewer.references.list().map((r) => r.kind),
+    viewer.references.map((r) => r.kind),
     ['point', 'point'],
   );
   viewer.dispose();
@@ -171,7 +470,7 @@ test('shift chains points with lines', async () => {
   click(210, 150, { shiftKey: true });
   click(200, 150);
   assert.deepEqual(
-    viewer.references.list().map((r) => r.kind),
+    viewer.references.map((r) => r.kind),
     ['point', 'point', 'line', 'point'],
   );
   viewer.dispose();
@@ -183,11 +482,49 @@ test('ctrl snaps to a vertex within 8 px', async () => {
   const point = [edge.points[0], edge.points[1], edge.points[2]] as [number, number, number];
   const at = viewer.screenPosition(point);
   click(at.x + 2, at.y, { ctrlKey: true });
-  assert.equal(viewer.references.list()[0]?.kind, 'point');
+  assert.equal(viewer.references[0]?.kind, 'point');
   assert.equal(
-    viewer.references.list()[0]?.kind === 'point' && viewer.references.list()[0].snap,
+    viewer.references[0]?.kind === 'point' && viewer.references[0].options.snap,
     'vertex',
   );
+  viewer.dispose();
+});
+
+test('public pointer path previews empty space and a snapped point before placement', async () => {
+  const { viewer, renderer, click } = await setup();
+  const move = (x: number, y: number, ctrlKey: boolean) =>
+    renderer.send({
+      type: 'pointermove',
+      id: 1,
+      device: 'mouse',
+      button: -1,
+      buttons: 0,
+      x,
+      y,
+      shiftKey: false,
+      ctrlKey,
+      altKey: false,
+      metaKey: false,
+    });
+  const preview = () =>
+    renderer
+      .of('setOverlay')
+      .filter(([name]) => name === 'reference-preview')
+      .at(-1)?.[1];
+  move(5, 5, false);
+  assert.equal(preview(), null);
+  click(5, 5);
+  assert.equal(viewer.references.length, 0);
+  const edge = frontEdge(renderer);
+  const p = edge.points;
+  const at = viewer.screenPosition([(p[0] + p[3]) / 2, (p[1] + p[4]) / 2, (p[2] + p[5]) / 2]);
+  move(at.x, at.y + 2, true);
+  const shape = (preview() as Array<{ type: string; position: readonly number[] }> | null)?.[0];
+  assert.equal(shape?.type, 'point');
+  click(at.x, at.y + 2, { ctrlKey: true });
+  const point = viewer.references[0];
+  assert.equal(point?.kind, 'point');
+  if (point.kind === 'point') assert.deepEqual(shape?.position, point.options.at.toArray());
   viewer.dispose();
 });
 
@@ -203,6 +540,7 @@ test('ctrl snaps to an edge when no vertex is near', async () => {
     x: at.x,
     y: at.y + 2,
     button: -1,
+    buttons: 0,
     shiftKey: false,
     ctrlKey: true,
     altKey: false,
@@ -219,22 +557,20 @@ test('ctrl snaps to an edge when no vertex is near', async () => {
       ),
   );
   click(at.x, at.y + 2, { ctrlKey: true });
-  assert.equal(
-    viewer.references.list()[0]?.kind === 'point' && viewer.references.list()[0].snap,
-    'edge',
-  );
+  assert.equal(viewer.references[0]?.kind === 'point' && viewer.references[0].options.snap, 'edge');
   viewer.dispose();
 });
 
-test('snapped edges retain their own model and instance even without a surface hit', async () => {
+test('snapped edges use a face attachment only on the same occurrence', async () => {
   const { viewer, renderer, click } = await setup();
+
   const originalSnap = renderer.snapAt.bind(renderer);
   const originalSurface = renderer.pickSurface.bind(renderer);
   renderer.snapAt = () => ({
     point: new Vec3(1, 2, 3),
     kind: 'edge',
     id: 'Edge(1)',
-    model: 'other',
+    model: 'shown',
     instance: '/2',
   });
   renderer.pickSurface = () => {
@@ -245,20 +581,19 @@ test('snapped edges retain their own model and instance even without a surface h
     return { ...surface, model: 'box', instance: '/0' };
   };
   click(200, 150, { ctrlKey: true });
-  assert.deepEqual(viewer.references.list()[0], {
+  assert.deepEqual(viewer.references[0].options, {
     kind: 'point',
     name: 'orange point 1',
-    colour: 'orange',
-    model: 'other',
+    group: 'orange',
+    model: 'shown',
     at: new Vec3(1, 2, 3),
     snap: 'edge',
-    on: { model: 'other', path: '/2', instance: '/2', id: 'Edge(1)' },
   });
   renderer.pickSurface = () => null;
   click(200, 150, { ctrlKey: true });
-  assert.deepEqual(
-    viewer.references.list()[1]?.kind === 'point' && viewer.references.list()[1].on,
-    { model: 'other', path: '/2', instance: '/2', id: 'Edge(1)' },
+  assert.equal(
+    viewer.references[1]?.kind === 'point' && viewer.references[1].options.on,
+    undefined,
   );
   renderer.snapAt = originalSnap;
   renderer.pickSurface = originalSurface;
@@ -268,14 +603,18 @@ test('snapped edges retain their own model and instance even without a surface h
 test('removing a point badge ends a pending chain', async () => {
   const { viewer, renderer, click } = await setup();
   click(190, 150, { shiftKey: true });
-  viewer.references.removeKind('orange', 'point');
+  viewer.references
+    .filter((r) => r.kind === 'point' && r.options.group === 'orange')
+    .forEach((r) => {
+      r.remove();
+    });
   click(210, 150, { shiftKey: true });
   assert.deepEqual(
-    viewer.references.list().map((r) => r.kind),
+    viewer.references.map((r) => r.kind),
     ['point'],
   );
   assert.ok(
-    !viewer.references.list().some((r) => r.kind === 'line'),
+    !viewer.references.some((r) => r.kind === 'line'),
     'no deleted endpoint reaches the shared references',
   );
   const shapes = renderer
@@ -285,7 +624,7 @@ test('removing a point badge ends a pending chain', async () => {
   assert.ok(Array.isArray(shapes) && !shapes.some((s) => s.type === 'line'));
   click(190, 150, { shiftKey: true });
   assert.deepEqual(
-    viewer.references.list().map((r) => r.kind),
+    viewer.references.map((r) => r.kind),
     ['point', 'point', 'line'],
   );
   viewer.dispose();
@@ -298,7 +637,7 @@ test('snap on leaves a face untouched when no edge or vertex is within 8 px', as
   assert.ok(renderer.pickSurface(camera, 200, 150));
   assert.equal(renderer.snapAt(camera, 200, 150, 8), null);
   click(200, 150, { ctrlKey: true });
-  assert.deepEqual(viewer.references.list(), []);
+  assert.equal(viewer.references.length, 0);
   viewer.dispose();
 });
 
@@ -387,11 +726,11 @@ test('alt click places one axis', async () => {
   const { viewer, click, key, renderer } = await setup();
   click(200, 150, { altKey: true });
   assert.deepEqual(
-    viewer.references.list().map((r) => r.kind),
+    viewer.references.map((r) => r.kind),
     ['axis'],
   );
   key('keyup', 'Alt');
-  assert.equal(viewer.references.list().length, 1);
+  assert.equal(viewer.references.length, 1);
   assert.ok(
     renderer
       .of('setOverlay')
@@ -414,6 +753,7 @@ test('alt and shift preview and place one plane with the surface normal', async 
     x: 210,
     y: 150,
     button: -1,
+    buttons: 0,
     shiftKey: true,
     ctrlKey: false,
     altKey: true,
@@ -431,9 +771,9 @@ test('alt and shift preview and place one plane with the surface normal', async 
       ),
   );
   click(210, 150, { altKey: true, shiftKey: true });
-  const [plane] = viewer.references.list();
+  const [plane] = viewer.references;
   assert.equal(plane.kind, 'plane');
-  if (plane.kind === 'plane') assert.ok(Math.abs(plane.normal[2]) > 0.9);
+  if (plane.kind === 'plane') assert.ok(Math.abs(plane.options.normal[2]) > 0.9);
   viewer.dispose();
 });
 
@@ -444,13 +784,11 @@ test('a plane picked on a face retains its surface in the format 2 record', asyn
   const surface = renderer.pickSurface(camera, 200, 150);
   assert.ok(surface);
   click(200, 150, { altKey: true, shiftKey: true });
-  const [plane] = viewer.references.list();
+  const [plane] = viewer.references;
   assert.equal(plane.kind, 'plane');
   if (plane.kind === 'plane')
-    assert.deepEqual(plane.on, {
-      model: surface.model,
+    assert.deepEqual(plane.options.on, {
       path: surface.instance,
-      instance: surface.instance,
       id: surface.id,
     });
   const value = record(
@@ -479,6 +817,7 @@ test('changing the group recolours the current reference preview without moving'
     x: 200,
     y: 150,
     button: -1,
+    buttons: 0,
     shiftKey: false,
     ctrlKey: false,
     altKey: false,
@@ -490,7 +829,7 @@ test('changing the group recolours the current reference preview without moving'
       .filter(([name]) => name === 'reference-preview')
       .at(-1)?.[1] as Array<{ style: { color: string } }> | null;
   assert.equal(preview()?.[0].style.color, groupHex('orange'));
-  viewer.group = 'green';
+  viewer.selectionGroup = 'green';
   assert.equal(preview()?.[0].style.color, groupHex('green'));
   viewer.dispose();
 });
@@ -504,6 +843,7 @@ test('plain move previews the point and leaving clears it', async () => {
     x: 200,
     y: 150,
     button: -1,
+    buttons: 0,
     shiftKey: false,
     ctrlKey: false,
     altKey: false,
@@ -535,6 +875,6 @@ test('modifiers do nothing new when the tool is off', async () => {
   assert.equal(viewer.selection.length, 1);
   click(200, 150, { shiftKey: true });
   assert.equal(viewer.selection.length, 0);
-  assert.equal(viewer.references.list().length, 0);
+  assert.equal(viewer.references.length, 0);
   viewer.dispose();
 });

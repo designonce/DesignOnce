@@ -87,7 +87,7 @@ genrule(
 # tsc read as they are.
 genrule(
     name = "tree",
-    srcs = SOURCES + glob(["tests/unit/**/*.ts", "tests/unit/**/*.json", "tests/fixtures/*.json"]) + ["tsconfig.json", "examples/live.js", "examples/render-capture.js", "examples/stage.js", "examples/golf-feed.js", ":live_diff", ":live_version_list", ":live_system_playback", ":live_selection"],
+    srcs = SOURCES + glob(["tests/unit/**/*.ts", "tests/unit/**/*.json", "tests/types/**/*.ts", "tests/fixtures/*.json"]) + ["tsconfig.json", "examples/live.js", "examples/render-capture.js", "examples/stage.js", "examples/golf-feed.js", ":live_diff", ":live_version_list", ":live_system_playback", ":live_selection"],
     out = "tree",
     cmd = " && ".join([
         "mkdir -p $OUT/node_modules/@types",
@@ -321,6 +321,22 @@ wasm_browser_page(
     modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
 )
 
+wasm_browser_page(
+    name = "contours_page",
+    dist = ":browser_dist",
+    page = "tests/browser/contours.html",
+    files = ["tests/browser/contours.mjs"],
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+local_gpu_test(
+    name = "browser_contours",
+    test = ":contours_page",
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
 local_gpu_test(
     name = "browser_edges_styles",
     test = ":edges_styles_page",
@@ -340,6 +356,23 @@ wasm_browser_page(
 local_gpu_test(
     name = "browser_render_modes",
     test = ":render_modes_page",
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+wasm_browser_page(
+    name = "controls_page",
+    dist = ":browser_dist",
+    page = "tests/browser/controls.html",
+    files = ["tests/browser/controls.mjs"],
+    scenario = "tests/browser/controls-scenario.mjs",
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+local_gpu_test(
+    name = "browser_controls",
+    test = ":controls_page",
     default_target_platform = "oss//build/platforms:wasm32",
     modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
 )
