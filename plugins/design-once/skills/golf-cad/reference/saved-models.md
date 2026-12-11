@@ -21,9 +21,12 @@ outputs default to `build/<name>/`. Analysis outputs default to `build/reports/<
 `output` to select a different directory.
 
 `golf build machine` updates the machine and its required models. `golf analyse bracket-change`
-updates the report and its required models. Use `golf context` to list saved parts and their names.
-Use `golf inspect <part> --model machine --summary` to read one. Read-only commands do not rebuild
-the project.
+updates the report and its required models. Use `golf targets` to list the build targets, analyses
+and snapshots with their entries, parameters and inputs. It marks a target never built with `+` and
+one changed since its last build with `~`. Use `golf targets --tree` to show each target's inputs
+below it. Use `golf context` to list saved parts and their names. Use
+`golf inspect <part> --model machine --summary` to read one. Read-only commands do not rebuild the
+project.
 
 Golf records the entry and project-local Python modules that it imports. It also records inputs of
 its path-based CAD importers. List other file inputs under `files`, including reads by external
@@ -63,6 +66,10 @@ approaches. For recurring size variants, give two targets the same entry and dif
 A one-off entry runs on every call against the saved inputs, not their current source. If its
 destination overlaps a named output or a snapshot, choose a separate `--out`. A parameter override
 always needs its own `--out`. It leaves the named target unchanged.
+
+An entry that exactly one target declares, with no `--model` or `--out`, selects that target:
+`golf build bracket:round_corners` builds `bracket-round`. If several targets declare the entry,
+such as `bracket:build` for `bracket` and `bracket-thick`, Golf asks for a target name.
 
 Use `golf snapshot list` to see baselines and `golf snapshot remove <name>` to delete one. Add
 `--replace` to a capture command to update an existing baseline.
