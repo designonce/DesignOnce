@@ -30,6 +30,22 @@ pub(crate) const HEARTBEAT: Duration = Duration::from_secs(5);
 /// The shortest and longest call id taken.
 const ID_LENGTHS: std::ops::RangeInclusive<usize> = 8..=64;
 
+/// Time limits for a `Calls` table; defaults to `GONE` and `HEARTBEAT`.
+#[derive(Clone, Copy)]
+pub(crate) struct CallLimits {
+    pub(crate) gone: Duration,
+    pub(crate) heartbeat: Duration,
+}
+
+impl Default for CallLimits {
+    fn default() -> Self {
+        Self {
+            gone: GONE,
+            heartbeat: HEARTBEAT,
+        }
+    }
+}
+
 /// The connection a call's lines go to.
 pub(crate) struct Lines {
     stream: Mutex<Stream>,
@@ -104,6 +120,7 @@ struct Call {
 pub(crate) struct Calls {
     calls: HashMap<String, Call>,
     expired: HashSet<String>,
+    limits: CallLimits,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -192,6 +209,13 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 impl Calls {
+    pub(crate) fn with_limits(limits: CallLimits) -> Self {
+        Self {
+            limits,
+            ..Self::default()
+        }
+    }
+
     /// Registers a new call on its first connection, `lines`, and gives the flag that cancels it.
     fn register(
         &mut self,
@@ -240,7 +264,7 @@ impl Calls {
         }
         if call
             .gone_since
-            .is_some_and(|t| now.duration_since(t) >= GONE)
+            .is_some_and(|t| now.duration_since(t) >= self.limits.gone)
         {
             call.cancel.store(true, Ordering::SeqCst);
         }
@@ -281,7 +305,8 @@ impl Calls {
             c.last.is_some()
                 && !c.delivered
                 && !c.cancel.load(Ordering::SeqCst)
-                && c.gone_since.is_none_or(|t| now.duration_since(t) < GONE)
+                && c.gone_since
+                    .is_none_or(|t| now.duration_since(t) < self.limits.gone)
         })
     }
 
@@ -319,11 +344,14 @@ impl Calls {
         self.calls
             .values()
             .filter(|c| c.last.is_none())
-            .filter(|c| c.gone_since.is_some_and(|t| now.duration_since(t) >= GONE))
+            .filter(|c| {
+                c.gone_since
+                    .is_some_and(|t| now.duration_since(t) >= self.limits.gone)
+            })
             .for_each(|c| c.cancel.store(true, Ordering::SeqCst));
         self.calls
             .values_mut()
-            .filter(|c| c.last.is_none() && now.duration_since(c.beat) >= HEARTBEAT)
+            .filter(|c| c.last.is_none() && now.duration_since(c.beat) >= self.limits.heartbeat)
             .filter_map(|c| {
                 c.beat = now;
                 c.lines.clone()
@@ -513,5 +541,37 @@ mod tests {
             calls.register("0123456789/bcdef", &lines, Instant::now()),
             Err(CallsError::BadId)
         ));
+    }
+
+    #[test]
+    fn custom_limits_apply_to_tick_attach_and_undelivered() {
+        let limits = CallLimits {
+            gone: Duration::from_millis(400),
+            heartbeat: Duration::from_millis(100),
+        };
+        let start = Instant::now();
+        let mut calls = Calls::with_limits(limits);
+        let (lines, _client) = connection();
+        let cancel = calls
+            .register(ID, &lines, start)
+            .expect("register a new id");
+        assert_eq!(calls.tick(start + Duration::from_millis(99)).len(), 0);
+        assert_eq!(calls.tick(start + Duration::from_millis(100)).len(), 1);
+        calls.gone(ID, FIRST_CONNECTION, start);
+        calls.tick(start + Duration::from_millis(399));
+        assert!(!cancel.load(Ordering::SeqCst));
+        let (second, _client) = connection();
+        calls.attach(ID, &second, start + Duration::from_millis(400));
+        assert!(cancel.load(Ordering::SeqCst));
+
+        let other = "fedcba9876543210";
+        calls
+            .register(other, &lines, start)
+            .expect("register second id");
+        calls.gone(other, FIRST_CONNECTION, start);
+        let last = json!({"outcome": {"value": {}, "images": [], "error": false}});
+        assert!(calls.finish(other, &last, start).is_none());
+        assert!(calls.undelivered(start + Duration::from_millis(399)));
+        assert!(!calls.undelivered(start + Duration::from_millis(400)));
     }
 }

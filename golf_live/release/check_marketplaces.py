@@ -107,14 +107,20 @@ def check_names(folder: Path, channel: str, expected_name: str) -> None:
             raise ValueError(f"{channel} {kind} branch catalog does not list only {expected_name}: {catalog}")
 
 
+def npm_cache_dir() -> str:
+    return os.environ.get("npm_config_cache") or os.environ.get("NPM_CONFIG_CACHE") or str(Path.home() / ".npm")
+
+
 def check(oss: Path) -> None:
     check_main_catalogs(oss)
     market = publish_marketplace.MARKETPLACE
+    npm_cache = npm_cache_dir()
     with tempfile.TemporaryDirectory(prefix="golf-marketplace-check-") as temporary:
         root = Path(temporary)
         env = {
             **{key: value for key, value in os.environ.items() if key not in ("GH_TOKEN", "GITHUB_TOKEN")},
             **GIT_IDENTITY,
+            "npm_config_cache": npm_cache,
             "HOME": str(root / "home"),
             "XDG_CONFIG_HOME": str(root / "config"),
             "CODEX_HOME": str(root / "codex"),

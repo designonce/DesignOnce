@@ -505,6 +505,53 @@ mod token_tests {
     }
 }
 
+/// Records loop pass counts and monotonic elapsed seconds when `GOLF_LIVE_TEST_LOOP_FILE` is set.
+/// `at` is seconds since this loop started, not a system clock: compare it only with other `at`
+/// values of the same loop, never with a test's `time.monotonic()`. `stops` counts the passes that
+/// scheduled a stop of what the loop watches, such as an idle worker.
+pub(super) struct LoopRecord {
+    folder: std::path::PathBuf,
+    name: String,
+    started: Instant,
+    passes: u64,
+    stops: u64,
+}
+
+impl LoopRecord {
+    pub(super) fn from_env(suffix: &str) -> Option<Self> {
+        let base = std::env::var_os("GOLF_LIVE_TEST_LOOP_FILE").filter(|v| !v.is_empty())?;
+        let mut path = base;
+        path.push(".");
+        path.push(suffix);
+        let path = std::path::PathBuf::from(path);
+        let name = path.file_name()?.to_str()?.to_owned();
+        let folder = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| std::path::Path::new("."))
+            .to_path_buf();
+        Some(Self {
+            folder,
+            name,
+            started: Instant::now(),
+            passes: 0,
+            stops: 0,
+        })
+    }
+
+    pub(super) fn record(&mut self, now: Instant, stopped: bool) {
+        self.passes += 1;
+        self.stops += u64::from(stopped);
+        let line = json!({
+            "passes": self.passes,
+            "stops": self.stops,
+            "at": now.duration_since(self.started).as_secs_f64(),
+        })
+        .to_string();
+        let _ = http::write_private(&self.folder, &self.name, line.as_bytes());
+    }
+}
+
 fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message.into())
 }
@@ -550,21 +597,26 @@ impl Live {
         *calls::lock(&self.last_request) = Instant::now();
     }
 
-    /// How long the page has been unused: no request and no page open. `None` while a command
-    /// runs or a page, headless or not, is open; golf's own headless page does not count.
-    pub(crate) fn unused_for(&self) -> Option<Duration> {
-        if self.working() || self.state().others_open() {
+    #[cfg(test)]
+    pub(super) fn requested_at(&self, now: Instant) {
+        *calls::lock(&self.last_request) = now;
+    }
+
+    /// How long the page has been unused at `now`: no request and no page open. `None` while a
+    /// command runs or a page, headless or not, is open; golf's own headless page does not count.
+    pub(crate) fn unused_for(&self, now: Instant) -> Option<Duration> {
+        if self.working(now) || self.state().others_open(now) {
             return None;
         }
-        Some(calls::lock(&self.last_request).elapsed())
+        Some(now.duration_since(*calls::lock(&self.last_request)))
     }
 
     /// Whether a command runs: a call not yet given its outcome, or a `golf` process that began a
     /// command here and still runs, until it has read its reply and exited.
-    pub(crate) fn working(&self) -> bool {
+    pub(crate) fn working(&self, now: Instant) -> bool {
         let mut local = calls::lock(&self.local);
         local.retain(|pid, started| claude::still_running(*pid, *started));
-        !local.is_empty() || self.held.get().is_some_and(call::Held::unfinished)
+        !local.is_empty() || self.held.get().is_some_and(|held| held.unfinished(now))
     }
 
     /// Notes that process `pid` runs a command, recorded on the page or not.
@@ -1782,10 +1834,10 @@ impl State {
             || matches!(self.browser, HeadlessBrowser::Running { .. })
     }
 
-    /// Whether a page other than golf's own headless page is open.
-    fn others_open(&self) -> bool {
+    /// Whether a page other than golf's own headless page is open at `now`.
+    fn others_open(&self, now: Instant) -> bool {
         self.pages.iter().any(|(page, seen)| {
-            seen.at.elapsed() < VIEWER_LEASE
+            now.duration_since(seen.at) < VIEWER_LEASE
                 && !matches!(&self.browser, HeadlessBrowser::Running { page: own } if own == page)
         })
     }
@@ -3072,12 +3124,12 @@ mod tests {
             .browser(json!({"action":"ready","page":"golf-own","headless":true}))
             .expect("golf's headless page");
         assert!(!f.live.state().connected());
-        assert!(f.live.unused_for().is_some());
+        assert!(f.live.unused_for(Instant::now()).is_some());
         f.live
             .browser(json!({"action":"ready","page":"stage"}))
             .expect("the user's stage");
         assert!(f.live.state().connected());
-        assert_eq!(f.live.unused_for(), None);
+        assert_eq!(f.live.unused_for(Instant::now()), None);
     }
 
     #[test]

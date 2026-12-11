@@ -155,6 +155,26 @@ A change that makes something faster, or keeps a value to reuse, is tested by co
 with the old one, or with a closed form. CI checks the full suite; comparisons and sweeps run only
 when requested. A change in a results file beyond its time columns is explained in the PR.
 
+### Tests never wait for real time
+
+Applies to every test: Rust, and the Python and shell tests of `golf_live` and the bindings. A real
+wait makes the suite slow, and CI load stretches it until it flakes: one `time.sleep(90)` was a
+third of `test-live-call`.
+
+- A timing rule is a function of the time: it takes `now` (or the elapsed time), and its unit test
+  passes values on each side of the limit.
+- An end-to-end test checks only that the program acts on the rule, with what the test controls:
+
+| Instead of                                          | Use                                                                                      |
+| --------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| sleeping until a slow step is under way             | a gate file the step waits on, released by the test                                      |
+| outlasting a product limit (idle, silence, timeout) | a test-only override of the limit, set short, plus the rule's unit test                  |
+| sleeping, then checking a state                     | polling for the state, with a deadline only a broken change reaches                      |
+| sleeping to show something does not happen          | waiting for the loop that would act to run past that point (a pass count), then checking |
+
+- A deadline on waiting for an event is fine: it costs nothing when the code works.
+- A test-only override reads a `*_TEST_*` environment variable and is not documented for users.
+
 ______________________________________________________________________
 
 ## Development tests
@@ -180,5 +200,6 @@ Review the tests in the diff (`git diff <base>...HEAD`) and report each finding 
 | Wrong assertions  | A range on a result with one correct value; a bare float bound with no name; an inline value that is not obvious from the test; asserting a bug, failure, or limitation on valid input |
 | Development tests | Any `dev_*` still present                                                                                                                                                              |
 | Wrong tier        | A unit test that needs the whole kernel; an end-to-end test that one crate's contract test would cover                                                                                 |
+| Real waits        | a sleep to let something happen; a test that outlasts a product timer, timeout or idle limit; a fixed wait where a gate or a poll would do                                             |
 
 Fix what can be fixed, and list the rest for the author with the change each test should get.

@@ -328,14 +328,30 @@ local_gpu_test(
 )
 
 # golf live open runs commands on the worker it holds, with the distribution's build id.
-python_test(
-    name = "test-live-call",
-    srcs = ["test_live_call.py"],
+python_library(
+    name = "live-call-support",
+    srcs = ["live_call_support.py"],
     base_module = "",
-    env = {
-        "GOLF_COMPARE_INPUTS": "$(location :assembly-compare-inputs)",
-        "GOLF_WHEEL_PYPI": "$(location :pypi-wheels)",
-        "GOLF_WHEEL_UV": "$(location :uv-linux)/uv",
-        "GOLF_DIST": "$(location :release-dist)",
-    },
 )
+
+_LIVE_CALL_ENV = {
+    "GOLF_COMPARE_INPUTS": "$(location :assembly-compare-inputs)",
+    "GOLF_WHEEL_PYPI": "$(location :pypi-wheels)",
+    "GOLF_WHEEL_UV": "$(location :uv-linux)/uv",
+    "GOLF_DIST": "$(location :release-dist)",
+}
+
+[
+    python_test(
+        name = name,
+        srcs = [src],
+        base_module = "",
+        deps = [":live-call-support"],
+        env = _LIVE_CALL_ENV,
+    )
+    for name, src in [
+        ("test-live-call-routes", "test_live_call_routes.py"),
+        ("test-live-call-reconnect", "test_live_call_reconnect.py"),
+        ("test-live-call-worker", "test_live_call_worker.py"),
+    ]
+]

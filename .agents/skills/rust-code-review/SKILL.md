@@ -127,6 +127,8 @@ assertions, `dev_*` tests left, wrong tier. In particular:
 - a float against its closed form is within a named rounding constant;
 - a bug found on a corpus file has a small synthetic test where it was fixed, checked to fail
   without the fix;
+- no test sleeps or waits out a real timer: the rule takes the time and is unit-tested; end-to-end
+  tests use gates, short test-only limits and polling;
 - a faster or cached path is compared with the old one, and a changed results file is explained.
 
 ### 8. Doc comments state only the contract
@@ -214,4 +216,5 @@ Apply?
 | "The doc is long but accurate"             | The length is the defect.                                                 |
 | "The part name records why the code is so" | That is a test. Docs carry no part names.                                 |
 | "`1e-9` has always worked"                 | At the sizes tested. Far from the origin it decides on rounding noise.    |
-| "The tests pass with this epsilon"         | Then find the missing term of the bound; do not tune the constant.        |
+| "The tests pass with this epsilon"         | Then find the missing term of the bound; do not tune the constant.                             |
+| "The sleep is only a few seconds"          | Seconds add up over a suite, and CI load stretches them into failures. Make the time an input. |

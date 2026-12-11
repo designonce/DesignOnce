@@ -26,6 +26,8 @@ use serde_json::Value;
 use serde_json::json;
 
 use super::Live;
+use super::LoopRecord;
+use super::calls::CallLimits;
 use super::calls::Calls;
 use super::calls::FIRST_CONNECTION;
 use super::calls::Lines;
@@ -48,6 +50,10 @@ const TICK: Duration = Duration::from_millis(250);
 const WORKER_IDLE: Duration = Duration::from_secs(30 * 60);
 /// Seconds that replace `WORKER_IDLE`, for tests.
 const WORKER_IDLE_VARIABLE: &str = "GOLF_LIVE_TEST_WORKER_IDLE";
+/// Seconds that replace `calls::HEARTBEAT`, for tests.
+const HEARTBEAT_VARIABLE: &str = "GOLF_LIVE_TEST_HEARTBEAT";
+/// Seconds that replace `calls::GONE`, for tests.
+const GONE_VARIABLE: &str = "GOLF_LIVE_TEST_GONE";
 const PHASE_QUEUE_LIMIT: usize = 16;
 
 #[derive(Default)]
@@ -161,6 +167,47 @@ struct WorkerUse {
     idle_since: Option<Instant>,
 }
 
+impl WorkerUse {
+    fn note_idle(&mut self, now: Instant) {
+        if !self.busy {
+            self.idle_since = Some(now);
+        }
+    }
+
+    fn take(&mut self) -> bool {
+        if self.busy {
+            return false;
+        }
+        *self = Self {
+            busy: true,
+            idle_since: None,
+        };
+        true
+    }
+
+    fn finish(&mut self, now: Instant) {
+        *self = Self {
+            busy: false,
+            idle_since: Some(now),
+        };
+    }
+
+    /// Returns `true` and clears `idle_since` when the worker is not busy and has been idle for
+    /// at least `limit` at `now`.
+    fn release_if_idle(&mut self, now: Instant, limit: Duration) -> bool {
+        if !self.busy
+            && self
+                .idle_since
+                .is_some_and(|since| now.duration_since(since) >= limit)
+        {
+            self.idle_since = None;
+            true
+        } else {
+            false
+        }
+    }
+}
+
 /// The worker `golf live open` holds, and what a call must match to use it.
 pub(crate) struct Held {
     /// Jobs for the thread that owns the `Server`. The worker stops when the thread that started
@@ -196,30 +243,39 @@ impl Held {
                     }
                 }
             })?;
-        let calls = Arc::new(Mutex::new(Calls::default()));
+        let limits = CallLimits {
+            gone: crate::settings::seconds_from(GONE_VARIABLE).unwrap_or(super::calls::GONE),
+            heartbeat: crate::settings::seconds_from(HEARTBEAT_VARIABLE)
+                .unwrap_or(super::calls::HEARTBEAT),
+        };
+        let calls = Arc::new(Mutex::new(Calls::with_limits(limits)));
         let worker_use = Arc::new(Mutex::new(WorkerUse::default()));
         let ticked = (calls.clone(), worker_use.clone(), jobs.clone());
         let release = crate::settings::seconds_from(WORKER_IDLE_VARIABLE).unwrap_or(WORKER_IDLE);
+        let mut loop_record = LoopRecord::from_env("call");
         std::thread::Builder::new()
             .name("golf-live-calls".into())
             .spawn(move || {
                 let (calls, worker_use, jobs) = ticked;
                 loop {
                     std::thread::sleep(TICK);
-                    let due = lock(&calls).tick(Instant::now());
+                    let now = Instant::now();
+                    let due = lock(&calls).tick(now);
                     due.iter().for_each(|lines| {
                         let _ = lines.send(&json!({"heartbeat": true}));
                     });
-                    let mut worker_use = lock(&worker_use);
                     // A call that starts meanwhile queues behind the release and starts a new
                     // worker, which restores what it reads.
-                    if !worker_use.busy
-                        && worker_use
-                            .idle_since
-                            .is_some_and(|since| since.elapsed() >= release)
-                    {
-                        worker_use.idle_since = None;
-                        let _ = jobs.send(Box::new(Server::stop));
+                    let stop = {
+                        let mut worker_use = lock(&worker_use);
+                        let stop = worker_use.release_if_idle(now, release);
+                        if stop {
+                            let _ = jobs.send(Box::new(Server::stop));
+                        }
+                        stop
+                    };
+                    if let Some(record) = &mut loop_record {
+                        record.record(now, stop);
                     }
                 }
             })?;
@@ -239,9 +295,8 @@ impl Held {
         lock(&self.jobs)
             .send(Box::new(move |server: &mut Server| {
                 server.start_ahead();
-                let mut worker_use = lock(&started);
-                if !worker_use.busy && server.has_worker() {
-                    worker_use.idle_since = Some(Instant::now());
+                if server.has_worker() {
+                    lock(&started).note_idle(Instant::now());
                 }
             }))
             .map_err(|_| io::Error::other("the live page's worker thread ended"))?;
@@ -270,21 +325,13 @@ impl Held {
 
     /// The worker for one call, or `None` while another call has it.
     fn take(&self) -> Option<Busy<'_>> {
-        let mut worker_use = lock(&self.worker_use);
-        if worker_use.busy {
-            return None;
-        }
-        *worker_use = WorkerUse {
-            busy: true,
-            idle_since: None,
-        };
-        Some(Busy { held: self })
+        lock(&self.worker_use).take().then_some(Busy { held: self })
     }
 
     /// Whether a call has been taken and its last line not yet written to its caller, and has not
     /// expired.
-    pub(super) fn unfinished(&self) -> bool {
-        self.unfinished.load(Ordering::SeqCst) > 0 || lock(&self.calls).undelivered(Instant::now())
+    pub(super) fn unfinished(&self, now: Instant) -> bool {
+        self.unfinished.load(Ordering::SeqCst) > 0 || lock(&self.calls).undelivered(now)
     }
 }
 
@@ -295,10 +342,7 @@ struct Busy<'a> {
 
 impl Drop for Busy<'_> {
     fn drop(&mut self) {
-        *lock(&self.held.worker_use) = WorkerUse {
-            busy: false,
-            idle_since: Some(Instant::now()),
-        };
+        lock(&self.held.worker_use).finish(Instant::now());
     }
 }
 
@@ -686,5 +730,33 @@ mod tests {
             .expect("the thread takes the next job");
         assert_eq!(root, folder);
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn worker_idle_releases_only_at_the_limit_when_not_busy_and_resets_on_new_call() {
+        let limit = Duration::from_secs(10);
+        let start = Instant::now();
+        let mut use_state = WorkerUse::default();
+        assert!(!use_state.release_if_idle(start + limit, limit));
+
+        use_state.note_idle(start);
+        assert!(!use_state.release_if_idle(start + limit - Duration::from_millis(1), limit));
+        assert!(use_state.release_if_idle(start + limit, limit));
+        assert!(!use_state.release_if_idle(start + 2 * limit, limit));
+
+        // Taking the worker keeps it while busy and resets the idle timer on finish.
+        use_state.note_idle(start);
+        assert!(use_state.take());
+        assert!(!use_state.take());
+        assert!(!use_state.release_if_idle(start + limit, limit));
+        // Even with an idle timestamp present, a busy worker is not released.
+        use_state.idle_since = Some(start);
+        assert!(!use_state.release_if_idle(start + limit, limit));
+
+        let finished = start + Duration::from_secs(6);
+        use_state.finish(finished);
+        assert!(!use_state.release_if_idle(start + limit, limit));
+        assert!(!use_state.release_if_idle(finished + limit - Duration::from_millis(1), limit));
+        assert!(use_state.release_if_idle(finished + limit, limit));
     }
 }

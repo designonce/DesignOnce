@@ -25,6 +25,11 @@ contract test asserts, update the contract and test instead of preserving the ol
 precision, a named design value, or exactly. Read [epsilons.md](epsilons.md) before writing or
 changing a comparison against an epsilon, a tolerance or zero.
 
+**Tests never wait for real time.** No sleep to let something happen, and no waiting out a product
+timer, timeout or idle limit. Pass the time to the rule (as `Calls::tick(now)` in `golf_live`'s
+`live/calls.rs`) and unit-test it; drive end-to-end tests with gates, short test-only limits and
+polling. See [tests.md](tests.md#tests-never-wait-for-real-time).
+
 **Fix the cause where it is, however many callers that changes.** A small blast radius is never a
 reason to choose a lesser design.
 

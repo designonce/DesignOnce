@@ -24,6 +24,7 @@ use serde_json::Value;
 use serde_json::json;
 
 use super::Live;
+use super::LoopRecord;
 use super::call;
 use super::claude;
 use super::harness;
@@ -44,6 +45,8 @@ const SHORT: Duration = Duration::from_secs(15);
 const FINISH: Duration = Duration::from_secs(85);
 /// How often `golf live open` looks whether it should stop.
 const OWNER_POLL: Duration = Duration::from_secs(2);
+/// Seconds that replace `OWNER_POLL`, for tests.
+const OWNER_POLL_VARIABLE: &str = "GOLF_LIVE_TEST_OWNER_POLL";
 /// How long `golf live open` waits for a page server another one is starting.
 const STARTING: Duration = Duration::from_secs(10);
 const STARTING_POLL: Duration = Duration::from_millis(200);
@@ -173,7 +176,7 @@ impl Page {
     }
 
     pub(crate) fn find_with_failures(root: &Path) -> (Option<Self>, Vec<String>) {
-        let (page, failures, _) = Self::find_with_busy(root);
+        let (page, failures, _) = Self::find_with_final_error(root);
         (page, failures)
     }
 
@@ -181,13 +184,28 @@ impl Page {
         Self::probe(root, timeout).0
     }
 
-    fn find_with_busy(root: &Path) -> (Option<Self>, Vec<String>, Option<io::Error>) {
+    fn find_with_final_error(root: &Path) -> (Option<Self>, Vec<String>, Option<io::Error>) {
         Self::probe(root, SHORT)
     }
 
     fn probe(root: &Path, timeout: Duration) -> (Option<Self>, Vec<String>, Option<io::Error>) {
         let out = Project::new(root).out();
-        let mut busy = None;
+        // The third result is an answer that asking again cannot change: the page is busy, or it
+        // refused the request (`InvalidInput`, `Unsupported`). Every golf version knows `status`, so
+        // a refusal means a page this golf cannot use, such as an older one that rejects a field;
+        // callers report it at once rather than retrying until `STARTING` runs out.
+        let mut terminal = None;
+        let record_terminal = |terminal: &mut Option<io::Error>, e: io::Error| {
+            if terminal.is_none()
+                && page_error(&e).is_some()
+                && matches!(
+                    e.kind(),
+                    io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported
+                )
+            {
+                *terminal = Some(e);
+            }
+        };
         if !out.join(".live.lock").exists() || !http::served(&out) {
             return (
                 None,
@@ -232,7 +250,10 @@ impl Page {
                         return (Some(page.taking(&reply)), vec![], None);
                     }
                     Ok(reply) => page.failures.push(format!("unix: {}", mismatch(&reply))),
-                    Err(e) => page.failures.push(format!("unix {}: {e}", path.display())),
+                    Err(e) => {
+                        page.failures.push(format!("unix {}: {e}", path.display()));
+                        record_terminal(&mut terminal, e);
+                    }
                 }
                 page.unix = None;
             }
@@ -245,7 +266,10 @@ impl Page {
                             return (Some(page.taking(&reply)), vec![], None);
                         }
                         Ok(reply) => page.failures.push(format!("tcp: {}", mismatch(&reply))),
-                        Err(e) => page.failures.push(format!("tcp: {e}")),
+                        Err(e) => {
+                            page.failures.push(format!("tcp: {e}"));
+                            record_terminal(&mut terminal, e);
+                        }
                     }
                 }
             }
@@ -258,14 +282,15 @@ impl Page {
                     Ok(reply) => page.failures.push(format!("queue: {}", mismatch(&reply))),
                     Err(e) => {
                         if e.kind() == io::ErrorKind::ResourceBusy {
-                            busy = Some(e);
+                            terminal = Some(e);
                         } else {
                             page.failures.push(format!("queue: {e}"));
+                            record_terminal(&mut terminal, e);
                         }
                     }
                 }
             }
-            return (None, page.failures, busy);
+            return (None, page.failures, terminal);
         }
         // With no readable status file, only the endpoint's TCP port is known: a page that names
         // its generation is current.
@@ -283,14 +308,15 @@ impl Page {
                 ],
                 None,
             ),
-            Err(e) => (
-                None,
-                vec![
-                    "live-status.json is missing or unreadable".into(),
-                    format!("tcp: {e}"),
-                ],
-                None,
-            ),
+            Err(e) => {
+                let failure = format!("tcp: {e}");
+                record_terminal(&mut terminal, e);
+                (
+                    None,
+                    vec!["live-status.json is missing or unreadable".into(), failure],
+                    terminal,
+                )
+            }
         }
     }
 
@@ -593,9 +619,9 @@ fn checked_page(root: &Path, allow_stale: bool) -> io::Result<Page> {
     if !http::served(&Project::new(root).out()) {
         return Err(none());
     }
-    let (page, failures, busy) = Page::find_with_busy(root);
+    let (page, failures, final_error) = Page::find_with_final_error(root);
     let page = page.ok_or_else(|| {
-        if let Some(error) = busy {
+        if let Some(error) = final_error {
             return error;
         }
         if failures.iter().any(|failure| failure.contains(OLDER_PAGE)) {
@@ -843,11 +869,11 @@ fn stop_stale_server(project: &Project) -> io::Result<bool> {
 fn attach_running(root: &Path, exe: &Path, full: bool) -> Option<ExitCode> {
     let deadline = Instant::now() + STARTING;
     loop {
-        let (page, failures, busy) = Page::find_with_busy(root);
+        let (page, failures, final_error) = Page::find_with_final_error(root);
         if failures.iter().any(|reason| reason.contains(OLDER_PAGE)) {
             return Some(failed(OLDER_PAGE));
         }
-        if let Some(error) = busy {
+        if let Some(error) = final_error {
             return Some(failed(error));
         }
         if page.is_none() && !http::served(&Project::new(root).out()) {
@@ -990,20 +1016,37 @@ fn open(
         .and_then(|pid| pid.parse::<u32>().ok())
         .and_then(|pid| Some((pid, claude::started_at(pid)?)));
     let unused = crate::settings::seconds_from(UNUSED_VARIABLE).unwrap_or(UNUSED);
+    let owner_poll = crate::settings::seconds_from(OWNER_POLL_VARIABLE).unwrap_or(OWNER_POLL);
+    let mut loop_record = LoopRecord::from_env("owner");
     loop {
-        std::thread::sleep(OWNER_POLL);
-        let due = match owner {
-            Some((pid, started)) => !claude::still_running(pid, started),
-            None => live.unused_for().is_some_and(|quiet| quiet >= unused),
-        };
-        if due && !live.working() {
+        std::thread::sleep(owner_poll);
+        let now = Instant::now();
+        if should_stop_live(&live, owner, unused, now) {
             live.stopped.store(true, Ordering::SeqCst);
+        }
+        if let Some(record) = &mut loop_record {
+            record.record(now, false);
         }
         if live.stopped.load(Ordering::SeqCst) {
             live.browser_stopped();
             return ExitCode::SUCCESS;
         }
     }
+}
+
+/// Whether `golf live open` should stop at `now`: its owner ended or it has been unused for
+/// `unused`, and no command is running.
+fn should_stop_live(
+    live: &Live,
+    owner: Option<(u32, i64)>,
+    unused: Duration,
+    now: Instant,
+) -> bool {
+    let due = match owner {
+        Some((pid, started)) => !claude::still_running(pid, started),
+        None => live.unused_for(now).is_some_and(|quiet| quiet >= unused),
+    };
+    due && !live.working(now)
 }
 
 /// How long `golf live open` serves a page nothing uses, where no Claude Code process owns it.
@@ -1476,9 +1519,11 @@ fn held(root: &Path, page: &Page, status: &Value, mut request: Value) -> Held {
     let Ok(stream) = page.send(&request, CONNECT) else {
         return refused("held call could not be sent".into());
     };
+    let quiet = crate::settings::seconds_from(QUIET_VARIABLE).unwrap_or(QUIET);
+    let reconnect = crate::settings::seconds_from(RECONNECT_VARIABLE).unwrap_or(RECONNECT);
     let mut accepted = false;
     // Any other reply, or none, may come after the call was taken: the caller follows its id.
-    let mut reply = match reply_lines(stream, QUIET, QUIET) {
+    let mut reply = match reply_lines(stream, quiet, quiet) {
         Err(ref e) if let Some(id) = page_error(e).and_then(|e| e.id_in_use.as_deref()) => {
             return Held::Ran(Outcome::from(golf_live_protocol::ErrorReply::new(
                 golf_live_protocol::ErrorKind::BadRequest,
@@ -1516,7 +1561,7 @@ fn held(root: &Path, page: &Page, status: &Value, mut request: Value) -> Held {
             break;
         }
         // A live process that cannot be reached, or refuses the lookup, is gone or restarted.
-        reply = lookup(page, &token, &id);
+        reply = lookup(page, &token, &id, quiet, reconnect);
         if reply.is_err() {
             break;
         }
@@ -1526,12 +1571,16 @@ fn held(root: &Path, page: &Page, status: &Value, mut request: Value) -> Held {
 
 /// How long the reply to a call may be silent: the live process sends a line every 5 seconds.
 const QUIET: Duration = Duration::from_secs(15);
+/// Seconds that replace `QUIET`, for tests.
+const QUIET_VARIABLE: &str = "GOLF_LIVE_TEST_QUIET";
 /// The random bytes of a call id.
 const ID_BYTES: usize = 8;
 /// How many times a caller asks for a call again after a lost connection.
 const MAX_RECONNECTS: usize = 20;
 /// How long a lookup tries to connect for: a call is cancelled 5 seconds after its caller is gone.
 const RECONNECT: Duration = Duration::from_secs(3);
+/// Seconds that replace `RECONNECT`, for tests.
+const RECONNECT_VARIABLE: &str = "GOLF_LIVE_TEST_RECONNECT";
 const RECONNECT_POLL: Duration = Duration::from_millis(250);
 
 /// How the lines of a call's reply ended.
@@ -1586,17 +1635,23 @@ fn follow(lines: io::Lines<BufReader<Stream>>, accepted: &mut bool) -> Followed 
 }
 
 /// Asks the live process for call `id` again while the request or its reply's head is lost, or the
-/// reply is not the page server's own, for `RECONNECT`. The page server's error reply ends it.
-fn lookup(page: &Page, token: &str, id: &str) -> io::Result<io::Lines<BufReader<Stream>>> {
+/// reply is not the page server's own, for `reconnect`. The page server's error reply ends it.
+fn lookup(
+    page: &Page,
+    token: &str,
+    id: &str,
+    quiet: Duration,
+    reconnect: Duration,
+) -> io::Result<io::Lines<BufReader<Stream>>> {
     let request = json!({"request": "lookup", "token": token, "id": id});
-    let deadline = Instant::now() + RECONNECT;
+    let deadline = Instant::now() + reconnect;
     loop {
         let left = deadline
             .saturating_duration_since(Instant::now())
             .max(RECONNECT_POLL);
         match page
             .send(&request, CONNECT)
-            .and_then(|stream| reply_lines(stream, left, QUIET))
+            .and_then(|stream| reply_lines(stream, left, quiet))
         {
             Ok(lines) => return Ok(lines),
             Err(e) if page_error(&e).is_some() || Instant::now() >= deadline => return Err(e),
@@ -1861,5 +1916,73 @@ mod tests {
             page_error(&in_use).and_then(|e| e.id_in_use.as_deref()),
             Some("0123456789abcdef")
         );
+    }
+
+    #[test]
+    fn production_call_timers_keep_their_margins() {
+        assert!(super::super::calls::HEARTBEAT * 3 <= QUIET);
+        assert!(RECONNECT < super::super::calls::GONE);
+    }
+
+    #[test]
+    fn unused_page_stops_at_the_limit_unless_requested_open_or_working() {
+        let folder = tempfile::tempdir().expect("project folder");
+        let live = Live::new(Project::new(folder.path()));
+        let limit = Duration::from_secs(10);
+        let start = Instant::now();
+        live.requested_at(start);
+
+        // Stops at the limit and not before.
+        assert!(!should_stop_live(
+            &live,
+            None,
+            limit,
+            start + limit - Duration::from_millis(1)
+        ));
+        assert!(should_stop_live(&live, None, limit, start + limit));
+
+        // A request resets the unused timer.
+        let later = start + Duration::from_secs(6);
+        live.requested_at(later);
+        assert!(!should_stop_live(&live, None, limit, start + limit));
+        assert!(!should_stop_live(
+            &live,
+            None,
+            limit,
+            later + limit - Duration::from_millis(1)
+        ));
+        assert!(should_stop_live(&live, None, limit, later + limit));
+
+        // An open page keeps the server up while its viewer lease holds.
+        let before_ready = Instant::now();
+        live.browser(json!({"action": "ready", "page": "stage"}))
+            .expect("record open page");
+        let after_ready = Instant::now();
+        live.requested_at(start);
+        let short = Duration::from_secs(1);
+        assert!(!should_stop_live(
+            &live,
+            None,
+            short,
+            before_ready + super::super::VIEWER_LEASE - Duration::from_millis(1)
+        ));
+        assert!(should_stop_live(
+            &live,
+            None,
+            short,
+            after_ready + super::super::VIEWER_LEASE
+        ));
+
+        // A running local command keeps the server up past the unused limit and owner exit.
+        let busy = Live::new(Project::new(folder.path()));
+        busy.requested_at(start);
+        busy.begun_by(std::process::id());
+        assert!(!should_stop_live(&busy, None, limit, start + limit));
+        assert!(!should_stop_live(
+            &busy,
+            Some((std::process::id(), -1)),
+            limit,
+            start + limit
+        ));
     }
 }

@@ -45,7 +45,28 @@ for part in "${parts[@]}"; do
     test)
       step "Buck: test with release optimization and debug assertions"
       # The local browser and GPU tests need a local setup, so CI does not run them.
-      python3 tools/ci_tests.py //... -m test --exclude cinema_local wine darling wasi
+      if [ -n "${CI_TEST_TARGETS:-}" ]; then
+        if [ ! -f "$CI_TEST_TARGETS" ]; then
+          echo "tools/ci.sh: CI_TEST_TARGETS does not name a file: $CI_TEST_TARGETS" >&2
+          exit 1
+        fi
+        if ! grep -q '[^[:space:]]' "$CI_TEST_TARGETS"; then
+          echo "no tests selected"
+          if [ -n "${GITHUB_OUTPUT:-}" ]; then
+            echo "ran_buck_tests=false" >> "$GITHUB_OUTPUT"
+          fi
+          continue
+        fi
+        if [ -n "${GITHUB_OUTPUT:-}" ]; then
+          echo "ran_buck_tests=true" >> "$GITHUB_OUTPUT"
+        fi
+        python3 tools/ci_tests.py --skip-incompatible-targets "@$CI_TEST_TARGETS" -m test --exclude cinema_local wine darling wasi
+      else
+        if [ -n "${GITHUB_OUTPUT:-}" ]; then
+          echo "ran_buck_tests=true" >> "$GITHUB_OUTPUT"
+        fi
+        python3 tools/ci_tests.py //... -m test --exclude cinema_local wine darling wasi
+      fi
       ;;
     cargo)
       step "Cargo: check and document with no warning, and package the published crates"

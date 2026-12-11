@@ -18,7 +18,11 @@ class CargoSelectionTest(unittest.TestCase):
         self.bin = self.root / "bin"
         self.bin.mkdir()
         (self.root / "tools").mkdir()
-        (self.root / "tools/ci_tests.py").write_text("")
+        (self.root / "tools/ci_tests.py").write_text(
+            "import json, os, sys\n"
+            "with open(os.environ['TEST_CALLS'], 'a') as output:\n"
+            "    output.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+        )
         # ci.sh runs tools/cargo_check.sh from the repo root, which here is this folder.
         (self.root / "tools/cargo_check.sh").write_text(Path(os.environ["CARGO_CHECK_SCRIPT"]).read_text())
         (self.root / "tools/cargo_check.sh").chmod(0o755)
@@ -38,16 +42,31 @@ class CargoSelectionTest(unittest.TestCase):
         path.write_text(contents)
         path.chmod(0o755)
 
-    def run_ci(self):
+    def run_ci(self, *parts, extra_env=None):
         calls = self.root / "calls.jsonl"
+        test_calls = self.root / "test-calls.jsonl"
+        github_output = self.root / "github-output.txt"
+        calls.unlink(missing_ok=True)
+        test_calls.unlink(missing_ok=True)
+        github_output.unlink(missing_ok=True)
         env = {
             **os.environ,
             "PATH": str(self.bin) + os.pathsep + os.environ["PATH"],
             "FAKE_ROOT": str(self.root),
             "CARGO_CALLS": str(calls),
+            "TEST_CALLS": str(test_calls),
+            "GITHUB_OUTPUT": str(github_output),
         }
-        result = subprocess.run(["bash", os.environ["CI_SCRIPT"]], env=env, capture_output=True, text=True)
-        return result, [json.loads(line) for line in calls.read_text().splitlines()]
+        env.pop("CI_TEST_TARGETS", None)
+        if extra_env:
+            env.update(extra_env)
+        result = subprocess.run(["bash", os.environ["CI_SCRIPT"], *parts], env=env, capture_output=True, text=True)
+        cargo_log = [json.loads(line) for line in calls.read_text().splitlines()] if calls.exists() else []
+        self.test_calls = (
+            [json.loads(line) for line in test_calls.read_text().splitlines()] if test_calls.exists() else []
+        )
+        self.github_output = github_output.read_text() if github_output.exists() else ""
+        return result, cargo_log
 
     def test_every_target_is_checked_and_documented(self):
         result, calls = self.run_ci()
@@ -66,6 +85,54 @@ class CargoSelectionTest(unittest.TestCase):
         publish = next(call for call in calls if call[0] == "publish")
         for flag in ("--dry-run", "--workspace", "--locked"):
             self.assertIn(flag, publish)
+
+    def test_unset_ci_test_targets_runs_all_tests(self):
+        result, _ = self.run_ci("test")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            self.test_calls,
+            [["//...", "-m", "test", "--exclude", "cinema_local", "wine", "darling", "wasi"]],
+        )
+        self.assertIn("ran_buck_tests=true\n", self.github_output)
+
+    def test_ci_test_targets_file_runs_listed_targets(self):
+        targets = self.root / "targets.txt"
+        targets.write_text("//golf_live/tests:a\n//golf_live/tests:b\n")
+        result, _ = self.run_ci("test", extra_env={"CI_TEST_TARGETS": str(targets)})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            self.test_calls,
+            [
+                [
+                    "--skip-incompatible-targets",
+                    f"@{targets}",
+                    "-m",
+                    "test",
+                    "--exclude",
+                    "cinema_local",
+                    "wine",
+                    "darling",
+                    "wasi",
+                ]
+            ],
+        )
+        self.assertIn("ran_buck_tests=true\n", self.github_output)
+
+    def test_empty_ci_test_targets_skips_only_test_part(self):
+        targets = self.root / "empty-targets.txt"
+        targets.write_text("")
+        result, cargo_calls = self.run_ci("test", "cargo", extra_env={"CI_TEST_TARGETS": str(targets)})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("no tests selected", result.stdout)
+        self.assertEqual(self.test_calls, [])
+        self.assertIn("ran_buck_tests=false\n", self.github_output)
+        self.assertTrue(any(call[0] == "check" for call in cargo_calls))
+
+    def test_missing_ci_test_targets_file_fails(self):
+        missing = self.root / "does-not-exist.txt"
+        result, _ = self.run_ci("test", extra_env={"CI_TEST_TARGETS": str(missing)})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.test_calls, [])
 
 
 if __name__ == "__main__":
