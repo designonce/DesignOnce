@@ -101,36 +101,65 @@ colour. Click selects a face. Shift-click adds or removes faces in the current g
 selects fully enclosed visible faces by default. Ctrl takes faces the box touches; Alt includes
 hidden faces. Both modes work together. Sections, hidden models and faces styled invisible stay
 excluded. Shift held during a drag adds to the current group. Each key reverses its option until
-released, and the controls hint lists these keys while the box is drawn. Set
-`viewer.inclusiveSelect` or `viewer.xraySelect` from code. Right drag orbits. Middle drag pans.
-Selected face edges use the group colour and a wider line.
+released, and the controls hint lists these keys while the box is drawn. A key change updates a
+stationary box. The box uses the resolved binding holds, so a remapped hold can replace Alt or Ctrl.
+The hint lists the active bindings and updates when the page changes `viewer.bindings`. Page-owned
+`viewer.addHint` lines remain until their handles are removed. The highlighted Copy selection hint
+exists only while there is a record to copy. See
+[controls and bindings](cinema-api.md#controls-and-bindings) before remapping page input. Set
+`viewer.inclusiveSelect` or `viewer.xraySelect` from code. Right drag orbits. Middle drag pans. On
+touch, one finger orbits, two fingers pan, pinch zooms, and twist rolls. Orbit and roll ease with
+motion smoothing. Pan follows the pointer directly. Selected face edges use the group colour and a
+wider line.
 
-The groups are orange, green and blue. Orange is the default. After the first selection or
-reference, the dots at the bottom select a group. A ring marks the current group. New selections and
-references use that group.
+The groups are orange, green and blue. Orange is the default. `viewer.selectionGroups` returns all
+three groups, including empty groups. `viewer.selectionGroup` names the active group.
+`viewer.select(face)` replaces every group. Use `{ group: 'green', add: true }` to retain other
+groups without changing the active group. The selection component reads `selectionGroups` for
+sharing; wire records still use `groups` and `colour`. After the first selection or reference, the
+dots at the bottom select a group. A ring marks the current group. New selections and references use
+that group. The component reads the public `viewer.references` handle snapshot and subscribes to
+`referencechange` and `modelvisibilitychange`. The latter carries a visibility revision for attached
+occurrences. The viewer's private store supplies badge counts and removal by kind;
+`viewer.references` has no collection methods. A committed model removal drops its handles in every
+viewer before the model change event. A rebuild drops unattached references and any attached
+reference without proof that the same face survives. Lines with removed points also go away. A
+removed handle keeps its options but rejects changes.
 
 The reference tool is beside theme, hidden edges and measurement on the view-cube wheel. Click
 places a point that can start a chain. Shift-click connects the new point to the last point. A plain
 click starts a new chain without a line. Ctrl snaps to an edge or vertex. On macOS, Cmd also snaps.
 Alt-click places a surface-normal axis. Alt-Shift-click places a plane normal to the surface. The
-cursor previews the point or datum. Escape ends a chain. Axis and plane gizmos change their
-direction or position. Badges under the cube count each group and reference kind. Their X removes
-that kind and group. The faint bottom-left hint lists the current controls. A badge uses a colored
-edge instead of a color name. The badges hide while the inspection panel is open. The measure and
-reference tools turn each other off. Measurement keeps the selection for sharing but hides its model
-colors and hover. Clicks and box drags do not select while measuring. The hint lists the measure
-actions.
+resolved modes control both placement and preview: plane takes priority over axis and chain, and
+axis takes priority over chain. A remapped axis action can place an axis without Alt. The cursor
+previews the point or datum. Escape ends a chain. Axis and plane gizmos change their direction or
+position. Badges under the cube count each group and reference kind. Their X removes that kind and
+group. The faint bottom-left hint lists the current controls. A badge uses a colored edge instead of
+a color name. The badges hide while the inspection panel is open. The measure and reference tools
+turn each other off. Measurement keeps the selection for sharing but hides its model colors and
+hover. Clicks and box drags do not select while measuring. The hint lists the measure actions.
 
 The project stage and full page write
 `{ "golf_selection": { "format": 2, "generation": "…", "groups": [ … ], "omitted": 0, "unsupported": 0 } }`.
 Each group has `colour`, `faces` and `references`. Faces include `part` and `id`. Project faces also
 include `artifact`, `fingerprint` and `occurrence`. References have model-space coordinates, a kind
-and a name. The `on` field identifies a face or edge and its instance when known. When there is a
-selection or reference, the highlighted Copy selection hint shows Ctrl+C (Cmd+C on macOS). In an
-artifact open beside a conversation, the shortcut adds the selection to the chat box as one
-attachment: its readable lines, and the JSON record when it fits in 4 KiB. Elsewhere it copies the
-readable lines followed by the complete JSON record. The page refuses format 1 and asks for a
-reload.
+and a name. The component copies each handle's options into plain format 2 fields. It validates its
+current owner and the attached occurrence and face before sharing it. An `on` field identifies a
+verified face and its instance. A hidden or stale reference, or one with a missing face, is omitted
+and counted as `unsupported`. Showing the same model name again does not restore the old owner's
+identity. A visible occurrence remains shareable when another occurrence is hidden. When there is a
+selection or reference, the highlighted Copy selection hint shows Ctrl+C (Cmd+C on macOS). The page
+claims this action through `viewer.onAction('copySelection', handler)`. The handler returns `true`
+only when it has a record to copy. A second share of the same viewer reuses its claim. Dispose the
+share to remove its claim and hint.
+
+A canvas owns its focused copy key. Outside the canvas, focus or a pointer press on a viewer or its
+associated controls chooses that viewer's share. The page routes copy to that one viewer. Inputs,
+textareas, selects, editable content and selected page text retain native copy. The page prevents
+the browser default only when a share claims copy. In an artifact open beside a conversation, the
+shortcut adds the selection to the chat box as one attachment: its readable lines, and the JSON
+record when it fits in 4 KiB. Elsewhere it copies the readable lines followed by the complete JSON
+record. The page refuses format 1 and asks for a reload.
 
 `components/selection.js` must be beside `components/viewer.js`. A viewer made with `createViewer`
 shares nothing until the page calls `shareSelection`. A second `shareSelection` call adds a status
