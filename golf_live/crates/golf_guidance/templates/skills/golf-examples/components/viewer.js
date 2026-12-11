@@ -2,15 +2,16 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 import { createPresenter, createViewer } from '../cinema.js';
-import { shareSelection } from './selection.js';
+import { boundedRendererReason, rendererFailureMessage, runtimeAcknowledgement, shareSelection } from './selection.js';
+import { createRevisions, revisionReport } from './revisions.js';
 
 /**
- * Load a bundle or a live feed. A failed load leaves the supplied images visible. In a Claude
+ * Load a bundle or a live feed. A failed load leaves a visible error. In a Claude
  * artifact or live page, a viewer of a feed shares the user's selection without more code: the
  * share ends when the viewer is disposed, and `shareSelection` for the same viewer adds a status
  * line and button to it.
  */
-export async function loadViewer({ stage, message, fallback, version, fingerprint, theme = 'light', feed }) {
+export async function loadViewer({ stage, message, version, fingerprint, theme = 'light', feed }) {
   let viewer;
   try {
     let bundle = null;
@@ -26,10 +27,16 @@ export async function loadViewer({ stage, message, fallback, version, fingerprin
     // The presenter needs a numeric slot for the single offline model.
     const selected = feed ? (version ?? feed.state.current_version) : 1;
     if (selected == null) throw new Error('No model version yet');
-    viewer = createViewer(stage, { theme, partsList: false });
+    viewer = createViewer(stage, { theme });
+    let transferBytes;
+    const presentedGeneration = feed?.state.generation;
     const presenter = createPresenter(viewer, {
-      model: (number) => {
-        if (feed) return feed.model(number);
+      model: async (number) => {
+        if (feed) {
+          const data = await feed.model(number);
+          transferBytes = data instanceof Blob ? new Uint8Array(await data.arrayBuffer()) : data;
+          return transferBytes;
+        }
         if (number !== selected) throw new Error('The requested model is outside this bundle');
         return new URL(`../${bundle.model.path}`, import.meta.url).href;
       },
@@ -37,6 +44,21 @@ export async function loadViewer({ stage, message, fallback, version, fingerprin
     });
     await presenter.present({}, selected);
     const model = presenter.model;
+    if (feed && model && transferBytes instanceof Uint8Array && globalThis.crypto?.subtle) {
+      const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', transferBytes));
+      const fingerprint = [...digest].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+      const identity = { artifact: `models/${selected}.golf-transfer`, fingerprint };
+      presenter.identifyTree = (name) => name === model.name &&
+        feed.state.generation === presentedGeneration ? identity : null;
+      presenter.currentTree = (target, source) => presenter.model === model &&
+        presenter.version === selected && source.fingerprint === fingerprint &&
+        source.artifact === identity.artifact && viewer.tree.rows.some((row) => {
+          const contains = (items) => items.some((item) =>
+            (item.target.model === target.model && item.target.path === target.path &&
+             item.target.group === target.group) || contains(item.children ?? []));
+          return contains([row]);
+        });
+    }
     let selection = null;
     if (feed && ['artifact', 'local', 'site'].includes(feed.host)) {
       selection = shareSelection({ feed, viewer, presenter });
@@ -47,15 +69,13 @@ export async function loadViewer({ stage, message, fallback, version, fingerprin
       };
     }
     if (message) message.hidden = true;
-    if (fallback) fallback.hidden = true;
     return { viewer, model, bundle, presenter, slot: selected, selection };
   } catch (error) {
     viewer?.dispose();
     if (message) {
-      message.textContent = `The 3D model did not load: ${error.message}. See the images below.`;
+      message.textContent = `The 3D model did not load: ${error.message}. Retry the stage or run golf setup diagnose.`;
       message.hidden = false;
     }
-    if (fallback) fallback.hidden = false;
     console.error(error);
     return { viewer: null, model: null, bundle: null };
   }
@@ -63,9 +83,78 @@ export async function loadViewer({ stage, message, fallback, version, fingerprin
 
 
 /** Display the saved models from a local project, Site snapshot or hosted feed. */
-export function openProjectViewer(stage, feed, { viewer, selection, acknowledge, presented, visibility }) {
+export function openProjectViewer(stage, feed, { viewer, selection, acknowledge, presented, visibility, suspension, revisions = true } = {}) {
   let lastDisplay;
-  let sendingDisplay = false;
+  let pendingDisplay;
+  let disposed = false;
+  let retryTimer;
+  let controller;
+  let retryDelay = 150;
+  const ownedAck = acknowledge ?? runtimeAcknowledgement(feed);
+  const staticSite = () => feed.host === 'site' &&
+    (feed.siteSaved || feed.status?.kind === 'not-live' ||
+      (feed.state.catalog && !feed.cursor && feed.status?.kind !== 'live'));
+  let localOutput;
+  const deliver = async () => {
+    if (disposed || !pendingDisplay || pendingDisplay === lastDisplay || staticSite()) return;
+    const display = pendingDisplay;
+    controller = new AbortController();
+    try {
+      const response = await fetch(feed.url(feed.host === 'site' ? 'api/runtime' : 'event'), {
+        method: 'POST', signal: controller.signal,
+        headers: { 'Content-Type': 'application/json' }, body: display,
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      if (!disposed) { lastDisplay = display; retryDelay = 150; }
+    } catch (error) {
+      if (!disposed) console.warn('Could not report renderer stage', error);
+    } finally {
+      controller = null;
+      if (!disposed && pendingDisplay !== lastDisplay) {
+        retryTimer = setTimeout(() => { retryTimer = null; void deliver(); },
+          pendingDisplay !== display ? 0 : retryDelay);
+        if (pendingDisplay === display) retryDelay = Math.min(retryDelay * 2, 5000);
+      }
+    }
+  };
+  const page = stage.id === 'viewport' ? 'live' : 'stage';
+  const report = (renderer, visible = {}, identity = {}) => {
+    if (disposed) return;
+    const payload = { action: 'project_display', generation: identity.generation ?? feed.state.generation,
+      page, catalog_id: identity.catalog_id ?? feed.state.catalog_id ?? null, models: visible, renderer };
+    if (renderer.status === 'failed' && feed.host !== 'local') {
+      stage.dataset.rendererMessage = rendererFailureMessage(renderer.error);
+      stage.title = stage.dataset.rendererMessage;
+    } else {
+      delete stage.dataset.rendererMessage;
+      stage.removeAttribute('title');
+    }
+    if (feed.host === 'artifact') {
+      ownedAck(null, payload.catalog_id, visible, Object.keys(feed.state.catalog?.models ?? {}).length, renderer, payload.generation);
+    } else if (staticSite()) {
+      clearTimeout(retryTimer);
+      pendingDisplay = null;
+      localOutput ??= (() => {
+        const container = document.createElement('aside');
+        const text = document.createElement('pre');
+        const copy = document.createElement('button');
+        copy.textContent = 'Copy renderer status';
+        copy.onclick = () => navigator.clipboard.writeText(text.textContent);
+        container.append(text, copy);
+        stage.after(container);
+        return { container, text };
+      })();
+      localOutput.text.textContent = JSON.stringify({ golf_runtime: {
+        generation: payload.generation, catalog_id: payload.catalog_id, models: visible,
+        renderer, ...(renderer.status === 'failed' ? { renderer_message: rendererFailureMessage(renderer.error) } : {}),
+      } }, null, 2);
+    } else if (feed.host === 'local' || feed.host === 'site') {
+      localOutput?.container.remove();
+      localOutput = null;
+      pendingDisplay = JSON.stringify(payload);
+      if (!controller && !retryTimer) void deliver();
+    }
+  };
   const catalogURL = new URL('golf/project.json', feed.resourceBase);
   const fromFeed = () => feed.host === 'artifact' || (feed.host === 'site' && feed.state.catalog);
   const read = async () => {
@@ -74,48 +163,132 @@ export function openProjectViewer(stage, feed, { viewer, selection, acknowledge,
     if (!response.ok) throw new Error(`Project catalog: HTTP ${response.status}`);
     return response.json();
   };
-  return showProject(stage, read, (path) => fromFeed() ? feed.projectGeometry(path) : new URL(path.replace(/^\//, ''), feed.resourceBase).href, {
-    viewer, selection, visibility, poll: feed.host === 'local',
-    subscribe: (refresh) => feed.subscribe?.(() => { if (fromFeed()) refresh(); }),
+  const stop = showProject(stage, read, (path) => fromFeed() ? feed.projectGeometry(path) : new URL(path.replace(/^\//, ''), feed.resourceBase).href, {
+    feed, viewer, selection, visibility, suspension, revisions, poll: feed.host === 'local', report,
+    subscribe: (refresh, failure) => feed.subscribe?.((_, change) => {
+      if (change.type === 'error' && change.source === 'catalog' && feed.host === 'artifact') failure(change.error);
+      else if (change.type !== 'error' && fromFeed()) refresh(change.type === 'state_changed');
+    }),
     presented(catalog, visible, findModel) {
-      if (feed.host === 'local') {
-        const display = JSON.stringify(visible);
-        if (!sendingDisplay && lastDisplay !== display) {
-          sendingDisplay = true;
-          void fetch(feed.url('event'), {
-            method: 'POST',
-            signal: AbortSignal.timeout(3000),
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ action: 'project_display', models: visible }),
-          }).then((response) => {
-            if (response.ok) lastDisplay = display;
-          }).catch((error) => console.warn('Could not report displayed models', error))
-            .finally(() => { sendingDisplay = false; });
-        }
-      }
-      if (feed.host === 'artifact' && catalog === feed.state.catalog) {
-        acknowledge(null, feed.state.catalog_id, visible, Object.keys(catalog.models).length);
-      }
       presented?.(catalog, visible, findModel);
     },
   });
+  return () => {
+    disposed = true;
+    clearTimeout(retryTimer);
+    controller?.abort();
+    ownedAck.dispose?.();
+    localOutput?.container.remove();
+    stop();
+  };
 }
 
 /** Show published project geometry in its authored placement and follow completed builds. */
-function showProject(stage, readCatalog, loadGeometry, { viewer: existing, presented, selection, subscribe, visibility, poll }) {
+function showProject(stage, readCatalog, loadGeometry, { feed, viewer: existing, presented, selection, subscribe, visibility, suspension, revisions, poll, report }) {
   let viewer;
   let stopped = false;
   let timer;
   let reportText;
+  let latestCatalog;
   let panel;
   let sharing;
+  let failedByViewer = false;
+  let kernelLost = false;
+  let viewerErrorDuringRefresh = false;
+  let contextLost = false;
+  let catalogFailure = null;
+  let activeIdentity;
+  let generation = feed.state.generation;
+  let frameWaiter;
+  const current = (identity) => !stopped && identity.generation === feed.state.generation &&
+    identity.catalog_id === (feed.state.catalog_id ?? null);
+  const cancelFrame = () => { frameWaiter?.(new Error('Frame superseded')); frameWaiter = null; };
+  let visible = {};
+  let revisionView;
+  let presenterIdentity;
+  const health = (error) => {
+    if (stopped) return;
+    const reason = error == null ? null : boundedRendererReason(error);
+    report?.({ status: reason ? 'failed' : 'ready', error: reason }, visible);
+    stage.dataset.renderer = reason ? 'failed' : 'ready';
+  };
+  function create() {
+    if (viewer) return;
+    viewer = existing ?? createViewer(stage, { theme: 'light', selectOnClick: true });
+    viewer.on('draw', (event) => {
+      if (stopped) return;
+      if (event.error) {
+        failedByViewer = true;
+        viewerErrorDuringRefresh = true;
+        health(event.error);
+      } else if (!contextLost && !kernelLost && failedByViewer && !frameWaiter && !catalogFailure) {
+        failedByViewer = false;
+        health(null);
+      }
+      frameWaiter?.(event.error);
+      frameWaiter = null;
+    });
+    viewer.on('kernelchange', (event) => {
+      if (event.recovered) {
+        kernelLost = false;
+        viewer.redraw();
+      }
+    });
+    viewer.on('error', (event) => {
+      if (String(event.message ?? '').includes('kernel stopped')) kernelLost = true;
+      failedByViewer = true;
+      viewerErrorDuringRefresh = true;
+      if (!activeIdentity || current(activeIdentity))
+        health(event.error ?? event.message ?? 'Renderer error');
+    });
+    viewer.on('contextchange', (event) => {
+      contextLost = event.lost;
+      if (contextLost) health('WebGL context lost');
+      else { refresh(); }
+    });
+    presenterIdentity = {
+      version: null, model: null, catalogGeneration: null,
+      get revisions() { return revisionView?.committedState ?? null; },
+      identify: (model) => identities.get(model?.tokenValue),
+      current: (entry) => loaded.get(JSON.stringify([entry]))?.fingerprint,
+      identifyTree: (name) => treeIdentities.get(name)?.identity,
+      currentTree: (target, source) => {
+        const current = treeIdentities.get(target.model);
+        if (!current || JSON.stringify(current.identity) !== JSON.stringify(source) ||
+            loaded.get(current.key)?.drawn.tokenValue !== current.owner ||
+            loaded.get(current.key)?.geometry !== current.geometry) return false;
+        const contains = (rows) => rows.some((row) =>
+          (row.target.model === target.model && row.target.path === target.path &&
+           row.target.group === target.group) || contains(row.children ?? []));
+        return contains(viewer.tree?.rows ?? []);
+      },
+      currentRevisions: () => revisionView?.committedState ?? null,
+      treeLabels: (target) => {
+        if (!target.path) return {};
+        let found;
+        viewer.models.find((item) => item.name === target.model)?.traverse?.((node) => {
+          if (node.path === target.path) found = node;
+        });
+        if (!found) return {};
+        const part = typeof found.part?.name === 'function' ? found.part.name() : found.part?.name;
+        return { ...(part && { part }), ...(found.name && found.name !== part && { instance: found.name }) };
+      },
+    };
+    const select = selection ?? ((shown, presenter) => shareSelection({ feed, viewer: shown, presenter }));
+    sharing = select(viewer, presenterIdentity);
+  }
   const identities = new Map();
+  const treeIdentities = new Map();
   const loaded = new Map();
   let hiddenForPlayback = false;
   const previousVisibility = new Map();
   function setHidden(hidden) {
+    if (hidden === hiddenForPlayback) return;
+    // Release revision masks before saving authored visibility; restore it before resuming.
+    if (hidden) revisionView?.setSuspended('playback', true);
     hiddenForPlayback = hidden;
-    for (const { drawn } of loaded.values()) {
+    for (const [key, { drawn }] of loaded) {
+      if (JSON.parse(key).length !== 1) continue;
       if (hidden && !previousVisibility.has(drawn)) {
         previousVisibility.set(drawn, drawn.hidden);
         drawn.hidden = true;
@@ -124,21 +297,50 @@ function showProject(stage, readCatalog, loadGeometry, { viewer: existing, prese
         previousVisibility.delete(drawn);
       }
     }
+    if (!hidden) revisionView?.setSuspended('playback', false);
   }
   visibility?.(setHidden);
   let refreshing = false;
   let requested = false;
-  async function refresh() {
+  const frame = () => new Promise((resolve, reject) => {
+    frameWaiter = (error) => error ? reject(error) : resolve();
+    viewer.redraw();
+  });
+  function failure(error) {
     if (stopped) return;
+    catalogFailure = { generation: feed.state.generation, catalog_id: feed.state.catalog_id ?? null,
+      error };
+    health(error);
+  }
+  async function refresh(retriedCatalog = false) {
+    if (stopped) return;
+    if (retriedCatalog) catalogFailure = null;
+    if (generation !== feed.state.generation) {
+      generation = feed.state.generation;
+      catalogFailure = null;
+      failedByViewer = false;
+      kernelLost = false;
+      cancelFrame();
+      visible = {};
+      stage.dataset.renderer = 'unknown';
+    }
+    const identity = { generation: feed.state.generation, catalog_id: feed.state.catalog_id ?? null };
+    if (catalogFailure && current(catalogFailure)) return;
+    if (catalogFailure && !current(catalogFailure)) catalogFailure = null;
     if (refreshing) {
       requested = true;
       return;
     }
     window.clearTimeout(timer);
     refreshing = true;
+    activeIdentity = identity;
+    viewerErrorDuringRefresh = false;
+    const startedGeneration = feed.state.generation;
     try {
+      create();
       const catalog = await readCatalog();
-      if (stopped || !catalog) return;
+      if (!current(identity) || !catalog) return;
+      latestCatalog = catalog;
       const models = Object.entries(catalog.models);
       const reports = Object.entries(catalog.reports ?? {});
       const geometry = new Map(models.map(([entry, model]) => [JSON.stringify([entry]), model]));
@@ -148,47 +350,103 @@ function showProject(stage, readCatalog, loadGeometry, { viewer: existing, prese
         }
       }
       const first = loaded.size === 0;
+      let loadError = null;
+      const revisionOverlays = new Set(reports.flatMap(([reportName, report]) => {
+        if (!Object.hasOwn(report.summary ?? {}, 'revision_slider')) return [];
+        return Object.keys(report.overlays ?? {}).map((key) => JSON.stringify([reportName, key]));
+      }));
       for (const [name, model] of geometry) {
         const previous = loaded.get(name);
-        if (previous?.geometry === model.geometry) continue;
-        if (!viewer) {
-          viewer = existing ?? createViewer(stage, { theme: 'light', partsList: false, selectOnClick: true });
-          sharing = selection?.(viewer, {
-            identify: (model) => identities.get(model?.tokenValue),
-            current: (entry) => loaded.get(JSON.stringify([entry]))?.fingerprint,
-          });
-        }
+        if (previous?.geometry === model.geometry && viewer.models?.some((item) => item.tokenValue === previous.drawn.tokenValue)) continue;
         let drawn;
         try {
           drawn = await viewer.load(await loadGeometry(model.geometry));
         } catch (error) {
-          console.error('Project geometry failed to load', model.geometry, error);
+          if (current(identity)) {
+            loadError ??= error;
+            console.error('Project geometry failed to load', model.geometry, error);
+          }
         }
-        if (stopped) return;
+        if (!current(identity)) {
+          await drawn?.remove();
+          return;
+        }
         if (previous) {
           previousVisibility.delete(previous.drawn);
           await previous.drawn.remove();
         }
-        if (drawn) loaded.set(name, { geometry: model.geometry, drawn });
+        if (!current(identity)) {
+          await drawn?.remove();
+          return;
+        }
+        if (drawn) {
+          if (revisionOverlays.has(name)) drawn.hidden = true;
+          loaded.set(name, { geometry: model.geometry, drawn });
+        }
         else loaded.delete(name);
       }
+      if (!current(identity)) return;
       for (const [name, item] of loaded) {
         if (geometry.has(name)) continue;
         previousVisibility.delete(item.drawn);
         await item.drawn.remove();
         loaded.delete(name);
       }
+      if (stopped || feed.state.generation !== startedGeneration) return;
       if (first && loaded.size) viewer.camera.fit();
       identities.clear();
+      treeIdentities.clear();
       for (const [entry, model] of models) {
         const item = loaded.get(JSON.stringify([entry]));
         if (item && item.geometry === model.geometry) {
           item.fingerprint = model.fingerprint;
           identities.set(item.drawn.tokenValue, { artifact: entry, fingerprint: model.fingerprint });
+          treeIdentities.set(item.drawn.name, { key: JSON.stringify([entry]), owner: item.drawn.tokenValue, geometry: model.geometry,
+            identity: { artifact: entry, fingerprint: model.fingerprint } });
+          viewer.tree?.setModelInfo(item.drawn.name, { label: entry });
         }
       }
-      setHidden(hiddenForPlayback);
-      const visible = Object.fromEntries(models.filter(([entry, model]) =>
+      for (const [report, value] of reports) {
+        for (const [overlay, source] of Object.entries(value.overlays ?? {})) {
+          const key = JSON.stringify([report, overlay]);
+          const item = loaded.get(key);
+          if (item?.geometry !== source.geometry) continue;
+          treeIdentities.set(item.drawn.name, { key, owner: item.drawn.tokenValue, geometry: source.geometry,
+            identity: { report, overlay, fingerprint: source.fingerprint } });
+          // The revision slider shows and hides its own overlays; the tree does not list them.
+          viewer.tree?.setModelInfo(item.drawn.name, { label: overlay, report,
+            ...(revisionOverlays.has(key) && { listed: false }) });
+        }
+      }
+      // Models loaded during playback must be hidden before they are presented.
+      if (hiddenForPlayback) for (const [key, { drawn }] of loaded) {
+        if (JSON.parse(key).length === 1 && !previousVisibility.has(drawn)) {
+          previousVisibility.set(drawn, drawn.hidden);
+          drawn.hidden = true;
+        }
+      }
+      presenterIdentity.catalogGeneration = feed.state.generation;
+      sharing?.refresh?.();
+      if (!revisions) for (const [name, item] of loaded) if (revisionOverlays.has(name)) item.drawn.hidden = true;
+      if (viewer && revisions) {
+        const findOverlay = (report, overlay) => {
+          const item = loaded.get(JSON.stringify([report, overlay]));
+          return item && item.geometry === latestCatalog.reports?.[report]?.overlays?.[overlay]?.geometry ? item.drawn : undefined;
+        };
+        const findSource = (artifact, occurrence) => {
+          const item = loaded.get(JSON.stringify([artifact]));
+          if (!item || item.geometry !== latestCatalog.models?.[artifact]?.geometry) return undefined;
+          if (occurrence == null) return item.drawn;
+          try { return item.drawn.node(occurrence); } catch { return undefined; }
+        };
+        if (!revisionView) {
+          revisionView = createRevisions({ viewer, stage, catalog, findOverlay, findSource });
+          revisionView.onCommit(() => sharing?.refresh?.());
+          suspension?.((reason, on) => revisionView?.setSuspended(reason, on));
+          if (hiddenForPlayback) revisionView.setSuspended('playback', true);
+        } else revisionView.update(catalog);
+      }
+      visible = Object.fromEntries(models.filter(([entry, model]) =>
         loaded.get(JSON.stringify([entry]))?.geometry === model.geometry
       ).map(([entry, model]) => [entry, model.fingerprint]));
       presented?.(catalog, visible, (artifact, fingerprint) => {
@@ -197,14 +455,29 @@ function showProject(stage, readCatalog, loadGeometry, { viewer: existing, prese
       });
       stage.dataset.models = String(Object.keys(visible).length);
       stage.dataset.overlays = String(loaded.size - Object.keys(visible).length);
+      if (loadError) health(loadError);
+      else if (!contextLost && !kernelLost && !viewerErrorDuringRefresh) {
+        try {
+          await frame();
+          if (current(identity) && !contextLost && !catalogFailure) {
+            failedByViewer = false;
+            health(null);
+          }
+        } catch (error) {
+          if (current(identity)) health(error);
+        }
+      }
       const text = JSON.stringify(catalog.reports ?? {});
       if (text !== reportText) {
         reportText = text;
         panel?.remove();
-        if (reports.length) {
+        panel = null;
+        // The slider presents a revision report; its summary is not repeated here.
+        const listed = reports.filter(([, report]) => !(viewer && revisions && revisionReport(report)));
+        if (listed.length) {
           panel = document.createElement('aside');
           panel.className = 'golf-reports';
-          for (const [name, report] of reports) {
+          for (const [name, report] of listed) {
             const details = document.createElement('details');
             const heading = document.createElement('summary');
             heading.textContent = name;
@@ -223,19 +496,25 @@ function showProject(stage, readCatalog, loadGeometry, { viewer: existing, prese
         }
       }
     } catch (error) {
-      if (!stopped) console.error('Project model failed to load', error);
+      if (current(identity) && !catalogFailure) {
+        health(error);
+        console.error('Project model failed to load', error);
+      }
     } finally {
       refreshing = false;
+      activeIdentity = null;
       if (!stopped && (requested || poll)) timer = window.setTimeout(refresh, requested ? 0 : 1000);
       requested = false;
     }
   }
-  const unsubscribe = subscribe?.(refresh);
+  const unsubscribe = subscribe?.(refresh, failure);
   void refresh();
   return () => {
     unsubscribe?.();
     stopped = true;
+    cancelFrame();
     window.clearTimeout(timer);
+    revisionView?.dispose();
     sharing?.dispose();
     if (!existing) viewer?.dispose();
     panel?.remove();

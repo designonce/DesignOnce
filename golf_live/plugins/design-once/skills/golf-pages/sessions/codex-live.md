@@ -6,8 +6,10 @@ token-free full page (`http://127.0.0.1:PORT/live.html`) with saved models and l
 Page assets reload automatically when HTML, JS or CSS changes; temporary viewer state resets, while
 the server and model worker continue. For a local session with `browser_reachable: true`, give the
 stage URL immediately and say “Open it.” This probes the server, not the user's browser; if they
-cannot open it, find out why rather than sending images. Never give a loopback URL to remote users
-or as a team link. A remote workspace needs an approved [ChatGPT Site](codex-artifact.md) instead.
+cannot open it, find out why and offer another page route rather than images. If the stage fails,
+use `golf live status`, repair or restart it, and follow the failure output. Never give a loopback
+URL to remote users or as a team link. A remote workspace needs an approved
+[ChatGPT Site](codex-artifact.md) for a page the user can reach.
 
 For a composed page, write an entry that subscribes to golf's live feed
 ([feed and components](../reference/feed-and-components.md)). Post checked findings with
@@ -19,7 +21,8 @@ permitted origin. `python3 -m http.server` alone has **no** feed or agent wake r
 
 Ask and answer in chat unless `golf live status` confirms `agent.confirmed == true` for local page
 questions/wake. A custom page's comments do not automatically wake Codex. For a local geometry
-selection, run `golf live selection` when the user refers to the page or its geometry. If it gives
-no current record, request a description in chat. Check the current version and IDs before changing
-a model. Offline review/spin starters are [optional](../reference/offline-review-spin.md), not the
-default for a composed page.
+selection or assembly tree change, run `golf live selection` when the user refers to the page or its
+geometry. Format 4 includes `tree.selected` and explicitly hidden `tree.hidden` targets, even when
+no face is selected. If it gives no current record, request a description in chat. Check the current
+version and IDs before changing a model. Offline review/spin starters are
+[optional](../reference/offline-review-spin.md), not the default for a composed page.

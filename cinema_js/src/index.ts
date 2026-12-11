@@ -14,6 +14,13 @@ useObjReader(objEvents);
 
 export type { Annotation, AnnotationOptions } from './api/annotation.ts';
 export type {
+  AssemblyTree,
+  ModelInfo,
+  TreeRow,
+  TreeState,
+  TreeTarget,
+} from './api/assembly-tree.ts';
+export type {
   ArcDatum,
   Datum,
   DatumOptions,
@@ -22,6 +29,7 @@ export type {
   PlaneDatum,
   PointDatum,
 } from './api/datum.ts';
+export type { DisplayEntry, DisplayStyle } from './api/display-layer.ts';
 export type {
   ModelVisibilityChangeEvent,
   ReferenceChangeEvent,
@@ -64,6 +72,14 @@ export {
   type RenderRequest,
   type RenderScene,
 } from './api/render-request.ts';
+export type {
+  RevisionController,
+  RevisionObject,
+  RevisionOptions,
+  RevisionPair,
+  RevisionState,
+  RevisionStop,
+} from './api/revisions.ts';
 export {
   SECTION_CAP_COLOR,
   SECTION_OUTLINE,

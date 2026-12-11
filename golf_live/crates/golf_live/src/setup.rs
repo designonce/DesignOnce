@@ -792,7 +792,7 @@ fn live_notes(
     let mut notes = Vec::new();
     match kind {
         Kind::ClaudeCode | Kind::Codex => notes.push(
-            "If using the local live page, run golf live open where commands run and read golf live status for command routes, page access and wake separately. If the user's browser cannot reach the page, keep working in chat with screenshots; do not change security settings to make it reachable."
+            "If using the local live page, run golf live open where commands run and read golf live status for command routes, page access and wake separately. If the user's browser cannot reach the page, repair the stage route or use a renderer stage the user's browser can reach; do not change security settings to make it reachable."
                 .to_owned(),
         ),
         _ => return notes,
@@ -1061,7 +1061,7 @@ impl SitePlace {
             suggested: site::suggest(&Project::new(root)),
             folder: CHECK_FOLDER,
             command: "golf setup",
-            without: "stop publishing (do not create or deploy a Site), run golf setup --check artifact=failed, then report that page publishing failed. Continue CAD work with rendered images in chat (golf render)",
+            without: "stop publishing (do not create or deploy a Site), run golf setup --check artifact=failed, then report that page publishing failed. Continue CAD work and repair the renderer stage before showing visual results",
         }
     }
 
@@ -1767,7 +1767,7 @@ fn checks(setup: &mut Setup, asked: &Asked, kind: Kind, mut state: State) -> Val
                 }
                 return json!({"complete": false, "step": "live", "harness": kind.name(),
                     "reason": reason, "rules": RULES,
-                    "next": "Start golf live open where commands run and read golf live status for command routes, page access and wake. If the page is unavailable, continue in chat with screenshots. Use golf setup --check live=failed only to choose another page profile."});
+                    "next": "Start golf live open where commands run and read golf live status for command routes, page access and wake. If the page is unavailable, repair the stage route. Use golf setup --check live=failed only to choose another page profile."});
             }
             Err(LiveCheckError::Missing(reason)) => {
                 state
@@ -1832,7 +1832,7 @@ fn checks(setup: &mut Setup, asked: &Asked, kind: Kind, mut state: State) -> Val
                         kind == Kind::ClaudeCode && claude::started_in(setup.env).is_some(),
                         setup.platform.0 == "windows"),
                     "error": format!("Artifact page check failed: {reason}; no page profile is available for this session."),
-                    "tell_user": format!("The page could not be published: {reason}. Continue CAD work with rendered images in chat; do not claim a page is available. Run golf setup --redo to retry.")});
+                    "tell_user": format!("The page could not be published: {reason}. Continue CAD work and repair the renderer stage; do not claim a page is available. Run golf setup --redo to retry.")});
             }
             _ => match artifact_step(setup, kind, &mut state) {
                 Ok(mut step) => {
@@ -1929,7 +1929,7 @@ fn artifact_step(setup: &Setup, kind: Kind, state: &mut State) -> io::Result<Val
         return Ok(json!({
             "complete": false,
             "step": "artifact",
-            "next": "Run golf page prepare --out <dir>, publish its renderer stage privately with all supporting files and the full page send (uploads first, then documents). Verify the actual audience before uploading model data. Pass the URL with golf setup --page <url> --audience private or golf page record --url <url> --audience private. For org/public, first get the user's approval and use --confirmed-by-user. If the page belongs to another session, ask before --replace-other-session. Read the page's golf_context/runtime acknowledgement as instructed by the record reply; only a matching generation and version confirms the stage loaded. If record returns a repair page send, deliver it and check acknowledgement again. If no acknowledgement arrives, say the page did not load, run golf setup diagnose and fall back to images. The stage acknowledgement is the check; do not publish a separate check page."
+            "next": "Run golf page prepare --out <dir>, publish its renderer stage privately with all supporting files and the full page send (uploads first, then documents). Verify the actual audience before uploading model data. Pass the URL with golf setup --page <url> --audience private or golf page record --url <url> --audience private. For org/public, first get the user's approval and use --confirmed-by-user. If the page belongs to another session, ask before --replace-other-session. Read the page's golf_context/runtime acknowledgement as instructed by the record reply; only a matching generation and version confirms the stage loaded. If record returns a repair page send, deliver it and check acknowledgement again. If no acknowledgement arrives, say the page has not confirmed loading, run golf setup diagnose and repair or retry the stage. The stage acknowledgement is the check; do not publish a separate check page."
         }));
     }
     let root = setup.root;
@@ -2233,10 +2233,10 @@ fn completed(
     if live && args.checks.iter().any(|check| check == "diagnostic") {
         next += match kind {
             Kind::Codex => {
-                " If using the local live page, run golf live open where commands run as a persistent background command; read golf live status before promising interaction. Give the user the URL only if they can reach it; otherwise continue in chat with screenshots."
+                " If using the local live page, run golf live open where commands run as a persistent background command; read golf live status before promising interaction. Give the user the URL only if they can reach it; otherwise repair the stage route or use a renderer stage their browser can reach."
             }
             _ => {
-                " If using the local live page, run golf live open where commands run (Bash with run_in_background); read golf live status before promising interaction. Give the user the URL only if they can reach it; otherwise continue in chat with screenshots."
+                " If using the local live page, run golf live open where commands run (Bash with run_in_background); read golf live status before promising interaction. Give the user the URL only if they can reach it; otherwise repair the stage route or use a renderer stage their browser can reach."
             }
         };
         if !confirmed {

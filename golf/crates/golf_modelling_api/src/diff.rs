@@ -114,8 +114,9 @@ pub struct Diff {
     pub chord: f64,
     /// For the mesh Booleans, how far either part's mesh may be from its faces.
     pub deviation: Option<f64>,
-    /// How many removed or added regions of the mesh Booleans no deeper than `deviation` were
-    /// left out.
+    /// How many removed or added regions of the mesh Booleans were left out: those no deeper than
+    /// `deviation`, those of no volume, and pairs of a removed and an added region that fill the
+    /// same space, with each mesh vertex within twice `deviation` of the other's triangles.
     pub ignored: usize,
 }
 
@@ -467,17 +468,78 @@ fn meshed(a: &Part, b: &Part, chord: f64, angle: f64, fallback: Option<String>) 
     let removed = regions(&a, &b_out, FacetOp::Cut, Some(deviation), &faces).map_err(crossing)?;
     let added = regions(&b, &a_out, FacetOp::Cut, Some(deviation), &faces).map_err(crossing)?;
     let common = regions(&a, &b_out, FacetOp::Common, None, &faces).map_err(crossing)?;
+    let (kept_removed, kept_added, both) = not_in_both(removed.regions, added.regions, deviation);
     Ok(Diff {
         face_matching_fallback,
-        ignored: removed.ignored + added.ignored,
-        removed: removed.regions,
-        added: added.regions,
+        ignored: removed.ignored + added.ignored + both,
+        removed: kept_removed,
+        added: kept_added,
         common: common.regions,
         method: DiffMethod::Mesh,
         fallback,
         chord,
         deviation: Some(deviation),
     })
+}
+
+/// `removed` and `added` without each pair of a removed and an added region that fill the same
+/// space to within twice `deviation` at their mesh vertices, and how many regions that leaves out.
+/// A removed region is outside the second part and an added region is inside it, so the two cannot
+/// fill the same space. Such a
+/// pair comes from the meshes and not from the parts: where a part has a thin wedge, as where a
+/// slot cuts the wall of a hole at a shallow angle, the mesh moved outward can cross itself there,
+/// and where both parts have the wedge, the two Booleans find the same solid.
+fn not_in_both(
+    removed: Vec<DiffRegion>,
+    mut added: Vec<DiffRegion>,
+    deviation: f64,
+) -> (Vec<DiffRegion>, Vec<DiffRegion>, usize) {
+    let mut kept = Vec::with_capacity(removed.len());
+    let mut left_out = 0;
+    for region in removed {
+        match added
+            .iter()
+            .position(|other| same_space(&region, other, deviation))
+        {
+            Some(i) => {
+                added.remove(i);
+                left_out += 2;
+            }
+            None => kept.push(region),
+        }
+    }
+    (kept, added, left_out)
+}
+
+/// Whether the regions' measurements agree and every vertex of either mesh lies within twice
+/// `deviation` of the other's triangles.
+fn same_space(p: &DiffRegion, q: &DiffRegion, deviation: f64) -> bool {
+    let (a, b) = (&p.bounding_box, &q.bounding_box);
+    let size = a.max - a.min;
+    let box_area = 2. * (size.x * size.y + size.y * size.z + size.z * size.x);
+    let corners = [
+        a.min.x - b.min.x,
+        a.min.y - b.min.y,
+        a.min.z - b.min.z,
+        a.max.x - b.max.x,
+        a.max.y - b.max.y,
+        a.max.z - b.max.z,
+    ];
+    if !corners.iter().all(|d| d.abs() <= deviation)
+        || (p.centre - q.centre).length() > deviation
+        || (p.volume - q.volume).abs() > deviation * box_area
+    {
+        return false;
+    }
+    let within = |source: &DiffRegion, target: &DiffRegion| {
+        FacetBody::new(target.points.clone(), target.triangles.clone()).is_ok_and(|body| {
+            source.points.iter().all(|point| {
+                body.closest(point)
+                    .is_some_and(|closest| closest.distance <= 2. * deviation)
+            })
+        })
+    };
+    within(p, q) && within(q, p)
 }
 
 /// The part's mesh, [`closed`], each triangle's group that of its face in `group_of`.
@@ -1148,7 +1210,14 @@ fn found(
         };
         let groups = source_groups(&triangles, result, [a, original]);
         let faces = groups.is_some().then(|| faces.clone());
-        regions.push(mesh_region(&body, depth, groups, faces)?);
+        let region = mesh_region(&body, depth, groups, faces)?;
+        // A solid of the Booleans whose triangles face inward comes from a mesh that crosses
+        // itself, not from the parts.
+        if shallowest.is_some() && region.volume <= 0. {
+            ignored += 1;
+            continue;
+        }
+        regions.push(region);
     }
     regions.sort_by(|p, q| q.volume.total_cmp(&p.volume));
     Ok(Found { regions, ignored })
@@ -1400,7 +1469,8 @@ impl Diff {
         let mut text = match (self.method, self.deviation) {
             (DiffMethod::Mesh, Some(deviation)) => format!(
                 "mesh Booleans at chord {}, the meshes within {} of the faces; {} removed or \
-                 added regions no deeper than that left out",
+                 added regions left out as no deeper than that, of no volume, or both removed \
+                 and added",
                 number(self.chord),
                 number(deviation),
                 self.ignored
@@ -1475,6 +1545,33 @@ mod tests {
         )
         .expect("box");
         Part::intersection(&cuboid(1., 1., 1.), &other).expect("nothing in common")
+    }
+
+    #[test]
+    fn interleaved_regions_with_equal_measures_are_not_ignored() {
+        const INTEGRATION_ROUNDING: f64 = 1e-12;
+        let with_cavities = |axis: Vector3| {
+            let mut body = cuboid(10., 10., 10.);
+            for sign in [-1., 1.] {
+                let at = axis * (sign * 2.);
+                let cavity = Part::cuboid(
+                    1.,
+                    1.,
+                    1.,
+                    Some(&Location::translation(at.x, at.y, at.z).expect("finite location")),
+                )
+                .expect("a cavity tool");
+                body.cut(&cavity).expect("the cavity cuts the box");
+            }
+            exact_region("cavities", body, 0.01, 15.).expect("one region with two cavities")
+        };
+        let x = with_cavities(Vector3::X);
+        let y = with_cavities(Vector3::Y);
+        assert_eq!(x.bounding_box, y.bounding_box);
+        assert!((x.centre - y.centre).length() <= INTEGRATION_ROUNDING);
+        assert!((x.volume - y.volume).abs() <= INTEGRATION_ROUNDING);
+        let (removed, added, ignored) = not_in_both(vec![x], vec![y], 0.01);
+        assert_eq!((removed.len(), added.len(), ignored), (1, 1, 0));
     }
 
     #[test]

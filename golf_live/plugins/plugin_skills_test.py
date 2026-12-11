@@ -156,23 +156,59 @@ class PluginSkillsTest(unittest.TestCase):
             self.assertNotIn("without asking", text)
             self.assertNotIn("without another question", text)
 
-    def test_only_the_render_reference_mentions_cpu_fallback(self):
-        # Agents run plain `golf render`; they learn of --cpu-fallback from the error that offers it.
+    def test_visual_results_use_the_viewer_and_render_fallback_stays_in_the_error(self):
         skills = Path(os.environ["PLUGIN_SKILLS"]) / "plugins/design-once/skills"
-        mentions = sorted(
-            str(path.relative_to(skills))
-            for path in skills.rglob("*")
-            if path.is_file() and "--cpu-fallback" in path.read_text(errors="replace")
+        rule = (
+            "Show every visual result on the renderer stage. Never show screenshots or images. "
+            "If the user explicitly asks for an image file, `golf render --out DIR` can make one. "
+            "To show any difference between models or revisions, publish a revision report"
         )
-        self.assertEqual(mentions, ["golf-cad/reference/live-commands.md"])
-        reference = (skills / "golf-cad/reference/live-commands.md").read_text()
-        self.assertEqual(reference.count("--cpu-fallback"), 1)
+        self.assertIn(rule, " ".join((skills / "golf/SKILL.md").read_text().split()))
+        for name in ("golf", "golf-review", "golf-pages"):
+            with self.subTest(skill=name):
+                self.assertIn("golf_live_worker.revisions:compare", (skills / name / "SKILL.md").read_text())
+
+        for path in skills.rglob("*.md"):
+            text = path.read_text()
+            with self.subTest(path=path.relative_to(skills)):
+                if path == skills / "golf-cad/reference/live-commands.md":
+                    self.assertIn("Use it only after that error", " ".join(text.split()))
+                else:
+                    self.assertNotRegex(text, r"(?i)cpu[- ]fallback")
+                if path == skills / "golf-cad/reference/api.md":
+                    self.assertIn("`Image.png`", text)
+                    self.assertIn("`rendered.sheet_png()`", text)
+                    self.assertNotIn("show_features=[", text)
+                for retired in ("show `golf render` images in chat", "continue CAD work in chat with screenshots"):
+                    self.assertNotIn(retired, text)
+
+    def test_retired_display_advice(self):
+        guide = (Path(os.environ["AGENT_GUIDE"]) / "index.html").read_text()
+        for phrase in (
+            "give an image first",
+            "images in chat",
+            "continue in chat with screenshots",
+            "Capture images",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertNotIn(phrase, guide)
+        self.assertIn(
+            "If the user explicitly asks for an image file, <code>golf render --out DIR</code> can make one.", guide
+        )
+        self.assertIn("Only if stage repair fails and golf reports that no renderer can run", guide)
+        templates = Path(os.environ["GUIDANCE_TEMPLATES"])
+        for path in templates.rglob("*.md"):
+            with self.subTest(template=path.relative_to(templates)):
+                self.assertNotRegex(path.read_text(), r"(?i)\b(?:screenshots?|fallback images?)\b|`golf render`")
 
     def test_other_docs_leave_cpu_fallback_to_the_render_reference(self):
         # The CLI's help names the flag; the docs agents and developers read link the reference.
-        for variable in ["AGENT_GUIDE", "CINEMA_DOCS", "GOLF_LIVE_README", "GUIDANCE_TEMPLATES"]:
+        for variable in ["CINEMA_DOCS", "GOLF_LIVE_README", "GUIDANCE_TEMPLATES"]:
             folder = Path(os.environ[variable])
             files = [path for path in folder.rglob("*") if path.is_file()] if folder.is_dir() else [folder]
+            # Browser runtime failures may give the agent repair advice; guidance must not.
+            if variable == "GUIDANCE_TEMPLATES":
+                files = [path for path in files if path.suffix == ".md"]
             mentions = [str(path) for path in files if "--cpu-fallback" in path.read_text(errors="replace")]
             self.assertEqual(mentions, [], variable)
 

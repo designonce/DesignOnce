@@ -687,7 +687,7 @@ impl<'a> Install<'a> {
                 "live.js"
                     | "live.css"
                     | "report-style.css"
-                    | "diff.js"
+                    | "revisions.js"
                     | "version-list.js"
                     | "cinema.js"
                     | "golf-feed.js"
@@ -704,6 +704,7 @@ impl<'a> Install<'a> {
             "stage.js",
             "components/viewer.js",
             "components/selection.js",
+            "components/revisions.js",
         ] {
             let bytes = fs::read(runtime.join(name))?;
             if sources.contains_key(name) {
@@ -808,6 +809,7 @@ impl<'a> Install<'a> {
         for (rel, content) in [
             ("db/schema.ts", template::DB_SCHEMA_TS),
             ("app/api/_golf/auth.ts", template::API_AUTH_TS),
+            ("app/api/runtime/route.ts", template::API_RUNTIME_ROUTE_TS),
             ("app/api/events/route.ts", template::API_EVENTS_ROUTE_TS),
             (
                 "app/api/selection/route.ts",
@@ -897,6 +899,30 @@ impl<'a> Install<'a> {
         self.owned(
             &Path::new("drizzle").join(format!("{selection_tag}.sql")),
             template::SELECTION_MIGRATION_SQL.as_bytes().to_vec(),
+        )?;
+        let entries = meta["entries"]
+            .as_array_mut()
+            .ok_or_else(|| conflict(&self.checkout.join(journal)))?;
+        let runtime_tag = if let Some(tag) = entries.iter().find_map(|entry| {
+            let tag = entry["tag"].as_str()?;
+            let idx = entry["idx"].as_u64()?;
+            (tag == format!("{idx:04}_golf_runtime")).then_some(tag.to_owned())
+        }) {
+            tag
+        } else {
+            let idx = entries
+                .iter()
+                .filter_map(|e| e["idx"].as_u64())
+                .max()
+                .map_or(0, |i| i + 1);
+            let tag = format!("{idx:04}_golf_runtime");
+            entries.push(json!({"idx":idx,"version":"6","when":crate::project::now()*1000,"tag":tag,"breakpoints":true}));
+            self.files.insert(journal.to_owned(), json_bytes(&meta)?);
+            tag
+        };
+        self.owned(
+            &Path::new("drizzle").join(format!("{runtime_tag}.sql")),
+            template::RUNTIME_MIGRATION_SQL.as_bytes().to_vec(),
         )?;
         Ok(self
             .files
@@ -1820,11 +1846,12 @@ mod tests {
         )
         .expect("viewer.js");
         fs::write(runtime.join("components/selection.js"), "selection.js").expect("selection.js");
+        fs::write(runtime.join("components/revisions.js"), "revisions.js").expect("revisions.js");
         for name in [
             "live.js",
             "live.css",
             "report-style.css",
-            "diff.js",
+            "revisions.js",
             "version-list.js",
             "cinema.js",
             "golf-feed.js",
@@ -1891,6 +1918,8 @@ mod tests {
         assert!(checkout.join("db/schema.ts").is_file());
         assert!(checkout.join("app/api/events/route.ts").is_file());
         assert!(checkout.join("app/api/selection/route.ts").is_file());
+        assert!(checkout.join("app/api/runtime/route.ts").is_file());
+        assert!(checkout.join("drizzle/0002_golf_runtime.sql").is_file());
         assert!(checkout.join("drizzle/0001_golf_selection.sql").is_file());
         assert!(checkout.join("app/api/blobs/[id]/route.ts").is_file());
         assert!(checkout.join("drizzle/0000_golf_events.sql").is_file());
@@ -1953,7 +1982,7 @@ mod tests {
             &fs::read_to_string(checkout.join("drizzle/meta/_journal.json")).expect("journal"),
         )
         .expect("json");
-        assert_eq!(journal["entries"].as_array().map(Vec::len), Some(2));
+        assert_eq!(journal["entries"].as_array().map(Vec::len), Some(3));
 
         fs::write(checkout.join("db/schema.ts"), "custom schema").expect("edit schema");
         let before = fs::read(checkout.join("public/index.html")).expect("before");

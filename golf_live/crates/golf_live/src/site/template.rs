@@ -10,6 +10,12 @@ pub(super) const DB_SCHEMA_TS: &str = r#"// Copyright (C) 2026 Admix Pty. Ltd.
 // SPDX-License-Identifier: MIT OR Apache-2.0
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
+export const golfRuntime = sqliteTable("golf_runtime", {
+  id: integer("id").primaryKey(),
+  value: text("value").notNull(),
+  at: integer("at").notNull(),
+});
+
 export const golfSelection = sqliteTable("golf_selection", {
   id: integer("id").primaryKey(),
   value: text("value").notNull(),
@@ -54,6 +60,13 @@ pub(super) const SELECTION_MIGRATION_SQL: &str = r#"CREATE TABLE IF NOT EXISTS `
 );
 "#;
 
+pub(super) const RUNTIME_MIGRATION_SQL: &str = r#"CREATE TABLE IF NOT EXISTS `golf_runtime` (
+	`id` integer PRIMARY KEY NOT NULL,
+	`value` text NOT NULL,
+	`at` integer NOT NULL
+);
+"#;
+
 /// TypeScript declaration extending the starter's `Cloudflare.Env` with the write-key verifier.
 pub(super) const CLOUDFLARE_ENV_AUGMENT: &str = r#"
 declare namespace Cloudflare {
@@ -69,7 +82,9 @@ pub(super) const API_AUTH_TS: &str = include_str!("auth.ts");
 /// `app/api/events/route.ts`: idempotent D1 event ingest (`POST`) and cursor polling (`GET`).
 pub(super) const API_EVENTS_ROUTE_TS: &str = include_str!("events.ts");
 
-/// `app/api/selection/route.ts`: the latest format 2 selection.
+/// `app/api/runtime/route.ts`: the latest stage health and loaded models.
+pub(super) const API_RUNTIME_ROUTE_TS: &str = include_str!("runtime.ts");
+
 pub(super) const API_SELECTION_ROUTE_TS: &str = include_str!("selection.ts");
 
 /// `app/api/blobs/[id]/route.ts`: content-addressed R2 blob upload (`PUT`) and streaming (`GET`).

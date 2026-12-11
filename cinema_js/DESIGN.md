@@ -523,7 +523,7 @@ more than once.
 
 | Area         | Functions                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | Cinema command                                         |
 | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------ |
-| Options      | `createViewer(element, options)`, `viewer.set(options)`, and each option as a property of `viewer`: `kernel` (`worker` or `page`, set at creation only), `assets` (`{ kernelBaseUrl }`, set at creation only), `controls`, `orbitSensitivity`, `orbitPivot`, `modelClickPivot`, `motionSmoothing`, `zoomToCursor`, `spin`, `minHeight`, `maxHeight`, `zoomOutLimit`, `panLimit`, `navigationAnimation`, `upAxis`, `viewCube`, `motionGizmo`, `measure`, `partsList`, `selectOnClick`, `inclusiveSelect`, `xraySelect`, `grid`, `ruler`, `rulerUnit`, `theme`, `background`, `modelColours` (on by default; false ignores file colours)                                                                                                                                   | `viewer.set_input`, `viewer.set_attributes`            |
+| Options      | `createViewer(element, options)`, `viewer.set(options)`, and each option as a property of `viewer`: `kernel` (`worker` or `page`, set at creation only), `assets` (`{ kernelBaseUrl }`, set at creation only), `controls`, `orbitSensitivity`, `orbitPivot`, `modelClickPivot`, `motionSmoothing`, `zoomToCursor`, `spin`, `minHeight`, `maxHeight`, `zoomOutLimit`, `panLimit`, `navigationAnimation`, `upAxis`, `viewCube`, `motionGizmo`, `measure`, `assemblyTree`, `selectOnClick`, `inclusiveSelect`, `xraySelect`, `grid`, `ruler`, `rulerUnit`, `theme`, `background`, `modelColours` (on by default; false ignores file colours)                                                                                                                                | `viewer.set_input`, `viewer.set_attributes`            |
 | Models       | `show(part, name, options)`, `load(source)`, `run(script, options)`, `add(model)`, `models`, `model.remove()`, `model.info()`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | `model.load`, `model.list`, `model.drop`, `model.info` |
 | Camera       | `viewer.camera` (section 5.6); `viewer.home()` and `viewer.homeStep` (section 8.1.3); `viewer.heightLimits` (section 8.1.2)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | `view.get_camera`, `view.set_camera`                   |
 | Picking      | `pickAt(event)`, `pickRay(origin, direction)`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | `pick.at`, `pick.ray`                                  |
@@ -541,6 +541,33 @@ more than once.
 | Summary      | A region over the viewer, hidden from sight and labelled "Model summary" for screen readers, says which models are shown with their parts (a repeated name once, with its count; `name-2`, `name-3` count as copies of `name` when it is there too; at most eight names, then how many others), how many sections cut them and what is selected. It is written again when the task that changed one of these ends. `viewer.summary` gives the same sentences. Notes are text in the page already                                                                                                                                                                                                                                                                         | —                                                      |
 | Context loss | When the browser takes the WebGL context away, the viewer gives a `warning`; Three.js keeps every geometry, texture and material and sends them to the GPU again when the context is back, and the viewer then draws again and gives a second `warning`. Models, styles, sections and the camera stay as they were                                                                                                                                                                                                                                                                                                                                                                                                                                                       | —                                                      |
 | Three.js     | `viewer.three` gives `{ THREE, scene, camera, renderer }`. It is unsupported and tied to the Three.js version, and gives a `warning` the first time it is read. Call `viewer.redraw()` after a change through it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | —                                                      |
+
+### Assembly tree and revisions
+
+`viewer.tree.rows` lists models and their hierarchy of nodes and occurrences, keyed by model name
+and node path. `tree.setModelInfo(model, { label, report, listed: false })` can label a report
+overlay or leave a helper out of the tree. `tree.state` contains the selected target and explicit
+hides; `tree.select(target)` affects this viewer without changing face selection.
+`tree.hide(target, hidden)` resolves a current model or node handle and sets its `hidden` state. The
+default panel shows these rows and a tree target outline; neither appears in captures. `treechange`
+reports `{ state }`. Removing a model clears its targets.
+
+`viewer.setDisplayLayer(name, entries, { capture?: boolean })` replaces temporary per-model or
+per-node colour, outline, face opacity, edge opacity and hidden state; `null` clears it. Layers
+appear in captures by default; `{ capture: false }` omits a layer from captures, as the tree
+highlight does. Slider frames keep the default. The render port composes the layer with the authored
+styles for drawing and picking. It stores no handles and does not write authored styles or emit
+`modelvisibilitychange`. A cleared layer restores the user's visibility and appearance. Targets must
+be current handles, and disposed viewers reject writes. `viewer.revisionRegionState` returns a copy
+and `viewer.setRevisionRegion(region, on)` changes one badge.
+
+`viewer.revisions({ stops, pairs, position? })` shows the revision slider. Stops use source models
+or nodes; each pair gives `common`, `removed` and `added` region objects and its comparison method
+and totals. Region surfaces have no edges. The source edges fade across a pair; Added, Removed and
+Shared badges toggle their region surfaces. `controller.setPosition(position)` previews;
+`{ commit: true }` commits and emits `revisionschange` with `{ state, committed }`.
+`controller.setSuspended('playback' | 'presentation', on)` temporarily removes the slider masks.
+`controller.dispose()` or `viewer.revisions(null)` removes the slider without changing saved styles.
 
 ### Reference tool
 
@@ -562,9 +589,10 @@ proof removes attached references, even when it uses the same face ID. A committ
 removes references without a face attachment. A line goes away if either of its points goes away. A
 rejected Shift-click adds neither the point nor its line. Hiding an attached occurrence or an
 ancestor keeps its handle but removes its drawing and gizmo. Restoring visibility redraws them
-without resuming a cancelled drag. `modelvisibilitychange` reports the affected model and a
-monotonically increasing revision only when an attached reference's effective visibility changes,
-including after inherited style writes.
+without resuming a cancelled drag. `modelvisibilitychange` reports `{ model, paths, revision }` when
+a stored model or node `hidden` or `shown` value changes, or an attached reference's effective
+visibility changes after a style write. The revision increases for each event; `paths` contains node
+paths, with `''` for the model.
 
 The view-cube wheel has a reference tool. It places points, lines, axes and planes in the current
 orange, green or blue group. Click places a point. Shift-click adds a chain point. Ctrl snaps to an
@@ -598,25 +626,19 @@ options remain unchanged after a hold ends.
 with `set({ text })` and `remove()`.
 
 Pages share
-`{ "golf_selection": { "format": 2, "generation": "…", "groups": [ … ], "omitted": 0, "unsupported": 0 } }`.
-Each group has a `colour`, a `faces` list and a `references` list. A face has `part` and `id`.
-Project faces also have `artifact`, `fingerprint` and `occurrence`. Points have `at`; axes have
-`anchor` and `direction`; planes have `origin` and `normal`. References retain coordinates in mm. A
-reference has artifact identity only when its owning model is loaded. Sharing copies each handle's
-options to plain format 2 fields. It checks the current owner token and attached occurrence and face
-before adding the artifact identity. It does not serialize tokens or wrappers. The `on` field
-identifies a verified face and its instance. Hidden, missing or mismatched attachments are omitted
-and counted as unsupported. The sharing component listens for `modelvisibilitychange` and uses its
-revision to refresh a publication without a selection or reference write. Ctrl+C (Cmd+C on macOS)
-copies readable lines and the full JSON record when there is a selection or reference. In an
+`{ "golf_selection": { "format": 4, "generation": "…", "groups": [ … ], "tree": { "selected": null, "hidden": [] }, "revisions": null, "omitted": 0, "unsupported": 0 } }`.
+Each group has a `colour`, a `faces` list and a `references` list. Each `faces` entry has `part` and
+`ids: [{ id, instance? }]`; project entries also have `artifact`, `fingerprint` and `occurrence`
+once per model, occurrence and part. Points have `at`; axes have `anchor` and `direction`; planes
+have `origin` and `normal`. References retain coordinates in mm. A reference has artifact identity
+only when its owning model is loaded. The `on` field identifies its face or edge and instance when
+known. A page uses `viewer.onAction('copySelection', handler)` to claim copy only when a record
+exists. A focused canvas routes its key through the viewer's bindings; page input outside the canvas
+chooses an active share. Editable fields and selected page text retain native copy. Ctrl+C (Cmd+C on
+macOS) copies readable lines and the full JSON record when there is a selection or reference. In an
 artifact open next to a conversation, it instead adds the selection to the chat box as one
 attachment, with the record if it fits in 4 KiB; if the lines do not fit either, it copies to the
-clipboard. The page registers one `viewer.onAction('copySelection', handler)` claim per live share.
-A claim returns `true` only when there is content. Canvas copy keys go through the input router. One
-page-level listener routes copy from outside a canvas to the active share. Editable controls and
-selected page text keep the browser's copy action. Disposal removes the claim and, after the last
-share, the page listener. Cube camera moves and rolls use widget transitions, not keyboard named
-views. Format 1 is refused with `golf selection format 1 is no longer read; reload the page`.
+clipboard. Older formats, including format 3, are refused with an error requesting format 4.
 
 - `inspect` takes one or two current selections or instances shown in this viewer. Boolean
   comparisons also require two current instances shown in this viewer. Neither operation uses a
@@ -796,7 +818,7 @@ table.
 | `core/`   | `Vec3`, `Camera`, framing, named views, default bindings, camera action resolution and the navigation reducer (actions in, camera out, clock supplied), ruler layout, option checks, style resolution, inspection values, number formats, face references.                                                     | No                   | Node unit tests, run in CI.                                                                                                    |
 | `kernel/` | The kernel host for page and worker mode and the messages to it; the model tree; scripts; the comparison of trees and the change rules of section 6; meshes cut into faces; edge sampling; loading; inspection.                                                                                                | No (worker optional) | Node tests in page mode with `oss//bindings/wasm/golf_js:golf_js-node`, run in CI. Worker mode is tested in the browser tests. |
 | `render/` | Three.js: instances, edges, styles, section caps, comparisons, thickness, outlines, datums, view cube, motion gizmo, capture, picking. `transform-input.ts` probes real controls at press and forwards only the claimed pointer. Controls stay disconnected from DOM input. Three.js types stay in this layer. | WebGL                | Browser tests, `cinema_local`.                                                                                                 |
-| `ui/`     | Measurement panel, notes, tour, parts list, theme. The canvas router calls the measurement panel through the render port; cube widgets dispatch camera actions with explicit widget transitions.                                                                                                               | DOM                  | Node UI and `cinema_local` browser tests.                                                                                      |
+| `ui/`     | Measurement panel, notes, tour, assembly tree, theme. The canvas router calls the measurement panel through the render port; cube widgets dispatch camera actions with explicit widget transitions.                                                                                                            | DOM                  | Node UI and `cinema_local` browser tests.                                                                                      |
 | `api/`    | `createViewer` and the objects in section 5.3. Checks every option before it changes anything.                                                                                                                                                                                                                 | DOM                  | Node tests with a fake renderer, and browser tests.                                                                            |
 
 The canvas router releases handle ownership at pointer release or capture loss. It consumes a late

@@ -390,8 +390,9 @@ impl Diff {
         self.deviation
     }
 
-    /// How many removed or added regions of the mesh Booleans no deeper than `deviation()` were
-    /// left out.
+    /// How many removed or added regions of the mesh Booleans were left out: those no deeper than
+    /// `deviation()`, those of no volume, and pairs of a removed and an added region that fill the
+    /// same space, with each mesh vertex within twice `deviation()` of the other's triangles.
     fn ignored(&self) -> usize {
         self.ignored
     }

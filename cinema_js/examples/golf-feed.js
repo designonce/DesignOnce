@@ -678,13 +678,19 @@ class Feed {
         let event = record;
         if (record.type === 'state_changed' && record.data.catalog_file) {
           const digest = record.data.catalog_file;
-          if (digest !== record.data.catalog_id)
-            throw new Error('Catalog fingerprint differs from its file');
-          const bytes = await artifactAsset(this.blobs.files.get(digest), 'Project catalog');
-          event = {
-            ...record,
-            data: { ...record.data, catalog: JSON.parse(new TextDecoder().decode(bytes)) },
-          };
+          try {
+            if (digest !== record.data.catalog_id)
+              throw new Error('Catalog fingerprint differs from its file');
+            const bytes = await artifactAsset(this.blobs.files.get(digest), 'Project catalog');
+            event = {
+              ...record,
+              data: { ...record.data, catalog: JSON.parse(new TextDecoder().decode(bytes)) },
+            };
+          } catch (error) {
+            throw Object.assign(new Error(`Project catalog: ${error.message}`, { cause: error }), {
+              catalogFailure: true,
+            });
+          }
         }
         this.apply(event, record.data.progress_id);
         this.records.add(record.id);
@@ -718,9 +724,15 @@ class Feed {
         (value) => {
           this.queue = this.queue
             .then(() => this.artifactDocuments(value))
-            .catch((error) => this.notify({ type: 'error', error }));
+            .catch((error) =>
+              this.notify({
+                type: 'error',
+                source: error.catalogFailure ? 'catalog' : 'storage',
+                error,
+              }),
+            );
         },
-        (error) => this.notify({ type: 'error', error }),
+        (error) => this.notify({ type: 'error', source: 'storage', error }),
       );
   }
   close() {

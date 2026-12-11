@@ -17,6 +17,7 @@ import type { FaceStyle } from '../render/style-texture.ts';
 import type { HandleClaim } from '../render/transform-input.ts';
 import type { RenderStyle } from '../render/variants.ts';
 import type { Hint, HintOptions } from '../ui/controls-hint.ts';
+import type { DisplayRow } from './display-layer.ts';
 import type { GroupColour } from './groups.ts';
 import type { ReferenceStore } from './reference-store.ts';
 import type { ReferenceTool } from './reference-tool.ts';
@@ -41,6 +42,7 @@ export type ViewerControls = {
 /** An instance's edge style. */
 export type EdgeStyle = {
   strokeWidth?: number;
+  opacity?: number;
   color?: string;
   visible?: boolean;
   showThrough?: boolean;
@@ -61,6 +63,7 @@ export type EdgeGroup = {
   width: number;
   shape?: 'line' | 'tube';
   radius?: number;
+  opacity?: number;
 };
 
 /** A move from where the model places an instance. */
@@ -84,6 +87,8 @@ export type InstanceStyle = PickInstance & {
   edges: EdgeGroup[];
   /** How the surface is drawn: blend mode, depth mode, sides, computed look. */
   render: RenderStyle;
+  /** Face selection takes priority over a temporary display layer's outline. */
+  selectedOutline?: boolean;
 };
 
 /**
@@ -125,6 +130,10 @@ export interface RenderPort {
    * `duration` animates its offset.
    */
   setStyles(model: string, body: string, instances: InstanceStyle[]): void;
+  /** Replaces or clears a named temporary appearance without changing authored styles. */
+  setDisplayLayer(name: string, rows: readonly DisplayRow[] | null, capture: boolean): void;
+  /** Forgets temporary rows before a model name may be reused. */
+  dropDisplayLayerRows(model: string): void;
   removeBody(model: string, body: string): void;
   /** Whether every body's edges behind surfaces are drawn too, fainter. */
   setHiddenEdges?(on: boolean): void;
@@ -154,8 +163,13 @@ export interface RenderPort {
   measureAt?(at: readonly [number, number]): void;
   cancelMeasure?(): boolean;
   clearMeasure?(): void;
-  /** Shows the current model instances in the shared parts list. */
-  setPartsList?(on: boolean, parts: Array<{ model: string; path: string; name: string }>): void;
+  /** Shows the viewer's assembly tree without owning its state. */
+  setAssemblyTree?(
+    on: boolean,
+    tree: import('./assembly-tree.ts').AssemblyTree,
+    preview: (target: import('./assembly-tree.ts').TreeTarget | null) => void,
+  ): void;
+  refreshAssemblyTree?(): void;
   /** Cuts the view at a plane `[nx, ny, nz, d]`, keeping where `n·p >= d`; `null` shows it whole. */
   setSection(plane: readonly number[] | null): void;
   /**
@@ -186,6 +200,8 @@ export interface RenderPort {
   pickReference(state: CameraState, clientX: number, clientY: number): string | null;
   /** Hears when the drawing context is lost (`true`) and when it is back and drawn again. */
   onContext?(handler: (lost: boolean) => void): void;
+  /** Reports completion or failure of a canvas frame. */
+  onDraw?(handler: (error: unknown | null) => void): void;
   /** Replaces one named group of shapes; null removes it. */
   setOverlay(name: string, shapes: readonly Shape[] | null): void;
   /** The colours of the controls drawn over the canvas. */

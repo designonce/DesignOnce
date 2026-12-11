@@ -1,6 +1,6 @@
 # Feed and page components
 
-- [Viewer and diff](#viewer-and-diff)
+- [Viewer and revisions](#viewer-and-revisions)
 - [System recordings](#system-recordings)
 - [Selection sharing](#selection-sharing)
 
@@ -12,12 +12,8 @@ this code:
 ```js
 import { openFeed } from './golf-feed.js';
 import { openProjectViewer } from './components/viewer.js';
-import { runtimeAcknowledgement } from './selection.js';
-
 const feed = await openFeed();
-const stop = openProjectViewer(document.querySelector('#stage'), feed, {
-  acknowledge: runtimeAcknowledgement(feed),
-});
+const stop = openProjectViewer(document.querySelector('#stage'), feed);
 window.addEventListener('pagehide', () => {
   stop();
   feed.close();
@@ -25,11 +21,25 @@ window.addEventListener('pagehide', () => {
 ```
 
 Give the stage an explicit height. The project viewer follows the catalog and loads each named model
-in its authored placement. It displays analysis reports and identifies changed inputs.
+in its authored placement. It lists analysis reports with their summaries and changed inputs. A
+complete, current revision report automatically adds Cinema's slider instead of a list entry. Pass
+`{ revisions: false }` as the third argument to suppress the slider. Multiple reports get a picker
+(newest publication first). The slider names each revision above its node on the track; a click on a
+node or a label moves to that revision. Its Added, Removed and Shared badges turn the surfaces of
+each kind of region on and off for that viewer; read the settings from `viewer.revisionRegionState`
+and change one with `viewer.setRevisionRegion(region, on)`. The slider draws through
+`viewer.setDisplayLayer(name, entries)`, whose layers appear in captures by default; pass
+`{ capture: false }` as the third argument for a layer excluded from captures. Clear a layer with
+`viewer.setDisplayLayer(name, null)`. Between stops, unrelated models are masked by that temporary
+layer, not hidden in the user's model state; inactive report helpers use a separate temporary layer.
+At a stop, a model retains its own visibility. The badge state is not part of the selection record.
+The two-argument helper also starts selection sharing and stage acknowledgement; supplied callbacks
+customize these.
 
 A signed-out artifact viewer sees saved state but no model, live DB changes or playable recording.
 Do not show this snapshot as current: show its `snapshotMadeAt` date when available and ask the user
-to sign in. Show loading/errors and a render fallback until the model succeeds. Avoid concurrent
+to sign in. Show loading and errors until the model succeeds. If the stage fails, run
+`golf live status`, repair or restart the stage, and follow the failure output. Avoid concurrent
 presentations when updates arrive during model loading; dispose on a generation change. For
 selection, dispose its handle **before** the viewer.
 
@@ -56,14 +66,14 @@ selection, dispose its handle **before** the viewer.
   Signed-out visitors see saved state (dated if available), not a model or live updates. A new
   `generation` invalidates selections from the previous session.
 
-## Viewer and diff
+## Viewer and revisions
 
-| Module from `.golf/pages/components/` | Use                                                                                                                                                                                                                                                                           |
-| ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `viewer.js`                           | `openProjectViewer(stage, feed, options)` displays project models and returns a cleanup function. For an offline bundle, use `loadViewer({stage, message, fallback})`.                                                                                                        |
-| `diff.js`                             | `hasDiff(model)` tests for diff regions. `createDiff({viewer, model, presenter, controls, legend, before, after, prefix})` switches `show(mode)`, where mode is `'changes'`, `'before'` or `'after'`; controls have `data-mode`. Call `dispose()` before replacing the model. |
-| `system-playback.js`                  | `createSystemPlayback({feed, viewer, container, controls?, panels?, onShow?, onHide?, partModels?})` uses the **same** viewer; see below.                                                                                                                                     |
-| `selection.js`                        | `shareSelection({feed, viewer, presenter, status})` adds a status line and Ctrl+C hint to the share `loadViewer` starts; keep it beside `viewer.js`; see below.                                                                                                               |
+| Module from `.golf/pages/components/` | Use                                                                                                                                                                                                                                                                                                                                          |
+| ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `viewer.js`                           | `openProjectViewer(stage, feed, options)` displays project models with a built-in assembly tree and revision slider and returns a cleanup function. Its two-argument form shares selection and renderer health automatically. For an offline bundle, use `loadViewer({stage, message})`. Pass `{revisions: false}` to opt out of the slider. |
+| `revisions.js`                        | `createRevisions({viewer, stage, catalog, findOverlay, findSource})` binds a report to Cinema's slider. `openProjectViewer` uses it automatically. Its `update(catalog)` preserves an unchanged slider; `setSuspended('playback', true)` suspends it during playback and `setSuspended('playback', false)` resumes it.                       |
+| `system-playback.js`                  | `createSystemPlayback({feed, viewer, container, controls?, panels?, onShow?, onHide?, partModels?})` uses the **same** viewer; see below.                                                                                                                                                                                                    |
+| `selection.js`                        | `shareSelection({feed, viewer, presenter, status})` adds a status line and Ctrl+C hint to the share `loadViewer` starts; keep it beside `viewer.js`; see below.                                                                                                                                                                              |
 
 For sections, measurements, overlays and offline bundle loading, read
 [Cinema JS API](cinema-api.md). `components/example.js` is an optional **offline** bundle example,
@@ -81,7 +91,7 @@ custom page:
 import { createSystemPlayback } from './components/system-playback.js';
 const system = createSystemPlayback({ feed, viewer: page.viewer,
   container: document.querySelector('#simulation'),
-  onShow: () => { /* hide CAD/diff */ }, onHide: () => { /* restore CAD/diff */ } });
+  onShow: () => { /* suspend the revision view */ }, onHide: () => { /* resume it */ } });
 const stopSystem = feed.subscribe(() => system.render());
 await system.select();
 system.playback?.play();
@@ -96,21 +106,22 @@ recordings.
 
 ## Selection sharing
 
-The user selects faces only. Pointing at a face shows it in a light version of the current group
-colour. Click selects a face. Shift-click adds or removes faces in the current group. A left drag
-selects fully enclosed visible faces by default. Ctrl takes faces the box touches; Alt includes
-hidden faces. Both modes work together. Sections, hidden models and faces styled invisible stay
-excluded. Shift held during a drag adds to the current group. Each key reverses its option until
-released, and the controls hint lists these keys while the box is drawn. A key change updates a
-stationary box. The box uses the resolved binding holds, so a remapped hold can replace Alt or Ctrl.
-The hint lists the active bindings and updates when the page changes `viewer.bindings`. Page-owned
-`viewer.addHint` lines remain until their handles are removed. The highlighted Copy selection hint
-exists only while there is a record to copy. See
-[controls and bindings](cinema-api.md#controls-and-bindings) before remapping page input. Set
-`viewer.inclusiveSelect` or `viewer.xraySelect` from code. Right drag orbits. Middle drag pans. On
-touch, one finger orbits, two fingers pan, pinch zooms, and twist rolls. Orbit and roll ease with
-motion smoothing. Pan follows the pointer directly. Selected face edges use the group colour and a
-wider line.
+The user selects faces and assembly tree targets independently. The built-in tree lists models,
+their nodes and part occurrences, and report overlays. Clicking a row highlights it without changing
+a face group; its eye toggles an explicit hide. Children of hidden parents are dimmed, but only
+explicit hides appear in `tree.hidden`. Pointing at a face shows it in a light version of the
+current group colour. Click selects a face. Shift-click adds or removes faces in the current group.
+A left drag selects fully enclosed visible faces by default. Ctrl takes faces the box touches; Alt
+includes hidden faces. Both modes work together. Sections, hidden models and faces styled invisible
+stay excluded. Shift held during a drag adds to the current group. Each key reverses its option
+until released, and the controls hint lists these keys while the box is drawn. Set
+`viewer.inclusiveSelect` or `viewer.xraySelect` from code. Right drag orbits. Middle drag pans.
+Selected face edges use the group colour and a wider line. A key change updates a stationary box.
+The box uses the resolved binding holds, so a remapped hold can replace Alt or Ctrl. The hint shows
+active bindings and updates when the page changes `viewer.bindings`; `viewer.addHint` lines stay
+until removed. See [controls and bindings](cinema-api.md#controls-and-bindings) before changing page
+input. On touch, one finger orbits, two fingers pan, pinch zooms and twist rolls. Orbit and roll
+ease with motion smoothing; pan follows the pointer.
 
 The groups are orange, green and blue. Orange is the default. `viewer.selectionGroups` returns all
 three groups, including empty groups. `viewer.selectionGroup` names the active group.
@@ -119,8 +130,9 @@ groups without changing the active group. The selection component reads `selecti
 sharing; wire records still use `groups` and `colour`. After the first selection or reference, the
 dots at the bottom select a group. A ring marks the current group. New selections and references use
 that group. The component reads the public `viewer.references` handle snapshot and subscribes to
-`referencechange` and `modelvisibilitychange`. The latter carries a visibility revision for attached
-occurrences. The viewer's private store supplies badge counts and removal by kind;
+`referencechange` and `modelvisibilitychange`. The latter carries `{ model, paths, revision }` for
+stored `hidden` or `shown` changes and attached references whose effective visibility changes
+through styles. The viewer's private store supplies badge counts and removal by kind;
 `viewer.references` has no collection methods. A committed model removal drops its handles in every
 viewer before the model change event. A rebuild drops unattached references and any attached
 reference without proof that the same face survives. Lines with removed points also go away. A
@@ -140,26 +152,33 @@ turn each other off. Measurement keeps the selection for sharing but hides its m
 hover. Clicks and box drags do not select while measuring. The hint lists the measure actions.
 
 The project stage and full page write
-`{ "golf_selection": { "format": 2, "generation": "…", "groups": [ … ], "omitted": 0, "unsupported": 0 } }`.
-Each group has `colour`, `faces` and `references`. Faces include `part` and `id`. Project faces also
-include `artifact`, `fingerprint` and `occurrence`. References have model-space coordinates, a kind
-and a name. The component copies each handle's options into plain format 2 fields. It validates its
-current owner and the attached occurrence and face before sharing it. An `on` field identifies a
-verified face and its instance. A hidden or stale reference, or one with a missing face, is omitted
-and counted as `unsupported`. Showing the same model name again does not restore the old owner's
-identity. A visible occurrence remains shareable when another occurrence is hidden. When there is a
-selection or reference, the highlighted Copy selection hint shows Ctrl+C (Cmd+C on macOS). The page
-claims this action through `viewer.onAction('copySelection', handler)`. The handler returns `true`
-only when it has a record to copy. A second share of the same viewer reuses its claim. Dispose the
-share to remove its claim and hint.
-
-A canvas owns its focused copy key. Outside the canvas, focus or a pointer press on a viewer or its
-associated controls chooses that viewer's share. The page routes copy to that one viewer. Inputs,
-textareas, selects, editable content and selected page text retain native copy. The page prevents
-the browser default only when a share claims copy. In an artifact open beside a conversation, the
-shortcut adds the selection to the chat box as one attachment: its readable lines, and the JSON
-record when it fits in 4 KiB. Elsewhere it copies the readable lines followed by the complete JSON
-record. The page refuses format 1 and asks for a reload.
+`{ "golf_selection": { "format": 4, "generation": "…", "version": null, "at": 1760000000000, "groups": [ … ], "tree": { "selected": null, "hidden": [] }, "revisions": null, "omitted": 0, "unsupported": 0 } }`.
+Each group has `colour`, `faces` and `references`. Each `faces` entry has `part` and
+`ids: [{ id, instance? }]`. Project entries also have `artifact`, `fingerprint` and `occurrence`
+once per model, occurrence and part. References have model-space coordinates, a kind and a name.
+Sharing copies each checked handle's options to plain data, not the token or wrapper. It checks the
+current owner and attachment before adding an artifact identity. A hidden, missing or mismatched
+attachment counts as unsupported. The component listens for `modelvisibilitychange` to refresh
+without a new selection or reference write. The `on` field identifies a verified face and its
+instance. When there is a selection or reference, the highlighted Copy selection hint shows Ctrl+C
+(Cmd+C on macOS). In an artifact open beside a conversation, the shortcut adds the selection to the
+chat box as one attachment: its readable lines, and the JSON record when it fits in 4 KiB. Elsewhere
+it copies the readable lines followed by the complete JSON record. The page claims copy through
+`viewer.onAction('copySelection', handler)`, returning `true` only when it has a record. Canvas keys
+go through the input router; outside a focused canvas one page listener chooses the active share.
+Editable controls and selected text keep the browser's copy action. Disposal removes the claim and,
+after the last share, the page listener. Older formats, including format 3, are refused with a
+reload message. Tree-only and revision-only changes also write records. On slider release, node or
+label click or keyboard commit, `revisions` becomes
+`{ "report": "bracket-history", "from": "accepted", "to": "working", "fraction": 0.4 }`. At an exact
+stop, `from` and `to` are the same input key and `fraction` is zero. A face or tree edit while
+dragging retains the last committed revision, not the live position. A fallback stop with no source
+model adds `faceSharing: "unsupported"` and increments `unsupported`; changing or removing its
+report clears the committed state. The selected target, revision, hidden targets, faces and
+references share a 4096-entry/1 MiB limit (256 face/reference/tree entries or 3072 bytes in an
+artifact). Tree targets identify the artifact or report/overlay, fingerprint, runtime model name and
+optional node path (`occurrence`). They never contain transfer-group keys or owner tokens. Check the
+catalog and request a fresh selection after geometry changes.
 
 `components/selection.js` must be beside `components/viewer.js`. A viewer made with `createViewer`
 shares nothing until the page calls `shareSelection`. A second `shareSelection` call adds a status
@@ -173,6 +192,6 @@ the same name and ID. Use the occurrence path to distinguish them.
 | Codex or a fallback agent | Run `golf live selection` when the user refers to the page or its geometry.                                                     |
 | Site                      | The page posts to its Worker. `golf live selection` reads it through `golf live site-connect`. Static snapshots have copy only. |
 
-For a geometry request, match each pick's artifact and fingerprint against `golf context`. Check the
-page generation, `omitted` and `unsupported` before editing. If a selected model changed, ask for a
-fresh selection.
+For a geometry request, match each face set's artifact and fingerprint against `golf context`, then
+use its `ids` for individual faces. Check the page generation, `omitted` and `unsupported` before
+editing. If a selected model changed, ask for a fresh selection.

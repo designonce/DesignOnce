@@ -21,11 +21,40 @@ import {
 import { pickReference, type ReferenceGizmo } from '../render/reference-gizmos.ts';
 import type { SectionDraw } from '../render/sections.ts';
 import type { HandleClaim } from '../render/transform-input.ts';
-import type { InputHandler, InputResult, PortInput, RenderPort, ViewerControls } from './port.ts';
+import { type DisplayRow, displayStyles } from './display-layer.ts';
+import type {
+  InputHandler,
+  InputResult,
+  InstanceStyle,
+  PortInput,
+  RenderPort,
+  ViewerControls,
+} from './port.ts';
 
 export class FakeRenderer implements RenderPort {
   readonly calls: Array<[string, ...unknown[]]> = [];
   readonly picks = new PickScene();
+  private readonly layers = new Map<string, { rows: readonly DisplayRow[]; capture: boolean }>();
+  private readonly authored = new Map<
+    string,
+    { model: string; body: string; rows: InstanceStyle[] }
+  >();
+  setDisplayLayer(name: string, rows: readonly DisplayRow[] | null, capture: boolean): void {
+    this.record('setDisplayLayer', name, rows, capture);
+    if (rows)
+      this.layers.set(name, {
+        rows: rows.map((row) => ({ ...row, style: { ...row.style } })),
+        capture,
+      });
+    else this.layers.delete(name);
+    for (const { model, body, rows: original } of this.authored.values())
+      this.applyStyles(model, body, original);
+  }
+  dropDisplayLayerRows(model: string): void {
+    for (const [name, layer] of this.layers)
+      this.layers.set(name, { ...layer, rows: layer.rows.filter((row) => row.model !== model) });
+    this.record('dropDisplayLayerRows', model);
+  }
   camera: CameraState | undefined;
   referenceUi: Parameters<NonNullable<RenderPort['setReferenceUi']>>[0] | undefined;
   setReferenceUi(state: Parameters<NonNullable<RenderPort['setReferenceUi']>>[0]): void {
@@ -88,8 +117,20 @@ export class FakeRenderer implements RenderPort {
     this.picks.updateBody(args[0]);
     this.record('applyChanges', ...args);
   }
-  setStyles(...args: Parameters<RenderPort['setStyles']>): void {
-    const [model, body, instances] = args;
+  setStyles(model: string, body: string, instances: InstanceStyle[]): void {
+    this.authored.set(JSON.stringify([model, body]), {
+      model,
+      body,
+      rows: instances.map((row) => ({ ...row, duration: 0 })),
+    });
+    this.applyStyles(model, body, instances);
+  }
+  private applyStyles(model: string, body: string, original: InstanceStyle[]): void {
+    const instances = displayStyles(
+      model,
+      original,
+      [...this.layers.values()].map((layer) => layer.rows),
+    );
     this.picks.setInstances(
       model,
       body,
@@ -104,9 +145,10 @@ export class FakeRenderer implements RenderPort {
           .map(({ id }) => id),
       })),
     );
-    this.record('setStyles', ...args);
+    this.record('setStyles', model, body, instances);
   }
   removeBody(...args: Parameters<RenderPort['removeBody']>): void {
+    this.authored.delete(JSON.stringify(args));
     this.picks.removeBody(...args);
     this.record('removeBody', ...args);
   }

@@ -116,8 +116,10 @@ show 15° ruler ticks and snap to them. Badges under the cube count points, axes
 colour. A badge's X removes that kind and colour; removing points also removes their lines. Badges
 use a coloured edge and hide while the inspection panel is open. Hiding an attached occurrence (or
 an ancestor) keeps its reference handles but removes their drawings and gizmos. Restoring visibility
-redraws them. `modelvisibilitychange` reports the affected model and a visibility revision when an
-attached reference's effective visibility changes, including through styles.
+redraws them. `modelvisibilitychange` reports `{ model, paths, revision }` when a model or node's
+stored `hidden` or `shown` value changes, or an attached reference changes effective visibility
+through styles. The revision increases with each event; `paths` contains the changed node paths
+(`''` for the whole model).
 
 Tools: the measure and reference tools turn each other off. During measurement, the viewer keeps the
 selection for sharing but hides its model colours, and clicks and box drags do not select. A measure
@@ -161,22 +163,81 @@ tool changes. During a box drag it lists the box keys. Add a page hint with
 `hint.set({ text: 'Copy faces' })` to change it, or `hint.remove()` to remove it.
 
 Sharing: a page shares
-`{ "golf_selection": { "format": 2, "generation": "…", "groups": [ … ], "omitted": 0, "unsupported": 0 } }`.
-Each group has a `colour`, `faces` and `references`. Faces identify their part and entity ID.
-Project faces also identify their artifact, fingerprint and occurrence. References keep their
-model-space coordinates. The sharing component converts handle options to plain format 2 fields. It
-checks the current model owner, attached occurrence and face before sharing. Hidden or invalid
-references are omitted and counted as unsupported. Visibility changes trigger a fresh publication; a
-replacement with the same model name never inherits an old reference's identity. When there is a
-selection or reference, Ctrl+C (Cmd+C on macOS) copies readable group lines and the complete JSON
-record. In an artifact open next to a conversation, Ctrl+C instead adds the selection to the chat
-box as one attachment, with the JSON record if it fits in 4 KiB. If even the lines do not fit, it
-copies to the clipboard. The highlighted hint shows the shortcut. The page registers one
-`viewer.onAction('copySelection', () => boolean)` claim for each running share. The handler returns
-`true` only when there is content to copy. The page routes a copy key outside the canvas to the
-active share; a focused canvas routes its own key. Editable fields and selected page text keep the
-browser's copy action. Removing the share unregisters its claim. Format 1 is refused with
-`golf selection format 1 is no longer read; reload the page`.
+`{ "golf_selection": { "format": 4, "generation": "…", "version": 1, "groups": [ … ], "tree": { "selected": null, "hidden": [] }, "revisions": null, "omitted": 0, "unsupported": 0 } }`.
+Each group has a `colour`, `faces` and `references`. Each `faces` entry identifies a model,
+occurrence and part once, with `ids: [{ id, instance? }]` for the selected faces. Project entries
+include `artifact`, `fingerprint` and `occurrence`. References keep their model-space coordinates.
+When there is a selection or reference, Ctrl+C (Cmd+C on macOS) copies readable group lines and the
+complete JSON record. In an artifact open next to a conversation, Ctrl+C instead adds the selection
+to the chat box as one attachment, with the JSON record if it fits in 4 KiB. If even the lines do
+not fit, it copies to the clipboard. The highlighted hint shows the shortcut. Older formats,
+including format 3, are refused; reload the page for format 4. The sharing component converts
+reference handles to plain data and checks the current model owner and attached face. Hidden or
+invalid references count as unsupported. `modelvisibilitychange` refreshes the record when model or
+node visibility changes; reusing a model name does not restore an old owner. A page claims copy with
+`viewer.onAction('copySelection', () => boolean)`: only a handler with content returns `true`. A
+focused canvas routes the key through its bindings; outside the canvas one page listener routes copy
+to the active share. Editable fields and selected text keep native copy. Removing the share
+unregisters its claim and hint.
+
+The assembly tree is shown at the top left by default (`assemblyTree: false` turns off its panel).
+It lists models and their hierarchy of nodes and occurrences, including report overlays under
+Reports. Click a name to target it without changing face selection; the eye sets the model or node's
+`hidden` state. The tree's `state.hidden` reads explicit hides from those handles; a row's
+`effectiveHidden` also reflects its parent and authored visibility. `viewer.tree.select`, `hide` and
+`setModelInfo` change this viewer's tree. `viewer.on('treechange', callback)` reports `tree.select`
+and `tree.hide` changes; direct `node.hidden` writes instead report `modelvisibilitychange`. When a
+model is removed its tree targets are cleared. Tree-only changes can be shared in the format-4
+record. Captures do not include the panel or its target outline.
+
+Temporary appearance: `viewer.setDisplayLayer(name, entries)` replaces a named layer, where each
+entry is
+`{ target: modelOrNode, style: { color?, outline?, faceOpacity?, edgeOpacity?, hidden? } }`. The
+optional third argument `{ capture: false }` excludes that layer from `viewer.capture()`; otherwise
+layers appear in captures. The tree highlight uses a non-capture layer, while slider frames appear
+in captures. `viewer.setDisplayLayer(name, null)` clears it. Opacities multiply the existing face
+and edge opacities separately; hiding affects drawing and picking. The layer belongs to the viewer
+and does not change `node.hidden`, styles or `modelvisibilitychange`. Layers stack in insertion
+order: later defined colours and opacities override earlier ones, while hides from any layer remain
+hidden. Clearing a layer restores the user's own appearance exactly. Targets must be current
+handles; writes after `viewer.dispose()` throw.
+
+Revisions: `viewer.revisions({ stops, pairs, position? })` shows a built-in slider over adjacent
+revision pairs. Each stop has `{ key, label, objects: [modelOrNode], base: { model, path } }`:
+`objects` are the **original source models or occurrences**, not difference regions. Each pair
+provides `common`, `removed`, `added` object arrays (empty means empty), `method: 'exact' | 'mesh'`,
+`fallback`, `deviation`, `ignored` and `totals: { common, removed, added, net }` in mm³. `Model` and
+`Node`/`Instance` targets also work in packed offline bundles. At each stop the source retains its
+own colours and edges. Between stops, `u` of the way from the earlier source to the later one, the
+regions are surfaces only and never draw edges. The common region turns from the earlier source's
+`viewer.effectiveBaseColor({ model, path })` to the later source's, at opacity 1. Removed material
+stays solid until `u = 0.2`, is at opacity 0.65 at the middle and is gone by `0.8`; it turns from
+the earlier base colour to red by `0.4`. Added material appears after `0.15`, is at 0.65 at the
+middle and is solid by `0.75`; it turns from green to the later base colour between `0.5` and `0.9`.
+Each curve eases between those points with smoothstep, so it has no corners (`REMOVED_OPACITY`,
+`REMOVED_TINT`, `ADDED_OPACITY` and `ADDED_TINT` in `src/api/revisions.ts`). The sources draw the
+edges: the earlier source's follow the removed opacity and the later source's the added opacity.
+Leaving a stop, its source's surfaces fade out over the regions for `u` in `[0, 0.05]`; the later
+source's surfaces fade in over `[0.95, 1]`, where the added material and the later edges are already
+whole, so a stop and its regions meet without a visible change. Moving back gives the same frames
+for the same `u`. Only drawn surfaces pick. The control has a node on the track for each stop, the
+current one filled, and the stop's label above it: the first label at the left end, the last at the
+right end and the others centred, shortened with an ellipsis (full name as a tooltip) where they
+would overlap. A click on a node or label goes to that stop, and a release within 8% of a pair from
+a stop snaps onto it. The range is the one keyboard control: arrows step 5% and land on each stop,
+PageUp and PageDown go to the next stop, and Home and End to the ends. The Added, Removed and Shared
+badges under the track turn the surfaces of that kind of region on and off (`aria-pressed`); the
+sources' edges and surface fades stay. The viewer keeps their state, in memory, across moves and new
+`viewer.revisions` calls. The range's `aria-valuetext` gives the position.
+`controller.setPosition(position)` previews; `{ commit: true }` commits and emits `revisionschange`
+with `{ state: { position, from, to, fraction }, committed }`. Release, node and label clicks and
+keyboard moves commit automatically. `controller.setSuspended('playback' | 'presentation', on)`
+releases just revision masks until both independent reasons clear. The frames use the named
+`revisions` display layer rather than authored visibility. `viewer.revisionRegionState` returns a
+copy of the badge settings; `viewer.setRevisionRegion(region, on)` changes one. Call
+`controller.dispose()` or `viewer.revisions(null)` to remove the slider and revision styles without
+modifying authored styles. Only one slider may be active per viewer; a new call replaces the old
+one.
 
 Difference and intersection leave both input parts and their editing streams unchanged.
 

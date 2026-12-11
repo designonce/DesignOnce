@@ -1971,8 +1971,9 @@ class Diff:
     def deviation(self) -> float | None:
         """For the mesh Booleans, how far either part's mesh may be from its faces."""
     def ignored(self) -> int:
-        """How many removed or added regions of the mesh Booleans no deeper than `deviation()` were
-        left out.
+        """How many removed or added regions of the mesh Booleans were left out: those no deeper than
+        `deviation()`, those of no volume, and pairs of a removed and an added region that fill the
+        same space, with each mesh vertex within twice `deviation()` of the other's triangles.
         """
     def totals(self) -> DiffTotals:
         """The volumes of the added, removed and common regions in mm³, and added minus removed."""

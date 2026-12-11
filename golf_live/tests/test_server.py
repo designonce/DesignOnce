@@ -19,6 +19,7 @@ import tempfile
 import time
 import tomllib
 import unittest
+import urllib.error
 import urllib.request
 import zlib
 from pathlib import Path
@@ -231,7 +232,7 @@ class CommandLine(InitializedProject):
         self.assertEqual(
             (self.project.root / ".agents/retired-golf-skills/pages/prepare.py").read_text(), "my helper changes\n"
         )
-        self.assertTrue((pages / "components/diff.js").is_file())
+        self.assertTrue((pages / "components/revisions.js").is_file())
 
     @unittest.skipUnless(os.name == "posix", "symlinks require POSIX")
     def test_page_prepare_refuses_to_write_helpers_outside_the_project(self):
@@ -476,6 +477,7 @@ class CommandLine(InitializedProject):
             status, code = self.project.cli("live", "status", env=environment)
             self.assertEqual(code, 0, status)
             stage = status["stage_url"]
+            self.assertIsNone(status["renderer_stage"], "opening a page is not a renderer signal")
             generation = status["generation"]
             self.assertIsInstance(generation, str)
             with urllib.request.urlopen(stage + "state", timeout=10) as response:
@@ -483,7 +485,7 @@ class CommandLine(InitializedProject):
             page_script = (DIST / "live/live.js").read_text()
             self.assertIn("if (viewer && !projectMode)", page_script)
             selection = {
-                "format": 2,
+                "format": 4,
                 "generation": generation,
                 "version": 1,
                 "at": int(time.time() * 1000),
@@ -496,6 +498,8 @@ class CommandLine(InitializedProject):
                         ],
                     }
                 ],
+                "tree": {"selected": {"artifact": "bracket", "fingerprint": "abc", "model": "bracket"}, "hidden": []},
+                "revisions": None,
                 "omitted": 0,
                 "unsupported": 0,
             }
@@ -507,8 +511,17 @@ class CommandLine(InitializedProject):
             )
             with urllib.request.urlopen(event, timeout=3) as response:
                 self.assertEqual(response.status, 200)
+            for old_format in (1, 2, 3, 5):
+                obsolete = urllib.request.Request(
+                    stage + "event",
+                    data=json.dumps({"action": "selection", "value": {"format": old_format}}).encode(),
+                    headers={"Content-Type": "application/json", "Origin": stage.rstrip("/")},
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as refused:
+                    urllib.request.urlopen(obsolete, timeout=3)
+                self.assertEqual(refused.exception.code, 400)
             received, code = self.project.cli("live", "selection", env=environment)
-            self.assertEqual(code, 0, received)
             self.assertEqual(received, {"golf_selection": selection})
             prompt = {"hook_event_name": "UserPromptSubmit", "session_id": "prompt-test"}
 
@@ -529,7 +542,7 @@ class CommandLine(InitializedProject):
                 {
                     "hookSpecificOutput": {
                         "hookEventName": "UserPromptSubmit",
-                        "additionalContext": "The user's selection on the golf page (format 2):\n"
+                        "additionalContext": "The user's selection on the golf page (format 4):\n"
                         + json.dumps(selection, separators=(",", ":"), sort_keys=True),
                     }
                 },
@@ -537,6 +550,46 @@ class CommandLine(InitializedProject):
             again = prompt_hook()
             self.assertEqual(again.returncode, 0, again.stderr)
             self.assertEqual(again.stdout, "")
+
+            def renderer_event(state, reason):
+                request = urllib.request.Request(
+                    stage + "event",
+                    data=json.dumps(
+                        {
+                            "action": "project_display",
+                            "generation": generation,
+                            "page": "stage",
+                            "catalog_id": None,
+                            "models": {},
+                            "renderer": {"status": state, "error": reason},
+                        }
+                    ).encode(),
+                    headers={"Content-Type": "application/json", "Origin": stage.rstrip("/")},
+                    method="POST",
+                )
+                with urllib.request.urlopen(request, timeout=3) as response:
+                    self.assertEqual(response.status, 200)
+
+            renderer_event("failed", "WebGL context lost")
+            failed, code = self.project.cli("live", "status", env=environment)
+            self.assertEqual(code, 0, failed)
+            self.assertEqual(failed["renderer_stage"]["status"], "failed")
+            self.assertEqual(failed["renderer_stage"]["generation"], generation)
+            self.assertIn("Renderer stage failed: WebGL context lost.", failed["renderer_message"])
+            first_failure = prompt_hook()
+            self.assertIn(
+                "Renderer stage failed: WebGL context lost.",
+                json.loads(first_failure.stdout)["hookSpecificOutput"]["additionalContext"],
+            )
+            self.assertEqual(prompt_hook().stdout, "")
+            renderer_event("ready", None)
+            restored, code = self.project.cli("live", "status", env=environment)
+            self.assertEqual(code, 0, restored)
+            self.assertEqual(restored["renderer_stage"]["status"], "ready")
+            self.assertNotIn("renderer_message", restored)
+            self.assertEqual(prompt_hook().stdout, "")
+            renderer_event("failed", "WebGL context lost")
+            self.assertIn("Renderer stage failed", prompt_hook().stdout)
             self.assertEqual(stage, status["url"])
             self.assertEqual(status["full_page_url"], stage + "live.html")
             self.assertIn(status["profile"], ("claude-live", "codex-live"))
@@ -562,7 +615,8 @@ class CommandLine(InitializedProject):
             remote, code = self.project.cli("live", "status", env={**environment, "SSH_CONNECTION": "remote"})
             self.assertEqual(code, 0, remote)
             self.assertFalse(remote["browser_reachable"])
-            self.assertIn("images in chat", remote["browser_reachability"])
+            self.assertIn("renderer stage reachable", remote["browser_reachability"])
+            self.assertNotIn("images in chat", remote["browser_reachability"])
             codex, code = self.project.cli(
                 "live",
                 "status",
@@ -1019,6 +1073,42 @@ class SavedInputs(InitializedProject):
         self.assertEqual(result["inputs"], {"model": built["fingerprint"]})
         self.assertAlmostEqual(result["result"]["volume"], volume, places=5)
         self.assertEqual(result["result"]["tag"], tag)
+
+    def test_named_revision_catalog_keeps_published_source_identities(self):
+        (self.root / "revision.py").write_text(
+            "import golf_py as g\n"
+            "def before(): return g.Part.cuboid(2, 2, 2)\n"
+            "def prerequisite(): return g.Part.cuboid(3, 2, 2)\n"
+            "def after(prerequisite): return prerequisite.fork()\n"
+        )
+        with (self.root / "pyproject.toml").open("a") as config:
+            config.write(
+                '\n[tool.golf.models.before]\nentry="revision.py:before"\n'
+                '[tool.golf.models.prerequisite]\nentry="revision.py:prerequisite"\n'
+                '[tool.golf.models.after]\nentry="revision.py:after"\n'
+                'inputs={prerequisite="prerequisite"}\n'
+                '[tool.golf.analyses.history]\nentry="golf_live_worker.revisions:compare"\n'
+                'inputs={first="before", saved="snapshot:baseline", middle="prerequisite", last="after"}\n'
+                'params={order=["last", "saved", "first", "middle"], labels=["Last", "Saved", "First", "Middle"]}\n'
+            )
+        # This test asserts cache reuse, so run the CLI worker with the isolated project SDK;
+        # the host Python may expose system distributions without RECORD metadata (volatile).
+        runtime = {"GOLF_LAUNCHER_PYTHON": str(self.sdk / "bin/python")}
+        self.command("build", "before", env=runtime)
+        self.command("snapshot", "before", "--as", "baseline", env=runtime)
+        for expected in ("built", "hit"):
+            result = self.command("analyse", "history", env=runtime)
+            self.assertEqual(result["targets"]["history"]["status"], expected, result["targets"]["history"])
+            catalog = self.command("context")["catalog"]
+            stops = catalog["reports"]["history"]["summary"]["revision_slider"]["stops"]
+            self.assertEqual([stop["key"] for stop in stops], ["last", "saved", "first", "middle"])
+            self.assertEqual([stop["label"] for stop in stops], ["Last", "Saved", "First", "Middle"])
+            self.assertEqual(
+                [stop["source"]["artifact"] if stop["source"] else None for stop in stops],
+                [None, "snapshot:baseline", "before", None],
+            )
+            self.assertIn("before", catalog["models"])
+            self.assertNotIn("prerequisite", catalog["models"])
 
     def test_build_and_analysis_reject_outputs_inside_authored_pages(self):
         self.command("build")

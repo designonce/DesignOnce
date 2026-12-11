@@ -36,7 +36,7 @@ class WheelLayoutFixturesTest(unittest.TestCase):
             "live.js",
             "live.css",
             "report-style.css",
-            "diff.js",
+            "revisions.js",
             "version-list.js",
             "system-playback.js",
             "selection.js",

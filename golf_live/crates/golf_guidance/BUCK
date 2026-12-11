@@ -92,7 +92,7 @@ genrule(
         "shared/page.js",
         "shared/layout.css",
         "components/viewer.js",
-        "components/diff.js",
+        "components/revisions.js",
         "components/findings.js",
         "components/version-list.js",
         "components/system-playback.js",

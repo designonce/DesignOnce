@@ -84,6 +84,7 @@ pub(super) fn discover(
     reports: &Path,
     named: &BTreeMap<PathBuf, String>,
     fingerprints: &mut BTreeMap<PathBuf, Option<String>>,
+    sources: &BTreeMap<String, PathBuf>,
 ) -> io::Result<BTreeMap<String, Report>> {
     let base = match root.join(reports).canonicalize() {
         Ok(base) if base.starts_with(root) && base != root => base,
@@ -113,7 +114,7 @@ pub(super) fn discover(
                     .collect::<Vec<_>>()
                     .join("/")
             };
-            let report = catalog_entry(&folder, root, &key, fingerprints);
+            let report = catalog_entry(&folder, root, &key, fingerprints, sources);
             results.insert(key, report);
             continue;
         }
@@ -133,8 +134,9 @@ pub(super) fn catalog_entry(
     root: &Path,
     key: &str,
     fingerprints: &mut BTreeMap<PathBuf, Option<String>>,
+    sources: &BTreeMap<String, PathBuf>,
 ) -> Report {
-    read(folder, root, key, fingerprints).unwrap_or_else(|error| {
+    read(folder, root, key, fingerprints, sources).unwrap_or_else(|error| {
         eprintln!("Golf could not load report {key}: {error}");
         Report {
             _lock: None,
@@ -189,11 +191,54 @@ fn report_lock(folder: &Path) -> io::Result<super::ReadLock> {
     super::ReadLock::open(folder)
 }
 
+fn validate_revision_sources(
+    summary: Option<&mut Value>,
+    provenance: &Inputs,
+    sources: &BTreeMap<String, PathBuf>,
+    root: &Path,
+) -> io::Result<()> {
+    // The worker records the name from its input path; fingerprint equality is not identity.
+    let Some(stops) = summary
+        .and_then(|summary| summary.get_mut("revision_slider"))
+        .and_then(|slider| slider.get_mut("stops"))
+        .and_then(Value::as_array_mut)
+    else {
+        return Ok(());
+    };
+    for stop in stops {
+        let Some(input) = stop.get("input").and_then(Value::as_str) else {
+            return Err(io::Error::other("Invalid revision stop input"));
+        };
+        let source = stop
+            .get("source")
+            .and_then(|value| value.get("artifact"))
+            .and_then(Value::as_str);
+        let expected = provenance
+            .input_paths
+            .get(input)
+            .and_then(|path| root.join(path).canonicalize().ok());
+        if let Some(artifact) = source
+            && sources
+                .get(artifact)
+                .is_some_and(|actual| Some(actual) != expected.as_ref())
+        {
+            return Err(io::Error::other(
+                "Revision source does not match input path",
+            ));
+        }
+        if source.is_some_and(|artifact| !sources.contains_key(artifact)) {
+            stop["source"] = Value::Null;
+        }
+    }
+    Ok(())
+}
+
 fn read(
     folder: &Path,
     root: &Path,
     key: &str,
     fingerprints: &mut BTreeMap<PathBuf, Option<String>>,
+    sources: &BTreeMap<String, PathBuf>,
 ) -> io::Result<Report> {
     let lock = report_lock(folder)?;
     let manifest: Manifest =
@@ -241,6 +286,7 @@ fn read(
         "report.json",
     )?)?)?);
     let provenance = published.provenance;
+    validate_revision_sources(result.summary.as_mut(), &provenance, sources, root)?;
     result.command.get_or_insert(provenance.command);
     for (role, digest) in &provenance.inputs {
         let input = provenance
@@ -305,4 +351,44 @@ fn read(
         }
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod revision_tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn sources_use_recorded_paths_not_equal_fingerprints() {
+        let temp = tempfile::tempdir().expect("create revision source test directory");
+        let root = temp.path();
+        fs::create_dir(root.join("first")).expect("create first source");
+        fs::create_dir(root.join("second")).expect("create second source");
+        let provenance = Inputs {
+            inputs: BTreeMap::from([("before".into(), "same-fingerprint".into())]),
+            input_paths: BTreeMap::from([("before".into(), PathBuf::from("first"))]),
+            command: String::new(),
+        };
+        let sources = BTreeMap::from([
+            ("correct".into(), root.join("first")),
+            ("wrong".into(), root.join("second")),
+        ]);
+        let mut summary = json!({"revision_slider": {"stops": [
+            {"input": "before", "source": {"artifact": "wrong", "occurrence": "/2"}}
+        ]}});
+        assert!(
+            validate_revision_sources(Some(&mut summary), &provenance, &sources, root).is_err()
+        );
+        summary["revision_slider"]["stops"][0]["source"]["artifact"] = json!("correct");
+        validate_revision_sources(Some(&mut summary), &provenance, &sources, root)
+            .expect("validate matching source");
+        assert_eq!(
+            summary["revision_slider"]["stops"][0]["source"]["occurrence"],
+            "/2"
+        );
+        validate_revision_sources(Some(&mut summary), &provenance, &BTreeMap::new(), root)
+            .expect("discard missing source");
+        assert!(summary["revision_slider"]["stops"][0]["source"].is_null());
+    }
 }

@@ -1988,8 +1988,8 @@ fn the_setup_check_goes_on_the_projects_own_site_named_after_it() {
         "golf site init <checkout_path> --with-setup-check",
         "list_sites (role: \"owner\")",
         "You need the user only for the question in ask_user.",
-        "If this session has no Sites tools, stop publishing (do not create or deploy a Site), run golf setup --check artifact=failed, then report that page publishing failed. Continue CAD work with rendered images in chat (golf render)",
-        "If they say no, stop publishing (do not create or deploy a Site), run golf setup --check artifact=failed, then report that page publishing failed. Continue CAD work with rendered images in chat (golf render)",
+        "If this session has no Sites tools, stop publishing (do not create or deploy a Site), run golf setup --check artifact=failed, then report that page publishing failed. Continue CAD work and repair the renderer stage before showing visual results",
+        "If they say no, stop publishing (do not create or deploy a Site), run golf setup --check artifact=failed, then report that page publishing failed. Continue CAD work and repair the renderer stage before showing visual results",
         &format!("<the Site's URL>/setup-check/{script}"),
     ] {
         assert!(next.contains(said), "{said:?} is not in {next}");

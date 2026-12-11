@@ -44,7 +44,7 @@ export type ViewerOptions = {
   viewCube: boolean;
   motionGizmo: boolean;
   measure: boolean;
-  partsList: boolean;
+  assemblyTree: boolean;
   /**
    * A click selects the face under the cursor, and a click off the model clears the selection.
    * Shift and click adds the face or removes it. A left drag draws a box and selects every face that is fully
@@ -89,7 +89,7 @@ export const defaultOptions: Readonly<ViewerOptions> = Object.freeze({
   viewCube: true,
   motionGizmo: true,
   measure: true,
-  partsList: false,
+  assemblyTree: true,
   selectOnClick: true,
   xraySelect: false,
   inclusiveSelect: false,
@@ -123,7 +123,7 @@ const KINDS: Record<keyof ViewerOptions, Kind> = {
   viewCube: 'boolean',
   motionGizmo: 'boolean',
   measure: 'boolean',
-  partsList: 'boolean',
+  assemblyTree: 'boolean',
   selectOnClick: 'boolean',
   xraySelect: 'boolean',
   inclusiveSelect: 'boolean',

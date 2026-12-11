@@ -1,5 +1,8 @@
 # Optional offline review and spin starters
 
+For a normal comparison, publish `golf_live_worker.revisions:compare` and use the renderer stage's
+slider. Use this static procedure only when the user explicitly asks for a static page.
+
 Use this path only when a **static** review/spin page or an offline handoff is required. For a
 session page, compose on the feed and post findings instead: [golf-pages](../SKILL.md). For
 engineering conclusions and uncertainty use [golf-review](../../golf-review/SKILL.md).
@@ -32,9 +35,13 @@ for `review` in the commands. Use a new bundle and page folder when rerunning. P
 PATH. Preparation also checks the face IDs and page data. It writes `index.html`, `publish.json`,
 runtime and model files. For a static handoff, zip the prepared folder before sharing it. Serve the
 page over HTTP. The models do not always load when you open `index.html` as a local file. Check the
-first view, highlights, diff, fallback images and downloads in a browser; report if that check was
-unavailable. `python3 -m http.server` serves files but provides **no live feed**. On hosted pages
-keep questions and answers in chat, not the offline example's thread UI.
+first view, highlights, the built-in assembly tree, revision slider (when a diff exists) and
+downloads in a browser; report if that check was unavailable. The tree replaces the older
+review/spin Parts panel: its row highlights a target, its eye hides it, and hidden descendants
+remain dimmed until the parent is shown. If the stage fails, run `golf live status`, repair or
+restart it, and follow the failure output. `python3 -m http.server` serves files but provides **no
+live feed**. On hosted pages keep questions and answers in chat, not the offline example's thread
+UI.
 
 ## Sweep and evidence specific to these starters
 

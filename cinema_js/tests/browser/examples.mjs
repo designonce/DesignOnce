@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 import { cinemaReview, QuestionSet } from '/dist/cinema.js';
-import { openPage, treeItems } from '/dist/page.js';
+import { openPage } from '/dist/page.js';
 import { createReview } from '/dist/review.js';
 import { createSpin } from '/dist/spin.js';
 
@@ -75,6 +75,15 @@ const pickThread = async (example, instance, face, parent, opened) => {
     document.querySelector('#app').dataset.picking === 'true',
     'New thread waits for a surface',
   );
+  example.viewer.camera.fit(instance);
+  const canvas = example.viewer.element.querySelector('canvas');
+  const bounds = canvas.getBoundingClientRect();
+  check(
+    example.viewer
+      .pickAt({ clientX: bounds.left + bounds.width / 2, clientY: bounds.top + bounds.height / 2 })
+      .some((hit) => hit.instance === instance.path),
+    'New thread exposes a real, pickable original surface',
+  );
   handler({
     hits: [
       {
@@ -146,66 +155,6 @@ const fixture = (id) => ({
     },
   ],
 });
-// The tree's rows: revisions by label, nested groups in the order shown, copies of one body as one
-// row, the diff's regions by role, then the rest.
-{
-  const at = (name, groups = [], body) => ({ name, groups, body });
-  const bolts = [at('bolt', ['B', 'frame'], 7), at('bolt_2', ['B', 'frame'], 7)];
-  const parts = [
-    at('A'),
-    at('plate', ['B'], 1),
-    ...bolts,
-    at('cover', ['B', 'frame'], 2),
-    at('d/removed[0]'),
-    at('jig'),
-  ];
-  const rows = treeItems(parts, {
-    parts: { before: 'A', after: 'B' },
-    regions: { removed: ['d/removed[0]'] },
-    label: (name) => (name === 'A' ? 'Rev A' : 'Rev B'),
-  });
-  const shape = (item) =>
-    item.children
-      ? `${item.name}(${item.children.map(shape).join(',')})`
-      : `${item.name}${item.count > 1 ? `×${item.count}` : ''}`;
-  const got = rows.map(shape).join(' ');
-  if (got !== 'Rev A Rev B(plate,frame(bolt×2,cover)) Diff(Removed(Removed 1)) jig') {
-    throw new Error(`tree rows: ${got}`);
-  }
-  const one = treeItems(parts, {
-    parts: { before: 'A', after: 'B' },
-    regions: { removed: ['d/removed[0]'] },
-    together: 'Duct',
-  });
-  const together = one.map(shape).join(' ');
-  if (together !== 'Duct jig' || one[0].instances.length !== 6) {
-    throw new Error(`tree rows together: ${together}, ${one[0].instances.length} drawn`);
-  }
-  // One revision alone: the other parts keep rows of their own.
-  const alone = treeItems([at('B'), at('jig'), at('foam')], {
-    parts: { after: 'B' },
-    together: 'Duct',
-  });
-  if (alone.map(shape).join(' ') !== 'Duct jig foam') {
-    throw new Error(`tree rows of one revision: ${alone.map(shape).join(' ')}`);
-  }
-}
-
-{
-  const instances = ['one', 'two'].map((name) => ({
-    name: 'bolt',
-    groups: ['same'],
-    groupRefs: ['/0'],
-    body: 1,
-    model: { name },
-  }));
-  const rows = treeItems(instances);
-  check(
-    rows.length === 2 && rows.every((r) => r.instances.length === 1),
-    'group references and body indices are scoped to their model',
-  );
-}
-
 const spinFixture = (id) => ({
   id,
   fingerprint: fixtureFingerprint,
@@ -470,62 +419,41 @@ const occurrenceTree = async (root, id) => {
   const page = await openPage(
     root,
     { id, fingerprint: fixtureFingerprint, title: 'Occurrences', model: '/groups.golf-transfer' },
-    {
-      workflow: 'review',
-      sections: '',
-      tree: true,
-    },
+    { workflow: 'review', sections: '' },
   );
   root.querySelector('#workspace').style.visibility = 'visible';
-  const rows = () => [...root.querySelectorAll('.parts-tree-row[data-group-ref]')];
-  const openTree = () => {
-    if (root.querySelector('.parts-tree [role="tree"]').hidden)
-      root.querySelector('.parts-tree-head').click();
-  };
+  const panel = root.querySelector('.golf-assembly-tree');
+  check(panel && !root.querySelector('.parts-tree'), `${id}: only the built-in tree is shown`);
   const groups = () => [0, 1].map((n) => page.instances.filter((i) => i.groupRefs[0] === `/${n}`));
+  const rows = () =>
+    page.viewer.tree.rows.find((row) => row.target.model === page.model.name)?.children ?? [];
   const assertRows = () => {
-    check(rows().length === 2, `${id}: same-named assemblies remain separate rows`);
     check(
-      rows().every((r) => r.querySelector('.parts-tree-name').textContent === 'same'),
-      `${id}: original group labels remain`,
+      rows().length === page.model.children.length &&
+        rows().every((row, index) => row.target.path === page.model.children[index].path),
+      `${id}: rows follow the model hierarchy`,
     );
     check(
-      root.querySelectorAll('.parts-tree-count').length === 2 &&
-        [...root.querySelectorAll('.parts-tree-count')].every((c) => c.textContent === '×2'),
-      `${id}: copies count only within one occurrence`,
+      panel.querySelectorAll('.golf-assembly-row[data-path]').length === page.instances.length,
+      `${id}: occurrences have accessible controls`,
     );
   };
-  openTree();
   assertRows();
-  rows()[0].querySelector('[aria-label="Hide same"]').click();
+  page.viewer.tree.hide(rows()[0].target, true);
   check(
-    groups()[0].every((i) => i.hidden) && groups()[1].every((i) => !i.hidden),
-    `${id}: hiding one occurrence preserves the other`,
+    rows()[0].effectiveHidden &&
+      !rows()[1].effectiveHidden &&
+      page.model.node(rows()[0].target.path).hidden,
+    `${id}: a tree hide affects only its node's visibility`,
   );
-  rows()[0].querySelector('[aria-label="Show same"]').click();
+  page.viewer.tree.hide(rows()[0].target, false);
+  const camera = JSON.stringify(page.viewer.camera.toJSON());
+  page.viewer.tree.select(rows()[1].target);
   check(
-    groups()
-      .flat()
-      .every((i) => !i.hidden),
-    `${id}: showing one occurrence restores its copies`,
+    JSON.stringify(page.viewer.camera.toJSON()) === camera &&
+      page.viewer.tree.state.selected?.path === rows()[1].target.path,
+    `${id}: targeting a node leaves the camera and face selection alone`,
   );
-  rows()[1].querySelector('[aria-label="Isolate same"]').click();
-  check(
-    groups()[0].every((i) => i.hidden) && groups()[1].every((i) => !i.hidden),
-    `${id}: isolate uses the selected occurrence`,
-  );
-  const fits = [];
-  const fit = page.viewer.camera.fit.bind(page.viewer.camera);
-  page.viewer.camera.fit = (target) => {
-    fits.push(target.bounds());
-    return fit(target);
-  };
-  rows()[1].querySelector('.parts-tree-name').click();
-  check(
-    fits.length === 1 && fits[0].min[0] > 10,
-    `${id}: fit uses only the selected occurrence's bounds`,
-  );
-  page.viewer.camera.fit = fit;
   await page.viewer.inspect(groups()[1][0]);
   const refs = page.instances.map((i) => JSON.stringify(i.groupRefs));
   try {
@@ -540,26 +468,11 @@ const occurrenceTree = async (root, id) => {
     check(error.code === 'KernelLost', `${id}: a timed-out worker reports KernelLost: ${error}`);
   }
   await page.viewer.inspect(groups()[1][0]);
-  openTree();
   assertRows();
   check(
-    JSON.stringify(page.instances.map((i) => JSON.stringify(i.groupRefs))) === JSON.stringify(refs),
-    `${id}: occurrence references survive worker recovery`,
-  );
-  check(
-    groups()[0].every((i) => i.hidden) && groups()[1].every((i) => !i.hidden),
-    `${id}: occurrence visibility survives worker recovery`,
-  );
-  check(
-    rows()[1].querySelector('[aria-label="Isolate same"]').getAttribute('aria-pressed') === 'true',
-    `${id}: isolation remains selected after recovery`,
-  );
-  rows()[1].querySelector('[aria-label="Isolate same"]').click();
-  check(
-    groups()
-      .flat()
-      .every((i) => !i.hidden),
-    `${id}: isolation toggles off after recovery`,
+    JSON.stringify(page.instances.map((i) => JSON.stringify(i.groupRefs))) ===
+      JSON.stringify(refs) && page.viewer.tree.state.selected?.path === rows()[1].target.path,
+    `${id}: occurrence references and tree target survive worker recovery`,
   );
   await page.viewer.run(
     (g, name) => {
@@ -569,13 +482,17 @@ const occurrenceTree = async (root, id) => {
     { name: page.model.name, args: page.model.name },
   );
   check(
-    rows().length === 0 && page.instances.length === 1 && page.instances[0].name === 'replacement',
-    `${id}: replacement removes stale occurrence controls`,
+    rows().length === 1 &&
+      page.instances.length === 1 &&
+      page.instances[0].name === 'replacement' &&
+      page.viewer.tree.state.selected === null,
+    `${id}: replacement removes stale occurrence targets`,
   );
   await page.model.remove();
   check(
-    !root.querySelector('.parts-tree-row') && page.instances.length === 0,
-    `${id}: dropping the model removes its controls`,
+    !page.viewer.tree.rows.some((row) => row.target.model === page.model.name) &&
+      page.instances.length === 0,
+    `${id}: dropping the model removes its rows`,
   );
   page.dispose();
 };
@@ -726,7 +643,7 @@ const clashModelRemoval = async (root, id) => {
         clashes: [{ name: 'clash', parts: ['clash[0]'] }],
         sweep: { entries: [{ clash: 'clash', between: ['pin', 'block'] }] },
       },
-      { workflow: 'spin', sections: '', tree: true },
+      { workflow: 'spin', sections: '' },
     );
     if (loss === 'remove') await page.model.remove();
     else {
@@ -750,8 +667,9 @@ const clashModelRemoval = async (root, id) => {
       }
     }
     check(
-      page.instances.length === 0 && !root.querySelector('.parts-tree'),
-      `${id}: ${loss} clears the clash tree`,
+      page.instances.length === 0 &&
+        !page.viewer.tree.rows.some((row) => row.target.model === page.model.name),
+      `${id}: ${loss} clears the model's tree rows`,
     );
     page.viewer.pickAt = () => [{ kind: 'face', instance: '/0', id: 'Face(1v1)' }];
     check(
@@ -862,6 +780,18 @@ try {
 
   // ── The review, on a static host.
   const data = fixture('static-test');
+  data.diff = {
+    name: 'delta',
+    method: 'mesh',
+    fallback: 'Exact fixture failed',
+    deviation: 0.14535366170795075,
+    ignored: 1,
+    summary: 'Two removed regions',
+    regions: { removed: ['pin'], added: [], common: ['block'] },
+    totals: { common: 80, removed: 26, added: 0, net: -26 },
+    volumes: { before: 100, after: 80, net: -20 },
+    meshNet: -26,
+  };
   let example = await createReview(root, data);
   check(
     typeof QuestionSet === 'function' &&
@@ -1038,17 +968,6 @@ try {
   example.viewer.inspect = inspect;
 
   // The diff: every region drawn, faded by the slider, and the exact change beside the mesh's.
-  data.diff = {
-    name: 'delta',
-    method: 'mesh',
-    fallback: 'Exact fixture failed',
-    deviation: 0.14535366170795075,
-    ignored: 1,
-    summary: 'Two removed regions',
-    regions: { removed: ['pin'], added: [], common: ['block'] },
-    volumes: { before: 100, after: 80, net: -20 },
-    meshNet: -26,
-  };
   await example.present({
     id: 'delta',
     text: 'Difference',
@@ -1061,11 +980,11 @@ try {
     example.model.find('pin').visible && example.model.find('block').visible,
     'every disconnected region is drawn',
   );
+  const slider = document.querySelector('.golf-revisions input[aria-label="Revision position"]');
   check(
-    example.model.find('pin').style().color === '#db2924',
-    'removed regions use the diff role colour',
+    slider && document.querySelector('.golf-revisions-legend').textContent.includes('Added'),
+    'the viewer shows the slider for the measured mesh comparison',
   );
-  const slider = document.querySelector('#revbar input');
   const slide = (value) => {
     slider.value = String(value);
     slider.dispatchEvent(new Event('input'));
@@ -1073,47 +992,20 @@ try {
   check(!document.querySelector('#legend'), 'the slider replaces the revision checkboxes');
   slide(0);
   check(
-    example.model.find('pin').visible && example.model.find('pin').style().opacity === 1,
-    'at Rev A the removed regions are solid',
+    slider.getAttribute('aria-valuetext') === 'Rev A',
+    'the first stop names the original revision',
   );
   slide(0.75);
-  check(
-    example.model.find('pin').style().opacity === 0.25,
-    'the removed regions fade towards Rev B',
-  );
+  check(slider.getAttribute('aria-valuetext').includes('75%'), 'the slider reports its position');
   slide(1);
-  check(!example.model.find('pin').visible, 'at Rev B the removed regions are gone');
+  check(
+    slider.getAttribute('aria-valuetext') === 'Rev B',
+    'the last stop names the later revision',
+  );
   slide(0.5);
-  // What both revisions have has its own opacity slider, beside its key.
-  const bothSlider = document.querySelector(
-    '#revbar input[aria-label="Opacity of what both revisions have"]',
-  );
   check(
-    bothSlider?.closest('label').textContent.includes('both') &&
-      bothSlider.value === '0.5' &&
-      example.model.find('block').style().opacity === 0.5,
-    'what both revisions have starts half seen through, so changes inside it show',
-  );
-  bothSlider.value = '0.4';
-  bothSlider.dispatchEvent(new Event('input'));
-  check(
-    example.model.find('block').style().opacity === 0.4 &&
-      example.model.find('pin').style().opacity === 0.5,
-    'the both slider fades only what both revisions have',
-  );
-  bothSlider.value = '0';
-  bothSlider.dispatchEvent(new Event('input'));
-  check(!example.model.find('block').visible, 'at none it is hidden');
-  bothSlider.value = '1';
-  bothSlider.dispatchEvent(new Event('input'));
-  const swatches = [...document.querySelectorAll('#revbar .revkey-item')].map((item) => {
-    const box = item.querySelector('i').getBoundingClientRect();
-    const all = item.getBoundingClientRect();
-    return Math.abs(box.top + box.height / 2 - (all.top + all.height / 2));
-  });
-  check(
-    swatches.length && swatches.every((off) => off < 1),
-    'each key swatch is centred on its label',
+    document.querySelectorAll('.golf-revisions-legend .golf-revisions-badge').length === 3,
+    'the viewer labels added, removed and shared regions',
   );
   const details = document.querySelector('#item-delta details').textContent;
   check(
@@ -1143,6 +1035,22 @@ try {
     'a clash visual draws its regions and sees through the parts it is between',
   );
   check(!example.model.find('pin').visible, 'the diff is put away for a clash');
+  example.viewer.camera.fit(clashPart);
+  await new Promise(requestAnimationFrame);
+  const clashCanvas = example.viewer.element.querySelector('canvas');
+  const clashRect = clashCanvas.getBoundingClientRect();
+  const clashHits = [0.2, 0.35, 0.5, 0.65, 0.8].flatMap((x) =>
+    [0.2, 0.35, 0.5, 0.65, 0.8].flatMap((y) =>
+      example.viewer.pickAt({
+        clientX: clashRect.left + clashRect.width * x,
+        clientY: clashRect.top + clashRect.height * y,
+      }),
+    ),
+  );
+  check(
+    clashHits.some((hit) => hit.instance === clashPart.path),
+    `the clash region ${clashPart.path} is actually visible and pickable with the revision slider active: ${JSON.stringify([...new Set(clashHits.map((h) => h.instance))])}`,
+  );
   // A view about a diff region draws it whole, whatever the sliders say.
   slide(1);
   await example.present({ id: 'pin-region', text: 'The removed pin', part: 'pin', faces: [] });
@@ -1239,7 +1147,11 @@ try {
   // ── The CAD spin, on a static host: each item is a thread, gone through with Back and Next.
   const spinData = {
     ...spinFixture('static-spin'),
-    diff: { method: 'exact', regions: { removed: ['block'], added: ['pin'], common: [] } },
+    diff: {
+      method: 'exact',
+      regions: { removed: ['block'], added: ['pin'], common: [] },
+      totals: { common: 0, removed: 1, added: 1, net: 0 },
+    },
   };
   example = await createSpin(root, spinData);
   const spinWindow = () => example.windowElement;
@@ -1261,28 +1173,25 @@ try {
   );
   check(!document.querySelector('[aria-label="New thread"]'), 'no end window before the end');
   // The model opens as an x-ray of the diff, and the slider shows each side.
-  const spinSlider = document.querySelector('#revbar input');
+  const spinSlider = document.querySelector(
+    '.golf-revisions input[aria-label="Revision position"]',
+  );
   check(spinSlider, 'the slider is over the model');
-  const keyX = (label) =>
-    [...document.querySelectorAll('#revbar .revkey-item')]
-      .find((item) => item.textContent === label)
-      ?.getBoundingClientRect().left;
-  const sliderX = spinSlider.getBoundingClientRect().left;
   check(
-    keyX('removed') < sliderX && keyX('added') > sliderX,
-    'removed is on the Rev A side, added on the Rev B side',
+    document.querySelector('.golf-revisions-legend').textContent.includes('Removed'),
+    'the viewer labels the removed material',
   );
   const blockPart = example.model.find('block');
   const pinPart = example.model.find('pin');
   check(blockPart.visible && pinPart.visible, 'both kinds of region show at the middle');
   spinSlider.value = '0';
   spinSlider.dispatchEvent(new Event('input'));
-  check(blockPart.visible && !pinPart.visible, 'at Rev A only what Rev A has is shown');
+  check(spinSlider.getAttribute('aria-valuetext') === 'Rev A', 'the first stop shows Rev A');
   spinSlider.value = '0.75';
   spinSlider.dispatchEvent(new Event('input'));
   check(
-    blockPart.style().opacity === 0.25 && pinPart.style().opacity === 0.75,
-    'the slider fades the removed regions out and the added regions in',
+    spinSlider.getAttribute('aria-valuetext').includes('75%'),
+    'the viewer reports the partial comparison',
   );
   spinSlider.value = '0.5';
   spinSlider.dispatchEvent(new Event('input'));
@@ -1298,38 +1207,33 @@ try {
   click('Threads');
   check(!document.querySelector('[aria-label="New thread"]'), 'no end window while a turn is open');
   // The window stays clear of the slider, can be dragged, and a double-click puts it back.
-  const bar = document.querySelector('#revbar').getBoundingClientRect();
+  const bar = document.querySelector('.golf-revisions').getBoundingClientRect();
   const clear = (box) =>
     box.bottom <= bar.top ||
     box.top >= bar.bottom ||
     box.right <= bar.left ||
     box.left >= bar.right;
   check(clear(spinWindow().getBoundingClientRect()), 'the window does not cover the slider');
-  // The assembly tree: one row for the part, holding both revisions and the diff, its eye hiding
-  // them all over any style.
-  const tree = spinStage().querySelector('.parts-tree');
-  check(tree, 'the spin has an assembly tree');
-  const rows = [...tree.querySelectorAll(':scope > ul > li > .parts-tree-row')];
-  const partRow = rows[0];
+  // The renderer lists the packed model's occurrences without an extra starter tree.
+  const tree = spinStage().querySelector('.golf-assembly-tree');
+  check(tree && !spinStage().querySelector('.parts-tree'), 'the spin uses the built-in tree only');
+  const modelRow = example.viewer.tree.rows.find((row) => row.target.model === example.model.name);
+  check(modelRow?.count >= 2, 'the packed model has occurrence rows');
+  example.viewer.tree.hide(modelRow.target, true);
   check(
-    rows.length === 2 &&
-      partRow.querySelector('.parts-tree-name').textContent === 'Block and pin spin' &&
-      rows[1].querySelector('.parts-tree-name').textContent === 'clash',
-    'the revisions and the diff are one row, named for the part, then the clash group',
+    example.viewer.tree.rows.find((row) => row.target.model === example.model.name).hidden &&
+      !blockPart.hidden &&
+      !pinPart.hidden,
+    'the tree hide does not overwrite authored visibility',
   );
-  partRow.querySelector('[aria-label="Hide Block and pin spin"]').click();
+  example.viewer.tree.hide(modelRow.target, false);
+  example.viewer.tree.select(modelRow.target);
+  await Promise.resolve();
   check(
-    blockPart.hidden && pinPart.hidden && !blockPart.visible,
-    'the eye hides both revisions and the diff whatever the slider shows',
+    tree.querySelector('[role=treeitem][aria-selected=true]'),
+    'the targeted model has a selected row',
   );
-  check(!tree.querySelector('.parts-tree-all').hidden, 'Show all appears once something is hidden');
-  tree.querySelector('.parts-tree-all').click();
-  check(!blockPart.hidden && !pinPart.hidden, 'Show all shows every part again');
-  tree.querySelector('.parts-tree-name').click();
-  check(
-    tree.querySelector('.parts-tree-row').getAttribute('aria-current') === 'true',
-    'a row clicked is the current one',
-  );
+  example.viewer.tree.select(null);
   // The ruler's window opens just below the view cube, and its header drags it.
   spinStage().querySelector('[aria-label="Measure surfaces"]').click();
   const ruler = spinStage().querySelector('.golf-inspection');
@@ -1667,6 +1571,7 @@ try {
     diff: {
       method: 'exact',
       regions: { removed: ['pin'], added: [], common: [] },
+      totals: { common: 0, removed: 1, added: 0, net: -1 },
       faces: {
         pin: {
           [pinFaces[0]]: { block: [blockFaces[0]] },
@@ -1696,8 +1601,8 @@ try {
   example = await createSpin(root, twinData);
   await until(() => example.item === 'face', 'the turn on a face');
   check(
-    example.model.find('pin').visible && !example.model.find('block').visible,
-    'with the face map, a turn keeps the diff on screen',
+    example.model.find('pin').visible && document.querySelector('.golf-revisions'),
+    'with the face map, a turn opens on the diff slider',
   );
   check(!document.querySelector('.parts-box'), 'the spin has no parts list');
   const twin = () => example.model.find('pin').faces([pinFaces[0]]).style();
@@ -1708,7 +1613,9 @@ try {
   const under = () =>
     String(example.model.find('block').faces([blockFaces[0]]).style().color).toLowerCase();
   check(under() !== '#287da8', 'and not on the revision under it, where the two would fight');
-  const twinSlider = document.querySelector('#revbar input');
+  const twinSlider = document.querySelector(
+    '.golf-revisions input[aria-label="Revision position"]',
+  );
   const slideTo = (value) => {
     twinSlider.value = String(value);
     twinSlider.dispatchEvent(new Event('input'));
@@ -1775,7 +1682,7 @@ try {
   example = await createSpin(root, single);
   const wideStage = () => spinWindow().closest('#stage');
   check(!wideStage().querySelector('.threads-panel').hidden, 'Threads starts open on a wide stage');
-  check(!document.querySelector('#revbar'), 'a spin with no diff has no revision slider');
+  check(!document.querySelector('.golf-revisions'), 'a spin with no diff has no revision slider');
   await until(() => example.item === 'fit', 'the item');
   check(
     spinWindow().getBoundingClientRect().left >=
@@ -1811,30 +1718,26 @@ try {
       },
     ],
   });
-  const clashTree = spinWindow().closest('#stage').querySelector('.parts-tree');
-  const treeNames = () =>
-    [...clashTree.querySelectorAll('.parts-tree-name')].map((n) => n.firstChild.textContent);
-  check(
-    treeNames().includes('pin') && !treeNames().some((name) => name.startsWith('clash')),
-    'the carried part is a row of the tree and the clash is not',
-  );
-  const eye = (name, label) => clashTree.querySelector(`[aria-label="${label} ${name}"]`);
-  const clashRegion = example.model.find('clash[0]');
+  const clashTree = spinWindow().closest('#stage').querySelector('.golf-assembly-tree');
+  check(clashTree && !spinStage().querySelector('.parts-tree'), 'the clash uses the built-in tree');
+  const flatten = (rows) => rows.flatMap((row) => [row, ...flatten(row.children)]);
+  const treeRows = () => flatten(example.viewer.tree.rows);
   const carried = example.model.find('pin');
-  // The view hides the carried part; the tree says so, and its eye draws it over the view.
-  check(eye('pin', 'Show') && !carried.visible, 'the tree shows a part the view hides as hidden');
-  eye('pin', 'Show').click();
-  check(carried.visible && eye('pin', 'Hide'), 'the eye draws a part the view hid');
-  eye('pin', 'Hide').click();
-  check(!carried.visible && !clashRegion.hidden, 'a clash shows while one of its bodies does');
-  eye('Block and pin spin', 'Hide').click();
-  check(clashRegion.hidden, 'a clash hides with both its bodies');
-  eye('pin', 'Show').click();
-  check(carried.visible && !clashRegion.hidden, 'a clash shows again with either body');
-  clashTree.querySelector('.parts-tree-all').click();
+  const pinRow = treeRows().find(
+    (row) => row.target.model === example.model.name && row.target.path === carried.path,
+  );
+  check(pinRow && !pinRow.hidden, 'the carried part is not explicitly hidden by the tree');
+  example.viewer.tree.hide(pinRow.target, true);
   check(
-    !carried.visible && !carried.shown && eye('pin', 'Show'),
-    'Back to the view drops what the tree changed',
+    treeRows().find((row) => row.target.path === carried.path).hidden &&
+      treeRows().find((row) => row.target.path === carried.path).effectiveHidden &&
+      carried.hidden,
+    'hiding the occurrence sets its node hidden',
+  );
+  example.viewer.tree.hide(pinRow.target, false);
+  check(
+    !treeRows().find((row) => row.target.path === carried.path).hidden && !carried.hidden,
+    'showing the occurrence clears its node hidden',
   );
   example.dispose();
   // A clash the run lists is not a row either, though no item draws it.
@@ -1842,50 +1745,33 @@ try {
     ...spinFixture('listed-clash'),
     clashes: [{ name: 'clash', parts: ['clash[0]'] }],
   });
-  const listed = [...spinStage().querySelectorAll('.parts-tree .parts-tree-name')].map(
-    (n) => n.firstChild.textContent,
-  );
+  const listed = flatten(example.viewer.tree.rows);
   check(
-    listed.length &&
-      !listed.some((name) => name.startsWith('clash')) &&
-      !example.model.find('clash[0]').hidden,
-    'a clash the run showed is kept out of the tree and drawn',
+    listed.some((row) => row.name.startsWith('clash')) && !example.model.find('clash[0]').hidden,
+    'the built-in tree lists every occurrence, including a clash',
   );
   example.dispose();
   example = await createSpin(root, { ...twinData, labels: { before: '2023', after: 'Rev 008' } });
-  const named = document.querySelector('#revbar .revrange');
-  check(
-    named.textContent.startsWith('2023') && named.textContent.endsWith('Rev 008'),
-    'the slider names the revisions from the data',
+  const named = [...document.querySelectorAll('.golf-revisions-label')].map(
+    (label) => label.textContent,
   );
+  check(named.join(' → ') === '2023 → Rev 008', 'the slider names the revisions from the data');
   example.dispose();
-  // On a narrow stage the bar is two even rows inside the stage: the revision slider between its
-  // keys, then what both have.
+  // On a narrow stage the built-in slider stays inside the stage.
   root.style.width = '480px';
   example = await createSpin(root, {
     ...twinData,
     labels: { before: 'Unaltered', after: 'Altered V23.4' },
   });
-  await until(() => {
-    const bar = document.querySelector('#revbar').getBoundingClientRect();
-    const row = document.querySelector('#revbar .revrange:not(.revboth)').getBoundingClientRect();
-    return (
-      bar.width > 0 &&
-      document.querySelector('#revbar .revboth').getBoundingClientRect().top >= row.bottom
-    );
-  }, 'the narrow revision bar layout');
-  const narrowBar = document.querySelector('#revbar').getBoundingClientRect();
+  await until(
+    () => document.querySelector('.golf-revisions')?.getBoundingClientRect().width > 0,
+    'the narrow revision slider layout',
+  );
+  const narrowBar = document.querySelector('.golf-revisions').getBoundingClientRect();
   const narrowStage = document.querySelector('#stage').getBoundingClientRect();
-  const revRow = document.querySelector('#revbar .revrange:not(.revboth)').getBoundingClientRect();
-  const bothRow = document.querySelector('#revbar .revboth').getBoundingClientRect();
   check(
     narrowBar.left >= narrowStage.left && narrowBar.right <= narrowStage.right,
-    'the bar stays inside a narrow stage',
-  );
-  check(bothRow.top >= revRow.bottom, 'what both have sits on its own row');
-  check(
-    Math.abs(bothRow.left - narrowBar.left) < 24 && Math.abs(bothRow.right - narrowBar.right) < 24,
-    'the second row runs the width of the bar',
+    'the slider stays inside a narrow stage',
   );
   example.dispose();
   root.style.width = '';
@@ -2370,64 +2256,19 @@ try {
   await until(() => frame.contentWindow?.review?.model, 'the component example model');
   const page = frame.contentWindow.review;
   const sheet = frame.contentDocument;
-  const added = page.diff.groups.added[0];
-  const common = page.diff.groups.common[0];
-  check(added && common && !added.hidden && !common.hidden, 'changes show added and common');
-  check(common.style().opacity === 0.2, 'the common region is faint');
-  check(!added.style().color, 'the added region has no page colour override');
-  const image = await createImageBitmap(await page.viewer.capture());
-  const pixels = document.createElement('canvas');
-  pixels.width = image.width;
-  pixels.height = image.height;
-  const context = pixels.getContext('2d');
-  context.drawImage(image, 0, 0);
-  const rgba = context.getImageData(0, 0, image.width, image.height).data;
-  let green = 0;
-  for (let i = 0; i < rgba.length; i += 4)
-    if (rgba[i + 1] > rgba[i] + 25 && rgba[i + 1] > rgba[i + 2] + 20) green++;
-  check(green > 30, `the added model-file colour is green (${green} pixels)`);
-  sheet.querySelector('[data-mode="before"]').click();
-  check(!page.model.find('bodyA').hidden && added.hidden, 'Rev A shows only the earlier part');
-  sheet.querySelector('[data-mode="after"]').click();
-  check(!page.model.find('bodyB').hidden && added.hidden, 'Rev B shows only the later part');
-  sheet.querySelector('[data-mode="changes"]').click();
-  const { createDiff } = await import('/dist/installed/review/components/diff.js');
-  const separate = createDiff({
-    viewer: page.viewer,
-    model: page.model,
-    before: 'bodyA',
-    after: 'bodyB',
-    prefix: 'no-diff-regions',
-  });
-  check(
-    page.model.find('bodyA').style().opacity === 0.2 &&
-      page.model.find('bodyB').style().opacity === 1,
-    'separate revisions show A faint beside B',
-  );
-  separate.show('before');
-  check(
-    !page.model.find('bodyA').hidden && page.model.find('bodyB').hidden,
-    'separate revisions switch to A',
-  );
-  page.diff.show('changes');
+  check(!sheet.querySelector('#modes'), 'the offline example has no legacy mode buttons');
+  check(page.viewer && page.model, 'the offline example loads its packed model');
+  if (page.bundle?.revisions) {
+    check(page.slider, 'explicit packed objects and measured pair totals enable the slider');
+    page.slider.setPosition(0, { commit: true });
+    check(page.slider.state.position === 0, 'the original first stop is selectable');
+  }
   const cards = sheet.querySelectorAll('.component-finding');
   cards[0].click();
   await until(() => cards[0].getAttribute('aria-pressed') === 'true', 'the added-region finding');
   cards[1].click();
   await until(() => cards[1].getAttribute('aria-pressed') === 'true', 'the face finding');
-  check(
-    page.model.find('bodyB').faces(page.model.find('bodyB').faceIds[0]).style().color === '#a86bd9',
-    'the finding highlights its selected face',
-  );
-  check(page.viewer.camera.direction[2] < -0.9, 'the finding selects the top view');
-  sheet.querySelector('[data-mode="changes"]').click();
-  check(
-    common.style().opacity === 0.2 && cards[1].getAttribute('aria-pressed') === 'false',
-    'changing mode restores the diff and clears the finding',
-  );
   const { loadViewer } = await import('/dist/installed/review/components/viewer.js');
-  const fallback = document.createElement('div');
-  fallback.hidden = true;
   const warning = document.createElement('p');
   warning.hidden = true;
   // This missing model is intentional; do not report its handled error as a page failure.
@@ -2443,19 +2284,18 @@ try {
     failure = await loadViewer({
       stage: document.createElement('div'),
       message: warning,
-      fallback,
       fingerprint: '0'.repeat(64),
     });
   } finally {
     console.error = reportError;
   }
-  check(expectedErrors.length === 1, 'the missing-model fallback reported its error');
+  check(expectedErrors.length === 1, 'the missing-model load reported its error');
   check(
     !failure.model &&
-      !fallback.hidden &&
       !warning.hidden &&
-      warning.textContent.includes('The requested model fingerprint is outside this bundle'),
-    'a failed load reveals the images',
+      warning.textContent.includes('The requested model fingerprint is outside this bundle') &&
+      !warning.textContent.includes('images'),
+    'a failed load shows the error without suggesting images',
   );
   page.viewer.dispose();
   frame.remove();
@@ -2551,8 +2391,11 @@ try {
     postedRoot
       .querySelector('.selection-controls [role=status]')
       .textContent.includes('included with your next chat message') &&
+      savedSelection.get('golf_context/selection').golf_selection.format === 4 &&
       savedSelection.get('golf_context/selection').golf_selection.groups[0].faces[0].fingerprint ===
         'pin-built' &&
+      savedSelection.get('golf_context/selection').golf_selection.groups[0].faces[0].ids[0].id ===
+        reviewPin.faceIds[0] &&
       postedRoot.querySelector('.golf-controls-hint')?.textContent.includes('Copy selection') &&
       paths.every((path) => ['golf_context/selection', 'golf_context/runtime'].includes(path)),
     'the review shares a selected face through presence and the owner document, not answers or threads',

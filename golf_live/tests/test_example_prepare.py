@@ -278,7 +278,7 @@ class PreparationTest(unittest.TestCase):
             (skill / folder).mkdir(parents=True)
         (skill / "shared/page.js").write_text("page.js")
         (skill / "components").mkdir()
-        for name in ["viewer.js", "diff.js", "selection.js"]:
+        for name in ["viewer.js", "revisions.js", "selection.js"]:
             (skill / "components" / name).write_text(name)
         (skill / "shared/layout.css").write_text("layout")
         (skill / "style.css").write_text(":root {--paper: white;}")
@@ -402,7 +402,7 @@ class PreparationTest(unittest.TestCase):
         for name in self.names:
             self.assertEqual((page / name).read_bytes(), (self.bundle / name).read_bytes())
         published = json.loads((page / "publish.json").read_text())["files"]
-        for name in ["viewer.js", "diff.js", "selection.js"]:
+        for name in ["viewer.js", "revisions.js", "selection.js"]:
             self.assertEqual((page / "components" / name).read_text(), name)
             self.assertIn(f"components/{name}", published)
         self.assertEqual(
@@ -844,7 +844,10 @@ class PreparationTest(unittest.TestCase):
             "name": "delta",
             "method": "mesh",
             "fallback": "exact failed",
-            "summary": "mesh Booleans at chord 0.1, the meshes within 0.05 of the faces; 3 removed or added regions no deeper than that left out\nremoved: 2 regions, volume 30.5\nadded: 1 region, volume 4.5\ncommon: 0 regions",
+            "totals": {"common": 0.0, "removed": 30.5, "added": 4.5, "net": -26.0},
+            "deviation": 0.05,
+            "ignored": 3,
+            "summary": "no numeric measurements in this summary",
             "parts": ["delta/removed[0]", "delta/removed[1]", "delta/added[0]"],
         }
         parts = [
@@ -870,6 +873,7 @@ class PreparationTest(unittest.TestCase):
         self.assertEqual(diff["regions"]["removed"], native["parts"][:2])
         self.assertEqual((diff["method"], diff["fallback"]), ("mesh", "exact failed"))
         self.assertEqual(diff["volumes"], {"before": 100.0, "after": 80.0, "net": -20.0})
+        self.assertEqual(diff["totals"], native["totals"])
         self.assertEqual(diff["meshNet"], -26.0)
         self.assertEqual((diff["deviation"], diff["ignored"]), (0.05, 3))
 

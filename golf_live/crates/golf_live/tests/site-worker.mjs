@@ -24,6 +24,7 @@ registerHooks({
 const events = await import('../src/site/events.ts');
 const blobs = await import('../src/site/blobs.ts');
 const selection = await import('../src/site/selection.ts');
+const runtime = await import('../src/site/runtime.ts');
 
 function write(path, method, body) {
   return new Request('https://test.site' + path, {
@@ -78,12 +79,48 @@ test('post then get returns the value, including a clear', async () => {
     method: 'POST', body, headers: {Origin: 'https://test.site', 'Sec-Fetch-Site': 'same-origin'},
   }));
   const get = () => selection.GET(write('/api/selection', 'GET'));
-  const value = {format: 2, generation: 'abc', at: Date.now() + 300_000, groups: []};
+  const value = {format: 4, generation: 'abc', version: null, at: Date.now() + 300_000,
+    groups: [], tree: {selected: {report: 'analysis', overlay: 'result', fingerprint: 'abc', model: 'overlay'},
+      hidden: [{artifact: 'bracket', fingerprint: 'abc', model: 'bracket', occurrence: '/0', part: 'base'}]},
+    revisions: null, omitted: 0, unsupported: 0};
   const before = Date.now();
   assert.equal((await post(JSON.stringify(value))).status, 200);
   const received = await (await get()).json();
   assert.deepEqual(received.golf_selection, value);
+  assert.equal((await post(JSON.stringify({...value, tree: {selected: {
+    artifact: 'bracket', fingerprint: 'abc', model: 'bracket', group: 'transfer:frame'
+  }, hidden: []}}))).status, 400, 'transfer-group keys are not tree targets');
   assert.ok(received.at >= before && received.at <= Date.now(), 'value ordered by Worker receipt');
+  const grouped = {...value, groups: [{colour: 'orange', references: [], faces: [{
+    artifact: 'stand', fingerprint: 'a'.repeat(64), occurrence: '/plate', part: 'plate',
+    ids: Array.from({length: 40}, (_, i) => ({id: `Face(${i}v1)`})),
+  }]}]};
+  assert.equal((await post(JSON.stringify(grouped))).status, 200, 'grouped faces accepted');
+  assert.deepEqual((await (await get()).json()).golf_selection, grouped);
+  assert.equal((await post(JSON.stringify({...grouped, groups: [{...grouped.groups[0],
+    faces: [{...grouped.groups[0].faces[0], ids: [{id: 'Face(1v1)', fingerprint: 'bad'}]}]}]}))).status, 400,
+  'face identity cannot be repeated inside an id');
+  assert.equal((await post(JSON.stringify({...grouped, groups: [{...grouped.groups[0],
+    faces: [{...grouped.groups[0].faces[0], ids: Array.from({length: 4097}, (_, i) => ({id: `Face(${i}v1)`}))}]}]}))).status, 400,
+  'face count, not face-set count, enforces the entry limit');
+  const attached = {...value, groups: [{colour: 'orange', faces: [], references: [
+    {kind: 'point', name: 'datum', at: [0, 0, 0],
+      on: {part: 'plate', id: 'Face(1v1)', instance: '/plate'}},
+  ]}]};
+  assert.equal((await post(JSON.stringify(attached))).status, 200);
+  for (const key of ['part', 'id', 'instance']) {
+    for (const invalid of ['', 42, null]) {
+      const broken = structuredClone(attached);
+      broken.groups[0].references[0].on[key] = invalid;
+      assert.equal((await post(JSON.stringify(broken))).status, 400, `${key} must be non-empty text`);
+    }
+    const broken = structuredClone(attached);
+    delete broken.groups[0].references[0].on[key];
+    assert.equal((await post(JSON.stringify(broken))).status, 400, `missing ${key} refused`);
+  }
+  const {artifact: _artifact, ...missingArtifact} = grouped.groups[0].faces[0];
+  assert.equal((await post(JSON.stringify({...grouped, groups: [{...grouped.groups[0],
+    faces: [missingArtifact]}]}))).status, 400, 'partial identity refused');
   assert.equal((await post('null')).status, 200);
   const cleared = await (await get()).json();
   assert.equal(cleared.golf_selection, null);
@@ -99,8 +136,59 @@ test('post then get returns the value, including a clear', async () => {
   }))).status, 403);
   const old = await post('{"format":1}');
   assert.equal(old.status, 400);
-  assert.deepEqual(await old.json(), {error: 'golf selection format 1 is no longer read; reload the page'});
+  assert.deepEqual(await old.json(), {error: 'golf selection requires format 4; reload the page to replace an older selection'});
+  assert.equal((await post('{"format":2}')).status, 400);
+  assert.equal((await post('{"format":3}')).status, 400);
+  const revision = {report: 'history', from: 'before', to: 'after', fraction: 0.5};
+  const hidden = Array.from({length: 4095}, (_, i) => ({artifact: 'bracket',
+    fingerprint: 'abc', model: 'bracket', occurrence: `/${i}`}));
+  assert.equal((await post(JSON.stringify({...value, revisions: revision,
+    tree: {selected: null, hidden}}))).status, 200, '4095 hides and a revision fit');
+  hidden.push({artifact: 'bracket', fingerprint: 'abc', model: 'bracket', occurrence: '/4095'});
+  assert.equal((await post(JSON.stringify({...value, revisions: revision,
+    tree: {selected: null, hidden}}))).status, 400, 'a revision counts as an entry');
+  assert.equal((await post(JSON.stringify({...value, tree: {selected: {artifact: 'bracket', report: 'analysis',
+    fingerprint: 'abc', model: 'bracket'}, hidden: []}}))).status, 400);
+  db.prepare('UPDATE golf_selection SET value = ? WHERE id = 1').run('{"format":3}');
+  assert.equal((await get()).status, 409, 'stored old format needs a reload');
+  assert.equal((await (await get()).json()).golf_selection, null, 'obsolete selection cleared');
   assert.equal((await post('x'.repeat(1_048_577))).status, 400);
+  db.close();
+});
+
+test('renderer runtime is stored separately, with origin and error checks', async () => {
+  const db = new DatabaseSync(':memory:');
+  db.exec('CREATE TABLE golf_runtime (id INTEGER PRIMARY KEY, value TEXT, at INTEGER NOT NULL)');
+  env.DB = {
+    prepare(sql) {
+      const stmt = db.prepare(sql);
+      return {
+        bind(...args) { return { run: () => stmt.run(...args) }; },
+        first: () => stmt.get(),
+      };
+    },
+  };
+  const post = (value, origin = 'https://test.site') => runtime.POST(new Request('https://test.site/api/runtime', {
+    method: 'POST', body: JSON.stringify(value),
+    headers: { Origin: origin, 'Sec-Fetch-Site': 'same-origin' },
+  }));
+  const get = () => runtime.GET(write('/api/runtime', 'GET'));
+  assert.deepEqual(await (await get()).json(), { renderer_stage: null, models: null });
+  const value = { action: 'project_display', generation: 'run', page: 'stage', catalog_id: null,
+    models: { model: 'a'.repeat(64) }, renderer: { status: 'failed', error: 'WebGL context lost' } };
+  assert.equal((await post(value, 'https://other.site')).status, 403);
+  assert.equal((await post({ ...value, models: { model: 'bad' } })).status, 400);
+  assert.equal((await post({ ...value, renderer: { status: 'ready', error: 'wrong' } })).status, 400);
+  assert.equal((await post({ ...value, renderer: { status: 'failed', error: 'x'.repeat(1025) } })).status, 400);
+  const before = Date.now();
+  assert.equal((await post(value)).status, 200);
+  const failed = await (await get()).json();
+  assert.equal(failed.renderer_stage.error, 'WebGL context lost');
+  assert.deepEqual(failed.models, value.models);
+  assert.ok(failed.renderer_stage.at >= before && failed.renderer_stage.at <= Date.now());
+  assert.equal((await post({ ...value, renderer: { status: 'ready', error: null } })).status, 200);
+  assert.equal((await (await get()).json()).renderer_stage.status, 'ready');
+  assert.equal((await runtime.GET(new Request('https://test.site/api/runtime'))).status, 401);
   db.close();
 });
 

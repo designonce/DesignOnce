@@ -1581,7 +1581,7 @@ for preserve_ids in (False, True):
     components = skill / "components"
     expected_components = {
         "viewer.js",
-        "diff.js",
+        "revisions.js",
         "findings.js",
         "version-list.js",
         "system-playback.js",

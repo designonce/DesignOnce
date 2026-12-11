@@ -1430,7 +1430,10 @@ mod tests {
             );
         }
         let shown = json!({"stand":"a".repeat(64)});
-        let display = json!({"action":"project_display","models":shown}).to_string();
+        let display = json!({"action":"project_display","generation":live.generation,
+            "page":"stage","catalog_id":null,"models":shown,
+            "renderer":{"status":"ready","error":null}})
+        .to_string();
         assert!(send("POST", "event", &display).starts_with("HTTP/1.1 200 OK"));
         let state = send("GET", "state", "");
         let (_, body) = state.split_once("\r\n\r\n").expect("state body");

@@ -676,15 +676,15 @@ fn next(status: &Value) -> &'static str {
 fn next_for(status: &Value, remote: bool, container: bool, separate_network: bool) -> &'static str {
     let agent = &status["agent"];
     if status["url"].is_null() {
-        "The live command route is running, but the page is unavailable (see page_error). Continue CAD work in chat with screenshots."
+        "The live command route is running, but the page is unavailable (see page_error). Run golf setup diagnose and repair the page."
     } else if separate_network {
-        "golf detected a separate network namespace: do not share this loopback page; use rendered images in chat (golf render)."
+        "golf detected a separate network namespace: do not share this loopback page; use a renderer stage reachable by the user's browser."
     } else if container {
-        "golf runs in a container: do not share this loopback page unless the user confirms access; use rendered images in chat (golf render)."
+        "golf runs in a container: do not share this loopback page unless the user confirms access; use a renderer stage reachable by the user's browser."
     } else if remote {
-        "golf runs over SSH or remotely: do not share this loopback page; use rendered images in chat (golf render)."
+        "golf runs over SSH or remotely: do not share this loopback page; use a renderer stage reachable by the user's browser."
     } else if status["browser_reachable"] == false {
-        "The browser cannot be confirmed to reach this page. Use rendered images in chat (golf render)."
+        "The browser cannot be confirmed to reach this page. Check golf live status and repair the stage route."
     } else if agent["attached"] != true {
         "No agent session uses this page: golf runs outside Claude Code and Codex here. The page \
          shows the model and its versions."
@@ -752,10 +752,10 @@ fn page_route_with_reason(reply: &mut Value, full: bool, reason: Option<&str>) {
         "Loopback stage responded here; the user's browser still needs to open it.".to_owned()
     } else if let Some(reason) = reason {
         format!(
-            "{reason}: the user's browser cannot be confirmed to reach this loopback page. Use rendered images in chat (golf render)."
+            "{reason}: the user's browser cannot be confirmed to reach this loopback page. Use a renderer stage reachable by the user's browser."
         )
     } else {
-        "The local page could not be reached here. Use rendered images in chat (golf render)."
+        "The local page could not be reached here. Check golf live status and repair the stage route."
             .to_owned()
     });
 }
@@ -905,6 +905,7 @@ fn attach_running(root: &Path, exe: &Path, full: bool) -> Option<ExitCode> {
                     status["hook_setup"] = json!(hook);
                 }
                 status["next"] = json!(next(&status));
+                renderer_message(&mut status);
                 with_setup(&mut status, root);
                 println!("{status:#}");
                 return Some(ExitCode::SUCCESS);
@@ -1008,6 +1009,7 @@ fn open(
         status["hook_setup"] = json!(hook);
     }
     status["next"] = json!(next(&status));
+    renderer_message(&mut status);
     with_setup(&mut status, &project.root);
     println!("{status:#}");
     // Claude Code does not stop a server started with setsid, so it stops when Claude Code does.
@@ -1090,7 +1092,16 @@ pub(super) fn status_with_hook_error(root: &Path, mut value: Value) -> Value {
     if let Some(error) = claude::hook_error(root) {
         value["hook_error"] = error;
     }
+    renderer_message(&mut value);
     value
+}
+
+fn renderer_message(reply: &mut Value) {
+    if reply["renderer_stage"]["status"] == "failed"
+        && let Some(reason) = reply["renderer_stage"]["error"].as_str()
+    {
+        reply["renderer_message"] = json!(crate::renderer_stage::failure_message(reason));
+    }
 }
 
 /// The newest selection of the shown generation, from the local page or the Site. A cleared
@@ -1219,7 +1230,17 @@ pub(crate) fn run(
                         &json!({"request": "selection", "session": null, "mark": false}),
                         SHORT,
                     )
-                    .map(|reply| chosen_selection(&reply, &page.generation)),
+                    .and_then(|reply| {
+                        let chosen = chosen_selection(&reply, &page.generation);
+                        let value = &chosen["golf_selection"];
+                        if !value.is_null() && value["format"] != 4 {
+                            Err(io::Error::new(io::ErrorKind::InvalidData,
+                                "golf selection requires format 4; reload the page to replace an older selection"))
+                        } else if !value.is_null() && !super::valid_selection(value) {
+                            Err(io::Error::new(io::ErrorKind::InvalidData,
+                                "golf selection requires a valid format 4 record"))
+                        } else { Ok(chosen) }
+                    }),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
                     Ok(json!({"golf_selection": null}))
                 }
@@ -1729,8 +1750,8 @@ mod tests {
 
     #[test]
     fn golf_live_selection_reads_the_newer_site_value() {
-        let live = json!({"format":2,"generation":"current","at":100});
-        let site = json!({"format":2,"generation":"current","at":200});
+        let live = json!({"format":4,"generation":"current","version":null,"at":100,"groups":[],"tree":{"selected":null,"hidden":[]},"revisions":null,"omitted":0,"unsupported":0});
+        let site = json!({"format":4,"generation":"current","version":null,"at":200,"groups":[],"tree":{"selected":null,"hidden":[]},"revisions":null,"omitted":0,"unsupported":0});
         assert_eq!(
             chosen_selection(
                 &json!({"golf_selection":live,"local_at":100,
@@ -1762,7 +1783,7 @@ mod tests {
         assert_eq!(
             chosen_selection(
                 &json!({"golf_selection":null,"local_at":2,
-                "site_selection":{"format":2,"generation":"current","at":1},"site_at":1}),
+                "site_selection":{"format":4,"generation":"current","version":null,"at":1,"groups":[],"tree":{"selected":null,"hidden":[]},"revisions":null,"omitted":0,"unsupported":0},"site_at":1}),
                 "current"
             ),
             json!({"golf_selection":null})
@@ -1771,8 +1792,8 @@ mod tests {
 
     #[test]
     fn a_newer_stale_site_does_not_hide_the_current_local_selection() {
-        let local = json!({"format":2,"generation":"current","at":100});
-        let site = json!({"format":2,"generation":"old","at":200});
+        let local = json!({"format":4,"generation":"current","version":null,"at":100,"groups":[],"tree":{"selected":null,"hidden":[]},"revisions":null,"omitted":0,"unsupported":0});
+        let site = json!({"format":4,"generation":"old","version":null,"at":200,"groups":[],"tree":{"selected":null,"hidden":[]},"revisions":null,"omitted":0,"unsupported":0});
         assert_eq!(
             chosen_selection(
                 &json!({"golf_selection":local,"local_at":100,
@@ -1788,7 +1809,7 @@ mod tests {
         assert_eq!(
             chosen_selection(
                 &json!({"golf_selection":null,
-            "site_selection":{"format":2,"generation":"old","at":200},"site_at":200}),
+            "site_selection":{"format":4,"generation":"old","version":null,"at":200,"groups":[],"tree":{"selected":null,"hidden":[]},"revisions":null,"omitted":0,"unsupported":0},"site_at":200}),
                 "current"
             ),
             json!({"golf_selection":null,"stale":true})
@@ -1851,7 +1872,7 @@ mod tests {
             reply["browser_reachability"]
                 .as_str()
                 .expect("reason")
-                .contains("Use rendered images")
+                .contains("renderer stage reachable")
         );
         let mut full = json!({"url": live});
         page_route_with_reason(&mut full, true, Some("golf runs over SSH"));
@@ -1864,7 +1885,8 @@ mod tests {
         let status = json!({"url": "http://127.0.0.1/live.html", "agent": {"attached": true}});
         let advice = next_for(&status, false, false, true);
         assert!(advice.contains("separate network namespace"));
-        assert!(advice.contains("use rendered images in chat (golf render)"));
+        assert!(advice.contains("renderer stage reachable"));
+        assert!(!advice.contains("golf render"));
         assert!(!advice.contains("sandbox"));
     }
 

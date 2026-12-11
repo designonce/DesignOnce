@@ -5,17 +5,11 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 .component-page { max-width: 68rem; margin: auto; display: grid; gap: var(--space-xl); }
 .component-review { display: grid; grid-template-columns: minmax(0, 3fr) minmax(17rem, 2fr); gap: var(--space-xl); }
 .component-stage { height: min(65vh, 38rem); min-height: 18rem; background: var(--viewer); border: var(--border-width) solid var(--ink); }
-.component-controls, .component-legend { display: flex; flex-wrap: wrap; gap: var(--space-sm); margin-block: var(--space-sm); }
-.component-controls button, .component-finding { font: inherit; color: var(--text); background: var(--surface); border: var(--border-width) solid var(--border-control); cursor: pointer; }
-.component-controls button { padding: var(--space-xs) var(--space-md); }
-.component-controls button[aria-pressed="true"], .component-finding[aria-pressed="true"] { border-left: var(--border-selected) solid var(--primary); background: var(--selection); }
-.component-controls button:hover, .component-finding:hover { background: var(--surface-hover); }
-.component-controls button:focus-visible, .component-finding:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
-.component-legend { color: var(--text-muted); font-size: var(--text-sm); }
-.component-legend span { display: inline-flex; align-items: center; gap: var(--space-xs); }
-.component-swatch { display: inline-block; width: 0.8rem; height: 0.8rem; border: 1px solid var(--ink); }
+.component-finding { font: inherit; color: var(--text); background: var(--surface); border: var(--border-width) solid var(--border-control); cursor: pointer; }
+.component-finding[aria-pressed="true"] { border-left: var(--border-selected) solid var(--primary); background: var(--selection); }
+.component-finding:hover { background: var(--surface-hover); }
+.component-finding:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 .component-findings { list-style: none; padding: 0; display: grid; gap: var(--space-sm); }
 .component-finding { width: 100%; padding: var(--space-md); text-align: left; display: grid; gap: var(--space-xs); }
 .component-finding span { color: var(--text-muted); font-size: var(--text-sm); }
-.component-fallback img { max-width: 100%; height: auto; }
 @media (max-width: 48rem) { .component-review { grid-template-columns: 1fr; } }

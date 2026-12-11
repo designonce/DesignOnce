@@ -496,7 +496,7 @@ mod tests {
             fs::read_to_string(&helper).expect("current edits kept"),
             "my current edits\n"
         );
-        let component = root.join(".golf/pages/components/diff.js");
+        let component = root.join(".golf/pages/components/revisions.js");
         fs::remove_file(&component).expect("remove component");
         ensure_pages(&root).expect("missing component restored");
         assert!(component.is_file());

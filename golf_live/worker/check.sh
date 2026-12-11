@@ -18,4 +18,4 @@ export TMPDIR="$scratch/tmp"
 # The sources are Buck inputs; write no bytecode beside them.
 export PYTHONDONTWRITEBYTECODE=1
 cd "$here/tests"
-env -u PYTHONPATH PYTHONPATH="$module:$here" "$1" -m unittest -v test_worker test_artifact test_dependencies test_build_graph
+env -u PYTHONPATH PYTHONPATH="$module:$here" "$1" -m unittest -v test_worker test_artifact test_dependencies test_build_graph test_revisions

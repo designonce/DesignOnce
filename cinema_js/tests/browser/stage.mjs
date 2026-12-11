@@ -57,6 +57,13 @@ export async function init(page) {
       ).body(),
     }),
   );
+  await page.route('**/components/revisions.js', async (route) =>
+    route.fulfill({
+      response: await page.request.get(
+        `http://127.0.0.1:${new URL(route.request().url()).port}/revisions.js`,
+      ),
+    }),
+  );
   await page.route('**/components/selection.js', async (route) =>
     route.fulfill({
       contentType: 'text/javascript',
@@ -91,12 +98,55 @@ export async function run(page) {
   };
   check((await page.locator('#stage').count()) === 1, 'stage exists');
   check(await page.locator('#axis').isVisible(), 'empty stage has an axis marker');
-  check((await page.locator('#stage canvas').count()) === 0, 'empty stage has no sample part');
-  check((await page.locator('header, button, p').count()) === 0, 'stage has no surrounding UI');
+  await page.waitForFunction(() =>
+    window.__stageRequests.some(
+      (value) => value.action === 'project_display' && value.renderer?.status === 'ready',
+    ),
+  );
+  // The stage reports ready after it makes the viewer, so the canvas exists by then.
+  check((await page.locator('#stage canvas').count()) > 0, 'empty stage initializes the renderer');
+  check(
+    await page.evaluate(() =>
+      window.__stageRequests.some(
+        (value) =>
+          value.action === 'project_display' &&
+          value.generation === 'first' &&
+          value.page === 'stage' &&
+          value.renderer.error === null,
+      ),
+    ),
+    'empty stage reports ready',
+  );
+  check(
+    (await page.locator('body > header, body > button, body > p').count()) === 0,
+    'stage has no surrounding UI',
+  );
   check(
     (await page.locator('#full-page').getAttribute('href')) ===
       new URL('/live.html', page.url()).href,
     'local link to full page',
+  );
+  const brokenCatalog = (route) => route.fulfill({ status: 503, body: 'unavailable' });
+  await page.route('**/golf/project.json', brokenCatalog);
+  await page.waitForFunction(
+    () =>
+      window.__stageRequests.some(
+        (value) =>
+          value.action === 'project_display' &&
+          value.renderer?.status === 'failed' &&
+          value.renderer.error.includes('503'),
+      ),
+    null,
+    { timeout: 10000 },
+  );
+  await page.unroute('**/golf/project.json', brokenCatalog);
+  await page.waitForFunction(
+    () => {
+      const reports = window.__stageRequests.filter((value) => value.action === 'project_display');
+      return reports.at(-1)?.renderer.status === 'ready';
+    },
+    null,
+    { timeout: 10000 },
   );
   // The stage says it is open every 2 seconds, with its own name, as the full page does.
   await page.waitForFunction(
@@ -194,7 +244,11 @@ export async function run(page) {
     );
     check(picture.drawn > 50, `the pin is drawn: ${picture.drawn} pixels`);
   }
-  check((await page.locator('#stage canvas').count()) === 0, 'the stage still shows no model');
+  check(
+    (await page.locator('#stage canvas').count()) > 0 &&
+      (await page.locator('#stage').getAttribute('data-models')) === '0',
+    'the stage has a renderer but still shows no project model',
+  );
 
   const projectUrl = page.url();
   const projectPage = async (route) => {
@@ -233,6 +287,199 @@ export async function run(page) {
     'report listed',
   );
   check((await page.locator('#stage').getAttribute('data-overlays')) === '1', 'marker loaded');
+  // Real pointer input must not replace the row between press and release.
+  await page.evaluate(() => {
+    window.__treeMutations = 0;
+    const list = document.querySelector('#stage .golf-assembly-list');
+    window.__treeObserver = new MutationObserver((changes) => {
+      window.__treeMutations += changes.filter((change) => change.type === 'childList').length;
+    });
+    window.__treeObserver.observe(list, { childList: true, subtree: true });
+  });
+  const treeName = page
+    .locator('#stage .golf-assembly-row[data-model] .golf-assembly-name')
+    .first();
+  const box = await treeName.boundingBox();
+  check(box, 'assembly tree row is visible');
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.waitForTimeout(120);
+  check(
+    (await page.evaluate(() => window.__treeMutations)) < 4,
+    'stationary hover does not rebuild the assembly rows',
+  );
+  await page.mouse.down();
+  await page.waitForTimeout(60);
+  await page.mouse.up();
+  check(
+    (await page
+      .locator('#stage .golf-assembly-row[data-model]')
+      .first()
+      .getAttribute('aria-selected')) === 'true',
+    'real pointer press and release select the same row',
+  );
+  await page.evaluate(() => window.__treeObserver.disconnect());
+  reports.revisions = {
+    status: 'complete',
+    error: null,
+    stale_inputs: [],
+    summary: {
+      revision_slider: {
+        schema: 1,
+        created_at: Date.now(),
+        stops: [
+          {
+            key: 'before',
+            label: 'Before',
+            input: 'before',
+            // A Node of a loaded model, as the worker writes it: `viewer.models` returns new Model
+            // objects, so the page must not compare them by identity.
+            source: { artifact: 'stand:build', occurrence: '/0' },
+            original: 'revision-0/original',
+          },
+          {
+            key: 'after',
+            label: 'After',
+            input: 'after',
+            source: { artifact: 'bracket:build', occurrence: '/0' },
+            original: 'revision-1/original',
+          },
+        ],
+        pairs: [
+          {
+            from: 'before',
+            to: 'after',
+            common: 'pair-0/common',
+            removed: null,
+            added: 'pair-0/added',
+            method: 'exact',
+            fallback: null,
+            deviation: null,
+            ignored: 0,
+            totals: { common: 0, removed: 0, added: 12, net: 12 },
+          },
+        ],
+      },
+    },
+    overlays: {
+      'revision-0/original': {
+        model: 'before',
+        geometry: '/assembly.golf-transfer?standby-before',
+      },
+      'revision-1/original': { model: 'after', geometry: '/assembly.golf-transfer?standby-after' },
+      'pair-0/common': { model: 'after', geometry: '/assembly.golf-transfer?common' },
+      'pair-0/added': { model: 'after', geometry: '/assembly.golf-transfer?added' },
+    },
+  };
+  await page.waitForFunction(() => document.querySelector('#stage')?.dataset.overlays === '5');
+  await page.waitForFunction(() => document.querySelector('.golf-revisions input'));
+  check(
+    await page.locator('.golf-revisions input').isVisible(),
+    'revision report adds Cinema slider',
+  );
+  check(
+    (await page.locator('.golf-revisions input').getAttribute('aria-valuetext')) === 'After',
+    'real source at final stop',
+  );
+  check(
+    JSON.stringify(await page.locator('.golf-reports summary').allTextContents()) ===
+      '["clearance"]',
+    'the slider presents the revision report; the report list leaves it out',
+  );
+  const slider = page.locator('.golf-revisions input');
+  // Pixels that differ from the background corner: the scene is drawn, not only the controls.
+  const drawn = () =>
+    page.evaluate(async () => {
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const canvas = [...document.querySelectorAll('#stage canvas')].sort(
+        (a, b) => b.width * b.height - a.width * a.height,
+      )[0];
+      const copy = new OffscreenCanvas(canvas.width, canvas.height).getContext('2d');
+      copy.drawImage(canvas, 0, 0);
+      const { data } = copy.getImageData(0, 0, canvas.width, canvas.height);
+      let count = 0;
+      for (let i = 0; i < data.length; i += 4)
+        if ([0, 1, 2].some((k) => Math.abs(data[k] - data[i + k]) > 30)) count += 1;
+      return count;
+    });
+  const moveSlider = (value) =>
+    slider.evaluate((input, at) => {
+      input.value = String(at);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    }, value);
+  const empty = await page.evaluate(() => {
+    const canvas = [...document.querySelectorAll('#stage canvas')].sort(
+      (a, b) => b.width * b.height - a.width * a.height,
+    )[0];
+    return canvas.width * canvas.height;
+  });
+  const stopB = await drawn();
+  await moveSlider(0.5);
+  const middle = await drawn();
+  await moveSlider(0);
+  const stopA = await drawn();
+  // A helper whose own visibility is off is not forced on by the temporary revision layer.
+  for (const [name, count] of [
+    ['stop B', stopB],
+    ['the middle', middle],
+    ['stop A', stopA],
+  ])
+    check(count > empty * 0.008, `the scene is drawn at ${name}: ${count} of ${empty} pixels`);
+  // At a stop the tree's eye still hides and shows models while the slider is active: the
+  // clearance marker, which the slider does not draw, and the stop's source model. Every fixture
+  // model is the same assembly in the same place, so the marker is hidden first.
+  // Rows are rebuilt on each change, so each eye is found again for each click.
+  const eye = (label) =>
+    page
+      .locator('#stage .golf-assembly-row[data-model]')
+      .filter({ has: page.getByText(label, { exact: true }) })
+      .locator('.golf-assembly-eye')
+      .first();
+  await eye('marker').dispatchEvent('click');
+  const withoutMarker = await drawn();
+  check(withoutMarker < stopA, `the tree hides the marker: ${withoutMarker} < ${stopA}`);
+  await eye('stand:build').dispatchEvent('click');
+  const withoutStand = await drawn();
+  check(
+    withoutStand < withoutMarker,
+    `the tree hides the stop's source: ${withoutStand} < ${withoutMarker}`,
+  );
+  await eye('stand:build').dispatchEvent('click');
+  await eye('marker').dispatchEvent('click');
+  const shownAgain = await drawn();
+  check(
+    Math.abs(shownAgain - stopA) <= stopA * 0.01,
+    `the tree shows both again: ${shownAgain} against ${stopA}`,
+  );
+  await slider.focus();
+  await slider.press('Home');
+  await page.waitForFunction(() =>
+    window.__stageRequests.some(
+      (event) =>
+        event.action === 'selection' &&
+        event.value?.revisions?.report === 'revisions' &&
+        event.value.revisions.from === 'before' &&
+        event.value.revisions.to === 'before' &&
+        event.value.revisions.fraction === 0,
+    ),
+  );
+  await slider.press('ArrowRight');
+  await page.waitForFunction(() =>
+    window.__stageRequests.some(
+      (event) =>
+        event.action === 'selection' &&
+        event.value?.revisions?.from === 'before' &&
+        event.value.revisions.to === 'after' &&
+        event.value.revisions.fraction > 0,
+    ),
+  );
+  delete reports.revisions;
+  await page.waitForFunction(
+    () =>
+      window.__stageRequests.at(-1)?.action === 'selection' &&
+      window.__stageRequests.at(-1).value?.revisions == null,
+  );
+  await page.waitForFunction(() => !document.querySelector('.golf-revisions'));
   reports.clearance.overlays = {};
   reports.clearance.stale_inputs = ['stand'];
   reports.clearance.command = 'golf analyse stand.clearance:analyse --model build/stand';
@@ -275,7 +522,8 @@ export async function run(page) {
             : {
                 collection: () => ({
                   orderBy: () => ({
-                    onSnapshot: (receive) => {
+                    onSnapshot: (receive, onError) => {
+                      window.failCatalogSubscription = onError;
                       window.receiveCatalog = receive;
                     },
                   }),
@@ -382,7 +630,9 @@ export async function run(page) {
     await page.evaluate(() => {
       const pick = window.projectSelection?.groups?.[0]?.faces[0];
       return (
+        window.projectSelection?.format === 4 &&
         pick?.artifact === 'stand' &&
+        pick.ids[0].id.startsWith('Face') &&
         pick.fingerprint === 'stand-before' &&
         typeof pick.occurrence === 'string'
       );
@@ -469,13 +719,15 @@ export async function run(page) {
   await page.mouse.move(canvas.x + canvas.width - 2, canvas.y + canvas.height - 2, { steps: 5 });
   await page.mouse.up();
   await page.waitForFunction(() =>
-    window.projectSelection?.groups?.some((group) => group.faces.length > 1),
+    window.projectSelection?.groups?.some((group) => group.faces.some((set) => set.ids.length > 1)),
   );
   check(
     await page.evaluate(() =>
       window.projectSelection.groups
         .flatMap((group) => group.faces)
-        .every((pick) => pick.artifact === 'stand' && pick.id?.startsWith('Face')),
+        .every(
+          (set) => set.artifact === 'stand' && set.ids.every((pick) => pick.id.startsWith('Face')),
+        ),
     ),
     `the box selects faces of the stand: ${JSON.stringify(await selectedFaces())}`,
   );
@@ -546,6 +798,20 @@ export async function run(page) {
       window.catalogAck?.models?.stand === 'stand-edited' &&
       !window.projectSelection?.groups?.some((group) => group.faces.length),
   );
+  const beforeStorageError = await page.evaluate(() => JSON.stringify(window.catalogAck.renderer));
+  await page.evaluate(() =>
+    window.failCatalogSubscription(new Error('golf_sends subscription: permission denied')),
+  );
+  await page.waitForTimeout(100);
+  check(
+    await page.evaluate(
+      (before) =>
+        JSON.stringify(window.catalogAck.renderer) === before &&
+        !window.catalogAck.renderer_message,
+      beforeStorageError,
+    ),
+    'storage subscription errors do not become renderer failures',
+  );
   const catalog = Buffer.from(
     JSON.stringify({
       models: {},
@@ -598,6 +864,62 @@ export async function run(page) {
     await page.evaluate(() => !window.catalogAck.loaded),
     'empty catalog acknowledged after update',
   );
+  // A corrupt catalog, unlike a missing model transfer, fails before the viewer can load it.
+  const repairedCatalog = Buffer.from(JSON.stringify({ models: {}, reports: {} }));
+  const repairedDigest = createHash('sha256').update(repairedCatalog).digest('hex');
+  const corruptCatalog = (route) =>
+    route.fulfill({ body: Buffer.from('corrupt').toString('base64') });
+  await page.route('**/_blob/catalog-broken', corruptCatalog);
+  const sendCatalog = async () =>
+    page.evaluate(
+      ({ digest, bytes }) => {
+        const records = [
+          {
+            id: 'broken-file',
+            schema: 1,
+            type: 'blob_registered',
+            data: { kind: 'file', sha256: digest, bytes, asset: 'catalog-broken' },
+          },
+          {
+            id: 'broken-publication',
+            schema: 1,
+            type: 'state_changed',
+            data: { catalog_id: digest, catalog_file: digest },
+          },
+        ];
+        window.receiveCatalog({
+          docs: [
+            {
+              id: 'catalog-retry',
+              data: () => ({ order: '04a', generation: 'artifact-a', records }),
+            },
+          ],
+        });
+      },
+      { digest: repairedDigest, bytes: repairedCatalog.length },
+    );
+  await sendCatalog();
+  await page.waitForFunction(
+    () =>
+      window.catalogAck?.renderer?.status === 'failed' &&
+      /catalog|checksum|size|length/i.test(window.catalogAck.renderer.error),
+  );
+  check(
+    await page.evaluate(() =>
+      window.catalogAck.renderer_message?.includes('Renderer stage failed:'),
+    ),
+    'corrupt catalog sends the failure instructions',
+  );
+  await page.unroute('**/_blob/catalog-broken', corruptCatalog);
+  await page.route('**/_blob/catalog-broken', (route) =>
+    route.fulfill({ body: repairedCatalog.toString('base64') }),
+  );
+  await sendCatalog();
+  await page.waitForFunction(
+    (digest) =>
+      window.catalogAck?.catalog_id === digest && window.catalogAck?.renderer?.status === 'ready',
+    repairedDigest,
+  );
   await page.unroute(artifactUrl, projectPage);
   await page.unroute(projectUrl, projectPage);
   check(
@@ -617,6 +939,12 @@ export async function run(page) {
     });
   });
   await page.waitForFunction(() => document.querySelector('.golf-reports summary') == null);
+  for (
+    let n = 0;
+    n < 40 && !warnings.some((message) => message.includes('no write permission'));
+    n++
+  )
+    await page.waitForTimeout(50);
   check(
     warnings.some((message) => message.includes('no write permission')),
     'permission denial reported',
@@ -638,7 +966,11 @@ export async function run(page) {
     stage.id = 'box-fixture';
     stage.style.cssText = 'position:fixed;top:0;left:0;width:400px;height:300px;z-index:100';
     document.body.append(stage);
-    const viewer = createViewer(stage, { kernel: 'worker', preloadKernel: false });
+    const viewer = createViewer(stage, {
+      kernel: 'worker',
+      preloadKernel: false,
+      assemblyTree: false,
+    });
     const model = await viewer.load(
       golf.export_transfer(new golf.Group('root').with_part(large).with_part(small), 0.1, 15),
     );
@@ -653,6 +985,35 @@ export async function run(page) {
       smallTop: small.faces().highest(small, golf.Axis.Z).to_array()[0].id(),
     };
   });
+  // Exercise real WebGL frame failures, including the redraw requested by restoration.
+  await page.evaluate(() => {
+    const viewer = window.__boxFixture.viewer;
+    const renderer = viewer.three.renderer;
+    const render = renderer.render.bind(renderer);
+    window.__frameHealth = [];
+    viewer.on('draw', ({ error }) => window.__frameHealth.push(error?.message ?? 'ready'));
+    renderer.render = () => {
+      renderer.render = render;
+      throw Error('first frame failed');
+    };
+    viewer.redraw();
+  });
+  await page.waitForFunction(() => window.__frameHealth.includes('first frame failed'));
+  await page.evaluate(() => {
+    const viewer = window.__boxFixture.viewer;
+    const renderer = viewer.three.renderer;
+    const render = renderer.render.bind(renderer);
+    const canvas = document.querySelector('#box-fixture canvas');
+    canvas.dispatchEvent(new Event('webglcontextlost', { cancelable: true }));
+    renderer.render = () => {
+      renderer.render = render;
+      throw Error('restored frame failed');
+    };
+    canvas.dispatchEvent(new Event('webglcontextrestored'));
+  });
+  await page.waitForFunction(() => window.__frameHealth.includes('restored frame failed'));
+  await page.evaluate(() => window.__boxFixture.viewer.redraw());
+  await page.waitForFunction(() => window.__frameHealth.at(-1) === 'ready');
   // The hidden fallback wheel comes first; the rendered ViewCube is the second wheel.
   const cube = page.locator('#box-fixture .golf-view-cube').last();
   const referencePath = cube.locator('[data-tool="references"]');

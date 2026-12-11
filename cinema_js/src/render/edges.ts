@@ -426,7 +426,13 @@ export class EdgeLayer {
 /** Sets an edge mesh's width (CSS pixels), colour and the canvas's size in device pixels. */
 export function setEdgeStyle(
   mesh: Mesh<InstancedBufferGeometry, ShaderMaterial>,
-  style: { width?: number; color?: string; pixelRatio?: number; resolution?: [number, number] },
+  style: {
+    width?: number;
+    color?: string;
+    opacity?: number;
+    pixelRatio?: number;
+    resolution?: [number, number];
+  },
 ): void {
   const u = mesh.material.uniforms;
   if (style.width !== undefined) {
@@ -434,6 +440,11 @@ export function setEdgeStyle(
   }
   if (style.color) {
     u.color.value.set(style.color);
+  }
+  if (style.opacity !== undefined) {
+    u.opacity.value = Math.max(0, Math.min(1, style.opacity));
+    mesh.material.transparent = style.opacity < 1;
+    mesh.material.depthWrite = style.opacity >= 1;
   }
   if (style.resolution) {
     u.resolution.value.set(style.resolution[0], style.resolution[1]);

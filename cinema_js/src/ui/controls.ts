@@ -33,7 +33,6 @@ export class OverlayControls {
   private readonly panel = document.createElement('section');
   private readonly content = document.createElement('div');
   private readonly status = document.createElement('div');
-  private readonly parts = document.createElement('aside');
   private readonly themeButton = document.createElement('button');
   private readonly abort = new AbortController();
   private readonly picks: MeasuredFace[] = [];
@@ -212,10 +211,6 @@ export class OverlayControls {
     this.status.setAttribute('role', 'status');
     this.status.style.display = 'none';
     holder.append(this.panel, this.status);
-    this.parts.className = 'golf-parts-list';
-    this.parts.setAttribute('aria-label', 'Parts list');
-    this.parts.style.display = 'none';
-    holder.append(this.parts);
     for (const type of ['pointerdown', 'pointerup', 'click', 'dblclick', 'wheel']) {
       this.element.addEventListener(type, (event) => event.stopPropagation(), {
         signal: this.abort.signal,
@@ -262,22 +257,6 @@ export class OverlayControls {
   }
   setInspector(inspector: Inspector): void {
     this.inspector = inspector;
-  }
-  setPartsList(on: boolean, parts: Array<{ model: string; path: string; name: string }>): void {
-    this.parts.style.display = on ? '' : 'none';
-    this.parts.replaceChildren();
-    if (!on) return;
-    const title = document.createElement('strong');
-    title.textContent = 'Parts';
-    const list = document.createElement('ul');
-    for (const part of parts) {
-      const row = document.createElement('li');
-      row.dataset.model = part.model;
-      row.dataset.path = part.path;
-      row.textContent = part.name;
-      list.append(row);
-    }
-    this.parts.append(title, list);
   }
   setTheme(theme: Theme): void {
     this.theme = theme;
@@ -471,6 +450,5 @@ export class OverlayControls {
     this.element.remove();
     this.panel.remove();
     this.status.remove();
-    this.parts.remove();
   }
 }

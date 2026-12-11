@@ -14,6 +14,7 @@ mod model_artifacts;
 mod page;
 mod project;
 mod render;
+mod renderer_stage;
 mod runtime;
 mod server;
 mod settings;

@@ -6,10 +6,12 @@
 
 import * as THREE from 'three';
 import { listenToCanvas } from '../api/canvas-input.ts';
-import type { CurveStyle, InputHandler, RenderPort } from '../api/port.ts';
+import { type DisplayRow, displayStyles } from '../api/display-layer.ts';
+import type { CurveStyle, InputHandler, InstanceStyle, RenderPort } from '../api/port.ts';
 import type { CameraState } from '../core/camera.ts';
 import { look } from '../core/look.ts';
 import { overlayLabels } from '../core/overlay-labels.ts';
+import { AssemblyTreePanel } from '../ui/assembly-tree.ts';
 import { OverlayControls } from '../ui/controls.ts';
 import { ControlsHint } from '../ui/controls-hint.ts';
 import { GroupDots } from '../ui/group-dots.ts';
@@ -39,7 +41,8 @@ import { ViewCube } from './view-cube.ts';
 /** A drawing layer in an element. */
 export function createRenderPort(element: HTMLElement): RenderPort {
   const holder = document.createElement('div');
-  holder.style.cssText = 'position:relative;width:100%;height:100%;overflow:hidden';
+  holder.style.cssText =
+    'position:relative;width:100%;height:100%;overflow:hidden;container-type:inline-size';
   const canvas = document.createElement('canvas');
   canvas.style.cssText = 'display:block;width:100%;height:100%;outline:none';
   canvas.tabIndex = 0;
@@ -100,6 +103,7 @@ export function createRenderPort(element: HTMLElement): RenderPort {
       ),
     (next) => themeRequest(next),
   );
+  let assembly: AssemblyTreePanel | undefined;
   let selectionBox: HTMLDivElement | undefined;
   /** What the box preview draws: its body version, colour and faces; null when it draws nothing. */
   let boxPreviewKey: string | null = null;
@@ -229,6 +233,46 @@ export function createRenderPort(element: HTMLElement): RenderPort {
     scene.setTemporaryContours(name, rows);
   };
 
+  const layers = new Map<string, { rows: readonly DisplayRow[]; capture: boolean }>();
+  let capturing = false;
+  const authored = new Map<string, { model: string; body: string; rows: InstanceStyle[] }>();
+  const applyStyles = (model: string, body: string, instances: InstanceStyle[]) => {
+    const rows = displayStyles(
+      model,
+      instances,
+      [...layers.values()]
+        .filter((layer) => !capturing || layer.capture)
+        .map((layer) => layer.rows),
+    );
+    faceIds.invalidate();
+    scene.setInstances(
+      model,
+      body,
+      rows.map((i) => i.matrix),
+      rows.map((i) => i.bodyToPart),
+    );
+    picks.setInstances(
+      model,
+      body,
+      rows.map((i) => ({
+        ...i,
+        drawn: i.face.visible && (i.face.opacity ?? 1) > 0 && i.face.surface !== 'wireframe',
+        excludedFaces: i.faces
+          .filter(
+            ({ style }) =>
+              style.visible === false || style.opacity === 0 || style.surface === 'wireframe',
+          )
+          .map(({ id }) => id),
+      })),
+    );
+    scene.styleInstances(model, body, rows);
+  };
+
+  scene.setCaptureLayerMode((on) => {
+    capturing = on;
+    for (const { model, body, rows } of authored.values()) applyStyles(model, body, rows);
+  });
+
   const port: RenderPort = {
     applyChanges(changes) {
       faceIds.invalidate();
@@ -236,31 +280,29 @@ export function createRenderPort(element: HTMLElement): RenderPort {
       picks.updateBody(changes);
     },
     setStyles(model, body, instances) {
-      faceIds.invalidate();
-      scene.setInstances(
+      authored.set(JSON.stringify([model, body]), {
         model,
         body,
-        instances.map((i) => i.matrix),
-        instances.map((i) => i.bodyToPart),
-      );
-      picks.setInstances(
-        model,
-        body,
-        instances.map((i) => ({
-          ...i,
-          drawn: i.face.visible && (i.face.opacity ?? 1) > 0 && i.face.surface !== 'wireframe',
-          excludedFaces: i.faces
-            .filter(
-              ({ style }) =>
-                style.visible === false || style.opacity === 0 || style.surface === 'wireframe',
-            )
-            .map(({ id }) => id),
-        })),
-      );
-      // Keep contour styles keyed to their host faces and tube styles on real CAD edge groups.
-      scene.styleInstances(model, body, instances);
+        rows: instances.map((row) => ({ ...row, duration: 0 })),
+      });
+      applyStyles(model, body, instances);
+    },
+    setDisplayLayer(name, rows, capture) {
+      if (rows)
+        layers.set(name, {
+          rows: rows.map((row) => ({ ...row, style: { ...row.style } })),
+          capture,
+        });
+      else layers.delete(name);
+      for (const { model, body, rows: instances } of authored.values())
+        applyStyles(model, body, instances);
+    },
+    dropDisplayLayerRows(model) {
+      for (const [name, layer] of layers)
+        layers.set(name, { ...layer, rows: layer.rows.filter((row) => row.model !== model) });
     },
     removeBody(model, body) {
+      authored.delete(JSON.stringify([model, body]));
       faceIds.invalidate();
       scene.removeBody(model, body);
       picks.removeBody(model, body);
@@ -403,6 +445,9 @@ export function createRenderPort(element: HTMLElement): RenderPort {
         handler(lost);
       };
     },
+    onDraw(handler) {
+      scene.onDraw = handler;
+    },
     onSectionMove(move) {
       if (scene.sections.handles)
         scene.sections.handles.onMove = (index, plane) => {
@@ -469,8 +514,13 @@ export function createRenderPort(element: HTMLElement): RenderPort {
     setInspector(inspect) {
       controls.setInspector(inspect);
     },
-    setPartsList(on, parts) {
-      controls.setPartsList(on, parts);
+    setAssemblyTree(on, tree, preview) {
+      assembly ??= new AssemblyTreePanel(holder, tree, preview);
+      assembly.show(on);
+      assembly.refresh();
+    },
+    refreshAssemblyTree() {
+      assembly?.refresh();
     },
     setViewCube(on, camera, actions) {
       if (on && !cube) {
@@ -716,6 +766,7 @@ export function createRenderPort(element: HTMLElement): RenderPort {
       hint.dispose();
       ruler.dispose();
       cube?.dispose();
+      assembly?.dispose();
       controls.dispose();
       host?.dispose();
       input.detach();

@@ -336,6 +336,7 @@ pub(super) fn prepare(
         "stage.js",
         "components/viewer.js",
         "components/selection.js",
+        "components/revisions.js",
     ]
     .into_iter()
     .chain(live::PAGE_FILES)

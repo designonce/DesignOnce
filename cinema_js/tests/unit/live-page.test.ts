@@ -14,10 +14,9 @@ const source = readFileSync(new URL('../../examples/live.js', import.meta.url), 
     /^import \{[^}]*\} from '\.\/golf-feed\.js';\n/m,
     'class FeedUnavailableSiteAsset extends Error {}\n',
   )
-  .replace(/^import .* from '\.\/diff\.js';\n/m, 'const hasDiff = () => false;\n')
-  .replace(/^import .* from '\.\/version-list\.js';\n/m, '')
-  .replace(/^import .* from '\.\/render-capture\.js';\n/m, '')
-  .replace(/^import .* from '\.\/selection\.js';\n/m, '');
+  .replace(/^import [^;]* from '\.\/version-list\.js';\n/m, '')
+  .replace(/^import [^;]* from '\.\/render-capture\.js';\n/m, '')
+  .replace(/^import [^;]* from '\.\/selection\.js';\n/m, '');
 
 test('hosted presentation failures clear a selection on every attempt without a version change', async () => {
   let cleared = 0;
@@ -410,7 +409,7 @@ test('hosted views retry their missing assets while selected, even without new e
     assert.match(element.textContent, /503/);
     assert.equal(timers.size, 1);
     await retry();
-    assert.equal(element.dataset.loadError, undefined);
+    assert.equal(element.dataset.loadError, 'true', 'a loaded asset still awaits a drawn frame');
     assert.equal(timers.size, 0);
     assert.equal(attempts.filter((a) => a === blob).length, before + 2);
   }
@@ -507,7 +506,7 @@ test('changing feed generations disposes the previous presenter', () => {
     `let generation = 0, state, version = 2, model = {}, retryRegistered, retryTimer,
          selectedThread = 1, replayKey = 'old', lastKey = 'old', signature = 'old',
          activeGeometry, renderedThread, renderedLatest, scrollFrame;
-     let cardAnimations = [], presenterEpoch = 0, disposed = 0, versionList, sharedSelection;
+     let cardAnimations = [], presenterEpoch = 0, disposed = 0, versionList, sharedSelection, suspendProjectRevision;
      const seenActivities = new Set(['activity:1:1']), drawn = new Set(['1:2']),
            renderCapture = { reset: () => drawn.clear() },
            historyCards = new Map(),

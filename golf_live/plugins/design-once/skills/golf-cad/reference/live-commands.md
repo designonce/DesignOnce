@@ -20,12 +20,24 @@ answers in chat. See [golf-pages](../../golf-pages/SKILL.md) for page compositio
   active thread, and the events not yet delivered or answered. Models and history are kept per
   project across sessions. Resume a thread only if it belongs to this task.
 - `golf live status` also gives `last_displayed_models`: each model entry the user's stage or full
-  page shows, with its fingerprint, as `golf build` reports it. A matching fingerprint confirms the
-  user sees that build. `null` means the user has not opened a page yet; renders do not need one.
-- `golf live selection` prints the latest format 2 selection as `{ "golf_selection": ... }`. Run it
+  page loaded, with its fingerprint, as `golf build` reports it. A matching fingerprint confirms
+  loading, not current visibility or renderer health (a hidden model or lost context can retain it).
+  Check current-generation `renderer_stage.status: ready` before claiming the stage works.
+  `renderer_stage: null` is unknown, not failure; `failed` includes the reason in `error`. A changed
+  failure is delivered once by the prompt hook, separately from selection; follow its failure output
+  to repair the stage. `null` models means the user has not opened a page yet.
+- `golf live selection` prints the latest format 4 selection as `{ "golf_selection": ... }`. Run it
   when the user refers to the live page or its geometry. It reads a connected Site through
-  `golf live site-connect`. It prints null when there is no selection. A stale generation prints
-  null with `stale: true`.
+  `golf live site-connect`. The record includes `tree.selected` and explicit `tree.hidden` targets
+  (model name and optional node path, or report and overlay), alongside face groups. Transfer-group
+  keys and owner tokens are not serialized. Inherited hides are not listed. `revisions` is null
+  until the user commits a slider position. A commit carries `{report, from, to, fraction}`: at a
+  stop `from` equals `to` and `fraction` is zero; between stops the keys name adjacent report
+  inputs. The last commit remains while dragging. An absent catalog source at a fallback stop adds
+  `faceSharing: "unsupported"`; do not use its faces as source identities. For each face set, check
+  `artifact`, `fingerprint` and `occurrence` against the catalog, then read its `ids` for individual
+  faces. Older formats, including format 3, require a page reload. It prints null when there is no
+  selection. A stale generation prints null with `stale: true`.
 - `golf live hook --prompt` is the Claude Code `UserPromptSubmit` hook command. It reads hook JSON
   from standard input. It adds a changed page selection to the prompt context. Do not run it in
   normal agent work. `golf live hook --install` and `--remove` manage both this hook and Stop.
@@ -39,14 +51,15 @@ answers in chat. See [golf-pages](../../golf-pages/SKILL.md) for page compositio
   wake. If the process stops between turns, start it again.
 - If the browser cannot reach the page (including in a container or private network), tell the user,
   offer another page route and use `golf live status` to see whether commands still reach the
-  process. Do not send screenshots in place of the viewer.
+  process. Do not send screenshots in place of the viewer. If the stage fails, repair or restart it
+  and follow the failure output; do not give a local URL to someone who cannot reach it.
 - Until `golf live status` reports `agent.confirmed: true`, do not promise the user live replies.
   The page server confirms the wake from what it sees: the user's browser loaded the page, and a
   test event reached this session and was answered with its `reply_with` command. The first turn the
   page starts is that test event.
 - If the page does not load for the user, or no event comes after they open it, continue in chat and
-  fix the page; send rendered images only if the user asks for them. `golf live status` shows
-  whether commands still reach the process.
+  fix the page. Use `golf live status` to check whether commands still reach the process, and ask
+  for replies in chat until the wake route is confirmed. Send images only if the user asks for them.
 - If the open threads are another task's, tell the user, and start a new thread for this task.
 - One agent session has a project's page. If `golf live open` says another session has it, tell the
   user; do not take it over. `golf live message`, `close`, `reply` and `stop` work only from the
@@ -161,8 +174,9 @@ they answer, post a progress note showing how their decision changes the model o
 
 - Use face IDs from the saved model that the link identifies.
 - Answer from the geometry (`golf inspect`, `golf contacts`), with every number's basis.
-- If `golf live open` says the page's files are missing, tell the user the URL and folder it names
-  and work in chat until the page loads; send images only if the user asks for them.
+- If `golf live open` says the page's files are missing, tell the user the URL, folder and missing
+  files it names. Work in chat until the page loads; run `golf live status`, repair or restart the
+  stage, and follow the failure output. Send images only if the user asks for them.
 
 `golf live close` also takes an optional `history_summary`, `presentation` or `links` alongside its
 JSON `summary`.

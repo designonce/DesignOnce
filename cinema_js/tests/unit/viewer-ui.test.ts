@@ -3,14 +3,17 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import type { AssemblyTree } from '../../src/api/assembly-tree.ts';
 import { createBindings } from '../../src/api/bindings.ts';
 import type { GroupColour } from '../../src/api/groups.ts';
 import type { Model } from '../../src/api/model.ts';
 import { ReferenceStore } from '../../src/api/reference-store.ts';
+import { AssemblyTreePanel } from '../../src/ui/assembly-tree.ts';
 import { OverlayControls } from '../../src/ui/controls.ts';
 import { ControlsHint, describeBindings } from '../../src/ui/controls-hint.ts';
 import { GroupDots } from '../../src/ui/group-dots.ts';
 import { ReferenceBadges } from '../../src/ui/reference-badges.ts';
+import { RevisionControl } from '../../src/ui/revisions.ts';
 
 // The unit runner has no browser. These elements implement the DOM operations the widgets use.
 class Element {
@@ -59,6 +62,23 @@ class Element {
   }
   querySelector(_selector: string): Element | null {
     return null;
+  }
+  querySelectorAll(selector: string): Element[] {
+    return selector === '[role="treeitem"]'
+      ? this.walk().filter((element) => element.getAttribute('role') === 'treeitem')
+      : [];
+  }
+  private walk(): Element[] {
+    return this.children.flatMap((child) => [child, ...child.walk()]);
+  }
+  contains(element: Element | null): boolean {
+    return element !== null && (element === this || this.walk().includes(element));
+  }
+  get offsetParent(): Element {
+    return this.parent ?? this;
+  }
+  focus() {
+    (globalThis.document as unknown as { activeElement: Element }).activeElement = this;
   }
   closest(selector: string): Element | null {
     return selector === '.golf-view-cube' && this.className.split(' ').includes('golf-view-cube')
@@ -115,7 +135,7 @@ class Element {
     ];
   }
 }
-function dom(run: (holder: HTMLElement, root: Element) => void) {
+function dom(run: (holder: HTMLElement, root: Element) => void | Promise<void>) {
   const old = globalThis.document;
   const oldStyle = globalThis.getComputedStyle;
   (globalThis as { document: unknown }).document = {
@@ -127,14 +147,54 @@ function dom(run: (holder: HTMLElement, root: Element) => void) {
     getPropertyValue: () => '',
     colorScheme: 'light',
   });
-  try {
-    const root = new Element();
-    run(root as unknown as HTMLElement, root);
-  } finally {
+  const restore = () => {
     (globalThis as { document: unknown }).document = old;
     (globalThis as { getComputedStyle: unknown }).getComputedStyle = oldStyle;
+  };
+  try {
+    const root = new Element();
+    const result = run(root as unknown as HTMLElement, root);
+    if (result instanceof Promise) return result.finally(restore);
+    restore();
+  } catch (error) {
+    restore();
+    throw error;
   }
 }
+
+test('the tree eye updates after a queued refresh, and later reads external visibility', () =>
+  dom(async (holder, root) => {
+    let hidden = false;
+    let panel: AssemblyTreePanel;
+    const tree = {
+      state: { selected: null, hidden: [] },
+      get rows() {
+        return [
+          {
+            target: { model: 'plate' },
+            name: 'Plate',
+            count: 0,
+            hidden,
+            effectiveHidden: hidden,
+            children: [],
+          },
+        ];
+      },
+      hide: (_target: unknown, value: boolean) => {
+        hidden = value;
+        queueMicrotask(() => panel.refresh());
+      },
+    } as unknown as AssemblyTree;
+    panel = new AssemblyTreePanel(holder, tree, () => {});
+    root.find('golf-assembly-eye')[0].click();
+    assert.equal(root.find('golf-assembly-eye')[0].getAttribute('aria-pressed'), 'false');
+    await Promise.resolve();
+    assert.equal(root.find('golf-assembly-eye')[0].getAttribute('aria-pressed'), 'true');
+    hidden = false;
+    panel.refresh();
+    assert.equal(root.find('golf-assembly-eye')[0].getAttribute('aria-pressed'), 'false');
+    panel.dispose();
+  }));
 
 test('dots appear after the first selection and pick the group', () =>
   dom((holder, root) => {
@@ -559,4 +619,128 @@ test('the hint follows the current tool and effective bindings', () =>
     extra.remove();
     assert.ok(!rows().includes('Ctrl + C: copy faces'));
     hint.dispose();
+  }));
+
+test('the revision slider shows labels, nodes on the track and region badges, nothing more', () =>
+  dom((holder, root) => {
+    const totals = { common: 100, removed: 12, added: 20, net: 8 };
+    const pair = {
+      common: [],
+      removed: [],
+      added: [],
+      method: 'mesh' as const,
+      fallback: null,
+      deviation: 0.1,
+      ignored: 0,
+      totals,
+    };
+    const base = { model: 'a', path: '/0' };
+    const moves: Array<[number, boolean]> = [];
+    const shown: Array<[string, boolean]> = [];
+    const control = new RevisionControl(
+      holder,
+      {
+        stops: [
+          { key: 'a', label: 'Rev A', objects: [], base },
+          { key: 'b', label: 'Rev B', objects: [], base },
+          { key: 'c', label: 'Rev C', objects: [], base },
+        ],
+        pairs: [pair, pair],
+      },
+      (position, commit) => moves.push([position, commit]),
+      { added: true, removed: false, common: true },
+      (region, on) => shown.push([region, on]),
+    );
+    const panel = root.find('golf-revisions')[0];
+    assert.deepEqual(
+      panel.children.map((child) => child.className),
+      ['golf-revisions-labels', 'golf-revisions-track', 'golf-revisions-legend'],
+      'labels, then the track, then the badges',
+    );
+    const labels = root.find('golf-revisions-label');
+    assert.deepEqual(
+      labels.map((label) => label.textContent),
+      ['Rev A', 'Rev B', 'Rev C'],
+    );
+    assert.equal(labels[0].style.left, '0', 'the first label starts at the left end');
+    assert.equal(labels[2].style.right, '0', 'the last label ends at the right end');
+    assert.equal(labels[1].style.transform, 'translateX(-50%)', 'a middle label is centred');
+    const [range, ...nodes] = root.find('golf-revisions-track')[0].children;
+    assert.equal(range.type, 'range');
+    assert.equal(nodes.length, 3, 'one node per stop');
+    assert.deepEqual(
+      nodes.map((node) => node.style.left),
+      [0, 0.5, 1].map((at) => `calc(6px + (100% - 12px) * ${at})`),
+      'each node sits where the thumb centre reaches its stop',
+    );
+
+    // Badges: one per kind of region, showing the viewer's state and toggling it.
+    const badges = root.find('golf-revisions-badge');
+    assert.deepEqual(
+      badges.map((badge) => badge.children[1].textContent),
+      ['Added', 'Removed', 'Shared'],
+    );
+    assert.ok(badges.every((badge) => badge.children[0].className === 'golf-revisions-swatch'));
+    assert.deepEqual(
+      badges.map((badge) => badge.getAttribute('aria-pressed')),
+      ['true', 'false', 'true'],
+    );
+    badges[0].click();
+    badges[1].click();
+    badges[2].click();
+    assert.deepEqual(shown, [
+      ['added', false],
+      ['removed', true],
+      ['common', false],
+    ]);
+    assert.deepEqual(
+      badges.map((badge) => badge.getAttribute('aria-pressed')),
+      ['false', 'true', 'false'],
+    );
+    control.setRegions({ added: true, removed: true, common: false });
+    assert.deepEqual(
+      badges.map((badge) => badge.getAttribute('aria-pressed')),
+      ['true', 'true', 'false'],
+    );
+
+    control.update({ position: 0.4, from: 'a', to: 'b', fraction: 0.4 });
+    assert.equal(range.getAttribute('aria-valuetext'), 'Rev A → Rev B · 40%');
+    assert.ok(
+      nodes.every((node) => node.dataset.current === 'false'),
+      'no node is current',
+    );
+    const text = (element: Element): string =>
+      element.textContent + element.children.map(text).join('');
+    assert.doesNotMatch(text(panel), /%|mm³|estimate|exact/, 'no position, totals or method');
+    control.update({ position: 1, from: 'b', to: 'b', fraction: 0 });
+    assert.equal(range.getAttribute('aria-valuetext'), 'Rev B');
+    assert.deepEqual(
+      nodes.map((node) => node.dataset.current),
+      ['false', 'true', 'false'],
+      'the node the slider sits on is current',
+    );
+    labels[0].click();
+    assert.deepEqual(moves.at(-1), [0, true]);
+
+    // Release snaps onto a stop within 8% of a pair, and keeps any other position.
+    const release = (value: number) => {
+      (range as unknown as { value: string }).value = String(value);
+      for (const listener of range.listeners.get('change') ?? []) listener();
+      return moves.at(-1);
+    };
+    assert.deepEqual(release(1.07), [1, true]);
+    assert.deepEqual(release(1.93), [2, true]);
+    assert.deepEqual(release(1.2), [1.2, true]);
+
+    // Arrow steps land exactly on a stop.
+    (range as unknown as { value: string }).value = String(0.1 + 0.2 + 0.65);
+    const key = (name: string) => {
+      for (const listener of range.listeners.get('keydown') ?? [])
+        (listener as unknown as (event: object) => void)({ key: name, preventDefault() {} });
+      return moves.at(-1);
+    };
+    assert.deepEqual(key('ArrowRight'), [1, true]);
+    assert.deepEqual(key('End'), [2, true]);
+    control.dispose();
+    assert.equal(root.find('golf-revisions').length, 0);
   }));

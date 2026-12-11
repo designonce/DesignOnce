@@ -657,14 +657,19 @@
   their triangles' planes. Where that turns a region's triangle over or leaves it no volume, each
   point goes to the same place on its triangle before it moved, and where that does too, the region
   keeps the moved points. A region no deeper than `deviation` from the other mesh is left out and
-  counted in `ignored`; a difference shallower than twice `deviation` can be missing. `common` is
-  the first mesh's common with the same moved mesh, with its points put back the same way, so that
-  with `removed` it makes up the first mesh. A closed sheet the Boolean leaves where faces lie on
-  each other is not a region; a removed or added one is counted in `ignored`. A mesh region's
-  `part()` has a face for each set of faces of the two parts that `match_faces` puts together within
-  0.01, so a face of each part on one surface is one face, and `sources()` gives each face with
-  those faces of each part. If face matching fails, each source face keeps its own group and
-  `face_matching_fallback` gives the reason.
+  counted in `ignored`; a difference shallower than twice `deviation` can be missing. A removed or
+  added region whose volume is not positive is left out and counted in `ignored`, and so is each
+  pair of a removed and an added region whose boxes and centres are within `deviation` of each
+  other, whose volumes differ by no more than `deviation` times the area of the box, and whose mesh
+  vertices are each within twice `deviation` of the other's triangles: a region cannot be both
+  outside and inside the second part, so such a pair comes from a moved mesh that crosses itself at
+  a thin wedge both parts have. `common` is the first mesh's common with the same moved mesh, with
+  its points put back the same way, so that with `removed` it makes up the first mesh. A closed
+  sheet the Boolean leaves where faces lie on each other is not a region; a removed or added one is
+  counted in `ignored`. A mesh region's `part()` has a face for each set of faces of the two parts
+  that `match_faces` puts together within 0.01, so a face of each part on one surface is one face,
+  and `sources()` gives each face with those faces of each part. If face matching fails, each source
+  face keeps its own group and `face_matching_fallback` gives the reason.
 - `DiffMethod::Auto`, the default, takes the exact Booleans where they pass and otherwise the mesh
   Booleans, with the reason in `fallback`. The chord defaults to a thousandth of the larger part's
   box diagonal, from 0.001 to 0.25.

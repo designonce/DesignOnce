@@ -150,6 +150,10 @@ class StarterTest(unittest.TestCase):
                     module.before_file = None
                     module.after_file = "edited.step"
                     result = module.analyse(model)
+                    difference = result["evidence"]["diffs"][0]
+                    self.assertEqual(set(difference["totals"]), {"common", "removed", "added", "net"})
+                    self.assertEqual(difference["ignored"], 0)
+                    self.assertEqual(difference["deviation"], None)
                     self.assertEqual(result["page"]["downloads"], downloads)
                     self.assertEqual(model["not_checked"], ["matched"])
                     self.assertEqual(len(model["carried"]), 1)

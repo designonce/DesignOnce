@@ -12,10 +12,14 @@ import {
   createViewer,
   hasPresentationView,
 } from './cinema.js';
-import { createDiff, hasDiff } from './diff.js';
 import { UnavailableSiteAsset as FeedUnavailableSiteAsset, openFeed } from './golf-feed.js';
 import { createRenderCapture, dataUrl, headless, page, readiness } from './render-capture.js';
-import { runtimeAcknowledgement, shareSelection } from './selection.js';
+import {
+  boundedRendererReason,
+  rendererFailureMessage,
+  runtimeAcknowledgement,
+  shareSelection,
+} from './selection.js';
 import { createVersionList } from './version-list.js';
 
 const viewport = document.querySelector('#viewport');
@@ -24,6 +28,8 @@ try {
   viewer = createViewer(viewport, { kernel: 'worker', selectOnClick: true });
 } catch (error) {
   document.querySelector('#model-status').textContent = `3D view unavailable: ${error.message}`;
+  viewport.dataset.renderer = 'failed';
+  viewport.dataset.rendererError = error.message;
 }
 const connection = document.querySelector('#connection');
 const status = document.querySelector('#model-status');
@@ -32,9 +38,6 @@ const activeCard = document.querySelector('#active-card');
 const expanded = new Map(),
   historyExpanded = new Map();
 const seenActivities = new Set();
-const diffControls = document.querySelector('#diff-controls');
-const diffLegend = document.querySelector('#diff-legend');
-let diffView;
 let versionList;
 let systemPlayback;
 let systemPlaybackName;
@@ -49,6 +52,7 @@ let projectMode = false;
 let findProjectModel;
 let deferredProjectFocus;
 let setProjectHidden;
+let suspendProjectRevision;
 let projectPresentation;
 let projectLinkStatus = '';
 let stopProject;
@@ -91,7 +95,47 @@ function newPresenter() {
   const epoch = presenterEpoch;
   const options = Object.create(presenterOptions);
   options.isCurrent = () => epoch === presenterEpoch && presenterOptions.isCurrent();
-  return createPresenter(viewer, options);
+  let saved;
+  options.model = async (number) => {
+    const data = await presenterOptions.model(number);
+    const bytes =
+      typeof Blob !== 'undefined' && data instanceof Blob
+        ? new Uint8Array(await data.arrayBuffer())
+        : data;
+    if (bytes instanceof Uint8Array && globalThis.crypto?.subtle) {
+      const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+      saved = {
+        version: number,
+        generation: feed.state.generation,
+        identity: {
+          artifact: `models/${number}.golf-transfer`,
+          fingerprint: [...hash].map((byte) => byte.toString(16).padStart(2, '0')).join(''),
+        },
+      };
+    }
+    return bytes;
+  };
+  const current = createPresenter(viewer, options);
+  current.identifyTree = (name) =>
+    current.model?.name === name &&
+    current.version === saved?.version &&
+    saved.generation === feed.state.generation
+      ? saved.identity
+      : null;
+  current.currentTree = (target, source) => {
+    const identity = current.identifyTree(target.model);
+    if (!identity || JSON.stringify(source) !== JSON.stringify(identity)) return false;
+    const contains = (rows) =>
+      rows.some(
+        (row) =>
+          (row.target.model === target.model &&
+            row.target.path === target.path &&
+            row.target.group === target.group) ||
+          contains(row.children ?? []),
+      );
+    return contains(viewer.tree?.rows ?? []);
+  };
+  return current;
 }
 let presenter = newPresenter();
 /** The last `render` request applied (`applyRender`), cleared with the other styles. */
@@ -144,6 +188,107 @@ function showError(error) {
   connection.textContent = error.message;
   connection.classList.add('error');
 }
+let acknowledgeFullRenderer;
+let fullRendererFailed = false;
+let fullLoadFailure = false;
+let fullAwaitingDraw = false;
+let fullPresentationReady = false;
+let fullKernelLost = false;
+let fullContextLost = false;
+let fullPending;
+let fullDelivered;
+let fullInFlight;
+let fullSending = false;
+let fullRetry;
+let fullLocalOutput;
+async function deliverFullRenderer() {
+  if (closed || fullSending || !fullPending) return;
+  fullSending = true;
+  const payload = fullPending;
+  fullInFlight = payload;
+  try {
+    const response = await fetch(feed.url(feed.host === 'site' ? 'api/runtime' : 'event'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: payload,
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    fullDelivered = payload;
+    if (fullPending === payload) fullPending = null;
+  } catch (error) {
+    console.warn('Could not report renderer stage', error);
+  } finally {
+    fullSending = false;
+    fullInFlight = null;
+    if (!closed && fullPending)
+      fullRetry = setTimeout(
+        () => {
+          fullRetry = null;
+          void deliverFullRenderer();
+        },
+        fullPending === payload ? 1000 : 0,
+      );
+  }
+}
+function reportFullRenderer(error) {
+  if (closed || projectMode || !feed?.state?.generation) return;
+  const reason = error && boundedRendererReason(error);
+  fullRendererFailed = Boolean(reason);
+  const renderer = { status: reason ? 'failed' : 'ready', error: reason || null };
+  const payload = {
+    action: 'project_display',
+    generation: feed.state.generation,
+    page: 'live',
+    catalog_id: feed.state.catalog_id ?? null,
+    models: {},
+    renderer,
+  };
+  if (feed.host === 'artifact') {
+    acknowledgeFullRenderer ??= runtimeAcknowledgement(feed);
+    acknowledgeFullRenderer(version, payload.catalog_id, {}, 0, renderer);
+  } else if (
+    feed.host === 'site' &&
+    (feed.siteSaved ||
+      feed.status?.kind === 'not-live' ||
+      (feed.state.catalog && !feed.cursor && feed.status?.kind !== 'live'))
+  ) {
+    clearTimeout(fullRetry);
+    fullPending = null;
+    fullLocalOutput ??= (() => {
+      const wrapper = document.createElement('aside');
+      const text = document.createElement('pre');
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = 'Copy renderer status';
+      button.onclick = () => navigator.clipboard.writeText(text.textContent);
+      wrapper.append(text, button);
+      viewport.after(wrapper);
+      return { wrapper, text };
+    })();
+    fullLocalOutput.text.textContent = JSON.stringify(
+      {
+        golf_runtime: {
+          generation: payload.generation,
+          catalog_id: payload.catalog_id,
+          models: payload.models,
+          renderer,
+          ...(renderer.status === 'failed'
+            ? { renderer_message: rendererFailureMessage(renderer.error) }
+            : {}),
+        },
+      },
+      null,
+      2,
+    );
+  } else if (feed.host === 'local' || feed.host === 'site') {
+    fullLocalOutput?.wrapper.remove();
+    fullLocalOutput = null;
+    const next = JSON.stringify(payload);
+    // An older status may still be in flight even when this equals the last delivered one.
+    fullPending = next === fullDelivered && (!fullSending || fullInFlight === next) ? null : next;
+    if (fullPending && !fullSending && !fullRetry) void deliverFullRenderer();
+  }
+}
 async function event(value) {
   if (isHosted) return;
   const response = await fetch('./event', {
@@ -164,9 +309,7 @@ function clearRender() {
   rendered = undefined;
 }
 function reset() {
-  diffView?.dispose();
-  diffView = undefined;
-  if (diffControls) diffControls.hidden = true;
+  suspendProjectRevision?.('presentation', false);
   renderedFrame = undefined;
   const caption = document.querySelector('#view-caption');
   if (caption) caption.hidden = true;
@@ -179,12 +322,12 @@ async function load(number, presentation, ticket, options) {
   if (number !== version && number != null && !status.dataset.loadError)
     status.textContent = `Loading version ${number}…`;
   presentingTicket = ticket;
+  fullAwaitingDraw = true;
+  fullPresentationReady = false;
   const activePresenter = presenter;
   const before = activePresenter.version;
   // Leave the old view up while the next model loads.
   if (number === before) {
-    diffView?.dispose();
-    diffView = undefined;
     clearRender();
   }
   try {
@@ -193,6 +336,9 @@ async function load(number, presentation, ticket, options) {
     if (ticket === generation && !closed) {
       status.textContent = error.message;
       status.dataset.loadError = 'true';
+      fullLoadFailure = true;
+      fullAwaitingDraw = false;
+      reportFullRenderer(error);
     }
     throw error;
   } finally {
@@ -205,7 +351,9 @@ async function load(number, presentation, ticket, options) {
     }
   }
   if (ticket === generation && !closed && model) {
-    delete status.dataset.loadError;
+    // A successful transfer is not proof of a successful frame.
+    fullPresentationReady = true;
+    viewer?.redraw?.();
     const count = model.children.filter((item) => typeof item.faces === 'function').length;
     status.textContent = `Version ${version} · ${count} part${count === 1 ? '' : 's'}`;
   }
@@ -223,9 +371,6 @@ async function present(number, presentation = {}, activity, ticket, questionView
     title: questionView ? 'Question' : 'Agent note',
   });
   if (ticket !== generation || closed) return;
-  if (diffView) diffView.dispose();
-  diffView = undefined;
-  if (diffControls) diffControls.hidden = true;
   const runView =
     activity?.tool === 'run' &&
     !presentation.faces?.length &&
@@ -234,10 +379,7 @@ async function present(number, presentation = {}, activity, ticket, questionView
     presentation.compare_version == null;
   if (activity?.tool !== 'render' && (!hasPresentationView(presentation) || runView) && model) {
     rendered = applyModelDisplay(viewer, model);
-    if (hasDiff(model)) {
-      diffView = createDiff({ viewer, presenter, controls: diffControls, legend: diffLegend });
-      diffControls.hidden = false;
-    } else if (!rendered) viewer.camera.fit(model);
+    if (!rendered) viewer.camera.fit(model);
   }
   versionList?.render(feed, version);
   // Reserve room for the orientation cube on narrow inspection views after fitting the part.
@@ -356,6 +498,7 @@ function enqueue(
     presenter.dispose();
     if (!drawn) {
       projectPresentation = undefined;
+      suspendProjectRevision?.('presentation', false);
       activeGeometry = undefined;
       syncGeometryButtons();
       const caption = document.querySelector('#view-caption');
@@ -371,6 +514,7 @@ function enqueue(
     projectLinkStatus = '';
     status.textContent = '';
     projectPresentation = presentation;
+    suspendProjectRevision?.('presentation', true);
     presenter = createPresenter(viewer, presenterOptions, drawn);
     const active = presenter;
     pending = pending
@@ -392,7 +536,10 @@ function enqueue(
         await event({ action: 'ack', key, status: 'applied' });
       })
       .catch((error) => {
-        if (ticket === generation && !closed) status.textContent = error.message;
+        if (ticket === generation && !closed) {
+          status.textContent = error.message;
+          suspendProjectRevision?.('presentation', false);
+        }
       });
     return;
   }
@@ -642,6 +789,7 @@ function syncGeometryButtons() {
 function toggleGeometry(key, number, presentation, questionView) {
   if (activeGeometry === key) {
     projectPresentation = undefined;
+    suspendProjectRevision?.('presentation', false);
     projectLinkStatus = '';
     cancelHostedPresentation();
     activeGeometry = undefined;
@@ -1441,11 +1589,9 @@ async function renderSimulation() {
         cadHidden = {
           model,
           hidden: model?.hidden,
-          diff: diffControls.hidden,
           caption: document.querySelector('#view-caption').hidden,
         };
         if (model) model.hidden = true;
-        diffControls.hidden = true;
         document.querySelector('#view-caption').hidden = true;
       },
       onHide() {
@@ -1453,7 +1599,6 @@ async function renderSimulation() {
         setProjectHidden?.(false);
         if (cadHidden?.model && cadHidden.model === model) model.hidden = cadHidden.hidden;
         if (cadHidden) {
-          diffControls.hidden = cadHidden.diff;
           document.querySelector('#view-caption').hidden = cadHidden.caption;
         }
         cadHidden = undefined;
@@ -1657,6 +1802,7 @@ function resetArtifactGeneration() {
   generation++;
   deferredProjectFocus = undefined;
   projectPresentation = undefined;
+  suspendProjectRevision?.('presentation', false);
   projectLinkStatus = '';
   versionList?.reset();
   retryRegistered = undefined;
@@ -1732,10 +1878,14 @@ window.addEventListener('pagehide', () => {
   cancelHostedPresentation();
   renderCapture.close();
   void systemPlayback?.dispose();
+  suspendProjectRevision?.('presentation', false);
   stopProject?.();
   sharedSelection?.dispose();
   feed?.close();
   closed = true;
+  clearTimeout(fullRetry);
+  fullLocalOutput?.wrapper.remove();
+  acknowledgeFullRenderer?.dispose?.();
   generation++;
   viewer?.dispose();
 });
@@ -1752,6 +1902,10 @@ async function displayProject() {
   if (closed) return;
   stopProject = openProjectViewer(viewport, feed, {
     viewer,
+    suspension(setSuspended) {
+      suspendProjectRevision = setSuspended;
+      setSuspended('presentation', Boolean(projectPresentation));
+    },
     visibility(setHidden) {
       setProjectHidden = setHidden;
       setHidden(simulationVisible);
@@ -1780,6 +1934,7 @@ async function displayProject() {
         cancelHostedPresentation();
         presenter.dispose();
         projectPresentation = undefined;
+        suspendProjectRevision?.('presentation', false);
         activeGeometry = undefined;
         syncGeometryButtons();
         const caption = document.querySelector('#view-caption');
@@ -1803,7 +1958,40 @@ async function displayProject() {
 // Readiness and capture stay on the page; only records and model bytes come from the feed.
 async function loop() {
   if (!isHosted) await event(readiness());
-  feed = await openFeed();
+  try {
+    feed = await openFeed();
+  } catch (error) {
+    status.textContent = `Stage feed failed: ${error.message}. Run golf setup diagnose and retry.`;
+    throw error;
+  }
+  if (viewport.dataset.rendererError) reportFullRenderer(viewport.dataset.rendererError);
+  viewer?.on('error', (event) => {
+    if (String(event.message ?? '').includes('kernel stopped')) fullKernelLost = true;
+    reportFullRenderer(event.error ?? event.message ?? 'Renderer error');
+  });
+  viewer?.on('kernelchange', (event) => {
+    if (event.recovered) {
+      fullKernelLost = false;
+      viewer.redraw();
+    }
+  });
+  viewer?.on('contextchange', (event) => {
+    fullContextLost = event.lost;
+    if (event.lost) reportFullRenderer('WebGL context lost');
+  });
+  viewer?.on('draw', (event) => {
+    if (projectMode) return;
+    if (event.error) {
+      reportFullRenderer(event.error);
+    } else if (!fullKernelLost && !fullContextLost && fullAwaitingDraw && fullPresentationReady) {
+      fullAwaitingDraw = false;
+      fullLoadFailure = false;
+      delete status.dataset.loadError;
+      reportFullRenderer(null);
+    } else if (!fullKernelLost && !fullContextLost && !fullAwaitingDraw && !fullLoadFailure) {
+      reportFullRenderer(null);
+    }
+  });
   if (
     feed.state.catalog ||
     document.documentElement.hasAttribute('data-golf-project') ||
@@ -1813,6 +2001,7 @@ async function loop() {
     await displayProject();
   }
   if (viewer && !projectMode) {
+    if (!fullRendererFailed) viewer.redraw();
     const controls = document.querySelector('#selection-controls');
     controls.hidden = false;
     sharedSelection = shareSelection({

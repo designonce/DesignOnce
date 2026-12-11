@@ -14,6 +14,12 @@ test('options are checked by name and type', () => {
   assert.equal(checkOptions({ ruler: true }, defaultOptions, false).ruler, true);
   assert.throws(() => checkOptions({ rulr: true }, defaultOptions, false), invalid('rulr'));
   assert.throws(() => checkOptions({ ruler: 'yes' }, defaultOptions, false), invalid('ruler'));
+  assert.equal(defaultOptions.assemblyTree, true);
+  assert.equal(checkOptions({ assemblyTree: false }, defaultOptions, false).assemblyTree, false);
+  assert.throws(
+    () => checkOptions({ partsList: true }, defaultOptions, true),
+    invalid('partsList'),
+  );
   assert.equal(defaultOptions.grid, false);
   assert.equal(checkOptions({ grid: true }, defaultOptions, false).grid, true);
   assert.throws(() => checkOptions({ grid: 'on' }, defaultOptions, false), invalid('grid'));

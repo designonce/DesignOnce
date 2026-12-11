@@ -2,48 +2,51 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 import { loadViewer } from './viewer.js';
-import { createDiff } from './diff.js';
 import { renderFindings } from './findings.js';
 
 export let review;
 const message = document.querySelector('#message');
-const { viewer, model, slot, presenter } = await loadViewer({
+const { viewer, model, bundle, slot, presenter } = await loadViewer({
   stage: document.querySelector('#stage'),
   message,
-  fallback: document.querySelector('#fallback'),
   theme: matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light',
 });
 
 if (model) {
-  // Replace these names with the part names in your saved model. Diff region names use delta/added[0].
-  const before = 'bodyA';
-  const after = 'bodyB';
-  const controls = document.querySelector('#modes');
+  // An offline bundle supplies explicit object names and measured pair totals. No catalog is used.
   try {
-    const diff = createDiff({ viewer, model, controls,
-      legend: document.querySelector('#legend'), before, after });
-    let cards;
-    controls.addEventListener('click', (event) => {
-      if (event.target.closest('[data-mode]')) {
-        presenter.reset();
-        cards?.clear();
-      }
-    }, { capture: true });
-    cards = renderFindings({
+    const revision = bundle?.revisions;
+    const object = (name) => {
+      const found = model.findAll(name);
+      if (found.length !== 1) throw new Error(`Expected one object named ${name}`);
+      return found[0];
+    };
+    const stops = revision?.stops.map((stop) => {
+      const source = object(stop.object);
+      return { key: stop.key, label: stop.label, objects: [source],
+        base: { model: model.name, path: source.path } };
+    });
+    const pairs = revision?.pairs.map((pair) => ({
+      common: pair.common.map(object), removed: pair.removed.map(object), added: pair.added.map(object),
+      method: pair.method, fallback: pair.fallback, deviation: pair.deviation,
+      ignored: pair.ignored, totals: pair.totals,
+    }));
+    const slider = stops && pairs ? viewer.revisions({ stops, pairs }) : null;
+    const after = revision?.stops.at(-1)?.object;
+    const cards = renderFindings({
       list: document.querySelector('#findings'), presenter, model, version: slot, message,
       findings: [
         { title: 'Inspect the added material', text: 'Replace with measured evidence and a question.',
-          presentation: { parts: [diff.groups.added[0]?.name ?? after], view: 'iso' } },
+          presentation: { parts: [revision?.pairs[0]?.added[0] ?? after].filter(Boolean), view: 'iso' } },
         { title: 'Inspect the changed face', text: 'Replace this example with a measured finding.',
-          presentation: { parts: [after], faces: [model.find(after).faceIds[0]], view: 'top' } },
+          presentation: { parts: after ? [after] : [], faces: after ? [object(after).faceIds[0]] : [], view: 'top' } },
       ],
-      onSelect: () => diff.show('changes'),
+      onSelect: () => slider?.setPosition(0.5, { commit: true }),
     });
-    review = { viewer, model, diff, presenter, cards };
+    review = { viewer, model, slider, presenter, cards };
     if (new URL(location.href).searchParams.has('inspect')) window.review = review;
   } catch (error) {
     message.textContent = `Page setup failed: ${error.message}`;
     message.hidden = false;
-    document.querySelector('#fallback').hidden = false;
   }
 }

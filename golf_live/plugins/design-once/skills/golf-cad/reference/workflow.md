@@ -70,14 +70,13 @@ both inputs in a finding.
 
 ## Show the inside with a section view
 
-Run `golf features base --model build/stand` to find a hole or thin wall. Copy its ID into the
-render command. For example, if the result contains `Hole(1v3)`, use
-`golf render --model build/stand --show-feature 'base:Hole(1v3)'`. Golf sets the plane and
-highlight.
+Run `golf features base --model build/stand` to find a hole or thin wall. Copy its ID into a stage
+presentation's `show_features`, for example `[{"part":"base","id":"Hole(1v3)"}]`. Golf sets the
+section plane, view and highlight.
 
-For an explicit plane, use `golf render --model build/stand --section 0,0,1,2`. This keeps geometry
-where the plane normal dotted with the point is at least 2. Add `--section-ghost` to show clipped
-geometry faintly. A section changes the drawing. To change the part, edit its builder or modifier.
+For an explicit plane, set the stage presentation's `section` to `[0,0,1,2]`. This keeps geometry
+where the plane normal dotted with the point is at least 2. Set `section_ghost` to show clipped
+geometry faintly. A section changes the view. To change the part, edit its builder or modifier.
 
 ## Deliver an export
 

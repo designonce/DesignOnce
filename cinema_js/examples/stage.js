@@ -6,8 +6,15 @@ import { openFeed } from './golf-feed.js';
 import { createRenderCapture, readiness } from './render-capture.js';
 import { runtimeAcknowledgement, shareSelection } from './selection.js';
 
-const feed = await openFeed();
 const stage = document.querySelector('#stage');
+let feed;
+try {
+  feed = await openFeed();
+} catch (error) {
+  stage.textContent = `Stage feed failed: ${error.message}. Run golf setup diagnose and retry.`;
+  stage.dataset.renderer = 'failed';
+  throw error;
+}
 
 if (feed.host === 'local') {
   const link = document.createElement('a');

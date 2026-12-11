@@ -75,6 +75,7 @@ export type Offset = { position: [number, number, number]; rotation: [number, nu
 
 /** How an instance's edges are drawn. */
 export type EdgeStyle = {
+  opacity?: number;
   strokeWidth?: number;
   color?: string;
   visible?: boolean;
@@ -125,6 +126,7 @@ type EdgeHighlight = {
   ids: Set<string>;
   color: string;
   width: number;
+  opacity: number;
   layer: EdgeLayer;
   mesh: EdgeMesh | Mesh<BufferGeometry, MeshBasicMaterial>;
   shape?: 'line' | 'tube';
@@ -301,6 +303,7 @@ export class Scene {
 
   /** Called when the WebGL context is lost (`true`) and when it is back (`false`). */
   onContext: (lost: boolean) => void = () => {};
+  onDraw: (error: unknown | null) => void = () => {};
 
   /** Keep unstyled edges visible against a dark model and a dark background. */
   setTheme(theme: 'light' | 'dark'): void {
@@ -331,13 +334,16 @@ export class Scene {
     }
     this.frame = requestAnimationFrame((now) => {
       this.frame = 0;
-      const time = this.animationTime(now);
-      for (const step of this.animations) {
-        if (!step(time)) {
-          this.animations.delete(step);
+      try {
+        const time = this.animationTime(now);
+        for (const step of this.animations) {
+          if (!step(time)) this.animations.delete(step);
         }
+        this.draw();
+        this.onDraw(null);
+      } catch (error) {
+        this.onDraw(error);
       }
-      this.draw();
       if (this.animations.size > 0) {
         this.redraw();
       }
@@ -658,6 +664,7 @@ export class Scene {
           width: h.width,
           shape: h.shape,
           radius: h.radius,
+          opacity: h.opacity,
         }));
         this.setEdgeHighlight(changes.model, changes.body, i, groups);
       }
@@ -703,6 +710,7 @@ export class Scene {
         hiddenEdges: body.edges.mesh(true),
         edgeStyle: {
           strokeWidth: 1,
+          opacity: 1,
           color: this.defaultEdgeColor,
           visible: true,
           showThrough: false,
@@ -838,6 +846,7 @@ export class Scene {
         width: group.width,
         shape: group.shape,
         radius: group.radius,
+        opacity: group.opacity ?? 1,
         layer,
         mesh,
       });
@@ -1037,6 +1046,7 @@ export class Scene {
       width: h.width,
       shape: h.shape,
       radius: h.radius,
+      ...(h.opacity !== 1 ? { opacity: h.opacity } : {}),
     }));
     if (JSON.stringify(drawn) !== JSON.stringify(groups))
       this.setEdgeHighlight(body.model, body.name, i, groups);
@@ -1262,6 +1272,16 @@ export class Scene {
    * Draws the scene into `target` with `camera`, `width` × `height` device pixels, with outlines
    * where instances have them; gives the target that holds the picture.
    */
+  /** Display layers marked non-capture are removed while a picture is drawn. */
+  private captureLayerMode: (on: boolean) => void = () => {};
+  setCaptureLayerMode(change: (on: boolean) => void): void {
+    this.captureLayerMode = change;
+  }
+  beginCapture(): () => void {
+    this.captureLayerMode(true);
+    return () => this.captureLayerMode(false);
+  }
+
   drawInto(
     target: WebGLRenderTarget,
     camera: OrthographicCamera | PerspectiveCamera,
@@ -1312,12 +1332,13 @@ export class Scene {
       for (const v of body.variants) surfaces.add(v.object);
       // A slice-only section hides the body: no line round it.
       if (body.instances.length === 0 || this.sections.hides(body.model)) continue;
-      add(body.baseRender.outline, body.object);
-      if (body.baseRender.outline && body.baseRender.outlineDepth === 'front')
-        front.add(body.object);
+      const base = body.baseRender;
+      add(base.outline, body.object);
+      if (base.outline && base.outlineDepth === 'front') front.add(body.object);
       for (const v of body.variants) {
-        add(v.render.outline, v.object);
-        if (v.render.outline && v.render.outlineDepth === 'front') front.add(v.object);
+        const r = v.render;
+        add(r.outline, v.object);
+        if (r.outline && r.outlineDepth === 'front') front.add(v.object);
       }
     }
     const keep = new Set<Object3D>(this.depthClear ? [this.depthClear] : []);
@@ -1584,6 +1605,7 @@ export class Scene {
     this.renderer.dispose();
     // A browser keeps a few WebGL contexts and drops the oldest when one more is made: release this.
     this.onContext = () => {};
+    this.onDraw = () => {};
     this.renderer.forceContextLoss();
   }
 
@@ -1642,23 +1664,25 @@ export class Scene {
   private updateEdges(body: Body): void {
     for (const instance of body.instances) {
       const style = instance.edgeStyle;
-      instance.edges.visible = style.visible;
+      const alpha = Math.max(0, Math.min(1, style.opacity));
+      instance.edges.visible = style.visible && alpha > 0;
       for (const h of instance.highlights) {
-        h.mesh.visible = style.visible && !this.sections.hides(body.model);
+        h.mesh.visible = style.visible && alpha * h.opacity > 0 && !this.sections.hides(body.model);
       }
       // `wireframe` draws every edge; `showThrough` adds the hidden ones, fainter.
       instance.hiddenEdges.visible =
         style.visible &&
+        alpha > 0 &&
         (style.showThrough || this.hiddenEdges || instance.surface === 'wireframe');
-      if (instance.surface === 'wireframe') {
-        instance.hiddenEdges.material.uniforms.opacity.value = 1;
-      }
+      instance.edges.material.uniforms.opacity.value = alpha;
+      instance.hiddenEdges.material.uniforms.opacity.value =
+        alpha * (instance.surface === 'wireframe' ? 1 : 0.3);
       // An instance drawn over the rest, or through it, draws its edges so too.
       const depth = instance.render.depthMode;
-      const lines: Array<[EdgeMesh, number]> = [
+      const lines: Array<[EdgeMesh | Mesh<BufferGeometry, MeshBasicMaterial>, number]> = [
         [instance.edges, 1],
         [instance.hiddenEdges, 2],
-        ...instance.highlights.map((h): [EdgeMesh, number] => [h.mesh as EdgeMesh, 3]),
+        ...instance.highlights.map((h): [EdgeHighlight['mesh'], number] => [h.mesh, 3]),
       ];
       for (const draw of instance.contourDraws) {
         const visible =
@@ -1691,7 +1715,16 @@ export class Scene {
         const hidden = mesh === instance.hiddenEdges;
         mesh.renderOrder = depth === 'normal' ? order : renderOrder(instance.render) + order / 10;
         const tube = mesh.material instanceof MeshBasicMaterial;
-        mesh.material.transparent = hidden || depth !== 'normal' || (tube && style.showThrough);
+        const highlight = instance.highlights.find((h) => h.mesh === mesh);
+        const opacity = alpha * (highlight?.opacity ?? 1);
+        if (highlight) {
+          if (mesh.material instanceof MeshBasicMaterial) mesh.material.opacity = opacity;
+          else mesh.material.uniforms.opacity.value = opacity;
+          mesh.visible = style.visible && opacity > 0 && !this.sections.hides(body.model);
+        }
+        mesh.material.transparent =
+          hidden || opacity < 1 || depth !== 'normal' || (tube && style.showThrough);
+        mesh.material.depthWrite = !hidden && opacity === 1;
         // Only line edges have a faint hidden pass. Tubes draw once, through other parts when asked.
         mesh.material.depthTest = tube
           ? depth !== 'xray' && !style.showThrough

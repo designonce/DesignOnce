@@ -59,6 +59,7 @@ export async function capture(scene: Scene, options: CaptureOptions = {}): Promi
   const saved = background.clone();
   const clearColor = renderer.getClearColor(new ThreeColor());
   const clearAlpha = renderer.getClearAlpha();
+  const restoreLayers = scene.beginCapture();
   try {
     background.set(options.background ?? scene.background);
     if (options.alpha) {
@@ -75,6 +76,7 @@ export async function capture(scene: Scene, options: CaptureOptions = {}): Promi
     renderer.readRenderTargetPixels(drawn.picture, 0, 0, w, h, pixels);
     drawn.dispose();
   } finally {
+    restoreLayers();
     renderer.setRenderTarget(null);
     scene.sections.handles?.setVisible(true);
     scene.three.background = background;

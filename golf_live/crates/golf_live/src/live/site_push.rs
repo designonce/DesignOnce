@@ -282,6 +282,26 @@ impl Live {
 
 impl SitePush {
     pub(crate) fn get_selection(&self) -> io::Result<Option<(Value, u64)>> {
+        let Some(response) = self.get_protected("selection")? else {
+            return Ok(None);
+        };
+        let at = response["at"]
+            .as_u64()
+            .ok_or_else(|| invalid("Site selection has no at"))?;
+        let value = response["golf_selection"].clone();
+        if !value.is_null() && !super::valid_selection(&value) {
+            return Err(invalid("Site selection is not a valid format 4 record"));
+        }
+        Ok(Some((value, at)))
+    }
+
+    pub(crate) fn get_runtime(&self) -> io::Result<Option<Value>> {
+        Ok(self
+            .get_protected("runtime")?
+            .map(|value| value["renderer_stage"].clone()))
+    }
+
+    fn get_protected(&self, endpoint: &str) -> io::Result<Option<Value>> {
         let creds = calls::lock(&self.creds).clone();
         let Some(creds) = creds else {
             return Ok(None);
@@ -289,7 +309,7 @@ impl SitePush {
         let Some(base_url) = creds.url.as_deref() else {
             return Ok(None);
         };
-        let url = format!("{base_url}/api/selection");
+        let url = format!("{base_url}/api/{endpoint}");
         let mut config = format!(
             "url = \"{url}\"\nheader = \"X-Golf-Write-Key: {}\"\n",
             creds.write_key
@@ -358,20 +378,18 @@ impl SitePush {
             .trim()
             .parse::<u16>()
             .map_err(|_| invalid("Site selection response has no HTTP status"))?;
+        if code == 409 {
+            return Err(invalid(
+                "golf selection requires format 4; reload the page to replace an older selection",
+            ));
+        }
         if code != 200 || !content_type.contains("json") {
             return Err(io::Error::other(format!(
                 "Site selection returned HTTP {code}"
             )));
         }
         let response: Value = serde_json::from_str(lines.next().unwrap_or_default())?;
-        let at = response["at"]
-            .as_u64()
-            .ok_or_else(|| invalid("Site selection has no at"))?;
-        let value = response["golf_selection"].clone();
-        if !value.is_null() && (value["format"] != 2 || value["at"].as_u64().is_none()) {
-            return Err(invalid("Site selection is not format 2"));
-        }
-        Ok(Some((value, at)))
+        Ok(Some(response))
     }
 
     pub(crate) fn snapshot(&self) -> Option<Value> {
@@ -1035,8 +1053,7 @@ mod tests {
             }
             assert_eq!(headers["x-golf-write-key"], "test-key");
             assert_eq!(headers["oai-sites-authorization"], "Bearer test-token");
-            let body =
-                r#"{"golf_selection":{"format":2,"generation":"current","at":123},"at":123}"#;
+            let body = r#"{"golf_selection":{"format":4,"generation":"current","version":null,"at":123,"groups":[],"tree":{"selected":null,"hidden":[]},"revisions":null,"omitted":0,"unsupported":0},"at":123}"#;
             write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).expect("reply");
         });
         let site = SitePush::default();
@@ -1056,7 +1073,10 @@ mod tests {
         *calls::lock(&site.creds) = Some(Arc::new(creds));
         assert_eq!(
             site.get_selection().expect("read Site selection"),
-            Some((json!({"format":2,"generation":"current","at":123}), 123))
+            Some((
+                json!({"format":4,"generation":"current","version":null,"at":123,"groups":[],"tree":{"selected":null,"hidden":[]},"revisions":null,"omitted":0,"unsupported":0}),
+                123
+            ))
         );
         worker.join().expect("Site reply");
     }

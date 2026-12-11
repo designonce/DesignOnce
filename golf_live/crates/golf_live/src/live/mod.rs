@@ -190,6 +190,207 @@ impl Presentation {
 const MAX_SECTION_PLANES: usize = 3;
 /// Maximum size of one live selection record, in bytes.
 const MAX_SELECTION_BYTES: usize = 1_048_576;
+/// Maximum total selected targets, hidden targets, revision states, faces and references.
+const MAX_SELECTION_ENTRIES: usize = 4096;
+
+fn valid_tree_target(target: &Value) -> bool {
+    let Some(fields) = target.as_object() else {
+        return false;
+    };
+    if fields.keys().any(|key| {
+        ![
+            "artifact",
+            "report",
+            "overlay",
+            "fingerprint",
+            "model",
+            "occurrence",
+            "part",
+            "instance",
+        ]
+        .contains(&key.as_str())
+    }) {
+        return false;
+    }
+    let text = |key| {
+        fields
+            .get(key)
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty())
+    };
+    let artifact = text("artifact");
+    let overlay = text("report") && text("overlay");
+    text("fingerprint")
+        && text("model")
+        && (artifact != overlay)
+        && (!artifact || (!fields.contains_key("report") && !fields.contains_key("overlay")))
+        && (!overlay || !fields.contains_key("artifact"))
+        && ["occurrence", "part", "instance"]
+            .iter()
+            .all(|key| !fields.contains_key(*key) || text(key))
+}
+
+fn valid_reference(reference: &Value) -> bool {
+    let kind = reference["kind"].as_str().unwrap_or_default();
+    let vector = |key| {
+        reference[key].as_array().is_some_and(|items| {
+            items.len() == 3
+                && items
+                    .iter()
+                    .all(|item| item.as_f64().is_some_and(f64::is_finite))
+        })
+    };
+    let named = reference["name"].as_str().is_some_and(|s| !s.is_empty());
+    let attached = reference.get("on").is_none_or(|on| {
+        ["part", "id", "instance"]
+            .iter()
+            .all(|key| on[*key].as_str().is_some_and(|s| !s.is_empty()))
+    });
+    named
+        && attached
+        && match kind {
+            "point" => vector("at"),
+            "line" => ["from", "to"]
+                .iter()
+                .all(|key| reference[*key].as_str().is_some_and(|s| !s.is_empty())),
+            "axis" => vector("anchor") && vector("direction"),
+            "plane" => vector("origin") && vector("normal"),
+            _ => false,
+        }
+}
+
+fn valid_selection(selection: &Value) -> bool {
+    const MAX_SAFE: u64 = 9_007_199_254_740_991;
+    let Some(fields) = selection.as_object() else {
+        return false;
+    };
+    if [
+        "format",
+        "generation",
+        "version",
+        "at",
+        "groups",
+        "tree",
+        "revisions",
+        "omitted",
+        "unsupported",
+    ]
+    .iter()
+    .any(|key| !fields.contains_key(*key))
+        || selection["format"] != 4
+        || selection["at"].as_u64().is_none_or(|n| n > MAX_SAFE)
+        || !selection["version"].is_null()
+            && selection["version"].as_u64().is_none_or(|n| n > MAX_SAFE)
+        || selection["omitted"].as_u64().is_none_or(|n| n > MAX_SAFE)
+        || selection["unsupported"]
+            .as_u64()
+            .is_none_or(|n| n > MAX_SAFE)
+        || selection["generation"].as_str().is_none_or(str::is_empty)
+        || !selection["groups"].is_array()
+        || !selection["tree"].is_object()
+        || !selection["tree"]["hidden"].is_array()
+        || !selection["revisions"].is_null() && !selection["revisions"].is_object()
+    {
+        return false;
+    }
+    let tree = &selection["tree"];
+    if tree
+        .as_object()
+        .is_none_or(|fields| fields.len() != 2 || !fields.contains_key("selected"))
+        || !tree["selected"].is_null() && !valid_tree_target(&tree["selected"])
+        || tree["hidden"]
+            .as_array()
+            .is_none_or(|hidden| !hidden.iter().all(valid_tree_target))
+    {
+        return false;
+    }
+    if let Some(revision) = selection["revisions"].as_object()
+        && (revision.len() < 4
+            || revision.len() > 5
+            || revision.keys().any(|key| {
+                !["report", "from", "to", "fraction", "faceSharing"].contains(&key.as_str())
+            })
+            || ["report", "from", "to"].iter().any(|key| {
+                revision
+                    .get(*key)
+                    .and_then(Value::as_str)
+                    .is_none_or(str::is_empty)
+            })
+            || revision
+                .get("fraction")
+                .and_then(Value::as_f64)
+                .is_none_or(|n| !n.is_finite() || !(0.0..=1.0).contains(&n))
+            || revision
+                .get("faceSharing")
+                .is_some_and(|value| value.as_str() != Some("unsupported"))
+            || (revision["from"] == revision["to"]) != (revision["fraction"].as_f64() == Some(0.0))
+            || revision["from"] != revision["to"] && revision["fraction"].as_f64() == Some(1.0))
+    {
+        return false;
+    }
+    let entry_count = usize::from(!tree["selected"].is_null())
+        + usize::from(!selection["revisions"].is_null())
+        + tree["hidden"].as_array().map_or(0, Vec::len)
+        + selection["groups"].as_array().map_or(0, |groups| {
+            groups
+                .iter()
+                .map(|group| {
+                    group["faces"].as_array().map_or(0, |faces| {
+                        faces
+                            .iter()
+                            .map(|face| face["ids"].as_array().map_or(0, Vec::len))
+                            .sum()
+                    }) + group["references"].as_array().map_or(0, Vec::len)
+                })
+                .sum::<usize>()
+        });
+    if entry_count > MAX_SELECTION_ENTRIES {
+        return false;
+    }
+    selection["groups"].as_array().is_some_and(|groups| {
+        groups.len() <= 3 && {
+            let mut colours = std::collections::HashSet::new();
+            groups.iter().all(|group| {
+                let colour = group["colour"].as_str().unwrap_or_default();
+                ["orange", "green", "blue"].contains(&colour)
+                    && colours.insert(colour)
+                    && group["faces"].as_array().is_some_and(|faces| {
+                        faces.iter().all(|face| {
+                            face.as_object().is_some_and(|fields| {
+                                fields.keys().all(|key| {
+                                    ["artifact", "fingerprint", "occurrence", "part", "ids"]
+                                        .contains(&key.as_str())
+                                })
+                            }) && face["part"].as_str().is_some_and(|s| !s.is_empty())
+                                && ["fingerprint", "occurrence"].iter().all(|key| {
+                                    face.get("artifact").is_some() == face.get(*key).is_some()
+                                })
+                                && (face.get("artifact").is_none()
+                                    || ["artifact", "fingerprint", "occurrence"].iter().all(
+                                        |key| face[*key].as_str().is_some_and(|s| !s.is_empty()),
+                                    ))
+                                && face["ids"].as_array().is_some_and(|ids| {
+                                    !ids.is_empty()
+                                        && ids.iter().all(|pick| {
+                                            pick.as_object().is_some_and(|fields| {
+                                                fields.keys().all(|key| {
+                                                    ["id", "instance"].contains(&key.as_str())
+                                                })
+                                            }) && pick["id"].as_str().is_some_and(|s| !s.is_empty())
+                                                && pick.get("instance").is_none_or(|instance| {
+                                                    instance.as_str().is_some_and(|s| !s.is_empty())
+                                                })
+                                        })
+                                })
+                        })
+                    })
+                    && group["references"]
+                        .as_array()
+                        .is_some_and(|references| references.iter().all(valid_reference))
+            })
+        }
+    })
+}
 
 /// Reads a presentation's section as one plane, as older logs have it, or a list of planes.
 fn one_or_more_planes<'de, D: serde::Deserializer<'de>>(
@@ -332,6 +533,9 @@ struct State {
     pages: BTreeMap<String, Seen>,
     acknowledgements: Value,
     displayed_models: Option<BTreeMap<String, String>>,
+    renderer_stage: Option<crate::renderer_stage::RendererStage>,
+    renderer_revision: u64,
+    renderer_delivered: BTreeMap<(String, String), u64>,
     /// The renders waiting for the page's capture, by thread and activity.
     awaited: std::collections::BTreeSet<(usize, usize)>,
     /// The captures that came for them.
@@ -417,7 +621,7 @@ pub(crate) const PAGE_FILES: [&str; 8] = [
     "live.js",
     "live.css",
     "report-style.css",
-    "diff.js",
+    "revisions.js",
     "version-list.js",
     "system-playback.js",
     "selection.js",
@@ -751,6 +955,7 @@ impl Live {
             "stage.js",
             "components/viewer.js",
             "components/selection.js",
+            "components/revisions.js",
         ]
         .iter()
         .all(|name| folder.join(name).is_file())
@@ -1106,6 +1311,7 @@ impl Live {
         json!({"project":self.project.root,"generation":self.generation,"url":endpoint,"viewer_connected":state.connected(),"active_thread":state.active,"threads":state.threads,"posts":state.posts,
             "presentations":state.acknowledgements,
             "last_displayed_models":state.displayed_models,
+            "renderer_stage":state.renderer_stage,
             "agent":state.wake.as_ref().map(wake::Wake::snapshot),
             "events":state.wake.as_ref().map(|w| &w.events),
             "progress_id":calls::lock(&self.log).id(),
@@ -1533,13 +1739,15 @@ impl Live {
                 let selection = value
                     .get("value")
                     .ok_or_else(|| invalid("selection value required"))?;
-                if selection["format"] == 1 {
+                if !selection.is_null() && selection["format"] != 4 {
                     return Err(invalid(
-                        "golf selection format 1 is no longer read; reload the page",
+                        "golf selection requires format 4; reload the page to replace an older selection",
                     ));
                 }
-                if !selection.is_null() && (!selection.is_object() || selection["format"] != 2) {
-                    return Err(invalid("selection must have format 2 or be null"));
+                if !selection.is_null() && !valid_selection(selection) {
+                    return Err(invalid(
+                        "selection requires a valid format 4 record or null",
+                    ));
                 }
                 if !selection.is_null()
                     && selection["generation"].as_str() != Some(self.generation.as_str())
@@ -1775,6 +1983,8 @@ impl Live {
                 }
             }
             Some("project_display") => {
+                let report =
+                    crate::renderer_stage::parse(&value, &self.generation, wake::now_ms())?;
                 let models: BTreeMap<String, String> =
                     serde_json::from_value(value["models"].clone())?;
                 if models
@@ -1786,6 +1996,15 @@ impl Live {
                     ));
                 }
                 state.displayed_models = Some(models);
+                if state.renderer_stage.as_ref().is_none_or(|old| {
+                    old.status != report.status
+                        || old.error != report.error
+                        || old.catalog_id != report.catalog_id
+                        || old.page != report.page
+                }) {
+                    state.renderer_revision = state.renderer_revision.wrapping_add(1);
+                }
+                state.renderer_stage = Some(report);
             }
             Some("ack") => {
                 state.acknowledgements = value;
@@ -2056,6 +2275,160 @@ mod tests {
         fn drop(&mut self) {
             fs::remove_dir_all(&self.folder).expect("remove test project");
         }
+    }
+
+    #[test]
+    fn revision_state_counts_against_shared_selection_entry_limit() {
+        let mut record = json!({"format":4,"generation":"g","version":null,"at":1,
+            "groups":[],"tree":{"selected":null,"hidden":[]},
+            "revisions":{"report":"history","from":"before","to":"after","fraction":0.5},
+            "omitted":0,"unsupported":0});
+        let hidden = (0..MAX_SELECTION_ENTRIES - 1)
+            .map(|i| {
+                json!({
+                    "artifact":"bracket","fingerprint":"abc","model":"bracket",
+                    "occurrence":format!("/{i}"),
+                })
+            })
+            .collect::<Vec<_>>();
+        record["tree"]["hidden"] = json!(hidden);
+        assert!(valid_selection(&record), "revision and 4095 hides fit");
+        record["tree"]["hidden"]
+            .as_array_mut()
+            .expect("hidden targets array")
+            .push(json!({
+                "artifact":"bracket","fingerprint":"abc","model":"bracket","occurrence":"/4095",
+            }));
+        assert!(!valid_selection(&record), "revision counts as one entry");
+    }
+
+    #[test]
+    fn tree_targets_accept_paths_but_refuse_transfer_group_keys() {
+        let mut record = json!({"format":4,"generation":"g","version":null,"at":1,
+            "groups":[],"tree":{"selected":{"artifact":"bracket","fingerprint":"abc",
+                "model":"assembly","occurrence":"/frame/bolt"},"hidden":[]},
+            "revisions":null,"omitted":0,"unsupported":0});
+        assert!(valid_selection(&record));
+        record["tree"]["selected"]["group"] = json!("transfer:frame");
+        assert!(!valid_selection(&record));
+    }
+
+    #[test]
+    fn grouped_selection_counts_faces_not_sets_and_refuses_format_three() {
+        let ids = (0..MAX_SELECTION_ENTRIES)
+            .map(|i| json!({"id": format!("Face({i}v1)")}))
+            .collect::<Vec<_>>();
+        let mut record = json!({"format":4,"generation":"g","version":null,"at":1,
+            "groups":[{"colour":"orange","faces":[{"artifact":"stand",
+                "fingerprint":"a".repeat(64),"occurrence":"/plate","part":"plate",
+                "ids":ids}],"references":[]}],
+            "tree":{"selected":null,"hidden":[]},"revisions":null,"omitted":0,"unsupported":0});
+        assert!(valid_selection(&record), "4096 faces in one set fit");
+        record["format"] = json!(3);
+        assert!(!valid_selection(&record), "older format refused");
+        record["format"] = json!(4);
+        record["groups"][0]["faces"][0]["ids"]
+            .as_array_mut()
+            .expect("face ids")
+            .push(json!({"id":"Face(extra)"}));
+        assert!(
+            !valid_selection(&record),
+            "4097 faces exceed the entry limit"
+        );
+    }
+
+    #[test]
+    fn attached_selection_references_require_a_complete_on_target() {
+        let mut record = json!({"format":4,"generation":"g","version":null,"at":1,
+            "groups":[{"colour":"orange","faces":[],"references":[
+                {"kind":"point","name":"datum","at":[0,0,0],
+                 "on":{"part":"plate","id":"Face(1v1)","instance":"/plate"}}
+            ]}],"tree":{"selected":null,"hidden":[]},"revisions":null,
+            "omitted":0,"unsupported":0});
+        assert!(valid_selection(&record));
+        for key in ["part", "id", "instance"] {
+            record["groups"][0]["references"][0]["on"][key] = json!("");
+            assert!(!valid_selection(&record), "empty {key} must be refused");
+            record["groups"][0]["references"][0]["on"][key] = json!(42);
+            assert!(
+                !valid_selection(&record),
+                "non-string {key} must be refused"
+            );
+            record["groups"][0]["references"][0]["on"][key] = json!(null);
+            assert!(!valid_selection(&record), "missing {key} must be refused");
+            record["groups"][0]["references"][0]["on"][key] = json!(match key {
+                "part" => "plate",
+                "id" => "Face(1v1)",
+                _ => "/plate",
+            });
+        }
+        record["groups"][0]["references"][0]
+            .as_object_mut()
+            .expect("point reference is an object")
+            .remove("on");
+        assert!(valid_selection(&record), "attachment is optional");
+    }
+
+    #[test]
+    fn renderer_health_rejects_old_generations_and_tracks_recovery() {
+        let f = Fixture::new();
+        let report = |status: &str, error: Option<&str>| {
+            json!({
+                "action":"project_display", "generation": f.live.generation,
+                "page":"stage", "catalog_id":null, "models":{},
+                "renderer":{"status":status,"error":error},
+            })
+        };
+        assert!(f.live.snapshot()["renderer_stage"].is_null());
+        let mut old = report("failed", Some("WebGL context lost"));
+        old["generation"] = json!("old");
+        assert!(f.live.browser(old).is_err());
+        assert!(f.live.snapshot()["renderer_stage"].is_null());
+        f.live
+            .browser(report("ready", None))
+            .expect("ready report is valid");
+        let ready = f.live.state().renderer_revision;
+        f.live
+            .browser(report("failed", Some("WebGL context lost")))
+            .expect("first failure report is valid");
+        let failed = f.live.state().renderer_revision;
+        assert_eq!(failed, ready + 1);
+        f.live
+            .browser(report("failed", Some("WebGL context lost")))
+            .expect("repeated failure report is valid");
+        assert_eq!(f.live.state().renderer_revision, failed);
+        f.live
+            .browser(report("ready", None))
+            .expect("recovery report is valid");
+        f.live
+            .browser(report("failed", Some("WebGL context lost")))
+            .expect("failure after recovery is valid");
+        assert_eq!(f.live.state().renderer_revision, failed + 2);
+        assert_eq!(f.live.snapshot()["renderer_stage"]["status"], "failed");
+    }
+
+    #[test]
+    fn repeated_ready_receipt_updates_time_without_advancing_failure_revision() {
+        let f = Fixture::new();
+        let ready = json!({
+            "action":"project_display", "generation":f.live.generation,
+            "page":"stage", "catalog_id":null, "models":{},
+            "renderer":{"status":"ready","error":null},
+        });
+        f.live.browser(ready.clone()).expect("first ready report");
+        let first_at = f.live.snapshot()["renderer_stage"]["at"]
+            .as_u64()
+            .expect("first receipt time");
+        let revision = f.live.state().renderer_revision;
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        f.live.browser(ready).expect("fresh ready report");
+        assert!(
+            f.live.snapshot()["renderer_stage"]["at"]
+                .as_u64()
+                .expect("new receipt time")
+                > first_at
+        );
+        assert_eq!(f.live.state().renderer_revision, revision);
     }
 
     #[test]

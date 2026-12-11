@@ -415,7 +415,42 @@ def _invoke(project, entry, paths, params, file_modules, destination, provenance
             parameter_values[name] = {"python_type": type(value).__qualname__, "repr": repr(value)}
     provenance.update(params=parameter_values, file_modules=sorted(file_modules))
     start = time.perf_counter()
-    value = function(*bound.args, **bound.kwargs)
+    if entry == "golf_live_worker.revisions:compare":
+        from . import revisions
+
+        sources = {name: None for name in paths}
+        candidates = dict(project.models)
+        if project.targets:
+            candidates.update(
+                {
+                    name: str(path)
+                    for name, path in project.targets.outputs.items()
+                    if project.targets.operations[name] == "build"
+                }
+            )
+            snapshots = project.targets.snapshots
+            if snapshots.is_dir():
+                candidates.update({"snapshot:" + path.name: str(path) for path in snapshots.iterdir() if path.is_dir()})
+        registry = project.root / ".golf/outputs/build"
+        if registry.is_dir():
+            configured_paths = {(project.root / path).resolve() for path in candidates.values()}
+            for record in registry.glob("*.json"):
+                path = json.loads(record.read_text())
+                if (project.root / path).resolve() not in configured_paths:
+                    candidates.setdefault(path, path)
+        for name in paths:
+            # Named builds execute from pinned cache paths, not their logical source paths.
+            resolved = (project.root / provenance["input_paths"][name]).resolve()
+            matches = [key for key, candidate in candidates.items() if (project.root / candidate).resolve() == resolved]
+            if len(matches) == 1:
+                sources[name] = matches[0]
+        previous, revisions._input_sources = revisions._input_sources, sources
+        try:
+            value = function(*bound.args, **bound.kwargs)
+        finally:
+            revisions._input_sources = previous
+    else:
+        value = function(*bound.args, **bound.kwargs)
     if job:
         job["observed"]["build_seconds"] = time.perf_counter() - start
         if list(sys.path) != job["search_path"]:

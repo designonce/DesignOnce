@@ -143,6 +143,12 @@ inputs = { before = "supplied-before", after = "supplied-after" }
 [tool.golf.analyses.bracket-change]
 entry = "checks:analyse"
 inputs = { before = "snapshot:accepted-bracket", after = "bracket", context = "machine" }
+
+# The built-in comparison publishes a revision slider without page JavaScript.
+[tool.golf.analyses.bracket-revisions]
+entry = "golf_live_worker.revisions:compare"
+inputs = { accepted = "snapshot:accepted-bracket", working = "bracket", thick = "bracket-thick" }
+params = { order = ["accepted", "working", "thick"], labels = ["Accepted", "Working", "Thick"] }
 ```
 
 ### Source assets and machine
@@ -336,7 +342,15 @@ golf build machine
 golf build bracket
 golf snapshot bracket --as accepted-bracket
 golf analyse bracket-change
+golf analyse bracket-revisions
 ```
+
+The slider compares adjacent inputs in the order listed, not a whole assembly automatically. For an
+assembly, select one uniquely named placed part with `part` in `params`; establish its common frame
+first. The page resolves each stop from its catalog source, retaining original colours and face
+identity; only if that source is absent does it use a standby report overlay (whose faces cannot be
+shared). Mesh-region volumes are estimates; check `fallback`, `deviation`, and `ignored` before
+treating a small difference as meaningful. No stage JavaScript is needed.
 
 Change `Part.cuboid(10, 6, thickness)` to `Part.cuboid(8, 6, thickness)` in `src/bracket.py`. Change
 the `bracket` target's thickness from 4 to 6. Run `golf analyse bracket-change` again. The unrounded

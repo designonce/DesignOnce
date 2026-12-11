@@ -39,6 +39,9 @@ export function uiToken(element: HTMLElement, name: string): string {
   return getComputedStyle(element).getPropertyValue(`--golf-${name}`).trim();
 }
 
+/** The width of the revision slider's thumb, in CSS pixels; stop positions depend on it. */
+export const REVISION_THUMB = 12;
+
 const styles = /* css */ `
 .golf-viewer-ui .golf-ui-button {
   box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;gap:6px;
@@ -87,6 +90,52 @@ const styles = /* css */ `
   font:11px/1.5 var(--golf-font-mono);font-style:normal;
   pointer-events:auto;user-select:text;
 }
+.golf-viewer-ui .golf-revisions {
+  position:absolute;left:50%;bottom:52px;transform:translateX(-50%);z-index:3;
+  width:min(430px,calc(100% - 24px));box-sizing:border-box;padding:8px 10px;
+  border:1px solid var(--golf-ink);border-left:3px solid var(--golf-primary);
+  background:var(--golf-surface);color:var(--golf-text);box-shadow:var(--golf-shadow-sm);
+  font:500 11px/1.5 var(--golf-font-display);pointer-events:auto;
+}
+.golf-viewer-ui .golf-revisions-labels {position:relative;height:17px;margin-bottom:1px}
+.golf-viewer-ui .golf-revisions-label {
+  position:absolute;top:0;box-sizing:border-box;padding:0;border:0;background:transparent;
+  color:var(--golf-text);font:600 11px/17px var(--golf-font-display);white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis;cursor:pointer;
+}
+.golf-viewer-ui .golf-revisions-label[data-current="true"] {color:var(--golf-primary)}
+.golf-viewer-ui .golf-revisions-track {position:relative;margin:0 0 6px}
+.golf-viewer-ui .golf-revisions input {
+  -webkit-appearance:none;appearance:none;display:block;width:100%;height:20px;margin:0;padding:0;
+  background:transparent;cursor:pointer;
+}
+.golf-viewer-ui .golf-revisions input:focus-visible {outline:2px solid var(--golf-primary);outline-offset:2px}
+.golf-viewer-ui .golf-revisions input::-webkit-slider-runnable-track {height:2px;background:var(--golf-ink)}
+.golf-viewer-ui .golf-revisions input::-moz-range-track {height:2px;background:var(--golf-ink)}
+.golf-viewer-ui .golf-revisions input::-webkit-slider-thumb {
+  -webkit-appearance:none;appearance:none;box-sizing:border-box;width:${REVISION_THUMB}px;height:20px;
+  margin-top:-9px;border:2px solid var(--golf-primary);border-radius:0;background:var(--golf-surface);
+}
+.golf-viewer-ui .golf-revisions input::-moz-range-thumb {
+  box-sizing:border-box;width:${REVISION_THUMB}px;height:20px;border:2px solid var(--golf-primary);
+  border-radius:0;background:var(--golf-surface);
+}
+.golf-viewer-ui .golf-revisions-node {
+  position:absolute;top:50%;width:8px;height:8px;box-sizing:border-box;border:1.5px solid var(--golf-ink);
+  border-radius:50%;background:var(--golf-surface);transform:translate(-50%,-50%);pointer-events:none;
+}
+.golf-viewer-ui .golf-revisions-node[data-current="true"] {background:var(--golf-primary);border-color:var(--golf-primary)}
+.golf-viewer-ui .golf-revisions-legend {display:flex;gap:6px;flex-wrap:wrap}
+.golf-viewer-ui .golf-revisions-badge {
+  display:inline-flex;align-items:center;gap:5px;box-sizing:border-box;padding:1px 6px;
+  border:1px solid var(--golf-ink);border-radius:0;background:var(--golf-surface);color:var(--golf-text);
+  font:10px/1.5 var(--golf-font-mono);cursor:pointer;
+}
+.golf-viewer-ui .golf-revisions-badge:hover {background:var(--golf-surface-hover)}
+.golf-viewer-ui .golf-revisions-badge:focus-visible {outline:2px solid var(--golf-primary);outline-offset:1px}
+.golf-viewer-ui .golf-revisions-badge[aria-pressed="false"] {border-color:var(--golf-border-control);color:var(--golf-text-muted);text-decoration:line-through}
+.golf-viewer-ui .golf-revisions-swatch {width:8px;height:8px;box-sizing:border-box;border:1px solid var(--golf-ink)}
+.golf-viewer-ui .golf-revisions-badge[aria-pressed="false"] .golf-revisions-swatch {background:transparent !important}
 .golf-viewer-ui .golf-reference-badges {
   position:absolute;top:212px;right:8px;display:flex;flex-direction:column;align-items:flex-end;
   gap:4px;max-height:calc(100% - 220px);overflow:auto;pointer-events:auto;z-index:3;
@@ -136,9 +185,37 @@ const styles = /* css */ `
 .golf-viewer-ui .golf-inspection-value {white-space:nowrap;font:500 10px/1.4 var(--golf-font-mono);font-variant-numeric:tabular-nums}
 .golf-viewer-ui .golf-inspection-note {font:10px/1.5 var(--golf-font-mono);color:var(--golf-text-muted);padding:8px 0;border-top:1px solid var(--golf-border-row)}
 .golf-viewer-ui .golf-dimension-label {font:500 12px var(--golf-font-mono);fill:var(--golf-annotation);stroke:var(--golf-surface);stroke-width:3;paint-order:stroke}
-.golf-viewer-ui .golf-parts-list {position:absolute;left:12px;bottom:12px;max-height:45%;max-width:220px;overflow:auto;padding:10px 14px;background:var(--golf-surface);color:var(--golf-text);border:1px solid var(--golf-border-panel);font:12px var(--golf-font-display);pointer-events:auto}
-.golf-viewer-ui .golf-parts-list ul {margin:8px 0 0;padding-left:18px}
-.golf-viewer-ui .golf-parts-list li {margin:3px 0}
+.golf-viewer-ui .golf-assembly-tree {
+  position:absolute;z-index:3;top:12px;left:12px;box-sizing:border-box;width:260px;max-width:calc(100% - 24px);
+  max-height:40%;display:flex;flex-direction:column;border:1px solid var(--golf-ink);
+  border-left:3px solid var(--golf-primary);border-radius:0;background:var(--golf-surface);
+  box-shadow:var(--golf-shadow-sm);color:var(--golf-text);font:10px/1.5 var(--golf-font-display);pointer-events:auto;
+}
+.golf-viewer-ui .golf-assembly-tree[hidden],.golf-viewer-ui .golf-assembly-list[hidden] {display:none}
+.golf-viewer-ui .golf-assembly-header {
+  flex:none;width:100%;min-height:26px;padding:3px 7px;border:0;border-bottom:1px solid var(--golf-border-panel);
+  background:var(--golf-surface-raised);color:var(--golf-text);text-align:left;cursor:pointer;
+  font:600 11px/1.2 var(--golf-font-display);
+}
+.golf-viewer-ui .golf-assembly-header:after {content:'▾';float:right}
+.golf-viewer-ui .golf-assembly-header[aria-expanded=false]:after {content:'▸'}
+.golf-viewer-ui .golf-assembly-list {min-height:0;overflow:auto;scrollbar-width:thin;scrollbar-color:var(--golf-border-control) var(--golf-surface)}
+.golf-viewer-ui .golf-assembly-row {
+  box-sizing:border-box;display:flex;align-items:center;min-height:23px;border-bottom:1px solid var(--golf-border-row);
+  border-left:3px solid transparent;white-space:nowrap;cursor:pointer;
+}
+.golf-viewer-ui .golf-assembly-row:hover {background:var(--golf-surface-hover)}
+.golf-viewer-ui .golf-assembly-row[aria-selected=true] {background:var(--golf-selection);border-left-color:var(--golf-primary)}
+.golf-viewer-ui .golf-assembly-row[aria-disabled=true] .golf-assembly-name {opacity:.5}
+.golf-viewer-ui .golf-assembly-name {min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis}
+.golf-viewer-ui .golf-assembly-count {color:var(--golf-text-muted);font:10px var(--golf-font-mono);padding:0 4px}
+.golf-viewer-ui .golf-assembly-chevron,.golf-viewer-ui .golf-assembly-eye {
+  flex:none;min-width:20px;min-height:22px;border:0;background:transparent;color:var(--golf-text-muted);cursor:pointer;
+  font:12px var(--golf-font-display);
+}
+.golf-viewer-ui .golf-assembly-eye[aria-pressed=true] {color:var(--golf-primary)}
+.golf-viewer-ui .golf-assembly-row:focus-visible,.golf-viewer-ui .golf-assembly-tree button:focus-visible {outline:2px solid var(--golf-primary);outline-offset:-2px}
+@container (max-width:400px) {.golf-viewer-ui .golf-assembly-tree {width:min(220px,55%);max-height:35%}}
 .golf-viewer-ui div.golf-dimension-label {font:500 12px var(--golf-font-mono);padding:2px 4px;background:var(--golf-surface);border:1px solid var(--golf-border-panel);color:var(--golf-annotation)}
 .golf-viewer-ui .golf-pivot {border-color:var(--golf-annotation);background:var(--golf-selection);box-shadow:0 0 0 1px var(--golf-ink)}
 .golf-viewer-ui .golf-annotation-window {position:absolute;pointer-events:auto;box-sizing:border-box;width:220px;max-width:100%;max-height:100%;display:flex;flex-direction:column;color:var(--golf-text);background:color-mix(in srgb,var(--golf-surface) 94%,transparent);border:1px solid var(--golf-ink);border-left:3px solid var(--golf-annotation);box-shadow:var(--golf-shadow-sm);font:12px/1.5 var(--golf-font-display)}

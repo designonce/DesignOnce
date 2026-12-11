@@ -107,21 +107,23 @@ void main() {
   if (texture2D(mask, vUv).a > 0.5) discard;
   float best = reach * reach + 1.0;
   vec3 color = vec3(0.0);
+  float strength = 1.0;
   for (int y = -4; y <= 4; y++) {
     for (int x = -4; x <= 4; x++) {
       float d = float(x * x + y * y);
       if (d >= best || d > reach * reach) continue;
       vec4 m = texture2D(mask, vUv + vec2(float(x), float(y)) * texel);
-      if (m.a > 0.5) {
+      if (m.a > 0.5 && d <= reach * reach * m.a * m.a) {
         best = d;
         color = m.rgb;
+        strength = m.a;
       }
     }
   }
   if (best > reach * reach) discard;
   // The outer pixel softened a little, against jagged steps.
   float edge = clamp(reach + 0.5 - sqrt(best), 0.0, 1.0);
-  gl_FragColor = vec4(color, edge);
+  gl_FragColor = vec4(color, edge * strength);
 }`;
 
 /** A mask material: one for each mesh, kept, so its program is made once. */
@@ -275,9 +277,10 @@ export class Outlines {
     const renderer = this.renderer;
     const three = this.three;
     const colorOf = new Map<Object3D, Vector4>();
-    for (const [hex, objects] of draw.groups) {
-      const c = new Color(hex);
-      for (const o of objects) colorOf.set(o, new Vector4(c.r, c.g, c.b, 1));
+    for (const [key, objects] of draw.groups) {
+      const tree = key.startsWith('tree:');
+      const c = new Color(tree ? key.slice(5) : key);
+      for (const o of objects) colorOf.set(o, new Vector4(c.r, c.g, c.b, tree ? 0.7 : 1));
     }
     const swapped: Array<{ mesh: Mesh; material: Material | Material[] }> = [];
     const hidden: Object3D[] = [];

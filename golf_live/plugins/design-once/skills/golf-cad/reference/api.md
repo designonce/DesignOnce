@@ -375,12 +375,10 @@ angle (degrees) control mesh preparation, not feature thresholds. The returned `
 `holes()`, `thin_walls()`, `threads()`, `pockets()`, `occluded()` and `sharp_corners()` lists,
 `skipped()` descriptions and `preparation_skipped()` diagnostics. A hole or thin wall keeps its face
 handles and measurements from analysis. `belongs_to(part)` checks whether the part still has the
-faces. After an edit, run `features()` again for current measurements. To render a feature, show the
-part version analysed. For a section view of a feature, use
-`render(part, show_features=[part.features().holes()[0]])` or pass a `ThinWall` from `thin_walls()`.
-This places the section plane, view, highlight and frame. Read the numeric plane from
-`image.resolved_render["section"]`. Explicit `views` and `frame` take precedence. A `section` adds
-planes, and `highlight` adds faces.
+faces. After an edit, run `features()` again for current measurements. Show the analysed part on the
+renderer stage and use its section and highlight controls to inspect a feature. The feature's
+`axis()`, `entry()` and `faces()` identify the section and faces to inspect. See
+[golf-pages' Cinema JS API](../../golf-pages/reference/cinema-api.md) for stage section controls.
 
 A `Hole` has `faces()` (faces of its part), `axis()` (an `Axis` pointing inward), `entry()` (the
 axis origin), `depth()` and `diameter()` in millimetres, `kind()` (`Through`, `BlindFlat`,
@@ -613,6 +611,9 @@ scripts use golf's names above.
   `Centripetal`), `knots(Knots.AtParameters)` (or `Averaged`), and `start(c)` / `end(c)` with
   `EndCondition.FREE`, `ESTIMATED` or `derivative(v)`; `parameters()` gives each point's.
 
+Show visual results on the renderer stage. For differences, publish a revision analysis and use its
+slider.
+
 ## Images
 
 `render(parts, *, views=None, size=(800, 600), sheet=None, highlight=(), faint=(), hidden=(), opaque=(), frame=None, frame_box=None, show_hidden_edges=False, section=None, section_ghost=False, show_features=(), renderer=None, path=None)`
@@ -621,9 +622,9 @@ returns an `Image`. Pass one part, a list of parts, or a dictionary of named par
 `Image.png` is a PNG byte string. `Image.views` lists the view labels. `Image.renderer`,
 `Image.warnings` gives information about the render. `Image.resolved_render` gives the effective
 render options, including the numeric section plane. `image.save(path)` writes the PNG.
-`_repr_png_()` displays it in a notebook.
+`_repr_png_()` is the notebook representation.
 
-Set `views=["top", "front"]` to draw named views. Several views tile into one PNG by default.
+`views=["top", "front"]` selects named views. Several views tile into one PNG by default.
 `sheet=True` with no views draws top, front, right and iso. With no views and the default sheet
 setting, it draws one iso view. `sheet=False` accepts one view only. If a section has no `views`,
 golf draws views towards the plane and at an angle. `path` also writes the PNG.
@@ -634,9 +635,8 @@ Images from `render` are drawn on the CPU by `Renderer.cpu()`; `Image.renderer` 
 `set_default_renderer(renderer)` to replace it, or pass `renderer=` for one call. The `golf render`
 command draws with Cinema JS instead (see [live commands](live-commands.md)).
 
-To inspect a section, pass a plane or four numbers `[nx, ny, nz, d]` to
-`render(parts, section=...)`. Each plane keeps material where `n·p ≥ d`. Set `section_ghost=True` to
-draw the excluded material faintly.
+`render(parts, section=...)` accepts a plane or four numbers `[nx, ny, nz, d]`. Each plane keeps
+material where `n·p ≥ d`. `section_ghost=True` draws the excluded material faintly.
 
 For low-level rendering, `rendered = run.render(request, renderer)` returns a `Rendered` result. Its
 `views()` method gives a `RenderedView` for each view. Use `label()` and `png()` on each view. Use
@@ -657,11 +657,12 @@ For low-level rendering, `rendered = run.render(request, renderer)` returns a `R
   says which (`"exact"` or `"mesh"`), and `fallback()` why the exact ones were not used.
 
 - The mesh Booleans are accurate to about `deviation()`, how far the meshes may be from the faces. A
-  change thinner than about twice that can be missing. A region no deeper than `deviation()` is left
-  out, and `ignored()` counts these regions. A mesh region's `sources()` gives a `RegionFace` for
-  each face of its `part()`, with its `face()` id and the source face ids from `sources(0)` and
-  `sources(1)`. A surface shared by both parts is one region face. If face matching fails, every
-  source face remains separate and `d.face_matching_fallback()` gives the reason.
+  change thinner than about twice that can be missing. A region no deeper than `deviation()`, a
+  region of no volume, and a removed and an added region that fill the same space are left out, and
+  `ignored()` counts these regions. A mesh region's `sources()` gives a `RegionFace` for each face
+  of its `part()`, with its `face()` id and the source face ids from `sources(0)` and `sources(1)`.
+  A surface shared by both parts is one region face. If face matching fails, every source face
+  remains separate and `d.face_matching_fallback()` gives the reason.
 
 - `method="exact"` or `"mesh"` forces one; `chord` and `angle` set the meshes. `chord` defaults to a
   thousandth of the larger part's box diagonal, from 0.001 to 0.25.
@@ -673,6 +674,8 @@ def analyse(before, after):
     totals = before["bracket"].diff(after["bracket"]).totals()
     return {"added": totals.added(), "removed": totals.removed(), "common": totals.common()}
 ```
+
+Totals support the explanation. They do not replace the revision report and its slider.
 
 ## Overlaps
 

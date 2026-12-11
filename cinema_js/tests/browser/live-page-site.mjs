@@ -92,6 +92,26 @@ try {
     'selection controls appear near the viewer',
   );
   await until(() => window.live.model, 'Site model loads');
+  await until(
+    () => document.querySelector('aside pre')?.textContent.includes('golf_runtime'),
+    'static page has a copyable runtime record',
+  );
+  const renderer = window.live.viewer.three.renderer;
+  const draw = renderer.render.bind(renderer);
+  renderer.render = () => {
+    throw new Error('Static page frame failed');
+  };
+  window.live.viewer.redraw();
+  await until(
+    () => document.querySelector('aside pre')?.textContent.includes('Static page frame failed'),
+    'static page reports a failed frame',
+  );
+  check(
+    document.querySelector('aside pre').textContent.includes('Renderer stage failed:'),
+    'static page failure has the renderer instructions',
+  );
+  renderer.render = draw;
+  window.live.viewer.redraw();
   const part = window.live.model.children.find((item) => item.faceIds?.length);
   const face = part?.faceIds.find((id) => id.startsWith('Face('));
   check(face, 'Site model has a real face');

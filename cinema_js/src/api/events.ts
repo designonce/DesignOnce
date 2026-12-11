@@ -18,8 +18,11 @@ export interface ReferenceChangeEvent extends Base<'referencechange'> {
   reference: AnyReference;
   change: 'add' | 'update' | 'remove';
 }
+/** A stored hidden/shown change, or a change in an attached reference's effective visibility. */
 export interface ModelVisibilityChangeEvent extends Base<'modelvisibilitychange'> {
   model: Model;
+  /** Paths changed; an empty path denotes the whole model. */
+  paths: readonly string[];
   revision: number;
 }
 export interface ViewerEventMap {
@@ -30,6 +33,14 @@ export interface ViewerEventMap {
   change: Base<'change'> & { model: Model };
   sectionchange: Base<'sectionchange'> & { section: Section };
   selectionchange: SelectionChangeEvent;
+  treechange: Base<'treechange'> & { state: import('./assembly-tree.ts').TreeState };
+  revisionschange: Base<'revisionschange'> & {
+    state: import('./revisions.ts').RevisionState;
+    committed: boolean;
+  };
+  contextchange: Base<'contextchange'> & { lost: boolean };
+  draw: Base<'draw'> & { error: unknown | null };
+  kernelchange: Base<'kernelchange'> & { recovered: boolean };
   referencechange: ReferenceChangeEvent;
   modelvisibilitychange: ModelVisibilityChangeEvent;
   warning: Base<'warning'> & { message: string };
@@ -43,6 +54,7 @@ type Listener = (event: never) => void;
 export class Events {
   private readonly listeners = new Map<ViewerEventName, Set<Listener>>();
   private readonly target: Viewer;
+  private active = true;
   constructor(target: Viewer) {
     this.target = target;
   }
@@ -70,10 +82,12 @@ export class Events {
   }
 
   clear(): void {
+    this.active = false;
     this.listeners.clear();
   }
 
   emit<K extends ViewerEventName>(name: K, data: Omit<ViewerEventMap[K], 'type' | 'target'>): void {
+    if (!this.active) return;
     const event = { type: name, target: this.target, ...data };
     let failure: unknown;
     for (const listener of [...(this.listeners.get(name) ?? [])]) {

@@ -5,8 +5,8 @@ any Golf commands. Run `golf init` in that checkout. If the user declines hostin
 initializer in a local repository.
 
 Edit `pages/index.html` for the homepage. For another page, add a file such as
-`pages/visibility/index.html` and link to it from the homepage. Keep its scripts, styles and images
-with the source. Use relative URLs so the same files work with the local viewer.
+`pages/visibility/index.html` and link to it from the homepage. Keep its scripts and styles with the
+source. Use relative URLs so the same files work with the local viewer.
 
 From the project root, run `golf site init .` to prepare the Site runtime, pages and Worker. Use the
 Sites plugin to deploy its generated changes to the approved private Site; do not add runtime files
@@ -21,7 +21,7 @@ overlays without another deployment. Open the deployed page and verify the resul
 it as visible.
 
 When the user refers to the Site page or its geometry, run `golf live selection`. It reads the
-format 2 record through `golf live site-connect`. A static snapshot has only Copy selection, so ask
+format 4 record through `golf live site-connect`. A static snapshot has only Copy selection, so ask
 the user to paste it in chat.
 
 For static viewing, run `golf site init . --snapshot` and deploy. For each later snapshot, run

@@ -644,13 +644,22 @@ pub(crate) fn prompt_hook(root: &Path, input: &str, env: Env) -> Option<Value> {
             PROMPT_REQUEST,
         )
         .ok()?;
-    if selection["changed"] != true {
+    let mut contexts = Vec::new();
+    if selection["changed"] == true {
+        contexts.push(match selection.get("golf_selection")? {
+            Value::Null => "The user's selection on the golf page was cleared.".to_owned(),
+            record => format!("The user's selection on the golf page (format 4):\n{record}"),
+        });
+    }
+    if selection["renderer_changed"] == true
+        && let Some(reason) = selection["renderer_stage"]["error"].as_str()
+    {
+        contexts.push(crate::renderer_stage::failure_message(reason));
+    }
+    if contexts.is_empty() {
         return None;
     }
-    let context = match selection.get("golf_selection")? {
-        Value::Null => "The user's selection on the golf page was cleared.".to_owned(),
-        record => format!("The user's selection on the golf page (format 2):\n{record}"),
-    };
+    let context = contexts.join("\n");
     Some(json!({"hookSpecificOutput":{
         "hookEventName":"UserPromptSubmit",
         "additionalContext": context

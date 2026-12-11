@@ -38,10 +38,10 @@ SOURCES = glob(["src/**/*.ts"])
 
 # Ship the same components in the live page and in agent-built pages.
 genrule(
-    name = "live_diff",
+    name = "live_revisions",
     srcs = ["oss//golf_live/crates/golf_guidance:example-components"],
-    out = "diff.js",
-    cmd = "cp $(location oss//golf_live/crates/golf_guidance:example-components)/diff.js $OUT",
+    out = "revisions.js",
+    cmd = "cp $(location oss//golf_live/crates/golf_guidance:example-components)/revisions.js $OUT",
 )
 
 genrule(
@@ -87,12 +87,13 @@ genrule(
 # tsc read as they are.
 genrule(
     name = "tree",
-    srcs = SOURCES + glob(["tests/unit/**/*.ts", "tests/unit/**/*.json", "tests/types/**/*.ts", "tests/fixtures/*.json"]) + ["tsconfig.json", "examples/live.js", "examples/render-capture.js", "examples/stage.js", "examples/golf-feed.js", ":live_diff", ":live_version_list", ":live_system_playback", ":live_selection"],
+    srcs = SOURCES + glob(["tests/unit/**/*.ts", "tests/unit/**/*.json", "tests/types/**/*.ts", "tests/fixtures/*.json"]) + ["tsconfig.json", "examples/live.js", "examples/render-capture.js", "examples/stage.js", "examples/golf-feed.js", ":live_revisions", ":live_version_list", ":live_system_playback", ":live_selection", ":live_viewer"],
     out = "tree",
     cmd = " && ".join([
         "mkdir -p $OUT/node_modules/@types",
         "cp -RL $SRCDIR/. $OUT/",
-        "cp $(location :live_diff) $(location :live_version_list) $(location :live_system_playback) $(location :live_selection) $OUT/examples/",
+        "cp $(location :live_revisions) $(location :live_version_list) $(location :live_system_playback) $(location :live_selection) $OUT/examples/",
+        "mkdir -p $OUT/examples/components && cp $(location :live_revisions) $OUT/examples/components/revisions.js && cp $(location :live_viewer) $OUT/examples/components/viewer.js && cp $(location :live_selection) $OUT/examples/components/selection.js",
         "cp $(location :look_ts) $OUT/src/core/look.ts",
         "cp -R $(location oss//bindings/wasm/golf_js:golf_js-node) $OUT/golf_js",
         "cp -R $(location :three) $OUT/node_modules/three",
@@ -344,6 +345,26 @@ local_gpu_test(
     modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
 )
 
+# Revision control, source stops and edge fading in a real browser; not run by CI.
+wasm_browser_page(
+    name = "revisions_page",
+    dist = ":browser_dist",
+    page = "tests/browser/revisions.html",
+    files = [
+        "tests/browser/revisions.mjs",
+        ":transfer_fixture",
+    ],
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
+local_gpu_test(
+    name = "browser_revisions",
+    test = ":revisions_page",
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
 wasm_browser_page(
     name = "render_modes_page",
     dist = ":browser_dist",
@@ -465,7 +486,7 @@ wasm_browser_page(
         "examples/live.js",
         "examples/render-capture.js",
         "examples/golf-feed.js",
-        ":live_diff",
+        ":live_revisions",
         ":live_version_list",
         ":live_system_playback",
         ":live_selection",
@@ -481,7 +502,7 @@ wasm_browser_page(
     name = "stage_page",
     dist = ":browser_dist",
     page = "examples/stage.html",
-    files = ["examples/stage.js", "examples/render-capture.js", "examples/golf-feed.js", ":live_selection", ":live_viewer", ":transfer_fixture"],
+    files = ["examples/stage.js", "examples/render-capture.js", "examples/golf-feed.js", ":live_selection", ":live_viewer", ":live_revisions", ":transfer_fixture"],
     scenario = "tests/browser/stage.mjs",
     default_target_platform = "oss//build/platforms:wasm32",
     modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
@@ -554,7 +575,7 @@ wasm_browser_page(
         "examples/live.js",
         "examples/render-capture.js",
         "examples/golf-feed.js",
-        ":live_diff",
+        ":live_revisions",
         ":live_version_list",
         ":live_system_playback",
         ":live_selection",
@@ -585,7 +606,7 @@ wasm_browser_page(
         "examples/live.js",
         "examples/render-capture.js",
         "examples/golf-feed.js",
-        ":live_diff",
+        ":live_revisions",
         ":live_version_list",
         ":live_system_playback",
         ":live_selection",
@@ -615,7 +636,7 @@ wasm_browser_page(
         "examples/live.js",
         "examples/render-capture.js",
         "examples/golf-feed.js",
-        ":live_diff",
+        ":live_revisions",
         ":live_version_list",
         ":live_system_playback",
         ":live_selection",
@@ -639,7 +660,7 @@ wasm_browser_page(
         "examples/live.js",
         "examples/render-capture.js",
         "examples/golf-feed.js",
-        ":live_diff",
+        ":live_revisions",
         ":live_version_list",
         ":live_system_playback",
         ":live_selection",
@@ -669,7 +690,7 @@ wasm_browser_page(
         "examples/live.js",
         "examples/render-capture.js",
         "examples/golf-feed.js",
-        ":live_diff",
+        ":live_revisions",
         ":live_version_list",
         ":live_system_playback",
         ":live_selection",
@@ -789,8 +810,8 @@ genrule(
         "cp $(location :torus_b64) $OUT/",
         "cp $(location oss//golf_simulation:robot_recording) $OUT/robot-arm.json",
         "cp $(location :system_recording_fixture) $OUT/system-recording.json",
-        "cp $(location :live_diff) $(location :live_version_list) $(location :live_system_playback) $(location :live_selection) $OUT/",
-        "mkdir -p $OUT/components && cp $(location :live_viewer) $OUT/components/viewer.js && cp $(location :live_selection) $OUT/components/selection.js",
+        "cp $(location :live_revisions) $(location :live_version_list) $(location :live_system_playback) $(location :live_selection) $OUT/",
+        "mkdir -p $OUT/components && cp $(location :live_viewer) $OUT/components/viewer.js && cp $(location :live_selection) $OUT/components/selection.js && cp $(location :live_revisions) $OUT/components/revisions.js",
     ]),
     default_target_platform = "oss//build/platforms:wasm32",
     modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
@@ -801,14 +822,14 @@ export_file(name = "system_recording_fixture", src = "tests/fixtures/system_reco
 # Assets for the live page and the renderer-only stage, including their runtime.
 genrule(
     name = "live_assets",
-    srcs = ["examples/live.html", "examples/live.js", "examples/render-capture.js", "examples/stage.html", "examples/stage.js", "examples/golf-feed.js", "examples/live.css", ":live_diff", ":live_version_list", ":live_system_playback", ":live_selection", ":live_viewer"],
+    srcs = ["examples/live.html", "examples/live.js", "examples/render-capture.js", "examples/stage.html", "examples/stage.js", "examples/golf-feed.js", "examples/live.css", ":live_revisions", ":live_version_list", ":live_system_playback", ":live_selection", ":live_viewer"],
     out = "live",
     cmd = " && ".join([
         "mkdir -p $OUT",
         "cp -R $(location :shipping_dist)/. $OUT/",
         "cp $SRCDIR/examples/live.html $SRCDIR/examples/live.js $SRCDIR/examples/render-capture.js $SRCDIR/examples/stage.html $SRCDIR/examples/stage.js $SRCDIR/examples/golf-feed.js $SRCDIR/examples/live.css $OUT/",
-        "mkdir -p $OUT/components && cp $(location :live_viewer) $OUT/components/viewer.js && cp $(location :live_selection) $OUT/components/selection.js",
-        "cp $(location :live_diff) $(location :live_version_list) $(location :live_system_playback) $(location :live_selection) $OUT/",
+        "mkdir -p $OUT/components && cp $(location :live_viewer) $OUT/components/viewer.js && cp $(location :live_selection) $OUT/components/selection.js && cp $(location :live_revisions) $OUT/components/revisions.js",
+        "cp $(location :live_revisions) $(location :live_version_list) $(location :live_system_playback) $(location :live_selection) $OUT/",
         "cp $(location oss//golf_live/crates/golf_guidance:report_style) $OUT/report-style.css",
     ]),
     default_target_platform = "oss//build/platforms:wasm32",

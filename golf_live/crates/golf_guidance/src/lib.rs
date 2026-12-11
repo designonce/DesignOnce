@@ -123,7 +123,7 @@ pub const SKILLS: [Skill; 1] = [Skill {
         "golf-examples":
         "style.css",
         "components/viewer.js",
-        "components/diff.js",
+        "components/revisions.js",
         "components/findings.js",
         "components/version-list.js",
         "components/system-playback.js",

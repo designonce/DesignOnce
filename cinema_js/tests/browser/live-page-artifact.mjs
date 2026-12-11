@@ -95,32 +95,7 @@ try {
   document.body.replaceChildren(...page.body.children);
   await import('/live.js');
   await until(() => notify, 'database subscription');
-  // Exercise the same diff controls the live page uses, with named golf diff regions.
-  const { createDiff } = await import('/diff.js');
-  const region = (name) => ({
-    name,
-    hidden: false,
-    faces() {},
-    style(value) {
-      this.drawn = value;
-    },
-    bounds: () => ({ min: [0, 0, 0], max: [1, 1, 1] }),
-  });
-  const added = region('delta/added[0]'),
-    removed = region('delta/removed[0]');
-  const common = region('delta/common[0]');
-  const diff = createDiff({
-    viewer: { camera: { fit() {} } },
-    model: { children: [added, removed, common] },
-    controls: document.querySelector('#diff-controls'),
-    legend: document.querySelector('#diff-legend'),
-  });
-  check(common.drawn.opacity === 0.2, 'unchanged region is faint');
-  document.querySelector('#diff-controls [data-mode="after"]').click();
-  check(removed.hidden && !added.hidden, 'part view hides removed material');
-  document.querySelector('#diff-controls [data-mode="changes"]').click();
-  check(!removed.hidden, 'changes view restores removed material');
-  diff.dispose();
+  check(!document.querySelector('#diff-controls'), 'legacy diff controls are gone');
   let nextId = 0;
   const record = (type, data) => {
     const id = ++nextId;
@@ -230,14 +205,18 @@ try {
   await until(
     () =>
       presence.some((entry) =>
-        entry.golf_selection?.groups.some((group) => group.faces.some((item) => item.id === face)),
+        entry.golf_selection?.groups.some((group) =>
+          group.faces.some((item) => item.ids.some((pick) => pick.id === face)),
+        ),
       ),
     'a real face pick reaches presence',
   );
   await until(
     () =>
       contextWrites.some((entry) =>
-        entry?.golf_selection?.groups.some((group) => group.faces.some((item) => item.id === face)),
+        entry?.golf_selection?.groups.some((group) =>
+          group.faces.some((item) => item.ids.some((pick) => pick.id === face)),
+        ),
       ),
     'a real face pick reaches the owner database',
   );
@@ -273,16 +252,31 @@ try {
     'showing the model restores its reference publication',
   );
   const shared = presence.find((entry) =>
-    entry.golf_selection?.groups.some((group) => group.faces.some((item) => item.id === face)),
+    entry.golf_selection?.groups.some((group) =>
+      group.faces.some((item) => item.ids.some((pick) => pick.id === face)),
+    ),
   ).golf_selection;
   check(shared.version === 2 && shared.generation === 'test', 'selection names the shown version');
   check(
-    shared.format === 2 &&
+    shared.format === 4 &&
+      shared.tree?.selected === null &&
+      shared.revisions === null &&
       shared.groups.some((group) =>
         group.faces.some((item) => item.part === selectedPart.part.name),
       ),
     'selection names the definition',
   );
+  const treeRow = [...document.querySelectorAll('.golf-assembly-row[data-model]')].find(
+    (row) => row.dataset.model === window.live.model.name,
+  );
+  check(treeRow, 'the saved-version page exposes its default assembly tree');
+  treeRow.querySelector('.golf-assembly-name').click();
+  await until(
+    () => presence.at(-1)?.golf_selection?.tree?.selected?.artifact === 'models/2.golf-transfer',
+    'saved-version tree selection reaches the artifact without a page adapter',
+  );
+  const savedTree = presence.at(-1).golf_selection.tree.selected;
+  check(/^[0-9a-f]{64}$/.test(savedTree.fingerprint), 'tree identity hashes the verified transfer');
   check(
     document.querySelector('#selection-status').textContent.includes('next chat message'),
     'sharing status is visible',
@@ -505,16 +499,20 @@ try {
   check(bodies[0].part.name === bodies[1].part.name, 'both models contain the same named part');
   window.live.viewer.select(bodies.map((body) => body.faces(body.faceIds[0])));
   await until(
-    () => presence.at(-1)?.golf_selection?.groups[0]?.faces.length === 2,
+    () =>
+      presence
+        .at(-1)
+        ?.golf_selection?.groups[0]?.faces.reduce((n, set) => n + set.ids.length, 0) === 2,
     'two occurrences shared',
   );
+  check(presence.at(-1).golf_selection.format === 4, 'the selection uses format 4');
   const picks = presence.at(-1).golf_selection.groups[0].faces;
   for (const [artifact, fingerprint] of Object.entries(window.projectAck.models)) {
     const pick = picks.find((item) => item.artifact === artifact);
     check(
       pick?.fingerprint === fingerprint &&
         pick.occurrence === bodies[0].path &&
-        pick.id === bodies[0].faceIds[0],
+        pick.ids[0].id === bodies[0].faceIds[0],
       'the face resolves within its model and occurrence',
     );
   }

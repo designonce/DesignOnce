@@ -10,9 +10,149 @@ import {
   OPEN_LIMITS,
   readSelection,
   record,
+  rendererFailureMessage,
+  runtimeAcknowledgement,
   selectionAttachment,
   shareSelection as startShare,
 } from '../../examples/selection.js';
+
+test('renderer failure text and runtime acknowledgement distinguish health from storage', async () => {
+  const writes: any[] = [];
+  const feed = { host: 'artifact', state: { generation: 'run', catalog_id: 'catalog' } };
+  const previous = (globalThis as any).claude;
+  (globalThis as any).claude = {
+    use: () =>
+      Promise.resolve({
+        doc: () => ({
+          set: async (record: any) => {
+            writes.push(record.golf_runtime);
+          },
+        }),
+      }),
+  };
+  try {
+    const ack = runtimeAcknowledgement(feed as any);
+    ack(null, 'catalog', {}, 0, { status: 'failed', error: 'WebGL context lost' });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(writes.length, 1);
+    assert.equal(
+      writes[0].renderer_message,
+      'Renderer stage failed: WebGL context lost. Fix or restart the stage first (`golf live status`, then `golf live open` or `golf setup diagnose`). Do not show images while the stage can be repaired. Only if golf reports that no renderer can run, use `golf render --cpu-fallback` and share its images.',
+    );
+    assert.equal(rendererFailureMessage('WebGL context lost'), writes[0].renderer_message);
+    ack(null, 'catalog', {}, 0, { status: 'ready', error: null });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(writes.length, 2);
+    assert.equal(writes[1].renderer_message, undefined);
+  } finally {
+    (globalThis as any).claude = previous;
+  }
+});
+
+test('runtime acknowledgement retries a transient write and stops after disposal', async () => {
+  const writes: any[] = [];
+  const previous = (globalThis as any).claude;
+  let attempts = 0;
+  (globalThis as any).claude = {
+    use: () =>
+      Promise.resolve({
+        doc: () => ({
+          set: async (value: any) => {
+            attempts++;
+            if (attempts <= 3) throw Error('temporary storage outage');
+            writes.push(value.golf_runtime);
+          },
+        }),
+      }),
+  };
+  try {
+    const ack = runtimeAcknowledgement({ host: 'artifact', state: { generation: 'g1' } } as any);
+    ack(null, 'catalog', {}, 0, { status: 'failed', error: 'WebGL context lost' });
+    await new Promise((resolve) => setTimeout(resolve, 1700));
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0].renderer.status, 'failed');
+    ack.dispose();
+    const before = attempts;
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+    assert.equal(attempts, before);
+  } finally {
+    (globalThis as any).claude = previous;
+  }
+});
+
+test('disposed acknowledgement does not write after acquiring the database', async () => {
+  const previous = (globalThis as any).claude;
+  let release!: (db: any) => void;
+  let writes = 0;
+  (globalThis as any).claude = {
+    use: () =>
+      new Promise((resolve) => {
+        release = resolve;
+      }),
+  };
+  try {
+    const ack = runtimeAcknowledgement({ host: 'artifact', state: { generation: 'g1' } } as any);
+    ack(null, 'catalog', {}, 0, { status: 'failed', error: 'lost' });
+    ack.dispose();
+    release({
+      doc: () => ({
+        set: async () => {
+          writes++;
+        },
+      }),
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(writes, 0);
+  } finally {
+    (globalThis as any).claude = previous;
+  }
+});
+
+test('a late runtime write from a disposed viewer cannot replace its successor', async () => {
+  const previous = (globalThis as any).claude;
+  let release!: () => void;
+  let started!: () => void;
+  const writing = new Promise<void>((resolve) => {
+    started = resolve;
+  });
+  const stored: any[] = [];
+  (globalThis as any).claude = {
+    use: () =>
+      Promise.resolve({
+        doc: () => ({
+          set: async (record: any) => {
+            if (record.golf_runtime.renderer.status === 'failed') {
+              started();
+              await new Promise<void>((resolve) => {
+                release = resolve;
+              });
+            }
+            stored.push(record.golf_runtime);
+          },
+        }),
+      }),
+  };
+  try {
+    const feed = { host: 'artifact', state: { generation: 'new' } } as any;
+    const old = runtimeAcknowledgement(feed);
+    old(null, 'catalog', {}, 0, { status: 'failed', error: 'lost' });
+    await writing;
+    old.dispose();
+    const current = runtimeAcknowledgement(feed);
+    current(null, 'catalog', {}, 0, { status: 'ready', error: null });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(stored.length, 0, 'new write waits for the in-flight old write');
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual(
+      stored.map((record) => record.renderer.status),
+      ['failed', 'ready'],
+    );
+    current.dispose();
+  } finally {
+    (globalThis as any).claude = previous;
+  }
+});
 
 const activeShares = new Set<{ dispose(): void }>();
 function shareSelection(...args: Parameters<typeof startShare>) {
@@ -1445,7 +1585,7 @@ async function scope(fn: (s: ReturnType<typeof setup>) => Promise<void>) {
   }
 }
 
-test('a live reference handle records and copies plain format 2', async () => {
+test('a live reference handle records and copies plain format 4', async () => {
   const { viewer } = boxViewer();
   try {
     const model = await viewer.show(golf.Part.cuboid(10, 10, 10), 'plate');
@@ -1473,14 +1613,14 @@ test('a live reference handle records and copies plain format 2', async () => {
       },
     ]);
     assert.equal(value.groups[0].colour, 'green');
-    assert.equal(readSelection(value).format, 2);
+    assert.equal(readSelection(value).format, 4);
     assert.match(copyLine(value), /green: point \(1,2,3\)/);
   } finally {
     viewer.dispose();
   }
 });
 
-test('reference handles use current owners, faces and plain format-2 vectors', () => {
+test('reference handles use current owners, faces and plain format-4 vectors', () => {
   const s = setup();
   const owner = { ...s.model, tokenValue: {} };
   const other = { name: owner.name, tokenValue: {} };
@@ -1526,7 +1666,7 @@ test('reference handles use current owners, faces and plain format-2 vectors', (
       on: { part: 'plate', id: 'Face(12v4)', instance: '/plate' },
     },
   ]);
-  assert.equal(readSelection(value).format, 2);
+  assert.equal(readSelection(value).format, 4);
   assert.match(copyLine(value), /orange: point \(1,2,3\)/);
   part.visible = false;
   assert.equal(record(s.viewer, s.feed, s.presenter)?.unsupported, 3);
@@ -1600,14 +1740,14 @@ test('visibility changes publish and disposal stops the subscription', async () 
       'reference publication',
     );
     (owner as any).hidden = true;
-    s.viewer.emit('modelvisibilitychange', { model: owner, revision: 1 });
+    s.viewer.emit('modelvisibilitychange', { model: owner, paths: [''], revision: 1 });
     await until(
       () => presence.at(-1)?.golf_selection?.unsupported === 1,
       'hidden reference removal',
     );
     assert.equal(presence.at(-1).golf_selection.groups.length, 0);
     (owner as any).hidden = false;
-    s.viewer.emit('modelvisibilitychange', { model: owner, revision: 2 });
+    s.viewer.emit('modelvisibilitychange', { model: owner, paths: [''], revision: 2 });
     await until(
       () => presence.at(-1)?.golf_selection?.groups?.[0]?.references?.length === 1,
       'visible reference publication',
@@ -1615,7 +1755,7 @@ test('visibility changes publish and disposal stops the subscription', async () 
     ui.dispose();
     const before = presence.length;
     (owner as any).hidden = true;
-    s.viewer.emit('modelvisibilitychange', { model: owner, revision: 3 });
+    s.viewer.emit('modelvisibilitychange', { model: owner, paths: [''], revision: 3 });
     await wait();
     assert.equal(presence.length, before);
   }));
@@ -1646,7 +1786,7 @@ test('record groups faces and references by colour; references carry model-space
     },
   ].map((options) => ({ options: { ...options, group: options.colour } }));
   const value = record(s.viewer, s.feed, s.presenter, ARTIFACT_LIMITS);
-  assert.equal(value?.format, 2);
+  assert.equal(value?.format, 4);
   assert.deepEqual(
     value?.groups.map((group: any) => group.colour),
     ['orange', 'blue'],
@@ -1659,6 +1799,197 @@ test('record groups faces and references by colour; references carry model-space
   });
   assert.deepEqual(value?.groups[1].references[0].origin, [0, 0, 12]);
 });
+
+test('tree-only target and explicit hide share without face picks or inherited hides', () => {
+  const s = setup();
+  const tree = {
+    selected: { model: 'version-7', path: '/2' },
+    hidden: [{ model: 'version-7' }, { model: 'version-7', path: '/frame' }],
+  };
+  (s.viewer as any).tree = { state: tree };
+  (s.presenter as any).identifyTree = () => ({ artifact: 'bracket', fingerprint: 'sha' });
+  (s.presenter as any).currentTree = () => true;
+  (s.presenter as any).treeLabels = (target: any) =>
+    target.path ? { part: 'lid', instance: 'lid_2' } : {};
+  const value = record(s.viewer, s.feed, s.presenter, ARTIFACT_LIMITS);
+  assert.deepEqual(value?.tree, {
+    selected: {
+      artifact: 'bracket',
+      fingerprint: 'sha',
+      model: 'version-7',
+      occurrence: '/2',
+      part: 'lid',
+      instance: 'lid_2',
+    },
+    hidden: [
+      { artifact: 'bracket', fingerprint: 'sha', model: 'version-7' },
+      {
+        artifact: 'bracket',
+        fingerprint: 'sha',
+        model: 'version-7',
+        occurrence: '/frame',
+        part: 'lid',
+        instance: 'lid_2',
+      },
+    ],
+  });
+  assert.deepEqual(value?.groups, []);
+  assert.equal(value?.revisions, null);
+  assert.match(copyLine(value), /Tree selection:/);
+  assert.match(copyLine(value), /Hidden:/);
+  tree.selected = null as any;
+  tree.hidden = [];
+  assert.equal(record(s.viewer, s.feed, s.presenter), null);
+});
+
+test('revision-only commits share on each route, retain last commit during drag and clear on disposal', async () => {
+  const original = globalThis.fetch;
+  const requests: any[] = [];
+  (globalThis as any).fetch = async (_url: string, options: any) => {
+    requests.push(JSON.parse(options.body));
+    return { ok: true };
+  };
+  try {
+    for (const host of ['artifact', 'local', 'site']) {
+      await scope(async (s) => {
+        (s.feed as any).host = host;
+        (s.feed as any).url = (path: string) => `http://localhost/${path}`;
+        (s.feed as any).status = { kind: 'live' };
+        const storage = host === 'artifact' ? artifact() : null;
+        let committed: any = null;
+        (s.presenter as any).revisions = null;
+        const ui = shareSelection(s);
+        const next = { report: 'history', from: 'accepted', to: 'working', fraction: 0.4 };
+        committed = next;
+        (s.presenter as any).revisions = committed;
+        s.viewer.emit('revisionschange', { committed: false });
+        await wait(10);
+        assert.equal(requests.length, 0, 'drag does not post');
+        // The project component notifies sharing on release, not on intermediate frames.
+        ui.refresh();
+        await wait(20);
+        const value =
+          host === 'artifact'
+            ? (storage ?? assert.fail('missing artifact store')).presence.at(-1).golf_selection
+            : host === 'local'
+              ? requests.at(-1).value
+              : requests.at(-1);
+        assert.deepEqual(value.revisions, next);
+        assert.deepEqual(value.groups, []);
+        assert.match(copyLine(value), /Revision: history \/ accepted → working · 40%/);
+        (s.presenter as any).revisions = {
+          report: 'history',
+          from: 'working',
+          to: 'working',
+          fraction: 0,
+        };
+        s.viewer.emit('selectionchange');
+        await wait(300);
+        const stop =
+          host === 'artifact'
+            ? (storage ?? assert.fail('missing artifact store')).presence.at(-1).golf_selection
+            : host === 'local'
+              ? requests.at(-1).value
+              : requests.at(-1);
+        assert.equal(stop.revisions.fraction, 0);
+        assert.equal(stop.revisions.from, stop.revisions.to);
+        ui.dispose();
+      });
+      requests.length = 0;
+    }
+  } finally {
+    (globalThis as any).fetch = original;
+  }
+});
+
+test('revision and tree entries share the byte and entry budgets', () => {
+  const s = setup();
+  (s.presenter as any).revisions = { report: 'history', from: 'a', to: 'b', fraction: 0.5 };
+  s.viewer.selectionGroups = [
+    {
+      colour: 'orange',
+      selection: [
+        {
+          instance: s.instance('plate'),
+          ids: Array.from({ length: 4096 }, (_, i) => `Face(${i}v1)`),
+        },
+      ],
+    },
+  ];
+  const value = record(s.viewer, s.feed, s.presenter, OPEN_LIMITS);
+  assert.equal(value.groups[0].faces[0].ids.length, 4095);
+  assert.equal(value.omitted, 1);
+  assert.ok(new TextEncoder().encode(JSON.stringify(value)).length <= OPEN_LIMITS.bytes);
+  assert.equal(
+    record(s.viewer, s.feed, s.presenter, { entries: 1, bytes: 3072 })?.revisions?.report,
+    'history',
+  );
+});
+
+test('tree candidates and revision face sharing count unsupported before the byte check', () => {
+  const s = setup();
+  (s.presenter as any).identifyTree = () => ({ artifact: 'bracket', fingerprint: 'sha' });
+  (s.presenter as any).currentTree = (target: any) => target.model === 'valid';
+  const hidden = Array.from({ length: 9 }, (_, i) => ({ model: `invalid-${i}` }));
+  (s.viewer as any).tree = { state: { selected: { model: 'valid' }, hidden } };
+  const measure = (value: any) => new TextEncoder().encode(JSON.stringify(value)).length;
+  (s.presenter as any).treeLabels = () => ({ instance: label });
+  let label = '';
+  const initial = record(s.viewer, s.feed, s.presenter, ARTIFACT_LIMITS);
+  assert.ok(initial?.tree.selected);
+  label = 'x'.repeat(ARTIFACT_LIMITS.bytes - measure(initial) - 1);
+  const nine = record(s.viewer, s.feed, s.presenter, ARTIFACT_LIMITS);
+  assert.equal(nine?.unsupported, 9);
+  assert.ok(nine?.tree.selected);
+  assert.equal(measure(nine), ARTIFACT_LIMITS.bytes - 1);
+  hidden.push({ model: 'invalid-9' });
+  const ten = record(s.viewer, s.feed, s.presenter, ARTIFACT_LIMITS);
+  assert.equal(ten?.unsupported, 10);
+  assert.equal(ten?.tree.selected, null);
+  assert.ok(measure(ten) <= ARTIFACT_LIMITS.bytes);
+
+  (s.viewer as any).tree = { state: { selected: null, hidden: [] } };
+  (s.presenter as any).revisions = {
+    report: 'history',
+    from: 'a',
+    to: 'b',
+    fraction: 0.5,
+    faceSharing: 'unsupported',
+  };
+  const revision = record(s.viewer, s.feed, s.presenter, ARTIFACT_LIMITS);
+  assert.equal(revision?.unsupported, 1);
+  const revisionLimit = { entries: 256, bytes: measure(revision) };
+  assert.ok(record(s.viewer, s.feed, s.presenter, revisionLimit)?.revisions);
+  assert.ok(measure(record(s.viewer, s.feed, s.presenter, revisionLimit)) <= revisionLimit.bytes);
+});
+
+test('tree events share an artifact record and send a final clear', async () =>
+  scope(async (s) => {
+    const tree = { selected: null as any, hidden: [] as any[] };
+    (s.viewer as any).tree = { state: tree };
+    (s.presenter as any).identifyTree = () => ({ artifact: 'bracket', fingerprint: 'sha' });
+    (s.presenter as any).currentTree = () => true;
+    const { presence } = artifact();
+    const ui = shareSelection(s);
+    tree.selected = { model: 'version-7' };
+    assert.ok(
+      record(s.viewer, s.feed, s.presenter)?.tree.selected,
+      'tree target is valid before sharing',
+    );
+    s.viewer.emit('treechange');
+    await wait();
+    assert.ok(presence.at(-1)?.golf_selection, JSON.stringify(presence));
+    assert.deepEqual(presence.at(-1).golf_selection.tree.selected, {
+      artifact: 'bracket',
+      fingerprint: 'sha',
+      model: 'version-7',
+    });
+    tree.selected = null;
+    s.viewer.emit('treechange');
+    await wait();
+    assert.equal(presence.at(-1).golf_selection, null);
+    ui.dispose();
+  }));
 
 test('references use the displayed model identity, or the placed-on model identity', () => {
   const s = setup();
@@ -1732,7 +2063,7 @@ test('a plane on the second model does not acquire the first model identity', ()
   });
 });
 
-test('artifact record keeps 64 entries and 3072 bytes; live record caps at 4096 entries', () => {
+test('artifact record keeps 256 entries and 3072 bytes; live record caps at 4096 entries', () => {
   const s = setup();
   s.viewer.selectionGroups = [
     {
@@ -1746,18 +2077,45 @@ test('artifact record keeps 64 entries and 3072 bytes; live record caps at 4096 
     },
   ];
   const live = record(s.viewer, s.feed, s.presenter, OPEN_LIMITS);
-  assert.equal(live?.groups[0].faces.length, 4096);
+  assert.equal(live?.groups[0].faces[0].ids.length, 4096);
   assert.equal(live?.omitted, 904);
   const artifactValue = record(s.viewer, s.feed, s.presenter, ARTIFACT_LIMITS);
-  assert.equal(artifactValue?.groups[0].faces.length, 64);
+  assert.equal(artifactValue?.groups[0].faces[0].ids.length, 140);
   assert.ok(new TextEncoder().encode(JSON.stringify(artifactValue)).length <= 3072);
 });
 
-test('format 1 is refused; copyLine writes a line per group', () => {
-  assert.throws(
-    () => readSelection({ format: 1 }),
-    /golf selection format 1 is no longer read; reload the page/,
-  );
+test('a 64-character fingerprint is stored once and 134 faces fit in an artifact', () => {
+  const s = setup();
+  const model = s.instance('plate');
+  (model as any).path = '/plate';
+  (s.presenter as any).identify = () => ({ artifact: 'stand', fingerprint: 'a'.repeat(64) });
+  s.viewer.selectionGroups = [
+    {
+      colour: 'orange',
+      selection: [{ instance: model, ids: Array.from({ length: 300 }, (_, i) => `Face(${i}v1)`) }],
+    },
+  ];
+  const value = record(s.viewer, { ...s.feed, host: 'artifact' } as any, s.presenter);
+  assert.deepEqual(value.groups[0].faces[0].artifact, 'stand');
+  assert.equal(value.groups[0].faces[0].fingerprint, 'a'.repeat(64));
+  assert.equal(value.groups[0].faces[0].ids.length, 134);
+  assert.equal(value.omitted, 166);
+  assert.ok(new TextEncoder().encode(JSON.stringify(value)).length <= 3072);
+  const all = record(s.viewer, s.feed, s.presenter, { entries: 256, bytes: 1048576 });
+  assert.equal(all.groups[0].faces[0].ids.length, 256);
+  assert.equal(all.omitted, 44);
+});
+
+test('older formats are refused; copyLine writes a line per group', () => {
+  for (const format of [1, 2, 3, 5])
+    assert.throws(() => readSelection({ format }), /requires format 4; reload the page/);
+  for (const value of [
+    { format: 4 },
+    { format: 4, groups: {}, tree: {} },
+    { format: 4, groups: [], tree: [] },
+    { format: 4, groups: [], tree: null },
+  ])
+    assert.throws(() => readSelection(value), /requires format 4; reload the page/);
   const s = setup();
   s.viewer.selectionGroups = [
     { colour: 'orange', selection: [{ instance: s.instance('plate'), ids: ['Face(1v1)'] }] },
@@ -1800,6 +2158,55 @@ test('a changed artifact fingerprint drops old faces but keeps references', asyn
     await wait();
     assert.deepEqual(presence.at(-1).golf_selection.groups[0].faces, []);
     assert.equal(presence.at(-1).golf_selection.groups[0].references.length, 1);
+    ui.dispose();
+  }));
+
+test('a generation reset does not republish old tree targets before the new catalog', async () =>
+  scope(async (s) => {
+    const { presence } = artifact();
+    (s.presenter as any).identifyTree = () => ({
+      artifact: 'old-part',
+      fingerprint: 'old-fingerprint',
+    });
+    (s.presenter as any).currentTree = () => true;
+    (s.presenter as any).catalogGeneration = 'g7';
+    (s.viewer as any).tree = { state: { selected: { model: 'version-7' }, hidden: [] } };
+    const ui = shareSelection(s);
+    s.viewer.emit('treechange');
+    await wait();
+    assert.equal(presence.at(-1).golf_selection.tree.selected.artifact, 'old-part');
+    s.feed.state.generation = 'g8';
+    s.feed.notify();
+    await wait();
+    assert.deepEqual(presence.at(-1), { golf_selection: null });
+    s.viewer.emit('treechange');
+    await wait();
+    assert.deepEqual(presence.at(-1), { golf_selection: null });
+    (s.presenter as any).catalogGeneration = 'g8';
+    ui.refresh();
+    await wait();
+    assert.equal(presence.at(-1).golf_selection.generation, 'g8');
+    ui.dispose();
+  }));
+
+test('project sharing accepts the first catalog after generation changes and invalidates a replaced fingerprint', async () =>
+  scope(async (s) => {
+    const { presence } = artifact();
+    const part = s.instance('plate');
+    (part as any).path = '/plate';
+    let fingerprint = 'before';
+    (s.presenter as any).identify = () => ({ artifact: 'plate', fingerprint });
+    (s.presenter as any).current = () => fingerprint;
+    const ui = shareSelection(s);
+    s.feed.state.generation = 'next';
+    s.feed.notify();
+    s.viewer.select({ instance: part, ids: ['Face(1v1)'] });
+    await wait();
+    assert.equal(presence.at(-1).golf_selection.groups[0].faces[0].fingerprint, 'before');
+    fingerprint = 'after';
+    ui.refresh();
+    await wait();
+    assert.deepEqual(presence.at(-1), { golf_selection: null });
     ui.dispose();
   }));
 
@@ -2061,7 +2468,7 @@ test('an old viewer cannot delete a newer viewer selection while its DB write is
             ...doc,
             async set(value: any) {
               await doc.set(value);
-              if (value.golf_selection.groups[0].faces[0].id === 'Face(1v1)') await blocked;
+              if (value.golf_selection.groups[0].faces[0].ids[0].id === 'Face(1v1)') await blocked;
             },
           };
         },
@@ -2073,7 +2480,7 @@ test('an old viewer cannot delete a newer viewer selection while its DB write is
       () =>
         writes.some(
           ([kind, data]) =>
-            kind === 'set' && data.golf_selection.groups[0].faces[0].id === 'Face(1v1)',
+            kind === 'set' && data.golf_selection.groups[0].faces[0].ids[0].id === 'Face(1v1)',
         ),
       'old DB write starts',
     );
@@ -2085,11 +2492,11 @@ test('an old viewer cannot delete a newer viewer selection while its DB write is
       () =>
         writes.some(
           ([kind, data]) =>
-            kind === 'set' && data.golf_selection.groups[0].faces[0].id === 'Face(2v1)',
+            kind === 'set' && data.golf_selection.groups[0].faces[0].ids[0].id === 'Face(2v1)',
         ),
       'new DB write',
     );
-    assert.deepEqual(writes.at(-1)?.[1]?.golf_selection.groups[0].faces[0].id, 'Face(2v1)');
+    assert.deepEqual(writes.at(-1)?.[1]?.golf_selection.groups[0].faces[0].ids[0].id, 'Face(2v1)');
     assert.equal(
       writes.some(([kind]) => kind === 'delete'),
       false,
@@ -2128,7 +2535,7 @@ test('an old viewer cannot post a null after a newer viewer selection', async ()
         release();
         await until(() => requests.length === 2, 'new POST');
         assert.equal(
-          (host === 'local' ? requests[1].value : requests[1]).groups[0].faces[0].id,
+          (host === 'local' ? requests[1].value : requests[1]).groups[0].faces[0].ids[0].id,
           'Face(2v1)',
         );
         assert.equal(
@@ -2159,7 +2566,7 @@ test('local posts the latest selection and a clear; Site posts only while live',
       s.viewer.select({ instance: s.instance('plate'), ids: ['Face(2v1)'] });
       await wait(300);
       assert.equal(requests.at(-1)?.url, 'http://localhost/event');
-      assert.equal(requests.at(-1)?.body.value.groups[0].faces[0].id, 'Face(2v1)');
+      assert.equal(requests.at(-1)?.body.value.groups[0].faces[0].ids[0].id, 'Face(2v1)');
       ui.clear();
       await wait(300);
       assert.deepEqual(requests.at(-1)?.body, { action: 'selection', value: null });
@@ -2178,7 +2585,7 @@ test('local posts the latest selection and a clear; Site posts only while live',
       s.viewer.select({ instance: s.instance('plate'), ids: ['Face(2v1)'] });
       await wait();
       assert.equal(requests.at(-1)?.url, '/api/selection');
-      assert.equal(requests.at(-1)?.body.groups[0].faces[0].id, 'Face(2v1)');
+      assert.equal(requests.at(-1)?.body.groups[0].faces[0].ids[0].id, 'Face(2v1)');
       ui.clear();
       await wait(300);
       assert.equal(requests.at(-1)?.body, null);
@@ -2219,14 +2626,14 @@ test('entity ids, definition names, groups, models, occurrences and unsupported 
     );
     await wait();
     const record = presence.at(-1).golf_selection;
-    assert.equal(record.format, 2);
+    assert.equal(record.format, 4);
     assert.equal(record.generation, 'g7');
     assert.equal(record.version, 7);
     assert.equal(typeof record.at, 'number');
     assert.deepEqual(record.groups, [
       {
         colour: 'orange',
-        faces: [{ part: 'bracket', instance: 'bracket_2', id: 'Face(3v1)' }],
+        faces: [{ part: 'bracket', ids: [{ instance: 'bracket_2', id: 'Face(3v1)' }] }],
         references: [],
       },
     ]);
@@ -2245,8 +2652,8 @@ test('caps entries and UTF-8 bytes, reports omitted picks', async () =>
     s.viewer.select({ instance: part, ids: Array.from({ length: 90 }, (_, n) => `Face(${n}v1)`) });
     await wait();
     let value = presence.at(-1).golf_selection;
-    assert.equal(value.groups[0].faces.length, 64);
-    assert.equal(value.omitted, 26);
+    assert.equal(value.groups[0].faces[0].ids.length, 90);
+    assert.equal(value.omitted, 0);
     s.viewer.select({
       instance: part,
       ids: Array.from({ length: 40 }, (_, n) => `Face(${n}${'é'.repeat(90)}v1)`),
@@ -2268,11 +2675,11 @@ test('presence, owner db, clear and pending writes on version, model, generation
     const a = s.instance('bracket');
     s.viewer.select({ instance: a, ids: ['Face(3v1)'] });
     await until(
-      () => writes.at(-1)?.[1]?.golf_selection.groups[0].faces?.[0]?.id === 'Face(3v1)',
+      () => writes.at(-1)?.[1]?.golf_selection.groups[0].faces?.[0]?.ids?.[0]?.id === 'Face(3v1)',
       'first DB selection',
     );
     assert.deepEqual(writes.at(-1)?.[1]?.golf_selection.groups[0].faces, [
-      { part: 'bracket', id: 'Face(3v1)' },
+      { part: 'bracket', ids: [{ id: 'Face(3v1)' }] },
     ]);
     assert.match(s.status.textContent, /included with your next chat message/);
     s.presenter.version = 8;
@@ -2369,26 +2776,26 @@ test('no send button beside a chat; failed presence reports not shared', async (
     ui.dispose();
   }));
 
-test('unsupported edges, vertices, nodes and models make a nonempty format 2 record', () => {
+test('unsupported edges, vertices, nodes and models make a nonempty format 4 record', () => {
   const s = setup();
   const part = s.instance('plate');
   s.viewer.select({ instance: part, ids: ['Edge(1v1)', 'Vertex(2v1)'] }, part, s.model);
   const value = record(s.viewer, s.feed, s.presenter);
-  assert.equal(value?.format, 2);
+  assert.equal(value?.format, 4);
   assert.deepEqual(value?.groups, []);
   assert.equal(value?.unsupported, 4);
   s.viewer.select();
   assert.equal(record(s.viewer, s.feed, s.presenter), null);
 });
 
-test('unsupported-only picks produce a format 2 record; failed loads clear the saved selection', async () =>
+test('unsupported-only picks produce a format 4 record; failed loads clear the saved selection', async () =>
   scope(async (s) => {
     const { presence, writes } = artifact();
     const ui = shareSelection(s);
     await wait();
     s.viewer.select(s.instance('simulation', 'simulation', { name: 'playback' } as any));
     const unsupported = record(s.viewer, s.feed, s.presenter);
-    assert.equal(unsupported?.format, 2);
+    assert.equal(unsupported?.format, 4);
     assert.deepEqual(unsupported?.groups, []);
     assert.equal(unsupported?.unsupported, 1);
     await wait();
@@ -2475,7 +2882,8 @@ test('presence serializes picks and sends a final clear after a delayed write', 
         ? {
             async presence(data: any) {
               calls.push(data);
-              if (data.golf_selection?.groups[0]?.faces[0]?.id === 'Face(1v1)') await blocked;
+              if (data.golf_selection?.groups[0]?.faces[0]?.ids[0]?.id === 'Face(1v1)')
+                await blocked;
             },
             async canSendToClaudeSession() {
               return 'available';
@@ -2495,7 +2903,7 @@ test('presence serializes picks and sends a final clear after a delayed write', 
     s.viewer.select({ instance: s.instance('bracket'), ids: ['Face(2v1)'] });
     await wait();
     assert.equal(
-      calls.some((call) => call.golf_selection?.groups[0]?.faces[0]?.id === 'Face(2v1)'),
+      calls.some((call) => call.golf_selection?.groups[0]?.faces[0]?.ids[0]?.id === 'Face(2v1)'),
       false,
     );
     s.presenter.version = 8;
@@ -2505,7 +2913,7 @@ test('presence serializes picks and sends a final clear after a delayed write', 
     await wait();
     assert.deepEqual(calls.at(-1), { golf_selection: null });
     assert.equal(
-      calls.some((call) => call.golf_selection?.groups[0]?.faces[0]?.id === 'Face(2v1)'),
+      calls.some((call) => call.golf_selection?.groups[0]?.faces[0]?.ids[0]?.id === 'Face(2v1)'),
       false,
     );
     assert.equal(writes.length, 0);
@@ -2687,7 +3095,9 @@ test('off-artifact copies readable lines and the full record, never posts to a s
       const [summary, json] = copied[0].split('\n');
       assert.equal(summary, 'orange: bracket_2 Face(2v1), bracket Face(2v1)');
       assert.deepEqual(
-        JSON.parse(json).golf_selection.groups[0].faces.map((face: any) => face.id),
+        JSON.parse(json).golf_selection.groups[0].faces.flatMap((face: any) =>
+          face.ids.map((pick: any) => pick.id),
+        ),
         ['Face(2v1)', 'Face(2v1)'],
       );
       assert.match(s.status.textContent, /copy and paste into chat/);
@@ -2700,13 +3110,22 @@ test('off-artifact copies readable lines and the full record, never posts to a s
   }));
 
 test('chat attachments omit oversized records and fall back to clipboard for oversized summaries', () => {
-  const base = { format: 2, generation: 'g7', version: 7, at: 1, omitted: 0, unsupported: 0 };
+  const base = {
+    format: 4,
+    generation: 'g7',
+    version: 7,
+    at: 1,
+    tree: { selected: null, hidden: [] },
+    revisions: null,
+    omitted: 0,
+    unsupported: 0,
+  };
   const largeRecord = {
     ...base,
     groups: [
       {
         colour: 'orange',
-        faces: [{ part: 'plate', id: 'Face(1v1)', fingerprint: 'x'.repeat(4100) }],
+        faces: [{ part: 'plate', fingerprint: 'x'.repeat(4100), ids: [{ id: 'Face(1v1)' }] }],
         references: [],
       },
     ],
@@ -2720,7 +3139,7 @@ test('chat attachments omit oversized records and fall back to clipboard for ove
     groups: [
       {
         colour: 'orange',
-        faces: [{ part: 'plate', id: `Face(${'x'.repeat(4100)})` }],
+        faces: [{ part: 'plate', ids: [{ id: `Face(${'x'.repeat(4100)})` }] }],
         references: [],
       },
     ],
@@ -2767,7 +3186,9 @@ test('beside a conversation, the copy key stages the selection as one chat attac
       assert.equal(sent.label, '1 face on bracket');
       assert.equal(sent.selection, 'orange: bracket Face(2v1)');
       assert.deepEqual(
-        sent.golf_selection.groups[0].faces.map((face: any) => face.id),
+        sent.golf_selection.groups[0].faces.flatMap((face: any) =>
+          face.ids.map((pick: any) => pick.id),
+        ),
         ['Face(2v1)'],
       );
       assert.equal(s.status.textContent, '', 'no status element was supplied');

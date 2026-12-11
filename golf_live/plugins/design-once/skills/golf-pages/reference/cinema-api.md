@@ -19,7 +19,7 @@ feed's generation changes. The `bundle.json` path below is for a **static folder
 
 ```js
 import { createViewer } from './cinema.js';
-const viewer = createViewer(document.querySelector('#stage'), { theme: 'auto', partsList: false });
+const viewer = createViewer(document.querySelector('#stage'), { theme: 'auto' });
 const { model: saved } = await (await fetch('./bundle.json')).json();
 const model = await viewer.load(saved.path);
 const plate = model.find('bodyB');
@@ -30,20 +30,37 @@ file colours. Use `createViewer(element, { modelColours: false })` to draw files
 
 ## Parts and faces
 
-| Call                                                 | Gives                                                                     |
-| ---------------------------------------------------- | ------------------------------------------------------------------------- |
-| `model.find('Mounting Plate')`                       | The instance or node of that name; `findAll(name)` gives every match      |
-| `instance.group`                                     | The group that contains the part                                          |
-| `instance.faceIds`                                   | The ids of the part's faces, such as `Face(12v4)`, as `inspect` gave them |
-| `instance.centre()`, `instance.centre('Face(12v4)')` | The middle of the part, or of one face, placed in the model, CAD mm       |
-| `instance.bounds()`                                  | `{min, max}` of the part, placed                                          |
-| `instance.faces(['Face(12v4)'])`                     | A selection, for `inspect` and `style`                                    |
-| `selection.style({ color: '#d64541' })`              | Colours those faces; `style(null)` clears it                              |
-| `selection.style({ side: 'double' })`                | Draws those faces seen from either side; the others keep the part's side  |
-| `instance.groups`                                    | Every group the part is in, the outermost first, such as a STEP file's    |
-| `instance.body`                                      | Its body in the file: instances with one body are copies of one part      |
-| `node.hidden = true`                                 | Hides it and all under it over any style, as an assembly tree's eye does  |
-| `node.shown = true`                                  | Draws it and all under it over any style, unless it is also `hidden`      |
+| Call                                                          | Gives                                                                      |
+| ------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| `model.find('Mounting Plate')`                                | The instance or node of that name; `findAll(name)` gives every match       |
+| `instance.group`                                              | The group that contains the part                                           |
+| `instance.faceIds`                                            | The ids of the part's faces, such as `Face(12v4)`, as `inspect` gave them  |
+| `instance.centre()`, `instance.centre('Face(12v4)')`          | The middle of the part, or of one face, placed in the model, CAD mm        |
+| `instance.bounds()`                                           | `{min, max}` of the part, placed                                           |
+| `instance.faces(['Face(12v4)'])`                              | A selection, for `inspect` and `style`                                     |
+| `selection.style({ color: '#d64541' })`                       | Colours those faces; `style(null)` clears it                               |
+| `selection.style({ side: 'double' })`                         | Draws those faces seen from either side; the others keep the part's side   |
+| `instance.groups`                                             | Every group the part is in, the outermost first, such as a STEP file's     |
+| `instance.body`                                               | Its body in the file: instances with one body are copies of one part       |
+| `viewer.tree.state`                                           | The selected model/occurrence and explicitly hidden targets                |
+| `viewer.tree.select({ model: model.name, path: plate.path })` | Highlights an occurrence without changing face selection                   |
+| `viewer.tree.hide({ model: model.name }, true)`               | Hides the model and its descendants in the tree, without editing its style |
+| `node.hidden = true`                                          | Hides this node and its descendants                                        |
+| `node.shown = true`                                           | Draws it and all under it over any style, unless it is also `hidden`       |
+
+`viewer.setDisplayLayer(name, [{ target: modelOrNode, style: { color?, outline?, faceOpacity?, edgeOpacity?, hidden? } }], { capture?: boolean })`
+sets a temporary appearance. Layers appear in captures by default; `{ capture: false }` excludes
+one, as the tree highlight does. Clear it with `viewer.setDisplayLayer(name, null)`; it never
+changes node visibility or styles, and restoring the layer returns to the user's own appearance.
+Targets must be current handles. `viewer.revisionRegionState` is a copy of the slider's badge
+settings; `viewer.setRevisionRegion('added' | 'removed' | 'common', on)` changes one.
+
+The assembly tree appears by default, including report overlays under Reports. Its eyes hide a
+model, transfer group or occurrence; children of a hidden parent are dimmed, but only explicit hides
+appear in `viewer.tree.state.hidden`. Click a row to highlight it; Escape clears the tree target,
+not face selection. `viewer.on('treechange', ({state}) => ...)` reports selection and explicit
+hides. A target uses the viewer's runtime model name and an optional occurrence `path`. A replaced
+model invalidates stale targets.
 
 `viewer.select(face)` replaces selections in all groups. Use
 `viewer.select(face, { group: 'green', add: true })` to keep other selections. This does not change
@@ -72,10 +89,12 @@ only transfer history that proves the same face, occurrence and body keeps an at
 kernel rebuild without this proof removes it. A rebuild also removes references without a face
 attachment and lines whose endpoints were removed. Removing the model removes all its references
 from every viewer that shows it. Removed handles keep their options but cannot change them.
-`modelvisibilitychange` carries the model and increasing visibility revision when an attached
-occurrence changes effective visibility. Sharing rechecks that occurrence and the handle's owner.
-The format 2 record contains only plain option data and current artifact identity, not wrappers or
-owner tokens. Hidden, stale or mismatched attachments are counted as unsupported.
+`modelvisibilitychange` carries `{ model, paths, revision }` when a stored model or node `hidden` or
+`shown` value changes, or an attached occurrence changes effective visibility through styles. The
+revision increases for each event; `paths` contains changed node paths (`''` for the model). Sharing
+rechecks that occurrence and the handle's owner. The format 4 record contains only plain option data
+and current artifact identity, not wrappers or owner tokens. Hidden, stale or mismatched attachments
+are counted as unsupported.
 
 `instance.part` gives an editable fork. `model.instancesOf(part)` and `model.replace(part, edited)`
 look for definitions shown from that stream. If none match, a getter fork selects its source. It

@@ -721,14 +721,15 @@ impl Live {
                 if let Some(agent) = agent {
                     self.attach(probed_here(agent))?;
                 }
-                Ok(self.status(None))
+                self.status_with_site(None)
             }
-            Request::Status { session } => Ok(self.status(session.as_ref())),
+            Request::Status { session } => self.status_with_site(session.as_ref()),
             Request::Selection { session, mark } => {
                 let mut state = self.state();
                 let revision = state.selection_revision;
                 let fresh = state.selection.as_ref().is_none_or(|record| {
                     record["generation"].as_str() == Some(self.generation.as_str())
+                        && super::valid_selection(record)
                 });
                 let changed = if mark {
                     fresh
@@ -748,9 +749,39 @@ impl Live {
                     None
                 };
                 let local_at = state.selection_at;
+                let renderer = state.renderer_stage.clone();
+                let renderer_revision = state.renderer_revision;
+                let renderer_changed = if mark {
+                    renderer
+                        .as_ref()
+                        .is_some_and(|stage| stage.status == "failed")
+                        && session.as_ref().is_some_and(|session| {
+                            state.renderer_delivered.insert(
+                                (session.harness.clone(), session.id.clone()),
+                                renderer_revision,
+                            ) != Some(renderer_revision)
+                        })
+                } else {
+                    false
+                };
+                // Recovery updates the marker without sending fallback instructions.
+                if mark
+                    && !renderer_changed
+                    && let Some(session) = &session
+                {
+                    state.renderer_delivered.insert(
+                        (session.harness.clone(), session.id.clone()),
+                        renderer_revision,
+                    );
+                }
                 drop(state);
                 if mark {
-                    return Ok(json!({"golf_selection": local, "changed": changed}));
+                    let mut reply = json!({"golf_selection": local, "changed": changed});
+                    if renderer.is_some() {
+                        reply["renderer_stage"] = json!(renderer);
+                        reply["renderer_changed"] = json!(renderer_changed);
+                    }
+                    return Ok(reply);
                 }
                 match self.site_push.get_selection()? {
                     Some((value, at)) => Ok(json!({"golf_selection": local,
@@ -905,6 +936,19 @@ impl Live {
         })
     }
 
+    fn status_with_site(&self, session: Option<&Session>) -> io::Result<Value> {
+        let mut reply = self.status(session);
+        if let Ok(Some(site)) = self.site_push.get_runtime()
+            && site["generation"] == self.generation
+            && (reply["renderer_stage"].is_null()
+                || site["at"].as_u64().unwrap_or(0)
+                    > reply["renderer_stage"]["at"].as_u64().unwrap_or(0))
+        {
+            reply["renderer_stage"] = site;
+        }
+        Ok(reply)
+    }
+
     pub(crate) fn status(&self, session: Option<&Session>) -> Value {
         let snapshot = self.snapshot();
         let state = self.state();
@@ -949,6 +993,7 @@ impl Live {
             "active_thread": snapshot["active_thread"],
             "presentations": snapshot["presentations"],
             "last_displayed_models": snapshot["last_displayed_models"],
+            "renderer_stage": snapshot["renderer_stage"],
             "undelivered": undelivered.iter().map(|e| e.for_agent(None)).collect::<Vec<_>>(),
             "unanswered": unanswered.iter().map(|e| e.for_agent(None)).collect::<Vec<_>>(),
             "warning": hook_unseen.then_some(
@@ -1450,7 +1495,7 @@ mod tests {
     #[test]
     fn selection_action_stores_the_latest_value_for_each_session() {
         let page = Page::new("selection", false);
-        let first = json!({"format":2,"generation":page.live.generation,"groups":[{"colour":"orange","faces":[]}]});
+        let first = json!({"format":4,"generation":page.live.generation,"version":null,"at":1,"groups":[{"colour":"orange","faces":[],"references":[]}],"tree":{"selected":null,"hidden":[]},"revisions":null,"omitted":0,"unsupported":0});
         page.live
             .browser(json!({"action": "selection", "value": first}))
             .expect("store selection");
@@ -1468,7 +1513,7 @@ mod tests {
             page.request(request("b", true)).expect("other session"),
             json!({"golf_selection": first, "changed": true})
         );
-        let next = json!({"format": 2, "generation":page.live.generation,"groups": []});
+        let next = json!({"format": 4, "generation":page.live.generation,"version":null,"at":1,"groups": [],"tree":{"selected":{"artifact":"bracket","fingerprint":"abc","model":"model"},"hidden":[]},"revisions":null,"omitted":0,"unsupported":0});
         page.live
             .browser(json!({"action": "selection", "value": next}))
             .expect("replace selection");
@@ -1504,13 +1549,13 @@ mod tests {
         let page = Page::new("prompt-selection", true);
         let no_env = |_: &str| None;
         let input = |id| format!(r#"{{"hook_event_name":"UserPromptSubmit","session_id":"{id}"}}"#);
-        let selection = json!({"format": 2, "generation":page.live.generation, "groups": []});
+        let selection = json!({"format": 4, "generation":page.live.generation,"version":null,"at":1, "groups": [],"tree":{"selected":null,"hidden":[]},"revisions":null,"omitted":0,"unsupported":0});
         page.live
             .browser(json!({"action": "selection", "value": selection}))
             .expect("post selection");
         let expected = json!({"hookSpecificOutput": {
             "hookEventName": "UserPromptSubmit",
-            "additionalContext": format!("The user's selection on the golf page (format 2):\n{selection}")
+            "additionalContext": format!("The user's selection on the golf page (format 4):\n{selection}")
         }});
         assert_eq!(
             claude::prompt_hook(&page.folder, &input("a"), &no_env),
@@ -1557,6 +1602,50 @@ mod tests {
     }
 
     #[test]
+    fn prompt_hook_delivers_selection_and_renderer_failure_independently() {
+        let page = Page::new("prompt-renderer", true);
+        let no_env = |_: &str| None;
+        let input = r#"{"hook_event_name":"UserPromptSubmit","session_id":"a"}"#;
+        let selection = json!({"format":4,"generation":page.live.generation,"version":null,"at":0,
+            "groups":[],"tree":{"selected":null,"hidden":[]},"revisions":null,"omitted":0,"unsupported":0});
+        let report = |status: &str, error: Option<&str>| {
+            json!({
+                "action":"project_display", "generation":page.live.generation,
+                "page":"stage", "catalog_id":null, "models":{},
+                "renderer":{"status":status,"error":error},
+            })
+        };
+        page.live
+            .browser(json!({"action":"selection","value":selection}))
+            .expect("selection report is valid");
+        page.live
+            .browser(report("failed", Some("WebGL context lost")))
+            .expect("failure report is valid");
+        let first = claude::prompt_hook(&page.folder, input, &no_env)
+            .expect("the prompt includes the selection and failure");
+        let text = first["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .expect("the prompt includes text");
+        assert!(text.contains("The user's selection on the golf page"));
+        assert!(text.contains("Renderer stage failed: WebGL context lost."));
+        assert_eq!(claude::prompt_hook(&page.folder, input, &no_env), None);
+        page.live
+            .browser(report("ready", None))
+            .expect("recovery report is valid");
+        assert_eq!(claude::prompt_hook(&page.folder, input, &no_env), None);
+        page.live
+            .browser(report("failed", Some("WebGL context lost")))
+            .expect("new failure report is valid");
+        let changed = claude::prompt_hook(&page.folder, input, &no_env)
+            .expect("the prompt includes the changed failure");
+        let text = changed["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .expect("the changed prompt includes text");
+        assert!(text.starts_with("Renderer stage failed: WebGL context lost."));
+        assert!(!text.contains("The user's selection"));
+    }
+
+    #[test]
     fn prompt_hook_prints_nothing_without_a_server() {
         let page = Page::new("prompt-offline", false);
         assert_eq!(
@@ -1572,10 +1661,10 @@ mod tests {
     #[test]
     fn live_selection_uses_receipt_time_not_browser_clock() {
         let page = Page::new("selection-clock", false);
-        let future = u64::MAX - 1;
+        let future = 9_007_199_254_740_991_u64;
         page.live
             .browser(json!({"action":"selection","value":{
-                "format":2,"generation":page.live.generation,"at":future,"groups":[]
+                "format":4,"generation":page.live.generation,"version":null,"at":future,"groups":[],"tree":{"selected":null,"hidden":[]},"revisions":null,"omitted":0,"unsupported":0
             }}))
             .expect("store future browser timestamp");
         assert_ne!(page.live.state().selection_at, future);
@@ -1588,7 +1677,7 @@ mod tests {
     #[test]
     fn stale_generation_is_not_stored_or_marked_delivered() {
         let page = Page::new("selection-stale", false);
-        let stale = json!({"format":2,"generation":"old","groups":[]});
+        let stale = json!({"format":4,"generation":"old","version":null,"at":1,"groups":[],"tree":{"selected":null,"hidden":[]},"revisions":null,"omitted":0,"unsupported":0});
         assert_eq!(
             page.live
                 .browser(json!({"action":"selection","value":stale}))
@@ -1596,7 +1685,7 @@ mod tests {
                 .to_string(),
             "selection generation does not match the current page"
         );
-        let current = json!({"format":2,"generation":page.live.generation,"groups":[]});
+        let current = json!({"format":4,"generation":page.live.generation,"version":null,"at":1,"groups":[],"tree":{"selected":null,"hidden":[]},"revisions":null,"omitted":0,"unsupported":0});
         page.live
             .browser(json!({"action":"selection","value":current}))
             .expect("current selection");
@@ -1615,18 +1704,27 @@ mod tests {
     }
 
     #[test]
-    fn selection_action_refuses_format_1_and_oversized_values() {
+    fn selection_action_refuses_old_formats_and_oversized_values() {
         let page = Page::new("selection-invalid", false);
         assert_eq!(
             page.live
                 .browser(json!({"action": "selection", "value": {"format": 1}}))
                 .expect_err("format 1 selection is refused")
                 .to_string(),
-            "golf selection format 1 is no longer read; reload the page"
+            "golf selection requires format 4; reload the page to replace an older selection"
         );
+        for format in [2, 3, 5] {
+            assert_eq!(
+                page.live
+                    .browser(json!({"action":"selection","value":{"format":format}}))
+                    .expect_err("old or unknown format refused")
+                    .to_string(),
+                "golf selection requires format 4; reload the page to replace an older selection"
+            );
+        }
         assert_eq!(
             page.live
-                .browser(json!({"action": "selection", "value": {"format": 2, "large": "x".repeat(1_048_576)}}))
+                .browser(json!({"action": "selection", "value": {"format": 4, "generation":page.live.generation,"version":null,"at":1,"groups":[],"tree":{"selected":null,"hidden":[]},"revisions":null,"omitted":0,"unsupported":0,"large": "x".repeat(1_048_576)}}))
                 .expect_err("oversized selection is refused")
                 .kind(),
             io::ErrorKind::InvalidInput

@@ -154,6 +154,50 @@ class _ModelPickler(pickle.Pickler):
         )
 
 
+def drawn_occurrence(value, selected, path=()):
+    """The page's node path for a selected geometry object, or the use `path` below it.
+
+    Pages draw a saved model as a flat list of bodies, `/0`, `/1` and on, in depth-first order of
+    the saved roots. The result is `None` when the selection does not draw exactly one body there.
+    """
+    stream = io.BytesIO()
+    writer = _ModelPickler(stream, value)
+    writer.dump(value)
+    writer.metadata(stream.getvalue())
+    parts, assemblies = writer.root_counts
+    roots = writer.parts[:parts] + writer.assemblies[:assemblies]
+    # As the saved model does, keep only the roots that no root places.
+    nested = {}
+    pending = [
+        placement.target for root in roots if isinstance(root, golf_py.Assembly) for placement in root.placements
+    ]
+    while pending:
+        target = pending.pop()
+        if id(target) not in nested:
+            nested[id(target)] = target
+            if isinstance(target, golf_py.Assembly):
+                pending.extend(placement.target for placement in target.placements)
+    roots = [root for root in roots if id(root) not in nested]
+    if not any(root is selected for root in roots):
+        return None
+    drawn = 0
+    stack = [(root, root is selected, ()) for root in reversed(roots)]
+    while stack:
+        node, chosen, trail = stack.pop()
+        if isinstance(node, golf_py.Assembly):
+            stack.extend(
+                (placement.target, chosen, (*trail, index))
+                for index, placement in reversed(list(enumerate(node.placements)))
+            )
+            continue
+        # Each body, sheet and wireframe of a part is one drawn node.
+        count = len(node.bodies()) + len(node.sheets()) + len(node.wireframes())
+        if chosen and trail == tuple(path):
+            return f"/{drawn}" if count == 1 else None
+        drawn += count
+    return None
+
+
 class _ModelReader(pickle.Unpickler):
     def __init__(self, serialized, geometry, file_modules=None, load_file_module=None):
         stream = io.BytesIO(serialized)

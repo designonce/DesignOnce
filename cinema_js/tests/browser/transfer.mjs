@@ -32,6 +32,103 @@ try {
         instance.group === 'context' && JSON.stringify(instance.groups) === '["context","parts"]',
     );
   check(hasGroups(), 'the transfer keeps outermost group and every nested group');
+  const tree = document.querySelector('#a .golf-assembly-tree');
+  check(tree?.querySelector('[role=tree]'), 'the default assembly tree is accessible');
+  const root = viewer.tree.rows[0];
+  check(root.count === model.children.length, 'each transfer occurrence has a tree leaf');
+  check(root.children[0]?.target.path === model.children[0]?.path, 'tree rows use hierarchy paths');
+  let treeChanges = 0;
+  viewer.on('treechange', () => treeChanges++);
+  const rootRow = tree.querySelector('[role=treeitem][data-model]');
+  const captureBeforeTarget = new Uint8Array(await (await viewer.capture()).arrayBuffer());
+  rootRow.querySelector('.golf-assembly-name').click();
+  const captureAfterTarget = new Uint8Array(await (await viewer.capture()).arrayBuffer());
+  check(
+    JSON.stringify([...captureBeforeTarget]) === JSON.stringify([...captureAfterTarget]),
+    'tree outline is excluded from captures',
+  );
+  viewer.setDisplayLayer('capture-check', [{ target: model, style: { color: '#ff0000' } }]);
+  const captureWithLayer = new Uint8Array(await (await viewer.capture()).arrayBuffer());
+  check(
+    JSON.stringify([...captureWithLayer]) !== JSON.stringify([...captureAfterTarget]),
+    'a display layer with capture enabled appears in captures',
+  );
+  viewer.setDisplayLayer('capture-check', null);
+  check(
+    viewer.tree.state.selected?.model === model.name && !viewer.selection.length,
+    'tree target does not change face selection',
+  );
+  const currentRootRow = () => tree.querySelector('[role=treeitem][data-model]');
+  currentRootRow().focus();
+  currentRootRow().dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
+  check(
+    viewer.tree.state.hidden.length === 1 && viewer.tree.rows[0].children[0].effectiveHidden,
+    'Space hides the root and its children',
+  );
+  currentRootRow().dispatchEvent(new KeyboardEvent('keydown', { key: 'h', bubbles: true }));
+  check(viewer.tree.state.hidden.length === 0, 'H shows the root again');
+  currentRootRow().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  check(
+    viewer.tree.state.selected === null && treeChanges === 4,
+    'Escape clears only the tree target',
+  );
+  const press = (key) =>
+    document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+  currentRootRow().focus();
+  press('ArrowDown');
+  const groupRow = document.activeElement;
+  check(
+    groupRow.dataset.path === root.children[0].target.path,
+    'ArrowDown focuses the first child node',
+  );
+  if (root.children[0].children.length) {
+    press('ArrowLeft');
+    check(
+      document.activeElement.getAttribute('aria-expanded') === 'false',
+      'ArrowLeft collapses a node',
+    );
+    press('ArrowRight');
+    check(
+      document.activeElement.getAttribute('aria-expanded') === 'true',
+      'ArrowRight expands a node',
+    );
+  }
+  press('h');
+  check(
+    viewer.tree.state.hidden[0]?.path === root.children[0].target.path,
+    'H hides the focused node',
+  );
+  press('h');
+  check(viewer.tree.state.hidden.length === 0, 'H restores the focused group');
+  const leafEye = [...tree.querySelectorAll('.golf-assembly-row[data-path] .golf-assembly-eye')].at(
+    -1,
+  );
+  const leafPath = leafEye.closest('[role="treeitem"]').dataset.path;
+  leafEye.focus();
+  leafEye.dispatchEvent(new KeyboardEvent('keydown', { key: 'h', bubbles: true }));
+  check(viewer.tree.state.hidden[0]?.path === leafPath, 'H on a non-first eye hides its own leaf');
+  await Promise.resolve();
+  check(
+    document.activeElement?.dataset.path === leafPath,
+    'hiding from a child eye preserves focus on its own replacement row',
+  );
+  press(' ');
+  check(viewer.tree.state.hidden.length === 0, 'Space on the focused child row shows its leaf');
+  await Promise.resolve();
+  check(
+    document.activeElement?.dataset.path === leafPath,
+    'both keyboard actions keep the leaf focused',
+  );
+  const leafName = tree.querySelector(
+    `.golf-assembly-row[data-path="${leafPath}"] .golf-assembly-name`,
+  );
+  leafName.click();
+  await Promise.resolve();
+  check(document.activeElement?.dataset.path === leafPath, 'name click focuses its row');
+  document.activeElement.dispatchEvent(
+    new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+  );
+  check(viewer.tree.state.selected === null, 'Escape clears the focused tree row');
   for (const file of ['LICENSE-three.txt', 'LICENSE-golf-MIT.txt', 'LICENSE-golf-APACHE.txt']) {
     const response = await fetch(`/dist/${file}`);
     check(response.ok && (await response.text()).length > 0, `the runtime ships ${file}`);

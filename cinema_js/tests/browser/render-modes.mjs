@@ -271,7 +271,7 @@ try {
       hidden.every(blue),
       `no line where the back copy is hidden, ${JSON.stringify(view)}: ${JSON.stringify(hidden)}`,
     );
-    const shown = [218, 220, 222, 224, 226, 228, 230, 232, 234].map((x) => read(x, 150));
+    const shown = Array.from({ length: 22 }, (_, x) => read(214 + x, 150));
     check(
       shown.some(green),
       `a line where it shows, ${JSON.stringify(view)}: ${JSON.stringify(shown)}`,

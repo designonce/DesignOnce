@@ -777,7 +777,7 @@ test('alt and shift preview and place one plane with the surface normal', async 
   viewer.dispose();
 });
 
-test('a plane picked on a face retains its surface in the format 2 record', async () => {
+test('a plane picked on a face retains its surface in the format 4 record', async () => {
   const { viewer, renderer, click } = await setup();
   const camera = renderer.camera;
   assert.ok(camera);
@@ -797,7 +797,9 @@ test('a plane picked on a face retains its surface in the format 2 record', asyn
     { version: 1, model: viewer.shownModel },
     ARTIFACT_LIMITS,
   );
-  assert.equal(value?.format, 2);
+  assert.equal(value?.format, 4);
+  assert.deepEqual(value?.tree, { selected: null, hidden: [] });
+  assert.equal(value?.revisions, null);
   const shared = value?.groups[0].references[0];
   assert.equal(shared.kind, 'plane');
   assert.deepEqual(shared.on, {

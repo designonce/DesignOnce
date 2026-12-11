@@ -5,7 +5,6 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createDiff, hasDiff } from '../../examples/diff.js';
 import { createVersionList, versionSummary } from '../../examples/version-list.js';
 
 function element() {
@@ -90,54 +89,6 @@ test('version_list_shows_summary_or_no_comparison and manual_choice_pauses_follo
     feed.state.generation = 'new';
     component.render(feed, 1);
     assert.equal(component.selected, undefined);
-  } finally {
-    (globalThis as any).document = original;
-  }
-});
-
-test('diff_and_part_switch hides removed material from the part view', () => {
-  const original = globalThis.document;
-  (globalThis as any).document = {
-    createElement: () => element(),
-    createTextNode: (value: string) => value,
-  };
-  try {
-    const part = (name: string) => ({
-      name,
-      hidden: false,
-      styles: [] as any[],
-      faces() {},
-      style(value: any) {
-        this.styles.push(value);
-      },
-      bounds: () => ({ min: [0, 0, 0], max: [1, 1, 1] }),
-    });
-    const added = part('delta/added[0]'),
-      removed = part('delta/removed[0]'),
-      common = part('delta/common[0]');
-    const model = { children: [added, removed, common, part('plate')] };
-    assert.equal(hasDiff(model), true);
-    const controls = element(),
-      legend = element();
-    controls.children = ['changes', 'after'].map((mode) => {
-      const button = element();
-      button.dataset.mode = mode;
-      return button;
-    });
-    const diff = createDiff({
-      viewer: { camera: { fit() {} } },
-      presenter: { model },
-      controls,
-      legend,
-    });
-    assert.equal(common.styles.at(-1).opacity, 0.2);
-    assert.equal(removed.hidden, false);
-    diff.show('after');
-    assert.equal(removed.hidden, true);
-    assert.equal(added.hidden, false);
-    assert.equal(controls.children[1].attributes['aria-pressed'], 'true');
-    diff.dispose();
-    assert.equal(removed.hidden, false);
   } finally {
     (globalThis as any).document = original;
   }

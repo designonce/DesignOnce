@@ -27,6 +27,7 @@ export interface ModelHost {
    * under `paths`, or of every body when `paths` is left out.
    */
   restyle(model: string, duration?: number, paths?: string[]): void;
+  visibilityChanged(model: string, paths: string[]): void;
   /** The golf part of a definition, in page mode. */
   part(model: string, name: string): GolfPart | undefined;
   definitionName(model: string, part: GolfPart): string;
@@ -336,7 +337,9 @@ export class Node extends Styled {
 
   set hidden(on: boolean) {
     this.assertCurrent();
+    if (this.hidden === on) return;
     this.owner.styles.setHidden(this.modelName, this.path, on);
+    this.owner.visibilityChanged(this.modelName, [this.path]);
     this.owner.restyle(this.modelName, 0, [this.path]);
   }
 
@@ -351,7 +354,9 @@ export class Node extends Styled {
 
   set shown(on: boolean) {
     this.assertCurrent();
+    if (this.shown === on) return;
     this.owner.styles.setShown(this.modelName, this.path, on);
+    this.owner.visibilityChanged(this.modelName, [this.path]);
     this.owner.restyle(this.modelName, 0, [this.path]);
   }
 
@@ -613,7 +618,23 @@ export class Model extends Styled {
 
   set hidden(on: boolean) {
     this.assertCurrent();
+    if (this.hidden === on) return;
     this.owner.styles.setHidden(this.name, '', on);
+    this.owner.visibilityChanged(this.name, ['']);
+    this.owner.restyle(this.name);
+  }
+
+  /** Forces the whole model to draw over its styles, unless it is hidden. */
+  get shown(): boolean {
+    this.assertCurrent();
+    return this.owner.styles.isShown(this.name, '');
+  }
+
+  set shown(on: boolean) {
+    this.assertCurrent();
+    if (this.shown === on) return;
+    this.owner.styles.setShown(this.name, '', on);
+    this.owner.visibilityChanged(this.name, ['']);
     this.owner.restyle(this.name);
   }
 

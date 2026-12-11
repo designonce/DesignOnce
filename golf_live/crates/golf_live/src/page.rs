@@ -2342,6 +2342,7 @@ mod tests {
                 "golf-feed.js",
                 "components/viewer.js",
                 "components/selection.js",
+                "components/revisions.js",
                 "state.json",
             ] {
                 assert!(

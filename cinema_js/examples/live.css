@@ -725,31 +725,6 @@ button:disabled {
   min-width: 0;
   overflow-wrap: anywhere;
 }
-#diff-controls {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding: 8px 18px;
-  border-top: 1px solid var(--line);
-  background: var(--paper);
-}
-#diff-controls button[aria-pressed="true"] {
-  background: var(--selection);
-  border-color: var(--primary);
-}
-#diff-legend {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  font-size: 12px;
-}
-#diff-legend i {
-  display: inline-block;
-  width: 10px;
-  height: 10px;
-  margin-right: 4px;
-}
 #versions {
   display: grid;
   gap: 8px;

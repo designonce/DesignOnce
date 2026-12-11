@@ -1,0 +1,422 @@
+// Copyright (C) 2026 Admix Pty. Ltd.
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { FakeRenderer } from '../../src/api/fake-renderer.ts';
+import type { InstanceStyle } from '../../src/api/port.ts';
+import {
+  ADDED_COLOR,
+  ADDED_OPACITY,
+  ADDED_TINT,
+  curveAt,
+  mixColor,
+  REMOVED_COLOR,
+  REMOVED_OPACITY,
+  REMOVED_TINT,
+  SURFACE_FADE,
+  transitionFrames,
+} from '../../src/api/revisions.ts';
+import { Session } from '../../src/api/session.ts';
+import { createViewer } from '../../src/api/viewer.ts';
+import { directTransport } from '../../src/kernel/client.ts';
+import { createKernel } from '../../src/kernel/kernel.ts';
+import { dataModuleLoader } from '../../src/kernel/module-loader.ts';
+import { golf } from './golf.ts';
+
+const pair = (common: readonly never[] = []) => ({
+  common,
+  removed: [] as never[],
+  added: [] as never[],
+  method: 'exact' as const,
+  fallback: null,
+  deviation: null,
+  ignored: 0,
+  totals: { common: 0, removed: 0, added: 0, net: 0 },
+});
+
+test('revision stops retain source styles; intermediate frames fade regions without changing authored styles', async () => {
+  const port = new FakeRenderer();
+  const session = new Session(async (s) => {
+    s.host = createKernel(golf, 'page', dataModuleLoader);
+    return directTransport(s.host);
+  }, 'page');
+  const viewer = createViewer({} as HTMLElement, { kernel: 'page' }, { session, port: () => port });
+  const source = golf.Part.cuboid(10, 10, 10);
+  source.set_face_colour(source.faces().to_array()[0], [0, 0, 1]);
+  const bytes = golf.export_transfer(new golf.Group('root').with_part(source), 0.1, 15);
+  const a = await viewer.load(bytes),
+    b = await viewer.load(bytes);
+  const shared = await viewer.load(bytes),
+    removed = await viewer.load(bytes),
+    added = await viewer.load(bytes);
+  const path = viewer.nodes(a.name).find((n) => n.part !== undefined)?.path ?? '';
+  const later = viewer.nodes(b.name).find((n) => n.part !== undefined)?.path ?? '';
+  a.style({ color: '#224466' });
+  b.style({ color: '#ccddee' });
+  const options = {
+    stops: [
+      { key: 'a', label: 'A', objects: [a], base: { model: a.name, path } },
+      { key: 'b', label: 'B', objects: [b], base: { model: b.name, path: later } },
+    ],
+    pairs: [{ ...pair(), common: [shared], removed: [removed], added: [added] }],
+  };
+  assert.equal(viewer.effectiveBaseColor(options.stops[0].base), '#224466');
+  const events: Array<{ committed: boolean }> = [];
+  viewer.on('revisionschange', (event) => events.push(event as { committed: boolean }));
+  const faceId = viewer.nodes(added.name).find((n) => n.part !== undefined)?.path ?? '';
+  added.node(faceId).faces('Face(1v1)').style({ color: '#ff00ff' });
+  shared
+    .node(
+      (
+        viewer.nodes(shared.name).find((n) => n.part !== undefined) ??
+        assert.fail('missing shared part')
+      ).path,
+    )
+    .faces('Face(1v1)')
+    .style({ color: '#0000ff' });
+  let treeRefreshes = 0;
+  port.refreshAssemblyTree = () => {
+    treeRefreshes++;
+  };
+  const slider = viewer.revisions(options);
+  const row = (model: string) => {
+    const calls = port.of('setStyles').filter((c) => c[0] === model);
+    return (calls.at(-1)?.[2] as InstanceStyle[])[0];
+  };
+  await Promise.resolve();
+  assert.equal(row(b.name).face.visible, true);
+  assert.equal(row(b.name).faces.find((face) => face.id === 'Face(1v1)')?.style.color, '#ccddee');
+  assert.equal(
+    row(shared.name).faces.find((face) => face.id === 'Face(1v1)')?.style.color,
+    '#0000ff',
+  );
+  assert.equal(row(a.name).face.visible, false);
+  const treeHidden = (model: string) =>
+    viewer.tree.rows.find((entry) => entry.target.model === model)?.effectiveHidden;
+  assert.equal(treeHidden(a.name), false, 'temporary masks do not change tree visibility');
+  assert.equal(treeHidden(b.name), false);
+  for (const position of [0.25, 0.5, 0.75]) {
+    const red = curveAt(REMOVED_OPACITY, position);
+    const green = curveAt(ADDED_OPACITY, position);
+    slider.setPosition(position);
+    port.tick(0);
+    await Promise.resolve();
+    // Between the surface fades only the stops' edges are drawn: the prior's fade out with the
+    // removed region, the latter's fade in with the added region.
+    assert.equal(row(a.name).face.visible, false);
+    assert.equal(row(a.name).pickable, false);
+    assert.equal(row(a.name).edge.visible, true);
+    assert.equal(row(a.name).edge.opacity, red);
+    assert.equal(row(b.name).face.visible, false);
+    assert.equal(row(b.name).edge.visible, true);
+    assert.equal(row(b.name).edge.opacity, green);
+    assert.equal(row(shared.name).face.color, mixColor('#224466', '#ccddee', position));
+    assert.equal(row(shared.name).face.opacity, 1);
+    assert.equal(row(removed.name).face.opacity, red);
+    assert.equal(row(added.name).face.opacity, green);
+    for (const region of [shared, removed, added]) {
+      assert.equal(row(region.name).edge.visible, false, 'regions never draw edges');
+      assert.equal(row(region.name).edge.opacity, 0);
+    }
+    assert.equal(treeHidden(a.name), false, 'a source drawing its edges stays visible');
+    assert.equal(treeHidden(added.name), false, 'a partly transparent region remains visible');
+    assert.equal(
+      row(added.name).faces.find((face) => face.id === 'Face(1v1)')?.style.color,
+      mixColor('#2eb842', '#ccddee', curveAt(ADDED_TINT, position)),
+    );
+    assert.equal(
+      row(shared.name).faces.find((face) => face.id === 'Face(1v1)')?.style.color,
+      mixColor('#224466', '#ccddee', position),
+    );
+  }
+  assert.ok(treeRefreshes <= 3, 'tree refreshes are bounded across three drag frames');
+  assert.equal(row(removed.name).face.color, '#db2924');
+  assert.equal(
+    row(added.name).face.color,
+    mixColor('#2eb842', '#ccddee', curveAt(ADDED_TINT, 0.75)),
+  );
+  // A kind of region turned off by its badge draws nothing; the stops' edges are unchanged.
+  slider.setPosition(0.5);
+  port.tick(0);
+  await Promise.resolve();
+  assert.equal(row(added.name).face.visible, true);
+  viewer.setRevisionRegion('added', false);
+  port.tick(0);
+  await Promise.resolve();
+  assert.equal(row(added.name).face.visible, false, 'the setter repaints without slider input');
+  assert.equal(row(added.name).edge.visible, false);
+  assert.equal(row(removed.name).face.opacity, curveAt(REMOVED_OPACITY, 0.5));
+  assert.equal(row(b.name).edge.opacity, curveAt(ADDED_OPACITY, 0.5));
+  viewer.setRevisionRegion('removed', false);
+  viewer.setRevisionRegion('common', false);
+  slider.setPosition(0.6);
+  port.tick(0);
+  await Promise.resolve();
+  for (const region of [shared, removed, added])
+    assert.equal(row(region.name).face.visible, false, 'all regions off draws no region surface');
+  assert.equal(row(a.name).edge.opacity, curveAt(REMOVED_OPACITY, 0.6));
+  assert.equal(row(b.name).edge.opacity, curveAt(ADDED_OPACITY, 0.6));
+  for (const region of ['added', 'removed', 'common'] as const)
+    viewer.setRevisionRegion(region, true);
+  // The stops' surfaces fade over the regions just after leaving a stop and just before the next.
+  slider.setPosition(0.02);
+  port.tick(0);
+  await Promise.resolve();
+  assert.ok(Math.abs(row(a.name).face.opacity - 0.6) < 1e-9);
+  assert.equal(row(a.name).face.visible, true);
+  assert.equal(row(a.name).face.color, '#224466', 'the fading source keeps its own colour');
+  assert.equal(row(shared.name).face.opacity, 1, 'the shared region is solid under it');
+  assert.equal(row(b.name).face.visible, false);
+  slider.setPosition(0.98);
+  port.tick(0);
+  await Promise.resolve();
+  assert.ok(Math.abs(row(b.name).face.opacity - 0.6) < 1e-9);
+  assert.equal(
+    row(b.name).edge.opacity,
+    1,
+    "the later source's edges are whole before its surfaces",
+  );
+  assert.equal(row(a.name).face.visible, false);
+  assert.equal(row(a.name).edge.visible, false, "the earlier source's edges are gone");
+  slider.setPosition(0, { commit: true });
+  port.tick(0);
+  await Promise.resolve();
+  assert.equal(row(a.name).face.color, '#224466');
+  assert.equal(row(a.name).faces.find((face) => face.id === 'Face(1v1)')?.style.color, '#224466');
+  assert.equal(
+    row(added.name).faces.find((face) => face.id === 'Face(1v1)')?.style.color,
+    '#ff00ff',
+  );
+  assert.equal(row(removed.name).face.visible, false);
+  assert.equal(treeHidden(added.name), false, 'the layer does not change tree visibility');
+  assert.equal(treeHidden(a.name), false, 'source row is visible at its stop');
+  assert.deepEqual(slider.state, { position: 0, from: 'a', to: 'a', fraction: 0 });
+  assert.equal(events.at(-1)?.committed, true);
+  const eventCount = events.length;
+  slider.setPosition(0);
+  slider.setPosition(-1);
+  assert.equal(events.length, eventCount, 'unchanged and clamped positions do not emit');
+  slider.setPosition(0, { commit: true });
+  assert.equal(events.length, eventCount + 1, 'commits still emit at the same position');
+  viewer.setDisplayLayer('page', [{ target: a, style: { color: '#123456', hidden: true } }]);
+  assert.equal(row(a.name).face.color, '#123456', 'an omitted revision color keeps a prior layer');
+  assert.equal(row(a.name).face.visible, false, 'a revision stop cannot undo an earlier hide');
+  viewer.setDisplayLayer('page', null);
+  slider.dispose();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(row(added.name).face.visible, true);
+  assert.equal(a.style()?.color, '#224466');
+  assert.equal(b.style()?.color, '#ccddee');
+  assert.throws(() => viewer.revisions({ ...options, pairs: [] }));
+  assert.throws(() => viewer.revisions({ ...options, position: NaN }));
+  assert.throws(() =>
+    viewer.revisions({ ...options, stops: [options.stops[0], options.stops[0]] }),
+  );
+  assert.throws(() =>
+    viewer.revisions({
+      ...options,
+      stops: [
+        {
+          ...options.stops[0],
+          base: {
+            model: shared.name,
+            path: (
+              viewer.nodes(shared.name).find((n) => n.part !== undefined) ??
+              assert.fail('missing shared part')
+            ).path,
+          },
+        },
+        options.stops[1],
+      ],
+    }),
+  );
+  const occurrence = (model: typeof a) =>
+    model.node(
+      (viewer.nodes(model.name).find((n) => n.part !== undefined) ?? assert.fail('missing part'))
+        .path,
+    );
+  const packed = viewer.revisions({
+    stops: [
+      { key: 'a', label: 'A', objects: [occurrence(a)], base: options.stops[0].base },
+      { key: 'b', label: 'B', objects: [occurrence(b)], base: options.stops[1].base },
+    ],
+    pairs: [
+      {
+        ...pair(),
+        common: [occurrence(shared)],
+        removed: [occurrence(removed)],
+        added: [occurrence(added)],
+      },
+    ],
+  });
+  packed.setPosition(0.5);
+  port.tick(0);
+  await Promise.resolve();
+  assert.equal(row(removed.name).face.opacity, 0.65);
+  packed.setSuspended('playback', true);
+  packed.setSuspended('presentation', true);
+  port.tick(0);
+  await Promise.resolve();
+  assert.equal(row(a.name).face.visible, true);
+  packed.setSuspended('playback', false);
+  port.tick(0);
+  await Promise.resolve();
+  assert.equal(row(a.name).face.visible, true, 'presentation still suspends');
+  packed.setSuspended('presentation', false);
+  port.tick(0);
+  await Promise.resolve();
+  assert.equal(row(a.name).face.visible, false);
+  assert.equal(viewer.revisions(null), null);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(row(a.name).face.visible, true);
+
+  // An old queued callback must not prevent a new controller from painting.
+  viewer.setDisplayLayer('page', [{ target: b, style: { color: '#123456', hidden: true } }]);
+  const old = viewer.revisions(options);
+  assert.equal(row(b.name).face.color, '#123456', 'a stop omits undefined colour keys');
+  assert.equal(row(b.name).face.visible, false, 'a stop does not clear an earlier hide');
+  viewer.setDisplayLayer('page', null);
+  old.setPosition(0.25);
+  const replacement = viewer.revisions(options);
+  replacement.setPosition(0.5, { commit: true });
+  port.tick(0);
+  await Promise.resolve();
+  assert.equal(row(added.name).face.opacity, 0.65);
+  replacement.setPosition(0.25);
+  const suspended = viewer.revisions(options);
+  suspended.setSuspended('presentation', true);
+  port.tick(0);
+  await Promise.resolve();
+  assert.equal(row(a.name).face.visible, true);
+  suspended.dispose();
+
+  const c = await viewer.load(bytes);
+  c.style({ color: '#334455' });
+  const third = viewer.revisions({
+    stops: [
+      ...options.stops,
+      {
+        key: 'c',
+        label: 'C',
+        objects: [c],
+        base: {
+          model: c.name,
+          path: (
+            viewer.nodes(c.name).find((n) => n.part !== undefined) ??
+            assert.fail('missing third part')
+          ).path,
+        },
+      },
+    ],
+    pairs: [options.pairs[0], { ...options.pairs[0] }],
+    position: 1.5,
+  });
+  await Promise.resolve();
+  assert.equal(
+    row(shared.name).face.color,
+    mixColor('#ccddee', '#334455', 0.5),
+    'the second pair turns from its earlier source to its later one',
+  );
+  assert.equal(row(b.name).edge.opacity, 0.65, 'the second pair fades its earlier source');
+  third.setPosition(2);
+  port.tick(0);
+  await Promise.resolve();
+  assert.equal(row(c.name).face.color, '#334455');
+  assert.equal(row(c.name).face.visible, true);
+  third.dispose();
+  viewer.dispose();
+});
+
+test('transition frames meet the stops without a jump', () => {
+  const near = (a: number | undefined, b: number) =>
+    assert.ok(Math.abs((a ?? 1) - b) < 1e-6, `${a} is not ${b}`);
+  for (const u of [1e-9, 0.01, 0.02, SURFACE_FADE, 0.1, 0.5, 0.9, 0.98, 1 - 1e-9]) {
+    const at = transitionFrames(u, '#224466', '#ccddee');
+    near(at.prior.edgeOpacity, at.removed.faceOpacity ?? 1);
+    near(at.removed.faceOpacity, curveAt(REMOVED_OPACITY, u));
+    near(at.latter.edgeOpacity, at.added.faceOpacity ?? 1);
+    near(at.added.faceOpacity, curveAt(ADDED_OPACITY, u));
+    near(at.common.faceOpacity, 1);
+    for (const region of [at.common, at.removed, at.added]) near(region.edgeOpacity, 0);
+    near(at.prior.faceOpacity, Math.max(0, 1 - u / SURFACE_FADE));
+    near(at.latter.faceOpacity, Math.max(0, (u - 1 + SURFACE_FADE) / SURFACE_FADE));
+    assert.equal(at.prior.color, undefined, "a stop's own colours are kept");
+    assert.equal(at.latter.color, undefined);
+  }
+  const start = transitionFrames(1e-9, '#224466', '#ccddee');
+  near(start.prior.faceOpacity, 1);
+  assert.equal(start.common.color, '#224466');
+  assert.equal(start.removed.color, '#224466');
+  const end = transitionFrames(1 - 1e-9, '#224466', '#ccddee');
+  near(end.latter.faceOpacity, 1);
+  assert.equal(end.common.color, '#ccddee');
+  assert.equal(end.added.color, '#ccddee');
+  near(transitionFrames(SURFACE_FADE, '#224466', '#ccddee').prior.faceOpacity, 0);
+  near(transitionFrames(1 - SURFACE_FADE, '#224466', '#ccddee').latter.faceOpacity, 0);
+  // While a stop's own surfaces fade, the regions under them are already as the stop shows them:
+  // the removed material solid, the added material solid and in the later base colour.
+  for (const u of [1e-9, SURFACE_FADE / 2, SURFACE_FADE]) {
+    near(transitionFrames(u, '#224466', '#ccddee').removed.faceOpacity, 1);
+    near(transitionFrames(u, '#224466', '#ccddee').prior.edgeOpacity, 1);
+  }
+  for (const u of [1 - SURFACE_FADE, 1 - SURFACE_FADE / 2, 1 - 1e-9]) {
+    const at = transitionFrames(u, '#224466', '#ccddee');
+    near(at.added.faceOpacity, 1);
+    near(at.latter.edgeOpacity, 1);
+    near(at.removed.faceOpacity, 0);
+    assert.equal(at.added.color, '#ccddee');
+  }
+});
+
+test('the transition curves hold their values at their points and never turn back', () => {
+  const near = (a: number | undefined, b: number, what: string) =>
+    assert.ok(Math.abs((a ?? 1) - b) < 1e-9, `${what}: ${a} is not ${b}`);
+  const frames = (u: number) => transitionFrames(u, '#000000', '#ffffff');
+  for (const [u, value] of [
+    [0, 1],
+    [0.1, 1],
+    [0.2, 1],
+    [0.35, 0.825],
+    [0.5, 0.65],
+    [0.65, 0.325],
+    [0.8, 0],
+    [0.9, 0],
+    [1, 0],
+  ])
+    near(frames(u).removed.faceOpacity, value, `removed opacity at ${u}`);
+  for (const [u, value] of [
+    [0, 0],
+    [0.15, 0],
+    [0.325, 0.325],
+    [0.5, 0.65],
+    [0.625, 0.825],
+    [0.75, 1],
+    [1, 1],
+  ])
+    near(frames(u).added.faceOpacity, value, `added opacity at ${u}`);
+  near(curveAt(REMOVED_TINT, 0.2), 0.5, 'removed tint at its middle');
+  assert.equal(frames(0.4).removed.color, REMOVED_COLOR, 'removed material is red by 0.4');
+  assert.equal(frames(0.5).added.color, ADDED_COLOR, 'added material is green until the middle');
+  assert.equal(frames(0.9).added.color, '#ffffff', 'added material is its later colour by 0.9');
+  near(curveAt(ADDED_TINT, 0.7), 0.5, 'added tint at its middle');
+  // Each curve moves one way only, with a slope that is zero at its points: no corners.
+  for (const [curve, sign] of [
+    [REMOVED_OPACITY, -1],
+    [ADDED_OPACITY, 1],
+    [REMOVED_TINT, 1],
+    [ADDED_TINT, 1],
+  ] as const) {
+    let previous = curveAt(curve, 0);
+    for (let i = 1; i <= 1000; i++) {
+      const value = curveAt(curve, i / 1000);
+      assert.ok(sign * (value - previous) >= -1e-12, `${curve} turns back at ${i / 1000}`);
+      previous = value;
+    }
+    for (const [u] of curve) {
+      const h = 1e-6;
+      const slope = (curveAt(curve, u + h) - curveAt(curve, u - h)) / (2 * h);
+      assert.ok(Math.abs(slope) < 1e-4, `slope ${slope} at ${u}`);
+    }
+  }
+});

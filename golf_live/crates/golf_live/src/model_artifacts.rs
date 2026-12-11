@@ -1087,6 +1087,7 @@ impl Catalog {
         let mut models = BTreeMap::new();
         let mut incompatible = BTreeMap::new();
         let mut fingerprints = BTreeMap::new();
+        let mut sources = BTreeMap::new();
         let root = root.canonicalize()?;
         let configured_paths = config
             .models
@@ -1146,7 +1147,8 @@ impl Catalog {
             };
             match load() {
                 Ok(Some((folder, model))) => {
-                    fingerprints.insert(folder, Some(model.fingerprint.clone()));
+                    fingerprints.insert(folder.clone(), Some(model.fingerprint.clone()));
+                    sources.insert(entry.clone(), folder);
                     models.insert(entry, model);
                 }
                 Ok(None) => {}
@@ -1176,10 +1178,12 @@ impl Catalog {
             .into_iter()
             .map(|(name, path)| (path, name))
             .collect::<BTreeMap<_, _>>();
-        let mut reports = reports::discover(&root, reports_base, &roots, &mut fingerprints)?;
+        let mut reports =
+            reports::discover(&root, reports_base, &roots, &mut fingerprints, &sources)?;
         for (path, name) in roots {
             if !reports.contains_key(&name) && path.join("manifest.json").is_file() {
-                let report = reports::catalog_entry(&path, &root, &name, &mut fingerprints);
+                let report =
+                    reports::catalog_entry(&path, &root, &name, &mut fingerprints, &sources);
                 reports.insert(name, report);
             }
         }
@@ -1194,7 +1198,8 @@ impl Catalog {
                 && !folder.starts_with(&reports_base)
                 && !reports.contains_key(&name)
             {
-                let report = reports::catalog_entry(&folder, &root, &name, &mut fingerprints);
+                let report =
+                    reports::catalog_entry(&folder, &root, &name, &mut fingerprints, &sources);
                 reports.insert(name, report);
             }
         }

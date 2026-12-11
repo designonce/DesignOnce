@@ -136,7 +136,7 @@ def check_wheels(root: str | Path, *, layout: str = "split") -> tuple[str, dict[
                 "live.js",
                 "live.css",
                 "report-style.css",
-                "diff.js",
+                "revisions.js",
                 "version-list.js",
                 "system-playback.js",
                 "selection.js",

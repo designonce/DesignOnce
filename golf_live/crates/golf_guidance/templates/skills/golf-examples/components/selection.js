@@ -3,11 +3,13 @@
 
 const bytes = (value) => new TextEncoder().encode(JSON.stringify(value)).length;
 const PATH = 'golf_context/selection';
-export const ARTIFACT_LIMITS = { entries: 64, bytes: 3072 };
+export const ARTIFACT_LIMITS = { entries: 256, bytes: 3072 };
 export const OPEN_LIMITS = { entries: 4096, bytes: 1048576 };
 
 export function readSelection(value) {
-  if (value?.format !== 2) throw new Error('golf selection format 1 is no longer read; reload the page');
+  if (value?.format !== 4 || !Array.isArray(value.groups) || !value.tree ||
+      typeof value.tree !== 'object' || Array.isArray(value.tree))
+    throw new Error('golf selection requires format 4; reload the page to replace an older selection');
   return value;
 }
 
@@ -80,6 +82,18 @@ function referenceEntry(ref, presenter, models, references) {
   return entry;
 }
 
+function treeTarget(target, presenter) {
+  if (!target || typeof target.model !== 'string' || !target.model) return null;
+  const identity = presenter.identifyTree?.(target.model);
+  if (!identity || !presenter.currentTree?.(target, identity)) return null;
+  if (target.group != null) return null;
+  if (target.path != null && (typeof target.path !== 'string' || !target.path)) return null;
+  return { ...identity, model: target.model,
+    ...(target.path != null && { occurrence: target.path }),
+    ...presenter.treeLabels?.(target),
+  };
+}
+
 export function record(viewer, feed, presenter, limits = feed.host === 'artifact' ? ARTIFACT_LIMITS : OPEN_LIMITS, stale = new Set()) {
   const groups = viewer.selectionGroups ?? [{ colour: 'orange', selection: viewer.selection ?? [] }];
   const references = viewer.references ?? [];
@@ -91,13 +105,28 @@ export function record(viewer, feed, presenter, limits = feed.host === 'artifact
   const output = [];
   let unsupported = 0;
   let omitted = 0;
-  const base = { format: 2, generation: feed.state.generation, version: presenter.version,
-    at: Date.now(), groups: output, omitted: 0, unsupported: 0 };
+  const tree = { selected: null, hidden: [] };
+  const base = { format: 4, generation: feed.state.generation ?? null, version: presenter.version ?? null,
+    at: Date.now(), groups: output, tree, revisions: null, omitted: 0, unsupported: 0 };
   if (base.generation != null && bytes(base.generation) > 1023) return null;
+  if (['local', 'site'].includes(feed.host) && typeof base.generation !== 'string') return null;
   if (!presenter.identify && (typeof base.generation !== 'string' ||
       !Number.isSafeInteger(base.version))) return null;
   const colours = ['orange', 'green', 'blue'];
   const candidates = [];
+  const treeState = viewer.tree?.state;
+  const treeCandidates = [];
+  if (treeState?.selected) treeCandidates.push({ kind: 'selected', target: treeState.selected });
+  for (const target of treeState?.hidden ?? []) treeCandidates.push({ kind: 'hidden', target });
+  const revision = presenter.revisions;
+  if (revision && typeof revision.report === 'string' && revision.report &&
+      typeof revision.from === 'string' && revision.from &&
+      typeof revision.to === 'string' && revision.to &&
+      Number.isFinite(revision.fraction) && revision.fraction >= 0 && revision.fraction <= 1 &&
+      (revision.from === revision.to ? revision.fraction === 0 :
+        revision.fraction > 0 && revision.fraction < 1)) {
+    treeCandidates.splice(treeState?.selected ? 1 : 0, 0, { kind: 'revisions', entry: revision });
+  }
   for (const colour of colours) {
     const picks = groups.find((group) => group.colour === colour)?.selection ?? [];
     const { found, unsupported: skipped } = entries(picks, presenter);
@@ -115,31 +144,59 @@ export function record(viewer, feed, presenter, limits = feed.host === 'artifact
       else unsupported++;
     }
   }
-  if (!candidates.length && !unsupported) return null;
-  let size = bytes({ ...base, omitted: candidates.length, unsupported });
+  const resolvedTree = treeCandidates.map((candidate) =>
+    candidate.kind === 'revisions' ? candidate : { ...candidate, entry: treeTarget(candidate.target, presenter) });
+  unsupported += resolvedTree.filter(({ kind, entry }) => kind !== 'revisions' && !entry).length;
+  if (!candidates.length && !resolvedTree.length && !unsupported) return null;
   let accepted = 0;
+  const fits = (next, nextUnsupported = unsupported) => accepted < limits.entries && bytes({ ...base, ...next,
+    omitted: candidates.length + treeCandidates.length, unsupported: nextUnsupported }) <= limits.bytes;
+  for (const { kind, entry, entry: revisionEntry } of resolvedTree) {
+    if (kind === 'revisions') {
+      const extra = revisionEntry.faceSharing === 'unsupported' ? 1 : 0;
+      if (fits({ revisions: revisionEntry }, unsupported + extra)) {
+        base.revisions = revisionEntry;
+        accepted++;
+        unsupported += extra;
+      } else omitted++;
+      continue;
+    }
+    if (!entry) continue;
+    const nextTree = kind === 'selected' ? { ...tree, selected: entry } :
+      { ...tree, hidden: [...tree.hidden, entry] };
+    if (fits({ tree: nextTree })) { tree.selected = nextTree.selected; tree.hidden = nextTree.hidden; accepted++; }
+    else omitted++;
+  }
   for (const { colour, kind, entry } of candidates) {
     let group = output.find((item) => item.colour === colour);
     const newGroup = !group;
     if (!group) group = { colour, faces: [], references: [] };
-    const extra = bytes(entry) + (group[kind].length ? 1 : 0) +
-      (newGroup ? bytes(group) + (output.length ? 1 : 0) : 0);
-    if (accepted >= limits.entries || size + extra > limits.bytes) {
-      omitted++;
+    if (kind === 'faces') {
+      const { id, instance, ...identity } = entry;
+      const same = (face) => JSON.stringify(Object.fromEntries(Object.entries(face).filter(([key]) => key !== 'ids'))) === JSON.stringify(identity);
+      const index = group.faces.findIndex(same);
+      const pick = { id, ...(instance !== undefined && { instance }) };
+      const faces = index < 0 ? [...group.faces, { ...identity, ids: [pick] }] :
+        group.faces.map((face, i) => i === index ? { ...face, ids: [...face.ids, pick] } : face);
+      const next = newGroup ? [...output, { ...group, faces }] :
+        output.map((item) => item === group ? { ...group, faces } : item);
+      if (!fits({ groups: next })) omitted++;
+      else { if (newGroup) output.push(group); group.faces = faces; accepted++; }
     } else {
-      if (newGroup) output.push(group);
-      group[kind].push(entry);
-      size += extra;
-      accepted++;
+      const next = newGroup ? [...output, { ...group, references: [entry] }] :
+        output.map((item) => item === group ? { ...group, references: [...group.references, entry] } : item);
+      if (!fits({ groups: next })) omitted++;
+      else { if (newGroup) output.push(group); group.references.push(entry); accepted++; }
     }
   }
-  return output.length || unsupported || omitted ? { ...base, omitted, unsupported } : null;
+  return output.length || tree.selected || tree.hidden.length || base.revisions || unsupported || omitted
+    ? { ...base, omitted, unsupported } : null;
 }
 
 export function copyLine(value) {
   readSelection(value);
   const lines = value.groups.map((group) => {
-    const faces = group.faces.map((item) => `${item.instance ?? item.part} ${item.id}`).join(', ');
+    const faces = group.faces.flatMap((set) => set.ids.map((item) => `${item.instance ?? set.part} ${item.id}`)).join(', ');
     const kinds = ['point', 'line', 'axis', 'plane'].map((kind) => {
       const refs = group.references.filter((item) => item.kind === kind);
       return refs.length ? `${kind}${refs.length === 1 ? '' : 's'} ${refs.map((item) =>
@@ -147,6 +204,19 @@ export function copyLine(value) {
     }).filter(Boolean);
     return `${group.colour}: ${[faces, ...kinds].filter(Boolean).join('; ')}`;
   });
+  const describe = (target) => {
+    const origin = target.artifact ?? `${target.report} / ${target.overlay}`;
+    const name = target.instance ?? target.part ?? target.model;
+    return `${origin} / ${name}${target.occurrence ? ` (${target.part ?? name}, occurrence ${target.occurrence})` : ''}`;
+  };
+  if (value.tree?.selected) lines.push(`Tree selection: ${describe(value.tree.selected)}`);
+  for (const target of value.tree?.hidden ?? []) lines.push(`Hidden: ${describe(target)}`);
+  if (value.revisions) {
+    const { report, from, to, fraction, faceSharing } = value.revisions;
+    lines.push(from === to ? `Revision: ${report} / ${from} (stop)` :
+      `Revision: ${report} / ${from} → ${to} · ${Math.round(fraction * 100)}%`);
+    if (faceSharing === 'unsupported') lines.push('Revision stop face sharing unsupported (source absent from catalog)');
+  }
   const summary = `${lines.join('\n')}${value.omitted ? `; ${value.omitted} omitted` : ''}${
     value.unsupported ? `; ${value.unsupported} unsupported` : ''}`;
   return `${summary}\n${JSON.stringify({ golf_selection: value })}`;
@@ -155,7 +225,7 @@ export function copyLine(value) {
 /** Whether `data` is within `sendToClaudeSession`'s bounds: 4 KiB of JSON, 64 entries a level. */
 function sendable(data) {
   const within = (item, depth) => {
-    if (depth > 8) return false;
+    if (depth > 9) return false;
     if (Array.isArray(item)) return item.length <= 64 && item.every((entry) => within(entry, depth + 1));
     if (item && typeof item === 'object') {
       const values = Object.values(item);
@@ -305,10 +375,13 @@ export function shareSelection({ feed, viewer, presenter, status }) {
   }
 
   const label = () => {
-    const list = value?.groups.flatMap((group) => group.faces) ?? [];
+    const list = value?.groups.flatMap((group) => group.faces.flatMap((set) => set.ids.map((pick) => ({ ...pick, part: set.part })))) ?? [];
     const faces = list.filter((item) => item.id?.startsWith('Face')).length;
     if (!list.length) {
       const count = value?.groups.reduce((total, group) => total + group.references.length, 0) ?? 0;
+      if (!count && value?.tree?.selected) return 'Tree selection';
+      if (!count && value?.tree?.hidden?.length) return `${value.tree.hidden.length} hidden in the tree`;
+      if (!count && value?.revisions) return 'Revision position';
       return `${count} ${count === 1 ? 'reference' : 'references'} on the model`;
     }
     return faces && faces === list.length && list.every((item) => item.part === list[0].part)
@@ -399,7 +472,8 @@ export function shareSelection({ feed, viewer, presenter, status }) {
     publish(null, true);
   }
   function refresh(immediate = false) {
-    const next = awaitingModel ? null : record(viewer, feed, presenter, undefined, stale);
+    const next = awaitingModel || (presenter.catalogGeneration !== undefined && presenter.catalogGeneration !== feed.state.generation)
+      ? null : record(viewer, feed, presenter, undefined, stale);
     unsupported = next?.unsupported ?? (viewer.selectionGroups ?? [{ selection: viewer.selection ?? [] }])
       .reduce((count, group) => count + entries(group.selection, presenter).unsupported, 0);
     omitted = next?.omitted ?? 0;
@@ -411,9 +485,9 @@ export function shareSelection({ feed, viewer, presenter, status }) {
   }
   function dropStale(all = false) {
     for (const group of value?.groups ?? []) {
-      for (const face of group.faces) {
-        if (all || (face.artifact && presenter.current && presenter.current(face.artifact) !== face.fingerprint))
-          stale.add(faceKey(group.colour, face));
+      for (const set of group.faces) {
+        if (all || (set.artifact && presenter.current && presenter.current(set.artifact) !== set.fingerprint))
+          for (const pick of set.ids) stale.add(faceKey(group.colour, { ...set, ...pick }));
       }
     }
   }
@@ -424,17 +498,24 @@ export function shareSelection({ feed, viewer, presenter, status }) {
       const changedGeneration = generation !== feed.state.generation;
       if (changedGeneration) {
         dropStale(true);
-        awaitingModel = version === presenter.version && model === presenter.model;
+        // A project viewer starts before its first catalog arrives. Its identities follow the
+        // catalog directly; only a single-version presenter must wait for a replacement model.
+        awaitingModel = presenter.catalogGeneration !== undefined ? presenter.catalogGeneration !== feed.state.generation :
+          !presenter.identify && version === presenter.version && model === presenter.model;
       } else if (awaitingModel && (version !== presenter.version || model !== presenter.model)) {
         awaitingModel = false;
       }
       generation = feed.state.generation;
+      if (presenter.catalogGeneration !== undefined && presenter.catalogGeneration === generation) awaitingModel = false;
       version = presenter.version;
       model = presenter.model;
       dropStale();
       refresh(true);
-    } else if (presenter.current && value?.groups.some((group) => group.faces.some((item) => item.artifact &&
-        presenter.current(item.artifact) !== item.fingerprint))) {
+    } else if (awaitingModel && presenter.catalogGeneration !== undefined && presenter.catalogGeneration === generation) {
+      awaitingModel = false;
+      refresh(true);
+    } else if (presenter.current && value?.groups.some((group) => group.faces.some((set) => set.artifact &&
+        presenter.current(set.artifact) !== set.fingerprint))) {
       dropStale();
       refresh(true);
     }
@@ -447,6 +528,7 @@ export function shareSelection({ feed, viewer, presenter, status }) {
       post(value);
   });
   const stopSelection = viewer.on('selectionchange', () => { check(); refresh(); });
+  const stopTree = viewer.on('treechange', () => { check(); refresh(); });
   const stopPick = viewer.on('pick', ({ hits }) => {
     check();
     for (const hit of hits) {
@@ -542,10 +624,11 @@ export function shareSelection({ feed, viewer, presenter, status }) {
   }
   const handle = {
     clear,
+    refresh: () => { check(); refresh(true); },
     dispose() {
       if (disposed) return;
       if (shares.get(viewer)?.handle === handle) shares.delete(viewer);
-      stop(); stopSelection(); stopPick(); stopReferences?.(); stopVisibility(); stopChange(); stopError();
+      stop(); stopSelection(); stopTree(); stopPick(); stopReferences?.(); stopVisibility(); stopChange(); stopError();
       clearInterval(watch);
       clearTimeout(postTimer);
       postPending = undefined;
@@ -570,20 +653,36 @@ export function shareSelection({ feed, viewer, presenter, status }) {
   return handle;
 }
 
+export function boundedRendererReason(error) {
+  const text = String(error?.message ?? error).replace(/[\x00-\x1f\x7f]/g, ' ').trim() || 'Unknown renderer error';
+  const bytes = new TextEncoder().encode(text);
+  return new TextDecoder().decode(bytes.subarray(0, 1024)).replace(/\uFFFD$/, '');
+}
+
+/** The same failure instructions as golf live status, for browser-only outputs. */
+export function rendererFailureMessage(reason) {
+  return `Renderer stage failed: ${reason}. Fix or restart the stage first (\`golf live status\`, then \`golf live open\` or \`golf setup diagnose\`). Do not show images while the stage can be repaired. Only if golf reports that no renderer can run, use \`golf render --cpu-fallback\` and share its images.`;
+}
+
 /** Record model visibility in the artifact owner’s runtime document. */
 export function runtimeAcknowledgement(feed) {
   const db = feed.host === 'artifact' && globalThis.claude?.use ? globalThis.claude.use('db') : null;
+  const runtimeClaim = claim(db ? 'artifact:runtime' : null);
   // Each result is tied to the generation and the version actually presented.
   let acknowledged = null;
-  let failed = null;
   let writing = false;
   let desired = null;
+  let disposed = false;
+  let retryTimer;
+  let retryDelay = 1000;
   const noPermission = (error) =>
     /permission.denied|permission denied|no write permission|forbidden|unauthorized/i.test(
       `${error?.code ?? ''} ${error?.message ?? error}`,
     );
   const same = (a, b) => a?.generation === b?.generation && a?.version === b?.version &&
-    a?.catalog === b?.catalog && JSON.stringify(a?.models) === JSON.stringify(b?.models);
+    a?.catalog === b?.catalog && a?.expectedCount === b?.expectedCount &&
+    JSON.stringify(a?.models) === JSON.stringify(b?.models) &&
+    JSON.stringify(a?.renderer) === JSON.stringify(b?.renderer);
   async function bounded(promise) {
     let timer;
     try {
@@ -597,54 +696,70 @@ export function runtimeAcknowledgement(feed) {
       clearTimeout(timer);
     }
   }
-  function acknowledge(version, catalog, models, expectedCount) {
-    if (!db) return;
-    desired = { generation: feed.state.generation ?? null, version, catalog, models, expectedCount };
-    if (writing || same(acknowledged, desired) || same(failed, desired)) return;
+  function acknowledge(version, catalog, models, expectedCount, renderer = null, generation = feed.state.generation ?? null) {
+    if (!db || disposed) return;
+    desired = { generation, version, catalog, models, expectedCount, renderer };
+    clearTimeout(retryTimer);
+    retryDelay = 1000;
+    if (writing || same(acknowledged, desired)) return;
     void writeResult();
   }
+  acknowledge.dispose = () => {
+    disposed = true;
+    desired = null;
+    clearTimeout(retryTimer);
+  };
   async function writeResult() {
     writing = true;
     const result = desired;
     try {
       for (let attempt = 0; attempt < 3; attempt++) {
-        if (!same(result, desired)) break;
+        if (disposed || !same(result, desired)) break;
         try {
           const database = await bounded(db);
           if (!database) throw new Error('No write permission');
-          if (!same(result, desired)) break;
+          if (disposed || !same(result, desired)) break;
           const count = result.models ? Object.keys(result.models).length : null;
           const loaded = count === null ? result.version != null : count > 0;
           const partial = count !== null && count < result.expectedCount;
-          await bounded(
+          if (disposed) break;
+          const written = await writeIfOwner(runtimeClaim, () =>
             database.doc('golf_context/runtime').set({
               golf_runtime: {
                 loaded,
                 status: partial ? 'partial' : loaded ? 'model_shown' : 'ready_no_model',
                 at: Date.now(),
                 generation: result.generation,
+                renderer: result.renderer,
+                ...(result.renderer?.status === 'failed' ? {
+                  renderer_message: rendererFailureMessage(result.renderer.error),
+                } : {}),
                 ...(result.catalog ? { catalog_id: result.catalog, models: result.models } : { version: result.version }),
               },
             }),
           );
+          if (!written) break;
           acknowledged = result;
+          retryDelay = 1000;
           break;
         } catch (error) {
           if (noPermission(error)) {
-            failed = result;
             console.warn('Stage acknowledgement: no write permission', error);
             break;
           }
           if (attempt === 2) {
-            failed = result;
             console.error('Stage acknowledgement write failed', error);
           } else await new Promise((resolve) => setTimeout(resolve, 150 * 2 ** attempt));
         }
       }
     } finally {
       writing = false;
-      if (!same(result, desired) && !same(acknowledged, desired) && !same(failed, desired))
-        void writeResult();
+      if (disposed || same(acknowledged, desired)) return;
+      if (!same(result, desired)) void writeResult();
+      else {
+        retryTimer = setTimeout(() => { retryTimer = null; void writeResult(); }, retryDelay);
+        retryDelay = Math.min(retryDelay * 2, 5000);
+      }
     }
   }
   return acknowledge;

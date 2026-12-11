@@ -54,6 +54,7 @@ let oldTransferVersion = 2;
 let statePolls = 0;
 let progressId = 0;
 let streamsFail = false;
+let failRuntimeOnce = false;
 const streams = [];
 const publish = (type, data) => {
   const record = { schema: 1, id: ++progressId, type, data: structuredClone(data) };
@@ -96,6 +97,7 @@ class FakeEventSource {
 }
 window.EventSource = FakeEventSource;
 const state = {
+  generation: 'local-test',
   threads: [
     {
       id: 0,
@@ -177,6 +179,10 @@ window.fetch = async (input, init) => {
   if (name === 'event') {
     const body = JSON.parse(init.body);
     posted.push(body);
+    if (body.action === 'project_display' && failRuntimeOnce) {
+      failRuntimeOnce = false;
+      return new Response('temporary outage', { status: 503 });
+    }
     if (body.action === 'answer' && body.question === 1) {
       return new Response(JSON.stringify({ error: 'golf-live refused it' }), { status: 400 });
     }
@@ -733,6 +739,18 @@ try {
   await window.live.pending;
   check(window.live.model === previousModel, 'failed replacement keeps the previous good model');
   check(
+    posted.filter((event) => event.action === 'project_display').at(-1)?.renderer.status ===
+      'failed',
+    'a failed new version reports failed health',
+  );
+  const failedReports = posted.filter((event) => event.action === 'project_display').length;
+  window.live.viewer.redraw();
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  check(
+    posted.filter((event) => event.action === 'project_display').length === failedReports,
+    'drawing the previous version does not clear a failed new version',
+  );
+  check(
     JSON.stringify(window.live.viewer.camera.toJSON()) === previousCamera,
     'failed replacement keeps camera',
   );
@@ -742,16 +760,70 @@ try {
   );
   check(document.querySelector('#model-status').textContent.includes('rerun'), 'error persists');
   oldProject = false;
+  const renderer = window.live.viewer.three.renderer;
+  const render = renderer.render.bind(renderer);
+  let blockFrame = true;
+  renderer.render = (...args) => {
+    if (blockFrame) throw new Error('New version frame failed');
+    return render(...args);
+  };
   state.current_version = 3;
   state.threads[0].closing_version = 3;
   state.threads[0].closing_presentation = { version: 3 };
   publishThread();
   document.querySelector('#latest').click();
+  await until(() => window.live.version === 3, 'replacement transfer loads');
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  check(
+    posted.filter((event) => event.action === 'project_display').at(-1)?.renderer.status ===
+      'failed',
+    'loading a version does not report ready before it draws',
+  );
+  blockFrame = false;
+  renderer.render = render;
+  window.live.viewer.redraw();
   await until(
     () =>
-      window.live.version === 3 &&
-      !document.querySelector('#model-status').textContent.includes('rerun'),
-    'a valid v4 transfer recovers after a failed replacement',
+      posted.filter((event) => event.action === 'project_display').at(-1)?.renderer.status ===
+        'ready' && !document.querySelector('#model-status').textContent.includes('rerun'),
+    'a successful frame recovers after a failed replacement',
+  );
+  const readyReports = posted.filter((event) => event.action === 'project_display').length;
+  for (let i = 0; i < 10; i++) window.live.viewer.redraw();
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  check(
+    posted.filter((event) => event.action === 'project_display').length === readyReports,
+    'identical successful frames do not repeat health POSTs',
+  );
+  failRuntimeOnce = true;
+  renderer.render = () => {
+    throw new Error('Temporary draw failure');
+  };
+  window.live.viewer.redraw();
+  await until(
+    () =>
+      posted.some(
+        (event) =>
+          event.action === 'project_display' && event.renderer.error === 'Temporary draw failure',
+      ),
+    'failed health POST attempted',
+  );
+  await until(
+    () =>
+      posted.filter(
+        (event) =>
+          event.action === 'project_display' && event.renderer.error === 'Temporary draw failure',
+      ).length >= 2,
+    'failed health POST retried',
+    4000,
+  );
+  renderer.render = render;
+  window.live.viewer.redraw();
+  await until(
+    () =>
+      posted.filter((event) => event.action === 'project_display').at(-1)?.renderer.status ===
+      'ready',
+    'health returns to ready after the transient delivery failure',
   );
   // EventSource reconnects after a dropped socket. A missed record forces a state refresh.
   const dropped = streams.at(-1);

@@ -96,7 +96,7 @@ await check('text', 30, async () => {
 let part;
 await check('worker', 120, async () => {
   if (!cinema) throw new Error('needs the module import');
-  const viewer = cinema.createViewer(document.getElementById('stage'), { partsList: false, spin: false });
+  const viewer = cinema.createViewer(document.getElementById('stage'), { spin: false });
   const model = await viewer.load('model.golf-transfer.b64.txt');
   const instance = model.find('check');
   if (!instance) throw new Error('the model has no part named check');

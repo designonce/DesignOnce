@@ -50,7 +50,7 @@ const node = (tag, className, textContent) => {
  * (the artifact's `sample` capability) replies instead. Resolve closes an item's thread.
  */
 export async function createSpin(root, data) {
-  const page = await openPage(root, data, { workflow: 'spin', layout: 'stage', keepDiff: true, tree: true, sections: '' });
+  const page = await openPage(root, data, { workflow: 'spin', layout: 'stage', keepDiff: true, sections: '' });
   const { el, status, log, channel, quiet, threads, viewer } = page;
   const stage = el('stage');
   const items = new Map(data.pool.map((item) => [item.id, item]));
@@ -215,8 +215,8 @@ export async function createSpin(root, data) {
     win = null;
   };
   const sliderBottom = () => {
-    const bar = el('revbar');
-    return bar && !bar.hidden ? bar.offsetTop + bar.offsetHeight + 8 : 8;
+    const bar = stage.querySelector('.golf-revisions');
+    return bar ? Math.max(8, bar.getBoundingClientRect().bottom - stage.getBoundingClientRect().top + 8) : 8;
   };
   const place = () => {
     if (!win) return;

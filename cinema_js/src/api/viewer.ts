@@ -43,6 +43,7 @@ import { locationMatrix, type TreeNodeData } from '../kernel/tree.ts';
 import { kernelDir } from '../kernel/wasm-loader.ts';
 import type { BoxFace, ScreenBox } from '../render/pick.ts';
 import type { ReferenceGizmo } from '../render/reference-gizmos.ts';
+import { DEFAULT_PART_COLOR } from '../render/scene.ts';
 import { faceSuccessors, replayOwned } from '../transfer/ownership.ts';
 import {
   faceIdentity,
@@ -55,7 +56,9 @@ import {
   type TransferModel,
 } from '../transfer/read.ts';
 import type { Hint, HintOptions } from '../ui/controls-hint.ts';
+import { RevisionControl } from '../ui/revisions.ts';
 import { Annotation, type AnnotationOptions } from './annotation.ts';
+import { type AssemblyTree, type TreeTarget, treeKey, ViewerTree } from './assembly-tree.ts';
 import { createBindings } from './bindings.ts';
 import {
   type ArcDatum,
@@ -66,6 +69,7 @@ import {
   type PlaneDatum,
   type PointDatum,
 } from './datum.ts';
+import type { DisplayEntry, DisplayRow } from './display-layer.ts';
 import {
   Events as EventList,
   type Events,
@@ -111,6 +115,15 @@ import { referenceSize } from './reference-size.ts';
 import { ReferenceStore } from './reference-store.ts';
 import { ReferenceTool } from './reference-tool.ts';
 import type { AnyReference, Reference, ReferenceOptions } from './reference-types.ts';
+import {
+  type RevisionController,
+  type RevisionObject,
+  type RevisionOptions,
+  type RevisionRegions,
+  type RevisionState,
+  revisionFrameEntries,
+  revisionState,
+} from './revisions.ts';
 import { Section, type SectionHost, type SectionOptions } from './section.ts';
 import { endSession, type Session, type SessionEvent, sessionFor } from './session.ts';
 import { type Feature, fetchSidecars, isObj, readSource } from './sources.ts';
@@ -186,7 +199,7 @@ export class Viewer implements ModelHost, SectionHost {
       return false;
     return this.styles.resolve({ model: ref.model.name, path }).visible;
   }
-  private refreshReferenceVisibility(model: string): void {
+  private refreshReferenceVisibility(model: string): boolean {
     let changed = false;
     const handles = this.referenceStore.snapshot();
     for (const ref of handles) {
@@ -196,12 +209,19 @@ export class Viewer implements ModelHost, SectionHost {
         changed = true;
       this.referenceVisibility.set(ref, visible);
     }
-    if (!changed) return;
-    this.referenceTool.refreshDrawing();
-    this.refreshReferenceCandidates();
-    this.showReferenceGizmo();
+    if (changed) {
+      this.referenceTool.refreshDrawing();
+      this.refreshReferenceCandidates();
+      this.showReferenceGizmo();
+    }
+    return changed;
+  }
+  /** Reports a stored visibility change and refreshes any attached references. */
+  visibilityChanged(model: string, paths: string[]): void {
+    this.refreshReferenceVisibility(model);
     this.events.emit('modelvisibilitychange', {
       model: new Model(this, model),
+      paths,
       revision: ++this.visibilityRevision,
     });
   }
@@ -213,6 +233,42 @@ export class Viewer implements ModelHost, SectionHost {
     return this.referenceStore.add(this.resolveOwner(options.model), options);
   }
   readonly referenceTool: ReferenceTool;
+  readonly tree: AssemblyTree;
+  private readonly treeState: ViewerTree;
+  private readonly previewTree = (target: TreeTarget | null) => {
+    if (treeKey(this.treeState.preview ?? { model: '' }) === treeKey(target ?? { model: '' }))
+      return;
+    this.treeState.preview = target;
+    this.updateTreeHighlight();
+  };
+  private updateTreeHighlight(): void {
+    const entries: DisplayEntry[] = [];
+    const selected = this.tree.state.selected;
+    for (const [target, strength] of [
+      [this.treeState.preview, 0.28],
+      [selected, 0.52],
+    ] as const) {
+      if (!target || !this.showing.has(target.model)) continue;
+      if (
+        strength === 0.28 &&
+        selected?.model === target.model &&
+        (selected.path === undefined ||
+          target.path === selected.path ||
+          target.path?.startsWith(`${selected.path}/`))
+      )
+        continue;
+      const model = new Model(this, target.model);
+      try {
+        entries.push({
+          target: target.path === undefined ? model : model.node(target.path),
+          style: { outline: this.treeOutlineColor(strength) },
+        });
+      } catch {
+        // A removed node has no highlight until the tree resolves its next target.
+      }
+    }
+    this.setDisplayLayer('tree-highlight', entries, { capture: false });
+  }
   /** The view-cube inspection tool. */
   get measureTool(): { on: boolean } {
     const port = this.port;
@@ -250,6 +306,23 @@ export class Viewer implements ModelHost, SectionHost {
   private readonly copyClaims = new Set<() => boolean>();
   private readonly events: Events;
   private readonly showing = new Set<string>();
+  private revision: RevisionController | null = null;
+
+  private revisionModels = new Set<string>();
+  private revisionQueuePaint: (() => void) | null = null;
+  private revisionControl: RevisionControl | null = null;
+  private treeRefreshQueued = false;
+
+  private queueTreeRefresh(): void {
+    if (this.options.assemblyTree === false || this.treeRefreshQueued) return;
+    this.treeRefreshQueued = true;
+    queueMicrotask(() => {
+      this.treeRefreshQueued = false;
+      if (!this.disposed && this.options.assemblyTree !== false) this.port.refreshAssemblyTree?.();
+    });
+  }
+  /** Which kinds of region surfaces the revision slider draws; kept across sliders. */
+  private readonly revisionRegions: RevisionRegions = { added: true, removed: true, common: true };
   /** Restyles not sent yet, by model: the bodies to send and each instance's duration. */
   private readonly pendingStyles = new Map<
     string,
@@ -264,6 +337,7 @@ export class Viewer implements ModelHost, SectionHost {
   private readonly featureLists = new Map<string, Feature[]>();
   private readonly stop: () => void;
   private disposed = false;
+  private kernelLost = false;
   private readonly element: HTMLElement;
   /** Follows the system's colour scheme while the theme is `auto`. */
   private readonly onScheme = () => {
@@ -452,14 +526,37 @@ export class Viewer implements ModelHost, SectionHost {
       );
     }
     this.port = make(element);
+    this.treeState = new ViewerTree(
+      () =>
+        [...this.showing]
+          .filter((name) => this.session.models.has(name))
+          .map((name) => new Model(this, name)),
+      (model, path) => {
+        const style = this.styles.resolve({ model, path });
+        return style.visible && style.opacity > 0;
+      },
+      (_models, stateChanged) => {
+        if (stateChanged) this.boundsVersion += 1;
+        this.updateTreeHighlight();
+        this.queueTreeRefresh();
+        if (stateChanged) this.events.emit('treechange', { state: this.tree.state });
+      },
+      () => this.check(),
+    );
+    this.tree = this.treeState;
+    this.on('change', () => this.queueTreeRefresh());
+    this.on('modelvisibilitychange', () => this.queueTreeRefresh());
+    this.port.setAssemblyTree?.(this.options.assemblyTree, this.tree, this.previewTree);
     this.port.onSectionMove?.((index, plane) => this.sectionMoved(index, plane));
-    this.port.onContext?.((lost) =>
+    this.port.onDraw?.((error) => this.events.emit('draw', { error }));
+    this.port.onContext?.((lost) => {
+      this.events.emit('contextchange', { lost });
       this.events.emit('warning', {
         message: lost
           ? 'the browser took the WebGL context away; the view is drawn again when it gives it back'
           : 'the WebGL context is back, and the view is drawn again',
-      }),
-    );
+      });
+    });
     this.camera = new Camera({ view: 'iso', fit: false });
     this.camera.attach({
       bounds: (target) => this.bounds(target),
@@ -741,7 +838,8 @@ export class Viewer implements ModelHost, SectionHost {
     if (next.measure !== before.measure) {
       this.port.setMeasure(next.measure);
     }
-    if (next.partsList !== before.partsList) this.refreshParts();
+    if (next.assemblyTree !== before.assemblyTree)
+      this.port.setAssemblyTree?.(next.assemblyTree, this.tree, this.previewTree);
     if (next.modelColours !== before.modelColours || next.theme !== before.theme) {
       for (const model of this.showing) this.restyle(model);
     }
@@ -1758,8 +1856,10 @@ export class Viewer implements ModelHost, SectionHost {
     if (this.disposed) {
       return;
     }
+    this.revision?.dispose();
     for (const tour of [...this.tours]) tour.remove();
     unlinkViewer(this);
+    this.treeState.clear();
     this.disposed = true;
     this.endBox(false);
     this.summaryRegion.dispose();
@@ -1872,16 +1972,258 @@ export class Viewer implements ModelHost, SectionHost {
     if (entries.length) this.restyle(model);
   }
 
+  /** Resolves a source occurrence's authored, page, file and default colour, not selection colour. */
+  effectiveBaseColor(target: { model: string; path: string; entity?: string }): string {
+    const node = this.nodes(target.model).find((n) => n.path === target.path);
+    if (!this.showing.has(target.model) || !node)
+      throw invalid('target', 'needs a shown model and node');
+    const body = node.part ?? node.name;
+    const file = this.options.modelColours
+      ? this.session.transfers.get(target.model)?.colours.get(node.name)
+      : undefined;
+    const page =
+      this.partColors.get(`${target.model}\u0000${node.name}`) ??
+      this.partColors.get(`${target.model}\u0000${body}`);
+    const own = this.styles.resolve({ model: target.model, path: target.path });
+    const face = target.entity ? this.styles.resolve(target) : undefined;
+    const fileFace =
+      target.entity &&
+      (file?.faces.get(target.entity) ??
+        this.session.models.get(target.model)?.bodies.get(body)?.faces.get(target.entity)?.color);
+    return face?.color || own.color || page || fileFace || file?.base || DEFAULT_PART_COLOR;
+  }
+
+  /** Replaces a named temporary appearance; null clears it. Authored styles and visibility remain unchanged. */
+  setDisplayLayer(
+    name: string,
+    entries: readonly DisplayEntry[] | null,
+    options: { capture?: boolean } = {},
+  ): void {
+    this.check();
+    if (!name) throw invalid('display layer', 'needs a name');
+    if (options.capture !== undefined && typeof options.capture !== 'boolean')
+      throw invalid('display layer', 'capture must be a boolean');
+    const rows: DisplayRow[] | null =
+      entries?.map(({ target, style }) => {
+        if (
+          !(target instanceof Model || target instanceof Node) ||
+          (target instanceof Model ? target.owner : target.model.owner) !== this
+        )
+          throw invalid('display layer', 'contains a foreign object');
+        target.assertCurrent();
+        if (
+          [style.faceOpacity, style.edgeOpacity].some(
+            (opacity) =>
+              opacity !== undefined && (!Number.isFinite(opacity) || opacity < 0 || opacity > 1),
+          )
+        )
+          throw invalid('display layer', 'opacity must be between 0 and 1');
+        return {
+          model: target instanceof Model ? target.name : target.model.name,
+          path: target instanceof Node ? target.path : '',
+          style: {
+            ...style,
+            ...(style.outline !== undefined
+              ? { outline: parseColor(style.outline, 'display layer outline', this.colorNames) }
+              : {}),
+          },
+        };
+      }) ?? null;
+    this.port.setDisplayLayer(name, rows, options.capture ?? true);
+  }
+
+  /** The region badges' state, retained when the revision control is replaced. */
+  get revisionRegionState(): Readonly<RevisionRegions> {
+    return { ...this.revisionRegions };
+  }
+
+  setRevisionRegion(region: keyof RevisionRegions, on: boolean): void {
+    this.check();
+    if (!(region in this.revisionRegions) || typeof on !== 'boolean')
+      throw invalid('revision region', 'needs a region and a boolean');
+    if (this.revisionRegions[region] === on) return;
+    this.revisionRegions[region] = on;
+    this.revisionControl?.setRegions(this.revisionRegions);
+    this.revisionQueuePaint?.();
+  }
+
+  /** Replaces the viewer's revision control. `null` removes its masks and control. */
+  revisions(options: null): null;
+  revisions(options: RevisionOptions): RevisionController;
+  revisions(options: RevisionOptions | null): RevisionController | null {
+    this.check();
+    if (options === null) {
+      this.revision?.dispose();
+      return null;
+    }
+    if (
+      options.stops.length < 2 ||
+      options.pairs.length !== options.stops.length - 1 ||
+      !Number.isFinite(options.position ?? 0) ||
+      new Set(options.stops.map((s) => s.key)).size !== options.stops.length ||
+      options.stops.some((s) => !s.key || !s.label || !s.objects.length) ||
+      options.pairs.some((p) => !['exact', 'mesh'].includes(p.method))
+    )
+      throw invalid('revisions', 'needs distinct stops, adjacent pairs and a finite position');
+    const all = [
+      ...options.stops.flatMap((s) => s.objects),
+      ...options.pairs.flatMap((p) => [...p.common, ...p.removed, ...p.added]),
+    ];
+    const paths = new Map<RevisionObject, { model: string; path: string }>();
+    for (const object of all) {
+      if (
+        !(object instanceof Model || object instanceof Node) ||
+        (object instanceof Model ? object.owner : object.model.owner) !== this ||
+        !this.showing.has(object instanceof Model ? object.name : object.model.name) ||
+        (object instanceof Node &&
+          !this.nodes(object.model.name).some((n) => n.path === object.path))
+      )
+        throw invalid('revisions', 'contains a foreign or stale object');
+      object.assertCurrent();
+      paths.set(object, {
+        model: object instanceof Model ? object.name : object.model.name,
+        path: object instanceof Node ? object.path : '',
+      });
+    }
+    for (const stop of options.stops) {
+      this.effectiveBaseColor(stop.base);
+      const source = stop.objects.some((object) => {
+        const at = paths.get(object);
+        return (
+          at?.model === stop.base.model &&
+          (at.path === '' || stop.base.path === at.path || stop.base.path.startsWith(`${at.path}/`))
+        );
+      });
+      if (!source)
+        throw invalid('revisions', 'a stop base must be an occurrence of its source objects');
+    }
+    this.revision?.dispose();
+    const models = new Set([...paths.values()].map((p) => p.model));
+    this.revisionModels = models;
+    // Fit the union while all original geometry is still visible, before any masks are applied.
+    const boxes = options.stops.flatMap((s) =>
+      s.objects.map((o) => o.bounds()).filter((b): b is Box => b !== null),
+    );
+    if (boxes.length)
+      this.camera.fit({
+        bounds: () => ({
+          min: [0, 1, 2].map((i) => Math.min(...boxes.map((b) => b.min[i]))) as [
+            number,
+            number,
+            number,
+          ],
+          max: [0, 1, 2].map((i) => Math.max(...boxes.map((b) => b.max[i]))) as [
+            number,
+            number,
+            number,
+          ],
+        }),
+      });
+    let position = Math.max(
+      0,
+      Math.min(options.stops.length - 1, options.position ?? options.stops.length - 1),
+    );
+    let disposed = false;
+    let queued = false;
+    const suspended = new Set<string>();
+    const controlHost = this.element.querySelector?.<HTMLElement>('.golf-viewer-ui');
+    const control = controlHost
+      ? new RevisionControl(
+          controlHost,
+          options,
+          (at, commit) => controller.setPosition(at, { commit }),
+          this.revisionRegions,
+          (region, on) => {
+            this.setRevisionRegion(region, on);
+          },
+        )
+      : null;
+    const paint = () => {
+      if (disposed || this.disposed) return;
+      this.setDisplayLayer(
+        'revisions',
+        revisionFrameEntries(
+          options.stops,
+          options.pairs,
+          position,
+          models,
+          paths,
+          this.revisionRegions,
+          suspended.size > 0,
+          (model, path) => this.instanceIndex(model).paths.get(path) ?? [],
+          (model, path) => (path ? new Model(this, model).node(path) : new Model(this, model)),
+          (base) => this.effectiveBaseColor(base),
+        ),
+      );
+    };
+    const queuePaint = () => {
+      if (queued) return;
+      queued = true;
+      this.port.animate(() => {
+        queued = false;
+        paint();
+        return false;
+      });
+    };
+    this.revisionQueuePaint = queuePaint;
+    this.revisionControl = control;
+    const controller: RevisionController = {
+      get state(): RevisionState {
+        return revisionState(options.stops, position);
+      },
+      setPosition: (at, settings) => {
+        if (disposed || this.disposed || !Number.isFinite(at))
+          throw invalid('position', 'needs a finite number on an active slider');
+        const next = Math.max(0, Math.min(options.stops.length - 1, at));
+        if (next === position && !settings?.commit) return;
+        position = next;
+        control?.update(controller.state);
+        queuePaint();
+        this.events.emit('revisionschange', {
+          state: controller.state,
+          committed: settings?.commit ?? false,
+        });
+      },
+      setSuspended: (reason, on) => {
+        if (disposed || this.disposed || (reason !== 'playback' && reason !== 'presentation'))
+          throw invalid(
+            'suspension',
+            'needs an active slider and a playback or presentation reason',
+          );
+        if (on) suspended.add(reason);
+        else suspended.delete(reason);
+        queuePaint();
+      },
+      dispose: () => {
+        if (disposed) return;
+        disposed = true;
+        control?.dispose();
+        if (this.revision === controller) {
+          this.revisionQueuePaint = null;
+          this.revisionControl = null;
+        }
+        if (!this.disposed) this.setDisplayLayer('revisions', null);
+        this.revisionModels = new Set();
+        if (this.revision === controller) this.revision = null;
+      },
+    };
+    this.revision = controller;
+    control?.update(controller.state);
+    paint();
+    return controller;
+  }
+
   /**
    * Sends the styles of a model's instances to the drawing layer: of the bodies of the instances
    * at or under `paths`, or of every body. The restyles made in one task are sent together when
    * it ends, each body once, so styling instances one at a time costs as much as styling them
    * together.
    */
-  restyle(model: string, duration = 0, paths?: string[]): void {
-    this.refreshReferenceVisibility(model);
+  restyle(model: string, duration = 0, paths?: string[], skipFit = false): void {
+    if (this.refreshReferenceVisibility(model)) this.visibilityChanged(model, paths ?? ['']);
     this.boundsVersion += 1;
-    this.fitWhileUntouched();
+    if (!skipFit) this.fitWhileUntouched();
+    this.queueTreeRefresh();
     let pending = this.pendingStyles.get(model);
     if (!pending) {
       pending = { bodies: new Set(), durations: new Map() };
@@ -2056,7 +2398,7 @@ export class Viewer implements ModelHost, SectionHost {
           path: node.path,
           matrix: node.partToWorld ?? node.location ?? IDENTITY,
           bodyToPart: node.bodyToPart,
-          pickable: s.pickable,
+          pickable: s.pickable && s.visible,
           face: {
             color: s.color || own,
             opacity: s.opacity,
@@ -2066,6 +2408,7 @@ export class Viewer implements ModelHost, SectionHost {
           },
           edge: {
             strokeWidth: s.strokeWidth,
+            opacity: s.opacity,
             visible: s.visible,
             showThrough: s.showThrough,
             color:
@@ -2080,6 +2423,7 @@ export class Viewer implements ModelHost, SectionHost {
           faces,
           contours,
           edges: [...groups.values()],
+          selectedOutline: !this.measureTool.on && !!this.outlineGroup(model, node.path),
           render: {
             blendMode: s.blendMode,
             depthMode: s.depthMode,
@@ -2102,6 +2446,21 @@ export class Viewer implements ModelHost, SectionHost {
   }
 
   // The rest is private.
+
+  private treeOutlineColor(strength: number): string {
+    const base = this.backgroundColor();
+    const primary = this.themeName() === 'dark' ? '#8a91ff' : '#1b1fe6';
+    return `#${[1, 3, 5]
+      .map((i) =>
+        Math.round(
+          parseInt(base.slice(i, i + 2), 16) * (1 - strength) +
+            parseInt(primary.slice(i, i + 2), 16) * strength,
+        )
+          .toString(16)
+          .padStart(2, '0'),
+      )
+      .join('')}`;
+  }
 
   /** The background: the option, or the theme's when the option is empty. */
   private backgroundColor(): string {
@@ -2317,7 +2676,12 @@ export class Viewer implements ModelHost, SectionHost {
         : [expected]
       : [])
       this.assertCurrentOwner(model, owner);
-    return this.session.client.request<T>(kind, payload);
+    const result = await this.session.client.request<T>(kind, payload);
+    if (this.kernelLost) {
+      this.kernelLost = false;
+      this.events.emit('kernelchange', { recovered: true });
+    }
+    return result;
   }
 
   /** A part as STEP bytes, for a kernel in a worker. */
@@ -2413,14 +2777,7 @@ export class Viewer implements ModelHost, SectionHost {
 
   private refreshParts(): void {
     this.refreshSummary();
-    this.port.setPartsList?.(
-      this.options.partsList,
-      [...this.showing].flatMap((model) =>
-        this.nodes(model)
-          .filter((node) => node.kind === 'instance')
-          .map((node) => ({ model, path: node.path, name: node.name })),
-      ),
-    );
+    this.queueTreeRefresh();
   }
 
   private forget(model: string): void {
@@ -2428,8 +2785,10 @@ export class Viewer implements ModelHost, SectionHost {
       this.port.removeBody(model, body);
     }
     this.bodies.delete(model);
+    this.port.dropDisplayLayerRows(model);
     this.showing.delete(model);
-
+    this.treeState.remove(model);
+    if (this.revisionModels.has(model)) this.revision?.dispose();
     this.setSelection(this.selected.filter((item) => item.model !== model));
     this.fitWhileUntouched();
     this.refreshParts();
@@ -2478,6 +2837,7 @@ export class Viewer implements ModelHost, SectionHost {
       return;
     }
     if (event.kind === 'lost') {
+      this.kernelLost = true;
       for (const model of event.models) {
         if (this.showing.has(model) && !this.session.models.has(model)) {
           this.forget(model);
@@ -2503,6 +2863,7 @@ export class Viewer implements ModelHost, SectionHost {
         );
       }
       this.pruneSelection(event.model);
+      this.treeState.remap(event.model, event.paths);
       this.placeAll(event.model);
       this.restyle(event.model);
       this.refreshParts();
@@ -2582,7 +2943,7 @@ export class Viewer implements ModelHost, SectionHost {
   }
 
   private fitWhileUntouched(): void {
-    if (this.cameraMoved) return;
+    if (this.cameraMoved || this.revision) return;
     const box = this.bounds();
     const rect = this.port.rect();
     if (!box || rect.width <= 0 || rect.height <= 0) return;

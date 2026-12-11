@@ -254,6 +254,41 @@ fn a_tiny_move_is_a_thin_region_removed_and_one_added() {
     assert_eq!(d.common[0].depth, None);
 }
 
+/// A plate 20 by 20 by 8 with a hole of radius 1.5 through it, and a slot 1.5 deep in its top
+/// that cuts the hole's wall at a shallow angle; with `block`, a separate block on its top too.
+fn slot_across_a_hole(block: bool) -> Part {
+    let at = |x, y, z| Location::translation(x, y, z).expect("finite location");
+    let mut part = Part::cuboid(20., 20., 8., Some(&at(0., 0., 2.2))).expect("a plate");
+    let hole = Part::cylinder(1.5, 10., Some(&at(0., 0., 2.2))).expect("a hole's tool");
+    part.cut(&hole).expect("the hole cuts");
+    let mut slot = Part::cuboid(7., 1.6, 1.55, Some(&at(0., 0., 6.2 - 1.45 / 2.))).expect("a slot");
+    let turn = (at(-1.9, 1.3, 0.) * Location::rotation(0., 0., 68.96).expect("finite turn"))
+        .expect("finite location");
+    slot.move_by(&turn).expect("the slot's tool moves");
+    part.cut(&slot).expect("the slot cuts");
+    if block {
+        let block = Part::cuboid(2., 2., 2., Some(&at(-7., -7., 7.))).expect("a block");
+        part.fuse(&block).expect("the block fuses");
+    }
+    part
+}
+
+#[test]
+fn a_thin_wedge_both_parts_share_is_no_region() {
+    // The slot leaves thin wedges of the plate against the hole, where the mesh moved outward
+    // crosses itself. Both parts have them, so they found the same solids removed and added.
+    let d = diff_by(
+        &slot_across_a_hole(false),
+        &slot_across_a_hole(true),
+        DiffMethod::Mesh,
+        0.135,
+    );
+    assert!(d.removed.is_empty(), "{:?}", volumes(&d.removed));
+    assert_eq!(d.added.len(), 1, "{:?}", volumes(&d.added));
+    assert!((d.added[0].volume - 8.).abs() < 1., "{}", d.added[0].volume);
+    assert_eq!(d.ignored, 6);
+}
+
 #[test]
 fn each_mesh_region_apart_is_its_own_mesh_largest_first() {
     let post = |x: f64, height: f64| {

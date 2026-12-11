@@ -20,113 +20,6 @@ const WAKE_KEY = 'agent-wake';
 /** The least opacity at which a diff region's faces can be picked. */
 const PICKABLE = 0.25;
 const SELECTED = '#287da8';
-const DIFF_COLOURS = {
-  common: { r: 0.62, g: 0.68, b: 0.75 },
-  added: { r: 0.18, g: 0.72, b: 0.26 },
-  removed: { r: 0.86, g: 0.16, b: 0.14 },
-};
-
-/** The assembly tree's icons, drawn in the text colour. */
-const TREE_ICONS = {
-  assembly:
-    '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 5l6-3 6 3-6 3zM2 8.2l6 3 6-3M2 11.4l6 3 6-3"/></svg>',
-  part: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5l5.5 3v7L8 14.5l-5.5-3v-7zM2.5 4.5L8 7.5l5.5-3M8 7.5v7"/></svg>',
-  shown:
-    '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1 8s2.6-4.5 7-4.5S15 8 15 8s-2.6 4.5-7 4.5S1 8 1 8z"/><circle cx="8" cy="8" r="2"/></svg>',
-  hidden:
-    '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1 8s2.6-4.5 7-4.5S15 8 15 8s-2.6 4.5-7 4.5S1 8 1 8zM2 14L14 2"/></svg>',
-  isolate:
-    '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="1.6"/></svg>',
-};
-const DIFF_ROLES = [
-  ['removed', 'Removed'],
-  ['added', 'Added'],
-  ['common', 'Both'],
-];
-
-/**
- * The assembly tree's rows for `instances` (each with `name`, `groups`, the outermost first, and
- * `body`): a row for each revision in `parts` (`before`, `after`) named by `label`, a row for the
- * diff's `regions` by role, then the other instances. Inside a row, the instances nest by their
- * groupRefs within their model in the order first shown, and copies of one body in one occurrence are one row with a
- * `count`. Each row has `name`, `kind` (`assembly` or `part`), `instances` (all under it) and,
- * for an assembly, `children`. With `together`, both revisions and every region of the diff are
- * one part row of that name instead, as drawings of one part.
- */
-export function treeItems(instances, { parts = {}, regions = {}, label = (name) => name, together } = {}) {
-  const used = new Set();
-  if (together) {
-    const names = new Set([parts.before, parts.after, ...Object.values(regions).flat()].filter(Boolean));
-    const members = instances.filter((i) => names.has(i.name) || names.has(i.groups?.[0]));
-    members.forEach((i) => used.add(i));
-    const rest = treeItems(
-      instances.filter((i) => !used.has(i)),
-      { label },
-    );
-    return members.length ? [{ name: together, kind: 'part', count: 1, instances: members }, ...rest] : rest;
-  }
-  const leaf = (copies) => ({
-    name: copies.length > 1 ? copies[0].name.replace(/_\d+$/, '') : copies[0].name,
-    kind: 'part',
-    count: copies.length,
-    instances: copies,
-  });
-  const nest = (list, depth) => {
-    const items = [];
-    const byGroup = new Map();
-    const byBody = new Map();
-    for (const instance of list) {
-      const group = instance.groups?.[depth];
-      if (group !== undefined) {
-        const ref = JSON.stringify([instance.model?.name ?? '', instance.groupRefs?.[depth] ?? group]);
-        if (!byGroup.has(ref)) {
-          byGroup.set(ref, []);
-          items.push({ group, ref });
-        }
-        byGroup.get(ref).push(instance);
-      } else if (instance.body !== undefined && byBody.has(JSON.stringify([instance.model?.name ?? '', instance.body]))) {
-        byBody.get(JSON.stringify([instance.model?.name ?? '', instance.body])).push(instance);
-      } else {
-        const copies = [instance];
-        if (instance.body !== undefined) byBody.set(JSON.stringify([instance.model?.name ?? '', instance.body]), copies);
-        items.push({ copies });
-      }
-    }
-    return items.map((item) =>
-      item.group !== undefined
-        ? assembly(item.group, nest(byGroup.get(item.ref), depth + 1), item.ref)
-        : leaf(item.copies),
-    );
-  };
-  const assembly = (name, children, ref) => ({
-    name,
-    ref,
-    kind: 'assembly',
-    instances: children.flatMap((c) => c.instances),
-    children,
-  });
-  const rows = [];
-  for (const name of [...new Set([parts.before, parts.after])].filter(Boolean)) {
-    const members = instances.filter((i) => !used.has(i) && (i.name === name || i.groups?.[0] === name));
-    members.forEach((i) => used.add(i));
-    if (members.length === 1 && members[0].name === name) rows.push({ ...leaf(members), name: label(name) });
-    else if (members.length) rows.push(assembly(label(name), nest(members, 1)));
-  }
-  const roles = DIFF_ROLES.map(([role, title]) => {
-    const names = new Set(regions[role] ?? []);
-    const members = instances.filter((i) => names.has(i.name));
-    members.forEach((i) => used.add(i));
-    return members.length
-      ? assembly(
-          title,
-          members.map((i, n) => ({ ...leaf([i]), name: `${title} ${n + 1}` })),
-        )
-      : null;
-  }).filter(Boolean);
-  if (roles.length) rows.push(assembly('Diff', roles));
-  rows.push(...nest(instances.filter((i) => !used.has(i)), 0));
-  return rows;
-}
 
 /** A kernel field's name for people: `minimumDistance` is "Minimum Distance". */
 export const fieldLabel = measurementLabel;
@@ -162,13 +55,12 @@ export function checkedProposal(proposal) {
 
 /**
  * The page frame both workflows use, with the model loaded. `sections` is the markup of the
- * workflow's own side panels; each workflow lists its threads itself. With `tree`, the assembly
- * tree sits at the stage's top left.
+ * workflow's own side panels; each workflow lists its threads itself.
  */
 export async function openPage(
   root,
   data,
-  { workflow, sections, layout = 'side', keepDiff = false, tree = false },
+  { workflow, sections, layout = 'side', keepDiff = false },
 ) {
   // A page of one model, or of parts with no revisions, names none.
   data.parts ??= {};
@@ -378,14 +270,11 @@ export async function openPage(
       button(el('downloads'), `Download ${revision} STEP`, () => downloadStep(revision));
   }
 
-  // The viewer's parts list would list every region of the diff as a part; the slider replaces it.
-  const viewer = createViewer(el('stage'), { theme: 'auto', partsList: false, spin: false });
+  const viewer = createViewer(el('stage'), { theme: 'auto', spin: false });
   const model = await viewer.load(data.model);
   // The review widgets take the page's report tokens and theme through this.
   const review = cinemaReview(viewer, el('stage'));
   const instances = [];
-  // Redraws the assembly tree's eyes once a view, a reset or a slider changes what is drawn.
-  let refreshTree = () => {};
   const visit = (nodes) => {
     for (const node of nodes) {
       if (node.faceIds) instances.push(node);
@@ -516,7 +405,7 @@ export async function openPage(
   );
   /** A region's opacity as the slider draws it, and none while the diff is not shown. */
   const regionOpacity = (role) =>
-    !diffShown ? 0 : role === 'removed' ? 1 - revision : role === 'added' ? revision : both;
+    !diffShown ? 0 : role === 'removed' ? 1 - revision : role === 'added' ? revision : 1;
   /** Faces lit by the view or by pointing, as `part|face`. */
   const lit = new Set();
   const isLit = (p) => lit.has(`${p.part}|${p.face}`) || pointed.has(pointKey(p));
@@ -636,277 +525,67 @@ export async function openPage(
       note?.dispose();
       note = null;
     }
+    clashPresentation = false;
+    revisionSlider?.setSuspended('presentation', false);
     for (const [s] of styled.splice(0)) s.style(null);
     lit.clear();
     referenced.clear();
     viewer.setSection(null);
     overlay(null);
-    for (const instance of instances)
-      instance.style({ visible: instance.name === data.parts.after, opacity: 1 });
-    diffShown = false;
-    if (diffAlways) showDiff({ fit: false });
+    for (const instance of instances) instance.style(null);
+    if (revisionSlider) revisionSlider.setPosition(diffAlways ? 0.5 : 1);
+    diffShown = diffAlways;
     if (pointed.size) paintPointed();
-    refreshTree();
   };
   const diffRegions = () => data.diff?.regions ?? {};
   // Rev A to Rev B over the diff: the material both revisions share stays solid, the removed
   // regions fade out and the added regions fade in as the slider moves from Rev A to Rev B.
   let revision = 0.5;
-  // The opacity of what both revisions have, from its own slider: half, so changes inside show.
-  let both = 0.5;
+  let clashPresentation = false;
   // Diff regions a view is about, drawn whole whatever the sliders say.
   const referenced = new Set();
   let diffShown = false;
-  const fade = () => {
-    if (!diffShown) return;
-    const set = (role, opacity) => {
-      for (const name of diffRegions()[role] ?? [])
-        part(name).style(referenced.has(name) ? { visible: true, opacity: 1 } : { visible: opacity > 0.02, opacity });
-    };
-    set('common', both);
-    set('removed', 1 - revision);
-    set('added', revision);
-    refreshTree();
-  };
-  const showDiff = ({ fit = true } = {}) => {
-    if (!data.diff?.regions) throw new Error('No golf diff is included for this view');
-    for (const instance of instances) instance.visible = false;
-    batching = true;
-    try {
-      for (const [role, color] of Object.entries(DIFF_COLOURS))
-        for (const name of diffRegions()[role] ?? []) paint(name, [], { color });
-    } finally {
-      batching = false;
+  const revisionSlider = data.diff?.regions && data.parts.before && data.parts.after &&
+    data.diff.totals && ['common', 'removed', 'added', 'net'].every((key) => Number.isFinite(data.diff.totals[key]))
+    ? viewer.revisions({
+        stops: [
+          { key: 'before', label: labels.before, objects: [part(data.parts.before)],
+            base: { model: model.name, path: part(data.parts.before).path } },
+          { key: 'after', label: labels.after, objects: [part(data.parts.after)],
+            base: { model: model.name, path: part(data.parts.after).path } },
+        ],
+        pairs: [{
+          common: (diffRegions().common ?? []).map(part),
+          removed: (diffRegions().removed ?? []).map(part),
+          added: (diffRegions().added ?? []).map(part),
+          method: data.diff.method, fallback: data.diff.fallback ?? null,
+          deviation: data.diff.deviation ?? null, ignored: data.diff.ignored ?? 0,
+          totals: data.diff.totals,
+        }],
+        position: keepDiff ? 0.5 : 1,
+      }) : null;
+  const stopRevisionEvents = viewer.on('revisionschange', ({ state, committed }) => {
+    if (clashPresentation) {
+      clashPresentation = false;
+      revisionSlider?.setSuspended('presentation', false);
     }
+    revision = state.position;
+    diffShown = state.fraction > 0;
+    if (committed) log('diff-slider', { revision });
+    if (pointed.size) paintPointed();
+  });
+  const fade = () => {
+    if (revisionSlider) revisionSlider.setPosition(revision);
+  };
+  const showDiff = () => {
+    if (!revisionSlider) throw new Error('No measured revision diff is included for this view');
+    for (const name of [...revisions, ...Object.values(diffRegions()).flat()]) part(name).visible = true;
+    revisionSlider.setPosition(0.5);
+    revision = 0.5;
     diffShown = true;
-    // Faces lit before the diff showed move off the revisions onto the regions.
     paintPointed();
-    addSlider();
-    fade();
-    const boxes = Object.values(diffRegions())
-      .flat()
-      .map((name) => part(name).bounds());
-    if (fit && boxes.length)
-      viewer.camera.fit({
-        bounds: () => ({
-          min: [0, 1, 2].map((axis) => Math.min(...boxes.map((box) => box.min[axis]))),
-          max: [0, 1, 2].map((axis) => Math.max(...boxes.map((box) => box.max[axis]))),
-        }),
-      });
   };
-  const addSlider = () => {
-    if (el('revbar')) return;
-    const bar = document.createElement('div');
-    bar.id = 'revbar';
-    const range = (value, label) => {
-      const input = Object.assign(document.createElement('input'), { type: 'range', min: 0, max: 1, step: 0.05, value });
-      input.setAttribute('aria-label', label);
-      return input;
-    };
-    const swatch = (role, label) => {
-      const item = document.createElement('span');
-      item.className = 'revkey-item';
-      const sw = document.createElement('i');
-      const c = DIFF_COLOURS[role];
-      sw.style.background = `rgb(${c.r * 255} ${c.g * 255} ${c.b * 255})`;
-      item.append(sw, label);
-      return item;
-    };
-    const slider = range(revision, `${labels.before} to ${labels.after}`);
-    const revisionRange = document.createElement('label');
-    revisionRange.className = 'revrange';
-    const name = (text) => Object.assign(document.createElement('span'), { className: 'revname', textContent: text, title: text });
-    revisionRange.append(name(labels.before), slider, name(labels.after));
-    // What the first revision alone has on its side of the slider, the second's on the other.
-    if (keepDiff) bar.append(swatch('removed', 'removed'), revisionRange, swatch('added', 'added'));
-    else bar.append(revisionRange);
-    const bothSlider = range(both, 'Opacity of what both revisions have');
-    const common = document.createElement('label');
-    common.className = 'revrange revboth';
-    common.append(swatch('common', 'both'), bothSlider);
-    bar.append(common);
-    el('stage').append(bar);
-    bothSlider.addEventListener('input', () => {
-      both = Number(bothSlider.value);
-      if (!diffShown) showDiff({ fit: false });
-      fade();
-    });
-    bothSlider.addEventListener('change', () => log('diff-both', { opacity: both }));
-    // Moving the slider shows the diff over whatever the current item shows, keeping its card.
-    slider.addEventListener('input', () => {
-      revision = Number(slider.value);
-      // The diff replaces the revisions; the faces lit on them stay lit on the regions.
-      if (!diffShown) showDiff({ fit: false });
-      fade();
-    });
-    slider.addEventListener('change', () => log('diff-slider', { revision }));
-  };
-  if (data.diff?.regions) addSlider();
 
-  // ---- the assembly tree, top left ---------------------------------------------------------------
-  // Each row lights its parts' visibility with its eye, isolates them, or fits the view to them;
-  // what it hides stays hidden whatever the views and the slider show.
-  let isolated = null;
-  const addTree = () => {
-    const box = document.createElement('section');
-    box.className = 'parts-tree';
-    box.setAttribute('aria-label', 'Assembly tree');
-    const head = document.createElement('button');
-    head.type = 'button';
-    head.className = 'parts-tree-head';
-    head.textContent = 'Parts';
-    const list = document.createElement('ul');
-    list.setAttribute('role', 'tree');
-    const showAll = document.createElement('button');
-    showAll.type = 'button';
-    showAll.className = 'parts-tree-all';
-    showAll.textContent = 'Back to the view';
-    box.append(head, list, showAll);
-    el('stage').append(box);
-    // The revisions and the diff are drawings of one part, so one row.
-    // A clash's regions follow the two bodies it lies between, so they are not rows of their own.
-    // The run lists every clash it showed; the sweep and the clash visuals say what each is between.
-    const between = new Map((data.clashes ?? []).map((c) => [c.name, []]));
-    for (const e of data.sweep?.entries ?? []) if (e.clash) between.set(e.clash, e.between ?? []);
-    for (const item of [...(data.pool ?? []), ...(data.findings ?? []), ...(data.questions ?? [])])
-      if (item.visual?.kind === 'clash') between.set(item.visual.name, item.visual.between ?? []);
-    const clashRegions = (name) => instances.filter((i) => i.groups?.[0] === name);
-    const inClash = new Set([...between.keys()].flatMap(clashRegions));
-    // A clash shows while either body it lies between does; one between no known bodies always does.
-    const followBodies = () => {
-      for (const [name, bodies] of between) {
-        const followed = bodies.flatMap((body) => byName.get(body) ?? []);
-        const hidden = bodies.length > 0 && followed.every((body) => body.hidden);
-        for (const region of clashRegions(name)) region.hidden = hidden;
-      }
-    };
-    const items = treeItems(instances.filter((i) => !inClash.has(i)), {
-      parts: data.parts,
-      regions: data.diff?.regions,
-      label: partLabel,
-      together: data.partName || data.title?.split(':')[0] || 'Part',
-    });
-    const everything = items.flatMap((item) => item.instances);
-    const open = new Set(items.filter((item) => (item.children?.length ?? 0) <= 12));
-    const setOpen = (on) => {
-      head.setAttribute('aria-expanded', String(on));
-      list.hidden = !on;
-    };
-    setOpen(el('stage').clientWidth >= 700);
-    head.addEventListener('click', () => setOpen(list.hidden));
-    const draw = () => {
-      followBodies();
-      list.replaceChildren(...items.map((item) => row(item)));
-      showAll.hidden = !everything.some((i) => i.hidden || i.shown);
-    };
-    const icon = (name) => {
-      const span = document.createElement('span');
-      span.className = 'parts-tree-icon';
-      span.innerHTML = TREE_ICONS[name];
-      return span;
-    };
-    const tool = (name, labelText, pressed, action) => {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.className = 'parts-tree-tool';
-      b.setAttribute('aria-label', labelText);
-      b.title = labelText;
-      b.setAttribute('aria-pressed', String(pressed));
-      b.innerHTML = TREE_ICONS[name];
-      b.addEventListener('click', (event) => {
-        event.stopPropagation();
-        action();
-        draw();
-      });
-      return b;
-    };
-    const row = (item) => {
-      const key = item.ref ?? JSON.stringify(item.instances.map((i) => [i.model?.name ?? '', i.path]));
-      const li = document.createElement('li');
-      li.setAttribute('role', 'treeitem');
-      const line = document.createElement('div');
-      line.className = 'parts-tree-row';
-      if (item.ref) line.dataset.groupRef = item.ref;
-      // What the row shows is what is drawn now, whether a view or the user hid it.
-      const hidden = !item.instances.some((i) => i.visible);
-      line.dataset.hidden = String(hidden);
-      const toggle = document.createElement('button');
-      toggle.type = 'button';
-      toggle.className = 'parts-tree-toggle';
-      if (item.children?.length) {
-        const expanded = open.has(item);
-        li.setAttribute('aria-expanded', String(expanded));
-        toggle.textContent = expanded ? '▾' : '▸';
-        toggle.setAttribute('aria-label', `${expanded ? 'Collapse' : 'Expand'} ${item.name}`);
-        toggle.addEventListener('click', () => {
-          if (open.has(item)) open.delete(item);
-          else open.add(item);
-          draw();
-        });
-      } else toggle.disabled = true;
-      const name = document.createElement('button');
-      name.type = 'button';
-      name.className = 'parts-tree-name';
-      name.textContent = item.name;
-      if (item.count > 1) {
-        const count = document.createElement('span');
-        count.className = 'parts-tree-count';
-        count.textContent = `×${item.count}`;
-        name.append(count);
-      }
-      name.title = `Fit the view to ${item.name}`;
-      name.addEventListener('click', () => {
-        const boxes = item.instances.filter((i) => !i.hidden).map((i) => i.bounds());
-        if (boxes.length)
-          viewer.camera.fit({
-            bounds: () => ({
-              min: [0, 1, 2].map((axis) => Math.min(...boxes.map((b) => b.min[axis]))),
-              max: [0, 1, 2].map((axis) => Math.max(...boxes.map((b) => b.max[axis]))),
-            }),
-          });
-        for (const current of list.querySelectorAll('[aria-current]')) current.removeAttribute('aria-current');
-        line.setAttribute('aria-current', 'true');
-        log('tree-select', { name: item.name });
-      });
-      line.append(
-        toggle,
-        icon(item.kind),
-        name,
-        tool(hidden ? 'hidden' : 'shown', `${hidden ? 'Show' : 'Hide'} ${item.name}`, hidden, () => {
-          if (hidden) reveal(item.instances);
-          else for (const i of item.instances) Object.assign(i, { hidden: true, shown: false });
-          isolated = null;
-        }),
-        tool('isolate', `Isolate ${item.name}`, isolated === key, () => {
-          isolated = isolated === key ? null : key;
-          const kept = new Set(item.instances);
-          for (const i of everything) i.hidden = isolated ? !kept.has(i) : false;
-          if (isolated) reveal(item.instances);
-        }),
-      );
-      li.append(line);
-      if (item.children?.length && open.has(item)) {
-        const inner = document.createElement('ul');
-        inner.setAttribute('role', 'group');
-        inner.append(...item.children.map((child) => row(child)));
-        li.append(inner);
-      }
-      return li;
-    };
-    showAll.addEventListener('click', () => {
-      for (const i of everything) Object.assign(i, { hidden: false, shown: false });
-      isolated = null;
-      draw();
-    });
-    refreshTree = draw;
-    draw();
-  };
-  /** Draws `parts` again: no longer hidden, and shown over their view where it hides them all. */
-  const reveal = (parts) => {
-    for (const i of parts) i.hidden = false;
-    if (!parts.some((i) => i.visible)) for (const i of parts) i.shown = true;
-  };
-  if (tree) addTree();
   const refreshModel = () => {
     instances.length = 0;
     byName.clear();
@@ -916,19 +595,14 @@ export async function openPage(
       byName.set(instance.name, [...(byName.get(instance.name) ?? []), instance]);
       byPath.set(instance.path, instance);
     }
-    if (tree) {
-      root.querySelector('.parts-tree')?.remove();
-      refreshTree = () => {};
-      if (instances.length) addTree();
-    }
+    // The renderer updates its assembly tree when the model changes.
   };
   const stopModel = viewer.on('change', refreshModel);
   const stopLost = viewer.on('error', refreshModel);
   const setRevision = (value) => {
     revision = value;
-    const slider = el('revbar')?.querySelector('input');
-    if (slider) slider.value = value;
-    fade();
+    for (const name of [...revisions, ...Object.values(diffRegions()).flat()]) part(name).visible = true;
+    if (revisionSlider) revisionSlider.setPosition(value, { commit: true });
   };
   /** What the diff found, with the exact volume change beside a mesh method's totals. */
   const diffSummary = () => {
@@ -1012,6 +686,8 @@ export async function openPage(
    * seen through and the diff put away until the slider moves; the view fits the regions.
    */
   const showClash = (v) => {
+    clashPresentation = true;
+    revisionSlider?.setSuspended('presentation', true);
     const regions = instances.filter((i) => i.groups?.[0] === v.name);
     if (!regions.length) throw new Error(`No clash named ${v.name} in this run`);
     for (const name of Object.values(diffRegions()).flat()) part(name).visible = false;
@@ -1033,13 +709,7 @@ export async function openPage(
    * viewer's own measurement. `live()` is false once a newer view has started, so a slow
    * measurement never changes a later view.
    */
-  const show = async (item, options = {}) => {
-    try {
-      return await drawView(item, options);
-    } finally {
-      refreshTree();
-    }
-  };
+  const show = (item, options = {}) => drawView(item, options);
   const drawView = async (item, { live, target } = {}) => {
     const instance = part(item.part),
       ids = item.faces ?? [],
@@ -1313,11 +983,16 @@ export async function openPage(
       const label = trigger?.textContent;
       if (trigger) trigger.textContent = 'Cancel';
       status('Click a surface for the new thread, on the revision the slider is nearer. Esc cancels.');
-      // Faces are picked on the revision the slider is nearer, shown whole.
+      // Faces are picked on the nearest original, not on the interpolated regions.
+      const savedPosition = revisionSlider?.state.position;
       const on = revision < 0.5 && data.parts.before ? data.parts.before : data.parts.after;
       resetView({ keepNote: true });
+      revisionSlider?.setSuspended('presentation', true);
       for (const name of revisions) part(name).visible = name === on;
       const done = (value) => {
+        revisionSlider?.setSuspended('presentation', false);
+        resetView({ keepNote: true });
+        if (savedPosition != null) revisionSlider?.setPosition(savedPosition);
         off();
         removeEventListener('keydown', onKey);
         picking = null;
@@ -1448,6 +1123,8 @@ export async function openPage(
       note = null;
       stopModel();
       stopLost();
+      stopRevisionEvents();
+      revisionSlider?.dispose();
       stopThreads();
       for (const stop of entryStops.values()) stop();
       viewer.dispose();

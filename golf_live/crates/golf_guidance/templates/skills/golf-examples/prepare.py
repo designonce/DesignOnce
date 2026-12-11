@@ -269,7 +269,9 @@ def diff_data(data, run, model_parts: set[str]):
     native = next((item for item in run.get("diffs", []) if item["name"] == data["diff"]["name"]), None)
     if native is None:
         raise ValueError("The diff must be shown by this golf run")
-    data["diff"].update({key: native[key] for key in ["method", "fallback", "summary"]})
+    data["diff"].update(
+        {key: native[key] for key in ["method", "fallback", "summary", "totals", "deviation", "ignored"]}
+    )
     region_names = native["parts"]
     data["diff"]["regions"] = {
         role: [name for name in region_names if name.startswith(f"{native['name']}/{role}[")]
@@ -287,16 +289,7 @@ def diff_data(data, run, model_parts: set[str]):
     before, after = volumes.get(data["parts"]["before"]), volumes.get(data["parts"]["after"])
     if before is not None and after is not None:
         data["diff"]["volumes"] = {"before": before, "after": after, "net": after - before}
-    totals = {
-        role: float(found.group(1))
-        for role in ["added", "removed"]
-        if (found := re.search(rf"^{role}: \d+ regions?, volume ([-0-9.e]+)", native["summary"], re.M))
-    }
-    if len(totals) == 2:
-        data["diff"]["meshNet"] = totals["added"] - totals["removed"]
-    mesh = re.search(r"the meshes within ([-0-9.e]+) of the faces; (\d+) removed", native["summary"])
-    if mesh:
-        data["diff"]["deviation"], data["diff"]["ignored"] = float(mesh.group(1)), int(mesh.group(2))
+    data["diff"]["meshNet"] = native["totals"]["net"]
 
 
 def raises(item, entry):
@@ -660,7 +653,7 @@ def _assemble(
     shutil.copyfile(skill / "shared" / "layout.css", destination / "layout.css")
     shutil.copyfile(skill / workflow / f"{workflow}.js", destination / f"{workflow}.js")
     shutil.copyfile(skill / "style.css", destination / "style.css")
-    components = ("viewer.js", "diff.js", "selection.js")
+    components = ("viewer.js", "revisions.js", "selection.js")
     (destination / "components").mkdir()
     for name in components:
         shutil.copyfile(skill / "components" / name, destination / "components" / name)
