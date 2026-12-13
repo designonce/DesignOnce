@@ -34,7 +34,8 @@ INDEX_BASE = "https://designonce.github.io/golf-live"
 RELEASE_REPO = "designonce/golf-live"
 # The repository whose `plugin/<channel>` branches hold the published plugins.
 MARKETPLACE_REPO = "designonce/DesignOnce"
-# The repository that `commit` in golf.json names: hotel builds full and branch releases.
+# The repository that `commit` in golf.json names for branch releases, which hotel builds.
+# Beta and full releases build in MARKETPLACE_REPO.
 BUILD_REPO = MARKETPLACE_REPO
 MARKETPLACE = "design-once"
 PLUGIN = "design-once"
@@ -199,7 +200,7 @@ def write_tree(
                 "install": install,
                 **fallback,
                 "commit": commit,
-                "source_repository": MARKETPLACE_REPO if channel == "beta" else BUILD_REPO,
+                "source_repository": MARKETPLACE_REPO if channel in ("beta", "full") else BUILD_REPO,
                 **(
                     {
                         "npm": {

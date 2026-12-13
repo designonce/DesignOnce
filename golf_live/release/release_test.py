@@ -14,8 +14,8 @@ import io
 import json
 import tempfile
 
-import beta_wheels
 import check_marketplaces
+import check_wheels
 import package_chatgpt
 import publish_branch
 import publish_marketplace
@@ -134,25 +134,64 @@ class ReleaseTest(unittest.TestCase):
         commit.assert_not_called()
         run.assert_not_called()
 
-    def test_beta_wheel_pair_checks_channel_and_metadata(self):
-        version = "0.3.2.dev20261209000000"
-        with tempfile.TemporaryDirectory() as temp:
+    def test_wheel_pair_checks_version_channel_and_metadata(self):
+        def write_pair(directory: Path, version: str, channel: str, **changes):
             for tag, ident in (("manylinux_2_34_x86_64", "a" * 32), ("win_amd64", "b" * 32)):
-                with zipfile.ZipFile(Path(temp) / f"design_once-{version}-cp311-abi3-{tag}.whl", "w") as archive:
-                    archive.writestr("design_once/build-id", ident)
-                    archive.writestr("design_once/channel", "beta\n")
-                    archive.writestr(
-                        f"design_once-{version}.dist-info/METADATA", f"Name: design-once\nVersion: {version}\n"
-                    )
-            self.assertEqual(beta_wheels.check(Path(temp), version), {"linux": "a" * 32, "windows": "b" * 32})
-            with patch.object(beta_wheels, "wheel_build_ids", return_value={"linux": "a" * 64, "windows": "b" * 32}):
-                with self.assertRaisesRegex(ValueError, "32 lowercase hex digits"):
-                    beta_wheels.check(Path(temp), version)
-            path = next(Path(temp).iterdir())
-            with zipfile.ZipFile(path, "a") as archive:
-                archive.writestr("design_once/channel", "full")
-            with self.assertRaisesRegex(ValueError, "duplicate"):
-                beta_wheels.check(Path(temp), version)
+                info = f"design_once-{version}.dist-info"
+                files = {
+                    "design_once/build-id": ident,
+                    "design_once/channel": channel + "\n",
+                    "design_once/live/runtime.json": "{}",
+                    f"{info}/METADATA": f"Name: design-once\nVersion: {version}\nRequires-Python: >=3.11\n",
+                    f"{info}/WHEEL": f"Wheel-Version: 1.0\nTag: cp311-abi3-{tag}\n",
+                    **changes,
+                }
+                with zipfile.ZipFile(directory / f"design_once-{version}-cp311-abi3-{tag}.whl", "w") as archive:
+                    for name, text in files.items():
+                        if text is not None:
+                            archive.writestr(name.format(info=info), text)
+
+        builds = {"linux": "a" * 32, "windows": "b" * 32}
+        for version, channel in (("0.3.2.dev20261209000000", "beta"), ("0.3.2", "full")):
+            with self.subTest(channel=channel), tempfile.TemporaryDirectory() as temp:
+                write_pair(Path(temp), version, channel)
+                self.assertEqual(check_wheels.check(Path(temp), version, channel), builds)
+                other = "full" if channel == "beta" else "beta"
+                with self.assertRaisesRegex(ValueError, f"not a {other} version"):
+                    check_wheels.check(Path(temp), version, other)
+                with patch.object(check_wheels, "wheel_build_ids", return_value={**builds, "linux": "a" * 64}):
+                    with self.assertRaisesRegex(ValueError, "32 lowercase hex digits"):
+                        check_wheels.check(Path(temp), version, channel)
+                path = next(Path(temp).iterdir())
+                with zipfile.ZipFile(path, "a") as archive:
+                    archive.writestr("design_once/channel", other)
+                with self.assertRaisesRegex(ValueError, "duplicate"):
+                    check_wheels.check(Path(temp), version, channel)
+
+        version = "0.3.2"
+        info = f"design_once-{version}.dist-info"
+        for changes, error in (
+            ({"design_once/channel": "beta\n"}, "channel is not full"),
+            ({"design_once/live/runtime.json": None}, "runtime from npm"),
+            ({f"{info}/METADATA": f"Name: design-once\nVersion: {version}\nRequires-Python: >=3.10\n"}, "metadata"),
+            (
+                {
+                    f"{info}/METADATA": f"Name: design-once\nVersion: {version}\nRequires-Python: >=3.11\nRequires-Dist: numpy\n"
+                },
+                "unexpected dependency",
+            ),
+            ({f"{info}/WHEEL": "Wheel-Version: 1.0\nTag: py3-none-any\n"}, "wheel tag"),
+            ({f"{info}/WHEEL": None}, "missing"),
+        ):
+            with self.subTest(error=error), tempfile.TemporaryDirectory() as temp:
+                write_pair(Path(temp), version, "full", **changes)
+                with self.assertRaisesRegex(ValueError, error):
+                    check_wheels.check(Path(temp), version, "full")
+        with tempfile.TemporaryDirectory() as temp:
+            write_pair(Path(temp), version, "full")
+            with patch.object(check_wheels, "MAX_WHEEL_BYTES", 10):
+                with self.assertRaisesRegex(ValueError, "compressed bytes"):
+                    check_wheels.check(Path(temp), version, "full")
 
     def test_jj_bookmark_and_git_fallback(self):
         with (
@@ -408,7 +447,7 @@ class ReleaseTest(unittest.TestCase):
             self.assertFalse((clone / "plugins/design-once/skills/design-once/scripts").exists())
             self.assertNotIn("fallback_release", full_golf)
             self.assertEqual(full_golf["channel"], "full")
-            self.assertEqual(full_golf["source_repository"], publish_marketplace.BUILD_REPO)
+            self.assertEqual(full_golf["source_repository"], "designonce/DesignOnce")
             # Each channel's branch lists only its own plugin; the default branch lists both.
             self.assertEqual(
                 json.loads((clone / ".claude-plugin/marketplace.json").read_text())["plugins"],
@@ -602,14 +641,10 @@ class ReleaseTest(unittest.TestCase):
             golf.unlink()
             publish_marketplace.check_version(clone, "0.1.0")  # Legacy source version.
 
-    def test_full_release_version_is_above_every_final(self):
-        self.assertEqual(publish_pypi.final_version("0.3.2", {"0.3.1": []}), "0.3.2")
-        with self.assertRaisesRegex(ValueError, "above the highest final"):
-            publish_pypi.final_version("0.3.1", {"0.3.1": []})
-
     def test_pypi_watches_the_dispatched_run_and_links_its_zip(self):
         version = "0.2.0"
         repo = publish_pypi.REPO
+        self.assertEqual(repo, "designonce/DesignOnce")
         run = {"workflow_run_id": 12, "html_url": f"https://github.com/{repo}/actions/runs/12"}
         dispatch = subprocess.CompletedProcess([], 0, stdout=json.dumps(run))
         artifact = {"id": 34, "name": "design-once-chatgpt-0.2.0.zip", "expired": False}

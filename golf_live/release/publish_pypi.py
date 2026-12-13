@@ -1,55 +1,59 @@
 # Copyright (C) 2026 Admix Pty. Ltd.
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Start a full release: hotel's pypi-release.yml builds a commit on main at a final version.
+"""Start a full release: DesignOnce's release.yml builds the head of its main at a final version.
 
-The workflow publishes the npm packages, both PyPI wheels and plugin/full, in that order. The
-commit defaults to the head of hotel's main.
+The workflow publishes the npm packages, both PyPI wheels and plugin/full, in that order, so PyPI and
+npm name DesignOnce and the released commit as their source. It refuses any commit but the one it
+runs on, which is the head of main when it starts.
 """
 
 import argparse
 import json
 import re
 import subprocess
-import urllib.request
 
 try:
+    from .final_release import check as check_version
     from .package_chatgpt import artifact_name
 except ImportError:
+    from final_release import check as check_version
     from package_chatgpt import artifact_name
 
-# Only hotel has the trusted publisher and build environment for full releases.
-HOTEL = False
-PUBLIC = "designonce/DesignOnce"
-# The repository whose workflow publishes full releases to PyPI.
-REPO = PUBLIC
-WORKFLOW = "pypi-release.yml"
+REPO = "designonce/DesignOnce"
+WORKFLOW = "release.yml"
 PROJECT = "design-once"
 SHA = r"[0-9a-f]{40}"
-FINAL = r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
+# Copybara's export commits name the hotel commit they came from.
+ORIGIN = re.compile(r"^GitOrigin-RevId: ([0-9a-f]{40})$", re.MULTILINE)
 
 
-def get_json(url: str, fetch=urllib.request.urlopen) -> dict:
-    with fetch(url, timeout=15) as response:
-        return json.load(response)
+def main_head() -> tuple[str, str]:
+    """The head of DesignOnce's main as (SHA, message)."""
+    output = subprocess.check_output(
+        ["gh", "api", f"repos/{REPO}/commits/main", "--jq", "[.sha, .commit.message]"], text=True
+    )
+    sha, message = json.loads(output)
+    return sha, message
 
 
-def main_commit(requested: str | None) -> str:
-    """The requested commit, or the head of main. The workflow checks that main contains it."""
-    if requested is not None:
-        if not re.fullmatch(SHA, requested):
-            raise ValueError("--commit must be a full SHA")
-        return requested
-    return subprocess.check_output(["gh", "api", f"repos/{REPO}/commits/main", "--jq", ".sha"], text=True).strip()
+def release_commit(requested: str | None, head: tuple[str, str]) -> tuple[str, str | None]:
+    """The head of main and the hotel commit it was exported from.
 
-
-def final_version(requested: str, releases: dict) -> str:
-    if not re.fullmatch(FINAL, requested):
-        raise ValueError("final version must have three numeric parts")
-    finals = [tuple(map(int, key.split("."))) for key in releases if re.fullmatch(FINAL, key)]
-    if finals and tuple(map(int, requested.split("."))) <= max(finals):
-        raise ValueError("final version must be above the highest final on PyPI")
-    return requested
+    `requested`, when given, must be the head: its DesignOnce SHA, or the hotel SHA its export names."""
+    if requested is not None and not re.fullmatch(SHA, requested):
+        raise ValueError("--commit must be a full SHA")
+    sha, message = head
+    origin = ORIGIN.search(message)
+    hotel = origin[1] if origin else None
+    if requested not in (None, sha, hotel):
+        raise ValueError(
+            f"{requested} is not the head of {REPO} main, which is {sha}"
+            + (f" (hotel {hotel})" if hotel else "")
+            + ". A release builds only the head of main. A hotel commit appears there after main's CI "
+            "passes and the export runs, and only if it changes files under oss/."
+        )
+    return sha, hotel
 
 
 def start(commit: str, version: str) -> int:
@@ -65,12 +69,7 @@ def start(commit: str, version: str) -> int:
             "--input",
             "-",
         ],
-        input=json.dumps(
-            {
-                "ref": "main",
-                "inputs": {"commit": commit, "version": version},
-            }
-        ),
+        input=json.dumps({"ref": "main", "inputs": {"commit": commit, "version": version}}),
         stdout=subprocess.PIPE,
         text=True,
         check=True,
@@ -99,16 +98,14 @@ def chatgpt_zip_url(run_id: int, version: str) -> str | None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", required=True, help="Final version, above every final on PyPI")
-    parser.add_argument("--commit", help="Full hotel SHA on main; defaults to the head of main")
+    parser.add_argument(
+        "--commit",
+        help="Refuse unless this is the head of DesignOnce main: its SHA or the hotel commit it was exported from",
+    )
     args = parser.parse_args()
-    if not HOTEL:
-        parser.error("full releases run from hotel; use hotel's publish-pypi helper")
-    releases = get_json(f"https://pypi.org/pypi/{PROJECT}/json").get("releases")
-    if not isinstance(releases, dict):
-        raise ValueError("PyPI did not return a releases map")
-    version = final_version(args.version, releases)
-    commit = main_commit(args.commit)
-    print(f"releasing {PROJECT} {version} from hotel {commit}")
+    version = check_version(args.version)
+    commit, hotel = release_commit(args.commit, main_head())
+    print(f"releasing {PROJECT} {version} from {REPO} {commit}" + (f" (hotel {hotel})" if hotel else ""))
     run_id = start(commit, version)
     print(f"https://pypi.org/project/{PROJECT}/{version}/")
     if url := chatgpt_zip_url(run_id, version):

@@ -113,7 +113,7 @@ jobs:
         run: |
           set -euo pipefail
           nix develop --command buck2 build -m release -c golf.cadmpeg=false -c golf_live.channel=beta -c "golf_live.version=$VERSION" 'oss//golf_live:wheels[pypi]' --out dist
-          builds=$(python3 golf_live/release/beta_wheels.py check dist --version "$VERSION")
+          builds=$(python3 golf_live/release/check_wheels.py check dist --version "$VERSION" --channel beta)
           echo "build_id=$builds" >> "$GITHUB_OUTPUT"
           sha256sum dist/*.whl
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
@@ -285,7 +285,7 @@ jobs:
           BUILDS: ${{ needs.build-wheels.outputs.build_id }}
         run: |
           set -euo pipefail
-          recorded=$(python3 golf_live/release/beta_wheels.py check dist --version "$VERSION")
+          recorded=$(python3 golf_live/release/check_wheels.py check dist --version "$VERSION" --channel beta)
           [ "$recorded" = "$BUILDS" ] || { echo '::error::wheel build IDs changed'; exit 1; }
           python3 golf_live/release/publish_marketplace.py --channel beta --golf-version "$VERSION" \
             --build-id "$recorded" --commit "$GITHUB_SHA" --npm-published

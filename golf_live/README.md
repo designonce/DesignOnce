@@ -413,7 +413,7 @@ repository:
 | Branch                 | What it has                                                                                    | Written by                                       |
 | ---------------------- | ---------------------------------------------------------------------------------------------- | ------------------------------------------------ |
 | default (`main`)       | `.claude-plugin/marketplace.json` and `.agents/plugins/marketplace.json`, listing both plugins | the Copybara export of `oss/`                    |
-| `plugin/full`          | the full plugin, as `design-once`, and catalogs that list only it                              | `publish-marketplace` in the PyPI release        |
+| `plugin/full`          | the full plugin, as `design-once`, and catalogs that list only it                              | `publish-marketplace` in the release workflow    |
 | `plugin/beta`          | the beta plugin, as `design-once-beta`, and catalogs that list only it                         | `publish-marketplace` in the beta workflow       |
 | `plugin/branch-<name>` | a developer branch release, as `design-once`                                                   | `publish-branch`; deleted when the branch merges |
 
@@ -487,6 +487,12 @@ PyPI releases go to one project, `design-once`, with two wheels per version:
 publishes the two wheels and the matching npm packages. It then publishes the beta plugin. The
 plugin installs its exact beta version from PyPI. Beta has no GitHub release, Pages index,
 `beta.json`, or fallback release.
+
+A full release has a final version, such as `0.4.0`. A maintainer starts `release.yml` in
+`designonce/DesignOnce` with the head of `main` and the version; it builds only that commit. It runs
+the same jobs as `beta.yml` with channel `full`: the npm packages with dist-tag `latest`, the two
+wheels, then `plugin/full`, then a ChatGPT plugin ZIP. Both run in `designonce/DesignOnce`, so PyPI
+and npm name it as the source of every release.
 
 GitHub releases in `designonce/golf-live` are for developer branches:
 

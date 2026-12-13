@@ -10,12 +10,13 @@ import shutil
 
 from npm_version import codex_version
 
+PUBLIC_REPO = "https://github.com/designonce/DesignOnce"
+
 
 def expected_repository(package: str) -> dict[str, str]:
-    """Repository containing the package's sources in this checkout."""
+    """The package's sources in the public repository, which both repositories publish as."""
     directory = "bindings/wasm/golf_js" if package == "golf-js" else "cinema_js"
-    url = "git+https://github.com/designonce/DesignOnce.git"
-    return {"type": "git", "url": url, "directory": directory}
+    return {"type": "git", "url": f"git+{PUBLIC_REPO}.git", "directory": directory}
 
 
 KERNEL = ("golf_js.js", "golf_js_bg.wasm", "golf_js_wasm.js")
@@ -69,7 +70,7 @@ def stage(shipping: Path, out: Path, version: str, types_dir: Path | None = None
             "description": description,
             "license": "MIT OR Apache-2.0",
             "repository": expected_repository(package),
-            "homepage": "https://github.com/designonce/golf-live",
+            "homepage": PUBLIC_REPO,
             "type": "module",
             "exports": {
                 ".": {"import": f"./{entry}", **({"types": f"./{types}"} if types else {})},

@@ -1,0 +1,378 @@
+# Copyright (C) 2026 Admix Pty. Ltd.
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# A full release of the head of main at a final version, started by hotel's
+# `buck2 run oss//golf_live/release:publish-pypi -- --version <final version>` or from the Actions tab.
+# The jobs are beta.yml's with channel full: plan, build, check the plugin and the npm packages, then
+# publish npm (dist-tag latest), PyPI and plugin/full, each only after the one before it, then make
+# the ChatGPT ZIP. A run with dry_run builds and checks but never publishes.
+# Every job builds the run's own commit: npm's provenance and PyPI's attestations name that commit,
+# so the run refuses to release any other.
+# npm trusts designonce/DesignOnce, release.yml, environment npm.
+# PyPI trusts designonce/DesignOnce, release.yml, environment pypi.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Full SHA of the head of main; the run refuses if main has moved
+        required: true
+      version:
+        description: The final version, such as 0.4.0
+        required: true
+      dry_run:
+        description: Build and check without publishing
+        type: boolean
+        default: false
+
+concurrency:
+  group: ${{ inputs.dry_run && 'release-dry-run' || 'release-publish' }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      publish: ${{ steps.gate.outputs.publish }}
+    steps:
+      - name: Check the inputs, and allow publishing only from the public main branch
+        id: gate
+        env:
+          COMMIT: ${{ inputs.commit }}
+          VERSION: ${{ inputs.version }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo "::error::$VERSION is not a final version"; exit 1; }
+          [[ "$COMMIT" = "$GITHUB_SHA" ]] || { echo "::error::the run is on $GITHUB_SHA, not $COMMIT; main has moved, so start the release again"; exit 1; }
+          if [[ "$DRY_RUN" = false && "$GITHUB_REPOSITORY" = designonce/DesignOnce && "$GITHUB_REF" = refs/heads/main ]]; then
+            echo 'publish=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'publish=false' >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Check that the version is above every final on PyPI and unused
+        env:
+          VERSION: ${{ inputs.version }}
+        run: python3 golf_live/release/final_release.py --version "$VERSION"
+
+  build-npm:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086  # v31.11.5
+        with:
+          extra_nix_config: |
+            extra-substituters = https://designonce.cachix.org
+            extra-trusted-public-keys = designonce.cachix.org-1:BLbXVltoZ/WqQRRz8KklJtUChHyPxPmQ034ls4+JvmU=
+      - name: Configure Buck
+        run: |
+          sudo sysctl -w fs.inotify.max_user_watches=524288 fs.inotify.max_user_instances=1024
+          printf '[buck2]\nfile_watcher = notify\n\n[licenses]\naccept_msvc_license = true\n' > .buckconfig.local
+      - name: Build npm packages
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          nix develop --command buck2 build -m release -c golf.cadmpeg=false -c golf_live.channel=full -c "golf_live.version=$VERSION" oss//golf_live/release:npm-dist --out npm-dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: npm-packages
+          path: npm-dist/
+          if-no-files-found: error
+
+  build-wheels:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    outputs:
+      build_id: ${{ steps.wheels.outputs.build_id }}
+    steps:
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086  # v31.11.5
+        with:
+          extra_nix_config: |
+            extra-substituters = https://designonce.cachix.org
+            extra-trusted-public-keys = designonce.cachix.org-1:BLbXVltoZ/WqQRRz8KklJtUChHyPxPmQ034ls4+JvmU=
+      - name: Configure Buck
+        run: |
+          sudo sysctl -w fs.inotify.max_user_watches=524288 fs.inotify.max_user_instances=1024
+          printf '[buck2]\nfile_watcher = notify\n\n[licenses]\naccept_msvc_license = true\n' > .buckconfig.local
+      - name: Build and check both PyPI wheels
+        id: wheels
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          nix develop --command buck2 build -m release -c golf.cadmpeg=false -c golf_live.channel=full -c "golf_live.version=$VERSION" 'oss//golf_live:wheels[pypi]' --out dist
+          builds=$(python3 golf_live/release/check_wheels.py check dist --version "$VERSION" --channel full)
+          echo "build_id=$builds" >> "$GITHUB_OUTPUT"
+          sha256sum dist/*.whl
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: pypi-wheels
+          path: dist/
+          if-no-files-found: error
+
+  check-plugin:
+    needs: [plan, build-wheels]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086  # v31.11.5
+        with:
+          extra_nix_config: |
+            extra-substituters = https://designonce.cachix.org
+            extra-trusted-public-keys = designonce.cachix.org-1:BLbXVltoZ/WqQRRz8KklJtUChHyPxPmQ034ls4+JvmU=
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
+        with:
+          node-version: '24'
+      - run: npm install --global --ignore-scripts npm@11.21.0
+      - name: Check the plugin without publishing
+        env:
+          COMMIT: ${{ github.sha }}
+          VERSION: ${{ inputs.version }}
+          BUILDS: ${{ needs.build-wheels.outputs.build_id }}
+        run: |
+          python3 golf_live/release/publish_marketplace.py --channel full --golf-version "$VERSION" \
+            --build-id "$BUILDS" --commit "$COMMIT" --npm-published --dry-run
+
+  check-npm:
+    needs: build-npm
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
+        with:
+          node-version: '24'
+      - run: npm install --global --ignore-scripts npm@11.21.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
+        with:
+          name: npm-packages
+          path: npm-dist/
+      - name: Check the packages and that npm has no different copy of this version
+        run: python3 golf_live/release/publish_npm.py npm-dist --tag latest --dry-run
+
+  publish-npm:
+    needs: [plan, build-npm, build-wheels, check-plugin, check-npm]
+    if: needs.plan.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Check the publishing source before running repository code
+        env:
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" = designonce/DesignOnce ]]
+          [[ "$GITHUB_REF" = refs/heads/main ]]
+          [[ "$WORKFLOW_REF" = designonce/DesignOnce/.github/workflows/release.yml@refs/heads/main ]]
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086  # v31.11.5
+        with:
+          extra_nix_config: |
+            extra-substituters = https://designonce.cachix.org
+            extra-trusted-public-keys = designonce.cachix.org-1:BLbXVltoZ/WqQRRz8KklJtUChHyPxPmQ034ls4+JvmU=
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
+        with:
+          node-version: '24'
+      - run: npm install --global --ignore-scripts npm@11.21.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
+        with:
+          name: npm-packages
+          path: npm-dist/
+      - name: Check Node and npm, then publish
+        run: |
+          set -euo pipefail
+          node -e 'const [major, minor] = process.versions.node.split(".").map(Number); if (major < 22 || (major === 22 && minor < 14)) { console.error("Node >=22.14 required"); process.exit(1) }'
+          python3 -c 'import subprocess; v=tuple(map(int,subprocess.check_output(["npm","--version"],text=True).strip().split("."))); assert v >= (11,21,0), f"npm >=11.21.0 required, got {v}"'
+          python3 golf_live/release/publish_npm.py npm-dist --tag latest --publish
+
+  publish-pypi:
+    needs: [plan, build-wheels, publish-npm]
+    if: needs.plan.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
+        with:
+          name: pypi-wheels
+          path: dist/
+      - name: Check the wheel filenames
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          [ "$(find dist -maxdepth 1 -type f | wc -l)" = 2 ]
+          test -f "dist/design_once-$VERSION-cp311-abi3-manylinux_2_34_x86_64.whl"
+          test -f "dist/design_once-$VERSION-cp311-abi3-win_amd64.whl"
+      # No skip-existing: if an upload stops partway, release a higher version.
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3
+        with:
+          packages-dir: dist/
+      - name: Wait until PyPI serves both wheels on both indexes
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          python3 - <<'PY'
+          import html.parser
+          import json
+          import os
+          import time
+          import urllib.parse
+          import urllib.request
+
+          version = os.environ['VERSION']
+          expected = {f'design_once-{version}-cp311-abi3-{tag}.whl' for tag in ('manylinux_2_34_x86_64', 'win_amd64')}
+          urls = (f'https://pypi.org/pypi/design-once/{version}/json', 'https://pypi.org/simple/design-once/')
+
+          class Links(html.parser.HTMLParser):
+              def __init__(self):
+                  super().__init__()
+                  self.filenames = set()
+
+              def handle_starttag(self, tag, attrs):
+                  if tag == 'a':
+                      href = dict(attrs).get('href', '')
+                      self.filenames.add(urllib.parse.unquote(urllib.parse.urlsplit(href).path.rsplit('/', 1)[-1]))
+
+          deadline = time.monotonic() + 20 * 60
+          while True:
+              try:
+                  with urllib.request.urlopen(urls[0], timeout=20) as response:
+                      files = {item['filename'] for item in json.load(response)['urls']}
+                  with urllib.request.urlopen(urls[1], timeout=20) as response:
+                      links = Links()
+                      links.feed(response.read().decode('utf-8'))
+                  if expected <= files and expected <= links.filenames:
+                      break
+                  print(f'PyPI still missing {expected - files} from JSON or {expected - links.filenames} from simple', flush=True)
+              except (OSError, ValueError, KeyError) as error:
+                  print(f'PyPI is not ready: {error}', flush=True)
+              if time.monotonic() >= deadline:
+                  raise SystemExit('PyPI did not serve both wheels on JSON and simple within 20 minutes')
+              time.sleep(20)
+          # The plugin installs this version, so its files must be exactly the two wheels.
+          if files != expected:
+              raise SystemExit(f'PyPI has unexpected files for {version}: {sorted(files - expected)}')
+          PY
+
+  publish-plugin:
+    needs: [plan, build-wheels, publish-npm, publish-pypi]
+    if: needs.plan.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086  # v31.11.5
+        with:
+          extra_nix_config: |
+            extra-substituters = https://designonce.cachix.org
+            extra-trusted-public-keys = designonce.cachix.org-1:BLbXVltoZ/WqQRRz8KklJtUChHyPxPmQ034ls4+JvmU=
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
+        with:
+          node-version: '24'
+      - run: npm install --global --ignore-scripts npm@11.21.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
+        with:
+          name: pypi-wheels
+          path: dist/
+      - name: Publish the full plugin from these wheels
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ github.sha }}
+          VERSION: ${{ inputs.version }}
+          BUILDS: ${{ needs.build-wheels.outputs.build_id }}
+        run: |
+          set -euo pipefail
+          recorded=$(python3 golf_live/release/check_wheels.py check dist --version "$VERSION" --channel full)
+          [ "$recorded" = "$BUILDS" ] || { echo '::error::wheel build IDs changed'; exit 1; }
+          python3 golf_live/release/publish_marketplace.py --channel full --golf-version "$VERSION" \
+            --build-id "$recorded" --commit "$COMMIT" --npm-published
+
+  chatgpt-package:
+    needs: [build-wheels, publish-plugin]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Package the full ChatGPT plugin
+        env:
+          COMMIT: ${{ github.sha }}
+          VERSION: ${{ inputs.version }}
+          BUILD_IDS: ${{ needs.build-wheels.outputs.build_id }}
+          PRIVACY_POLICY_URL: ${{ vars.CHATGPT_PRIVACY_POLICY_URL }}
+          TERMS_OF_SERVICE_URL: ${{ vars.CHATGPT_TERMS_OF_SERVICE_URL }}
+        run: |
+          set -euo pipefail
+          export PLUGIN_STAGE="$RUNNER_TEMP/chatgpt-marketplace"
+          python3 - <<'PY'
+          import json, os, sys
+          from pathlib import Path
+
+          source = Path.cwd()
+          sys.path[:0] = [str(source / "golf_live/release"), str(source / "build/ainc/build_defs/python_wheel")]
+          import publish_marketplace
+
+          stage = Path(os.environ["PLUGIN_STAGE"])
+          stage.mkdir()
+          # The same release source, version and build IDs as publish-plugin.
+          publish_marketplace.write_tree(
+              source, stage, "full", os.environ["VERSION"], json.loads(os.environ["BUILD_IDS"]),
+              os.environ["COMMIT"], npm_published=True,
+          )
+          PY
+          args=()
+          if [[ -n "$PRIVACY_POLICY_URL" ]]; then
+            args+=(--privacy-policy-url "$PRIVACY_POLICY_URL")
+          fi
+          if [[ -n "$TERMS_OF_SERVICE_URL" ]]; then
+            args+=(--terms-of-service-url "$TERMS_OF_SERVICE_URL")
+          fi
+          python3 golf_live/release/package_chatgpt.py \
+            --plugin-dir "$PLUGIN_STAGE/plugins/design-once" --out-dir "$RUNNER_TEMP" "${args[@]}"
+      - name: Upload the submission ZIP
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        id: chatgpt-zip
+        with:
+          path: ${{ runner.temp }}/design-once-chatgpt-${{ inputs.version }}.zip
+          archive: false
+          overwrite: true
+          if-no-files-found: error
+      - name: Link to the submission ZIP
+        env:
+          ARTIFACT_URL: ${{ steps.chatgpt-zip.outputs.artifact-url }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          printf 'Download [the Design Once %s ChatGPT ZIP](%s).\n' "$VERSION" "$ARTIFACT_URL" >> "$GITHUB_STEP_SUMMARY"

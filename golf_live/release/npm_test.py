@@ -56,6 +56,7 @@ class NpmTest(unittest.TestCase):
             expected_url = "git+https://github.com/designonce/DesignOnce.git"
             self.assertEqual(manifest["repository"]["directory"], expected_path)
             self.assertEqual(manifest["repository"]["url"], expected_url)
+            self.assertEqual(manifest["homepage"], "https://github.com/designonce/DesignOnce")
         self.assertNotIn("golf_js_bg.wasm", cinema["files"])
         self.assertIn("LICENSE-three.txt", cinema["files"])
         self.assertIn("THIRD_PARTY_LICENSES.txt", golf["files"])

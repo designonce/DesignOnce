@@ -1,33 +1,16 @@
 # Copyright (C) 2026 Admix Pty. Ltd.
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-# Branch releases build and publish GitHub wheels. Beta wheels publish to PyPI from beta.yml.
+# Branch releases build and publish GitHub wheels. Beta wheels publish to PyPI from beta.yml, full
+# releases from release.yml.
 
 python_library(
     name = "release",
-    srcs = ["publish_moving.py", "beta_wheels.py", "publish_branch.py", "delete_branch_release.py", "publish_marketplace.py", "check_marketplaces.py", "publish_pypi.py", "package_chatgpt.py", "stage_npm.py", "check_npm.py", "publish_npm.py", "npm_version.py"],
+    srcs = ["publish_moving.py", "check_wheels.py", "final_release.py", "publish_branch.py", "delete_branch_release.py", "publish_marketplace.py", "check_marketplaces.py", "publish_pypi.py", "package_chatgpt.py", "stage_npm.py", "check_npm.py", "publish_npm.py", "npm_version.py"],
     base_module = "",
     # The ChatGPT listing's icon, read from beside package_chatgpt.py.
     resources = ["chatgpt-icon.png"],
     deps = ["oss//build/ainc/build_defs/python_wheel:simple-index-lib", "oss//build/ainc/build_defs/python_wheel:wheel-lib"],
-    visibility = ["PUBLIC"],
-)
-
-export_file(
-    name = "publish-marketplace-source",
-    src = "publish_marketplace.py",
-    visibility = ["PUBLIC"],
-)
-
-export_file(
-    name = "publish-moving-source",
-    src = "publish_moving.py",
-    visibility = ["PUBLIC"],
-)
-
-export_file(
-    name = "npm-version-source",
-    src = "npm_version.py",
     visibility = ["PUBLIC"],
 )
 
@@ -60,8 +43,8 @@ python_binary(
     deps = [":release"],
 )
 
-# `buck2 run oss//golf_live/release:publish-pypi -- --beta <dev version> --commit <public SHA>`:
-# a hotel full release built from the exported beta's origin commit.
+# `buck2 run oss//golf_live/release:publish-pypi -- --version <final version> [--commit <SHA>]`:
+# starts release.yml in designonce/DesignOnce on a commit of its main, or the export of a hotel commit.
 python_binary(
     name = "publish-pypi",
     main_module = "publish_pypi",
