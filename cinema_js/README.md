@@ -14,12 +14,14 @@ and [THREE-COMPARISON.md](THREE-COMPARISON.md) compares its API with Three.js.
   again) and draw their meshes without waiting for golf WASM, each body, sheet and wireframe as an
   instance of its own; by default the kernel reads them in the background, and requests wait for
   that read. Set `preloadKernel: false` to defer it until the first kernel request.
-  `model.applyChange` updates both the drawing and the saved file state. File-backed models survive
-  worker loss; native tree edits supersede the file snapshot. A face painted in a transfer file uses
-  its own colour; other faces use the occurrence colour, then the body's, the part's and the nearest
-  coloured ancestor's. `style()` overrides them and `style(null)` restores them. Set
-  `modelColours: false` in `createViewer(element, options)` to draw model files in grey instead. On
-  the dark theme, edges remain light enough to see against dark parts. Colour alpha is not used.
+  `model.applyChange` updates both the drawing and the saved file state, or leaves both unchanged
+  and fails with `ViewerError` code `WrongBase` or `RefreshRequired` where the full model is needed.
+  File-backed models survive worker loss; native tree edits supersede the file snapshot. A face
+  painted in a transfer file uses its own colour; other faces use the occurrence colour, then the
+  body's, the part's and the nearest coloured ancestor's. `style()` overrides them and `style(null)`
+  restores them. Set `modelColours: false` in `createViewer(element, options)` to draw model files
+  in grey instead. On the dark theme, edges remain light enough to see against dark parts. Colour
+  alpha is not used.
 - show golf parts (`viewer.show`), load STEP and STL files and `.b64.txt` base64 text
   (`viewer.load`), and run golf scripts in its kernel (`viewer.run`), whose exports the page calls;
 - show a part again under its name as a live edit: only the faces that golf says changed are sent

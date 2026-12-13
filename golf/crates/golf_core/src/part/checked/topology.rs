@@ -103,11 +103,11 @@ impl Operation {
             let tolerance = first.tolerance.max(second.tolerance);
             let maximum = first.maximum || second.maximum;
             // One placed surface, so `b`'s marks hold in `a`'s parameters.
-            let marks = (!part.face_marks(b).is_empty()).then(|| {
-                part.face_marks(a)
+            let marks = (!part.face_mark_keys(b).is_empty()).then(|| {
+                part.face_mark_keys(a)
                     .iter()
-                    .chain(part.face_marks(b))
-                    .cloned()
+                    .chain(part.face_mark_keys(b))
+                    .map(|&mark| MarkInput::Kept(mark))
                     .collect::<Vec<_>>()
             });
             let shells = part
@@ -177,7 +177,7 @@ impl Operation {
             batch.set_face_loops(kept, loops)?;
             batch.raise_face_tolerance(kept, tolerance, crate::part::Reason::Merge)?;
             batch.set_face_tolerance(kept, tolerance, maximum)?;
-            batch.add_source(BatchEntity::Face(kept), source)?;
+            batch.add_continuation(BatchEntity::Face(kept), source)?;
             if let Some(marks) = marks {
                 batch.set_face_marks(kept, marks)?;
             }
@@ -257,7 +257,7 @@ impl Operation {
             batch.set_edge_tolerance(made, tolerance, first.maximum || second.maximum)?;
             sources
                 .into_iter()
-                .try_for_each(|source| batch.add_source(BatchEntity::Edge(made), source))?;
+                .try_for_each(|source| batch.add_continuation(BatchEntity::Edge(made), source))?;
             for (key, loops) in faces {
                 let face = batch.face(key)?;
                 let loops = loops
@@ -379,7 +379,7 @@ impl Operation {
             )?;
             batch.set_face_colour(made, draft.colour)?;
             batch.set_face_tolerance(made, draft.tolerance, draft.maximum)?;
-            batch.add_source(BatchEntity::Face(made), source)?;
+            batch.add_continuation(BatchEntity::Face(made), source)?;
             shells.into_iter().try_for_each(|(key, faces)| {
                 let shell = batch.shell(key)?;
                 let mut faces = faces
@@ -436,7 +436,7 @@ impl Operation {
             batch.set_edge_tolerance(after, edge.tolerance, edge.maximum)?;
             batch.set_edge_curve(before, curve, edge.placement_local, (from, at))?;
             batch.set_edge_ends(before, [start, vertex])?;
-            batch.add_source(BatchEntity::Edge(after), source.clone())?;
+            batch.add_continuation(BatchEntity::Edge(after), source.clone())?;
             batch.add_source(BatchEntity::Vertex(vertex), source)?;
             faces.into_iter().try_for_each(|(face_key, face)| {
                 let mut draft =

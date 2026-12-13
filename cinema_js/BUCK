@@ -446,6 +446,16 @@ local_gpu_test(
     modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
 )
 
+# The occurrence fixtures of two uses of one part, each drawing other bodies, for box selection.
+[
+    genrule(
+        name = "occurrence_fixture_" + name.replace("-", "_"),
+        out = name + ".golf",
+        cmd = "cp $(location oss//golf/crates/golf_transfer:occurrence_fixtures)/tests/contract/occurrences/{}.golf $OUT".format(name),
+    )
+    for name in ["subsets", "subsets-replaced", "subsets-emptied"]
+]
+
 # A transfer file of a block with a pin through it, written by golf_js for Node.
 genrule(
     name = "transfer_fixture",
@@ -502,7 +512,7 @@ wasm_browser_page(
     name = "stage_page",
     dist = ":browser_dist",
     page = "examples/stage.html",
-    files = ["examples/stage.js", "examples/render-capture.js", "examples/golf-feed.js", ":live_selection", ":live_viewer", ":live_revisions", ":transfer_fixture"],
+    files = ["examples/stage.js", "examples/render-capture.js", "examples/golf-feed.js", ":live_selection", ":live_viewer", ":live_revisions", ":transfer_fixture", ":occurrence_fixture_subsets", ":occurrence_fixture_subsets_replaced", ":occurrence_fixture_subsets_emptied"],
     scenario = "tests/browser/stage.mjs",
     default_target_platform = "oss//build/platforms:wasm32",
     modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],

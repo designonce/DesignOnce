@@ -174,7 +174,7 @@ impl Part {
             positive(operation, &[d])?;
             return Ok(d);
         }
-        let bounds = self.bounding_box().map_err(|e| e.during(operation))?;
+        let bounds = self.whole_bounds().map_err(|e| e.during(operation))?;
         let middle = bounds.centre();
         let furthest = locations
             .iter()

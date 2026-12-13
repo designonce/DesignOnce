@@ -286,7 +286,8 @@ pub(crate) fn build(
                 }
                 b.edit.set_face_loops(reference, loops)?;
                 for source in sources {
-                    b.edit.add_source(BatchEntity::Face(reference), source)?;
+                    b.edit
+                        .add_continuation(BatchEntity::Face(reference), source)?;
                 }
                 face_groups.push((b.edit.face(from)?, groups.faces[&region.face]));
                 face_from.push((b.edit.face(from)?, from));
@@ -299,14 +300,13 @@ pub(crate) fn build(
             b.edit
                 .set_face_tolerance(made, surface_tolerance, face.tolerance_is_maximum())?;
             for source in sources {
-                b.edit.add_source(BatchEntity::Face(made), source)?;
+                b.edit.add_continuation(BatchEntity::Face(made), source)?;
             }
             let source = operands[operand];
             b.edit.set_face_colour(made, source.own_face_colour(from))?;
             let marks = source
                 .face_marks(from)
-                .iter()
-                .map(|mark| {
+                .map(|(key, mark)| {
                     let curve = mark.curve_on(face.owned_surface_local())?;
                     let (pcurve, error) = pcurve_over(
                         &surface,
@@ -320,7 +320,10 @@ pub(crate) fn build(
                     )?;
                     let mut moved = mark.with_pcurve(pcurve, mark.range())?;
                     moved.tolerance = moved.tolerance.max(error);
-                    Ok(moved)
+                    Ok(golf_core::part::MarkInput::Made(
+                        moved,
+                        b.sources(operand, Entity::Mark(key))?,
+                    ))
                 })
                 .collect::<Result<Vec<_>, OpError>>()?;
             if !marks.is_empty() {
@@ -837,7 +840,8 @@ impl Builder<'_, '_, '_> {
         )?;
         // Also where an edge of the other operand along it made it first.
         for source in self.sources(edge.0, Entity::Edge(edge.1))? {
-            self.edit.add_source(BatchEntity::Edge(made.0), source)?;
+            self.edit
+                .add_continuation(BatchEntity::Edge(made.0), source)?;
         }
         self.pieces.insert((edge, k), made);
         Ok(made)
@@ -951,14 +955,12 @@ impl Builder<'_, '_, '_> {
                                     );
                                     // Where the faces it cuts cross.
                                     b.section_edges.push(made);
-                                    if let Some(&(face, place)) = index
+                                    if let Some(&(face, mark)) = index
                                         .checked_sub(b.found.first_mark)
                                         .and_then(|i| b.found.mark_places.get(i))
                                     {
                                         b.mark_edges.push(made);
-                                        for source in
-                                            b.sources(face.0, Entity::Mark(face.1, place))?
-                                        {
+                                        for source in b.sources(face.0, Entity::Mark(mark))? {
                                             b.edit.add_source(BatchEntity::Edge(made), source)?;
                                         }
                                     }

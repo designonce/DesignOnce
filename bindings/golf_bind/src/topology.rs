@@ -12,10 +12,22 @@ use golf_bind_macro::enumeration;
 
 use crate::api;
 
-#[class(wraps = api::Body, eq, hash)]
+#[class(wraps = api::Body, eq, hash, list, owned)]
 impl Body {
     fn id(&self) -> EntityId {
         self.id()
+    }
+
+    /// Its identity in its part's history: its kind, `#`, a number, `@` and the history's key.
+    /// Edits that continue it, such as a move or a mirror, keep it, where they may change `id()`.
+    fn stable_id(&self) -> String {
+        self.stable_entity_id().to_string()
+    }
+
+    /// What this handle names in `part`, a later version of its part or a fork of it: none where
+    /// it was removed, more than one where it was split.
+    fn resolve(&self, part: &api::Part) -> api::Result<Vec<api::Body>> {
+        self.resolve(part)
     }
 
     fn colour(&self, part: &api::Part) -> api::Result<Option<Colour>> {
@@ -36,10 +48,22 @@ impl Body {
 
 /// A sheet of a part: one connected face shell, open or closed, with no inside. Two sheets are
 /// equal when they are the same entity of the same part.
-#[class(wraps = api::Sheet, eq, hash)]
+#[class(wraps = api::Sheet, eq, hash, list, owned)]
 impl Sheet {
     fn id(&self) -> EntityId {
         self.id()
+    }
+
+    /// Its identity in its part's history: its kind, `#`, a number, `@` and the history's key.
+    /// Edits that continue it, such as a move or a mirror, keep it, where they may change `id()`.
+    fn stable_id(&self) -> String {
+        self.stable_entity_id().to_string()
+    }
+
+    /// What this handle names in `part`, a later version of its part or a fork of it: none where
+    /// it was removed, more than one where it was split.
+    fn resolve(&self, part: &api::Part) -> api::Result<Vec<api::Sheet>> {
+        self.resolve(part)
     }
 
     /// Its faces, in the order of its shell.
@@ -107,11 +131,14 @@ impl Sheet {
         sketch: &api::Sketch,
         keep: Point3,
     ) -> api::Result<Vec<api::Sheet>> {
-        self.trim(part, sketch, keep)
+        let sketch = sketch.sketch(part)?;
+        self.trim(part, &sketch, keep)
     }
 
     /// A new part holding copies of the faces, all of one part, as sheets: one for each set of
-    /// faces that join. The copies keep the faces' ids; the part is unchanged.
+    /// faces that join. The copies keep the faces' ids; the part is unchanged. The new part has
+    /// the automatic product. A sheet of the part resolves in it to the sheets made of its faces;
+    /// a body resolves to nothing.
     fn from_faces(part: &api::Part, faces: Vec<api::Face>) -> api::Result<api::Part> {
         api::Sheet::from_faces(part, &faces)
     }
@@ -119,10 +146,22 @@ impl Sheet {
 
 /// A wireframe of a part: one wire of edges, or one lone point. Two wireframes are equal when they
 /// are the same entity of the same part.
-#[class(wraps = api::Wireframe, eq, hash)]
+#[class(wraps = api::Wireframe, eq, hash, list, owned)]
 impl Wireframe {
     fn id(&self) -> EntityId {
         self.id()
+    }
+
+    /// Its identity in its part's history: its kind, `#`, a number, `@` and the history's key.
+    /// Edits that continue it, such as a move or a mirror, keep it, where they may change `id()`.
+    fn stable_id(&self) -> String {
+        self.stable_entity_id().to_string()
+    }
+
+    /// What this handle names in `part`, a later version of its part or a fork of it: none where
+    /// it was removed, more than one where it was split.
+    fn resolve(&self, part: &api::Part) -> api::Result<Vec<api::Wireframe>> {
+        self.resolve(part)
     }
 
     /// Its edges, each once.
@@ -160,10 +199,22 @@ impl Wireframe {
 }
 
 /// A face of a part. Two faces are equal when they are the same entity of the same part.
-#[class(wraps = api::Face, eq, hash, selection = FaceList)]
+#[class(wraps = api::Face, eq, hash, selection = FaceList, owned)]
 impl Face {
     fn id(&self) -> EntityId {
         self.id()
+    }
+
+    /// Its identity in its part's history: its kind, `#`, a number, `@` and the history's key.
+    /// Edits that continue it, such as a move or a mirror, keep it, where they may change `id()`.
+    fn stable_id(&self) -> String {
+        self.stable_entity_id().to_string()
+    }
+
+    /// What this handle names in `part`, a later version of its part or a fork of it: none where
+    /// it was removed, more than one where it was split.
+    fn resolve(&self, part: &api::Part) -> api::Result<Vec<api::Face>> {
+        self.resolve(part)
     }
 
     fn kind(&self, part: &api::Part) -> api::Result<api::SurfaceKind> {
@@ -283,24 +334,31 @@ impl Face {
 }
 
 /// A curve on a face that bounds nothing: it is in none of the face's loops, so the face's area,
-/// mass, mesh and edges do not include it. A mark is named by its face and its place in the
-/// face's marks, which an operation on the part may change. Two marks are equal when they have
-/// the same face and place.
-#[class(wraps = api::Mark, eq, hash)]
+/// mass, mesh and edges do not include it. An edit that keeps the mark keeps the handle's mark;
+/// one that cuts it leads to its pieces. Two marks are equal when they are the same entity of the
+/// same part.
+#[class(wraps = api::Mark, eq, hash, owned)]
 impl Mark {
-    /// Its id, such as `Mark(Face(3v1), 0)`: its face's id and its place in the face's marks.
+    /// Its id, such as `Mark(2v1)`.
     fn id(&self) -> EntityId {
         self.id()
     }
 
-    /// The face the mark is on.
-    fn face(&self) -> api::Face {
-        self.face()
+    /// Its identity in its part's history: its kind, `#`, a number, `@` and the history's key.
+    /// Edits that continue it, such as a move or a mirror, keep it, where they may change `id()`.
+    fn stable_id(&self) -> String {
+        self.stable_entity_id().to_string()
     }
 
-    /// Its place in the face's marks.
-    fn index(&self) -> usize {
-        self.index()
+    /// What this handle names in `part`, a later version of its part or a fork of it: none where
+    /// it was removed, more than one where it was cut.
+    fn resolve(&self, part: &api::Part) -> api::Result<Vec<api::Mark>> {
+        self.resolve(part)
+    }
+
+    /// The face that holds the mark in `part`.
+    fn face(&self, part: &api::Part) -> api::Result<api::Face> {
+        self.face(part)
     }
 
     /// The point `t` of the way along the mark's parameter, from 0 at its start to 1 at its end.
@@ -321,15 +379,27 @@ impl Mark {
 
     #[bind(repr)]
     fn repr(&self) -> String {
-        format!("Mark({}, {})", self.face().id(), self.index())
+        self.id().to_string()
     }
 }
 
 /// An edge of a part. Two edges are equal when they are the same entity of the same part.
-#[class(wraps = api::Edge, eq, hash, selection = EdgeList)]
+#[class(wraps = api::Edge, eq, hash, selection = EdgeList, owned)]
 impl Edge {
     fn id(&self) -> EntityId {
         self.id()
+    }
+
+    /// Its identity in its part's history: its kind, `#`, a number, `@` and the history's key.
+    /// Edits that continue it, such as a move or a mirror, keep it, where they may change `id()`.
+    fn stable_id(&self) -> String {
+        self.stable_entity_id().to_string()
+    }
+
+    /// What this handle names in `part`, a later version of its part or a fork of it: none where
+    /// it was removed, more than one where it was split.
+    fn resolve(&self, part: &api::Part) -> api::Result<Vec<api::Edge>> {
+        self.resolve(part)
     }
 
     fn kind(&self, part: &api::Part) -> api::Result<api::CurveKind> {
@@ -418,10 +488,22 @@ impl Edge {
 }
 
 /// A vertex of a part. Two vertices are equal when they are the same entity of the same part.
-#[class(wraps = api::Vertex, eq, hash, selection = VertexList)]
+#[class(wraps = api::Vertex, eq, hash, selection = VertexList, owned)]
 impl Vertex {
     fn id(&self) -> EntityId {
         self.id()
+    }
+
+    /// Its identity in its part's history: its kind, `#`, a number, `@` and the history's key.
+    /// Edits that continue it, such as a move or a mirror, keep it, where they may change `id()`.
+    fn stable_id(&self) -> String {
+        self.stable_entity_id().to_string()
+    }
+
+    /// What this handle names in `part`, a later version of its part or a fork of it: none where
+    /// it was removed, more than one where it was split.
+    fn resolve(&self, part: &api::Part) -> api::Result<Vec<api::Vertex>> {
+        self.resolve(part)
     }
 
     fn point(&self, part: &api::Part) -> api::Result<Point3> {
@@ -567,7 +649,7 @@ pub enum CurveKind {
 macro_rules! selection {
     ($(#[$doc:meta])* $list:ident, $item:ident { $($extra:tt)* }) => {
         $(#[$doc])*
-        #[class(wraps = ShapeList<api::$item>, sequence(item = api::$item), eq)]
+        #[class(wraps = ShapeList<api::$item>, sequence(item = api::$item), eq, owned)]
         impl $list {
             fn ids(&self) -> Vec<EntityId> {
                 self.ids()

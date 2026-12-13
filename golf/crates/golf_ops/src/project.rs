@@ -412,7 +412,7 @@ pub fn apply_trim_sheet(
                     set,
                     placement,
                     colour,
-                    Entity::Sheet(sheet),
+                    crate::sheets::MadeFrom::Piece(Entity::Sheet(sheet)),
                 )?),
             }
         }

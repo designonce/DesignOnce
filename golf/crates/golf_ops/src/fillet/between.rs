@@ -1465,24 +1465,28 @@ fn pipe(
                     from: 0.,
                     to: length,
                     pcurve: Some(Arc::new(a.clone())),
+                    source: None,
                 },
                 Run {
                     curve: end.0.clone(),
                     from: 0.,
                     to: end.1,
                     pcurve: Some(across(length, end.1)?),
+                    source: None,
                 },
                 Run {
                     curve: on(b)?,
                     from: length,
                     to: 0.,
                     pcurve: Some(Arc::new(b.clone())),
+                    source: None,
                 },
                 Run {
                     curve: start.0.clone(),
                     from: start.1,
                     to: 0.,
                     pcurve: Some(across(0., start.1)?),
+                    source: None,
                 },
             ];
             // The loop runs anticlockwise in the parameters where the first contact's is the

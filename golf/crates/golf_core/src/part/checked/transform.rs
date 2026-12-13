@@ -180,15 +180,28 @@ impl Batch<'_> {
                 Ok((owner, BodyPlacement::from_rigid(placement)))
             })
             .collect::<Result<Vec<_>, OperationError>>()?;
+        let profiles = part
+            .profiles()
+            .map(|(key, profile)| Ok((key, profile.moved(isometry)?)))
+            .collect::<Result<Vec<_>, crate::geometry::GeometryError>>()
+            .map_err(|_| OperationError::InvalidPlacement)?;
         for (owner, placement) in placements {
             let reference = self.owner(owner)?;
             self.set_owner_placement(reference, placement)?;
+        }
+        for (key, profile) in profiles {
+            self.replace_profile(key, profile)?;
         }
         Ok(())
     }
 
     fn stage_mirror(&mut self, mirror: &crate::geometry::Mirror) -> Result<(), OperationError> {
         let part = self.operation.part()?;
+        let profiles = part
+            .profiles()
+            .map(|(key, profile)| Ok((key, profile.mirrored(mirror)?)))
+            .collect::<Result<Vec<_>, crate::geometry::GeometryError>>()
+            .map_err(crate::part::PartError::from)?;
         // Share reflected shapes across owners. Their local records carry the rigid
         // correction P⁻¹ M P M, giving the local reflection P⁻¹ M P after M.
         let correction = |entity| -> Result<_, OperationError> {
@@ -368,14 +381,15 @@ impl Batch<'_> {
                 draft.same_sense = face.same_sense == reflected.map.turns_over();
                 let marks = part
                     .face_marks(key)
-                    .iter()
-                    .map(|mark| {
+                    .map(|(old, mark)| {
                         let pcurve = reflected
                             .map
                             .pcurve(mark.pcurve())
                             .map_err(crate::part::PartError::from)?;
-                        mark.with_pcurve(pcurve, mark.range())
-                            .map_err(crate::part::PartError::from)
+                        let mark = mark
+                            .with_pcurve(pcurve, mark.range())
+                            .map_err(crate::part::PartError::from)?;
+                        Ok::<_, crate::part::PartError>(MarkInput::Continues(old, mark))
                     })
                     .collect::<Result<Vec<_>, _>>()?;
                 if !marks.is_empty() {
@@ -421,7 +435,7 @@ impl Batch<'_> {
                 self.set_vertex_point(reference, point)
             })?;
         for (id, marks) in mirrored_marks {
-            self.metadata.marks.insert(id, marks.into());
+            self.metadata.marks.insert(id, marks);
         }
         self.surfaces = surfaces;
         self.curves = curves;
@@ -431,6 +445,9 @@ impl Batch<'_> {
             || !self.curves.is_empty()
             || !self.edges.is_empty()
             || !self.faces.is_empty();
+        for (key, profile) in profiles {
+            self.replace_profile(key, profile)?;
+        }
         Ok(())
     }
 }

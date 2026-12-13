@@ -421,7 +421,7 @@ try {
         10,
       )
       .part();
-    for (const wireframe of part.wireframes()) {
+    for (const wireframe of part.wireframes().to_array()) {
       const line = wireframe.edges(part).length > 0;
       wireframe.move_by(
         part,
@@ -431,6 +431,8 @@ try {
       );
     }
     part.set_colour(colour);
+    // The page shows the wires and points, so the product is every owner.
+    part.set_product(part.bodies(), part.sheets(), part.wireframes());
     return part;
   };
   const loose = await viewer.load(

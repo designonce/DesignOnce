@@ -16,8 +16,18 @@
   given. Its `opened` holds the whole result as an independent part, with each such body turned into
   sheets and the operation's record, and those sheets' handles, read from that part. The part
   operated on is unchanged. Every other error's `opened` is `None`.
-- An `EntityId` is written as its kind and key, such as `Face(3v1)`, and read back from that text. A
-  mark's id is its face's id and its place in the face's marks, such as `Mark(Face(3v1), 0)`.
+- An `EntityId` is written as its kind and key, such as `Face(3v1)` or `Mark(2v1)`, and read back
+  from that text.
+- A handle's `stable_entity_id` is its identity in its part's history: the history's key, the kind
+  and a number, written as `Face#3@` and the key. An edit that continues the entity, such as a move,
+  a mirror or a colour change, keeps it where it may change the `EntityId`; a split or merge gives
+  the pieces new ones. A fork, and each load of a saved part, is a history of its own.
+  `Part::flatten_tracking` shortens the record of what each identity became; every handle resolves
+  as before, and the part's version and ids do not change.
+- A `ModellingMark` is a handle like a `ModellingFace`'s, with its own key and tracked identity. An
+  edit that keeps a mark, or moves it with its face, keeps the handle's mark; an edit that cuts it
+  leads the handle to its pieces. Another mark of the face being cut or added does not change what
+  the handle names. `ModellingFace::marks` lists a face's marks in the face's order.
 
 ## Feature details
 
@@ -102,10 +112,31 @@
 - `fuse_all` and `cut_all` fuse or cut several sketches in turn; `placed_at` fuses copies moved to
   each location, given in the sketch's plane's coordinates.
 
+## Sketches and chains a part keeps
+
+- `Part::add_sketch` and `add_chain` add a `Sketch` or `Chain` to a part as a profile, which no body
+  holds: the part's product, mass, mesh and exports leave it out. `Part::empty` is a part with
+  nothing in it. `sketches` and `chains` list them in key order. Their handles, `ModellingSketch`
+  and `ModellingChain`, have ids such as `Sketch(1v1)` and `Chain(1v1)`.
+- An `edit` replaces the profile in place: it keeps its key and id, so every handle to it reads the
+  edit. Where the change fails the part is unchanged. `copy` and `copy_to` add a copy with an id of
+  its own; `remove` takes it out, and its handles resolve to nothing.
+- A part keeps its profiles through moves, mirrors, scaling, forks and pickles; a fork of some of
+  its owners keeps none.
+- `make` adds the bodies and sheets a builder makes from the profile to the part; the profile stays.
+  `extrude` adds a body for each region and returns, for each in the order of the regions, the body
+  with its faces from the extrusion: the start faces on the sketch's plane, the end faces at the
+  distance along its normal, and the walls the curves swept.
+- `extrude_add` and `extrude_cut` fuse the extrusion to, or cut it from, one target body in one
+  edit, and return the bodies made with their faces from the extrusion; other bodies do not change.
+  A region of `extrude_add` that would make a body apart from the target, and a region of
+  `extrude_cut` that would remove no material, is an `InvalidArgument` naming the region by its
+  index; the part is then unchanged.
+
 ## Parts
 
 - `cuboid`, `cylinder`, `cone`, `sphere` and `torus` are centred on the origin, the round ones about
-  the z axis. `align` moves a part by its bounding box.
+  the z axis. `align` moves a part by the box round every owner, in its product or not.
 - `num_solids` counts the part's solids: its shells that face out, a void inside one not counted.
   `num_sheets` and `num_wireframes` count its sheets and wireframes. `solids` gives each as a part
   of its own, with the voids inside it and the ids it had; a part of one solid still gives an
@@ -122,9 +153,22 @@
   `NotFound`. Replacing a geometry record gives it and its parents new ids. For example, replacing
   an edge gives its faces and their shells new ids. A metadata edit keeps every entity id.
 - Python's `pickle.dumps(part)` saves the geometry and the populated mass, closedness and bounding
-  box caches. It also saves the retained edge plans and face meshes. An unmeshed part can be saved
-  directly. `pickle.loads(data)` restores an independent editable part with a new operation history.
-  Use this cache with the build that wrote it.
+  box caches. It also saves the retained edge plans and face meshes, and what each entity's identity
+  became through the part's edits. An unmeshed part can be saved directly. `pickle.loads(data)`
+  restores an independent editable part with a new operation history, as a fork of the version
+  saved. Each load restores its own part. A handle saved with `saved` and read back with
+  `from_saved_in(bytes, restored)` is the restored part's own handle where it names one entity of
+  it: it equals the handle the restored part gives. Otherwise it is the saved handle, bound to the
+  restored part. It is used directly only on that part, not on the part it was saved from. On
+  another part restored from the same save, `resolve` falls back to the saved identity. A saved
+  handle keeps the identity it was first given out as, so a handle saved, loaded and saved again
+  still resolves in a fork of the first part. `from_saved(bytes)` binds to no part: only `resolve`
+  uses it, with the same first identity, and its `history` is `None`. A Python handle, and a group
+  of handles such as an extrusion result or a list of faces, keeps the Python part of each handle
+  alive and pickles each handle with its own part, so that loading binds the handle to the part
+  loaded with it, also when the handle is pickled without its part, saved again after a load, or
+  held with handles of other parts. Use this cache with the build that wrote it; a part or group
+  pickled by an earlier format is refused.
 - `Part::from_part` wraps an already accepted kernel part without another publication or rekey. It
   takes ownership of the supplied part and its cache.
 - A part owns its kernel part. Named edits update the part in place and return nothing. A failed
@@ -140,17 +184,18 @@
   during the operation.
 - `set_name` changes the display name and advances the part version. All entity keys stay valid.
 - `record` gives what an accepted operation did: entities made, changed and removed, and each made
-  or changed entity's sources qualified by their complete source part slot and version.
-  `set_face_colour` records the changed face with its existing id. Both `set_colour` and `set_name`
-  give an empty entity report. An identity move changes nothing: the part keeps its version and
-  record. A part wrapped without an operation report gives `None`.
+  or changed entity's sources qualified by their complete source part key. `set_face_colour` records
+  the changed face with its existing id. Both `set_colour` and `set_name` give an empty entity
+  report. An identity move changes nothing: the part keeps its version and record. A part wrapped
+  without an operation report gives `None`.
 - Entities of another part than the one operated on are `WrongPart`. An input the kernel does not
   handle is `Unsupported`, naming the entities given.
 - `mirror_by` reflects a part in a plane and advances its stream with replacement record keys; like
-  a moved part, it has no operation record. A handle for a replaced record gives `NotFound` on the
-  edited part. A part with mesh faces is `Unsupported`.
+  a moved part, it has no operation record. Each handle follows its record's reflection. A part with
+  mesh faces is `Unsupported`.
 - `scaled` gives a new part, the part scaled about the origin, whose entities come from the part's.
-  A part with a surface or curve the kernel cannot scale with its parameters is `Unsupported`.
+  It keeps the part's product: the chosen owners, an empty choice, or the automatic product. A part
+  with a surface or curve the kernel cannot scale with its parameters is `Unsupported`.
 - `heal` joins faces and edges and takes out seams, as `golf_ops::heal` does.
 - `remove_faces` takes out the feature the faces make, as `golf_ops::remove_faces` does.
 - `split_face(face, sketch)` splits the face along the placed sketch's curves where they are inside
@@ -235,14 +280,18 @@
   area (the sum of its faces'), the box round its faces, whether it is closed (each edge of its
   faces used twice), its placement and its own colour. A wireframe gives the same but faces, area
   and closure; its box is round its edges or its point.
-- `move_by` moves one sheet or wireframe in its part and returns its revised handle; the old handle
-  is then `NotFound`.
+- `move_by` moves one sheet or wireframe in its part and returns its revised handle, which the old
+  handle equals.
 - `ModellingBody::into_sheet` turns a body into sheets in its part, as `golf_ops::into_sheet` does,
   and returns their handles. It always succeeds on a body of the part.
+- `ModellingBody::remove` takes a body, with its faces, edges and vertices, out of its part; the
+  part's other owners and profiles do not change, and the body's handle resolves to nothing.
 - `ModellingSheet::from_faces(part, faces)` gives a new part holding copies of the faces, all of
   `part`, as sheets: one for each set of one body's or sheet's faces that join through edges or
   vertices, with its placement and colour (`golf_ops::apply_sheets_from_faces`). The copies keep the
-  faces' ids and the part's name; `part` is unchanged. No faces is `InvalidArgument`.
+  faces' ids and the part's name; `part` is unchanged. The new part has the automatic product. A
+  sheet of `part` resolves in it to the sheets made of its faces; a body resolves to nothing. No
+  faces is `InvalidArgument`.
 - `Part::sew(parts, tolerance)` gives a new part of the sheets that every face of `parts` sews into,
   and `Part::sew_solid` the same with each sheet a solid, as `golf_ops::sew` and `sew_solid` do. An
   edge on one face is first split at each vertex within `tolerance` of a point inside it, so a
@@ -277,15 +326,63 @@
   of either circle). Neither part changes. Its errors name both faces; a radius that is not
   positive, or a `Flat` section with an arc other than `Short`, is `InvalidArgument`.
 
+## Product
+
+- A part's product is the bodies, sheets and wireframes that make it up. Placing the whole part,
+  STEP export, `mesh`, `volume`, `area`, `centre`, `converged`, `bounding_box`, `distance_to`,
+  `overlap` and `diff` read only the product; the other owners, such as a cutting tool kept for
+  later, stay in the part for modelling. Handles of any owner keep working.
+- An automatic product (the default) is all the part's bodies where it has any, otherwise all its
+  sheets, otherwise all its wireframes, as the part is at each read.
+  `set_product(bodies, sheets, wireframes)` makes it explicit: the owners those handles name now,
+  then what edits make of them, as `resolve` gives it: the pieces of a split owner, one owner for
+  owners merged together, and none for a removed owner. An owner an edit makes joins only when
+  chosen. Empty lists make an empty product, which stays empty after edits. `set_automatic_product`
+  returns to the automatic choice. Each is an edit that keeps every entity's id; a handle of another
+  part is `WrongPart`, and the part is unchanged.
+- `product_is_automatic`, `product_bodies`, `product_sheets` and `product_wireframes` read the
+  choice. A pickle keeps it, explicit or automatic, and forks share it.
+- `volume`, `centre`, `overlap` and `diff` read the product's bodies alone; `area`, `mesh`,
+  `bounding_box`, `distance_to` and STEP export read all of it. A product with sheets or wireframes
+  but no bodies has no `volume` or `centre` (`InvalidArgument`), overlaps nothing and cannot be
+  diffed (`Unsupported`); a body outside the product never stands in for it.
+- An empty product has no area and no volume (both 0), no `centre` or `bounding_box`
+  (`InvalidArgument`), no `distance_to` (`InvalidArgument`), overlaps nothing, writes no product to
+  STEP, and diffs as no solids: all of the other part is added or removed.
+- `align`, `projection_of` and holes without a depth size themselves from every owner of the part,
+  whether in the product or not.
+
 ## Faces, edges and selectors
 
-- A part lists its faces, edges and vertices in key order. Each handle is a copyable pair of an
-  entity key and the part key where it was selected. Pass a part to read geometry and topology, for
-  example `face.area(&part)`. This reads the supplied part's cache. A handle from another stream
-  gives `WrongPart`. A missing key gives `NotFound` with the original and current versions.
-- Handles compare and hash by entity kind, entity key and stream slot. A surviving entity keeps its
-  identity across edits. Selectors that read geometry, including callback filters, take the part
-  first. Set operations, ids and reversing use only the handles.
+- A part lists its faces, edges and vertices in key order. Each handle holds the part version it was
+  selected from, the entity's key there and its identity in the part's history. Pass a part to read
+  geometry and topology, for example `face.area(&part)`. This reads the supplied part's cache.
+- Handles compare and hash by entity kind, identity and part history. `id` gives the key the handle
+  was selected with.
+
+## Tracked handles
+
+- A body, sheet, wireframe, face, edge and vertex handle names one identity in its part's history,
+  and follows it through later versions of the part. An edit that keeps a record, moves it, trims it
+  or changes its surface or curve keeps its identity: a fillet keeps the faces it trims and the
+  edges it shortens, and a move or mirror keeps every identity. A split gives each piece a new
+  identity, and the old one leads to all of them. A merge gives the result a new identity, which
+  every merged identity leads to, so that a later split shows through each of them. Made records,
+  such as a fillet's round face, the walls of a thickened sheet or a solid made from a sheet, have
+  new identities. Thickening a sheet's face leads to both of its skins. A removed record's identity,
+  or that of an owner turned into an owner of another kind, leads to nothing.
+- `resolve(part)` gives the handles of `part` that the handle's entity became: one, its pieces, or
+  none. `part` is the handle's part at a later version, a fork of it made after the handle was
+  selected, or a pickled copy of it restored. A fork refuses an identity its source made after the
+  fork as `WrongPart`. An identity an edit could not follow is `Untracked`.
+- An operation on one entity takes a handle that resolves to exactly one: `NotFound` where it
+  resolves to none, and `Ambiguous`, giving the count, where it resolves to more. A failed check
+  leaves the part as it was. An operation on several entities takes each handle's entities, each
+  entity once, and refuses the whole edit, naming every handle that resolves to none.
+- A handle is used directly only on its own part's history, or on the restored part it was loaded
+  with: on a fork or another load it is `WrongPart`, and `resolve(fork)` gives the fork's handles.
+- Selectors that read geometry, including callback filters, take the part first. Set operations, ids
+  and reversing use only the handles.
 - `ModellingEdge::uses` counts the coedges of the edge. A closed part uses an edge twice, including
   both uses of a seam by one face. `is_boundary` is true for an edge one face uses once, as along a
   sheet's opening, and false for a seam; `is_free` is true for an edge no face uses, as in a wire.
@@ -362,12 +459,14 @@
   its errors as `ModelError`s.
 - `MeshedFaces` keeps the part version it measured. The mesh and its part share one snapshot. A
   distance query on two live parts borrows both parts and can reuse their cached geometry.
-- `MeshedFaces` is a part, or some of its faces, with a mesh of it. `distance` finds the nearest
-  triangles of two, and, for each pair of faces whose triangles are near enough to hold the nearest
-  points, a local minimum of the faces' distance near them, settling where faces touch at a tangent
-  too; it gives the least. A projection that fails is an error. Of pairs as near as each other, it
-  names the faces whose normals lie most along the line between the points. `Part::distance_to` and
-  `ModellingFace::distance_to` mesh the parts at a hundredth of the diagonal of their boxes.
+- `MeshedFaces` is a part's product, or some of its faces, with a mesh of it; it holds the part as
+  `Part::product_part` gives it, so the clearance queries see no other owner. `distance` finds the
+  nearest triangles of two, and, for each pair of faces whose triangles are near enough to hold the
+  nearest points, a local minimum of the faces' distance near them, settling where faces touch at a
+  tangent too; it gives the least. A projection that fails is an error. Of pairs as near as each
+  other, it names the faces whose normals lie most along the line between the points.
+  `Part::distance_to` and `ModellingFace::distance_to` mesh the parts at a hundredth of the diagonal
+  of their boxes.
 - `contacts` gives the state of two parts, their nearest points, what they enclose together, each
   pair of their faces within a distance of each other on their faces or whose shapes overlap, and a
   warning for each pair of faces measured on the meshes, left out, or whose nearest points did not
@@ -587,8 +686,9 @@
   `Intersect`) with `tool` keeps, cut where `tool`'s faces cross them, without `tool`'s faces, as
   sheets in place of the part's solids (`golf_ops::cookie_cut`), and returns the sheets. No part of
   a face of `tool` is kept, where the Boolean joins it with one of the part's faces too. Where the
-  Boolean keeps none of the part's faces, the part is left empty. What the Booleans refuse is
-  refused.
+  Boolean keeps none of the part's faces, the part is left empty. The part keeps its product choice:
+  an automatic product is every sheet, and an explicit one holds what its owners became, which for a
+  chosen body is nothing. What the Booleans refuse is refused.
 - `extrude_entities(faces, edges, vertices, direction, distance)` and
   `revolve_entities(faces, edges, vertices, axis, angle)` return `Pieces` from
   `golf_ops::sweep_entities`: a new `part` of this part with each face swept into a solid, each edge
@@ -706,7 +806,32 @@
   of one part snapshot share a part again after restore. The readers reject unknown versions.
 - Python assemblies use `AssemblyModel` at the native boundary. Its private snapshot stores each
   part and assembly definition once and records the display roots. Placements reference their target
-  by index and carry their local transform, name and colour.
+  by index and carry their local transform, name and colour. A placement of a part can carry the
+  bodies it places in place of the part's product (`PlacementRecord::bodies`), each as
+  `ModellingBody::chosen` records it, with the identity it was first given out as;
+  `ModellingBody::from_chosen` reads one back with no part, as `from_saved` reads a handle, and
+  `ModellingBody::from_chosen_in` reads one back as the selection it was, keeping its identity,
+  bound to the placed part restored from the same snapshot, or with no part where the placed part
+  was not restored from the body's part; `from_saved_selection_in` reads a body `saved` wrote the
+  same way. A Python placement keeps the bodies it was given as they were given, through saves, even
+  where they now resolve to several bodies, none, or one body that others also became, so that
+  giving it another target, such as a fork, places what each became there. It keeps a body given
+  twice once only where both have the same identity and first identity. The placement places what
+  each became in the placed part, as `resolve` gives it, each body once: both pieces of a split
+  body, one body for several a fuse merged, and nothing for a removed one. `Part::with_only_bodies`
+  gives that geometry as a read-only copy of the part with only those bodies and the automatic
+  product, keeping every entity's id. A placement of the whole part places its product:
+  `Part::product_part` gives a read-only copy with only the product's owners, keeping their ids,
+  made once, or the part itself where the product is every owner, and `Untracked` where a chosen
+  owner cannot be followed.
+- `Part::solids` and `Part::with_only_bodies` give parts with only the chosen solids, the marks of
+  their faces and the automatic product, whatever product the source chose. They hold none of the
+  source's sketches or chains: a sketch or chain handle resolves to nothing in them.
+- `AssemblyModel::export_step` writes each set of chosen bodies of a part as its own product, once
+  however many placements choose it, and as the part's own product where the bodies are its whole
+  product; an empty set writes no product and no use. A product or choice that cannot be followed is
+  `Untracked`. `AssemblyModel::export_transfer` writes the bodies as the use's owners, and
+  `AssemblyTransferImport::read` reads them back, with each part's chosen product.
 - `Group::fork_part` gives an independently editable copy of the direct part. The copy keeps the
   topology IDs and query caches of the direct part. The index does not count nested groups.
 - `import_stl` reads an STL file as a part made of mesh faces, grouping triangles that meet at edges

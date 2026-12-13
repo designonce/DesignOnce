@@ -1,10 +1,11 @@
 // Copyright (C) 2026 Admix Pty. Ltd.
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-import { invalid } from '../core/errors.ts';
+import { invalid, ViewerError } from '../core/errors.ts';
 import {
   asColour,
   asId,
+  asPartRevision,
   asTransform,
   type Colour,
   type DisplayRecord,
@@ -12,6 +13,7 @@ import {
   faceIdentity,
   type Id,
   instances,
+  type PartRevision,
   type Reference,
   row,
   type TransferBody,
@@ -69,11 +71,20 @@ type Body = {
   shells: Shell[];
 };
 /** The part's bodies, then its sheets and wireframes. */
-export type Ownership = { part: Id; bodies: Body[] };
+/**
+ * A part's owners: its bodies, then its sheets and wireframes. `product` lists the owners that
+ * make up the part, or is `null` for the automatic choice.
+ */
+export type Ownership = { part: PartRevision; bodies: Body[]; product: string[] | null };
 /** An owner's id as the file writes it: a body's alone, a sheet's or wireframe's with its kind. */
 const ownerValue = (kind: OwnerKind, id: Id): unknown =>
   kind === 'body' ? [id.index, id.version] : [kind, [id.index, id.version]];
 const ownerKey = (body: Body) => fileKey(ownerValue(body.kind, body.id));
+/** The kind of owner a key `ownerKey` wrote names. */
+const keyKind = (key: string): OwnerKind => {
+  const [kind] = JSON.parse(key) as unknown[];
+  return typeof kind === 'string' ? (kind as OwnerKind) : 'body';
+};
 /** Owner ids in the order golf_transfer sorts them: bodies, then sheets, then wireframes. */
 function compareOwners(a: string, b: string): number {
   const rank = (value: unknown): [number, number, number] => {
@@ -88,6 +99,27 @@ function compareOwners(a: string, b: string): number {
   return x[0] - y[0] || x[1] - y[1] || x[2] - y[2];
 }
 /** An owner id read from the file, as the key `ownerKey` gives. */
+/**
+ * The owners a use of the part places: those `chosen`, else the part's product. The automatic
+ * product is the bodies where there are any, otherwise the sheets, otherwise the wireframes.
+ */
+export function placedOwners(own: Ownership, chosen: string[] | null): Body[] {
+  const pick = chosen ?? own.product;
+  if (pick) {
+    const named = new Set(pick);
+    const placed = own.bodies.filter((owner) => named.has(ownerKey(owner)));
+    if (JSON.stringify(placed.map(ownerKey)) !== JSON.stringify(pick))
+      return bad('a product or use names an owner the part does not have');
+    return placed;
+  }
+  for (const kind of ['body', 'sheet', 'wireframe'] as const) {
+    const of = own.bodies.filter((owner) => owner.kind === kind);
+    if (of.length) return of;
+  }
+  return [];
+}
+const chosenOwners = (value: unknown): string[] | null =>
+  value == null ? null : row(value, 'chosen owners').map(ownerId);
 function ownerId(value: unknown): string {
   const [first, second] = row(value, 'owner id', 2);
   if (typeof first === 'string') {
@@ -121,6 +153,7 @@ type ScriptUse = {
   location: Transform;
   name: string | null;
   colour: Colour | null;
+  owners: string[] | null;
 };
 export type OwnedModel = {
   parts: TransferPart[];
@@ -131,11 +164,11 @@ export type OwnedModel = {
 export function readScriptUses(value: unknown): ScriptUse[] | undefined {
   if (value == null) return undefined;
   return row(value, 'script part uses').map((use) => {
-    const [parent, position, part, fallback, name, colour, location] = row(
+    const [parent, position, part, fallback, name, colour, location, owners] = row(
       use,
       'script part use',
-      7,
-      7,
+      8,
+      8,
     );
     if (!Number.isSafeInteger(position) || Number(position) < 0 || typeof fallback !== 'string')
       return bad('invalid script part use');
@@ -143,11 +176,12 @@ export function readScriptUses(value: unknown): ScriptUse[] | undefined {
     return {
       parent: fileKey(parent),
       position: Number(position),
-      part: fileKey(part),
+      part: asPartRevision(part),
       fallback,
       location: asTransform(location),
       name,
       colour: occurrenceColour(colour),
+      owners: chosenOwners(owners),
     };
   });
 }
@@ -176,7 +210,8 @@ export function readLayout(value: unknown, parts: number): AssemblyLayout | unde
     edges += children.length;
     if (edges > limit) return bad('too many placements');
     return children.map((child) => {
-      const [target, location, name, colour] = row(child, 'placement', 4, 4);
+      const [target, location, name, colour, bodies] = row(child, 'placement', 5, 5);
+      if (bodies != null) return bad('a transfer placement names saved body handles');
       const [kind, index] = variant(target);
       if (
         (kind !== 'part' && kind !== 'assembly') ||
@@ -253,7 +288,7 @@ function readShell(value: unknown): Shell {
  * belongs to a sheet, and a wire or point to a wireframe.
  */
 export function readOwnership(value: unknown): Ownership {
-  const [id, bodies, others] = row(value, 'body table', 3, 3);
+  const [id, bodies, others, product] = row(value, 'body table', 4, 4);
   const owned = row(others, 'sheets and wireframes').map((value): Body => {
     const [kind, id, first, placement, colour, shell] = row(value, 'owned sheet or wireframe', 6);
     if (kind !== 'sheet' && kind !== 'wireframe') return bad('unknown owner kind');
@@ -266,8 +301,8 @@ export function readOwnership(value: unknown): Ownership {
       shells: [readShell(shell)],
     };
   });
-  return {
-    part: asId(id),
+  const ownership: Ownership = {
+    part: asPartRevision(id),
     bodies: [
       ...row(bodies, 'bodies').map((value): Body => {
         const [id, first, placement, colour, bounding, voids] = row(value, 'owned body', 6);
@@ -285,7 +320,10 @@ export function readOwnership(value: unknown): Ownership {
       }),
       ...owned,
     ],
+    product: chosenOwners(product),
   };
+  placedOwners(ownership, null);
+  return ownership;
 }
 function occurrenceColour(value: unknown): Colour | null {
   const colour = asColour(value);
@@ -328,7 +366,7 @@ function readLeaf(value: unknown): Leaf {
   const [id, part, body, name, pose, colour] = row(value, 'placed body', 6);
   return {
     key: leafKey(id),
-    part: fileKey(part),
+    part: asPartRevision(part),
     body: ownerId(body),
     name: String(name),
     placement: asTransform(pose),
@@ -414,7 +452,7 @@ function validateLayout(source: OwnedModel): void {
   if (!layout) return;
   const fail = (): never => bad('assembly layout differs from its occurrence tree');
   const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
-  if (new Set(source.parts.map((part) => key(part.ownership.part))).size !== source.parts.length)
+  if (new Set(source.parts.map((part) => part.ownership.part)).size !== source.parts.length)
     bad('duplicate authored part version');
   if (source.tree.retired.size) bad('native leaf history in an authored model');
   const uses = source.scriptUses ?? fail();
@@ -453,14 +491,14 @@ function validateLayout(source: OwnedModel): void {
       const { use, i } = slots.get(`${node.key}/${pos}`) ?? fail();
       const part = source.parts[row.index];
       if (
-        use.part !== key(part.ownership.part) ||
+        use.part !== part.ownership.part ||
         row.name !== use.name ||
         !same(row.colour, use.colour) ||
         !same(row.location, use.location)
       )
         fail();
       used++;
-      for (const body of part.ownership.bodies) {
+      for (const body of placedOwners(part.ownership, use.owners)) {
         const child = node.children[cursor++];
         const id = fileKey([i, ownerValue(body.kind, body.first)]);
         if (!child || !('leaf' in child) || child.leaf !== id) fail();
@@ -493,6 +531,10 @@ export function project(
   warnings: string[],
 ): TransferModel {
   validateLayout(source);
+  for (const use of source.scriptUses ?? []) {
+    const part = source.parts.find((p) => p.ownership.part === use.part);
+    if (part) placedOwners(part.ownership, use.owners);
+  }
   const bodies: TransferBody[] = [],
     parts: TransferModel['parts'] = [];
   const bodyRows = new Map<string, number>();
@@ -500,7 +542,7 @@ export function project(
     const part = byId(input),
       own = part.ownership;
     for (const body of own.bodies) {
-      const pair = `${key(own.part)}/${ownerKey(body)}`;
+      const pair = `${own.part}/${ownerKey(body)}`;
       if (bodyRows.has(pair)) return bad('duplicate body');
       bodyRows.set(pair, bodies.length);
       bodies.push(bodyRecords(part, body));
@@ -683,14 +725,19 @@ export function faceSuccessors(
     const next = faceIdentity(after, `/${index}`, old.face);
     if (!next || next.leaf !== old.leaf || next.body !== old.body) return null;
     const edits = change.bodies.filter((edit) =>
-      [edit.versions[0], edit.versions[2]].some((version) => fileKey(version) === old.part),
+      [edit.versions[0], edit.versions[2]].some(
+        (version) => version != null && asPartRevision(version) === old.part,
+      ),
     );
     if (!edits.length) return next.part === old.part ? next : null;
-    if (edits.length !== 1 || fileKey(edits[0].versions[1]) !== next.part) return null;
-    const requested = fileKey(edits[0].versions[0]);
-    const from = before.source.parts.some((part) => key(part.ownership.part) === requested)
+    if (edits.length !== 1 || asPartRevision(edits[0].versions[1]) !== next.part) return null;
+    const requested = asPartRevision(edits[0].versions[0]);
+    const origin = edits[0].versions[2];
+    const from = before.source.parts.some((part) => part.ownership.part === requested)
       ? requested
-      : fileKey(edits[0].versions[2]);
+      : origin == null
+        ? null
+        : asPartRevision(origin);
     if (old.part !== from) return null;
     // Each successor step must keep the same body. A later reuse of its ID is not continuity.
     for (const step of row(edits[0].versions[3], 'body successor steps')) {
@@ -747,19 +794,19 @@ export function replayOwned(model: TransferModel, change: TransferChange): Trans
     } else if (layout || uses !== undefined) {
       return bad('missing assembly definitions; refresh the full model');
     }
-    const versions = new Map(parts.map((part) => [key(part.ownership.part), part]));
+    const versions = new Map(parts.map((part) => [part.ownership.part, part]));
     if (
       JSON.stringify([...versions.keys()]) !==
-      JSON.stringify(row(sourceParts, 'source versions').map(fileKey))
+      JSON.stringify(row(sourceParts, 'source versions').map(asPartRevision))
     )
       return bad('stale assembly part versions');
     for (const part of added) {
-      const version = key(part.ownership.part);
+      const version = part.ownership.part;
       if (versions.has(version)) return bad('duplicate added part');
       versions.set(version, part);
     }
     parts = row(targetParts, 'target versions').map(
-      (v) => versions.get(fileKey(v)) ?? bad('missing part version'),
+      (v) => versions.get(asPartRevision(v)) ?? bad('missing part version'),
     );
     const edited = editTreeRows(tree.leaves, leaves, readLeaf);
     tree = {
@@ -770,11 +817,20 @@ export function replayOwned(model: TransferModel, change: TransferChange): Trans
     };
   }
   for (const c of change.bodies) {
-    const [requested, to, origin, steps] = row(c.versions, 'part versions', 4);
-    const find = (id: unknown) => parts.findIndex((r) => key(r.ownership.part) === fileKey(id));
+    const [requestedValue, toValue, originValue, steps] = row(c.versions, 'part versions', 4);
+    const requested = asPartRevision(requestedValue);
+    const to = asPartRevision(toValue);
+    const origin = originValue == null ? null : asPartRevision(originValue);
+    const find = (id: PartRevision | null) =>
+      id === null ? -1 : parts.findIndex((r) => r.ownership.part === id);
     const direct = find(requested);
     const index = direct >= 0 ? direct : find(origin);
-    const old = byId(parts[index] ?? bad('part change version mismatch'));
+    if (index < 0 || /^0+\./.test(requested))
+      throw new ViewerError(
+        'WrongBase',
+        'transfer: the change is from a part version this model does not have; load the full model',
+      );
+    const old = byId(parts[index]);
     const from = direct >= 0 ? requested : origin;
     const add = byId(c.added);
     let faces = updateRows(old.faces ?? [], c.removed.faces ?? [], add.faces ?? []);
@@ -788,8 +844,7 @@ export function replayOwned(model: TransferModel, change: TransferChange): Trans
     });
     if (colours.size) return bad('colour refers to a missing face');
     const own = add.ownership;
-    if (key(old.ownership.part) !== fileKey(from) || key(own.part) !== fileKey(to))
-      return bad('part change version mismatch');
+    if (old.ownership.part !== from || own.part !== to) return bad('part change version mismatch');
     parts[index] = {
       ...add,
       name: c.rename ? c.rename[1] : old.name,
@@ -832,18 +887,32 @@ export function replayOwned(model: TransferModel, change: TransferChange): Trans
     const targetBodies = new Set(own.bodies.map(ownerKey));
     if (!ordered.length || [...terminal.values()].flat().some((b) => !targetBodies.has(b)))
       return bad('missing terminal body');
+    // A tree that places the part body by body follows its bodies, not its product.
+    const followed = new Set(
+      placedOwners(old.ownership, null).flatMap((b) => terminal.get(ownerKey(b)) ?? []),
+    );
+    const product = placedOwners(own, null).map(ownerKey);
+    if (
+      !uses &&
+      tree.leaves.some((leaf) => leaf.part === from) &&
+      (followed.size !== product.length || product.some((id) => !followed.has(id)))
+    )
+      throw new ViewerError(
+        'RefreshRequired',
+        'transfer: the change alters which owners make up a placed part; load the full model',
+      );
     const sequence = tree.leaves.some((leaf) => Array.isArray(JSON.parse(leaf.key)[1]))
       ? [terminal]
       : ordered;
     for (const [at, successors] of sequence.entries()) {
-      const targetVersion = at + 1 === sequence.length ? fileKey(to) : fileKey(from);
+      const targetVersion = at + 1 === sequence.length ? to : from;
       let maxIndex = [...tree.leaves.map((l) => l.key), ...tree.retired.keys()].reduce((m, id) => {
         const [i, v] = JSON.parse(id);
         return typeof v === 'number' ? Math.max(m, i) : m;
       }, 0);
       const replacements = new Map<string, string[]>();
       const leaves = [...tree.leaves].sort(compareLeaves).flatMap((leaf) => {
-        if (leaf.part !== fileKey(from)) return [leaf];
+        if (leaf.part !== from) return [leaf];
         const [scope, body] = JSON.parse(leaf.key);
         const member = Array.isArray(body) ? uses?.[scope] : undefined;
         const name = member ? (member.name ?? parts[index].name ?? member.fallback) : leaf.name;
@@ -899,15 +968,26 @@ export function replayOwned(model: TransferModel, change: TransferChange): Trans
       const leaves = new Map(tree.leaves.map((l) => [l.key, l]));
       uses = uses.map((use, scope) => {
         let ids: Child[];
-        if (use.part === fileKey(from)) {
+        if (use.part === from) {
           const keep = new Set<string>();
-          ids = own.bodies.map((body) => {
+          const owners = use.owners
+            ? (() => {
+                // A chosen owner leads only to owners of its own kind, as golf's tracking does.
+                const next = new Set(
+                  use.owners.flatMap((id) =>
+                    (terminal.get(id) ?? []).filter((b) => keyKind(b) === keyKind(id)),
+                  ),
+                );
+                return own.bodies.map(ownerKey).filter((id) => next.has(id));
+              })()
+            : null;
+          ids = placedOwners(own, owners).map((body) => {
             const id = fileKey([scope, ownerValue(body.kind, body.first)]);
             keep.add(id);
             if (!leaves.has(id))
               leaves.set(id, {
                 key: id,
-                part: fileKey(to),
+                part: to,
                 body: ownerKey(body),
                 name: use.name ?? parts[index].name ?? use.fallback,
                 placement: use.location,
@@ -919,7 +999,7 @@ export function replayOwned(model: TransferModel, change: TransferChange): Trans
             const [i, k] = JSON.parse(id);
             if (Array.isArray(k) && i === scope && !keep.has(id)) leaves.delete(id);
           }
-          use = { ...use, part: fileKey(to) };
+          use = { ...use, part: to, owners };
         } else {
           const parent =
             tree.nodes.find((n) => n.key === use.parent) ?? bad('missing script use parent');
@@ -955,7 +1035,7 @@ export function replayOwned(model: TransferModel, change: TransferChange): Trans
   }
   const seen = new Set<string>();
   parts = parts.filter((p) => {
-    const id = key(p.ownership.part);
+    const id = p.ownership.part;
     if (seen.has(id)) {
       if (layout) return bad('merged assembly definitions; refresh the full model');
       return false;
@@ -975,7 +1055,7 @@ function meshWarnings(parts: TransferPart[], tree: Assembly): string[] {
   const names = new Map<string, string>();
   for (const leaf of tree.leaves) if (!names.has(leaf.part)) names.set(leaf.part, leaf.name);
   return parts.flatMap((part) => {
-    const id = key(part.ownership.part);
+    const id = part.ownership.part;
     const name = part.name ?? names.get(id) ?? 'part';
     return part.faces?.flatMap((f) => (f.meshWarning ? [`${name}: ${f.meshWarning}`] : [])) ?? [];
   });

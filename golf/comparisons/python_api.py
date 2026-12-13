@@ -169,7 +169,8 @@ def errors_ids_and_records():
     tool = golf_py.Part.cylinder(3.0, 4.0)
     plate = golf_py.Part.cuboid(10.0, 20.0, 4.0)
     plate.cut(tool)
-    slot = golf_py.Sketch.slot(8.0, 2.0).extrude(1.0)
+    slot = golf_py.Part.empty()
+    golf_py.Sketch.slot(slot, 8.0, 2.0).extrude(slot, 1.0)
     ends = slot.edges().of_kind(slot, golf_py.CurveKind.Circle)
     e = raises("curved fillet", golf_py.UnsupportedError, lambda: slot.fillet(ends, 0.5))
     if e is not None:

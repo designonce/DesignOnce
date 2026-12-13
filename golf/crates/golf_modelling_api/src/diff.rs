@@ -185,15 +185,36 @@ const CHORD_RANGE: [f64; 2] = [1e-3, 0.25];
 const LISTED: usize = 20;
 
 impl Part {
-    /// Where `other` differs from this part and what they share, each as solids. Neither part
-    /// changes.
+    /// Where the bodies of `other`'s product differ from those of this part's product and what they
+    /// share, each as solids. An empty product has no solids. Neither part changes.
     ///
     /// # Errors
     ///
+    /// - [`Unsupported`](ErrorKind::Unsupported) where a product has sheets or wireframes but no
+    ///   bodies.
     /// - [`InvalidArgument`](ErrorKind::InvalidArgument) where the angle or chord of `options` is
     ///   not positive and finite, or either part has an edge used an odd number of times.
     /// - [`Failed`](ErrorKind::Failed) where the Booleans that `options` asks for fail.
     pub fn diff(&self, other: &Part, options: &DiffOptions) -> Result<Diff> {
+        fn solids<'a>(part: &'a Part, whose: &str) -> Result<&'a Part> {
+            let owners = part.product_owners(OPERATION)?;
+            if !owners.is_empty()
+                && !owners
+                    .iter()
+                    .any(|owner| matches!(owner, golf_core::part::Owner::Body(_)))
+            {
+                return Err(ModelError::new(
+                    ErrorKind::Unsupported,
+                    OPERATION,
+                    format!("the {whose} part's product has no solids; a diff compares solids"),
+                ));
+            }
+            part.solid_part(OPERATION)
+        }
+        solids(self, "first")?.diff_of_products(solids(other, "second")?, options)
+    }
+
+    fn diff_of_products(&self, other: &Part, options: &DiffOptions) -> Result<Diff> {
         if !(options.angle.is_finite() && options.angle > 0.) {
             return Err(ModelError::invalid(
                 OPERATION,
@@ -363,7 +384,9 @@ fn volumes_add_up(
             )));
         }
     }
-    if vc.abs() > ADD_UP * va.abs().min(vb.abs()) {
+    // An empty part holds no point of the other.
+    let empty = |part: &Part| part.part().owners().next().is_none();
+    if vc.abs() > ADD_UP * va.abs().min(vb.abs()) || empty(a) || empty(b) {
         return Ok(());
     }
     let [box_a, box_b] = [a, b].map(|p| caught("bounding_box", || p.bounding_box()));
@@ -582,8 +605,8 @@ fn closed_facets(
 /// `body` repaired to a closed body, and how far it may be from the faces: `deviation`, at least
 /// [`MIN_DEVIATION`] of the body's size.
 fn closed(whose: &str, body: FacetBody, deviation: f64) -> Result<(FacetBody, f64)> {
-    let size = body.bounds();
-    let deviation = deviation.max(MIN_DEVIATION * (size.max - size.min).length());
+    let size = body.size();
+    let deviation = deviation.max(MIN_DEVIATION * size);
     let inner = inner_walls(&body, deviation);
     let body = match body.is_closed() && inner.is_empty() {
         true => body,
@@ -591,7 +614,7 @@ fn closed(whose: &str, body: FacetBody, deviation: f64) -> Result<(FacetBody, f6
     };
     let body = match body.is_closed() || !balanced(body.triangles()) {
         true => body,
-        false => apart(&body, MIN_DEVIATION * (size.max - size.min).length())?,
+        false => apart(&body, MIN_DEVIATION * size)?,
     };
     match body.open_edges().len() {
         0 => Ok((body.outward().map_err(failed)?, deviation)),
@@ -1143,8 +1166,12 @@ struct Found {
     ignored: usize,
 }
 
-/// The furthest the corners, side midpoints and centres of `body`'s triangles are from `other`.
+/// The furthest the corners, side midpoints and centres of `body`'s triangles are from `other`:
+/// infinite where `other` has no triangles.
 fn depth(body: &FacetBody, other: &FacetBody) -> f64 {
+    if other.triangles().is_empty() {
+        return f64::INFINITY;
+    }
     (0..body.triangles().len())
         .flat_map(|t| {
             let [p, q, r] = body.triangle(t);
@@ -1308,8 +1335,7 @@ fn moved_back(
         let [p, q, r] = b.triangle(t);
         (q - p).cross(r - p)
     };
-    let size = body.bounds();
-    let flat = FLAT_AREA * (size.max - size.min).length_squared();
+    let flat = FLAT_AREA * body.size().powi(2);
     // First a point on one face's triangles goes back by faces and a point on several faces'
     // triangles onto their planes; then each point goes back by its triangle as moved.
     for by_faces in [true, false] {

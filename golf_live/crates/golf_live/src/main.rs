@@ -12,6 +12,7 @@ mod guidance;
 mod live;
 mod model_artifacts;
 mod page;
+mod part_builds;
 mod project;
 mod render;
 mod renderer_stage;

@@ -77,8 +77,8 @@ class Location:
             return result
         if isinstance(other, Plane):
             return Plane(inner=other.inner.moved(self.inner))
-        if isinstance(other, golf_py.Sketch):
-            return other.moved(self.inner)
+        if isinstance(other, _Sketch):
+            return other.changed(lambda part, sketch: sketch.move_by(part, self.inner))
         return NotImplemented
 
 
@@ -122,8 +122,8 @@ class Plane:
         """A location in the plane's coordinates moves the plane; a sketch is placed on it."""
         if isinstance(other, Location):
             return Plane(inner=self.inner.moved_local(other.inner))
-        if isinstance(other, golf_py.Sketch):
-            return other.placed_on(self.inner)
+        if isinstance(other, _Sketch):
+            return other.changed(lambda part, sketch: sketch.place_on(part, self.inner))
         return NotImplemented
 
     def move(self, location):
@@ -138,24 +138,61 @@ Plane.XZ = Plane(inner=golf_py.Plane.XZ)
 Plane.YZ = Plane(inner=golf_py.Plane.YZ)
 
 
+class _Sketch:
+    """A build123d sketch: a golf_py sketch in a part of its own. Moving, placing or combining it
+    gives a new sketch and leaves this one as it is, as build123d's do."""
+
+    def __init__(self, make):
+        self.part = golf_py.Part.empty()
+        self.inner = make(self.part)
+
+    def changed(self, change):
+        """A copy, changed in its own part by `change(part, sketch)`."""
+        copy = _Sketch(lambda part: self.inner.copy_to(self.part, part))
+        change(copy.part, copy.inner)
+        return copy
+
+    def made(self, build):
+        """The part of what `build(part, sketch)` adds to a copy of the sketch's part."""
+        part = self.part.fork()
+        (sketch,) = self.inner.resolve(part)
+        build(part, sketch)
+        return Part(part)
+
+    def area(self):
+        return self.inner.area(self.part)
+
+    def _tool(self, other, part):
+        return other.inner.copy_to(other.part, part)
+
+    def __add__(self, other):
+        return self.changed(lambda part, sketch: sketch.fuse(part, self._tool(other, part)))
+
+    def __sub__(self, other):
+        return self.changed(lambda part, sketch: sketch.cut(part, self._tool(other, part)))
+
+    def __and__(self, other):
+        return self.changed(lambda part, sketch: sketch.intersect(part, self._tool(other, part)))
+
+
 def Rectangle(width, height):
-    return golf_py.Sketch.rectangle(width, height)
+    return _Sketch(lambda part: golf_py.Sketch.rectangle(part, width, height))
 
 
 def RectangleRounded(width, height, radius):
-    return golf_py.Sketch.rounded_rectangle(width, height, radius)
+    return _Sketch(lambda part: golf_py.Sketch.rounded_rectangle(part, width, height, radius))
 
 
 def SlotOverall(width, height):
-    return golf_py.Sketch.slot_overall(width, height)
+    return _Sketch(lambda part: golf_py.Sketch.slot_overall(part, width, height))
 
 
 def Circle(radius):
-    return golf_py.Sketch.circle(radius)
+    return _Sketch(lambda part: golf_py.Sketch.circle(part, radius))
 
 
 def RegularPolygon(radius, side_count):
-    return golf_py.Sketch.regular_polygon(radius, side_count)
+    return _Sketch(lambda part: golf_py.Sketch.regular_polygon(part, radius, side_count))
 
 
 _SURFACES = {
@@ -347,16 +384,18 @@ def extrude(to_extrude, amount, both=False):
     """The solid a sketch sweeps along its normal by `amount`, against it where negative. With
     `both`, `amount` each way, so twice as far in all, as build123d's is."""
     if both:
-        return Part(to_extrude.extrude_both_ways(abs(amount)))
-    return Part(to_extrude.extrude(amount))
+        return to_extrude.made(lambda part, sketch: sketch.extrude_both_ways(part, abs(amount)))
+    return to_extrude.made(lambda part, sketch: sketch.extrude(part, amount))
 
 
 def revolve(sketch, axis=Axis.Z, revolution_arc=360.0):
-    return Part(sketch.revolve(axis.inner, revolution_arc))
+    return sketch.made(lambda part, s: s.revolve(part, axis.inner, revolution_arc))
 
 
 def loft(sections):
-    return Part(golf_py.Part.loft(list(sections)))
+    part = golf_py.Part.empty()
+    part.loft([s.inner.copy_to(s.part, part) for s in sections])
+    return Part(part)
 
 
 def _selection(objects):
@@ -545,12 +584,12 @@ def Wire(edges):
 def make_face(wire):
     """The face the edges of the wire bound, in the XY plane."""
     edges = [wire] if isinstance(wire, _Edge) else wire
-    return golf_py.Sketch.from_curves([e.curve() for e in edges])
+    return _Sketch(lambda part: golf_py.Sketch.from_curves(part, [e.curve() for e in edges]))
 
 
 def sweep(profile, path, is_frenet=False):
     path = path.path() if isinstance(path, _Edge) else path
-    return Part(profile.sweep(path, is_frenet))
+    return profile.made(lambda part, sketch: sketch.sweep(part, path, is_frenet))
 
 
 def export_step(part, path):

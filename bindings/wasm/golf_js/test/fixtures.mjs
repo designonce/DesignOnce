@@ -14,7 +14,20 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 
 const [packageDir, referencePath, borrowDir, panicDir] = process.argv.slice(2);
-const g = createRequire(import.meta.url)(join(packageDir, "golf_js.js"));
+const require = createRequire(import.meta.url);
+const g = require(join(packageDir, "golf_js.js"));
+
+// Each instance of the module makes parts in a fresh build of its own.
+{
+  const modulePath = require.resolve(join(packageDir, "golf_js.js"));
+  delete require.cache[modulePath];
+  const second = require(modulePath);
+  delete require.cache[modulePath];
+  const [first, other] = [g, second].map((m) => m.Part.cuboid(1, 1, 1).part_key().split("."));
+  if (!/^[0-9a-f]{48}$/.test(first[0]) || first[0] === other[0]) {
+    throw new Error(`two instances share a build: ${first[0]} ${other[0]}`);
+  }
+}
 const reference = JSON.parse(readFileSync(referencePath, "utf8")).fixtures;
 
 const probe = createRequire(import.meta.url)(join(borrowDir, "borrow_fixture.js"));
@@ -45,7 +58,7 @@ try {
 const firstBox = g.Part.cuboid(1, 1, 1);
 const secondBox = g.Part.cuboid(1, 1, 1);
 const block = g.Part.cuboid(4, 4, 4);
-const [originalBody] = block.bodies();
+const [originalBody] = block.bodies().to_array();
 if (!originalBody.id().startsWith("Body(")) throw new Error("missing body id");
 function refusedBody(part, kind) {
   try {
@@ -54,13 +67,26 @@ function refusedBody(part, kind) {
     if (error.kind === kind && error.entities.includes(originalBody.id())) return;
     throw error;
   }
-  throw new Error("retired or foreign body was accepted");
+  throw new Error("a split or foreign body was accepted as one body");
 }
 refusedBody(block.fork(), "WrongPart");
 block.cut(g.Part.cuboid(1, 8, 8));
-const bodies = block.bodies();
+const bodies = block.bodies().to_array();
 if (bodies.length !== 2 || bodies[0].id() === bodies[1].id()) throw new Error("split lost a body");
-refusedBody(block, "NotFound");
+if (originalBody.resolve(block).length !== 2) throw new Error("the split body lost a piece");
+const chosen = block.fork();
+const chosenBodies = new g.BodyList();
+chosenBodies.push(chosen.bodies().get(0));
+chosen.set_product(chosenBodies, new g.SheetList(), new g.WireframeList());
+if (chosen.product_is_automatic() || chosen.product_bodies().length !== 1
+    || chosen.bodies().length !== 2) {
+  throw new Error("the chosen product is not the one body");
+}
+chosen.set_automatic_product();
+if (!chosen.product_is_automatic() || chosen.product_bodies().length !== 2) {
+  throw new Error("the automatic product is not both bodies");
+}
+refusedBody(block, "Ambiguous");
 const firstFace = firstBox.faces().get(0);
 const secondFace = secondBox.faces().get(0);
 for (const handle of [firstFace, firstBox.edges().get(0), firstBox.vertices().get(0)]) {
@@ -95,11 +121,19 @@ const APPROXIMATE = {
 const KNOWN = ["crossed_cylinders", "three_section_loft", "filleted_cylinder_rim", "filleted_thin_cylinder_rim"];
 
 const at = (x, y, z) => g.Location.translation(x, y, z);
+// A new part holding what `make` adds to it.
+const built = (make) => {
+  const part = g.Part.empty();
+  make(part);
+  return part;
+};
 const helicalSpring = () => {
   const path = g.Path.helix(2, 6, 3, [0, 0, 0], [0, 0, 1]);
-  return g.Sketch.circle(0.4)
-    .placed_on(across(path, [1, 0, 0]))
-    .sweep(path, true);
+  return built((p) =>
+    g.Sketch.circle(p, 0.4)
+      .place_on(p, across(path, [1, 0, 0]))
+      .sweep(p, path, true),
+  );
 };
 // The plane across the path at its start, with its x along `x`, as build123d's
 // Plane(path @ 0, x_dir=x, z_dir=path % 0).
@@ -111,7 +145,7 @@ const list = (List, items) => {
   return l;
 };
 const draftedRoundedBox = () => {
-  const part = g.Sketch.rounded_rectangle(20, 12, 3).extrude(5);
+  const part = built((p) => g.Sketch.rounded_rectangle(p, 20, 12, 3).extrude(p, 5));
   part.draft(part.faces().filter_out(part, g.Filter.parallel(g.Axis.Z)), g.Plane.XY, 3);
   return part;
 };
@@ -121,12 +155,17 @@ const topFace = (part) => {
   return list(g.FaceList, [sorted.get(sorted.length - 1)]);
 };
 // The face of a line from a to b, an arc from b through c to d and a line from d back to a, less
-// the circle about hole of radius r.
-const arcWithHole = (a, b, c, d, hole, r) =>
+// the circle about hole of radius r, added to part p.
+const arcWithHole = (p, a, b, c, d, hole, r) =>
   g.Sketch.from_curves(
+    p,
     list(g.SketchCurveList, [g.SketchCurve.line(a, b), g.SketchCurve.arc_through(b, c, d), g.SketchCurve.line(d, a)]),
-  ).cut(g.Sketch.circle(r).translated(...hole));
+  ).cut(p, g.Sketch.circle(p, r).translate(p, ...hole));
 const arc = () => g.Path.arc([0, 0, 0], [0, 0, 1], [20, 0, 0], 90);
+const circleToSquare = () =>
+  built((p) =>
+    p.loft(list(g.SketchList, [g.Sketch.circle(p, 4), g.Sketch.rectangle(p, 6, 6).move_by(p, at(0, 0, 10))])),
+  );
 
 const fixtures = {
   box: () => cuboid(10, 20, 30),
@@ -135,11 +174,13 @@ const fixtures = {
   cone: () => g.Part.cone(6, 2, 10),
   torus: () => g.Part.torus(10, 3),
   placed_box: () => cuboid(4, 5, 6, at(5, -3, 2).mul(g.Location.rotation(30, 0, 45))),
-  extruded_rectangle: () => g.Sketch.rectangle(8, 5).extrude(3),
-  extruded_circle: () => g.Sketch.circle(4).extrude(10),
-  extruded_hexagon: () => g.Sketch.regular_polygon(5, 6).extrude(2),
-  revolved_profile: () => g.Sketch.rectangle(2, 4).translated(6, 0).placed_on(g.Plane.XZ).revolve(g.Axis.Z, 360),
-  revolved_quarter: () => g.Sketch.rectangle(2, 4).translated(6, 0).placed_on(g.Plane.XZ).revolve(g.Axis.Z, 90),
+  extruded_rectangle: () => built((p) => g.Sketch.rectangle(p, 8, 5).extrude(p, 3)),
+  extruded_circle: () => built((p) => g.Sketch.circle(p, 4).extrude(p, 10)),
+  extruded_hexagon: () => built((p) => g.Sketch.regular_polygon(p, 5, 6).extrude(p, 2)),
+  revolved_profile: () =>
+    built((p) => g.Sketch.rectangle(p, 2, 4).translate(p, 6, 0).place_on(p, g.Plane.XZ).revolve(p, g.Axis.Z, 360)),
+  revolved_quarter: () =>
+    built((p) => g.Sketch.rectangle(p, 2, 4).translate(p, 6, 0).place_on(p, g.Plane.XZ).revolve(p, g.Axis.Z, 90)),
   box_minus_cylinder: () => {
     const cutPart = cuboid(10, 20, 30);
     cutPart.cut(g.Part.cylinder(4, 30));
@@ -225,30 +266,35 @@ const fixtures = {
     part.draft(sides, g.Plane.XY.offset(-5), 5);
     return part;
   },
-  lofted_circle_to_square: () =>
-    g.Part.loft(list(g.SketchList, [g.Sketch.circle(4), g.Sketch.rectangle(6, 6).moved(at(0, 0, 10))])),
+  lofted_circle_to_square: () => circleToSquare(),
   swept_circle: () =>
-    g.Sketch.circle(2)
-      .placed_on(g.Plane.YZ.moved(at(20, 0, 0)))
-      .sweep(arc()),
+    built((p) =>
+      g.Sketch.circle(p, 2)
+        .place_on(p, g.Plane.YZ.moved(at(20, 0, 0)))
+        .sweep(p, arc()),
+    ),
   box_with_void: () => {
     const cutPart = cuboid(10, 10, 10);
     cutPart.cut(cuboid(4, 4, 4));
     return cutPart;
   },
   three_section_loft: () =>
-    g.Part.loft(
-      list(g.SketchList, [
-        g.Sketch.circle(4),
-        g.Sketch.circle(2).moved(at(0, 0, 5)),
-        g.Sketch.circle(3).moved(at(0, 0, 10)),
-      ]),
+    built((p) =>
+      p.loft(
+        list(g.SketchList, [
+          g.Sketch.circle(p, 4),
+          g.Sketch.circle(p, 2).move_by(p, at(0, 0, 5)),
+          g.Sketch.circle(p, 3).move_by(p, at(0, 0, 10)),
+        ]),
+      ),
     ),
   sweep_off_path_start: () =>
-    g.Sketch.circle(2)
-      .translated(0, 1)
-      .placed_on(g.Plane.YZ.moved(at(20, 0, 0)))
-      .sweep(arc()),
+    built((p) =>
+      g.Sketch.circle(p, 2)
+        .translate(p, 0, 1)
+        .place_on(p, g.Plane.YZ.moved(at(20, 0, 0)))
+        .sweep(p, arc()),
+    ),
   stepped_shell: () => {
     const part = cuboid(20, 10, 10);
     part.fuse(cuboid(10, 10, 5, at(-5, 0, 7.5)));
@@ -293,17 +339,19 @@ const fixtures = {
     return part;
   },
   filleted_rounded_box_top: () => {
-    const part = g.Sketch.rounded_rectangle(20, 12, 3).extrude(5);
+    const part = built((p) => g.Sketch.rounded_rectangle(p, 20, 12, 3).extrude(p, 5));
     part.fillet(part.edges().highest(part, g.Axis.Z), 1);
     return part;
   },
   chamfered_slot_top: () => {
-    const part = g.Sketch.slot_overall(12, 4).extrude(5);
+    const part = built((p) => g.Sketch.slot_overall(p, 12, 4).extrude(p, 5));
     part.chamfer(part.edges().highest(part, g.Axis.Z), 0.5);
     return part;
   },
   rounded_ring_ends: () => {
-    const part = g.Sketch.rectangle(4, 4).translated(8, 2).placed_on(g.Plane.XZ).revolve(g.Axis.Z, 90);
+    const part = built((p) =>
+      g.Sketch.rectangle(p, 4, 4).translate(p, 8, 2).place_on(p, g.Plane.XZ).revolve(p, g.Axis.Z, 90),
+    );
     const upright = part.edges().filter_by(part, g.Filter.parallel(g.Axis.Z));
     const groups = upright.group_by(part, g.SortBy.DISTANCE);
     part.fillet_cut(groups[groups.length - 1], 1);
@@ -318,7 +366,7 @@ const fixtures = {
   },
   drafted_rounded_box: () => draftedRoundedBox(),
   shelled_rounded_slot: () => {
-    let part = g.Sketch.slot_overall(20, 8).extrude(5);
+    let part = built((p) => g.Sketch.slot_overall(p, 20, 8).extrude(p, 5));
     part.fillet(part.edges().highest(part, g.Axis.Z), 1);
     part.shell(0.5, part.faces().lowest(part, g.Axis.Z));
     return part;
@@ -336,16 +384,14 @@ const fixtures = {
     return part;
   },
   mirrored_rounded_box: () => {
-    let part = g.Sketch.rounded_rectangle(20, 12, 3).extrude(5);
+    let part = built((p) => g.Sketch.rounded_rectangle(p, 20, 12, 3).extrude(p, 5));
     part.fillet(part.edges().highest(part, g.Axis.Z), 1);
     part.move_by(at(5, 3, 0));
     part.mirror_by(g.Plane.YZ);
     return part;
   },
   mirrored_loft: () => {
-    const placed = g.Part.loft(
-      list(g.SketchList, [g.Sketch.circle(4), g.Sketch.rectangle(6, 6).moved(at(0, 0, 10))]),
-    );
+    const placed = circleToSquare();
     placed.move_by(at(3, 2, 0));
     placed.mirror_by(g.Plane.XZ);
     return placed;
@@ -371,10 +417,12 @@ const fixtures = {
   },
   bladed_disc: () => {
     const path = g.Path.spline([4, 0, 1.5, 7, -2.5, 1.5, 10, -7, 1.5]);
-    const blade = g.Sketch.rectangle(3, 0.5)
-      .translated(1.5, 0)
-      .placed_on(across(path, [0, 0, 1]))
-      .sweep(path);
+    const blade = built((p) =>
+      g.Sketch.rectangle(p, 3, 0.5)
+        .translate(p, 1.5, 0)
+        .place_on(p, across(path, [0, 0, 1]))
+        .sweep(p, path),
+    );
     let disc = g.Part.cylinder(14, 1.5, at(0, 0, 0.75));
     for (let i = 0; i < 3; i++) {
       const tool = blade.fork();
@@ -391,9 +439,11 @@ const fixtures = {
       [4.05, 0, 113.5, 4.65, 0, 106, 5.4, 0, 95, 4.9, 0, 86, 4.85, 0, 81],
       [0, 0, -1, 0, 0, -1],
     );
-    const arm = g.Sketch.rectangle(0.6, 2.4)
-      .placed_on(across(path, [1, 0, 0]))
-      .sweep(path);
+    const arm = built((p) =>
+      g.Sketch.rectangle(p, 0.6, 2.4)
+        .place_on(p, across(path, [1, 0, 0]))
+        .sweep(p, path),
+    );
     const pad = g.Part.cylinder(
       0.55,
       2.4,
@@ -408,38 +458,54 @@ const fixtures = {
   helical_vane: () => {
     const path = g.Path.helix(60, 12, 6, [0, 0, -6], [0, 0, 1]);
     const [x, y] = path.start();
-    return g.Sketch.rectangle(2, 0.6)
-      .placed_on(across(path, [x, y, 0]))
-      .sweep(path, true);
+    return built((p) =>
+      g.Sketch.rectangle(p, 2, 0.6)
+        .place_on(p, across(path, [x, y, 0]))
+        .sweep(p, path, true),
+    );
   },
   spline_blade: () => {
     const path = g.Path.spline([8, 0, 1.5, 14, -5, 1.5, 20, -14, 1.5]);
-    return g.Sketch.rectangle(6, 1)
-      .placed_on(across(path, [0, 0, 1]))
-      .sweep(path);
+    return built((p) =>
+      g.Sketch.rectangle(p, 6, 1)
+        .place_on(p, across(path, [0, 0, 1]))
+        .sweep(p, path),
+    );
   },
   spline_arm: () => {
     const path = g.Path.spline([4, 0, 50, 4.6, 0, 44, 6, 0, 30, 5.5, 0, 20], [0, 0, -1, 0, 0, -1]);
-    return g.Sketch.rectangle(0.6, 2.4)
-      .placed_on(across(path, [1, 0, 0]))
-      .sweep(path);
+    return built((p) =>
+      g.Sketch.rectangle(p, 0.6, 2.4)
+        .place_on(p, across(path, [1, 0, 0]))
+        .sweep(p, path),
+    );
   },
-  extruded_arc_with_hole: () => arcWithHole([0, 0], [10, 0], [13, 5], [10, 10], [7, 3], 1.5).extrude(2),
+  extruded_arc_with_hole: () =>
+    built((p) => arcWithHole(p, [0, 0], [10, 0], [13, 5], [10, 10], [7, 3], 1.5).extrude(p, 2)),
   extruded_full_arc_both_ways: () =>
-    g.Sketch.from_curves(list(g.SketchCurveList, [g.SketchCurve.arc([1, 2], [4, 2], 360)])).extrude_both_ways(5),
-  extruded_downwards: () => g.Sketch.circle(2).placed_on(g.Plane.XY.offset(2)).extrude(-4),
+    built((p) =>
+      g.Sketch.from_curves(p, list(g.SketchCurveList, [g.SketchCurve.arc([1, 2], [4, 2], 360)])).extrude_both_ways(
+        p,
+        5,
+      ),
+    ),
+  extruded_downwards: () => built((p) => g.Sketch.circle(p, 2).place_on(p, g.Plane.XY.offset(2)).extrude(p, -4)),
   tilted_arc_with_hole_cut_from_box: () => {
     const plane = new g.Plane([3, -2, 5], [1, 1, 0], [-1, 1, 2]);
-    const cutter = arcWithHole([-3, -3], [3, -3], [5, 0], [3, 3], [1, 0], 0.8)
-      .placed_on(plane)
-      .extrude_both_ways(2.5);
+    const cutter = built((p) =>
+      arcWithHole(p, [-3, -3], [3, -3], [5, 0], [3, 3], [1, 0], 0.8)
+        .place_on(p, plane)
+        .extrude_both_ways(p, 2.5),
+    );
     const cutPart = cuboid(14, 14, 14);
     cutPart.cut(cutter);
     return cutPart;
   },
   joined_and_intersected_extrusions: () => {
-    const slab = g.Sketch.rectangle(10, 6).extrude(4);
-    const post = g.Sketch.circle(2).translated(2, 0).placed_on(g.Plane.XY.offset(-1)).extrude(8);
+    const slab = built((p) => g.Sketch.rectangle(p, 10, 6).extrude(p, 4));
+    const post = built((p) =>
+      g.Sketch.circle(p, 2).translate(p, 2, 0).place_on(p, g.Plane.XY.offset(-1)).extrude(p, 8),
+    );
     slab.fuse(post);
     slab.intersect(g.Part.sphere(7, at(0, 0, 1)));
     return slab;
@@ -547,7 +613,7 @@ if (result !== undefined || unpainted.part_key() === oldKey || !unpainted.faces(
 }
 
 // An error carries its kind, operation and entities.
-const slot = g.Sketch.slot(8, 2).extrude(1);
+const slot = built((p) => g.Sketch.slot(p, 8, 2).extrude(p, 1));
 const ends = slot.edges().filter_by(slot, g.Filter.curve(g.CurveKind.Circle));
 try {
   slot.fillet(ends, 0.5);
@@ -616,12 +682,12 @@ if (!drilled.features().holes().get(0)) {
     }
   }
   const closed = g.Part.sew(list(g.PartList, apart), 1e-3);
-  const body = closed.sheets()[0].into_solid(closed, 1e-3);
-  if (closed.bodies()[0].id() !== body.id() || closed.num_sheets() !== 0) {
+  const body = closed.sheets().get(0).into_solid(closed, 1e-3);
+  if (closed.bodies().get(0).id() !== body.id() || closed.num_sheets() !== 0) {
     failures.push("a closed sheet did not become a solid");
   }
   const openPart = g.Part.sew(list(g.PartList, apart.slice(0, 5)), 1e-3);
-  const [openSheet] = openPart.sheets();
+  const [openSheet] = openPart.sheets().to_array();
   try {
     openSheet.into_solid(openPart, 1e-3);
     failures.push("an open sheet was made a solid");
@@ -637,7 +703,7 @@ if (!drilled.features().holes().get(0)) {
 
 // A count that is negative or not whole is refused, not wrapped round to a large one.
 for (const [what, make] of [
-  ["regular_polygon", () => g.Sketch.regular_polygon(5, -1)],
+  ["regular_polygon", () => g.Sketch.regular_polygon(g.Part.empty(), 5, -1)],
   ["grid", () => g.Location.grid(1, 1, 2.5, 2)],
   ["polar", () => g.Location.polar(1, -3, 0, 360, false)],
 ]) {

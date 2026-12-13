@@ -122,8 +122,9 @@ centre_half = island_half + 2 * island_corner_r  # past the island's corner roun
 
 
 def outline(corners):
-    """A closed outline through `corners`, with sharp corners. Each corner is ("v", point, radius),
-    whose radius `round_corners` rounds, or ("a", centre, start, end), an arc about `centre`."""
+    """A function that draws the closed outline through `corners`, with sharp corners, in the part it
+    is passed. Each corner is ("v", point, radius), whose radius `round_corners` rounds, or
+    ("a", centre, start, end), an arc about `centre`."""
     points = [p for c in corners for p in ([c[1]] if c[0] == "v" else [c[2], c[3]])]
     arcs = {c[2]: c for c in corners if c[0] == "a"}
     curves = []
@@ -132,7 +133,7 @@ def outline(corners):
             curves.append(SketchCurve.arc_through(a, arc_middle(arcs[a][1], a, b), b))
         else:
             curves.append(SketchCurve.line(a, b))
-    return Sketch.from_curves(curves)
+    return lambda part: Sketch.from_curves(part, curves)
 
 
 def round_corners(part, corners):
@@ -151,9 +152,9 @@ def arc_middle(centre, a, b):
     return (centre[0] + r * math.cos(t), centre[1] + r * math.sin(t))
 
 
-def cut_prism(part, sketch, entry_z, depth):
-    """Cuts `sketch` (on XY) from `entry_z` to `depth` below it."""
-    part.cut(prism(sketch, entry_z - depth, entry_z))
+def cut_prism(part, outline, entry_z, depth):
+    """Cuts the sketch `outline` draws (on XY) from `entry_z` to `depth` below it."""
+    part.cut(prism(outline, entry_z - depth, entry_z))
 
 
 def drill_tool(at, diameter, depth, point_angle, csk_diameter, csk_angle):
@@ -163,7 +164,8 @@ def drill_tool(at, diameter, depth, point_angle, csk_diameter, csk_angle):
     tip = r / math.tan(math.radians(point_angle / 2))
     k = math.tan(math.radians(csk_angle / 2))
     profile = [(0.0, 0.0), (rc, 0.0), (r, -(rc - r) / k), (r, -depth), (0.0, -depth - tip)]
-    tool = Sketch.polygon(profile).revolve_about(Axis((0, 0, 0), (0, 0, 1)), (1, 0, 0))
+    tool = Part.empty()
+    Sketch.polygon(tool, profile).revolve_about(tool, Axis((0, 0, 0), (0, 0, 1)), (1, 0, 0))
     tool.move_by(at)
     return tool
 
@@ -173,7 +175,8 @@ def offset_point_hole(part, x, y, top_z, diameter, apex_depth, point_angle, apex
     apex is `apex_depth` below `top_z` and (`apex_dx`, `apex_dy`) off the hole's axis."""
     h = apex_depth
     reach = h * math.tan(math.radians(point_angle / 2))  # the cone's radius at `top_z`
-    cone = Sketch.polygon([(0.0, 0.0), (reach, h), (0.0, h)]).revolve_about(Axis((0, 0, 0), (0, 0, 1)), (1, 0, 0))
+    cone = Part.empty()
+    Sketch.polygon(cone, [(0.0, 0.0), (reach, h), (0.0, h)]).revolve_about(cone, Axis((0, 0, 0), (0, 0, 1)), (1, 0, 0))
     cone.move_by(Location.translation(x + apex_dx, y + apex_dy, top_z - h))
     tool = Part.cylinder(diameter / 2, h, at=Location.translation(x, y, top_z - h / 2))
     tool.intersect(cone)
@@ -255,9 +258,11 @@ def build():
 
     # --- Centre: island top lowered round a square pad ----------------------------------------------
     centre_y = (pocket_y_front + pocket_y_back) / 2
-    centre = Sketch.rectangle(2 * centre_half, pocket_y_back - pocket_y_front).translated(
-        0, centre_y
-    ) - Sketch.rounded_rectangle(pad_width, pad_length, pad_corner_r).translated(0, pad_y)
+
+    def centre(p):
+        area = Sketch.rectangle(p, 2 * centre_half, pocket_y_back - pocket_y_front).translate(p, 0, centre_y)
+        return area.cut(p, Sketch.rounded_rectangle(p, pad_width, pad_length, pad_corner_r).translate(p, 0, pad_y))
+
     cut_prism(part, centre, floor_z, centre_depth)
 
     # Island holes: a straight wall ending in a 135° cone whose apex sits off the hole's axis, away from the pad.

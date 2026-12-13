@@ -336,3 +336,100 @@ fn a_change_moving_a_sheet_replays_its_successor() -> Result {
     );
     Ok(())
 }
+
+#[test]
+fn a_later_step_of_one_change_that_alters_a_placed_product_needs_the_full_model() -> Result {
+    // A beam placed body by body moves, keeping its product, then gains a second body.
+    let mut beam = api::Part::cuboid(10., 1., 1., None)?;
+    let first = beam.snapshot();
+    beam.move_by(&api::Location::translation(0., 0., 2.)?)?;
+    let moved = beam.snapshot();
+    beam.fuse(&api::Part::cuboid(
+        1.,
+        1.,
+        1.,
+        Some(&api::Location::translation(0., 9., 0.)?),
+    )?)?;
+    let change = |before: &api::Part,
+                  after: &api::Part|
+     -> std::result::Result<Change, Box<dyn std::error::Error>> {
+        let File::Change { change } =
+            File::from_bytes(&api::transfer_change(before, after, 0.1, 15.)?)?
+        else {
+            panic!("a change")
+        };
+        Ok(*change)
+    };
+    let (mut both, grown) = (change(&first, &moved)?, change(&moved, &beam)?);
+    both.parts.extend(grown.parts);
+    let mut model = Model::from_assembly(
+        &placed(Arc::new(first.part().snapshot()?))?,
+        &Options::default(),
+    )?;
+    assert_eq!(
+        model.apply(&both).map_err(|e| e.to_string()),
+        Err(golf_transfer::Error::Change(golf_transfer::ChangeError::RefreshRequired).to_string())
+    );
+    Ok(())
+}
+
+#[test]
+fn a_placement_of_an_assembly_that_chooses_bodies_is_refused() {
+    let part = api::Part::cuboid(1., 1., 1., None).expect("a cube");
+    let [body]: [_; 1] = part.bodies().try_into().expect("one body");
+    let layout = golf_transfer::AssemblyLayout {
+        assemblies: vec![golf_transfer::AssemblyDefinition {
+            name: "inner".to_owned(),
+            children: Vec::new(),
+        }],
+        roots: vec![golf_transfer::PlacementRecord {
+            target: golf_transfer::Definition::Assembly(0),
+            name: None,
+            colour: None,
+            location: Default::default(),
+            bodies: Some(vec![body.chosen()]),
+        }],
+    };
+    assert_eq!(
+        layout.validate(1).map_err(|e| e.to_string()),
+        Err(
+            golf_transfer::Error::Tree(golf_transfer::TreeError::ChosenBodiesOfAssembly)
+                .to_string()
+        )
+    );
+}
+
+#[test]
+fn a_use_of_a_part_the_file_lacks_is_refused_without_a_layout() -> Result {
+    let model =
+        |part: &api::Part, bodies| -> std::result::Result<Model, Box<dyn std::error::Error>> {
+            let model = api::AssemblyModel {
+                parts: vec![Arc::new(part.snapshot())],
+                layout: golf_transfer::AssemblyLayout {
+                    assemblies: Vec::new(),
+                    roots: vec![golf_transfer::PlacementRecord {
+                        target: golf_transfer::Definition::Part(0),
+                        name: None,
+                        colour: None,
+                        location: Default::default(),
+                        bodies,
+                    }],
+                },
+            };
+            let File::Model { model } = File::from_bytes(&model.export_transfer(0.1, 15., false)?)?
+            else {
+                panic!("a model")
+            };
+            Ok(*model)
+        };
+    let other = model(&api::Part::cuboid(2., 2., 2., None)?, None)?;
+    let mut dangling = model(&api::Part::cuboid(1., 1., 1., None)?, Some(Vec::new()))?;
+    dangling.layout = None;
+    let uses = dangling.script_uses.as_mut().expect("script uses");
+    uses[0].part = other.parts[0].ownership.part;
+    let bytes = unchecked_bytes(&File::Model {
+        model: Box::new(dangling),
+    })?;
+    assert!(File::from_bytes(&bytes).is_err());
+    Ok(())
+}

@@ -89,6 +89,7 @@ mod write;
 pub use codec::VERSION;
 pub use definitions::AssemblyDefinition;
 pub use definitions::AssemblyLayout;
+pub use definitions::ChosenBody;
 pub use definitions::Definition;
 pub use definitions::PlacementRecord;
 pub use error::ChangeError;

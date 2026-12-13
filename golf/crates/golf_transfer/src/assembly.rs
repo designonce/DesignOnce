@@ -181,10 +181,28 @@ fn leaf_key(key: LeafId) -> Result<kernel::LeafKey, Error> {
     }
 }
 
-fn indexed<T>(rows: impl IntoIterator<Item = (Id, T)>) -> Result<HashMap<Id, T>, Error> {
+/// A key a table of an assembly file indexes its rows by.
+trait RowKey: Copy + Eq + std::hash::Hash {
+    /// Whether the kernel could have given out the key.
+    fn valid(self) -> bool;
+}
+
+impl RowKey for Id {
+    fn valid(self) -> bool {
+        self.index != u32::MAX && !self.version.is_multiple_of(2)
+    }
+}
+
+impl RowKey for crate::PartRevision {
+    fn valid(self) -> bool {
+        self.0.part() != 0 && self.0.version() != 0
+    }
+}
+
+fn indexed<K: RowKey, T>(rows: impl IntoIterator<Item = (K, T)>) -> Result<HashMap<K, T>, Error> {
     let mut out = HashMap::new();
     for (key, value) in rows {
-        if key.index == u32::MAX || key.version % 2 == 0 || out.insert(key, value).is_some() {
+        if !key.valid() || out.insert(key, value).is_some() {
             return Err(Error::Tree(TreeError::AssemblyId));
         }
     }
@@ -282,8 +300,8 @@ impl Assembly {
     fn advance_step(
         &mut self,
         change: &crate::PartChange,
-        source: Id,
-        target: Id,
+        source: crate::PartRevision,
+        target: crate::PartRevision,
         rules: &[(crate::OwnerId, Vec<crate::OwnerId>)],
     ) -> Result<Vec<(LeafId, Vec<LeafId>)>, Error> {
         let successors: HashMap<_, _> = rules.iter().map(|(old, next)| (*old, next)).collect();
@@ -399,10 +417,7 @@ impl Assembly {
         for part in parts {
             let owner = &part.ownership;
             let keys = owner.owners().map(|(id, _)| id).collect::<HashSet<_>>();
-            if owner.part.index == u32::MAX
-                || owner.part.version.is_multiple_of(2)
-                || bodies.insert(owner.part, keys).is_some()
-            {
+            if !owner.part.valid() || bodies.insert(owner.part, keys).is_some() {
                 return Err(Error::Tree(TreeError::AssemblyId));
             }
         }
@@ -949,11 +964,16 @@ impl Assembly {
         &mut self,
         uses: &mut [crate::ScriptUse],
         change: &crate::PartChange,
+        before: &crate::Ownership,
         target: &Part,
-        source: Id,
     ) -> Result<(), Error> {
         let versions = &change.versions;
+        let source = before.part;
         let own = &target.ownership;
+        let terminal = versions
+            .terminal(before, own)?
+            .into_iter()
+            .collect::<HashMap<_, _>>();
         let mut members = HashMap::<Id, std::collections::BTreeMap<u32, Vec<Child>>>::new();
         for (scope, member) in uses.iter_mut().enumerate() {
             let scope = u32::try_from(scope)?;
@@ -966,28 +986,49 @@ impl Assembly {
                     .map(|l| (l.id, l.clone()))
                     .collect();
                 self.leaves.retain(|l| !previous.contains_key(&l.id));
+                let placed = match &mut member.owners {
+                    Some(chosen) => {
+                        // A chosen owner leads only to owners of its own kind, as tracking does.
+                        let kind = |id: &crate::OwnerId| match id {
+                            crate::OwnerId::Body(_) => None,
+                            crate::OwnerId::Other(kind, _) => Some(*kind),
+                        };
+                        let next = chosen
+                            .iter()
+                            .flat_map(|id| {
+                                terminal
+                                    .get(id)
+                                    .into_iter()
+                                    .flatten()
+                                    .copied()
+                                    .filter(|next| kind(next) == kind(id))
+                            })
+                            .collect::<Vec<_>>();
+                        let placed = own.chosen(&next);
+                        *chosen = placed.iter().map(|&(id, _)| id).collect();
+                        placed
+                    }
+                    None => own.product_owners(),
+                };
                 let mut ids = Vec::new();
-                for (owner, first_key) in own.owners() {
+                for (owner, first_key) in placed {
                     let id = LeafId::Script(scope, first_key);
+                    let name = member.name.clone().unwrap_or_else(|| {
+                        target
+                            .name
+                            .clone()
+                            .filter(|n| !n.is_empty())
+                            .unwrap_or_else(|| member.fallback_name.clone())
+                    });
                     let mut leaf = previous.remove(&id).unwrap_or_else(|| Leaf {
                         id,
                         part: versions.target,
                         owner,
-                        name: target
-                            .name
-                            .clone()
-                            .filter(|n| !n.is_empty())
-                            .unwrap_or_else(|| member.fallback_name.clone()),
+                        name: String::new(),
                         placement: member.location.clone(),
                         colour: None,
                     });
-                    leaf.name = target
-                        .name
-                        .clone()
-                        .unwrap_or_else(|| member.fallback_name.clone());
-                    if let Some(name) = &member.name {
-                        leaf.name.clone_from(name);
-                    }
+                    leaf.name = name;
                     leaf.colour = member.colour;
                     ids.push(Child::Leaf(id));
                     self.leaves.push(leaf);

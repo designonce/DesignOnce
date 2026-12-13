@@ -126,7 +126,9 @@ test('editing a free edge and a point updates the draw, picks and bounds beside 
       point: () => [(x ?? 0) + 5, 0, 0],
     };
     return Object.assign(Object.create(solid), {
-      part_key: () => `1v${version}`,
+      part_key: () =>
+        `${'0'.repeat(47)}1.${'0'.repeat(15)}1.${version.toString(16).padStart(16, '0')}`,
+      part_stream: () => `${'0'.repeat(47)}1.${'0'.repeat(15)}1`,
       edges: () => list([...solid.edges().to_array(), ...(x === undefined ? [] : [edge])]),
       vertices: () => list([...solid.vertices().to_array(), ...(x === undefined ? [] : [point])]),
     });
@@ -174,6 +176,36 @@ test('editing a free edge and a point updates the draw, picks and bounds beside 
     }
     previous = next;
   }
+});
+
+test('the live stage draws only the product of a part, and nothing of an empty product', async () => {
+  const solids = new golf.PartList();
+  solids.push(golf.Part.cuboid(2, 2, 2));
+  solids.push(golf.Part.cuboid(2, 2, 2, golf.Location.translation(20, 0, 0)));
+  const part = golf.Part.union(solids);
+  const [first] = part.bodies().to_array();
+  const chosen = new golf.BodyList();
+  chosen.push(first);
+  part.set_product(chosen, new golf.SheetList(), new golf.WireframeList());
+  const host = new KernelHost(golf, 'page');
+  const events: KernelEvent[] = [];
+  host.emit = (e) => events.push(e);
+  const show = (id: number) =>
+    host.handle({ v: 1, kind: 'show', id, payload: { model: 'm', name: 'p', part } });
+  await show(1);
+  part.set_product(new golf.BodyList(), new golf.SheetList(), new golf.WireframeList());
+  await show(2);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const drawn = events
+    .filter((e) => e.kind === 'changes')
+    .map((e) => e.payload as BodyChanges)
+    .map((c) => [c.whole, c.faces.length, c.edges.length, c.points.length]);
+  // The tool cube is not drawn; then nothing is.
+  assert.deepEqual(drawn, [
+    [true, 6, 12, 0],
+    [true, 0, 0, 0],
+  ]);
+  host.close();
 });
 
 test('moving one of two bodies updates both live occurrences without a mesh payload', async () => {
@@ -247,7 +279,10 @@ test('moving one of two bodies updates both live occurrences without a mesh payl
     }).map((h) => h.instance);
   place();
   assert.ok(hit(0, 0).includes(before[0].path));
-  part.bodies()[0].move_by(part, golf.Location.translation(7, 0, 0));
+  part
+    .bodies()
+    .to_array()[0]
+    .move_by(part, golf.Location.translation(7, 0, 0));
   events.length = 0;
   const again = await show(2);
   assert.deepEqual(

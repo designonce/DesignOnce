@@ -163,12 +163,12 @@ pub fn apply_exclusive_or(
                 targets
                     .iter()
                     .chain(&tools)
-                    .try_for_each(|source| batch.add_source(new, source.clone()))?;
+                    .try_for_each(|source| batch.add_continuation(new, source.clone()))?;
                 bodies.push((body, targets, tools));
             } else if let Some(inputs) = originals.get(&entity) {
                 inputs
                     .iter()
-                    .try_for_each(|input| batch.add_source(new, input.clone()))?;
+                    .try_for_each(|input| batch.add_continuation(new, input.clone()))?;
             }
         }
         let installed = batch.materialize()?;

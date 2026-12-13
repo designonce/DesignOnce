@@ -118,10 +118,8 @@ export class ModelTree {
 
   nameOf(part: GolfPart): string {
     const key = part.part_key();
-    const slot = key.split('v')[0];
-    const candidates = this.allDefinitions().filter(
-      (d) => d.part.part_key().split('v')[0] === slot,
-    );
+    const stream = part.part_stream();
+    const candidates = this.allDefinitions().filter((d) => d.part.part_stream() === stream);
     if (candidates.length === 1) return candidates[0].name;
     if (!candidates.length) {
       const origin = this.origins.get(part);
@@ -189,7 +187,7 @@ export class ModelTree {
     let bodies: LocalBody[] | undefined;
     let locations: number[][] | undefined;
     try {
-      const sameStream = old?.part.part_key().split('v')[0] === saved.part_key().split('v')[0];
+      const sameStream = old?.part.part_stream() === saved.part_stream();
       bodies = keepPrevious ? localBodies(saved, sameStream ? old?.bodies : undefined) : undefined;
       locations = options.at?.map(locationMatrix);
       if (options.at?.length && bodies?.length) {

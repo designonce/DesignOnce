@@ -119,14 +119,29 @@ pub fn extrude(
     plane: &Isometry<3>,
     distance: f64,
 ) -> Result<(Part, OperationRecord), OpError> {
-    let (operation, _) = build_extrude(
+    extrude_ends(region, plane, distance).map(|(part, record, _)| (part, record))
+}
+
+/// [`extrude`], with its end faces: those on `plane`, where it starts, then those `distance` along
+/// its normal, where it ends.
+///
+/// # Errors
+///
+/// As [`extrude`].
+pub fn extrude_ends(
+    region: &Region,
+    plane: &Isometry<3>,
+    distance: f64,
+) -> Result<(Part, OperationRecord, EndFaces), OpError> {
+    let (operation, ends) = build_extrude(
         region.into(),
         golf_spaces::Rigid::new(*plane)?,
         distance,
         true,
         Caps::On,
     )?;
-    checked(operation, Empty::Refused)
+    let (part, record) = checked(operation, Empty::Refused)?;
+    Ok((part, record, ends))
 }
 
 /// The sides of [`extrude`] without its caps: a part of sheets, one for the sides of each of a

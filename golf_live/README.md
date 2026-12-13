@@ -66,9 +66,12 @@ for the target schema, retention, migration, model edits and contextual overlays
 supplies the same guide with `golf docs saved-models`.
 
 A manifest identifies the private model pickle by SHA-256. The pickle holds geometry, Python data
-and caches for mesh or query results. A failed rebuild keeps the last successful publication. Only
-open Python model data from trusted sources. Use the matching Golf runtime and source modules. The
-pytest `model` fixture loads the saved model and gives each test an independent value.
+and caches for mesh or query results. The worker pickles the returned value once, so each custom
+`__reduce__` runs once and the model shows the parts the value pickled with. A part that only
+handles or placements reach is kept without being shown. A failed rebuild keeps the last successful
+publication. Only open Python model data from trusted sources. Use the matching Golf runtime and
+source modules. The pytest `model` fixture loads the saved model and gives each test an independent
+value.
 
 Use `golf analyse <module>:<function> --model build/<name>` for a one-off against a saved
 publication. This form does not rebuild inputs. An explicit build entry or parameter override needs

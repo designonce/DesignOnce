@@ -51,9 +51,13 @@ def loaded_build_id(package, load):
 
 
 def load_modules():
-    """Imports golf_py and the worker's modules; gives golf_py's file."""
+    """Imports golf_py and the worker's modules; gives golf_py's file. Sets the build golf_py
+    makes parts in from GOLF_PART_BUILD before anything can make a part."""
     import golf_py
 
+    from golf_live_worker.part_build import install_part_build
+
+    install_part_build()
     from golf_live_worker import artifact  # noqa: F401 - import before checking the build ID again
 
     return golf_py.__file__

@@ -60,9 +60,21 @@ def sheet_values(part, sheets):
     ]
 
 
+def built(make):
+    """A new part holding what `make` adds to it."""
+    part = g.Part.empty()
+    make(part)
+    return part
+
+
+def square_face():
+    """A 2 by 2 square sheet about the origin, with the sketch it was made from."""
+    return built(lambda p: g.Sketch.rectangle(p, 2, 2).face(p))
+
+
 def sheet_boolean(name):
-    part = g.Sketch.rectangle(2, 2).face()
-    getattr(part, name)(g.Sketch.rectangle(2, 2).translated(1, 1).face())
+    part = square_face()
+    getattr(part, name)(built(lambda p: g.Sketch.rectangle(p, 2, 2).translate(p, 1, 1).face(p)))
     return [part.num_sheets(), part.area(), part.faces().ids(), len(part.edges())]
 
 
@@ -281,19 +293,27 @@ PARTS = {
     "chamfer": lambda: box.chamfer(box.edges().highest(box, z), 1),
     "cut_all": lambda: box.cut_all([g.Part.cylinder(3, 40), g.Part.cylinder(2, 40, at=at(3, 5, 0))]),
     "fuse_placed": lambda: box.fuse_all(g.Part.cylinder(1, 34).placed_at(g.Location.polar(3, 4))),
-    "revolve": lambda: g.Sketch.rectangle(2, 4).translated(6, 0).placed_on(g.Plane.XZ).revolve(z),
-    "revolve_about": lambda: (
-        g.Sketch.rectangle(2, 4).translated(4, 2).revolve_about(g.Axis((10, 1, 2), (1, 0, 0)), (0, 1, 0))
+    "revolve": lambda: built(
+        lambda p: g.Sketch.rectangle(p, 2, 4).translate(p, 6, 0).place_on(p, g.Plane.XZ).revolve(p, z)
     ),
-    "loft": lambda: g.Part.loft([g.Sketch.circle(4), g.Sketch.rectangle(6, 6).moved(at(0, 0, 10))]),
-    "loft_ruled": lambda: g.Part.loft(
-        [
-            g.Sketch.rectangle(2, 2),
-            g.Sketch.rectangle(4, 4).moved(at(0, 0, 1)),
-            g.Sketch.rectangle(2, 2).moved(at(0, 0, 2)),
-        ],
-        True,
-        True,
+    "revolve_about": lambda: built(
+        lambda p: (
+            g.Sketch.rectangle(p, 2, 4).translate(p, 4, 2).revolve_about(p, g.Axis((10, 1, 2), (1, 0, 0)), (0, 1, 0))
+        )
+    ),
+    "loft": lambda: built(
+        lambda p: p.loft([g.Sketch.circle(p, 4), g.Sketch.rectangle(p, 6, 6).move_by(p, at(0, 0, 10))])
+    ),
+    "loft_ruled": lambda: built(
+        lambda p: p.loft(
+            [
+                g.Sketch.rectangle(p, 2, 2),
+                g.Sketch.rectangle(p, 4, 4).move_by(p, at(0, 0, 1)),
+                g.Sketch.rectangle(p, 2, 2).move_by(p, at(0, 0, 2)),
+            ],
+            True,
+            True,
+        )
     ),
     "skin": lambda: g.Part.skin(
         [
@@ -319,32 +339,39 @@ PARTS = {
     "offset_sharp": lambda: box.offset_sharp(1),
     "imprint": lambda: (box.imprint(g.Part.cuboid(10, 20, 30, at=at(5, 5, 5))), box)[1],
     "split_face": lambda: (
-        box.split_face(box.faces().highest(box, z)[0], g.Sketch.rectangle(4, 40).moved(at(0, 0, 15))),
+        box.split_face(box.faces().highest(box, z)[0], g.Sketch.rectangle(box, 4, 40).move_by(box, at(0, 0, 15))),
         box,
     )[1],
-    "project": lambda: box.project(g.Sketch.rectangle(4, 40).moved(at(0, 0, 40))),
+    "project": lambda: box.project(g.Sketch.rectangle(box, 4, 40).move_by(box, at(0, 0, 40))),
     "holes": lambda: box.hole(g.Location.grid(4, 8, 2, 2), 1, None),
     "counter_bore": lambda: box.counter_bore_hole([at(0, 0, 15)], 1, 2, 1, 10),
     "mirrored": mirrored_box,
-    "spring": lambda: (
-        g.Sketch.circle(0.4)
-        .placed_on(g.Plane(g.Path.helix(2, 6, 3).start(), (0, 0, 1), (0, 1, 0)))
-        .sweep(g.Path.helix(2, 6, 3))
+    "spring": lambda: built(
+        lambda p: (
+            g.Sketch.circle(p, 0.4)
+            .place_on(p, g.Plane(g.Path.helix(2, 6, 3).start(), (0, 0, 1), (0, 1, 0)))
+            .sweep(p, g.Path.helix(2, 6, 3))
+        )
     ),
-    "spline": lambda: (
-        g.Sketch.rectangle(0.6, 2.4)
-        .placed_on(g.Plane((4, 0, 50), (1, 0, 0), (0, 0, -1)))
-        .sweep(g.Path.spline([(4, 0, 50), (4.6, 0, 44), (6, 0, 30), (5.5, 0, 20)], [(0, 0, -1), (0, 0, -1)]))
+    "spline": lambda: built(
+        lambda p: (
+            g.Sketch.rectangle(p, 0.6, 2.4)
+            .place_on(p, g.Plane((4, 0, 50), (1, 0, 0), (0, 0, -1)))
+            .sweep(p, g.Path.spline([(4, 0, 50), (4.6, 0, 44), (6, 0, 30), (5.5, 0, 20)], [(0, 0, -1), (0, 0, -1)]))
+        )
     ),
-    "builder": lambda: (
-        g.Sketch.circle(0.5)
-        .placed_on(g.Plane((0, 0, 0), (0, 1, 0), (1, 0, 0)))
-        .sweep(
-            g.Path.spline_from(
-                g.PathSplineBuilder()
-                .points([(0, 0, 0), (5, 1, 0), (10, -1, 2), (15, 0, 3)])
-                .start(g.EndCondition.derivative((5, 0, 0)))
-                .end(g.EndCondition.ESTIMATED)
+    "builder": lambda: built(
+        lambda p: (
+            g.Sketch.circle(p, 0.5)
+            .place_on(p, g.Plane((0, 0, 0), (0, 1, 0), (1, 0, 0)))
+            .sweep(
+                p,
+                g.Path.spline_from(
+                    g.PathSplineBuilder()
+                    .points([(0, 0, 0), (5, 1, 0), (10, -1, 2), (15, 0, 3)])
+                    .start(g.EndCondition.derivative((5, 0, 0)))
+                    .end(g.EndCondition.ESTIMATED)
+                ),
             )
         )
     ),
@@ -352,34 +379,40 @@ PARTS = {
     "split": lambda: box.split(g.Plane.XY, g.Keep.Above),
     "split_by": lambda: box.split_by(sheet_at(0), g.Keep.Above),
     "scaled": lambda: box.scaled(2),
-    "sketch corners": lambda: (
-        g.Sketch.circle(10)
-        .cut(g.Sketch.circle(6))
-        .split((0, 0), (1, 0), g.Keep.Above)
-        .fillet_corners(1)
-        .offset(0.5)
-        .extrude(2)
+    "sketch corners": lambda: built(
+        lambda p: (
+            g.Sketch.circle(p, 10)
+            .cut(p, g.Sketch.circle(p, 6))
+            .split(p, (0, 0), (1, 0), g.Keep.Above)
+            .fillet_corners(p, 1)
+            .offset(p, 0.5)
+            .extrude(p, 2)
+        )
     ),
-    "sketch extended offset": lambda: g.Sketch.regular_polygon(5, 5).offset_with(1, g.Corners.Extend).extrude(1),
-    "sketch outline": lambda: g.Sketch.rectangle(10, 6).outline(1, g.OutlineSide.Both, g.Corners.Extend).extrude(1),
+    "sketch extended offset": lambda: built(
+        lambda p: g.Sketch.regular_polygon(p, 5, 5).offset_with(p, 1, g.Corners.Extend).extrude(p, 1)
+    ),
+    "sketch outline": lambda: built(
+        lambda p: g.Sketch.rectangle(p, 10, 6).outline(p, 1, g.OutlineSide.Both, g.Corners.Extend).extrude(p, 1)
+    ),
 }
 ERRORS = {
     "negative box": lambda: g.Part.cuboid(-1, 1, 1),
-    "large sketch fillet": lambda: g.Sketch.rectangle(2, 2).fillet_corners(1.5),
+    "large sketch fillet": lambda: built(lambda p: g.Sketch.rectangle(p, 2, 2).fillet_corners(p, 1.5)),
     "missing id": lambda: box.face("Face(999v1)"),
     "bad id": lambda: box.face("a face"),
-    "two sides": lambda: g.Sketch.regular_polygon(1, 2),
+    "two sides": lambda: g.Sketch.regular_polygon(g.Part.empty(), 1, 2),
     "outer face removed": lambda: box.remove_faces(box.faces().highest(box, z)),
     "three tangents": lambda: g.Path.spline([(0, 0, 0), (1, 1, 0)], [(1, 0, 0), (1, 0, 0), (1, 0, 0)]),
     "curved fillet": lambda: (lambda part: part.fillet(part.edges().of_kind(part, g.CurveKind.Circle), 0.5))(
-        g.Sketch.slot(8, 2).extrude(1)
+        built(lambda p: g.Sketch.slot(p, 8, 2).extrude(p, 1))
     ),
     "short point": lambda: g.Axis((0, 0), (1, 0, 0)),
     "short colour": lambda: box.fork().set_colour((1, 0)),
     "huge colour": lambda: box.fork().set_colour((1e100, 0, 0)),
     "negative colour": lambda: box.fork().set_colour((-0.1, 0, 0)),
     "opacity above one": lambda: box.fork().set_colour((1, 0, 0, 1.5)),
-    "short sketch point": lambda: g.Sketch.polygon([(0, 0), (1, 0), (1,)]),
+    "short sketch point": lambda: g.Sketch.polygon(g.Part.empty(), [(0, 0), (1, 0), (1,)]),
     "sheet from no faces": lambda: g.Sheet.from_faces(box, []),
     "sheet of another part": lambda: box.fork().bodies()[0].into_sheet(box),
     "open faces sewn into a solid": lambda: g.Part.sew_solid(faces_apart(5), 1e-3),
@@ -397,26 +430,26 @@ ERRORS = {
     "given tolerance of zero": lambda: g.Tolerance.given(0),
     "mark outside its face": lambda: (
         lambda part: part.add_mark(
-            part.faces().highest(part, z)[0], g.Chain.polyline([(20, 0), (30, 0)]).moved(at(0, 0, 15))
+            part.faces().highest(part, z)[0], g.Chain.polyline(part, [(20, 0), (30, 0)]).move_by(part, at(0, 0, 15))
         )
     )(box.fork()),
     "sewing limited to another part's vertex": lambda: g.Part.sew_limited(faces_apart(2), 1e-3, box.vertices(), []),
     "thickened solid": lambda: box.fork().thicken(1),
     "thickened closed sheet": lambda: g.Part.sew(faces_apart(6), 1e-3).thicken(1),
-    "pieces of a sheet": lambda: box.pieces(g.Sketch.rectangle(2, 2).face()),
+    "pieces of a sheet": lambda: box.pieces(square_face()),
     "entities swept along no direction": lambda: box.extrude_entities(
         box.faces().highest(box, z), [], [], (0, 0, 0), 5
     ),
-    "sheets not in one plane": lambda: (
-        g.Sketch.rectangle(2, 2).face().fuse_sheets(g.Sketch.rectangle(2, 2).face().placed_at([at(0, 0, 1)])[0])
-    ),
-    "sheet inside a solid": lambda: box.fork().split_by(g.Sketch.rectangle(2, 2).face(), g.Keep.Both),
+    "sheets not in one plane": lambda: square_face().fuse_sheets(square_face().placed_at([at(0, 0, 1)])[0]),
+    "sheet inside a solid": lambda: box.fork().split_by(square_face(), g.Keep.Both),
     "tool that cuts no solid": lambda: box.fork().split_by(sheet_at(100), g.Keep.Above),
 }
 DEFAULTS = {
     "plane": lambda: nums(g.Plane().z_dir()) + nums(g.Plane().x_dir()),
     "polar": lambda: [nums(loc.position()) for loc in g.Location.polar(5, 3)],
-    "revolve": lambda: g.Sketch.rectangle(1, 1).translated(3, 0).placed_on(g.Plane.XZ).revolve(z).volume(),
+    "revolve": lambda: built(
+        lambda p: g.Sketch.rectangle(p, 1, 1).translate(p, 3, 0).place_on(p, g.Plane.XZ).revolve(p, z)
+    ).volume(),
     "helix": lambda: nums(g.Path.helix(2, 6, 3).end()),
     "colour": lambda: nums(colour((1, 0.5, 0))[:3]),
     "colour again": lambda: nums(colour(colour((1, 0.5, 0)))[:3]),
@@ -440,7 +473,7 @@ def reset_parts():
 
 def sheet_at(z):
     """A 40 by 40 square sheet in the plane at height `z`."""
-    return g.Sketch.rectangle(40, 40).face().placed_at([at(0, 0, z)])[0]
+    return built(lambda p: g.Sketch.rectangle(p, 40, 40).face(p)).placed_at([at(0, 0, z)])[0]
 
 
 # How near a measurement must be to its closed form, relative to the larger of it and 1.
@@ -460,13 +493,13 @@ def close_point(found, expected):
 
 def translated_sweep_values():
     # The rectangle keeps its area across z all the way up: 2 * 3 * 12.
-    prism = g.Sketch.rectangle(2, 3).sweep_translated(g.Path.line((0, 0, 0), (5, 0, 12)))
+    prism = built(lambda p: g.Sketch.rectangle(p, 2, 3).sweep_translated(p, g.Path.line((0, 0, 0), (5, 0, 12))))
     # The open sweeps: a tube of 2 pi * 12 along a spline on one line, and a strip of 3 along x
     # moved up 12 along a bowed spline, whose area is its length times the rise.
     straight = g.Path.spline([(0, 0, 0), (0, 0, 4), (0, 0, 8), (0, 0, 12)])
-    tube = g.Sketch.circle(1).sweep_translated_open(straight)
+    tube = built(lambda p: g.Sketch.circle(p, 1).sweep_translated_open(p, straight))
     bowed = g.Path.spline([(0, 0, 0), (2, 0, 4), (5, 0, 8), (6, 0, 12)])
-    strip = g.Chain.polyline([(0, 0), (3, 0)]).sweep_translated_open(bowed)
+    strip = built(lambda p: g.Chain.polyline(p, [(0, 0), (3, 0)]).sweep_translated_open(p, bowed))
     return [
         close(prism.volume(), 72),
         len(prism.faces()),
@@ -475,11 +508,38 @@ def translated_sweep_values():
     ]
 
 
+def chain_offset_values(part):
+    """Each offset of a chain, and its sheets, added to `part`."""
+    chain = g.Chain.polyline(part, [(0, 0), (2, 0), (2, 1)])
+
+    def sheet_area(c):
+        return sum(s.area(part) for s in c.extrude_open(part, 1))
+
+    loops = g.Chain.polyline(
+        part, [(-0.5, 4), (-0.5, 2), (-2, 2), (-2, 0), (2, 0), (2, 2), (0.5, 2), (0.5, 4)]
+    ).offset_both(part, 0.6, g.Corners.Round)
+    return [
+        [[len(c.curves(part)), sheet_area(c)] for c in chain.offset(part, d, corners).chains()]
+        for d, corners in [(0.5, g.Corners.Round), (-0.5, g.Corners.Round), (-0.5, g.Corners.Extend)]
+    ] + [
+        [len(c.curves(part)) for c in chain.offset_both(part, 0.5, g.Corners.Extend).chains()],
+        [len(loops.chains()), [s.area(part) for s in loops.loops()]],
+        len(
+            g.trim_offsets(
+                part,
+                [g.SketchCurve.line((0, 0.5), (2, 0.5)), g.SketchCurve.line((1.5, 0), (1.5, 1))],
+                [chain],
+                0.5,
+            )
+        ),
+    ]
+
+
 def rounded_taper_values():
     # A 10 square leaning out 5 degrees over 10: its sections grow by d = z tan 5 with round
     # corners, of area 100 + 40 d + pi d^2.
     lean = math.tan(math.radians(5))
-    part = g.Sketch.rectangle(10, 10).extrude_tapered_rounded(10, -5)
+    part = built(lambda p: g.Sketch.rectangle(p, 10, 10).extrude_tapered_rounded(p, 10, -5))
     volume = 1000 + 40 * lean * 50 + math.pi * lean * lean * 1000 / 3
     return [close(part.volume(), volume), len(part.faces()), len(part.edges())]
 
@@ -588,7 +648,7 @@ def marked_box():
     """A 10 by 20 by 30 box, its top at z = 15 marked from (-2, -3) to (3, 4)."""
     part = g.Part.cuboid(10, 20, 30)
     top = part.faces().highest(part, z)[0]
-    made = part.add_mark(top, g.Chain.polyline([(-2, -3), (3, 4)]).moved(at(0, 0, 15)))
+    made = part.add_mark(top, g.Chain.polyline(part, [(-2, -3), (3, 4)]).move_by(part, at(0, 0, 15)))
     assert len(made) == 1, made
     return part
 
@@ -602,7 +662,7 @@ def marks_values():
     part = marked_box()
     top = part.faces().highest(part, z)[0]
     mark = part.marks()[0]
-    assert mark == top.marks(part)[0] and mark.face() == top, (mark, top)
+    assert mark == top.marks(part)[0] and mark.face(part) == top, (mark, top)
     ends = [close_point(p, e) for p, e in zip(mark.ends(part), [(-2, -3, 15), (3, 4, 15)], strict=True)]
     middle = close_point(mark.point_at(part, 0.5), (0.5, 0.5, 15))
     # Splitting across x = 0 cuts the mark where it crosses, at y = -0.2.
@@ -615,7 +675,7 @@ def marks_values():
     # A circle marks the face as one closed mark; the face keeps its area.
     ring = g.Part.cuboid(10, 20, 30)
     ring_top = ring.faces().highest(ring, z)[0]
-    circle = ring.add_mark_sketch(ring_top, g.Sketch.circle(2).moved(at(0, 0, 15)))
+    circle = ring.add_mark_sketch(ring_top, g.Sketch.circle(ring, 2).move_by(ring, at(0, 0, 15)))
     # An offset moves the top off its surface, so its mark is dropped and recorded.
     grown = part.fork()
     grown.offset(1)
@@ -623,8 +683,8 @@ def marks_values():
     return [
         ends,
         middle,
-        [mark.index(), mark.is_closed(part), len(part.faces()), len(part.edges()), part.is_valid()],
-        [split.num_solids(), len(split.marks()), split.is_valid()],
+        [mark.is_closed(part), len(part.faces()), len(part.edges()), part.is_valid()],
+        [split.num_solids(), len(split.marks()), len(mark.resolve(split)), split.is_valid()],
         [len(circle), circle[0].is_closed(ring), close(ring.area(), 2 * (200 + 300 + 600))],
         [len(grown.marks()), [s.from_entity() for s in record.dropped_marks()], record.dropped_mark_counts()],
     ]
@@ -661,51 +721,61 @@ VALUES = {
     ),
     "face distance": lambda: box.faces()[0].distance_to(box, box.faces()[1]).distance(),
     "sketch face": lambda: (lambda part: [part.area(), part.num_solids(), part.faces().ids(), len(part.edges())])(
-        g.Sketch.rectangle(4, 4).cut(g.Sketch.circle(1)).fuse(g.Sketch.circle(1).translated(6, 0)).face()
+        built(
+            lambda p: (
+                g.Sketch.rectangle(p, 4, 4)
+                .cut(p, g.Sketch.circle(p, 1))
+                .fuse(p, g.Sketch.circle(p, 1).translate(p, 6, 0))
+                .face(p)
+            )
+        )
     ),
     "open builders": lambda: [
         (lambda part: [part.area(), part.num_solids(), part.num_sheets(), part.faces().ids(), len(part.edges())])(part)
         for part in [
-            g.Sketch.rectangle(4, 4).cut(g.Sketch.circle(1)).extrude_open(3),
-            g.Sketch.rectangle(2, 4).translated(6, 0).placed_on(g.Plane.XZ).revolve_open(z, 90),
-            g.Sketch.rectangle(2, 2).placed_on(g.Plane.YZ).sweep_open(g.Path.polyline([(0, 0, 0), (10, 0, 0)])),
-            g.Part.loft_open([g.Sketch.circle(4), g.Sketch.rectangle(6, 6).moved(at(0, 0, 10))]),
+            built(lambda p: g.Sketch.rectangle(p, 4, 4).cut(p, g.Sketch.circle(p, 1)).extrude_open(p, 3)),
+            built(
+                lambda p: g.Sketch.rectangle(p, 2, 4).translate(p, 6, 0).place_on(p, g.Plane.XZ).revolve_open(p, z, 90)
+            ),
+            built(
+                lambda p: (
+                    g.Sketch.rectangle(p, 2, 2)
+                    .place_on(p, g.Plane.YZ)
+                    .sweep_open(p, g.Path.polyline([(0, 0, 0), (10, 0, 0)]))
+                )
+            ),
+            built(lambda p: p.loft_open([g.Sketch.circle(p, 4), g.Sketch.rectangle(p, 6, 6).move_by(p, at(0, 0, 10))])),
         ]
     ],
     "open chains": lambda: [
         (lambda part: [part.area(), part.num_solids(), part.num_sheets(), part.faces().ids(), len(part.edges())])(part)
         for part in [
-            g.Chain.polyline([(0, 0), (3, 0), (3, 2)]).extrude_open(5),
-            g.Chain.from_curves([g.SketchCurve.arc((3, 0), (3, -1), 180)]).placed_on(g.Plane.XZ).revolve_open(z, 90),
-            g.Chain.polyline([(0, 0), (1, 0), (1, 1)])
-            .placed_on(g.Plane.YZ)
-            .sweep_open(g.Path.polyline([(0, 0, 0), (10, 0, 0)])),
-            g.Part.loft_open_chains(
-                [g.Chain.polyline([(-2, 0), (2, 0)]), g.Chain.polyline([(1, 0), (-1, 0)]).moved(at(0, 0, 10))]
+            built(lambda p: g.Chain.polyline(p, [(0, 0), (3, 0), (3, 2)]).extrude_open(p, 5)),
+            built(
+                lambda p: (
+                    g.Chain.from_curves(p, [g.SketchCurve.arc((3, 0), (3, -1), 180)])
+                    .place_on(p, g.Plane.XZ)
+                    .revolve_open(p, z, 90)
+                )
+            ),
+            built(
+                lambda p: (
+                    g.Chain.polyline(p, [(0, 0), (1, 0), (1, 1)])
+                    .place_on(p, g.Plane.YZ)
+                    .sweep_open(p, g.Path.polyline([(0, 0, 0), (10, 0, 0)]))
+                )
+            ),
+            built(
+                lambda p: p.loft_open_chains(
+                    [
+                        g.Chain.polyline(p, [(-2, 0), (2, 0)]),
+                        g.Chain.polyline(p, [(1, 0), (-1, 0)]).move_by(p, at(0, 0, 10)),
+                    ]
+                )
             ),
         ]
     ],
-    "chain offsets": lambda: (
-        lambda chain: (
-            [
-                [[len(c.curves()), c.extrude_open(1).area()] for c in chain.offset(d, corners).chains()]
-                for d, corners in [(0.5, g.Corners.Round), (-0.5, g.Corners.Round), (-0.5, g.Corners.Extend)]
-            ]
-            + [
-                [len(c.curves()) for c in chain.offset_both(0.5, g.Corners.Extend).chains()],
-                (lambda k: [len(k.chains()), [s.area() for s in k.loops()]])(
-                    g.Chain.polyline(
-                        [(-0.5, 4), (-0.5, 2), (-2, 2), (-2, 0), (2, 0), (2, 2), (0.5, 2), (0.5, 4)]
-                    ).offset_both(0.6, g.Corners.Round)
-                ),
-                len(
-                    g.trim_offsets(
-                        [g.SketchCurve.line((0, 0.5), (2, 0.5)), g.SketchCurve.line((1.5, 0), (1.5, 1))], [chain], 0.5
-                    )
-                ),
-            ]
-        )
-    )(g.Chain.polyline([(0, 0), (2, 0), (2, 1)])),
+    "chain offsets": lambda: chain_offset_values(g.Part.empty()),
     "closest point": lambda: nums(box.faces()[0].closest_point(box, (100, 100, 100))),
     "axis": lambda: [
         nums(g.Axis((1, 2, 3), (0, 0, 1)).closest_point((5, 6, 7))),
@@ -741,9 +811,9 @@ VALUES = {
     "sheets": lambda: sheet_values(box, box.bodies()[0].into_sheet(box)),
     "trimmed sheet": lambda: (
         lambda part: sheet_values(
-            part, part.sheets()[0].trim(part, g.Sketch.rectangle(4, 40).moved(at(0, 0, 5)), (3, 0, 0))
+            part, part.sheets()[0].trim(part, g.Sketch.rectangle(part, 4, 40).move_by(part, at(0, 0, 5)), (3, 0, 0))
         )
-    )(g.Sketch.rectangle(10, 20).face()),
+    )(built(lambda p: g.Sketch.rectangle(p, 10, 20).face(p))),
     "sheet from faces": lambda: (
         lambda part: [
             part.num_solids(),

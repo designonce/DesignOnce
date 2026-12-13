@@ -107,9 +107,10 @@ test('transfer history proves an unchanged face but not its removal and re-addit
     },
   };
   assert.equal(faceSuccessors(source, occurrence, change)(original), null);
+  const otherRevision = golf.Part.cuboid(1, 1, 1).part_key();
   const part = {
     ...next.source.parts[0],
-    ownership: { ...next.source.parts[0].ownership, part: { index: 999, version: 1 } },
+    ownership: { ...next.source.parts[0].ownership, part: otherRevision },
   };
   const definition = {
     ...next,
@@ -118,7 +119,7 @@ test('transfer history proves an unchanged face but not its removal and re-addit
       parts: [part],
       tree: {
         ...next.source.tree,
-        leaves: next.source.tree.leaves.map((leaf) => ({ ...leaf, part: '[999,1]' })),
+        leaves: next.source.tree.leaves.map((leaf) => ({ ...leaf, part: otherRevision })),
       },
     },
   };
@@ -323,6 +324,46 @@ test('every part is an instance with its own body, where it was moved', () => {
   );
 });
 
+test('a chosen product places its owners alone, and one the part lacks is refused', () => {
+  const cubes = new golf.PartList();
+  cubes.push(golf.Part.cuboid(2, 2, 2));
+  cubes.push(golf.Part.cuboid(2, 2, 2, golf.Location.translation(5, 0, 0)));
+  const pair = golf.Part.union(cubes);
+  const chosen = new golf.BodyList();
+  chosen.push(pair.bodies().to_array()[1]);
+  pair.set_product(chosen, new golf.SheetList(), new golf.WireframeList());
+  const bytes = golf.export_transfer(new golf.Group('').with_part(pair), 0.1, 15);
+  const { nodes, bodies } = modelEvents('m', model(bytes));
+  const instances = nodes.filter((n) => n.kind === 'instance');
+  assert.equal(instances.length, 1);
+  assert.deepEqual(
+    bodies.map(
+      (b, i) => (b.bounds.min[0] + b.bounds.max[0]) / 2 + (instances[i].location?.[12] ?? 0),
+    ),
+    [5],
+  );
+  const [kind, record] = decodeFile(bytes);
+  const parts = record[0] as unknown[][];
+  const withProduct = (product: unknown) =>
+    fileBytes([
+      kind,
+      [
+        parts.map((part) => {
+          const [version, owned, others] = part[7] as unknown[];
+          return [...part.slice(0, 7), [version, owned, others, product], part[8]];
+        }),
+        ...record.slice(1),
+      ],
+    ]);
+  const owned = (parts[0][7] as unknown[][])[1] as unknown[][];
+  const [a, b] = owned.map((body) => body[0]);
+  for (const product of [[[99, 1]], [a, a], [b, a]])
+    assert.throws(
+      () => readTransfer(withProduct(product)),
+      /a product or use names an owner the part does not have/,
+    );
+});
+
 test('face colour overrides the leaf, then the body and nearest node supply defaults', () => {
   const file = model(golf.export_transfer(assembly(), 0.1, 15));
   const red = { rgb: [1, 0, 0], alpha: 0.1 };
@@ -472,7 +513,7 @@ function encodeValue(value: unknown, out: number[] = []): number[] {
   } else throw new Error('unsupported test value');
   return out;
 }
-const fileBytes = (value: unknown, version = 15) =>
+const fileBytes = (value: unknown, version = 17) =>
   new Uint8Array([
     ...new TextEncoder().encode('GOLFTRNS'),
     version & 255,
@@ -487,8 +528,15 @@ const pose = [
 ];
 /** An assembly of one root node and no leaves. */
 const emptyAssembly = [[1, 1], [[[1, 1], '', pose, null, []]], [], []];
-/** An ownership table of part version 1v1. */
-const ownershipRow = (bodies: unknown[] = [], others: unknown[] = []) => [[1, 1], bodies, others];
+/** A part revision as the file writes it: build 1, part 1, version 1. */
+const revision = ['1'.padStart(48, '0'), '1'.padStart(16, '0'), '1'.padStart(16, '0')];
+/** An ownership table of the part version `revision`. */
+const ownershipRow = (bodies: unknown[] = [], others: unknown[] = []) => [
+  revision,
+  bodies,
+  others,
+  null,
+];
 
 test('display slots default and preserve styles, named and directional views', () => {
   for (const view of ['top', [1, 0, 0]]) {
@@ -529,25 +577,25 @@ test('display slots default and preserve styles, named and directional views', (
 test('a saved model draws the same occurrences as its ordinary export', () => {
   const group = assembly();
   const snapshot = golf.export_transfer(group, 0.1, 15, true);
-  assert.equal(snapshot[8], 15);
+  assert.equal(snapshot[8], 17);
   assert.deepEqual(model(snapshot), model(golf.export_transfer(group, 0.1, 15)));
 });
 
 test('older versions ask for a rerun, and other versions and malformed files are refused', () => {
   const bytes = fileBytes(['model', [[], [], null, emptyAssembly]]);
   assert.equal(readTransfer(bytes).kind, 'model');
-  for (const version of [2, 5, 6, 13, 14]) {
+  for (const version of [2, 5, 6, 13, 14, 15, 16]) {
     bytes[8] = version;
     assert.throws(
       () => readTransfer(bytes),
       new RegExp(`version ${version} came from an older golf-live; rerun the script`),
     );
   }
-  for (const version of [0, 1, 16]) {
+  for (const version of [0, 1, 18]) {
     bytes[8] = version;
     assert.throws(
       () => readTransfer(bytes),
-      new RegExp(`version ${version}; this viewer reads version 15$`),
+      new RegExp(`version ${version}; this viewer reads version 17$`),
     );
   }
   assert.throws(() => readTransfer(new Uint8Array([1, 2, 3])), /not a transfer file/);
@@ -574,12 +622,19 @@ test('a part reads its marks, and needs its ownership and marks', () => {
     null,
     'marked',
     ownershipRow(),
-    [[0, [[pcurve, [0, 2], 1e-6, [line]]]]],
+    [[0, [[[4, 1], pcurve, [0, 2], 1e-6, [line]]]]],
   ];
   assert.deepEqual(asBody(part).marks, [
     {
       face: 0,
-      marks: [{ range: [0, 2], tolerance: 1e-6, line: new Float32Array([0, 0, 0, 1, 2, 3]) }],
+      marks: [
+        {
+          id: { index: 4, version: 1 },
+          range: [0, 2],
+          tolerance: 1e-6,
+          line: new Float32Array([0, 0, 0, 1, 2, 3]),
+        },
+      ],
     },
   ]);
   assert.deepEqual(asBody([...part.slice(0, 8), []]).marks, []);
@@ -596,8 +651,11 @@ test("a face's marks are lines named by the face, and a change replaces them", (
   const part = golf.Part.cuboid(10, 20, 30);
   const top = () => part.faces().highest(part, golf.Axis.Z).get(0);
   const mark = (xy: number[]) =>
-    part.add_mark(top(), golf.Chain.polyline(xy).moved(golf.Location.translation(0, 0, 15)));
-  mark([-2, -3, 3, 4]);
+    part.add_mark(
+      top(),
+      golf.Chain.polyline(part, xy).move_by(part, golf.Location.translation(0, 0, 15)),
+    );
+  const [made] = mark([-2, -3, 3, 4]);
   const once = new golf.Group('').with_part(part).fork_part(0);
   const marked = model(golf.export_transfer(new golf.Group('').with_part(once), 0.1, 15));
   const lines = (file: TransferModel) =>
@@ -605,19 +663,20 @@ test("a face's marks are lines named by the face, and a change replaces them", (
   const [first, ...others] = lines(marked);
   assert.deepEqual(others, []);
   assert.equal(first.face, top().id());
-  assert.equal(first.id, `Mark(${top().id()}, 0)`);
+  assert.equal(first.id, made.id());
   assert.deepEqual(first.vertices, []);
   // A line is drawn with one segment, from end to end, in the body's frame.
   assert.equal(first.points.length, 6);
 
-  // A second mark on the face: the change's row replaces the face's marks.
-  mark([-4, 5, -1, 8]);
+  // A second mark on the face: the change's row replaces the face's marks, and the first keeps its
+  // id.
+  const [second] = mark([-4, 5, -1, 8]);
   const changed = readTransfer(golf.transfer_change(once, part, 0.1, 15));
   assert.equal(changed.kind, 'change');
   if (changed.kind !== 'change') return;
   assert.deepEqual(
     lines(replayOwned(marked, changed.change)).map((e) => e.id),
-    [0, 1].map((i) => `Mark(${top().id()}, ${i})`),
+    [made.id(), second.id()],
   );
 });
 
@@ -1244,13 +1303,14 @@ test('rejecting a change with a missing part version or colour face leaves both 
     const first = await viewer.load(bytes);
     const other = await viewer.load(bytes);
     const expected = await Promise.all([first.instance('/0').info(), other.instance('/0').info()]);
-    const version = model(bytes).source.parts[0].ownership.part;
-    const source = [version.index, version.version];
-    const successor = [version.index, version.version + 2];
-    const absent = [version.index + 99, version.version];
+    const source = model(bytes).source.parts[0].ownership.part.split('.');
+    const hex = (field: string, add: number) =>
+      (BigInt(`0x${field}`) + BigInt(add)).toString(16).padStart(16, '0');
+    const successor = [source[0], source[1], hex(source[2], 1)];
+    const absent = [source[0], hex(source[1], 99), source[2]];
     for (const [from, face, refused] of [
       [source, 99, /colour refers to a missing face/],
-      [absent, 1, /part change version mismatch/],
+      [absent, 1, /this model does not have; load the full model/],
     ] as const) {
       const change = fileBytes([
         'change',
@@ -1258,7 +1318,7 @@ test('rejecting a change with a missing part version or colour face leaves both 
           [
             [
               [[], [], [], [], []],
-              [[], [], [], [], [], null, null, [successor, [], []], []],
+              [[], [], [], [], [], null, null, [successor, [], [], null], []],
               [[[face, 1], null]],
               null,
               [from, successor, null, []],
@@ -1483,6 +1543,37 @@ test('a native placement keeps an empty scripted group unchanged', () => {
   assert.equal(instances(scripted).length, 0);
 });
 
+test('a change from a version the model lacks, or that moves a placed product, needs the full model', () => {
+  const fixture = (name: string) =>
+    new Uint8Array(readFileSync(new URL(`../data/occurrences/${name}.golf`, import.meta.url)));
+  const refresh = readTransfer(fixture('refresh'));
+  assert.equal(refresh.kind, 'change');
+  const { change } = refresh as Extract<typeof refresh, { kind: 'change' }>;
+  // The beam's tree places its one body; the change adds a second to its automatic product.
+  const beam = model(fixture('beam'));
+  assert.throws(() => replayOwned(beam, change), { code: 'RefreshRequired' });
+  assert.throws(() => replayOwned(model(golf.export_transfer(assembly(), 0.1, 15)), change), {
+    code: 'WrongBase',
+  });
+});
+
+test('a change that turns a placed body into a sheet empties its placement, as a full export does', () => {
+  const fixture = (name: string) =>
+    new Uint8Array(readFileSync(new URL(`../data/occurrences/${name}.golf`, import.meta.url)));
+  const start = readTransfer(fixture('chosen-body'));
+  assert.equal(start.kind, 'model');
+  const edit = readTransfer(fixture('chosen-body-into-sheet'));
+  assert.equal(edit.kind, 'change');
+  assert.equal(instances(start.model).length, 1);
+  // The body leads to no body; the sheet it became is of another kind and is not placed.
+  const replayed = replayOwned(start.model, edit.change);
+  assert.equal(instances(replayed).length, 0);
+  assert.deepEqual(
+    replayed.source.scriptUses?.map((use) => use.owners),
+    [[]],
+  );
+});
+
 test('standalone occurrence replay validates retirements before changing the viewer', async () => {
   const fixture = (name: string) =>
     new Uint8Array(readFileSync(new URL(`../data/occurrences/${name}.golf`, import.meta.url)));
@@ -1551,12 +1642,48 @@ test('standalone occurrence replay validates retirements before changing the vie
   }
 });
 
+test('two uses of one part show the cube each chose, after one choice changes and one empties', async () => {
+  const fixture = (name: string) =>
+    new Uint8Array(readFileSync(new URL(`../data/occurrences/${name}.golf`, import.meta.url)));
+  const { viewer } = await transferViewer(false);
+  try {
+    const model = await viewer.load(fixture('subsets'));
+    /** Each use's name, with the middle of what it draws, rounded to the millimetre. */
+    const shown = () => {
+      const rows: [string, number[] | undefined][] = [];
+      model.traverse((node) => {
+        if ('faceIds' in node && node.faceIds.length > 0)
+          rows.push([node.name, node.centre()?.map((c) => Math.round(c))]);
+      });
+      return rows;
+    };
+    assert.deepEqual(shown(), [
+      ['near', [0, 0, 0]],
+      ['far', [5, 8, 0]],
+    ]);
+    await model.applyChange(fixture('subsets-replaced'));
+    assert.deepEqual(shown(), [
+      ['near', [0, 0, 0]],
+      ['far', [0, 8, 0]],
+    ]);
+    await model.applyChange(fixture('subsets-emptied'));
+    assert.deepEqual(shown(), [['far', [0, 8, 0]]]);
+  } finally {
+    viewer.dispose();
+  }
+});
+
 test('a body whose bounding shell is open, a wire or a point is refused', () => {
   const fixture = (name: string) =>
     new Uint8Array(readFileSync(new URL(`../data/occurrences/${name}.golf`, import.meta.url)));
   /** The part with each sheet and wireframe of its ownership table made a body. */
   const asBodies = (part: unknown[]) => {
-    const [version, bodies, others] = part[7] as [unknown, unknown[], unknown[][]];
+    const [version, bodies, others, product] = part[7] as [
+      unknown,
+      unknown[],
+      unknown[][],
+      unknown,
+    ];
     const made = others.map(([, id, first, placement, colour, shell]) => [
       id,
       first,
@@ -1565,7 +1692,7 @@ test('a body whose bounding shell is open, a wire or a point is refused', () => 
       shell,
       [],
     ]);
-    return [...part.slice(0, 7), [version, [...bodies, ...made], []], part[8]];
+    return [...part.slice(0, 7), [version, [...bodies, ...made], [], product], part[8]];
   };
   const refused = /a body whose bounding shell is open, a wire or a point/;
   const sheetAndPoint = fixture('sheet-and-point');
@@ -1613,12 +1740,12 @@ test('a body whose bounding shell is open, a wire or a point is refused', () => 
   );
   // A closed solid whose bounding shell's closed flag alone is false, in each of the three places.
   const unclosed = (part: unknown[]) => {
-    const [version, bodies, others] = part[7] as [unknown, unknown[][], unknown];
+    const [version, bodies, others, product] = part[7] as [unknown, unknown[][], unknown, unknown];
     const opened = bodies.map((body) => {
       const [id, contents] = body[4] as unknown[];
       return [...body.slice(0, 4), [id, contents, false], ...body.slice(5)];
     });
-    return [...part.slice(0, 7), [version, opened, others], part[8]];
+    return [...part.slice(0, 7), [version, opened, others, product], part[8]];
   };
   const solid = golf.Part.cuboid(1, 2, 3);
   const solidModel = golf.export_transfer(new golf.Group('').with_part(solid), 0.1, 15);

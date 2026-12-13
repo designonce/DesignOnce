@@ -632,11 +632,12 @@ fn an_open_part_is_refused() {
             method,
             ..DiffOptions::default()
         };
+        // The open mesh is a sheet, so the part has no solids to compare.
         let error = open.diff(&closed, &options).expect_err("an open part");
-        assert_eq!(error.kind, ErrorKind::InvalidArgument);
+        assert_eq!(error.kind, ErrorKind::Unsupported);
         assert_eq!(
             error.message,
-            "the first part is not closed: 3 edges are used an odd number of times"
+            "the first part's product has no solids; a diff compares solids"
         );
     }
 }

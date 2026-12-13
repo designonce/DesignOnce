@@ -23,7 +23,7 @@ import {
 
 const MAGIC = 'GOLFTRNS';
 /** The one version this reader takes. */
-export const TRANSFER_VERSION = 15;
+export const TRANSFER_VERSION = 17;
 
 export type Id = { index: number; version: number };
 /** An index into this body's table in the file, or the id of a record the model already has. */
@@ -53,7 +53,7 @@ export type TransferFace = {
 /** A face's marks: curves on it that bound nothing, each with its line where the file has one. */
 export type TransferFaceMarks = {
   face: Reference;
-  marks: { range: [number, number]; tolerance: number; line: Float32Array | null }[];
+  marks: { id: Id; range: [number, number]; tolerance: number; line: Float32Array | null }[];
 };
 export type TransferBody = {
   placement?: Transform;
@@ -170,6 +170,22 @@ const indices = (value: unknown): Uint32Array => {
   const data = value.slice(1).buffer;
   return width === 2 ? Uint32Array.from(new Uint16Array(data)) : new Uint32Array(data);
 };
+/** A part version: its build, part and version as 48, 16 and 16 hex digits, joined by dots. */
+export type PartRevision = string;
+const REVISION_DIGITS = [48, 16, 16];
+export const asPartRevision = (value: unknown): PartRevision => {
+  const fields = row(value, 'a part revision', 3, 3);
+  if (
+    !fields.every(
+      (field, i) =>
+        typeof field === 'string' &&
+        field.length === REVISION_DIGITS[i] &&
+        /^[0-9a-f]+$/.test(field),
+    )
+  )
+    throw invalid('transfer', 'a part revision is not three lowercase hex fields');
+  return fields.join('.');
+};
 export const asId = (value: unknown): Id => {
   const [index, version] = row(value, 'an id', 2) as number[];
   return { index, version };
@@ -216,8 +232,9 @@ export const asBody = (value: unknown): TransferPart => {
       return {
         face: asReference(face),
         marks: row(faceMarks, "a face's mark list").map((mark) => {
-          const [, range, tolerance, line] = row(mark, 'a mark', 4);
+          const [id, , range, tolerance, line] = row(mark, 'a mark', 5);
           return {
+            id: asId(id),
             range: row(range, "a mark's range", 2) as [number, number],
             tolerance: tolerance as number,
             line:
@@ -381,7 +398,7 @@ export function readTransfer(bytes: Uint8Array): TransferFile {
 }
 
 /** An id as scripts and `inspect` write it, such as `Face(3v1)`. */
-export function idText(kind: 'Vertex' | 'Edge' | 'Face' | 'Shell', id: Id): string {
+export function idText(kind: 'Vertex' | 'Edge' | 'Face' | 'Shell' | 'Mark', id: Id): string {
   return `${kind}(${id.index}v${id.version})`;
 }
 
@@ -450,9 +467,6 @@ export function instanceColours(
   );
 }
 
-/** The id golf gives the mark at `index` among the marks of `face`, a face's id. */
-export const markId = (face: string, index: number): string => `Mark(${face}, ${index})`;
-
 /**
  * Each mark's line, on the face its row names; `faces` are this body's, by table index. A mark the
  * file has no line for is left out.
@@ -462,8 +476,8 @@ export function markLines(rows: TransferFaceMarks[], faces: TransferFace[]): Edg
     const id = typeof row.face === 'number' ? faces[row.face]?.id : row.face.id;
     if (!id) throw invalid('transfer', 'marks refer to a missing face');
     const face = idText('Face', id);
-    return row.marks.flatMap((mark, i) =>
-      mark.line ? [{ id: markId(face, i), points: mark.line, vertices: [], face }] : [],
+    return row.marks.flatMap((mark) =>
+      mark.line ? [{ id: idText('Mark', mark.id), points: mark.line, vertices: [], face }] : [],
     );
   });
 }
@@ -609,9 +623,7 @@ export function faceIdentity(file: TransferModel, path: string, face: string): F
   const use = index && instances(file)[Number(index[1])];
   if (!use?.leaf) return null;
   const leaf = file.source.tree.leaves.find((row) => row.key === use.leaf);
-  const part = file.source.parts.find(
-    (row) => JSON.stringify([row.ownership.part.index, row.ownership.part.version]) === leaf?.part,
-  );
+  const part = file.source.parts.find((row) => row.ownership.part === leaf?.part);
   if (
     !part ||
     !leaf ||
@@ -622,7 +634,7 @@ export function faceIdentity(file: TransferModel, path: string, face: string): F
     path,
     face,
     leaf: use.leaf,
-    part: JSON.stringify([part.ownership.part.index, part.ownership.part.version]),
+    part: part.ownership.part,
     body: leaf.body,
   };
 }

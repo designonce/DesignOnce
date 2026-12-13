@@ -621,7 +621,7 @@ fn a_copy_kept_from_before_edits_gives_the_part_back_exactly_with_its_values() {
 fn a_view_to_an_untouched_face_survives_a_published_edit() {
     let (before, faces) = cube();
     let (top, bottom) = (faces[1], faces[0]);
-    let stream = before.key().index();
+    let stream = before.key().stream();
     let copy = before.snapshot().expect("complete part snapshot");
     let kept = copy.face(top).expect("the face exists");
     let edge = before.edges().next().expect("the cube has edges").0;
@@ -634,7 +634,7 @@ fn a_view_to_an_untouched_face_survives_a_published_edit() {
         kept.area(),
         before.face(top).expect("the retained top exists").area()
     );
-    assert_eq!(published.key().index(), stream);
+    assert_eq!(published.key().stream(), stream);
     assert_eq!(published.face_record(top).map(|_| ()), Ok(()));
     assert_eq!(
         published.face_record(bottom).map(|_| ()),
@@ -663,7 +663,7 @@ fn a_view_to_an_untouched_face_survives_a_published_edit() {
         })
     );
     let (other, _) = cube();
-    assert_ne!(other.key().index(), stream);
+    assert_ne!(other.key().stream(), stream);
 }
 
 #[test]
@@ -1600,7 +1600,7 @@ fn views_to_vertices_and_edges_resolve_until_their_records_change() {
     let (before, _) = cube();
     let e = before.edges().next().expect("the cube has edges").0;
     let (v, w) = (vertex(&before, 0), vertex(&before, 7));
-    let stream = before.key().index();
+    let stream = before.key().stream();
     let at_v_part = before.snapshot().expect("complete part snapshot");
     let at_v = at_v_part.vertex_query(v).expect("the vertex exists");
     let mut part = before;
@@ -1611,7 +1611,7 @@ fn views_to_vertices_and_edges_resolve_until_their_records_change() {
             Ok::<_, OperationError>(())
         })
         .expect("the edits accept");
-    assert_eq!(part.key().index(), stream);
+    assert_eq!(part.key().stream(), stream);
     assert_eq!(part.vertex(w).map(|_| ()), Ok(()));
     assert_eq!(
         part.vertex(v).map(|_| ()),
@@ -2495,7 +2495,7 @@ fn a_bounding_shell_gets_its_role_from_its_body() {
 fn a_shell_view_resolves_while_the_part_has_its_record() {
     let (part, _) = cube();
     let shell = part.shells().next().expect("the cube has a shell").0;
-    let stream = part.key().index();
+    let stream = part.key().stream();
     assert_eq!(part.shell_record(shell).map(|_| ()), Ok(()));
     let mut published = part;
     let (_, changes) = published
@@ -2516,7 +2516,7 @@ fn a_shell_view_resolves_while_the_part_has_its_record() {
             Ok::<_, OperationError>(())
         })
         .expect("the shell kind edit accepts");
-    assert_eq!(published.key().index(), stream);
+    assert_eq!(published.key().stream(), stream);
     assert_eq!(
         published.shell_record(shell).map(|_| ()),
         Err(AccessError::Missing {
@@ -2560,7 +2560,7 @@ fn a_shell_view_resolves_while_the_part_has_its_record() {
         })
     );
     let (other, _) = cube();
-    assert_ne!(other.key().index(), stream);
+    assert_ne!(other.key().stream(), stream);
     assert_eq!(view.face_keys().len(), 6);
 }
 
@@ -2648,7 +2648,7 @@ fn unchanged_retained_view_resolves_across_part_colour_edit() {
         ),
         after.face_record(key).expect("unchanged allocation")
     ));
-    assert_eq!(after.key().index(), before.key().index());
+    assert_eq!(after.key().stream(), before.key().stream());
 }
 
 #[test]

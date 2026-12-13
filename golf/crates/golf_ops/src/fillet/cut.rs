@@ -295,7 +295,8 @@ pub(super) fn cut(
                 | Entity::Surface(_)
                 | Entity::Sheet(_)
                 | Entity::Wireframe(_)
-                | Entity::Mark(..) => None,
+                | Entity::Mark(..)
+                | Entity::Profile(_) => None,
             };
             if let Some(origin) = origin {
                 sources.insert(entity, vec![part.source(origin)?]);

@@ -152,6 +152,9 @@ impl<'a> Request<'a> {
             return Ok(hit);
         }
         let mut command = project_python("golf_live_worker.project");
+        let part_build = crate::part_builds::reserve(self.root)
+            .context("Could not reserve a part build for the project's Python process")?;
+        command.env(crate::part_builds::ENV, part_build);
         let build = build_id::own().context(
             "The native executable has no build ID. Use the installed golf or tools/golf-live.",
         )?;

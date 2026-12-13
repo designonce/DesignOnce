@@ -209,20 +209,19 @@ pub enum Issue {
         /// The key of the missing face.
         face: FaceKey,
     },
-    /// A mark, by its place in the face's marks, leaves the face's domain or meets its loops
-    /// other than at its ends.
+    /// A mark leaves its face's domain or meets the face's loops other than at its ends.
     MarkOutside {
         /// The face.
         face: FaceKey,
-        /// The index of the mark among the face's marks.
-        mark: usize,
+        /// The mark.
+        mark: crate::part::MarkKey,
     },
     /// A mark runs along an edge of its face's loops.
     MarkAlong {
         /// The face.
         face: FaceKey,
-        /// The index of the mark among the face's marks.
-        mark: usize,
+        /// The mark.
+        mark: crate::part::MarkKey,
         /// The edge the mark runs along.
         edge: EdgeKey,
     },
@@ -230,8 +229,8 @@ pub enum Issue {
     MarkUnchecked {
         /// The face.
         face: FaceKey,
-        /// The index of the mark among the face's marks.
-        mark: usize,
+        /// The mark.
+        mark: crate::part::MarkKey,
         /// The error that stopped the check, as text.
         error: String,
     },
@@ -239,10 +238,10 @@ pub enum Issue {
     MarksCross {
         /// The face.
         face: FaceKey,
-        /// The index of the first mark among the face's marks.
-        first: usize,
-        /// The index of the second mark among the face's marks.
-        second: usize,
+        /// The first mark.
+        first: crate::part::MarkKey,
+        /// The second mark.
+        second: crate::part::MarkKey,
     },
 }
 

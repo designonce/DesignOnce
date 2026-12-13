@@ -1,6 +1,7 @@
 /* Copyright (C) 2026 Admix Pty. Ltd.
 SPDX-License-Identifier: MIT OR Apache-2.0 */
 
+use golf::modelling_api::EntityId;
 use golf::modelling_api::Point2;
 use golf::modelling_api::Vector2;
 use golf::modelling_api::Vector3;
@@ -75,382 +76,647 @@ impl SketchCurve {
     }
 }
 
-/// Closed regions in a plane, bounded by curves.
-#[class(wraps = api::Sketch, list)]
+/// Adds the sketch `made` makes to `part`.
+fn add(part: &mut api::Part, made: api::Result<api::SketchGeometry>) -> api::Result<api::Sketch> {
+    part.add_sketch(&made?)
+}
+
+/// Adds the chain `made` makes to `part`.
+fn add_chain(
+    part: &mut api::Part,
+    made: api::Result<api::ChainGeometry>,
+) -> api::Result<api::Chain> {
+    part.add_chain(&made?)
+}
+
+/// The geometry of `tools`, sketches of `part`.
+fn tool_geometry(part: &api::Part, tools: &[api::Sketch]) -> api::Result<Vec<api::SketchGeometry>> {
+    tools.iter().map(|t| t.sketch(part)).collect()
+}
+
+/// Closed regions in a plane, bounded by curves, kept by a part as construction geometry: a handle
+/// that names the sketch in its part. Its edits change it in place and keep its id, so every handle
+/// to it sees them; `copy` makes another with an id of its own. Two sketches are equal when they
+/// are the same entity of the same part.
+#[class(wraps = api::Sketch, eq, hash, list, owned)]
 impl Sketch {
-    /// The regions the curves bound.
-    fn from_curves(curves: Vec<api::SketchCurve>) -> api::Result<api::Sketch> {
-        api::Sketch::from_curves(&curves)
+    /// The regions the curves bound, added to `part`.
+    fn from_curves(
+        part: &mut api::Part,
+        curves: Vec<api::SketchCurve>,
+    ) -> api::Result<api::Sketch> {
+        add(part, api::SketchGeometry::from_curves(&curves))
     }
 
-    fn polygon(corners: Vec<Point2>) -> api::Result<api::Sketch> {
-        api::Sketch::polygon(&corners)
+    fn polygon(part: &mut api::Part, corners: Vec<Point2>) -> api::Result<api::Sketch> {
+        add(part, api::SketchGeometry::polygon(&corners))
     }
 
     /// A rectangle centred on the origin.
-    fn rectangle(width: f64, height: f64) -> api::Result<api::Sketch> {
-        api::Sketch::rectangle(width, height)
+    fn rectangle(part: &mut api::Part, width: f64, height: f64) -> api::Result<api::Sketch> {
+        add(part, api::SketchGeometry::rectangle(width, height))
     }
 
-    fn rounded_rectangle(width: f64, height: f64, radius: f64) -> api::Result<api::Sketch> {
-        api::Sketch::rounded_rectangle(width, height, radius)
+    fn rounded_rectangle(
+        part: &mut api::Part,
+        width: f64,
+        height: f64,
+        radius: f64,
+    ) -> api::Result<api::Sketch> {
+        add(
+            part,
+            api::SketchGeometry::rounded_rectangle(width, height, radius),
+        )
     }
 
-    fn circle(radius: f64) -> api::Result<api::Sketch> {
-        api::Sketch::circle(radius)
+    fn circle(part: &mut api::Part, radius: f64) -> api::Result<api::Sketch> {
+        add(part, api::SketchGeometry::circle(radius))
     }
 
     /// The polygon of `sides` sides with its corners `radius` from the origin.
-    fn regular_polygon(radius: f64, sides: usize) -> api::Result<api::Sketch> {
-        api::Sketch::regular_polygon(radius, sides)
+    fn regular_polygon(
+        part: &mut api::Part,
+        radius: f64,
+        sides: usize,
+    ) -> api::Result<api::Sketch> {
+        add(part, api::SketchGeometry::regular_polygon(radius, sides))
     }
 
     /// A slot whose end centres are `centre_distance` apart.
-    fn slot(centre_distance: f64, width: f64) -> api::Result<api::Sketch> {
-        api::Sketch::slot(centre_distance, width)
+    fn slot(part: &mut api::Part, centre_distance: f64, width: f64) -> api::Result<api::Sketch> {
+        add(part, api::SketchGeometry::slot(centre_distance, width))
     }
 
     /// A slot `length` long overall.
-    fn slot_overall(length: f64, width: f64) -> api::Result<api::Sketch> {
-        api::Sketch::slot_overall(length, width)
+    fn slot_overall(part: &mut api::Part, length: f64, width: f64) -> api::Result<api::Sketch> {
+        add(part, api::SketchGeometry::slot_overall(length, width))
     }
 
     fn trapezoid(
+        part: &mut api::Part,
         width: f64,
         height: f64,
         left_angle: f64,
         right_angle: f64,
     ) -> api::Result<api::Sketch> {
-        api::Sketch::trapezoid(width, height, left_angle, right_angle)
+        add(
+            part,
+            api::SketchGeometry::trapezoid(width, height, left_angle, right_angle),
+        )
     }
 
-    fn plane(&self) -> api::Plane {
-        *self.plane()
+    /// Its id, such as `Sketch(1v1)`.
+    fn id(&self) -> EntityId {
+        self.id()
     }
 
-    fn curves(&self) -> api::Result<Vec<api::SketchCurve>> {
-        self.curves()
+    /// Its identity in its part's history, such as `Sketch#1@` and the history's key: edits that
+    /// continue it keep it.
+    fn stable_id(&self) -> String {
+        self.stable_entity_id().to_string()
+    }
+
+    /// What this handle names in `part`, a later version of its part or a fork of it: none where
+    /// it was removed.
+    fn resolve(&self, part: &api::Part) -> api::Result<Vec<api::Sketch>> {
+        self.resolve(part)
+    }
+
+    fn plane(&self, part: &api::Part) -> api::Result<api::Plane> {
+        Ok(*self.sketch(part)?.plane())
+    }
+
+    fn curves(&self, part: &api::Part) -> api::Result<Vec<api::SketchCurve>> {
+        self.sketch(part)?.curves()
     }
 
     /// The box round the curves in the plane's coordinates: its lowest and highest corners.
-    fn bounds(&self) -> api::Result<(Point2, Point2)> {
-        let (lo, hi) = self.bounds()?;
+    fn bounds(&self, part: &api::Part) -> api::Result<(Point2, Point2)> {
+        let (lo, hi) = self.sketch(part)?.bounds()?;
         Ok((Point2::from(lo), Point2::from(hi)))
     }
 
-    fn area(&self) -> f64 {
-        self.area()
+    fn area(&self, part: &api::Part) -> api::Result<f64> {
+        Ok(self.sketch(part)?.area())
     }
 
-    /// Moved so that its bounds are placed against the plane's origin as asked, along x and y.
-    fn aligned(&self, x: Option<api::Align>, y: Option<api::Align>) -> api::Result<api::Sketch> {
-        self.aligned([x, y])
+    /// A copy in `part`, with an id of its own.
+    fn copy(&self, part: &mut api::Part) -> api::Result<api::Sketch> {
+        self.copy(part)
     }
 
-    fn translated(&self, x: f64, y: f64) -> api::Result<api::Sketch> {
-        self.translated(x, y)
+    /// A copy of the sketch of `part` in `to`, with an id of its own.
+    fn copy_to(&self, part: &api::Part, to: &mut api::Part) -> api::Result<api::Sketch> {
+        self.copy_to(part, to)
     }
 
-    /// Turned about the plane's origin by `angle` degrees.
-    fn rotated(&self, angle: f64) -> api::Result<api::Sketch> {
-        self.rotated(angle)
+    /// Moves it so that its bounds are placed against the plane's origin as asked, along x and y.
+    fn align(
+        &self,
+        part: &mut api::Part,
+        x: Option<api::Align>,
+        y: Option<api::Align>,
+    ) -> api::Result<api::Sketch> {
+        self.edit(part, "align", |s| s.aligned([x, y]))
     }
 
-    fn moved(&self, location: &api::Location) -> api::Result<api::Sketch> {
-        self.moved(location)
+    fn translate(&self, part: &mut api::Part, x: f64, y: f64) -> api::Result<api::Sketch> {
+        self.edit(part, "translate", |s| s.translated(x, y))
     }
 
-    /// The same regions, on another plane.
-    fn placed_on(&self, plane: &api::Plane) -> api::Result<api::Sketch> {
-        self.placed_on(plane)
+    /// Turns it about the plane's origin by `angle` degrees.
+    fn rotate(&self, part: &mut api::Part, angle: f64) -> api::Result<api::Sketch> {
+        self.edit(part, "rotate", |s| s.rotated(angle))
     }
 
-    /// A copy at each location, in the plane's coordinates, fused.
-    fn placed_at(&self, locations: Vec<api::Location>) -> api::Result<api::Sketch> {
-        self.placed_at(&locations)
+    fn move_by(&self, part: &mut api::Part, location: &api::Location) -> api::Result<api::Sketch> {
+        self.edit(part, "move_by", |s| s.moved(location))
     }
 
-    /// Each corner of its loops, where the curves either side meet at an angle, rounded by an arc
+    /// Puts the same regions on another plane.
+    fn place_on(&self, part: &mut api::Part, plane: &api::Plane) -> api::Result<api::Sketch> {
+        self.edit(part, "place_on", |s| s.placed_on(plane))
+    }
+
+    /// Replaces it with a copy at each location, in the plane's coordinates, fused.
+    fn place_at(
+        &self,
+        part: &mut api::Part,
+        locations: Vec<api::Location>,
+    ) -> api::Result<api::Sketch> {
+        self.edit(part, "place_at", |s| s.placed_at(&locations))
+    }
+
+    /// Rounds each corner of its loops, where the curves either side meet at an angle, by an arc
     /// of `radius` touching both.
-    fn fillet_corners(&self, radius: f64) -> api::Result<api::Sketch> {
-        self.fillet_corners(radius)
+    fn fillet_corners(&self, part: &mut api::Part, radius: f64) -> api::Result<api::Sketch> {
+        self.edit(part, "fillet_corners", |s| s.fillet_corners(radius))
     }
 
-    /// Grown by `distance`, with arcs at its corners, or shrunk where `distance` is negative.
-    fn offset(&self, distance: f64) -> api::Result<api::Sketch> {
-        self.offset(distance)
+    /// Grows it by `distance`, with arcs at its corners, or shrinks it where `distance` is
+    /// negative.
+    fn offset(&self, part: &mut api::Part, distance: f64) -> api::Result<api::Sketch> {
+        self.edit(part, "offset", |s| s.offset(distance))
     }
 
-    /// Grown by `distance`, or shrunk where it is negative, with the corners it moves away from
+    /// Grows it by `distance`, or shrinks it where negative, with the corners it moves away from
     /// filled by `corners`: `Corners.Extend` runs a line on along each moved side to where the two
     /// meet.
-    fn offset_with(&self, distance: f64, corners: api::Corners) -> api::Result<api::Sketch> {
-        self.offset_with(distance, corners)
+    fn offset_with(
+        &self,
+        part: &mut api::Part,
+        distance: f64,
+        corners: api::Corners,
+    ) -> api::Result<api::Sketch> {
+        self.edit(part, "offset_with", |s| s.offset_with(distance, corners))
     }
 
-    /// The band `width` wide along its outlines and holes, on the side asked for, its edge moved
-    /// as `offset_with` moves it. Where the sketch shrunk by `width` leaves nothing, the band
-    /// inside is the whole sketch.
+    /// Replaces it with the band `width` wide along its outlines and holes, on the side asked for,
+    /// its edge moved as `offset_with` moves it. Where the sketch shrunk by `width` leaves nothing,
+    /// the band inside is the whole sketch.
     fn outline(
         &self,
+        part: &mut api::Part,
         width: f64,
         side: api::OutlineSide,
         corners: api::Corners,
     ) -> api::Result<api::Sketch> {
-        self.outline(width, side, corners)
+        self.edit(part, "outline", |s| s.outline(width, side, corners))
     }
 
-    /// The part on one side of the line through `through` along `direction`: its left for
+    /// Keeps the part on one side of the line through `through` along `direction`: its left for
     /// `Keep.Above`, its right for `Keep.Below`.
     fn split(
         &self,
+        part: &mut api::Part,
         through: Point2,
         direction: Vector2,
         keep: api::Keep,
     ) -> api::Result<api::Sketch> {
-        self.split(through, direction, keep)
+        self.edit(part, "split", |s| s.split(through, direction, keep))
     }
 
-    fn fuse(&self, other: &api::Sketch) -> api::Result<api::Sketch> {
-        self.fuse(other)
+    /// Adds the regions of `tool`, a sketch of `part`, which stays.
+    fn fuse(&self, part: &mut api::Part, tool: &api::Sketch) -> api::Result<api::Sketch> {
+        let tool = tool.sketch(part)?;
+        self.edit(part, "fuse", |s| s.fuse(&tool))
     }
 
-    fn cut(&self, other: &api::Sketch) -> api::Result<api::Sketch> {
-        self.cut(other)
+    /// Removes the regions of `tool`, a sketch of `part`, which stays.
+    fn cut(&self, part: &mut api::Part, tool: &api::Sketch) -> api::Result<api::Sketch> {
+        let tool = tool.sketch(part)?;
+        self.edit(part, "cut", |s| s.cut(&tool))
     }
 
-    #[bind(operator = "&")]
-    fn intersect(&self, other: &api::Sketch) -> api::Result<api::Sketch> {
-        self.intersect(other)
+    /// Keeps only what is also in `tool`, a sketch of `part`, which stays.
+    fn intersect(&self, part: &mut api::Part, tool: &api::Sketch) -> api::Result<api::Sketch> {
+        let tool = tool.sketch(part)?;
+        self.edit(part, "intersect", |s| s.intersect(&tool))
     }
 
-    #[bind(operator = "+")]
-    fn fuse_all(&self, others: Vec<api::Sketch>) -> api::Result<api::Sketch> {
-        self.fuse_all(&others)
+    /// Adds the regions of each of `tools`, sketches of `part`, which stay.
+    fn fuse_all(&self, part: &mut api::Part, tools: Vec<api::Sketch>) -> api::Result<api::Sketch> {
+        let tools = tool_geometry(part, &tools)?;
+        self.edit(part, "fuse_all", |s| s.fuse_all(&tools))
     }
 
-    #[bind(operator = "-")]
-    fn cut_all(&self, others: Vec<api::Sketch>) -> api::Result<api::Sketch> {
-        self.cut_all(&others)
+    /// Removes the regions of each of `tools`, sketches of `part`, which stay.
+    fn cut_all(&self, part: &mut api::Part, tools: Vec<api::Sketch>) -> api::Result<api::Sketch> {
+        let tools = tool_geometry(part, &tools)?;
+        self.edit(part, "cut_all", |s| s.cut_all(&tools))
     }
 
-    /// The regions carried `distance` along the plane's normal.
-    fn extrude(&self, distance: f64) -> api::Result<api::Part> {
-        self.extrude(distance)
+    /// Adds to `part` the solid each region sweeps carried `distance` along the plane's normal, or
+    /// against it where negative, each a body. Returns each body with its faces on the sketch's
+    /// plane, at the far end, and swept by its curves. The sketch stays.
+    fn extrude(&self, part: &mut api::Part, distance: f64) -> api::Result<Vec<api::Extruded>> {
+        self.extrude(part, distance)
     }
 
-    /// The sides of `extrude` without its caps, as sheets: one for each loop of each region,
-    /// gathered into one part, not fused.
-    fn extrude_open(&self, distance: f64) -> api::Result<api::Part> {
-        self.extrude_open(distance)
+    /// Fuses the solid `extrude` would make to `target`, a body of `part`, in one edit. A region
+    /// that would not touch `target` raises `InvalidArgumentError` naming it, and the part is
+    /// unchanged. Returns the bodies made with their faces from the extrusion.
+    fn extrude_add(
+        &self,
+        part: &mut api::Part,
+        target: &api::Body,
+        distance: f64,
+    ) -> api::Result<Vec<api::Extruded>> {
+        self.extrude_add(part, target, distance)
     }
 
-    /// A sheet for each region: the face of the plane it bounds, with its holes. The sheets are
-    /// gathered into one part, not fused.
-    fn face(&self) -> api::Result<api::Part> {
-        self.face()
+    /// Cuts the solid `extrude` would make from `target`, a body of `part`, in one edit. A region
+    /// that would remove nothing raises `InvalidArgumentError` naming it, and the part is
+    /// unchanged. Returns the bodies left with their faces from the extrusion: a blind pocket's
+    /// floor is among the end faces; a cut through has none.
+    fn extrude_cut(
+        &self,
+        part: &mut api::Part,
+        target: &api::Body,
+        distance: f64,
+    ) -> api::Result<Vec<api::Extruded>> {
+        self.extrude_cut(part, target, distance)
     }
 
-    /// The regions carried `distance` each way along the plane's normal.
-    fn extrude_both_ways(&self, distance: f64) -> api::Result<api::Part> {
-        self.extrude_both_ways(distance)
+    /// Adds to `part` the sides of `extrude` without its caps, as sheets: one for each loop of
+    /// each region.
+    fn extrude_open(&self, part: &mut api::Part, distance: f64) -> api::Result<Vec<api::Sheet>> {
+        Ok(self
+            .make(part, "extrude_open", |s| s.extrude_open(distance))?
+            .sheets)
     }
 
-    fn extrude_along(&self, direction: Vector3, distance: f64) -> api::Result<api::Part> {
-        self.extrude_along(direction, distance)
+    /// Adds to `part` a sheet for each region: the face of the plane it bounds, with its holes.
+    fn face(&self, part: &mut api::Part) -> api::Result<Vec<api::Sheet>> {
+        Ok(self.make(part, "face", api::SketchGeometry::face)?.sheets)
     }
 
-    /// Extruded with its sides turned in by `angle` degrees about the sketch's plane, out where
-    /// negative; holes widen where the outside narrows.
-    fn extrude_tapered(&self, distance: f64, angle: f64) -> api::Result<api::Part> {
-        self.extrude_tapered(distance, angle)
+    /// Adds to `part` the solids of the regions carried `distance` each way along the plane's
+    /// normal.
+    fn extrude_both_ways(
+        &self,
+        part: &mut api::Part,
+        distance: f64,
+    ) -> api::Result<Vec<api::Body>> {
+        Ok(self
+            .make(part, "extrude_both_ways", |s| s.extrude_both_ways(distance))?
+            .bodies)
+    }
+
+    fn extrude_along(
+        &self,
+        part: &mut api::Part,
+        direction: Vector3,
+        distance: f64,
+    ) -> api::Result<Vec<api::Body>> {
+        Ok(self
+            .make(part, "extrude_along", |s| {
+                s.extrude_along(direction, distance)
+            })?
+            .bodies)
+    }
+
+    /// Adds to `part` the solids of `extrude` with their sides turned in by `angle` degrees about
+    /// the sketch's plane, out where negative; holes widen where the outside narrows.
+    fn extrude_tapered(
+        &self,
+        part: &mut api::Part,
+        distance: f64,
+        angle: f64,
+    ) -> api::Result<Vec<api::Body>> {
+        Ok(self
+            .make(part, "extrude_tapered", |s| {
+                s.extrude_tapered(distance, angle)
+            })?
+            .bodies)
     }
 
     /// As `extrude_tapered`, with each corner the sides move apart at filled by a cone about the
     /// sketch's normal with its apex at the corner, so each section is the sketch grown or shrunk
     /// with round corners.
-    fn extrude_tapered_rounded(&self, distance: f64, angle: f64) -> api::Result<api::Part> {
-        self.extrude_tapered_rounded(distance, angle)
+    fn extrude_tapered_rounded(
+        &self,
+        part: &mut api::Part,
+        distance: f64,
+        angle: f64,
+    ) -> api::Result<Vec<api::Body>> {
+        Ok(self
+            .make(part, "extrude_tapered_rounded", |s| {
+                s.extrude_tapered_rounded(distance, angle)
+            })?
+            .bodies)
     }
 
-    /// The regions turned about the axis by `angle` degrees.
+    /// Adds to `part` the solids of the regions turned about the axis by `angle` degrees.
     fn revolve(
         &self,
+        part: &mut api::Part,
         axis: &api::Axis,
         #[bind(default = 360.)] angle: f64,
-    ) -> api::Result<api::Part> {
-        self.revolve(axis, angle)
+    ) -> api::Result<Vec<api::Body>> {
+        Ok(self
+            .make(part, "revolve", |s| s.revolve(axis, angle))?
+            .bodies)
     }
 
-    /// The faces of `revolve` other than the regions at the start and end of the turn, as sheets
-    /// gathered into one part. All the way round, a region's sheets are closed.
+    /// Adds to `part` the faces of `revolve` other than the regions at the start and end of the
+    /// turn, as sheets. All the way round, a region's sheets are closed.
     fn revolve_open(
         &self,
+        part: &mut api::Part,
         axis: &api::Axis,
         #[bind(default = 360.)] angle: f64,
-    ) -> api::Result<api::Part> {
-        self.revolve_open(axis, angle)
+    ) -> api::Result<Vec<api::Sheet>> {
+        Ok(self
+            .make(part, "revolve_open", |s| s.revolve_open(axis, angle))?
+            .sheets)
     }
 
-    /// The regions turned by `angle` degrees about an axis anywhere, as drawn on the XY plane
-    /// with x out from the axis towards `start` and y along the axis.
+    /// Adds to `part` the solids of the regions turned by `angle` degrees about an axis anywhere,
+    /// as drawn on the XY plane with x out from the axis towards `start` and y along the axis.
     fn revolve_about(
         &self,
+        part: &mut api::Part,
         axis: &api::Axis,
         start: Vector3,
         #[bind(default = 360.)] angle: f64,
-    ) -> api::Result<api::Part> {
-        self.revolve_about(axis, start, angle)
+    ) -> api::Result<Vec<api::Body>> {
+        Ok(self
+            .make(part, "revolve_about", |s| {
+                s.revolve_about(axis, start, angle)
+            })?
+            .bodies)
     }
 
-    /// The regions carried along the path, by a Frenet frame where `frenet`, and otherwise by one
-    /// that turns as little as it can.
+    /// Adds to `part` the solids of the regions carried along the path, by a Frenet frame where
+    /// `frenet`, and otherwise by one that turns as little as it can.
     fn sweep(
         &self,
+        part: &mut api::Part,
         path: &api::Path,
         #[bind(default = false)] frenet: bool,
-    ) -> api::Result<api::Part> {
-        self.sweep_with(path, frame_mode(frenet))
+    ) -> api::Result<Vec<api::Body>> {
+        Ok(self
+            .make(part, "sweep", |s| s.sweep_with(path, frame_mode(frenet)))?
+            .bodies)
     }
 
-    /// The faces of `sweep` other than its caps at the path's start and end, as sheets gathered
-    /// into one part. Along a closed path a region's sheets are closed.
+    /// Adds to `part` the faces of `sweep` other than its caps at the path's start and end, as
+    /// sheets. Along a closed path a region's sheets are closed.
     fn sweep_open(
         &self,
+        part: &mut api::Part,
         path: &api::Path,
         #[bind(default = false)] frenet: bool,
-    ) -> api::Result<api::Part> {
-        self.sweep_open_with(path, frame_mode(frenet))
+    ) -> api::Result<Vec<api::Sheet>> {
+        Ok(self
+            .make(part, "sweep_open", |s| {
+                s.sweep_open_with(path, frame_mode(frenet))
+            })?
+            .sheets)
     }
 
-    /// The regions carried along the path without turning: each point of the sketch follows the
-    /// path moved to start there. The path must keep rising along the sketch's normal, or keep
-    /// falling; a helix is not supported.
-    fn sweep_translated(&self, path: &api::Path) -> api::Result<api::Part> {
-        self.sweep_translated(path)
+    /// Adds to `part` the solids of the regions carried along the path without turning: each
+    /// point of the sketch follows the path moved to start there. The path must keep rising along
+    /// the sketch's normal, or keep falling; a helix is not supported.
+    fn sweep_translated(
+        &self,
+        part: &mut api::Part,
+        path: &api::Path,
+    ) -> api::Result<Vec<api::Body>> {
+        Ok(self
+            .make(part, "sweep_translated", |s| s.sweep_translated(path))?
+            .bodies)
     }
 
-    /// The faces of `sweep_translated` other than the sketch at the path's start and end, as
-    /// sheets gathered into one part.
-    fn sweep_translated_open(&self, path: &api::Path) -> api::Result<api::Part> {
-        self.sweep_translated_open(path)
+    /// Adds to `part` the faces of `sweep_translated` other than the sketch at the path's start
+    /// and end, as sheets.
+    fn sweep_translated_open(
+        &self,
+        part: &mut api::Part,
+        path: &api::Path,
+    ) -> api::Result<Vec<api::Sheet>> {
+        Ok(self
+            .make(part, "sweep_translated_open", |s| {
+                s.sweep_translated_open(path)
+            })?
+            .sheets)
     }
 
     #[bind(repr)]
     fn repr(&self) -> String {
-        let plane = self.plane();
+        self.id().to_string()
+    }
+}
+
+/// One body an extrusion made or changed, with its faces the extrusion made.
+#[class(wraps = api::Extruded, list, owned)]
+impl Extruded {
+    fn body(&self) -> api::Body {
+        self.body
+    }
+
+    /// Its faces on the sketch's plane, where the extrusion starts.
+    fn start_faces(&self) -> Vec<api::Face> {
+        self.start_faces.clone()
+    }
+
+    /// Its faces where the extrusion ends.
+    fn end_faces(&self) -> Vec<api::Face> {
+        self.end_faces.clone()
+    }
+
+    /// Its faces the sketch's curves swept.
+    fn walls(&self) -> Vec<api::Face> {
+        self.walls.clone()
+    }
+
+    #[bind(repr)]
+    fn repr(&self) -> String {
         format!(
-            "Sketch(area={}, origin={:?}, normal={:?})",
-            self.area(),
-            plane.origin().to_array(),
-            plane.z_dir().to_array()
+            "Extruded(body={}, start_faces={}, end_faces={}, walls={})",
+            self.body.id(),
+            self.start_faces.len(),
+            self.end_faces.len(),
+            self.walls.len()
         )
     }
 }
 
-/// Curves in a plane joined end to end into one open chain, which bounds no area: a profile the
-/// open builders sweep into a sheet.
-#[class(wraps = api::Chain, list)]
+/// Curves in a plane joined end to end into one open chain, which bounds no area, kept by a part
+/// as construction geometry: a handle that names the chain in its part, edited and copied as a
+/// `Sketch` is. The open builders sweep it into sheets.
+#[class(wraps = api::Chain, eq, hash, list, owned)]
 impl Chain {
-    /// The chain the curves make, joined end to end. Curves that close a loop or make more than
-    /// one chain are refused.
-    fn from_curves(curves: Vec<api::SketchCurve>) -> api::Result<api::Chain> {
-        api::Chain::from_curves(&curves)
+    /// The chain the curves make, joined end to end, added to `part`. Curves that close a loop or
+    /// make more than one chain are refused.
+    fn from_curves(part: &mut api::Part, curves: Vec<api::SketchCurve>) -> api::Result<api::Chain> {
+        add_chain(part, api::ChainGeometry::from_curves(&curves))
     }
 
-    /// The straight lines through the points in order.
-    fn polyline(points: Vec<Point2>) -> api::Result<api::Chain> {
-        api::Chain::polyline(&points)
+    /// The straight lines through the points in order, added to `part`.
+    fn polyline(part: &mut api::Part, points: Vec<Point2>) -> api::Result<api::Chain> {
+        add_chain(part, api::ChainGeometry::polyline(&points))
     }
 
-    fn plane(&self) -> api::Plane {
-        *self.plane()
+    /// Its id, such as `Chain(1v1)`.
+    fn id(&self) -> EntityId {
+        self.id()
+    }
+
+    /// Its identity in its part's history, such as `Chain#1@` and the history's key: edits that
+    /// continue it keep it.
+    fn stable_id(&self) -> String {
+        self.stable_entity_id().to_string()
+    }
+
+    /// What this handle names in `part`, a later version of its part or a fork of it: none where
+    /// it was removed.
+    fn resolve(&self, part: &api::Part) -> api::Result<Vec<api::Chain>> {
+        self.resolve(part)
+    }
+
+    fn plane(&self, part: &api::Part) -> api::Result<api::Plane> {
+        Ok(*self.chain(part)?.plane())
     }
 
     /// The curves from the chain's start to its end.
-    fn curves(&self) -> api::Result<Vec<api::SketchCurve>> {
-        self.curves()
+    fn curves(&self, part: &api::Part) -> api::Result<Vec<api::SketchCurve>> {
+        self.chain(part)?.curves()
     }
 
-    fn translated(&self, x: f64, y: f64) -> api::Result<api::Chain> {
-        self.translated(x, y)
+    /// A copy in `part`, with an id of its own.
+    fn copy(&self, part: &mut api::Part) -> api::Result<api::Chain> {
+        self.copy(part)
     }
 
-    /// Turned about the plane's origin by `angle` degrees.
-    fn rotated(&self, angle: f64) -> api::Result<api::Chain> {
-        self.rotated(angle)
+    /// A copy of the chain of `part` in `to`, with an id of its own.
+    fn copy_to(&self, part: &api::Part, to: &mut api::Part) -> api::Result<api::Chain> {
+        self.copy_to(part, to)
     }
 
-    fn moved(&self, location: &api::Location) -> api::Result<api::Chain> {
-        self.moved(location)
+    fn translate(&self, part: &mut api::Part, x: f64, y: f64) -> api::Result<api::Chain> {
+        self.edit(part, "translate", |c| c.translated(x, y))
     }
 
-    /// The same chain, on another plane.
-    fn placed_on(&self, plane: &api::Plane) -> api::Result<api::Chain> {
-        self.placed_on(plane)
+    /// Turns it about the plane's origin by `angle` degrees.
+    fn rotate(&self, part: &mut api::Part, angle: f64) -> api::Result<api::Chain> {
+        self.edit(part, "rotate", |c| c.rotated(angle))
     }
 
-    /// Moved `distance` to its left, seen from the side the plane's normal points to, or to its
-    /// right where `distance` is negative, with the gaps at the corners the moved curves part at
-    /// filled by `corners` and nothing at its ends. The moved curves are cut where they cross,
-    /// the parts nearer the chain than the distance are left out, and the rest join into chains
-    /// that run its way, and into loops, each a sketch: none where nothing is left.
-    fn offset(&self, distance: f64, corners: api::Corners) -> api::Result<api::ChainOffset> {
-        self.offset(distance, corners)
+    fn move_by(&self, part: &mut api::Part, location: &api::Location) -> api::Result<api::Chain> {
+        self.edit(part, "move_by", |c| c.moved(location))
+    }
+
+    /// Puts the same chain on another plane.
+    fn place_on(&self, part: &mut api::Part, plane: &api::Plane) -> api::Result<api::Chain> {
+        self.edit(part, "place_on", |c| c.placed_on(plane))
+    }
+
+    /// Adds to `part` the chain moved `distance` to its left, seen from the side the plane's
+    /// normal points to, or to its right where `distance` is negative, with the gaps at the
+    /// corners the moved curves part at filled by `corners` and nothing at its ends. The moved
+    /// curves are cut where they cross, the parts nearer the chain than the distance are left out,
+    /// and the rest join into chains that run its way, and into loops, each a sketch: none where
+    /// nothing is left. The chain stays.
+    fn offset(
+        &self,
+        part: &mut api::Part,
+        distance: f64,
+        corners: api::Corners,
+    ) -> api::Result<api::ChainOffset> {
+        self.offset(part, distance, corners, false)
     }
 
     /// `offset` to both sides at once, the two sides cut against each other. A distance that is
     /// not positive is refused.
-    fn offset_both(&self, distance: f64, corners: api::Corners) -> api::Result<api::ChainOffset> {
-        self.offset_both(distance, corners)
+    fn offset_both(
+        &self,
+        part: &mut api::Part,
+        distance: f64,
+        corners: api::Corners,
+    ) -> api::Result<api::ChainOffset> {
+        self.offset(part, distance, corners, true)
     }
 
-    /// The sheet the chain sweeps carried `distance` along the plane's normal.
-    fn extrude_open(&self, distance: f64) -> api::Result<api::Part> {
-        self.extrude_open(distance)
+    /// Adds to `part` the sheet the chain sweeps carried `distance` along the plane's normal.
+    fn extrude_open(&self, part: &mut api::Part, distance: f64) -> api::Result<Vec<api::Sheet>> {
+        Ok(self
+            .make(part, "extrude_open", |c| c.extrude_open(distance))?
+            .sheets)
     }
 
-    /// The sheet the chain sweeps turned about the axis by `angle` degrees.
+    /// Adds to `part` the sheet the chain sweeps turned about the axis by `angle` degrees.
     fn revolve_open(
         &self,
+        part: &mut api::Part,
         axis: &api::Axis,
         #[bind(default = 360.)] angle: f64,
-    ) -> api::Result<api::Part> {
-        self.revolve_open(axis, angle)
+    ) -> api::Result<Vec<api::Sheet>> {
+        Ok(self
+            .make(part, "revolve_open", |c| c.revolve_open(axis, angle))?
+            .sheets)
     }
 
-    /// The sheet the chain sweeps carried along the path, by a Frenet frame where `frenet`, and
-    /// otherwise by one that turns as little as it can.
+    /// Adds to `part` the sheet the chain sweeps carried along the path, by a Frenet frame where
+    /// `frenet`, and otherwise by one that turns as little as it can.
     fn sweep_open(
         &self,
+        part: &mut api::Part,
         path: &api::Path,
         #[bind(default = false)] frenet: bool,
-    ) -> api::Result<api::Part> {
-        self.sweep_open_with(path, frame_mode(frenet))
+    ) -> api::Result<Vec<api::Sheet>> {
+        Ok(self
+            .make(part, "sweep_open", |c| {
+                c.sweep_open_with(path, frame_mode(frenet))
+            })?
+            .sheets)
     }
 
-    /// The sheet the chain sweeps along the path without turning: each point of the chain follows
-    /// the path moved to start there. The path must keep rising along the chain's normal, or keep
-    /// falling; a helix is not supported.
-    fn sweep_translated_open(&self, path: &api::Path) -> api::Result<api::Part> {
-        self.sweep_translated_open(path)
+    /// Adds to `part` the sheet the chain sweeps along the path without turning: each point of
+    /// the chain follows the path moved to start there. The path must keep rising along the
+    /// chain's normal, or keep falling; a helix is not supported.
+    fn sweep_translated_open(
+        &self,
+        part: &mut api::Part,
+        path: &api::Path,
+    ) -> api::Result<Vec<api::Sheet>> {
+        Ok(self
+            .make(part, "sweep_translated_open", |c| {
+                c.sweep_translated_open(path)
+            })?
+            .sheets)
     }
 
     #[bind(repr)]
     fn repr(&self) -> String {
-        let plane = self.plane();
-        format!(
-            "Chain(curves={}, origin={:?}, normal={:?})",
-            self.curves().map_or(0, |c| c.len()),
-            plane.origin().to_array(),
-            plane.z_dir().to_array()
-        )
+        self.id().to_string()
     }
 }
 
-/// What a chain's offset leaves: the parts that join into open chains, and those that join into
-/// loops.
-#[class(wraps = api::ChainOffset)]
+/// What a chain's offset added to its part: the parts that join into open chains, and those that
+/// join into loops.
+#[class(wraps = api::ChainOffset, owned)]
 impl ChainOffset {
     /// The open chains, each running the way the chain offset does.
     fn chains(&self) -> Vec<api::Chain> {
@@ -472,15 +738,21 @@ impl ChainOffset {
     }
 }
 
-/// The parts of the curves at least `distance` from every curve of the chains: each curve is cut
-/// where it crosses itself or another and where it passes that distance from a chain, and the
-/// parts nearer a chain are left out. The curves are in the chains' plane's coordinates.
+/// The parts of the curves at least `distance` from every curve of the chains, chains of `part`:
+/// each curve is cut where it crosses itself or another and where it passes that distance from a
+/// chain, and the parts nearer a chain are left out. The curves are in the chains' plane's
+/// coordinates.
 #[function]
 fn trim_offsets(
+    part: &api::Part,
     curves: Vec<api::SketchCurve>,
     chains: Vec<api::Chain>,
     distance: f64,
 ) -> api::Result<Vec<api::SketchCurve>> {
+    let chains = chains
+        .iter()
+        .map(|c| c.chain(part))
+        .collect::<api::Result<Vec<_>>>()?;
     api::trim_offsets(&curves, &chains, distance)
 }
 

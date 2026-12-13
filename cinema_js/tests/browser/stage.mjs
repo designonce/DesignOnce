@@ -1465,6 +1465,82 @@ export async function run(page) {
     }),
     'an opaque section cap hides the retained bottom face from the ID pass',
   );
+  // Two uses of one part of two cubes, each drawing one. A box picks only faces a use draws, also
+  // after one use's cube is replaced and the other's choice is emptied.
+  await page.evaluate(async () => {
+    const { createViewer } = await import('/dist/cinema.js');
+    const stage = document.createElement('div');
+    stage.id = 'subsets-fixture';
+    stage.style.cssText = 'position:fixed;top:0;left:0;width:400px;height:300px;z-index:101';
+    document.body.append(stage);
+    const viewer = createViewer(stage, {
+      kernel: 'worker',
+      preloadKernel: false,
+      assemblyTree: false,
+    });
+    const file = async (name) => new Uint8Array(await (await fetch(`/${name}.golf`)).arrayBuffer());
+    const model = await viewer.load(await file('subsets'));
+    viewer.camera.setView('top');
+    viewer.camera.fit();
+    window.__subsets = { viewer, model, file };
+  });
+  const subsetsCanvas = await page.locator('#subsets-fixture canvas').boundingBox();
+  /** The faces each use draws and those a box over the whole stage picks, by instance path. */
+  const boxPicks = async (xray) => {
+    await page.evaluate((on) => {
+      window.__subsets.viewer.xraySelect = on;
+    }, xray);
+    await page.mouse.move(subsetsCanvas.x + 1, subsetsCanvas.y + 1);
+    await page.mouse.down();
+    await page.mouse.move(
+      subsetsCanvas.x + subsetsCanvas.width - 1,
+      subsetsCanvas.y + subsetsCanvas.height - 1,
+      { steps: 5 },
+    );
+    await page.mouse.up();
+    return page.evaluate(() => {
+      const { viewer, model } = window.__subsets;
+      const shown = {};
+      model.traverse((node) => {
+        if ('faceIds' in node && node.faceIds.length > 0)
+          shown[node.path] = [...node.faceIds].sort();
+      });
+      const picked = {};
+      for (const { instance, ids } of viewer.selection)
+        picked[instance.path] = [...(picked[instance.path] ?? []), ...ids].sort();
+      return { shown, picked };
+    });
+  };
+  for (const [change, uses] of [
+    [null, 2],
+    ['subsets-replaced', 2],
+    ['subsets-emptied', 1],
+  ]) {
+    if (change)
+      await page.evaluate(async (name) => {
+        const { model, file } = window.__subsets;
+        await model.applyChange(await file(name));
+      }, change);
+    const visible = await boxPicks(false);
+    check(
+      Object.keys(visible.shown).length === uses &&
+        Object.keys(visible.shown).every((path) => visible.picked[path]?.length > 0) &&
+        Object.entries(visible.picked).every(([path, ids]) =>
+          ids.every((id) => visible.shown[path]?.includes(id)),
+        ),
+      `after ${change ?? 'loading'} the box picks only faces the uses draw: ${JSON.stringify(visible)}`,
+    );
+    const through = await boxPicks(true);
+    check(
+      JSON.stringify(through.picked) === JSON.stringify(through.shown),
+      `after ${change ?? 'loading'} the x-ray box picks every face the uses draw: ${JSON.stringify(through)}`,
+    );
+  }
+  await page.evaluate(() => {
+    window.__subsets.viewer.dispose();
+    document.querySelector('#subsets-fixture').remove();
+    delete window.__subsets;
+  });
   // Orbit for 60 frames with selection highlighting disabled and enabled.
   const orbitTimes = await page.evaluate(async () => {
     const { viewer } = window.__boxFixture;

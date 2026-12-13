@@ -234,6 +234,7 @@ impl PipeBlend {
             from: 0.,
             to: span,
             pcurve: None,
+            source: None,
         };
         // The round meets the canal where the canal's normal through the curve's point meets it:
         // the point of the ball through the curve's point whose characteristic circle it is on,
@@ -281,6 +282,7 @@ impl PipeBlend {
             from: 0.,
             to: span,
             pcurve: None,
+            source: None,
         };
         // The sections at the curve's ends: circles square to it about its ends.
         let mut sections = Vec::with_capacity(2);
@@ -542,6 +544,7 @@ pub(crate) fn moved_on_canal(
         from: 0.,
         to: span,
         pcurve: None,
+        source: None,
     };
     Ok(match to < from {
         true => made.reversed(),

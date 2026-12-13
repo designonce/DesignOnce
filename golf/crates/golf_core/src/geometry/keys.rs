@@ -29,6 +29,10 @@ pub type ShellKey = Key<Shell>;
 pub type CurveKey = Key<StoredCurve>;
 /// A [key](crate::part#terms) for a [`Surface`] record.
 pub type SurfaceKey = Key<Surface>;
+/// A [key](crate::part#terms) for a [`Mark`](crate::geometry::Mark) record.
+pub type MarkKey = Key<crate::geometry::Mark>;
+/// A [key](crate::part#terms) for a [`Profile`](crate::geometry::Profile) record.
+pub type ProfileKey = Key<crate::geometry::Profile>;
 
 /// A record found by a [`Key`] of the kind `Kind`.
 pub trait Keyed {
@@ -36,7 +40,7 @@ pub trait Keyed {
     type Kind;
 }
 
-/// The [key](crate::part#terms) of a record of any kind, or of a mark on a face.
+/// The [key](crate::part#terms) of a record of any kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Entity {
     /// A [`Vertex`] record.
@@ -57,9 +61,10 @@ pub enum Entity {
     Sheet(SheetKey),
     /// A [`Wireframe`](crate::geometry::Wireframe) record.
     Wireframe(WireframeKey),
-    /// The mark at this place in the face's marks. A part contains it while the face exists and
-    /// has more marks than the place; it follows its face and no edit removes or replaces it.
-    Mark(FaceKey, u32),
+    /// A [`Mark`](crate::geometry::Mark) record.
+    Mark(MarkKey),
+    /// A [`Profile`](crate::geometry::Profile) record.
+    Profile(ProfileKey),
 }
 
 /// The record that holds a shell: a solid body, a sheet or a wireframe.
@@ -170,4 +175,12 @@ impl Keyed for StoredCurve {
 
 impl Keyed for Surface {
     type Kind = Surface;
+}
+
+impl Keyed for crate::geometry::Mark {
+    type Kind = crate::geometry::Mark;
+}
+
+impl Keyed for crate::geometry::Profile {
+    type Kind = crate::geometry::Profile;
 }

@@ -89,6 +89,7 @@ fn encode(group: &api::AssemblyModel, format: Format, parts: &[String]) -> Resul
                     location: golf::transfer::geometry::Transform::from_kernel(
                         shown.location.pose(),
                     ),
+                    bodies: None,
                 };
                 let Some(fallback) = shown
                     .ancestor_colour
@@ -106,6 +107,7 @@ fn encode(group: &api::AssemblyModel, format: Format, parts: &[String]) -> Resul
                     name: None,
                     location: Default::default(),
                     colour: Some(fallback.into()),
+                    bodies: None,
                 }
             })
             .collect();
@@ -183,6 +185,7 @@ mod tests {
             name: Some(name.into()),
             location: Default::default(),
             colour: colour.map(Into::into),
+            bodies: None,
         };
         let model = api::AssemblyModel {
             parts: vec![std::sync::Arc::new(part)],
@@ -259,6 +262,7 @@ mod tests {
                 name: Some(name.into()),
                 colour: tint.map(Into::into),
                 location: Transform::from_kernel(location.pose()),
+                bodies: None,
             }
         };
         let model = api::AssemblyModel {

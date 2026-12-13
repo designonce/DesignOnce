@@ -20,6 +20,7 @@ use golf_core::intersect::Projection;
 use golf_core::part::FaceKey;
 use golf_core::part::Part;
 use golf_core::part::SheetKey;
+use golf_core::part::TrackedId;
 use golf_ops::FaceCut;
 use golf_ops::OpError;
 use golf_ops::TrimKeep;
@@ -165,6 +166,10 @@ fn trimming_away_the_middle_of_a_sheet_keeps_each_side_as_a_sheet_the_first_its_
         .collect::<Vec<_>>();
     assert_eq!(cuts.len(), 2);
     let mut kept = part.fork().expect("the part forks").0;
+    let before = TrackedId {
+        issuer: kept.key(),
+        id: kept.stable_id(sheet).expect("the sheet is tracked"),
+    };
     let (made, changes) = kept
         .edit(|op| {
             golf_ops::apply_trim_sheet(
@@ -185,6 +190,11 @@ fn trimming_away_the_middle_of_a_sheet_keeps_each_side_as_a_sheet_the_first_its_
     assert_eq!(kept.sheets().count(), 2);
     assert!(made.iter().all(|&s| kept.sheet(s).is_ok()));
     assert_areas(&kept, &[4., 4.], AREA_SHARE);
+    assert_eq!(
+        kept.resolve(before).expect("the sheet leads to its pieces"),
+        made,
+        "both pieces continue the sheet"
+    );
 }
 
 #[test]

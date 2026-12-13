@@ -97,7 +97,7 @@ pub(crate) fn validate_from(
                 return Err(OpError::InvalidResult(issues).in_part(part.key()));
             }
             // A detached copy outlives this operation, which the error fails, and keeps its keys.
-            let (result, _) = part.detach()?;
+            let (result, _) = operation.detach_working()?;
             return Err(OpError::Opened(Box::new(crate::Opened {
                 part: std::sync::Arc::new(result),
                 record: operation.report()?,

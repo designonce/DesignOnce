@@ -319,6 +319,7 @@ impl MovedEdge {
             from: self.from,
             to: self.to,
             pcurve: None,
+            source: None,
         }
     }
 
@@ -796,6 +797,7 @@ impl Moved {
                                     from,
                                     to,
                                     pcurve,
+                                    source: None,
                                 })
                             })
                             .collect::<Result<Vec<_>, OpError>>()
@@ -1492,6 +1494,7 @@ fn side_patch(
             from,
             to,
             pcurve: None,
+            source: None,
         },
     };
     let moved_run = other.run();
@@ -1637,6 +1640,7 @@ fn arc_through(
         from: 0.,
         to: length,
         pcurve: None,
+        source: None,
     })
 }
 

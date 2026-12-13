@@ -89,6 +89,10 @@ pub enum WriteError {
     /// [`OperationError`](golf_core::part::OperationError).
     #[error(transparent)]
     Part(#[from] golf_core::part::OperationError),
+    /// The owners that make up a part could not be found: any
+    /// [`TrackingError`](golf_core::part::TrackingError).
+    #[error(transparent)]
+    Tracking(#[from] golf_core::part::TrackingError),
     /// A placement could not be combined, or a curve or surface could not be converted: any
     /// [`GeometryError`].
     #[error(transparent)]
@@ -223,9 +227,18 @@ pub fn write_reported(
 
 /// One product for [`write_products`] to write.
 pub enum ProductDefinition<'a> {
-    /// A part, written as one product with all its bodies, sheets and wireframes, named by the
-    /// part's name or `PART`.
+    /// A part, written as one product with the bodies, sheets and wireframes of its
+    /// [`Product`](golf_core::part::Product), named by the part's name or `PART`. A part whose
+    /// product is empty is not written, nor are its uses.
     Part(&'a Part),
+    /// Some owners of a part, written as one product named as [`Part`](Self::Part) is. No owners
+    /// write nothing, as an empty product does.
+    Owners {
+        /// The part.
+        part: &'a Part,
+        /// The owners written.
+        owners: Vec<golf_core::part::Owner>,
+    },
     /// An assembly of other products.
     Assembly {
         /// The product's name.
@@ -266,7 +279,8 @@ pub fn write_products(
     let mut data = Data::start(options);
     let assembly = Assembly::new();
     let mut file = File::new(&mut data, &assembly)?;
-    let mut products: Vec<Option<Product>> = vec![None; definitions.len()];
+    // `Some(None)` is a definition written as nothing: a part with an empty product.
+    let mut products: Vec<Option<Option<Product>>> = vec![None; definitions.len()];
     let mut visiting = vec![false; definitions.len()];
     let mut stack = vec![(root, false)];
     while let Some((index, finish)) = stack.pop() {
@@ -277,18 +291,26 @@ pub fn write_products(
             continue;
         }
         let made = match definition {
-            ProductDefinition::Part(part) => file.whole_product(part)?,
+            ProductDefinition::Part(part) => file.owners_product(part, part.product_owners()?)?,
+            ProductDefinition::Owners { part, owners } => {
+                file.owners_product(part, owners.clone())?
+            }
             ProductDefinition::Assembly { name, uses } if finish => {
                 let definition = file.product(name)?;
                 let components: Vec<_> = uses
                     .iter()
-                    .map(|row| {
-                        let product = products
+                    .filter_map(|row| {
+                        products
                             .get(row.definition)
                             .copied()
                             .flatten()
-                            .ok_or(WriteError::Missing(Missing::ProductDefinition))?;
-                        Ok((product, row.name.to_owned(), row.placement, row.colour))
+                            .ok_or(WriteError::Missing(Missing::ProductDefinition))
+                            .map(|made| {
+                                made.map(|product| {
+                                    (product, row.name.to_owned(), row.placement, row.colour)
+                                })
+                            })
+                            .transpose()
                     })
                     .collect::<Result<_>>()?;
                 let mut seen = std::collections::HashSet::new();
@@ -303,10 +325,10 @@ pub fn write_products(
                 let representation = file.assembly_representation(&definition, components)?;
                 file.fallback_items.insert(representation, fallback_items);
                 file.shape_definition(definition, representation);
-                Product {
+                Some(Product {
                     definition,
                     representation,
-                }
+                })
             }
             ProductDefinition::Assembly { uses, .. } => {
                 if visiting[index] {
@@ -714,12 +736,20 @@ impl<'a> File<'a> {
         })
     }
 
-    fn whole_product(&mut self, part: &Part) -> Result<Product> {
+    /// The product of `owners` of `part`, or `None` where there are none.
+    fn owners_product(
+        &mut self,
+        part: &Part,
+        owners: Vec<golf_core::part::Owner>,
+    ) -> Result<Option<Product>> {
+        if owners.is_empty() {
+            return Ok(None);
+        }
         let definition = self.product(part.name().unwrap_or("PART"))?;
         let mut items = vec![self.origin];
         let mut style_items = Vec::new();
         let mut fallback_items = Vec::new();
-        for owner in part.owners() {
+        for owner in owners {
             let (_, representation) = self.owner_representation(part, owner)?;
             let at = part.owner_placement(owner)?.rigid();
             let item = if at == Rigid::IDENTITY {
@@ -749,10 +779,10 @@ impl<'a> File<'a> {
         self.product_items.insert(representation, style_items);
         self.fallback_items.insert(representation, fallback_items);
         self.shape_definition(definition, representation);
-        Ok(Product {
+        Ok(Some(Product {
             definition,
             representation,
-        })
+        }))
     }
 
     /// The product entities, returning its product definition.
@@ -1102,15 +1132,14 @@ impl<'a> File<'a> {
         let mut sets = Vec::new();
         let mut uncertainty = golf_core::part::BASE_TOLERANCE;
         for face in faces {
-            let marks = part.face_marks(face);
-            if marks.is_empty() {
+            if part.face_mark_keys(face).is_empty() {
                 continue;
             }
             let record = part.face_record(face)?;
             let surface = record.owned_surface_local();
-            let curves = marks
-                .iter()
-                .map(|mark| {
+            let curves = part
+                .face_marks(face)
+                .map(|(_, mark)| {
                     let tolerance = mark.tolerance.max(record.tolerance());
                     uncertainty = uncertainty.max(tolerance);
                     let curve = mark.curve_on(surface.clone())?;

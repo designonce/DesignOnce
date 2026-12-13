@@ -6,40 +6,26 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 use golf_core::geometry::Umm;
 use golf_spaces::Point3;
 
-use crate::EntityId;
+use crate::ErrorKind;
 use crate::ModelError;
 use crate::Part;
 use crate::Result;
 use crate::topology::ModellingFace;
+use crate::topology::ModellingMark;
 use crate::topology::failed;
 
-/// A curve on a face that bounds nothing: it is in none of the face's loops, so the face's area,
-/// mass, mesh and edges do not include it. A mark is named by its face and its place in the
-/// face's marks, which an operation on the part may change.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct ModellingMark {
-    face: ModellingFace,
-    index: usize,
-}
-
 impl ModellingMark {
-    pub(crate) fn new(face: ModellingFace, index: usize) -> Self {
-        Self { face, index }
-    }
-
-    /// The face the mark is on.
-    pub fn face(&self) -> ModellingFace {
-        self.face
-    }
-
-    /// Its place in the face's marks.
-    pub fn index(&self) -> usize {
-        self.index
-    }
-
-    /// Its id, such as `Mark(Face(3v1), 0)`, which names it in records.
-    pub fn id(&self) -> EntityId {
-        EntityId::mark(self.face.key(), self.index as u32)
+    /// The face that holds the mark in `part`.
+    ///
+    /// # Errors
+    ///
+    /// As [`ModellingFace`]'s methods, where `part` does not have the mark.
+    pub fn face(&self, part: &Part) -> Result<ModellingFace> {
+        let key = self.key_at(part, "face")?;
+        let face = part.part().mark_face(key).ok_or_else(|| {
+            ModelError::new(ErrorKind::NotFound, "face", "no face holds the mark")
+        })?;
+        ModellingFace::new(part.part(), face)
     }
 
     /// The mark's curve on its face's surface, in the part's coordinates.
@@ -52,14 +38,12 @@ impl ModellingMark {
         golf_core::geometry::Mark,
         golf_spaces::Rigid<golf_spaces::Isometry3>,
     )> {
-        self.face.view(part, operation)?;
+        let mark = self.key_at(part, operation)?;
         let kernel = part.part();
-        let key = self.face.key();
-        let mark = kernel
-            .face_marks(key)
-            .get(self.index)
-            .cloned()
-            .ok_or_else(|| ModelError::invalid(operation, "the face has no such mark"))?;
+        let key = kernel.mark_face(mark).ok_or_else(|| {
+            ModelError::new(ErrorKind::NotFound, operation, "no face holds the mark")
+        })?;
+        let mark = kernel.mark(mark).map_err(|e| failed(operation, e))?.clone();
         let record = kernel.face_record(key).map_err(|e| failed(operation, e))?;
         let curve = mark
             .curve_on(record.owned_surface_local())
@@ -100,22 +84,27 @@ impl ModellingMark {
 impl ModellingFace {
     /// The face's marks, in order.
     pub fn marks(&self, part: &Part) -> Result<Vec<ModellingMark>> {
-        self.view(part, "marks")?;
-        Ok((0..part.part().face_marks(self.key()).len())
-            .map(|i| ModellingMark::new(*self, i))
-            .collect())
+        let key = self.key_at(part, "marks")?;
+        part.part()
+            .face_mark_keys(key)
+            .iter()
+            .map(|&mark| ModellingMark::new(part.part(), mark))
+            .collect()
     }
 }
 
 impl Part {
-    /// Every mark of the part, by face in key order.
+    /// Every mark of the part, by face in key order, then in each face's order.
     pub fn marks(&self) -> Vec<ModellingMark> {
         let at = self.part().key();
+        let ids = self
+            .part()
+            .tracked::<golf_core::part::Mark>()
+            .collect::<std::collections::HashMap<_, _>>();
         self.part()
             .marks()
-            .flat_map(|(face, marks)| {
-                (0..marks.len()).map(move |i| ModellingMark::new(ModellingFace::new(at, face), i))
-            })
+            .flat_map(|(_, keys)| keys)
+            .filter_map(|key| Some(ModellingMark::restored(at, *key, *ids.get(key)?)))
             .collect()
     }
 
@@ -146,8 +135,7 @@ impl Part {
         sketch: &crate::Sketch,
         operation: &'static str,
     ) -> Result<Vec<ModellingMark>> {
-        face.view(self, operation)?;
-        let mut key = face.key();
+        let mut key = face.key_at(self, operation)?;
         let curves = sketch.space_curves()?;
         // The pcurves of the marks made from the curves: a later curve may split them, and each
         // piece keeps its pcurve.
@@ -162,19 +150,17 @@ impl Part {
                     golf_core::part::BASE_TOLERANCE,
                 )?;
                 key = marked;
-                let marks = op.part()?.face_marks(key);
-                made.extend(new.iter().map(|&i| (**marks[i].pcurve()).clone()));
+                let part = op.part()?;
+                for mark in new {
+                    made.push((**part.mark(mark)?.pcurve()).clone());
+                }
             }
             Ok(())
         })?;
-        let at = self.part().key();
-        Ok(self
-            .part()
+        self.part()
             .face_marks(key)
-            .iter()
-            .enumerate()
             .filter(|(_, mark)| made.iter().any(|p| p == &**mark.pcurve()))
-            .map(|(i, _)| ModellingMark::new(ModellingFace::new(at, key), i))
-            .collect())
+            .map(|(mark, _)| ModellingMark::new(self.part(), mark))
+            .collect()
     }
 }

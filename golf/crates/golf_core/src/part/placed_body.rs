@@ -594,7 +594,7 @@ impl Assembly {
         leaves: &[LeafKey],
     ) -> Result<(), AssemblyError> {
         self.part(source).ok_or(AssemblyError::Part(source))?;
-        if source.index() != target.key().index()
+        if source.stream() != target.key().stream()
             || changes.source() != source
             || changes.target() != target.key()
         {
@@ -1109,7 +1109,7 @@ mod tests {
             );
         }
         let fork = assembly.make_unique(first)?;
-        assert_ne!(fork.index(), target.key().index());
+        assert_ne!(fork.stream(), target.key().stream());
         assert_eq!(assembly.placed_body(instances[1].key)?.part, target.key());
         Ok(())
     }

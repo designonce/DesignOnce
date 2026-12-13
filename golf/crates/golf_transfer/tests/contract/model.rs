@@ -1113,9 +1113,10 @@ impl Rows {
             colour: None,
             name: None,
             ownership: golf_transfer::Ownership {
-                part: id(1, 1),
+                part: golf_transfer::PartRevision::file_local(1),
                 bodies,
                 sheets_and_wireframes,
+                product: None,
             },
             marks: Vec::new(),
         }
@@ -2580,6 +2581,28 @@ fn kernel_snapshot_restores_hot_and_cold_bounds_from_bytes() -> Result {
 }
 
 #[test]
+fn kernel_snapshot_restores_faces_that_kept_the_domains_of_faces_they_replaced() -> Result {
+    let at = |x: f64| api::Location::translation(x, 0., 0.);
+    let mut part = api::Part::union(&[
+        &api::Part::cylinder(2., 20., None)?,
+        &api::Part::cylinder(4., 3., Some(&at(10.)?))?,
+    ])?;
+    // The bar joins the two bodies; faces it does not touch keep their domains, which name the
+    // edges they had before the fuse revised them.
+    part.fuse(&api::Part::cuboid(10., 1., 1., Some(&at(5.)?))?)?;
+    let part = part.part();
+    let bytes = bitcode::serialize(&golf_transfer::PartSnapshot::capture(part)?)?;
+    let snapshot: golf_transfer::PartSnapshot = bitcode::deserialize(&bytes)?;
+    let restored = snapshot.restore()?;
+    assert_eq!(
+        restored.faces().map(|(key, _)| key).collect::<Vec<_>>(),
+        part.faces().map(|(key, _)| key).collect::<Vec<_>>()
+    );
+    assert_eq!(restored.bounds()?, part.bounds()?);
+    Ok(())
+}
+
+#[test]
 fn snapshot_reuses_both_mesh_tolerances_after_deserialization() -> Result {
     use golf_core::mesh::UvSource;
     use golf_core::mesh::base_tolerance;
@@ -2711,7 +2734,7 @@ fn sparse_curved_group_keeps_queries_uses_and_exports_after_pickle() -> Result {
     let (records, _) = golf_transfer::Part::from_part(plate.part(), &Options::default())?;
     let mut slots = plate.part().vacant_topology_slots();
     slots.iter_mut().for_each(|row| row.push(VACANT_GENERATION));
-    let plate = api::Part::from_part(records.to_part_with_slots(&slots)?.0)?;
+    let plate = api::Part::from_part(records.to_part_with_slots(&slots, &[])?.0)?;
     assert_eq!(plate.part().vacant_topology_slots(), slots);
     let tolerance = golf_core::mesh::Tolerance::new(CHORD, ANGLE.to_radians());
     let body = plate

@@ -14,10 +14,15 @@
   frame, not shared with other faces), and each edge has a line through the points meshing plans for
   it. A face whose points all have one normal, such as a flat face, has that normal once. A face
   that does not mesh has no mesh, and the model's `warnings` name it.
-- Each face with marks has a row in its part's `marks`: the face, and each mark's pcurve in the
-  face's surface parameters with origin 0, its increasing range and its tolerance. With
-  `Options::meshes`, each mark also has a line through points at that tolerance, in the face's frame
-  as an edge line is.
+- Each face with marks has a row in its part's `marks`: the face, and each mark, in the face's
+  order, with its id (its key), its pcurve in the face's surface parameters with origin 0, its
+  increasing range and its tolerance. `IdMap::marks` gives the rebuilt marks of each mark id, and a
+  restored pickle gives each mark the identity it was saved with. With `Options::meshes`, each mark
+  also has a line through points at that tolerance, in the face's frame as an edge line is.
+- A part's sketches and chains are not in a transfer file, which shows bodies. A saved pickle keeps
+  them in its private snapshot (`PartGeometrySnapshot::profiles`), each with its key, plane and
+  curves; `to_part_with_slots` restores them with the keys and identities they were saved with, and
+  `IdMap::profiles` maps each saved key to its restored one.
 - `Model::read_assembly` and `Part::to_part` rebuild parts with the same geometry, topology,
   tolerances, colours and marks, check them with `Part::validate` (and `Part::validate_marks` where
   they have marks), and give an `IdMap` from each file id to all rebuilt keys. A curve or surface
@@ -29,6 +34,12 @@
   new key, so it is removed under its old id and added under its new one. References from added
   records to records the model has are by `Id`. `Model::apply` applies a change. Ids only match
   within one part's edit history: a part built again from a script has unrelated keys.
+- `Model::apply` leaves the model unchanged on any error. A part change from a version the model
+  does not have, or from a view export's row (`PartRevision::is_file_local`), is
+  `ChangeError::WrongBase`. A part change that alters which owners make up the product of a part the
+  model's tree places body by body (a model without script uses), other than by what the product's
+  owners became, is `ChangeError::RefreshRequired`, at any step of a change, judged against the tree
+  as the earlier steps left it. Both ask for the full model.
 - A change has a `marks` row for each face whose marks it changes, by id for an existing face, with
   all the face's marks; a row with no marks clears them. A removed face's marks go with it.
 - A change carries the current part colour, including a cleared colour. It gives a new colour or a
@@ -58,13 +69,32 @@
   after `parts` and `warnings`.
 - A leaf (`Leaf::owner`), a script leaf id and a successor step name a body by its id, and a sheet
   or wireframe by `[kind, id]` (`OwnerId`).
-- `File::to_bytes` writes the header `GOLFTRNS`, the little-endian `u16` version 15, and one
+- `Ownership::product` lists the owners that make up a part, in the order of its owners, or is
+  `None` for the automatic choice: all bodies where there are any, otherwise all sheets, otherwise
+  all wireframes. A part's whole records are written either way.
+- A `ScriptUse` places a leaf for each of its `owners`, in the order of the part's owners, or for
+  each owner of the part's product where `owners` is `None`; a list may be empty. A part change
+  carries each chosen owner to what it became of its own kind, as tracking does: a body that became
+  a sheet leaves the use empty. Reading refuses a product or use that names an owner the part lacks,
+  or a part the file lacks, or names one twice or out of order (`RecordError::ChosenOwner`), and a
+  layout placement with saved body handles (`PlacementRecord::bodies`), which only a saved model
+  holds. Each saved body handle (`ChosenBody`) names the part version it was read from, its key
+  there, its identity, and the part version and identity it was first given out as.
+  `AssemblyLayout::validate` refuses a placement of an assembly that chooses bodies
+  (`TreeError::ChosenBodiesOfAssembly`).
+- A part version (`PartRevision`), where an ownership table, a leaf, a script use, a part change or
+  a record source names one, is three lowercase hex strings of 48, 16 and 16 digits: the build, the
+  part and the version of its `PartKey`. A reader without 64-bit integers keeps every digit. Reading
+  refuses another length or upper-case digits. A view export names its parts by their row, from 1,
+  with a build of all zeros (`PartRevision::file_local`); such a revision means nothing outside its
+  file.
+- `File::to_bytes` writes the header `GOLFTRNS`, the little-endian `u16` version 17, and one
   MessagePack value in which each record is an array of its fields in the order the schema declares
   them, a tagged one with its string `kind` first. A mesh's points and normals and an edge line's
   points are each one byte string of little-endian `f32` values; a mesh's triangles are one byte
   string of a width byte, 2 where every index fits in 16 bits and 4 otherwise, then little-endian
   indices of that width. A reference is a table index, or an id as `[index, version]`.
-- `File::from_bytes` reads version 15 only. Versions 2 to 14 give `Error::OlderVersion`, which asks
+- `File::from_bytes` reads version 17 only. Versions 2 to 16 give `Error::OlderVersion`, which asks
   the user to rerun the script with the current tool, and other versions `Error::Version`. It
   rejects truncated files, bytes after the end and records with fields it does not know, so a change
   to any record changes the version. `File::to_bytes` and `File::from_bytes` refuse a body whose

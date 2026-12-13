@@ -150,7 +150,7 @@ pub fn apply_into_solid(
 ) -> Result<BodyKey, OpError> {
     let tolerance = tolerance_for(tolerance, [operation.part()?])?;
     // A detached copy outlives this operation, which the error fails, and keeps its keys.
-    let (unchanged, _) = operation.part()?.detach()?;
+    let (unchanged, _) = operation.detach_working()?;
     let record = operation.report()?;
     match closed_into_solid(operation, sheet, tolerance) {
         Ok(bodies) => match bodies.as_slice() {
@@ -806,6 +806,7 @@ fn patch(part: &Part, face: FaceKey, source: Source) -> Result<(Patch, Vec<f64>)
                         from: if c.reversed { to } else { from },
                         to: if c.reversed { from } else { to },
                         pcurve: c.pcurve.clone(),
+                        source: None,
                     })
                 })
                 .collect::<Result<Vec<_>, OpError>>()
@@ -1049,7 +1050,7 @@ fn sew_runs(
                 .add_source(BatchEntity::Face(face), source.clone())?,
             Source::Own(entity) => assembler
                 .edit
-                .add_local_source(BatchEntity::Face(face), *entity)?,
+                .add_local_continuation(BatchEntity::Face(face), *entity)?,
         }
         faces.push(face);
     }

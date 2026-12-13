@@ -585,6 +585,7 @@ mod tests {
             from: 0.,
             to,
             pcurve: None,
+            source: None,
         };
         let a = run(Curve::Nurbs(NurbsCurve::new(net).expect("unit domain")), 1.);
         let b = run(Curve::Circle(Circle::full(1.).expect("circle")), angle);
@@ -642,6 +643,7 @@ mod tests {
             from: 0.,
             to,
             pcurve: None,
+            source: None,
         };
         let a = run(Curve::Nurbs(NurbsCurve::new(net).expect("unit domain")), 1.);
         let b = run(
@@ -668,6 +670,7 @@ mod tests {
             from,
             to,
             pcurve: None,
+            source: None,
         };
         let half = std::f64::consts::PI;
         let turn = std::f64::consts::TAU;

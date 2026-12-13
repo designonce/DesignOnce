@@ -40,8 +40,8 @@ pub struct Splits {
     pub edges: Vec<EdgeKey>,
     /// Each face cut, and the faces it is now.
     pub faces: Vec<(FaceKey, Vec<FaceKey>)>,
-    /// The marks made of parts of the curves that bound no piece, by face and place.
-    pub marks: Vec<(FaceKey, usize)>,
+    /// The marks made of parts of the curves that bound no piece, with their faces.
+    pub marks: Vec<(FaceKey, golf_core::part::MarkKey)>,
 }
 
 /// What [`split_faces`] made, and its record.
@@ -53,8 +53,8 @@ pub struct SplitRecord {
     pub edges: Vec<EdgeKey>,
     /// Each face cut, and the faces it is now.
     pub faces: Vec<(FaceKey, Vec<FaceKey>)>,
-    /// The marks made of parts of the curves that bound no piece, by face and place.
-    pub marks: Vec<(FaceKey, usize)>,
+    /// The marks made of parts of the curves that bound no piece, with their faces.
+    pub marks: Vec<(FaceKey, golf_core::part::MarkKey)>,
 }
 
 /// `part` with each face of `cuts` split along the parts of its curves inside it, keeping every

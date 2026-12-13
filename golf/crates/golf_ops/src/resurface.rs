@@ -1361,6 +1361,7 @@ fn rebuild(
                         from: along(start, from)?,
                         to: along(end, to)?,
                         pcurve: None,
+                        source: None,
                     },
                 );
                 continue;
@@ -1443,7 +1444,7 @@ fn rebuild(
                     if edges.insert(c.edge_key(), made.edge).is_none()
                         && made.edge != a.edit.edge(c.edge_key())?
                     {
-                        a.edit.add_source(
+                        a.edit.add_continuation(
                             BatchEntity::Edge(made.edge),
                             part.source(Entity::Edge(c.edge_key()))?,
                         )?;
@@ -1470,7 +1471,7 @@ fn rebuild(
             let loops = a.exact_pcurves(&surface, loops)?;
             a.edit.set_face_loops(face, loops)?;
             a.edit
-                .add_source(BatchEntity::Face(face), part.source(Entity::Face(f))?)?;
+                .add_continuation(BatchEntity::Face(face), part.source(Entity::Face(f))?)?;
         }
         a.source_vertices(part, points)?;
         Ok(())

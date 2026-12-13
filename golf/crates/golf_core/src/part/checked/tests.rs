@@ -8,6 +8,7 @@ use super::*;
 mod recovery;
 mod sheets;
 mod snapshots;
+mod tracking;
 
 #[test]
 fn wire_and_point_owners_survive_cleanup_and_follow_their_vertices() -> Result<(), OperationError> {
@@ -1587,10 +1588,16 @@ fn splitting_a_face_keeps_metadata_and_adds_the_result_to_its_shell() {
     });
     let kept = batch.face(split.kept).expect("retained half");
     batch
-        .set_face_marks(kept, vec![marks[0].clone()])
+        .set_face_marks(
+            kept,
+            vec![crate::part::MarkInput::Made(marks[0].clone(), Vec::new())],
+        )
         .expect("first mark");
     batch
-        .set_face_marks(other, vec![marks[1].clone()])
+        .set_face_marks(
+            other,
+            vec![crate::part::MarkInput::Made(marks[1].clone(), Vec::new())],
+        )
         .expect("second mark");
     batch
         .raise_face_tolerance(other, 2. * TOLERANCE, crate::part::Reason::Fit)
@@ -1598,6 +1605,10 @@ fn splitting_a_face_keeps_metadata_and_adds_the_result_to_its_shell() {
     let tolerance_result = batch.materialize().expect("tolerance propagates");
     let other = tolerance_result.face(other).expect("current other face");
     let kept = tolerance_result.face(kept).expect("current retained face");
+    let keys = {
+        let part = operation.part().expect("marked part");
+        [part.face_mark_keys(kept), part.face_mark_keys(other)].concat()
+    };
     let merged = operation
         .merge_faces(kept, other)
         .expect("merge the split back");
@@ -1609,7 +1620,10 @@ fn splitting_a_face_keeps_metadata_and_adds_the_result_to_its_shell() {
     let (mut restored, _, report) = operation.commit_with_report().expect("merge accepts");
     let face_record = restored.face(merged.face).expect("restored square");
     assert_eq!(restored.own_face_colour(merged.face), colour);
-    assert_eq!(restored.face_marks(merged.face), &marks);
+    assert_eq!(
+        restored.face_marks(merged.face).collect::<Vec<_>>(),
+        keys.iter().copied().zip(&marks).collect::<Vec<_>>()
+    );
     assert_eq!(face_record.tolerance, 2. * TOLERANCE);
     assert!(face_record.maximum);
     assert_eq!(
@@ -4251,7 +4265,7 @@ fn a_fork_can_be_edited_while_its_source_is_being_edited() {
     );
     drop(operation);
     let (fork, changes) = original.fork().expect("fork the part");
-    assert_ne!(fork.key().index(), original.key().index());
+    assert_ne!(fork.key().stream(), original.key().stream());
     assert_eq!(changes.source(), original.key());
     assert_eq!(changes.target(), fork.key());
     let _left = Operation::new(original).expect("edit the source");
@@ -4460,7 +4474,7 @@ fn making_an_occurrence_unique_forks_before_changing_the_assembly() {
     let copy = assembly.part(unique).expect("new part").clone();
     drop(assembly);
     let copy = Arc::try_unwrap(copy).expect("the assembly released its part");
-    assert_ne!(copy.key().index(), part.key().index());
+    assert_ne!(copy.key().stream(), part.key().stream());
     assert!(Operation::new(part).is_ok());
     assert!(Operation::new(copy).is_ok());
 }

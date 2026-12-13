@@ -40,13 +40,13 @@ pub fn whole_mesh(
 #[allow(dead_code, reason = "not every test reads marks")]
 pub fn mark_ends(part: &Part) -> Vec<[golf_spaces::Point3; 2]> {
     part.marks()
-        .flat_map(|(face, marks)| {
+        .flat_map(|(face, _)| {
             let record = part.face_record(face).expect("a marked face");
             let placement = part
                 .body_placement(golf_core::part::Entity::Face(face))
                 .expect("the face is placed")
                 .rigid();
-            marks.iter().map(move |mark| {
+            part.face_marks(face).map(move |(_, mark)| {
                 let curve = mark
                     .curve_on(record.owned_surface_local())
                     .expect("a mark raises onto its face");

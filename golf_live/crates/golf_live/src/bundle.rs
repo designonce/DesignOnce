@@ -541,6 +541,7 @@ mod tests {
                 name: None,
                 colour: None,
                 location: Default::default(),
+                bodies: None,
             });
         }
         fixture.save(&model);

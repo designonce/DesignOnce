@@ -134,14 +134,18 @@ def build():
     hole(part, [on((sx * x, sy * y, 0), (0, 0, 1)) for sx in (-1, 1) for sy in (-1, 1)], diameter=foot_hole_d)
 
     # Hex boss, chamfered at the top and filleted at its root.
-    part.fuse(prism(Sketch.regular_polygon(hex_flats / math.sqrt(3), 6).rotated(30), 0.0, hex_height))
+    part.fuse(prism(lambda p: Sketch.regular_polygon(p, hex_flats / math.sqrt(3), 6).rotate(p, 30), 0.0, hex_height))
     part.chamfer(edges_at(part, hex_height), hex_chamfer)
     part.fillet(edges_at(part, 0.0, lambda x, y: math.hypot(x, y) < hex_flats), hex_fillet)
 
     # Notches in the +y side of the waist.
     for sx in (-1, 1):
-        outline = Sketch.rounded_rectangle(notch_width, 2 * notch_depth, notch_corner_r)
-        part.cut(prism(outline.translated(sx * notch_x, half_waist), -plate_t, 0.0))
+
+        def notch(p, sx=sx):
+            outline = Sketch.rounded_rectangle(p, notch_width, 2 * notch_depth, notch_corner_r)
+            return outline.translate(p, sx * notch_x, half_waist)
+
+        part.cut(prism(notch, -plate_t, 0.0))
 
     # Through holes, placed by the wall they leave below the notches.
     bolt_hole_y = half_waist - notch_depth - bolt_hole_wall - bolt_hole_d / 2
@@ -154,8 +158,8 @@ def build():
     spread = (tip_y + half_waist) * math.tan(half_angle)  # half the notch's width at the side
     for sx in (-1, 1):
         cx = sx * vnotch_x
-        outline = Sketch.polygon([(cx, tip_y), (cx + spread, -half_waist), (cx - spread, -half_waist)])
-        part.cut(prism(outline, -plate_t, 0.0))
+        corners = [(cx, tip_y), (cx + spread, -half_waist), (cx - spread, -half_waist)]
+        part.cut(prism(lambda p, corners=corners: Sketch.polygon(p, corners), -plate_t, 0.0))
         part.fillet(upright_edges(part, cx, tip_y), vnotch_tip_r)
 
     # Slot and pocket, through the plate, placed by the walls they leave at the ends.
@@ -190,10 +194,11 @@ def foot_root(sx, sy):
     xi, yi = x0 - sx * r, y0 - sy * r  # where the two quarter-rounds' axes cross
     z_lo = -plate_t - r
 
-    side = prism(Sketch.polygon([(xi, yi), (sx * half_l, yi), (sx * half_l, y0), (x0, y0)]), z_lo, z_lo + r)
+    side_corners = [(xi, yi), (sx * half_l, yi), (sx * half_l, y0), (x0, y0)]
+    side = prism(lambda p: Sketch.polygon(p, side_corners), z_lo, z_lo + r)
     side.cut(rod((-half_l - half_w - CLEAR, yi, zc), (1, 0, 0)))
-    end_outline = Sketch.polygon([(xi, yi), (x0, y0), (x0, y0 + sy * waist_fillet), (xi, y0 + sy * waist_fillet)])
-    end = prism(end_outline, z_lo, z_lo + r)
+    end_corners = [(xi, yi), (x0, y0), (x0, y0 + sy * waist_fillet), (xi, y0 + sy * waist_fillet)]
+    end = prism(lambda p: Sketch.polygon(p, end_corners), z_lo, z_lo + r)
     end.cut(rod((xi, -half_l - half_w - CLEAR, zc), (0, 1, 0)))
     waist_corner = Part.cylinder(
         waist_fillet, 2 * (r + CLEAR), at=Location.translation(x0 - sx * waist_fillet, y0 + sy * waist_fillet, z_lo)
@@ -206,5 +211,7 @@ def foot_root(sx, sy):
 def rod(origin, along):
     """A cylinder `foot_fillet` in radius from `origin` along x or y, longer than the part."""
     x_dir = (0, 1, 0) if along[0] else (1, 0, 0)
-    circle = Sketch.circle(foot_fillet).moved(Plane(origin, x_dir, along).location())
-    return circle.extrude(2 * (half_l + half_w + CLEAR))
+    part = Part.empty()
+    circle = Sketch.circle(part, foot_fillet).move_by(part, Plane(origin, x_dir, along).location())
+    circle.extrude(part, 2 * (half_l + half_w + CLEAR))
+    return part

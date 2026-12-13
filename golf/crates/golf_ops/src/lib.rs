@@ -89,11 +89,13 @@ pub use boolean::named_boolean_in_frames;
 pub use boolean::pieces;
 pub use boolean::query_boolean;
 pub use boolean::reverse_cut;
+pub use cap::EndFaces;
 pub use entity_sweep::Entities;
 pub use entity_sweep::Motion;
 pub use entity_sweep::sweep_entities;
 pub use extrude::extrude;
 pub use extrude::extrude_as_drawn;
+pub use extrude::extrude_ends;
 pub use extrude::extrude_open;
 pub use extrude::rounded::extrude_tapered_rounded;
 pub use extrude::rounded::taper_opens_corners;
@@ -323,6 +325,10 @@ pub enum OpError {
     /// [`ProjectError`](golf_core::geometry::ProjectError).
     #[error(transparent)]
     Project(#[from] golf_core::geometry::ProjectError),
+    /// An identity could not be read or resolved, such as a chosen product owner an edit could
+    /// not follow: a [`TrackingError`](golf_core::part::TrackingError).
+    #[error(transparent)]
+    Tracking(#[from] golf_core::part::TrackingError),
     /// The result has no faces, and the operation does not allow an empty result.
     #[error("the result is empty")]
     EmptyResult,

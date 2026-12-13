@@ -443,7 +443,7 @@ fn install_joined_target(
         }
     }
     for source in inputs {
-        batch.add_source(BatchEntity::Body(owner), source.clone())?;
+        batch.add_continuation(BatchEntity::Body(owner), source.clone())?;
     }
     let installed = batch.materialize()?;
     operation.record_body_sources(installed.body(owner)?, inputs, &[])?;
@@ -1487,18 +1487,23 @@ fn copy_body(
         batch.set_face_colour(made, part.own_face_colour(key))?;
         let marks = part
             .face_marks(key)
-            .iter()
-            .map(|mark| match placing {
-                Placing::Rigid(_) => Ok(mark.clone()),
-                Placing::Scaled(by) => {
-                    let (from, to) = mark.range();
-                    let mut sized = mark.with_pcurve(
-                        (*placing.pcurve(mark.pcurve())?).clone(),
-                        (Umm(from.0 * by), Umm(to.0 * by)),
-                    )?;
-                    sized.tolerance = placing.length(mark.tolerance);
-                    Ok(sized)
-                }
+            .map(|(old, mark)| {
+                let sized = match placing {
+                    Placing::Rigid(_) => mark.clone(),
+                    Placing::Scaled(by) => {
+                        let (from, to) = mark.range();
+                        let mut sized = mark.with_pcurve(
+                            (*placing.pcurve(mark.pcurve())?).clone(),
+                            (Umm(from.0 * by), Umm(to.0 * by)),
+                        )?;
+                        sized.tolerance = placing.length(mark.tolerance);
+                        sized
+                    }
+                };
+                Ok(golf_core::part::MarkInput::Made(
+                    sized,
+                    vec![part.source(Entity::Mark(old))?],
+                ))
             })
             .collect::<Result<Vec<_>, OpError>>()?;
         if !marks.is_empty() {

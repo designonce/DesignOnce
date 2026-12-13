@@ -414,6 +414,7 @@ pub(super) fn add_closed_blend(
                     from: 0.,
                     to: curve.span(),
                     pcurve: None,
+                    source: None,
                 })
                 .map(|coedge| coedge.edge)
             })

@@ -99,12 +99,17 @@ export class KernelHost {
         if (!definition) continue;
         const rows = definition.bodies;
         if (!rows?.length) {
-          const change = bodyChanges(model, name, before, definition.part, CHORD, ANGLE);
-          if (change) this.emit({ v: 1, kind: 'changes', payload: this.withFileIds(change) });
+          // No rows: the part's product is empty, so it draws as an empty part.
+          const drawn = rows ? this.golf.Part.empty() : definition.part;
+          try {
+            const change = bodyChanges(model, name, before, drawn, CHORD, ANGLE);
+            if (change) this.emit({ v: 1, kind: 'changes', payload: this.withFileIds(change) });
+          } finally {
+            if (rows) drawn.free();
+          }
           continue;
         }
-        const sameStream =
-          before?.part_key().split('v')[0] === definition.part.part_key().split('v')[0];
+        const sameStream = before?.part_stream() === definition.part.part_stream();
         const old = sameStream ? (beforeBodies ?? []) : [];
         const previousParts = new Map(old.map((r) => [drawingName(name, old, r), r]));
         for (const row of rows) {

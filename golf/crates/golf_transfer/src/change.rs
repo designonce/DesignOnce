@@ -253,7 +253,7 @@ impl Record {
                 .iter()
                 .map(|(entity, source)| RecordSource {
                     entity: entity_text(entity),
-                    part: Id::from(source.part),
+                    part: source.part.into(),
                     from: entity_text(&source.key),
                 })
                 .collect(),
@@ -272,13 +272,37 @@ fn entity_text(entity: &b::Entity) -> String {
         b::Entity::Surface(key) => Id::from(key).text("Surface"),
         b::Entity::Sheet(key) => Id::from(key).text("Sheet"),
         b::Entity::Wireframe(key) => Id::from(key).text("Wireframe"),
-        b::Entity::Mark(face, place) => format!("Mark({}, {place})", Id::from(face).text("Face")),
+        b::Entity::Mark(key) => Id::from(key).text("Mark"),
+        b::Entity::Profile(key) => Id::from(key).text("Profile"),
     }
 }
 
 fn gone(old: &[Id], new: &[Id]) -> Vec<Id> {
     let new = new.iter().collect::<HashSet<_>>();
     old.iter().filter(|id| !new.contains(id)).copied().collect()
+}
+
+impl PartChange {
+    /// Whether the product of `after` is what the product of `before` became through the
+    /// change's successor steps.
+    fn keeps_product(
+        &self,
+        before: &crate::Ownership,
+        after: &crate::Ownership,
+    ) -> Result<bool, Error> {
+        let terminal: HashMap<_, _> = self.versions.terminal(before, after)?.into_iter().collect();
+        let followed: std::collections::BTreeSet<_> = before
+            .product_owners()
+            .into_iter()
+            .flat_map(|(id, _)| terminal.get(&id).into_iter().flatten().copied())
+            .collect();
+        let product: std::collections::BTreeSet<_> = after
+            .product_owners()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        Ok(followed == product)
+    }
 }
 
 impl Model {
@@ -351,15 +375,26 @@ impl Model {
                         == id
                 })
             };
+            if c.versions.source.is_file_local() {
+                return Err(Error::Change(ChangeError::WrongBase));
+            }
             let index = find(c.versions.source)
                 .or_else(|| c.versions.origin.and_then(find))
-                .ok_or(Error::Change(ChangeError::PartVersion))?;
+                .ok_or(Error::Change(ChangeError::WrongBase))?;
             let part = parts.get(&index).unwrap_or(&self.parts[index]);
-            let source = part.ownership.part;
+            // Whether the tree as the earlier steps left it places this version body by body.
+            let placed = script_uses.is_none()
+                && assembly
+                    .leaves
+                    .iter()
+                    .any(|leaf| leaf.part == part.ownership.part);
             replacements.extend(assembly.advance(c, &part.ownership)?);
             let updated = part.changed(c)?;
+            if placed && !c.keeps_product(&part.ownership, &updated.ownership)? {
+                return Err(Error::Change(ChangeError::RefreshRequired));
+            }
             if let Some(uses) = &mut script_uses {
-                assembly.script_members(uses, c, &updated, source)?;
+                assembly.script_members(uses, c, &part.ownership, &updated)?;
             }
             parts.insert(index, updated);
         }

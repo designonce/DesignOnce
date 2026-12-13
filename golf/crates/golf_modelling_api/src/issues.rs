@@ -228,7 +228,8 @@ impl Issue {
             I::MarkOutside { face, mark } => (
                 IssueKind::Mark,
                 format!(
-                    "mark {mark} of {} leaves the face or meets its loops inside the mark",
+                    "{} of {} leaves the face or meets its loops inside the mark",
+                    id(mark.into()),
                     id(face.into())
                 ),
             ),
@@ -239,14 +240,16 @@ impl Issue {
             } => (
                 IssueKind::Mark,
                 format!(
-                    "mark {mark} of {} could not be checked: {error}",
+                    "{} of {} could not be checked: {error}",
+                    id(mark.into()),
                     id(face.into())
                 ),
             ),
             I::MarkAlong { face, mark, edge } => (
                 IssueKind::Mark,
                 format!(
-                    "mark {mark} of {} runs along {}",
+                    "{} of {} runs along {}",
+                    id(mark.into()),
                     id(face.into()),
                     id(edge.into())
                 ),
@@ -258,7 +261,9 @@ impl Issue {
             } => (
                 IssueKind::Mark,
                 format!(
-                    "marks {first} and {second} of {} meet other than at their ends",
+                    "{} and {} of {} meet other than at their ends",
+                    id(first.into()),
+                    id(second.into()),
                     id(face.into())
                 ),
             ),

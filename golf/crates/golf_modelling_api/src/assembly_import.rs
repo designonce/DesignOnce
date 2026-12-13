@@ -183,6 +183,7 @@ impl Reader<'_> {
             location: Transform::from_kernel(leaf.placement.rigid()),
             name: Some(leaf.name.clone()),
             colour: leaf.colour.map(Into::into),
+            bodies: None,
         })
     }
 
@@ -217,6 +218,7 @@ impl Reader<'_> {
                             location: Transform::default(),
                             name: None,
                             colour: None,
+                            bodies: None,
                         });
                     }
                     for child in node.children() {
@@ -244,6 +246,7 @@ impl Reader<'_> {
             location: Transform::from_kernel(node.placement.rigid()),
             name: product.map_or_else(|| Some(node.name.clone()), |p| p.instance_name.clone()),
             colour: product.map_or(node.colour, |p| p.colour).map(Into::into),
+            bodies: None,
         })
     }
 }
@@ -281,7 +284,7 @@ fn entity_names(map: &golf_transfer::IdMap) -> Vec<(String, crate::EntityId)> {
 
 /// The Wasm group adapter already records where each whole part occurred, including empty parts.
 /// Nodes in that tree are independent definitions. Only its part references encode sharing.
-fn script_layout(file: &golf_transfer::Model) -> Result<AssemblyLayout> {
+fn script_layout(file: &golf_transfer::Model) -> Result<(AssemblyLayout, UseOwners)> {
     use golf_transfer::Child;
     let op = "import_transfer";
     let invalid = || ModelError::invalid(op, "inconsistent script group members");
@@ -306,14 +309,19 @@ fn script_layout(file: &golf_transfer::Model) -> Result<AssemblyLayout> {
             name: use_.name.clone(),
             colour: use_.colour,
             location: use_.location.clone(),
+            bodies: None,
         };
         let children = members.entry(use_.parent).or_insert_with(HashMap::new);
-        if children.insert(use_.position as usize, placement).is_some() {
+        if children
+            .insert(use_.position as usize, (placement, use_.owners.clone()))
+            .is_some()
+        {
             return Err(invalid());
         }
     }
+    let mut chosen = HashMap::new();
     let mut assemblies = Vec::new();
-    for node in &file.assembly.nodes {
+    for (at, node) in file.assembly.nodes.iter().enumerate() {
         let mut parts = members.remove(&node.id).unwrap_or_default();
         let mut nested = node.children.iter().filter_map(|child| match child {
             Child::Node(id) => Some(id),
@@ -323,7 +331,12 @@ fn script_layout(file: &golf_transfer::Model) -> Result<AssemblyLayout> {
         let mut children = Vec::with_capacity(count);
         for i in 0..count {
             let placement = match parts.remove(&i) {
-                Some(part) => part,
+                Some((part, owners)) => {
+                    if let Some(owners) = owners {
+                        chosen.insert((Some(at), i), owners);
+                    }
+                    part
+                }
                 None => {
                     let id = nested.next().ok_or_else(invalid)?;
                     let index = *nodes.get(id).ok_or_else(invalid)?;
@@ -333,6 +346,7 @@ fn script_layout(file: &golf_transfer::Model) -> Result<AssemblyLayout> {
                         name: None,
                         location: child.placement.clone(),
                         colour: child.colour,
+                        bodies: None,
                     }
                 }
             };
@@ -348,15 +362,114 @@ fn script_layout(file: &golf_transfer::Model) -> Result<AssemblyLayout> {
     }
     let index = *nodes.get(&file.assembly.root).ok_or_else(invalid)?;
     let root = &file.assembly.nodes[index];
-    Ok(AssemblyLayout {
+    let layout = AssemblyLayout {
         assemblies,
         roots: vec![PlacementRecord {
             target: Definition::Assembly(index),
             name: None,
             colour: root.colour,
             location: root.placement.clone(),
+            bodies: None,
         }],
+    };
+    Ok((layout, chosen))
+}
+
+/// The owners each placement of a part places where its use chose them, by the placement's
+/// assembly definition (`None` for the roots) and position there.
+type UseOwners = HashMap<(Option<usize>, usize), Vec<golf_transfer::OwnerId>>;
+
+/// The owners each placement of `layout` places where its script use chose them. `layout` is the
+/// file's own layout, whose roots are the root node's children.
+fn layout_owners(file: &golf_transfer::Model, layout: &AssemblyLayout) -> Result<UseOwners> {
+    let invalid = || ModelError::invalid("import_transfer", "inconsistent script group members");
+    let uses: HashMap<_, _> = file
+        .script_uses
+        .iter()
+        .flatten()
+        .map(|u| ((u.parent, u.position as usize), u))
+        .collect();
+    let nodes: HashMap<_, _> = file.assembly.nodes.iter().map(|n| (n.id, n)).collect();
+    let mut chosen = UseOwners::new();
+    let mut stack = vec![(file.assembly.root, None, layout.roots.as_slice())];
+    while let Some((id, definition, rows)) = stack.pop() {
+        let node = nodes.get(&id).ok_or_else(invalid)?;
+        let mut nested = node.children.iter().filter_map(|child| match child {
+            golf_transfer::Child::Node(id) => Some(*id),
+            golf_transfer::Child::Leaf(_) => None,
+        });
+        for (position, row) in rows.iter().enumerate() {
+            match row.target {
+                Definition::Assembly(index) => {
+                    let child = nested.next().ok_or_else(invalid)?;
+                    let children = &layout.assemblies[index].children;
+                    stack.push((child, Some(index), children.as_slice()));
+                }
+                Definition::Part(_) => {
+                    let use_ = uses.get(&(id, position)).ok_or_else(invalid)?;
+                    if let Some(owners) = &use_.owners {
+                        chosen
+                            .entry((definition, position))
+                            .or_insert(owners.clone());
+                    }
+                }
+            }
+        }
+    }
+    Ok(chosen)
+}
+
+/// `part` with the product `product` chose, by the ids of the file the part was read from.
+pub(crate) fn with_product(
+    mut part: golf_core::part::Part,
+    product: Option<&[golf_transfer::OwnerId]>,
+    map: &golf_transfer::IdMap,
+) -> Result<golf_core::part::Part> {
+    const OP: &str = "import_transfer";
+    let Some(product) = product else {
+        return Ok(part);
+    };
+    let members = product
+        .iter()
+        .map(|id| {
+            let owner = *map
+                .owners
+                .get(id)
+                .ok_or_else(|| ModelError::invalid(OP, "a product owner the part does not have"))?;
+            part.product_member(owner)
+                .map_err(|e| ModelError::invalid(OP, e.to_string()))
+        })
+        .collect::<Result<_>>()?;
+    part.edit(|operation| {
+        let mut batch = operation.batch()?;
+        batch.set_product(golf_core::part::Product::Explicit(members))?;
+        batch.materialize()?;
+        Ok::<_, golf_core::part::OperationError>(())
     })
+    .map_err(|e| ModelError::kernel(OP, e.into(), &[]))?;
+    Ok(part)
+}
+
+/// The bodies `owners` names, by the ids of the file `part` was read from, as choices saved with
+/// a placement.
+fn chosen_bodies(
+    part: &golf_core::part::Part,
+    owners: &[golf_transfer::OwnerId],
+    map: &golf_transfer::IdMap,
+) -> Result<Vec<golf_transfer::ChosenBody>> {
+    const OP: &str = "import_transfer";
+    owners
+        .iter()
+        .map(|id| {
+            let Some(&Owner::Body(key)) = map.owners.get(id) else {
+                return Err(ModelError::invalid(
+                    OP,
+                    "a use chooses an owner that is not a body",
+                ));
+            };
+            Ok(crate::ModellingBody::new(part, key)?.chosen())
+        })
+        .collect()
 }
 
 impl AssemblyTransferImport {
@@ -379,23 +492,50 @@ impl AssemblyTransferImport {
             ));
         };
         let layout = match file.layout.take() {
-            Some(layout) => Some(layout),
+            Some(layout) => {
+                let chosen = layout_owners(&file, &layout)?;
+                Some((layout, chosen))
+            }
             None if file.script_uses.is_some() => Some(script_layout(&file)?),
             None => None,
         };
-        let (model, ids) = if let Some(layout) = layout {
+        let (model, ids) = if let Some((mut layout, chosen)) = layout {
             layout.validate(file.parts.len()).map_err(failed)?;
             let mut parts = Vec::new();
-            let mut ids = Vec::new();
+            let mut maps = Vec::new();
             for (i, row) in file.parts.iter().enumerate() {
                 let (part, map) = match &file.script_slots {
-                    Some(slots) => row.to_part_with_slots(&slots[i]),
+                    Some(slots) => row.to_part_with_slots(&slots[i], &[]),
                     None => row.to_part(),
                 }
                 .map_err(failed)?;
+                let part = with_product(part, row.ownership.product.as_deref(), &map)?;
                 parts.push(Arc::new(Part::from_part(part)?));
-                ids.push(entity_names(&map));
+                maps.push(map);
             }
+            let rows = layout
+                .assemblies
+                .iter_mut()
+                .enumerate()
+                .flat_map(|(at, a)| {
+                    a.children
+                        .iter_mut()
+                        .enumerate()
+                        .map(move |(i, row)| ((Some(at), i), row))
+                })
+                .chain(
+                    layout
+                        .roots
+                        .iter_mut()
+                        .enumerate()
+                        .map(|(i, row)| ((None, i), row)),
+                );
+            for (place, row) in rows {
+                if let (Definition::Part(index), Some(owners)) = (row.target, chosen.get(&place)) {
+                    row.bodies = Some(chosen_bodies(parts[index].part(), owners, &maps[index])?);
+                }
+            }
+            let ids = maps.iter().map(entity_names).collect();
             (AssemblyModel { parts, layout }, ids)
         } else {
             let native = file.read_assembly().map_err(failed)?;
@@ -507,6 +647,86 @@ mod tests {
                 .any(|(id, key)| id.starts_with("Face(")
                     && imported.model.parts[1].face(key).is_ok())
         );
+        Ok(())
+    }
+
+    /// A part of a housing and a rotor, with the housing alone as its product, placed whole, as
+    /// the rotor alone and as no bodies at all.
+    fn motor_placements() -> Result<(AssemblyModel, crate::ModellingBody)> {
+        let mut motor = Part::cuboid(2., 2., 2., None)?;
+        let offset = Location::translation(10., 0., 0.)?;
+        motor.fuse(&Part::cuboid(1., 1., 1., Some(&offset))?)?;
+        let [housing, rotor] = motor.bodies()[..] else {
+            panic!("the fused cuboids are apart, so they stay two bodies");
+        };
+        motor.set_product(&[housing], &[], &[])?;
+        let place = |target, bodies| PlacementRecord {
+            target,
+            name: None,
+            colour: None,
+            location: golf_transfer::geometry::Transform::default(),
+            bodies,
+        };
+        let children = vec![
+            place(Definition::Part(0), None),
+            place(Definition::Part(0), Some(vec![rotor.chosen()])),
+            place(Definition::Part(0), Some(Vec::new())),
+        ];
+        let model = AssemblyModel {
+            parts: vec![Arc::new(motor)],
+            layout: AssemblyLayout {
+                assemblies: vec![AssemblyDefinition {
+                    name: "motor".into(),
+                    children,
+                }],
+                roots: vec![place(Definition::Assembly(0), None)],
+            },
+        };
+        Ok((model, rotor))
+    }
+
+    #[test]
+    fn a_transfer_keeps_the_product_and_the_bodies_each_placement_chose() -> Result<()> {
+        let (model, _) = motor_placements()?;
+        let imported = AssemblyTransferImport::read(&model.export_transfer(0.1, 15., true)?)?;
+        let motor = &imported.model.parts[0];
+        assert!(!motor.product_is_automatic());
+        let [housing] = motor.product_bodies()?[..] else {
+            panic!("the product is the housing alone");
+        };
+        let [first, second] = motor.bodies()[..] else {
+            panic!("the imported part keeps both bodies");
+        };
+        let rotor = if housing == first { second } else { first };
+        assert_ne!(housing, rotor);
+        let chosen: Vec<_> = imported.model.layout.assemblies[0]
+            .children
+            .iter()
+            .map(|row| {
+                row.bodies
+                    .as_ref()
+                    .map(|bodies| {
+                        bodies
+                            .iter()
+                            .map(|&body| Ok(crate::ModellingBody::from_chosen(body)?.id()))
+                            .collect::<Result<Vec<_>>>()
+                    })
+                    .transpose()
+            })
+            .collect::<Result<_>>()?;
+        assert_eq!(chosen, [None, Some(vec![rotor.id()]), Some(Vec::new())]);
+        assert_eq!(imported.model.export_step()?, model.export_step()?);
+        Ok(())
+    }
+
+    #[test]
+    fn a_step_export_writes_a_product_for_each_set_of_chosen_bodies() -> Result<()> {
+        let (model, _) = motor_placements()?;
+        let step = model.export_step()?;
+        // The housing as the product and the rotor alone, each used once; the empty choice writes
+        // nothing.
+        assert_eq!(step.matches("MANIFOLD_SOLID_BREP(").count(), 2);
+        assert_eq!(step.matches("NEXT_ASSEMBLY_USAGE_OCCURRENCE(").count(), 2);
         Ok(())
     }
 }

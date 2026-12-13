@@ -49,12 +49,16 @@ carry its composed placement.
   the keys. A key names a record only in the part that made it.
 - A `Handle` is a key and an `Arc` of the record. Cloning a handle clones the `Arc`, not the record,
   and its `Debug` output shows only the key. It dereferences to the record.
-- `PartKey`, `Key<part::Part>`, names a stream slot and a model version. A stream shares its version
-  counter with its candidates. A failed edit consumes the versions it used. Exhausting the counter
-  returns an error.
+- `PartKey` names a part version: its build, the part's number in that build, and the version's
+  number in the part's history, from 1. Each process makes parts in one build: one set with
+  `part::install_build` before the first part, or else a fresh one with a random 128-bit epoch. Keys
+  made in processes with different builds never match. Each new history and each fork takes the next
+  part number. A history shares its version counter with its candidates. A failed edit consumes the
+  versions it used. Exhausting a counter returns an error. `PartKey` displays as the build, part and
+  version in 48, 16 and 16 lowercase hex digits joined by dots.
 - An `Identity<K>` is a part key and a key `K` in that part version, ordered by part, then by key;
-  `part::EntityIdentity` is `Identity<Entity>`. Query identities carry the complete stream slot and
-  version; different part versions never bind as the same identity.
+  `part::EntityIdentity` is `Identity<Entity>`. Query identities carry the complete part key;
+  different part versions never bind as the same identity.
 - `part::PartView` looks up a part's records by key, lists them with their keys in key order, and
   gives the edges at a vertex, the faces whose loops use an edge and the shells that hold a face. A
   lookup of a key the part has no record for gives `AccessError::Missing` with the part's key; a

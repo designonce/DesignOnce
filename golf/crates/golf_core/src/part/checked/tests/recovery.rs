@@ -197,7 +197,7 @@ fn failed_edits_restore_records_and_rebuild_from_them() {
         if matches!(failure, Failure::Install | Failure::SecondInstall) {
             assert_eq!(
                 part.key().version(),
-                issued + 4,
+                issued + 2,
                 "the failed install consumed a version"
             );
         }

@@ -307,7 +307,7 @@ fn render_local_parts(
                     let shown_part = drawn.ok_or_else(|| {
                         let edited = shown
                             .iter()
-                            .any(|item| item.part.part().key().index() == read_at.index());
+                            .any(|item| item.part.part().key().stream() == read_at.stream());
                         let message = if edited {
                             "the part was edited after feature analysis. \
                              Call features() again on the edited part"

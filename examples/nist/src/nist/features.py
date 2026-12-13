@@ -7,11 +7,14 @@ A feature is placed by a `Location`, which `on(point, normal)` makes: its origin
 the tool enters, and its +z points out of the material, towards the tool. A cut goes along -z from
 the origin; a boss grows along +z from it. Sizes are in millimetres; `inch` and `thou` give
 millimetres from inches.
+
+A part keeps the sketches drawn in it. An outline is given as a function that draws its sketch in
+the part it is passed and returns the sketch's handle.
 """
 
 import math
 
-from golf_py import Axis, Location, Plane, Sketch
+from golf_py import Axis, Location, Part, Plane, Sketch
 
 # How far a shape runs on past a face it must clear, such as a curved rim, or past where a later cut
 # trims it.
@@ -54,11 +57,16 @@ def near(a, b, tol=1e-6):
     return abs(a - b) < tol
 
 
-def prism(sketch, z0, z1):
-    """`sketch` on XY, extruded from height `z0` to `z1`."""
-    solid = sketch.extrude(z1 - z0)
-    solid.move_by(Location.translation(0, 0, z0))
-    return solid
+def made(build):
+    """A new part holding what `build(part)` adds to it."""
+    part = Part.empty()
+    build(part)
+    return part
+
+
+def prism(outline, z0, z1):
+    """A new part: the sketch `outline` draws on XY, extruded from height `z0` to `z1`."""
+    return made(lambda p: outline(p).move_by(p, Location.translation(0, 0, z0)).extrude(p, z1 - z0))
 
 
 def level(part, edge, z):
@@ -95,12 +103,10 @@ def upright_edges(part, x, y, tol=1e-4):
     return found
 
 
-def tool(sketch, depth, at):
-    """A cutting tool from `sketch`: a prism from the location to `depth` below it."""
-    solid = sketch.extrude(depth)
-    solid.move_by(Location.translation(0, 0, -depth))
-    solid.move_by(at)
-    return solid
+def tool(outline, depth, at):
+    """A cutting tool from the sketch `outline` draws: a prism from the location to `depth` below
+    it."""
+    return made(lambda p: outline(p).move_by(p, at * Location.translation(0, 0, -depth)).extrude(p, depth))
 
 
 def drill(diameter, depth, at):
@@ -108,7 +114,7 @@ def drill(diameter, depth, at):
     r = diameter / 2
     tip = r / math.tan(math.radians(DRILL_POINT / 2))
     profile = [(0.0, 0.0), (r, 0.0), (r, -depth), (0.0, -depth - tip)]
-    solid = Sketch.polygon(profile).revolve_about(Axis((0, 0, 0), (0, 0, 1)), (1, 0, 0))
+    solid = made(lambda p: Sketch.polygon(p, profile).revolve_about(p, Axis((0, 0, 0), (0, 0, 1)), (1, 0, 0)))
     solid.move_by(at)
     return solid
 
@@ -129,7 +135,10 @@ def counterbore(part, at, diameter, bore_diameter, bore_depth, depth=None, botto
     at its entry."""
     spots = at if isinstance(at, list) else [at]
     if depth is not None and bottom == "drill-point":
-        bore = Sketch.circle(bore_diameter / 2)
+
+        def bore(p):
+            return Sketch.circle(p, bore_diameter / 2)
+
         part.cut_all([drill(diameter, depth, a) for a in spots] + [tool(bore, bore_depth, a) for a in spots])
     else:
         part.counter_bore_hole(
@@ -140,27 +149,29 @@ def counterbore(part, at, diameter, bore_diameter, bore_depth, depth=None, botto
 def pocket(part, at, width, length, depth, corner_radius=0.0):
     """A pocket `width` along the location's x, `length` along its y and `depth` deep, with
     `corner_radius` at its four upright corners (0 for sharp ones)."""
-    if corner_radius > 0:
-        outline = Sketch.rounded_rectangle(width, length, corner_radius)
-    else:
-        outline = Sketch.rectangle(width, length)
+
+    def outline(p):
+        if corner_radius > 0:
+            return Sketch.rounded_rectangle(p, width, length, corner_radius)
+        return Sketch.rectangle(p, width, length)
+
     part.cut(tool(outline, depth, at))
 
 
 def step(part, at, width, length, depth):
     """A rectangle `width` by `length` cut `depth` deep, open on at least one side of the part."""
-    part.cut(tool(Sketch.rectangle(width, length), depth, at))
+    part.cut(tool(lambda p: Sketch.rectangle(p, width, length), depth, at))
 
 
 def slot(part, at, length, width, depth):
     """A slot with round ends, `length` overall along the location's x and `width` across, `depth`
     deep."""
-    part.cut(tool(Sketch.slot_overall(length, width), depth, at))
+    part.cut(tool(lambda p: Sketch.slot_overall(p, length, width), depth, at))
 
 
 def boss(part, at, diameter, height):
     """A round boss `diameter` across, standing `height` along the location's +z from its origin."""
-    solid = Sketch.circle(diameter / 2).extrude(height)
+    solid = made(lambda p: Sketch.circle(p, diameter / 2).extrude(p, height))
     solid.move_by(at)
     part.fuse(solid)
 
@@ -178,4 +189,4 @@ def turned_profile(profile, axis_origin=(0.0, 0.0, 0.0), axis_direction=(0.0, 0.
     z along the axis."""
     axis = Axis(tuple(axis_origin), unit(axis_direction))
     points = [(float(r), float(z)) for r, z in profile]
-    return Sketch.polygon(points).revolve_about(axis, across(axis_direction))
+    return made(lambda p: Sketch.polygon(p, points).revolve_about(p, axis, across(axis_direction)))

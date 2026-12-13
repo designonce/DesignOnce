@@ -32,6 +32,10 @@ pub struct IdMap {
     pub edges: HashMap<Id, Vec<b::EdgeKey>>,
     /// The rebuilt faces of each file id.
     pub faces: HashMap<Id, Vec<b::FaceKey>>,
+    /// The rebuilt marks of each file id.
+    pub marks: HashMap<Id, Vec<g::MarkKey>>,
+    /// The key of each profile given to [`Part::to_part_with_slots`], in order.
+    pub profiles: Vec<g::ProfileKey>,
 }
 
 /// An assembly rebuilt from a [`Model`], with the keys of what the file named.
@@ -196,11 +200,16 @@ pub(crate) fn at(reference: Reference) -> Result<u32, Error> {
 impl Part {
     /// The part, published and checked, with the key of each record the file names.
     pub fn to_part(&self) -> Result<(b::Part, IdMap), Error> {
-        self.restore(b::Operation::construction()?)
+        self.restore(b::Operation::construction()?, &[])
     }
 
-    /// Restore the topology keys a script captured when it built the part.
-    pub fn to_part_with_slots(&self, vacancies: &[Vec<u32>; 3]) -> Result<(b::Part, IdMap), Error> {
+    /// Restore the topology keys a script captured when it built the part, and add `profiles`,
+    /// which a file does not hold, in the same edit. [`IdMap::profiles`] has their keys in order.
+    pub fn to_part_with_slots(
+        &self,
+        vacancies: &[Vec<u32>; 3],
+        profiles: &[g::Profile],
+    ) -> Result<(b::Part, IdMap), Error> {
         fn keys<T>(ids: impl Iterator<Item = Id>) -> Result<Vec<g::Key<T>>, Error> {
             ids.map(|id| {
                 g::Key::from_parts(id.index, id.version)
@@ -214,10 +223,14 @@ impl Part {
             &keys(self.faces.iter().map(|f| f.id))?,
             vacancies,
         )?;
-        self.restore(b::Operation::new(part)?)
+        self.restore(b::Operation::new(part)?, profiles)
     }
 
-    fn restore(&self, mut operation: b::Operation) -> Result<(b::Part, IdMap), Error> {
+    fn restore(
+        &self,
+        mut operation: b::Operation,
+        profiles: &[g::Profile],
+    ) -> Result<(b::Part, IdMap), Error> {
         let mut part = operation.batch()?;
         let surfaces = self
             .surfaces
@@ -388,11 +401,14 @@ impl Part {
                     .marks
                     .iter()
                     .map(|mark| {
-                        Ok(g::Mark::new(
-                            mark.pcurve.to_kernel()?,
-                            (g::Umm(mark.range[0]), g::Umm(mark.range[1])),
-                            mark.tolerance,
-                        )?)
+                        Ok(b::MarkInput::Made(
+                            g::Mark::new(
+                                mark.pcurve.to_kernel()?,
+                                (g::Umm(mark.range[0]), g::Umm(mark.range[1])),
+                                mark.tolerance,
+                            )?,
+                            Vec::new(),
+                        ))
                     })
                     .collect::<Result<Vec<_>, Error>>()?;
                 by_id
@@ -480,6 +496,10 @@ impl Part {
                 )?;
             }
         }
+        let profiles = profiles
+            .iter()
+            .map(|profile| batch.add_profile(profile.clone()))
+            .collect::<Result<Vec<_>, _>>()?;
         let installed = batch.materialize()?;
         let mut issues = operation.part()?.validate();
         if !self.marks.is_empty() {
@@ -488,7 +508,13 @@ impl Part {
         if !issues.is_empty() {
             return Err(Error::Issues(issues));
         }
-        let mut map = IdMap::default();
+        let mut map = IdMap {
+            profiles: profiles
+                .into_iter()
+                .map(|index| installed.profiles()[index])
+                .collect(),
+            ..IdMap::default()
+        };
         for (id, owner) in owner_ids {
             map.owners.insert(id, installed.owner(owner)?);
         }
@@ -503,6 +529,15 @@ impl Part {
         }
         for (f, key) in topology.faces.iter().zip(faces) {
             map.faces.entry(f.id).or_default().push(result.face(key)?);
+        }
+        let marked = operation.part()?;
+        for row in &self.marks {
+            let face = get(&self.faces, at(row.face)?, Table::Faces)?.id;
+            for &key in map.faces.get(&face).map_or(&[][..], Vec::as_slice) {
+                for (mark, &made) in row.marks.iter().zip(marked.face_mark_keys(key)) {
+                    map.marks.entry(mark.id).or_default().push(made);
+                }
+            }
         }
         Ok((operation.commit()?.0, map))
     }

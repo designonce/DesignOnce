@@ -96,8 +96,8 @@ impl JsPart {
             .map_err(crate::__js::error)
     }
 
-    /// Owner-local definitions for Cinema of each body, sheet and wireframe, and their placements
-    /// in this part.
+    /// Owner-local definitions for Cinema of each body, sheet and wireframe of the part's product,
+    /// and their placements in this part.
     #[wasm_bindgen(skip_typescript, js_name = __hostBodies)]
     pub fn display_bodies(
         &self,
@@ -111,7 +111,7 @@ impl JsPart {
         let source = part.part();
         let rows = js_sys::Array::new();
         let mut local_geometry = None;
-        for owner in source.owners() {
+        for owner in source.product_owners().map_err(failed)? {
             use std::fmt::Write;
             let (kind, stable) = owner_name(source, owner).map_err(failed)?;
             let mut revision = format!(
@@ -269,6 +269,11 @@ fn display_scope(
 /// A solid with its name and the record of the operation that produced it.
 #[class(wraps = api::Part, list, snapshot)]
 impl Part {
+    /// A part with nothing in it, to add sketches and bodies to.
+    fn empty() -> api::Result<api::Part> {
+        api::Part::empty()
+    }
+
     /// A box of the given sizes along x, y and z, centred on the origin.
     fn cuboid(
         length: f64,
@@ -312,12 +317,18 @@ impl Part {
     /// ruled to lines and arcs to arcs: then every sketch needs as many curves. Through more than
     /// two sketches the sides follow a smooth spline, or where `ruled` are ruled from each sketch
     /// to the next, with edges at the sketches between.
+    ///
+    /// The sketches are the part's; the solid is added to it, and they stay.
+    #[bind(edit)]
     fn loft(
+        &mut self,
         sections: Vec<api::Sketch>,
         #[bind(default = false)] match_curves: bool,
         #[bind(default = false)] ruled: bool,
-    ) -> api::Result<api::Part> {
-        api::Part::loft_with(&sections, loft_matching(match_curves), loft_path(ruled))
+    ) -> api::Result<Vec<api::Body>> {
+        let geometry = section_geometry(self, &sections)?;
+        let made = api::Part::loft_with(&geometry, loft_matching(match_curves), loft_path(ruled))?;
+        Ok(self.add_made("loft", &ids(&sections), &made)?.bodies)
     }
 
     /// The solid through closed loops of paths in space, in order, matched and joined as `loft`
@@ -342,35 +353,138 @@ impl Part {
         )
     }
 
-    /// The side faces of `loft` without its caps, as one sheet.
+    /// The side faces of `loft` without its caps, as one sheet added to the part.
+    #[bind(edit)]
     fn loft_open(
+        &mut self,
         sections: Vec<api::Sketch>,
         #[bind(default = false)] match_curves: bool,
-    ) -> api::Result<api::Part> {
-        api::Part::loft_open(&sections, loft_matching(match_curves))
+    ) -> api::Result<Vec<api::Sheet>> {
+        let geometry = section_geometry(self, &sections)?;
+        let made = api::Part::loft_open(&geometry, loft_matching(match_curves))?;
+        Ok(self.add_made("loft_open", &ids(&sections), &made)?.sheets)
     }
 
-    /// The sheet through the chains in order, matched end to end; each chain after the first runs
-    /// the way that puts its ends nearer the one before's.
+    /// The sheet through the part's chains in order, matched end to end, added to the part; each
+    /// chain after the first runs the way that puts its ends nearer the one before's.
+    #[bind(edit)]
     fn loft_open_chains(
+        &mut self,
         sections: Vec<api::Chain>,
         #[bind(default = false)] match_curves: bool,
-    ) -> api::Result<api::Part> {
-        api::Part::loft_open_chains(&sections, loft_matching(match_curves))
+    ) -> api::Result<Vec<api::Sheet>> {
+        let geometry = sections
+            .iter()
+            .map(|c| c.chain(self))
+            .collect::<api::Result<Vec<_>>>()?;
+        let made = api::Part::loft_open_chains(&geometry, loft_matching(match_curves))?;
+        let inputs = sections.iter().map(api::Chain::id).collect::<Vec<_>>();
+        Ok(self.add_made("loft_open_chains", &inputs, &made)?.sheets)
     }
 
-    /// The part's complete stream slot and version, used to qualify record sources.
+    /// The sketches the part keeps, in the order they were added.
+    fn sketches(&self) -> api::Result<Vec<api::Sketch>> {
+        self.sketches()
+    }
+
+    /// The chains the part keeps, in the order they were added.
+    fn chains(&self) -> api::Result<Vec<api::Chain>> {
+        self.chains()
+    }
+
+    /// Removes `body`, a body of the part, with its faces, edges and vertices.
+    #[bind(edit)]
+    fn remove_body(&mut self, body: &api::Body) -> api::Result<()> {
+        body.remove(self)
+    }
+
+    /// Removes `sketch`, a sketch of the part.
+    #[bind(edit)]
+    fn remove_sketch(&mut self, sketch: &api::Sketch) -> api::Result<()> {
+        sketch.remove(self)
+    }
+
+    /// Removes `chain`, a chain of the part.
+    #[bind(edit)]
+    fn remove_chain(&mut self, chain: &api::Chain) -> api::Result<()> {
+        chain.remove(self)
+    }
+
+    /// The part's version: its build, part and version numbers as 48, 16 and 16 hex digits
+    /// joined by dots. Record sources name their part by it.
     fn part_key(&self) -> String {
         self.part().key().to_string()
+    }
+
+    /// The part's history, which its edits keep and a fork or load leaves: the first two fields
+    /// of `part_key`.
+    fn part_stream(&self) -> String {
+        self.part().key().stream().to_string()
     }
 
     fn name(&self) -> Option<String> {
         self.name().map(str::to_owned)
     }
 
+    /// Shortens the record of what each entity identity became, so that resolving a handle reads
+    /// one step however many edits it went through. Every handle resolves as before, and the
+    /// part's version and ids do not change.
+    fn flatten_tracking(&mut self) {
+        self.flatten_tracking();
+    }
+
     #[bind(edit)]
     fn set_name(&mut self, name: String) -> api::Result<()> {
         self.set_name(name)
+    }
+
+    /// Chooses the bodies, sheets and wireframes that make up the part: what placing the whole
+    /// part, exporting it, measuring it and checking it for overlap use. The others stay in the
+    /// part for modelling. Owners a later edit makes join only when chosen again. Give each
+    /// list, empty where none of that kind is wanted; three empty lists make the product empty.
+    /// `set_automatic_product` undoes the choice.
+    #[bind(edit)]
+    fn set_product(
+        &mut self,
+        bodies: Vec<api::Body>,
+        sheets: Vec<api::Sheet>,
+        wireframes: Vec<api::Wireframe>,
+    ) -> api::Result<()> {
+        self.set_product(&bodies, &sheets, &wireframes)
+    }
+
+    /// Makes the part's product automatic: all its bodies where it has any, otherwise all its
+    /// sheets, otherwise all its wireframes, as the part is at each read.
+    #[bind(edit)]
+    fn set_automatic_product(&mut self) -> api::Result<()> {
+        self.set_automatic_product()
+    }
+
+    /// A read-only copy of the part holding only what `bodies` became in it, with the automatic
+    /// product: what a placement of those bodies places. No bodies give an empty copy.
+    fn with_only_bodies(&self, bodies: Vec<api::Body>) -> api::Result<api::Part> {
+        self.with_only_bodies(&bodies)
+    }
+
+    /// Whether the part's product is the automatic choice rather than lists given to
+    /// `set_product`.
+    fn product_is_automatic(&self) -> bool {
+        self.product_is_automatic()
+    }
+
+    /// The bodies of the part's product now, in key order.
+    fn product_bodies(&self) -> api::Result<Vec<api::Body>> {
+        self.product_bodies()
+    }
+
+    /// The sheets of the part's product now, in key order.
+    fn product_sheets(&self) -> api::Result<Vec<api::Sheet>> {
+        self.product_sheets()
+    }
+
+    /// The wireframes of the part's product now, in key order.
+    fn product_wireframes(&self) -> api::Result<Vec<api::Wireframe>> {
+        self.product_wireframes()
     }
 
     fn volume(&self) -> api::Result<f64> {
@@ -546,25 +660,28 @@ impl Part {
         self.marks()
     }
 
-    /// Adds the parts of the curves of `chain` that lie inside `face` to it as marks, and returns
+    /// Adds the parts of the curves of `chain`, a chain of the part, that lie inside `face` to it
+    /// as marks, and returns
     /// them. The curves must lie on the face's surface. A curve is split where it crosses the
     /// face's loops or its other marks, which are split there too; parts outside the face or along
     /// its edges or other marks are left out. A chain with no part inside the face raises
     /// `InvalidArgumentError`.
     #[bind(edit)]
     fn add_mark(&mut self, face: &api::Face, chain: &api::Chain) -> api::Result<Vec<api::Mark>> {
-        self.add_mark(face, chain)
+        let chain = chain.chain(self)?;
+        self.add_mark(face, &chain)
     }
 
-    /// The same as `add_mark`, with the closed curves of `sketch`, such as a circle drawn on a
-    /// face.
+    /// The same as `add_mark`, with the closed curves of `sketch`, a sketch of the part, such as a
+    /// circle drawn on a face.
     #[bind(edit)]
     fn add_mark_sketch(
         &mut self,
         face: &api::Face,
         sketch: &api::Sketch,
     ) -> api::Result<Vec<api::Mark>> {
-        self.add_mark_sketch(face, sketch)
+        let sketch = sketch.sketch(self)?;
+        self.add_mark_sketch(face, &sketch)
     }
 
     /// Returns an independently editable part from the current version.
@@ -978,7 +1095,8 @@ impl Part {
         face: &api::Face,
         sketch: &api::Sketch,
     ) -> api::Result<Vec<api::Mark>> {
-        self.split_face(face, sketch)
+        let sketch = sketch.sketch(self)?;
+        self.split_face(face, &sketch)
     }
 
     /// The part with its faces cut where `other`'s faces cross them, and along `other`'s edges
@@ -997,7 +1115,8 @@ impl Part {
     /// `InvalidArgumentError`; one that ends inside a face becomes a mark there.
     #[bind(edit)]
     fn project(&mut self, sketch: &api::Sketch) -> api::Result<()> {
-        self.project(sketch)
+        let sketch = sketch.sketch(self)?;
+        self.project(&sketch)
     }
 
     /// The faces turned by `angle` degrees about where they meet the neutral plane. Planes turn,
@@ -1185,4 +1304,16 @@ pub enum Keep {
     Above,
     Below,
     Both,
+}
+
+/// The geometry of `sections`, sketches of `part`.
+fn section_geometry(
+    part: &api::Part,
+    sections: &[api::Sketch],
+) -> api::Result<Vec<api::SketchGeometry>> {
+    sections.iter().map(|s| s.sketch(part)).collect()
+}
+
+fn ids(sections: &[api::Sketch]) -> Vec<api::EntityId> {
+    sections.iter().map(api::Sketch::id).collect()
 }

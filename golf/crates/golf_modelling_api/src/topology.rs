@@ -6,12 +6,15 @@ use core::hash::Hasher;
 use core::ops::Deref;
 
 use golf_core::geometry::Curvature;
+use golf_core::geometry::Key;
 use golf_core::geometry::SpaceCurveRef;
 use golf_core::geometry::Umm;
-use golf_core::part::EdgeKey;
-use golf_core::part::FaceKey;
 use golf_core::part::PartKey;
-use golf_core::part::VertexKey;
+use golf_core::part::PartStreamKey;
+use golf_core::part::StableId;
+use golf_core::part::Tracked;
+use golf_core::part::TrackedId;
+use golf_core::part::TrackingError;
 use golf_spaces::Coords;
 use golf_spaces::Point3;
 use golf_spaces::Vector3;
@@ -43,65 +46,477 @@ pub(crate) fn failed(operation: &'static str, e: impl std::fmt::Display) -> Mode
 pub use golf_core::geometry::CurveKind;
 pub use golf_core::geometry::SurfaceKind;
 
-macro_rules! handle {
-    ($(#[$doc:meta])* $name:ident, $key:ty, $view:ident) => {
-        $(#[$doc])*
-        #[derive(Clone, Copy, Debug)]
-        pub struct $name {
-            read_at: PartKey,
-            key: $key,
+/// A handle as its `saved` method writes it: what kind of entity it names, the part version it was
+/// read from, its key there and its identity, and the identity it was first given out as, which
+/// saving and loading again keep.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SavedHandle {
+    kind: u8,
+    read_at: PartKey,
+    key: u64,
+    tracked: u64,
+    origin: PartKey,
+    origin_tracked: u64,
+}
+
+const SAVED_HANDLE_HEADER: &[u8] = b"GOLFHANDLE\x02";
+
+/// A handle read back from its saved bytes.
+pub(crate) struct SavedSelection<T: Tracked> {
+    pub(crate) read_at: PartKey,
+    pub(crate) key: Key<T>,
+    pub(crate) tracked: StableId<T>,
+    /// The identity the handle was first given out as, before any save.
+    pub(crate) origin: TrackedId<T>,
+}
+
+/// The identity a handle was first given out as: the one it was loaded with, or its own.
+pub(crate) fn origin<T: Tracked>(
+    read_at: PartKey,
+    tracked: StableId<T>,
+    loaded: Option<Loaded<T>>,
+) -> TrackedId<T> {
+    loaded.map_or(
+        TrackedId {
+            issuer: read_at,
+            id: tracked,
+        },
+        |loaded| loaded.saved,
+    )
+}
+
+pub(crate) fn save_handle<T: Tracked>(
+    read_at: PartKey,
+    key: Key<T>,
+    (tracked, loaded): (StableId<T>, Option<Loaded<T>>),
+) -> Result<Vec<u8>> {
+    let origin = origin(read_at, tracked, loaded);
+    crate::pickle::encode(
+        SAVED_HANDLE_HEADER,
+        &SavedHandle {
+            kind: T::KIND as u8,
+            read_at,
+            key: key.to_bits(),
+            tracked: tracked.value(),
+            origin: origin.issuer,
+            origin_tracked: origin.id.value(),
+        },
+    )
+}
+
+pub(crate) fn read_handle<T: Tracked>(bytes: &[u8]) -> Result<SavedSelection<T>> {
+    let saved: SavedHandle = crate::pickle::decode(SAVED_HANDLE_HEADER, bytes)?;
+    let key = Key::from_bits(saved.key)
+        .filter(|_| saved.kind == T::KIND as u8)
+        .ok_or_else(|| crate::pickle::decode_error("a saved handle of another kind"))?;
+    Ok(SavedSelection {
+        read_at: saved.read_at,
+        key,
+        tracked: StableId::new(saved.tracked),
+        origin: TrackedId {
+            issuer: saved.origin,
+            id: StableId::new(saved.origin_tracked),
+        },
+    })
+}
+
+/// Where a handle read from saved bytes came from: the identity it was first given out as, and
+/// the history of the part restored with it, the only part it is used on without `resolve`.
+#[derive(Debug)]
+pub(crate) struct Loaded<T: Tracked> {
+    /// The identity the handle was first given out as, before any save, which `resolve` falls
+    /// back to in another part restored from the same save or descended from its first part.
+    pub(crate) saved: TrackedId<T>,
+    /// The history of the part restored with it, or `None` for a handle read without a part,
+    /// which only `resolve` uses.
+    pub(crate) load: Option<PartStreamKey>,
+}
+
+impl<T: Tracked> Clone for Loaded<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T: Tracked> Copy for Loaded<T> {}
+
+/// The history a handle belongs to: the part it was restored with, or else the one it was read
+/// from. Handles of one history and identity are equal.
+pub(crate) fn home<T: Tracked>(
+    read_at: PartKey,
+    loaded: Option<Loaded<T>>,
+) -> Option<PartStreamKey> {
+    loaded.map_or(Some(read_at.stream()), |loaded| loaded.load)
+}
+
+/// A handle read from saved bytes without a part: it keeps the identity it was first given out
+/// as, for `resolve`, and is used on no part without it.
+pub(crate) fn unbound<T: Tracked>(origin: TrackedId<T>) -> Option<Loaded<T>> {
+    Some(Loaded {
+        saved: origin,
+        load: None,
+    })
+}
+
+/// A handle read back by [`load_handle`].
+pub(crate) struct LoadedHandle<T: Tracked> {
+    pub(crate) read_at: PartKey,
+    pub(crate) key: Key<T>,
+    pub(crate) tracked: StableId<T>,
+    pub(crate) loaded: Loaded<T>,
+}
+
+/// Whether `current` is of the history of `read_at` or was restored from a save of it.
+fn saved_with(current: &golf_core::part::Part, read_at: PartKey) -> bool {
+    current.key().stream() == read_at.stream() || current.restored_from(read_at)
+}
+
+/// The body a placement record names, as a saved selection.
+fn chosen_selection(
+    body: golf_transfer::ChosenBody,
+) -> Result<SavedSelection<golf_core::part::Body>> {
+    let key = Key::from_parts(body.key.index, body.key.version)
+        .ok_or_else(|| ModelError::invalid("from_chosen", "a placement's body has no valid key"))?;
+    Ok(SavedSelection {
+        read_at: body.read_at.0,
+        key,
+        tracked: StableId::new(body.tracked),
+        origin: TrackedId {
+            issuer: body.origin.0,
+            id: StableId::new(body.origin_tracked),
+        },
+    })
+}
+
+/// A handle that `saved` wrote, read back with `part`, the part restored with it from the same
+/// save: `part`'s own handle of the entity where the saved handle names one entity of `part`,
+/// and otherwise the saved handle, bound to `part`.
+///
+/// # Errors
+///
+/// [`Io`](ErrorKind::Io) where `bytes` is not a saved handle of this kind, and
+/// [`WrongPart`](ErrorKind::WrongPart) where `part` was not restored from the handle's part.
+pub(crate) fn load_handle<T: Tracked>(bytes: &[u8], part: &Part) -> Result<LoadedHandle<T>> {
+    load_selection(read_handle(bytes)?, part)
+}
+
+/// `selection`, read back with `part`, as [`load_handle`] reads a saved handle.
+fn load_selection<T: Tracked>(
+    SavedSelection {
+        read_at,
+        key,
+        tracked,
+        origin,
+    }: SavedSelection<T>,
+    part: &Part,
+) -> Result<LoadedHandle<T>> {
+    let current = part.part();
+    let saved = TrackedId {
+        issuer: read_at,
+        id: tracked,
+    };
+    let loaded = Loaded {
+        saved: origin,
+        load: Some(current.key().stream()),
+    };
+    if !saved_with(current, read_at) {
+        return Err(ModelError::new(
+            ErrorKind::WrongPart,
+            "load",
+            "a saved handle was restored with a part it was not saved with",
+        ));
+    }
+    match current.resolve(saved).as_deref() {
+        Ok(&[one]) => {
+            let id = current
+                .stable_id(one)
+                .map_err(|error| failed("load", error))?;
+            Ok(LoadedHandle {
+                read_at: current.key(),
+                key: one,
+                tracked: id,
+                loaded,
+            })
         }
+        _ => Ok(LoadedHandle {
+            read_at,
+            key,
+            tracked,
+            loaded,
+        }),
+    }
+}
+
+/// The keys of the part read now that the entity named by `key` at `read_at`, with the identity
+/// `tracked`, became: the key itself where the part has not changed. Without `explicit`, the part
+/// must be of the handle's history or, for a handle loaded with a part, of that part's history.
+pub(crate) fn tracked_keys<T: Tracked>(
+    part: &Part,
+    read_at: PartKey,
+    (key, id): (Key<T>, EntityId),
+    (tracked, loaded): (StableId<T>, Option<Loaded<T>>),
+    explicit: bool,
+    operation: &'static str,
+) -> Result<Vec<Key<T>>> {
+    let current = part.part();
+    let stream = current.key().stream();
+    // A handle loaded with a part is used without `resolve` only on that part's history, even
+    // where it still names the part it was saved from.
+    let bound = Some(stream) == home(read_at, loaded);
+    if current.key() == read_at && (explicit || bound) {
+        return Ok(vec![key]);
+    }
+    if !explicit && !bound {
+        return Err(ModelError::new(
+            ErrorKind::WrongPart,
+            operation,
+            format!("{id} belongs to another part; resolve(part) finds it in a fork"),
+        )
+        .with_entities([id]));
+    }
+    resolve_saved(current, read_at, tracked, loaded.map(|loaded| loaded.saved))
+        .map_err(|error| tracking_error(operation, id, error))
+}
+
+/// What the entity with the identity `tracked`, read at `read_at`, became in `current`. Where
+/// `current` is not of that history, the identity the entity was first given out as, `origin`,
+/// names it in another part restored from the same save or descended from its first part.
+pub(crate) fn resolve_saved<T: Tracked>(
+    current: &golf_core::part::Part,
+    read_at: PartKey,
+    tracked: StableId<T>,
+    origin: Option<TrackedId<T>>,
+) -> std::result::Result<Vec<Key<T>>, TrackingError> {
+    let found = current.resolve(TrackedId {
+        issuer: read_at,
+        id: tracked,
+    });
+    match (found, origin) {
+        (
+            Err(TrackingError::ForeignPart { .. } | TrackingError::NotInherited { .. }),
+            Some(origin),
+        ) if origin.issuer != read_at => current.resolve(origin),
+        (found, _) => found,
+    }
+}
+
+/// The error for a handle whose identity cannot be resolved in a part.
+pub(crate) fn tracking_error(
+    operation: &'static str,
+    id: EntityId,
+    error: TrackingError,
+) -> ModelError {
+    let kind = match error {
+        TrackingError::ForeignPart { .. } | TrackingError::NotInherited { .. } => {
+            ErrorKind::WrongPart
+        }
+        TrackingError::Unresolved { .. } => ErrorKind::Untracked,
+        TrackingError::Missing { .. } => ErrorKind::Failed,
+    };
+    ModelError::new(kind, operation, format!("{id}: {error}")).with_entities([id])
+}
+
+/// The one key of `keys`, which a handle with the id `id` resolved to.
+pub(crate) fn single<K: Copy>(keys: &[K], id: EntityId, operation: &'static str) -> Result<K> {
+    match keys {
+        [key] => Ok(*key),
+        [] => Err(ModelError::new(
+            ErrorKind::NotFound,
+            operation,
+            format!("{id} was removed: it resolves to no entity of the part"),
+        )
+        .with_entities([id])),
+        many => Err(ModelError::new(
+            ErrorKind::Ambiguous,
+            operation,
+            format!(
+                "{id} resolves to {} entities of the part; resolve(part) lists them",
+                many.len()
+            ),
+        )
+        .with_entities([id])),
+    }
+}
+
+macro_rules! handle {
+    (kind $kind:ident; $(#[$doc:meta])* $name:ident, $record:ty) => {
+        handle!(@define $(#[$doc])* $name, $record, |key| EntityId::of(crate::EntityKind::$kind, key));
+    };
+    ($(#[$doc:meta])* $name:ident, $record:ty, $view:ident) => {
+        handle!($(#[$doc])* $name, $record);
 
         impl $name {
-            pub(crate) fn new(read_at: PartKey, key: $key) -> Self {
-                Self { read_at, key }
-            }
-
-            pub(crate) fn key(&self) -> $key {
-                self.key
-            }
-
-            /// The entity's id, the same on every run of the same script.
-            pub fn id(&self) -> EntityId {
-                self.key().into()
-            }
-
             pub(crate) fn view<'a>(
                 &self,
                 part: &'a Part,
                 operation: &'static str,
             ) -> Result<golf_core::geometry::$view<'a>> {
-                let current = part.part().key();
-                if self.read_at.index() != current.index() {
-                    return Err(ModelError::new(
-                        ErrorKind::WrongPart,
-                        operation,
-                        format!("{} belongs to another part", self.id()),
-                    )
-                    .with_entities([self.id()]));
-                }
-                golf_core::geometry::$view::new(self.key, part.part().view()).map_err(|error| {
-                    match error {
-                        golf_core::geometry::AccessError::Missing { .. } => ModelError::new(
-                            ErrorKind::NotFound,
-                            operation,
-                            format!(
-                                "{} was read at part {} and is missing at part {}",
-                                self.id(),
-                                self.read_at,
-                                current
-                            ),
-                        )
-                        .with_entities([self.id()]),
-                        other => failed(operation, other),
-                    }
+                let key = self.key_at(part, operation)?;
+                golf_core::geometry::$view::new(key, part.part().view())
+                    .map_err(|error| failed(operation, error))
+            }
+        }
+    };
+    ($(#[$doc:meta])* $name:ident, $record:ty) => {
+        handle!(@define $(#[$doc])* $name, $record, |key: Key<$record>| EntityId::from(key));
+    };
+    (@define $(#[$doc:meta])* $name:ident, $record:ty, $id:expr) => {
+        $(#[$doc])*
+        #[derive(Clone, Copy, Debug)]
+        pub struct $name {
+            read_at: PartKey,
+            key: Key<$record>,
+            tracked: StableId<$record>,
+            loaded: Option<Loaded<$record>>,
+        }
+
+        impl $name {
+            pub(crate) fn new(
+                part: &golf_core::part::Part,
+                key: Key<$record>,
+            ) -> Result<Self> {
+                let tracked = part
+                    .stable_id(key)
+                    .map_err(|error| tracking_error("select", Self::entity_id(key), error))?;
+                Ok(Self {
+                    read_at: part.key(),
+                    key,
+                    tracked,
+                    loaded: None,
                 })
             }
+
+            /// A handle with a saved identity, read from the part version `read_at`.
+            pub(crate) fn restored(
+                read_at: PartKey,
+                key: Key<$record>,
+                tracked: StableId<$record>,
+            ) -> Self {
+                Self {
+                    read_at,
+                    key,
+                    tracked,
+                    loaded: None,
+                }
+            }
+
+            fn entity_id(key: Key<$record>) -> EntityId {
+                ($id)(key)
+            }
+
+            /// The entity's id when it was selected, the same on every run of the same script.
+            pub fn id(&self) -> EntityId {
+                Self::entity_id(self.key)
+            }
+
+            /// The handle as bytes that [`from_saved`](Self::from_saved) reads, to save with its
+            /// part.
+            ///
+            /// # Errors
+            ///
+            /// [`Failed`](ErrorKind::Failed) where the bytes cannot be written.
+            pub fn saved(&self) -> Result<Vec<u8>> {
+                save_handle(self.read_at, self.key, (self.tracked, self.loaded))
+            }
+
+            /// The handle [`saved`](Self::saved) wrote, with no part restored with it: it names
+            /// its entity in a part restored from its save only through
+            /// [`resolve`](Self::resolve).
+            ///
+            /// # Errors
+            ///
+            /// [`Io`](ErrorKind::Io) where `bytes` is not a saved handle of this kind.
+            pub fn from_saved(bytes: &[u8]) -> Result<Self> {
+                let SavedSelection { read_at, key, tracked, origin } = read_handle(bytes)?;
+                Ok(Self {
+                    loaded: unbound(origin),
+                    ..Self::restored(read_at, key, tracked)
+                })
+            }
+
+            /// The handle [`saved`](Self::saved) wrote, read back with `part`, the part restored
+            /// from the same save: `part`'s own handle of the entity where it names one entity of
+            /// `part`. Other parts restored from that save take it only through
+            /// [`resolve`](Self::resolve).
+            ///
+            /// # Errors
+            ///
+            /// [`Io`](ErrorKind::Io) where `bytes` is not a saved handle of this kind, and
+            /// [`WrongPart`](ErrorKind::WrongPart) where `part` was not restored from the
+            /// handle's part.
+            pub fn from_saved_in(bytes: &[u8], part: &Part) -> Result<Self> {
+                let LoadedHandle { read_at, key, tracked, loaded } = load_handle(bytes, part)?;
+                Ok(Self {
+                    read_at,
+                    key,
+                    tracked,
+                    loaded: Some(loaded),
+                })
+            }
+
+            /// The part version the handle was selected from.
+            pub fn read_at(&self) -> PartKey {
+                self.read_at
+            }
+
+            /// The entity's identity in its part's history, which edits that continue the entity
+            /// keep.
+            pub fn stable_id(&self) -> StableId<$record> {
+                self.tracked
+            }
+
+            /// The history of the part the handle is used on without `resolve`: the part it was
+            /// loaded with, or else the part it was read from. `None` for a handle read from
+            /// saved bytes without a part, which only `resolve` uses.
+            pub fn history(&self) -> Option<PartStreamKey> {
+                home(self.read_at, self.loaded)
+            }
+
+            /// [`stable_id`](Self::stable_id) with the history that gave it out.
+            pub fn stable_entity_id(&self) -> crate::StableEntityId {
+                crate::StableEntityId {
+                    history: self.read_at.stream(),
+                    kind: self.id().kind,
+                    number: self.tracked.value(),
+                }
+            }
+
+            pub(crate) fn key_at(&self, part: &Part, operation: &'static str) -> Result<Key<$record>> {
+                let keys = self.keys_at(part, operation)?;
+                single(&keys, self.id(), operation)
+            }
+
+            pub(crate) fn keys_at(
+                &self,
+                part: &Part,
+                operation: &'static str,
+            ) -> Result<Vec<Key<$record>>> {
+                tracked_keys(part, self.read_at, (self.key, self.id()), (self.tracked, self.loaded), false, operation)
+            }
+
+            /// The entities of `part` this one became: itself where `part` keeps it, its pieces
+            /// where an edit split it, none where an edit removed it. `part` is this handle's part
+            /// at a later version, or a fork of it made after the handle was selected.
+            ///
+            /// # Errors
+            ///
+            /// [`WrongPart`](ErrorKind::WrongPart) where `part` is not such a part, and
+            /// [`Untracked`](ErrorKind::Untracked) where an edit could not say what the entity
+            /// became.
+            pub fn resolve(&self, part: &Part) -> Result<Vec<Self>> {
+                tracked_keys(part, self.read_at, (self.key, self.id()), (self.tracked, self.loaded), true, "resolve")?
+                    .into_iter()
+                    .map(|key| Self::new(part.part(), key))
+                    .collect()
+            }
+
         }
 
         impl PartialEq for $name {
             fn eq(&self, other: &Self) -> bool {
-                self.read_at.index() == other.read_at.index() && self.key == other.key
+                self.read_at.stream() == other.read_at.stream()
+                    && home(self.read_at, self.loaded) == home(other.read_at, other.loaded)
+                    && self.tracked == other.tracked
             }
         }
 
@@ -109,8 +524,9 @@ macro_rules! handle {
 
         impl Hash for $name {
             fn hash<H: Hasher>(&self, state: &mut H) {
-                self.read_at.index().hash(state);
-                self.key.hash(state);
+                self.read_at.stream().hash(state);
+                home(self.read_at, self.loaded).hash(state);
+                self.tracked.hash(state);
             }
         }
     };
@@ -121,13 +537,179 @@ macro_rules! handle {
 pub struct ModellingBody(OwnerHandle<golf_core::part::BodyKey>);
 
 impl ModellingBody {
-    pub(crate) fn new(read_at: PartKey, key: golf_core::part::BodyKey) -> Self {
-        Self(OwnerHandle::new(read_at, key))
+    pub(crate) fn new(part: &golf_core::part::Part, key: golf_core::part::BodyKey) -> Result<Self> {
+        OwnerHandle::new(part, key).map(Self)
     }
 
-    /// The body's id, the same on every run of the same script.
+    /// The keys of what it became in `part`, where the handle may be used on `part`.
+    pub(crate) fn keys_at(
+        &self,
+        part: &Part,
+        operation: &'static str,
+    ) -> Result<Vec<golf_core::part::BodyKey>> {
+        self.0.keys_at(part, false, operation)
+    }
+
+    /// The handle as bytes that [`from_saved`](Self::from_saved) reads, to save with its part.
+    ///
+    /// # Errors
+    ///
+    /// [`Failed`](ErrorKind::Failed) where the bytes cannot be written.
+    pub fn saved(&self) -> Result<Vec<u8>> {
+        self.0.saved()
+    }
+
+    /// The handle [`saved`](Self::saved) wrote. It names the same entity in the part saved with
+    /// it, once that part is restored.
+    ///
+    /// # Errors
+    ///
+    /// [`Io`](ErrorKind::Io) where `bytes` is not a saved handle of this kind.
+    pub fn from_saved(bytes: &[u8]) -> Result<Self> {
+        OwnerHandle::from_saved(bytes).map(Self)
+    }
+
+    /// The handle [`saved`](Self::saved) wrote, read back with `part`, the part restored from the
+    /// same save: `part`'s own handle where it names one owner of `part`. Other parts restored from
+    /// that save take it only through `resolve`.
+    ///
+    /// # Errors
+    ///
+    /// [`Io`](crate::ErrorKind::Io) where `bytes` is not a saved handle of this kind, and
+    /// [`WrongPart`](crate::ErrorKind::WrongPart) where `part` was not restored from the handle's
+    /// part.
+    pub fn from_saved_in(bytes: &[u8], part: &Part) -> Result<Self> {
+        OwnerHandle::from_saved_in(bytes, part).map(Self)
+    }
+
+    pub(crate) fn restored(
+        read_at: PartKey,
+        key: golf_core::part::BodyKey,
+        tracked: StableId<golf_core::part::Body>,
+    ) -> Self {
+        Self(OwnerHandle::restored(read_at, key, tracked))
+    }
+
+    /// The body's id when it was selected, the same on every run of the same script.
     pub fn id(&self) -> EntityId {
         self.0.id()
+    }
+
+    /// The body as a saved model records a placement that places it.
+    pub fn chosen(&self) -> golf_transfer::ChosenBody {
+        let first = origin(self.0.read_at, self.0.tracked, self.0.loaded);
+        golf_transfer::ChosenBody {
+            read_at: self.0.read_at.into(),
+            key: self.0.key.into(),
+            tracked: self.0.tracked.value(),
+            origin: first.issuer.into(),
+            origin_tracked: first.id.value(),
+        }
+    }
+
+    /// The body a saved model's placement places, as [`chosen`](Self::chosen) recorded it, read
+    /// without a part: as [`from_saved`](Self::from_saved) reads a saved body, only `resolve`
+    /// uses it.
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidArgument`](ErrorKind::InvalidArgument) where the record's key is not a key.
+    pub fn from_chosen(body: golf_transfer::ChosenBody) -> Result<Self> {
+        let SavedSelection {
+            read_at,
+            key,
+            tracked,
+            origin,
+        } = chosen_selection(body)?;
+        Ok(Self(OwnerHandle {
+            read_at,
+            key,
+            tracked,
+            loaded: unbound(origin),
+        }))
+    }
+
+    /// The body a saved model's placement places, read back with `part`, the part the placement
+    /// places restored from the same model, as the selection it was: it keeps the identity it was
+    /// read with, even where that is now one body that others also became, and is bound to `part`
+    /// as [`from_saved_in`](Self::from_saved_in) binds a saved body. A body of a part `part` was
+    /// not restored from, such as the part a placed fork came from, is read as
+    /// [`from_chosen`](Self::from_chosen) reads it.
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidArgument`](ErrorKind::InvalidArgument) where the record's key is not a key.
+    pub fn from_chosen_in(body: golf_transfer::ChosenBody, part: &Part) -> Result<Self> {
+        Ok(Self::selection_in(chosen_selection(body)?, part))
+    }
+
+    /// The body [`saved`](Self::saved) wrote, read back with `part` as the selection it was, as
+    /// [`from_chosen_in`](Self::from_chosen_in) reads a placement's body.
+    ///
+    /// # Errors
+    ///
+    /// [`Io`](ErrorKind::Io) where `bytes` is not a saved body.
+    pub fn from_saved_selection_in(bytes: &[u8], part: &Part) -> Result<Self> {
+        Ok(Self::selection_in(read_handle(bytes)?, part))
+    }
+
+    fn selection_in(
+        SavedSelection {
+            read_at,
+            key,
+            tracked,
+            origin,
+        }: SavedSelection<golf_core::part::Body>,
+        part: &Part,
+    ) -> Self {
+        let load = saved_with(part.part(), read_at).then(|| part.part().key().stream());
+        Self(OwnerHandle {
+            read_at,
+            key,
+            tracked,
+            loaded: Some(Loaded {
+                saved: origin,
+                load,
+            }),
+        })
+    }
+
+    pub(crate) fn key(&self) -> golf_core::part::BodyKey {
+        self.0.key
+    }
+
+    /// The part version the body was selected from.
+    pub fn read_at(&self) -> PartKey {
+        self.0.read_at
+    }
+
+    /// The body's identity in its part's history, which edits that continue it keep.
+    pub fn stable_id(&self) -> StableId<golf_core::part::Body> {
+        self.0.tracked
+    }
+
+    /// [`stable_id`](Self::stable_id) with the history that gave it out.
+    pub fn stable_entity_id(&self) -> crate::StableEntityId {
+        self.0.stable_entity_id()
+    }
+
+    /// The history of the part the body is used on without `resolve`: the part it was loaded
+    /// with, or else the part it was read from. `None` for a body read from saved bytes or a
+    /// placement record without a part, which only `resolve` uses.
+    pub fn history(&self) -> Option<PartStreamKey> {
+        self.0.history()
+    }
+
+    /// What the body became in `part`, a later version of its part or a fork of it made after it
+    /// was selected: itself, the pieces an edit split it into, or none where an edit removed it or
+    /// turned it into sheets.
+    ///
+    /// # Errors
+    ///
+    /// [`WrongPart`](ErrorKind::WrongPart) where `part` is not such a part, and
+    /// [`Untracked`](ErrorKind::Untracked) where an edit could not say what it became.
+    pub fn resolve(&self, part: &Part) -> Result<Vec<Self>> {
+        Ok(self.0.resolve(part)?.into_iter().map(Self).collect())
     }
 
     /// The body's own colour, or `None` where it has none.
@@ -143,17 +725,35 @@ impl ModellingBody {
     /// Turns this body into sheets in its part, with its placement and colour, and returns them.
     /// Each sheet is one shell, or one set of a shell's joined faces, in the order of the shells.
     pub fn into_sheet(&self, part: &mut Part) -> Result<Vec<crate::ModellingSheet>> {
-        self.0.checked(part, "into_sheet")?;
+        let key = self.0.key_at(part, "into_sheet")?;
         let mut sheets = Vec::new();
         part.edit_session("into_sheet", &[self.id()], |op| {
-            sheets = golf_ops::apply_into_sheet(op, self.0.key)?;
+            sheets = golf_ops::apply_into_sheet(op, key)?;
             Ok(())
         })?;
-        let read_at = part.part().key();
-        Ok(sheets
+        sheets
             .into_iter()
-            .map(|key| crate::ModellingSheet::new(read_at, key))
-            .collect())
+            .map(|key| crate::ModellingSheet::new(part.part(), key))
+            .collect()
+    }
+
+    /// Removes this body, with its faces, edges and vertices, from its part. Its handle then
+    /// resolves to nothing; the part's other owners do not change.
+    pub fn remove(&self, part: &mut Part) -> Result<()> {
+        let key = self.0.key_at(part, "remove")?;
+        part.edit_session("remove", &[self.id()], |op| {
+            let read = op.part()?;
+            let body = read.body(key)?;
+            let gone = std::iter::once(body.bounding)
+                .chain(body.voids.iter().copied())
+                .collect::<Vec<_>>();
+            let kept = read
+                .shells()
+                .map(|(shell, _)| shell)
+                .filter(|shell| !gone.contains(shell))
+                .collect::<Vec<_>>();
+            golf_ops::retain_shells(op, &kept)
+        })
     }
 }
 
@@ -164,7 +764,7 @@ handle!(
     /// is [`WrongPart`](ErrorKind::WrongPart). Where that version no longer has the face, the error
     /// is [`NotFound`](ErrorKind::NotFound). Handles compare and hash by their id and part.
     ModellingFace,
-    FaceKey,
+    golf_core::part::Face,
     FaceQuery
 );
 handle!(
@@ -172,7 +772,7 @@ handle!(
     ///
     /// Each method takes the part to read, as [`ModellingFace`]'s do, with the same errors.
     ModellingEdge,
-    EdgeKey,
+    golf_core::part::Edge,
     EdgeQuery
 );
 handle!(
@@ -181,9 +781,47 @@ handle!(
     ///
     /// Each method takes the part to read, as [`ModellingFace`]'s do, with the same errors.
     ModellingVertex,
-    VertexKey,
+    golf_core::part::Vertex,
     VertexQuery
 );
+
+handle!(
+    /// A mark of a part, a curve on a face that bounds nothing: a copyable handle that names the
+    /// mark and the part it was selected from. It is in none of the face's loops, so the face's
+    /// area, mass, mesh and edges do not include it.
+    ///
+    /// Each method takes the part to read, as [`ModellingFace`]'s do, with the same errors. An
+    /// edit that keeps the mark keeps the handle's mark; one that cuts it leads to its pieces.
+    ModellingMark,
+    golf_core::part::Mark
+);
+
+handle!(
+    kind Sketch;
+    /// A sketch a part keeps: closed curves on a plane that bound an area, held with the part as
+    /// construction geometry. It is in no body, so the part's product, mass, mesh and exports do
+    /// not include it.
+    ///
+    /// An edit of the sketch changes it in place and keeps its identity. Extruding it, or any
+    /// other use, leaves it in the part.
+    ModellingSketch,
+    golf_core::part::Profile
+);
+
+handle!(
+    kind Chain;
+    /// A chain a part keeps: an open run of curves on a plane, held with the part as construction
+    /// geometry, as a [`ModellingSketch`] is.
+    ModellingChain,
+    golf_core::part::Profile
+);
+
+impl ModellingFace {
+    /// The key the face had in the version it was selected from.
+    pub(crate) fn selected_key(&self) -> Key<golf_core::part::Face> {
+        self.key
+    }
+}
 
 impl ModellingFace {
     /// The kind of the face's surface, such as a plane or a cylinder.
@@ -311,24 +949,22 @@ impl ModellingFace {
 
     /// The edges the face's loops use, each once.
     pub fn edges(&self, part: &Part) -> Result<ShapeList<ModellingEdge>> {
-        Ok(self
-            .view(part, "edges")?
+        self.view(part, "edges")?
             .edges()
             .map_err(|e| failed("edges", e))?
             .iter()
             .copied()
-            .map(|key| ModellingEdge::new(part.part().key(), key))
-            .collect())
+            .map(|key| ModellingEdge::new(part.part(), key))
+            .collect()
     }
 
     /// The vertices of the face's loops, each once.
     pub fn vertices(&self, part: &Part) -> Result<ShapeList<ModellingVertex>> {
-        Ok(self
-            .view(part, "vertices")?
+        self.view(part, "vertices")?
             .vertex_keys()
             .into_iter()
-            .map(|key| ModellingVertex::new(part.part().key(), key))
-            .collect())
+            .map(|key| ModellingVertex::new(part.part(), key))
+            .collect()
     }
 
     /// The box round the face, each side moved in to the furthest point found on the face.
@@ -345,8 +981,7 @@ impl ModellingFace {
 
     /// An explicit face colour takes precedence over its body and part colours.
     pub fn colour(&self, part: &Part) -> Result<Option<golf_core::part::Colour>> {
-        self.view(part, "colour")?;
-        Ok(part.part().face_colour(self.key))
+        Ok(part.part().face_colour(self.key_at(part, "colour")?))
     }
 }
 
@@ -436,14 +1071,13 @@ impl ModellingEdge {
 
     /// The faces whose loops use the edge.
     pub fn faces(&self, part: &Part) -> Result<ShapeList<ModellingFace>> {
-        Ok(self
-            .view(part, "faces")?
+        self.view(part, "faces")?
             .incident_faces()
             .map_err(|e| failed("faces", e))?
             .iter()
             .copied()
-            .map(|key| ModellingFace::new(part.part().key(), key))
-            .collect())
+            .map(|key| ModellingFace::new(part.part(), key))
+            .collect()
     }
 
     /// How many times the faces' loops use the edge: twice where the part is closed there, both
@@ -479,11 +1113,10 @@ impl ModellingEdge {
 
     /// The vertices of the edge's ends, each once.
     pub fn vertices(&self, part: &Part) -> Result<ShapeList<ModellingVertex>> {
-        Ok(self
-            .view(part, "vertices")?
+        self.view(part, "vertices")?
             .vertex_keys()
-            .map(|key| ModellingVertex::new(part.part().key(), key))
-            .collect())
+            .map(|key| ModellingVertex::new(part.part(), key))
+            .collect()
     }
 }
 
@@ -498,14 +1131,13 @@ impl ModellingVertex {
 
     /// The edges that end at the vertex.
     pub fn edges(&self, part: &Part) -> Result<ShapeList<ModellingEdge>> {
-        Ok(self
-            .view(part, "edges")?
+        self.view(part, "edges")?
             .incident_edges()
             .map_err(|e| failed("edges", e))?
             .iter()
             .copied()
-            .map(|key| ModellingEdge::new(part.part().key(), key))
-            .collect())
+            .map(|key| ModellingEdge::new(part.part(), key))
+            .collect()
     }
 }
 

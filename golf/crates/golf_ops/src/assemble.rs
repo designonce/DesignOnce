@@ -43,6 +43,8 @@ pub(crate) struct Run {
     pub from: f64,
     pub to: f64,
     pub pcurve: Option<Arc<Pcurve>>,
+    /// The edge of the operation's part that an edge made along the run continues.
+    pub source: Option<EdgeKey>,
 }
 
 /// Adjacent representable cells on one coordinate axis, including the cell itself.
@@ -67,14 +69,18 @@ pub(crate) fn join(parent: &mut [usize], a: usize, b: usize) {
 }
 
 impl Run {
-    /// The run along the edge as the coedge runs it, with the coedge's pcurve.
-    pub fn along<L>(edge: &golf_core::part::Edge, c: &Coedge<L>) -> Run {
+    /// The run along the edge as the coedge runs it, with the coedge's pcurve, continuing the edge.
+    pub fn along<L: golf_core::geometry::EdgeIdentity>(
+        edge: &golf_core::part::Edge,
+        c: &Coedge<L>,
+    ) -> Run {
         let (from, to) = (edge.range().0.0, edge.range().1.0);
         Run {
             curve: edge.owned_curve_local(),
             from: if c.reversed { to } else { from },
             to: if c.reversed { from } else { to },
             pcurve: c.pcurve.clone(),
+            source: Some(c.edge.edge_key()),
         }
     }
 
@@ -182,6 +188,7 @@ impl<'e, 'b> Assembler<'e, 'b> {
                     from: from.0,
                     to: to.0,
                     pcurve: None,
+                    source: None,
                 },
             );
             self.tolerances.insert(edge, rec.tolerance());
@@ -272,8 +279,10 @@ impl<'e, 'b> Assembler<'e, 'b> {
             if let Some(made) = self.made_at(p) {
                 let original = self.edit.vertex(v)?;
                 if made != original {
-                    self.edit
-                        .add_source(BatchEntity::Vertex(made), part.source(Entity::Vertex(v))?)?;
+                    self.edit.add_continuation(
+                        BatchEntity::Vertex(made),
+                        part.source(Entity::Vertex(v))?,
+                    )?;
                 }
             }
         }
@@ -367,6 +376,10 @@ impl<'e, 'b> Assembler<'e, 'b> {
         let edge = self
             .edit
             .add_placed_edge(&run.curve, range, ends, tolerance)?;
+        if let Some(source) = run.source {
+            self.edit
+                .add_local_continuation(BatchEntity::Edge(edge), Entity::Edge(source))?;
+        }
         self.curves.insert(
             edge,
             Run {
@@ -1123,11 +1136,19 @@ pub(crate) fn shells_with_groups(
                         .unwrap_or_else(|| owner.and_then(|key| previous[&key].colour)),
                 )?
             };
+            let boolean = inputs.is_some();
             if let Some((lists, _, _)) = inputs {
                 recorded.push((body, lists));
             }
             for key in owners {
-                batch.add_local_source(BatchEntity::Body(body), Entity::Body(key))?;
+                // A Boolean's bodies record what they continue from their inputs below; elsewhere
+                // a body made of another's shells is a piece of it or joins it with others.
+                match boolean {
+                    true => batch.add_local_source(BatchEntity::Body(body), Entity::Body(key))?,
+                    false => {
+                        batch.add_local_continuation(BatchEntity::Body(body), Entity::Body(key))?
+                    }
+                }
             }
         }
         for key in previous.keys().filter(|key| !retained.contains(key)) {
@@ -1200,6 +1221,7 @@ mod tests {
                         from: 0.,
                         to,
                         pcurve: None,
+                        source: None,
                     })
                 })
                 .collect::<Result<Vec<_>, _>>()
@@ -1252,6 +1274,7 @@ mod tests {
                 from: 0.,
                 to: 1.,
                 pcurve: None,
+                source: None,
             }
         };
         let first = assembly.coedge(&run(0.)).expect("first edge");
@@ -1350,6 +1373,7 @@ mod tests {
                             from: 0.,
                             to,
                             pcurve: None,
+                            source: None,
                         })
                     })
                     .collect::<Result<Vec<_>, _>>()
@@ -1520,6 +1544,7 @@ mod tests {
             from: 0.,
             to: 1.,
             pcurve: None,
+            source: None,
         }
     }
 
@@ -1612,6 +1637,7 @@ mod tests {
                 from,
                 to,
                 pcurve: None,
+                source: None,
             })
             .expect("coedge over upper generator");
         let loops = assembly
@@ -1626,5 +1652,57 @@ mod tests {
         let mid = Umm((from + to) / 2.);
         let raised = cone.isometry * cone.geometry.point(pcurve.point(mid));
         assert!((raised - curve.point(mid)).length() <= POINT_ROUNDING);
+    }
+
+    #[test]
+    fn a_body_whose_faces_fall_apart_leads_to_each_body_they_make() {
+        // A cube cut in two by a slab across it: two bodies with the same placement.
+        let mut part = crate::cuboid(4., 4., 4.).expect("a cube").0;
+        let mut slab = crate::cuboid(1., 8., 8.).expect("a slab").0;
+        slab.edit(|operation| {
+            operation.move_by(&golf_spaces::Isometry3::translation(1.5, -2., -2.))
+        })
+        .expect("the slab moves");
+        crate::boolean(&mut part, &slab, crate::BooleanOp::Cut).expect("two pieces");
+        let [(first, first_shell), (second, second_shell)]: [_; 2] = part
+            .bodies()
+            .map(|(key, body)| (key, body.bounding))
+            .collect::<Vec<_>>()
+            .try_into()
+            .expect("two bodies");
+        let before = golf_core::part::TrackedId {
+            issuer: part.key(),
+            id: part.stable_id(first).expect("the body is tracked"),
+        };
+        // One body takes both pieces' faces; regrouping makes a body of each piece again.
+        part.edit(|operation| {
+            let edit = operation.part()?;
+            let faces = [first_shell, second_shell]
+                .iter()
+                .map(|&shell| Ok(edit.shell_record(shell)?.face_keys().collect::<Vec<_>>()))
+                .collect::<Result<Vec<_>, OpError>>()?
+                .concat();
+            let mut batch = operation.batch()?;
+            let faces = faces
+                .into_iter()
+                .map(|face| batch.face(face))
+                .collect::<Result<Vec<_>, _>>()?;
+            let shell = batch.shell(first_shell)?;
+            batch.set_shell_faces(shell, faces)?;
+            let body = batch.body(second)?;
+            batch.remove_body(body)?;
+            let shell = batch.shell(second_shell)?;
+            batch.remove_shell(shell)?;
+            batch.materialize()?;
+            shells(operation)?;
+            Ok::<_, OpError>(())
+        })
+        .expect("the pieces regroup");
+        let bodies = part.bodies().map(|(key, _)| key).collect::<Vec<_>>();
+        assert_eq!(bodies.len(), 2);
+        assert_eq!(
+            part.resolve(before).expect("the body leads to both"),
+            bodies
+        );
     }
 }

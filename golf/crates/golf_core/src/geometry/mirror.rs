@@ -98,6 +98,20 @@ impl Mirror {
         ))?)
     }
 
+    /// A plane at `placement` reflected, its normal the reflection of the plane's: its local y
+    /// turns over, so a curve in its x and y reflects across its x axis, as
+    /// [`UvMap::NegateV`] reflects a pcurve.
+    ///
+    /// # Errors
+    ///
+    /// [`GeometryError`] where the reflected placement is not finite.
+    pub fn plane(
+        &self,
+        placement: golf_spaces::Rigid<Isometry<3>>,
+    ) -> Result<golf_spaces::Rigid<Isometry<3>>, GeometryError> {
+        self.placement(placement, 1)
+    }
+
     /// `placement` seen in the mirror: it moves a reflected point to the reflection of the point
     /// `placement` moves it to.
     pub fn conjugate(

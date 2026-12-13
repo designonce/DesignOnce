@@ -387,14 +387,21 @@ impl FacetBody {
     pub fn volume_rounding(&self) -> f64 {
         // Each term is taken about the box's middle and is a sixth of at most the cube of its half
         // diagonal.
-        let size = self.bounds();
-        let reach = (size.max - size.min).length() / 2.;
+        let reach = self.size() / 2.;
         golf_spaces::rounding::over(self.triangles.len(), reach.powi(3) / 6.)
     }
 
     /// The box of the body's points, whether triangles use them or not.
     pub fn bounds(&self) -> Aabb<Vector3> {
         self.bounds
+    }
+
+    /// The diagonal of the box of the body's points, or 0 for a body without points.
+    pub fn size(&self) -> f64 {
+        match self.points.is_empty() {
+            true => 0.,
+            false => (self.bounds.max - self.bounds.min).length(),
+        }
     }
 
     /// The point of the body nearest `p`, or `None` when the body has no triangles.
@@ -436,8 +443,7 @@ impl FacetBody {
         p: &Point3,
         group: impl Fn(usize) -> Option<usize>,
     ) -> Option<HashMap<usize, i64>> {
-        let size = self.bounds();
-        let near = GRAZING * (size.max - size.min).length().max(f64::MIN_POSITIVE);
+        let near = GRAZING * self.size().max(f64::MIN_POSITIVE);
         let mut met = Vec::new();
         'directions: for direction in RAYS {
             let d = Vector3::from(direction).normalize();
@@ -461,8 +467,7 @@ impl FacetBody {
 
     /// How many triangles a ray crosses, or None if it touches an edge or lies in a face.
     pub fn ray_crossings(&self, point: &Point3, direction: &Vector3) -> Option<usize> {
-        let bounds = self.bounds();
-        let near = GRAZING * (bounds.max - bounds.min).length().max(f64::MIN_POSITIVE);
+        let near = GRAZING * self.size().max(f64::MIN_POSITIVE);
         let mut count = Some(0);
         self.tree().visit(
             |b| ray_meets(b, point, direction),
@@ -622,8 +627,7 @@ impl FacetBody {
         let boxes = (0..self.triangles.len())
             .map(|t| Aabb::around(self.triangle(t).into_iter()))
             .collect::<Vec<_>>();
-        let size = self.bounds();
-        let near = GRAZING * (size.max - size.min).length();
+        let near = GRAZING * self.size();
         let mut crossing = Vec::new();
         self.tree().pairs(&boxes, |t, u| {
             if t >= u {

@@ -13,6 +13,9 @@ use golf_core::part::FaceKey;
 use golf_core::part::MassProperties;
 use golf_core::part::Operation;
 use golf_core::part::OperationRecord;
+use golf_core::part::Owner;
+use golf_core::part::Product;
+use golf_core::part::ShellKey;
 use golf_ops::BooleanOp;
 use golf_ops::OpError;
 use golf_spaces::Point3;
@@ -337,6 +340,11 @@ struct PartReads {
     mass: OnceLock<Result<MassProperties, MassFailure>>,
     closedness: OnceLock<Closedness>,
     bounds: OnceLock<BoundingBox>,
+    /// A read-only copy with only the part's product, or `None` where every owner is in it.
+    product: OnceLock<Option<Box<Part>>>,
+    /// A read-only copy with only the bodies of the part's product, or `None` where every owner
+    /// is one of them.
+    solids: OnceLock<Option<Box<Part>>>,
 }
 
 /// The message returned by a completed mass query. Access errors are transient and never cached.
@@ -350,7 +358,7 @@ pub(crate) struct Closedness {
     pub(crate) odd: usize,
 }
 
-const PART_PICKLE_HEADER: &[u8] = b"GOLFPART\x02";
+const PART_PICKLE_HEADER: &[u8] = b"GOLFPART\x03";
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct PickledPart {
@@ -424,6 +432,8 @@ impl Part {
                 mass: reads.mass.map(OnceLock::from).unwrap_or_default(),
                 closedness: reads.closedness.map(OnceLock::from).unwrap_or_default(),
                 bounds: reads.bounds.map(OnceLock::from).unwrap_or_default(),
+                product: OnceLock::new(),
+                solids: OnceLock::new(),
             }),
         })
     }
@@ -453,6 +463,17 @@ impl Part {
     /// [`Failed`](ErrorKind::Failed) where `part` is not a committed version that this part may
     /// own, such as a read-only snapshot.
     pub fn from_part(part: golf_core::part::Part) -> Result<Self> {
+        Self::of(part, None)
+    }
+
+    /// A part with nothing in it, to add sketches and bodies to.
+    ///
+    /// # Errors
+    ///
+    /// [`Failed`](ErrorKind::Failed) where no more parts can be made.
+    pub fn empty() -> Result<Self> {
+        let part =
+            golf_core::part::Part::new().map_err(|e| ModelError::kernel("empty", e.into(), &[]))?;
         Self::of(part, None)
     }
 
@@ -631,6 +652,13 @@ impl Part {
         self.edit_metadata("set_name", &[], |batch| batch.set_name(name.into()))
     }
 
+    /// Shortens the record of what each entity identity became, so that resolving a handle reads
+    /// one step however many edits it went through. Every handle resolves as before, and the part's
+    /// version, ids and records do not change.
+    pub fn flatten_tracking(&mut self) {
+        self.part.flatten_tracking();
+    }
+
     /// A read-only copy of this version of the part that shares its geometry and measured values.
     ///
     /// An edit of the copy fails; [`fork`](Self::fork) it to edit. Edits of this part do not change
@@ -647,6 +675,79 @@ impl Part {
         self.part()
             .validate_read()
             .map_err(|error| crate::topology::failed(operation, error))
+    }
+
+    /// A fork of the part with only `owners` left in it.
+    pub(crate) fn retaining(&self, owners: &[Owner], operation: &'static str) -> Result<Part> {
+        let shells = owners
+            .iter()
+            .map(|&owner| self.part.owner_shells(owner))
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(|error| crate::topology::failed(operation, error))?
+            .concat();
+        let mut kept = self.fork()?;
+        kept.edit_session(operation, &[], |op| golf_ops::retain_shells(op, &shells))?;
+        Ok(kept)
+    }
+
+    /// The part with only the owners of its product, as a read-only copy made once, keeping their
+    /// ids: what a placement of the whole part places. The part itself where every owner is in
+    /// its product.
+    ///
+    /// # Errors
+    ///
+    /// [`Untracked`](ErrorKind::Untracked) where an edit could not say what a chosen owner became,
+    /// and [`Failed`](ErrorKind::Failed) where the other owners cannot be removed from a copy.
+    pub fn product_part(&self) -> Result<&Part> {
+        self.product_part_for("product_part")
+    }
+
+    pub(crate) fn product_part_for(&self, operation: &'static str) -> Result<&Part> {
+        self.held_copy(&self.reads.product, operation, |_| true)
+    }
+
+    /// The bodies of the part's product, as a read-only copy: what volumes, centres, overlaps and
+    /// diffs read. An empty product gives an empty copy.
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidArgument`](ErrorKind::InvalidArgument) where the product has owners but no bodies.
+    pub(crate) fn solid_part(&self, operation: &'static str) -> Result<&Part> {
+        let owners = self.product_owners(operation)?;
+        if !owners.is_empty() && !owners.iter().any(|owner| matches!(owner, Owner::Body(_))) {
+            return Err(ModelError::invalid(
+                operation,
+                "the part's product has no solids, only sheets or wireframes",
+            ));
+        }
+        self.held_copy(&self.reads.solids, operation, |owner| {
+            matches!(owner, Owner::Body(_))
+        })
+    }
+
+    /// The copy `held` keeps of the product owners `keep` accepts, made once; the part itself
+    /// where they are all its owners.
+    fn held_copy<'a>(
+        &'a self,
+        held: &'a OnceLock<Option<Box<Part>>>,
+        operation: &'static str,
+        keep: impl Fn(&Owner) -> bool,
+    ) -> Result<&'a Part> {
+        if let Some(held) = held.get() {
+            return Ok(held.as_deref().unwrap_or(self));
+        }
+        let owners: Vec<_> = self
+            .product_owners(operation)?
+            .into_iter()
+            .filter(&keep)
+            .collect();
+        let chosen = owners.iter().copied().collect::<BTreeSet<_>>();
+        let made = if chosen == self.part.owners().collect::<BTreeSet<_>>() {
+            None
+        } else {
+            Some(Box::new(self.retaining(&owners, operation)?.snapshot()))
+        };
+        Ok(held.get_or_init(|| made).as_deref().unwrap_or(self))
     }
 
     fn measured(&self, operation: &'static str) -> Result<&MassProperties> {
@@ -702,20 +803,24 @@ impl Part {
         self.measured(operation)
     }
 
-    /// The volume of a closed part, in cubic millimetres.
+    /// The volume of the bodies of the part's product, in cubic millimetres: 0 for an empty
+    /// product.
     ///
     /// # Errors
     ///
-    /// - [`InvalidArgument`](ErrorKind::InvalidArgument) where the part has an edge that its faces
-    ///   do not use exactly twice and no closed solid.
+    /// - [`InvalidArgument`](ErrorKind::InvalidArgument) where the product has sheets or
+    ///   wireframes but no bodies, or the bodies have an edge their faces do not use exactly
+    ///   twice and no closed solid.
     /// - [`Failed`](ErrorKind::Failed) where the volume cannot be found.
     pub fn volume(&self) -> Result<f64> {
-        Ok(self.closed_measured("volume")?.volume)
+        let solids = self.solid_part("volume")?;
+        Ok(solids.closed_measured("volume")?.volume)
     }
 
     /// Estimated integration, trim and placement uncertainty in the closed volume.
     pub(crate) fn volume_error(&self) -> Result<f64> {
-        Ok(self.closed_measured("volume")?.volume_error)
+        let solids = self.solid_part("volume")?;
+        Ok(solids.closed_measured("volume")?.volume_error)
     }
 
     /// The total area of the part's faces, in square millimetres. An open part has an area too.
@@ -724,18 +829,19 @@ impl Part {
     ///
     /// [`Failed`](ErrorKind::Failed) where the area of a face cannot be found.
     pub fn area(&self) -> Result<f64> {
-        Ok(self.measured("area")?.area)
+        Ok(self.product_part_for("area")?.measured("area")?.area)
     }
 
-    /// The centre of mass of a closed part, of uniform density.
+    /// The centre of mass of the bodies of the part's product, of uniform density.
     ///
     /// # Errors
     ///
-    /// - [`InvalidArgument`](ErrorKind::InvalidArgument) where the part is not closed, as for
-    ///   [`volume`](Self::volume), or has no volume.
+    /// - [`InvalidArgument`](ErrorKind::InvalidArgument) where the bodies have no volume, or as
+    ///   for [`volume`](Self::volume).
     /// - [`Failed`](ErrorKind::Failed) where the centre cannot be found.
     pub fn centre(&self) -> Result<Point3> {
-        self.closed_measured("centre")?
+        self.solid_part("centre")?
+            .closed_measured("centre")?
             .centre
             .ok_or_else(|| ModelError::invalid("centre", "the part has no volume"))
     }
@@ -747,7 +853,10 @@ impl Part {
     ///
     /// [`Failed`](ErrorKind::Failed) where the integrals cannot be found.
     pub fn converged(&self) -> Result<bool> {
-        Ok(self.measured("converged")?.converged)
+        Ok(self
+            .product_part_for("converged")?
+            .measured("converged")?
+            .converged)
     }
 
     /// The box round the part's faces, wires and lone points. Each side of each face's box is moved
@@ -758,6 +867,11 @@ impl Part {
     /// - [`InvalidArgument`](ErrorKind::InvalidArgument) where the part is empty.
     /// - [`Failed`](ErrorKind::Failed) where a face's or wire's box cannot be found.
     pub fn bounding_box(&self) -> Result<BoundingBox> {
+        self.product_part_for("bounding_box")?.whole_bounds()
+    }
+
+    /// The box round all the part's owners, whether or not they are in its product.
+    pub(crate) fn whole_bounds(&self) -> Result<BoundingBox> {
         self.check_measurement_context("bounding_box")?;
         let bounds = match self.reads.bounds.get() {
             Some(bounds) => bounds,
@@ -858,8 +972,9 @@ impl Part {
         self.part.wireframes().count()
     }
 
-    /// Each solid as a new part of its own, with the voids inside it, keeping this part's ids and
-    /// name. This part does not change.
+    /// Each solid as a new part of its own, with the voids inside it, keeping this part's ids,
+    /// name and the marks of its faces. Each has the automatic product and no sketches or chains.
+    /// This part does not change.
     ///
     /// # Errors
     ///
@@ -869,12 +984,33 @@ impl Part {
             golf_ops::solids(&self.part).map_err(|e| ModelError::kernel("solids", e, &[]))?;
         solids
             .iter()
-            .map(|shells| {
-                let mut solid = self.fork()?;
-                solid.edit_session("solids", &[], |op| golf_ops::retain_shells(op, shells))?;
-                Ok(solid)
-            })
+            .map(|shells| self.extracted(shells, "solids"))
             .collect()
+    }
+
+    /// A fork of the part with only `shells`, the marks of their faces, the automatic product and
+    /// no sketches or chains.
+    pub(crate) fn extracted(&self, shells: &[ShellKey], operation: &'static str) -> Result<Part> {
+        let mut kept = self.fork()?;
+        kept.edit_session(operation, &[], |op| {
+            golf_ops::retain_shells(op, shells)?;
+            let part = op.part()?;
+            let profiles = part.profiles().map(|(key, _)| key).collect::<Vec<_>>();
+            let automatic = matches!(part.product(), Product::Automatic);
+            if profiles.is_empty() && automatic {
+                return Ok(());
+            }
+            let mut batch = op.batch()?;
+            profiles
+                .into_iter()
+                .try_for_each(|key| batch.remove_profile(key))?;
+            if !automatic {
+                batch.set_product(Product::Automatic)?;
+            }
+            batch.materialize()?;
+            Ok(())
+        })?;
+        Ok(kept)
     }
 
     /// How many faces the part has.
@@ -915,10 +1051,9 @@ impl Part {
 
     /// The part's bodies, in key order.
     pub fn bodies(&self) -> Vec<ModellingBody> {
-        let mut keys: Vec<_> = self.part.bodies().map(|(key, _)| key).collect();
-        keys.sort_unstable();
-        keys.into_iter()
-            .map(|key| ModellingBody::new(self.part.key(), key))
+        self.part
+            .tracked()
+            .map(|(key, id)| ModellingBody::restored(self.part.key(), key, id))
             .collect()
     }
 
@@ -931,17 +1066,15 @@ impl Part {
         let key = id
             .key(EntityKind::Body)
             .ok_or_else(|| Self::not_found(id))?;
-        self.part
-            .body(key)
-            .map(|_| ModellingBody::new(self.part.key(), key))
-            .map_err(|_| Self::not_found(id))
+        self.part.body(key).map_err(|_| Self::not_found(id))?;
+        ModellingBody::new(&self.part, key)
     }
 
     /// The part's sheets, in key order.
     pub fn sheets(&self) -> Vec<ModellingSheet> {
         self.part
-            .sheets()
-            .map(|(key, _)| ModellingSheet::new(self.part.key(), key))
+            .tracked()
+            .map(|(key, id)| ModellingSheet::restored(self.part.key(), key, id))
             .collect()
     }
 
@@ -954,17 +1087,15 @@ impl Part {
         let key = id
             .key(EntityKind::Sheet)
             .ok_or_else(|| Self::not_found(id))?;
-        self.part
-            .sheet(key)
-            .map(|_| ModellingSheet::new(self.part.key(), key))
-            .map_err(|_| Self::not_found(id))
+        self.part.sheet(key).map_err(|_| Self::not_found(id))?;
+        ModellingSheet::new(&self.part, key)
     }
 
     /// The part's wireframes, in key order.
     pub fn wireframes(&self) -> Vec<ModellingWireframe> {
         self.part
-            .wireframes()
-            .map(|(key, _)| ModellingWireframe::new(self.part.key(), key))
+            .tracked()
+            .map(|(key, id)| ModellingWireframe::restored(self.part.key(), key, id))
             .collect()
     }
 
@@ -977,33 +1108,31 @@ impl Part {
         let key = id
             .key(EntityKind::Wireframe)
             .ok_or_else(|| Self::not_found(id))?;
-        self.part
-            .wireframe(key)
-            .map(|_| ModellingWireframe::new(self.part.key(), key))
-            .map_err(|_| Self::not_found(id))
+        self.part.wireframe(key).map_err(|_| Self::not_found(id))?;
+        ModellingWireframe::new(&self.part, key)
     }
 
     /// The part's faces, in key order.
     pub fn faces(&self) -> ShapeList<ModellingFace> {
         self.part
-            .faces()
-            .map(|(key, _)| ModellingFace::new(self.part.key(), key))
+            .tracked()
+            .map(|(key, id)| ModellingFace::restored(self.part.key(), key, id))
             .collect()
     }
 
     /// The part's edges, in key order.
     pub fn edges(&self) -> ShapeList<ModellingEdge> {
         self.part
-            .edges()
-            .map(|(key, _)| ModellingEdge::new(self.part.key(), key))
+            .tracked()
+            .map(|(key, id)| ModellingEdge::restored(self.part.key(), key, id))
             .collect()
     }
 
     /// The part's vertices, in key order.
     pub fn vertices(&self) -> ShapeList<ModellingVertex> {
         self.part
-            .vertices()
-            .map(|(key, _)| ModellingVertex::new(self.part.key(), key))
+            .tracked()
+            .map(|(key, id)| ModellingVertex::restored(self.part.key(), key, id))
             .collect()
     }
 
@@ -1027,8 +1156,8 @@ impl Part {
             .ok_or_else(|| Self::not_found(id))?;
         self.part
             .face_record(key)
-            .map(|_| ModellingFace::new(self.part.key(), key))
-            .map_err(|_| Self::not_found(id))
+            .map_err(|_| Self::not_found(id))?;
+        ModellingFace::new(&self.part, key)
     }
 
     /// The edge with the id `id`.
@@ -1042,8 +1171,8 @@ impl Part {
             .ok_or_else(|| Self::not_found(id))?;
         self.part
             .edge_record(key)
-            .map(|_| ModellingEdge::new(self.part.key(), key))
-            .map_err(|_| Self::not_found(id))
+            .map_err(|_| Self::not_found(id))?;
+        ModellingEdge::new(&self.part, key)
     }
 
     /// The vertex with the id `id`.
@@ -1055,10 +1184,8 @@ impl Part {
         let key = id
             .key(EntityKind::Vertex)
             .ok_or_else(|| Self::not_found(id))?;
-        self.part
-            .vertex(key)
-            .map(|_| ModellingVertex::new(self.part.key(), key))
-            .map_err(|_| Self::not_found(id))
+        self.part.vertex(key).map_err(|_| Self::not_found(id))?;
+        ModellingVertex::new(&self.part, key)
     }
 
     pub(crate) fn operation_record(&self) -> Option<&OperationRecord> {
@@ -1127,14 +1254,14 @@ impl Part {
     /// - [`WrongPart`](ErrorKind::WrongPart) where `face` is of another part.
     /// - [`NotFound`](ErrorKind::NotFound) where this part no longer has `face`.
     pub fn set_face_colour(&mut self, face: &ModellingFace, colour: Option<Colour>) -> Result<()> {
-        face.view(self, "set_face_colour")?;
+        let key = face.key_at(self, "set_face_colour")?;
         self.edit_metadata("set_face_colour", &[face.id()], |batch| {
-            let reference = batch.face(face.key())?;
+            let reference = batch.face(key)?;
             batch.set_face_colour(reference, colour)
         })
     }
 
-    fn edit_metadata(
+    pub(crate) fn edit_metadata(
         &mut self,
         name: &'static str,
         inputs: &[EntityId],
@@ -1160,6 +1287,25 @@ impl Part {
         let part = self
             .part
             .fork()
+            .and_then(|(part, _)| golf_core::part::CommittedPart::new(part))
+            .map_err(|error| ModelError::kernel("fork", error.into(), &[]))?;
+        Ok(Self {
+            part,
+            record: None,
+            reads: self.reads.clone(),
+        })
+    }
+
+    /// [`fork`](Self::fork) as one load of a saved model gives this part: handles saved with the
+    /// part name the same entities in the copy, without `resolve`.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`fork`](Self::fork).
+    pub fn fork_loaded(&self) -> Result<Self> {
+        let part = self
+            .part
+            .fork_loaded()
             .and_then(|(part, _)| golf_core::part::CommittedPart::new(part))
             .map_err(|error| ModelError::kernel("fork", error.into(), &[]))?;
         Ok(Self {
@@ -1219,14 +1365,14 @@ impl Part {
         })
     }
 
-    /// Moves the part so that its bounding box is placed against the origin as `align` says along
-    /// x, y and z; `None` leaves that axis as it is.
+    /// Moves the whole part so that the box round all its owners, in its product or not, is placed
+    /// against the origin as `align` says along x, y and z; `None` leaves that axis as it is.
     ///
     /// # Errors
     ///
     /// The errors of [`bounding_box`](Self::bounding_box) and [`move_by`](Self::move_by).
     pub fn align(&mut self, align: [Option<Align>; 3]) -> Result<()> {
-        let b = self.bounding_box()?;
+        let b = self.whole_bounds()?;
         let [x, y, z] = align_offset(b.min.to_array(), b.max.to_array(), align);
         self.move_by(&Location::translation(x, y, z)?)
     }
@@ -1357,11 +1503,10 @@ impl Part {
             sheets = golf_ops::apply_cookie_cut(edit, tool.part(), op)?;
             Ok(())
         })?;
-        let at = self.part.key();
-        Ok(sheets
+        sheets
             .into_iter()
-            .map(|key| ModellingSheet::new(at, key))
-            .collect())
+            .map(|key| ModellingSheet::new(&self.part, key))
+            .collect()
     }
 
     /// A new part of this part less `other`, what they share, and `other` less this part, each a
@@ -1465,19 +1610,24 @@ impl Part {
         (faces, edges, vertices): (&[ModellingFace], &[ModellingEdge], &[ModellingVertex]),
         motion: golf_ops::Motion,
     ) -> Result<Pieces> {
-        self.check_selection(operation, faces)?;
-        self.check_selection(operation, edges)?;
-        self.check_selection(operation, vertices)?;
-        let ids = faces
-            .iter()
-            .map(ModellingFace::id)
-            .chain(edges.iter().map(ModellingEdge::id))
-            .chain(vertices.iter().map(ModellingVertex::id))
-            .collect::<Vec<_>>();
+        let (faces, face_ids) = self.face_keys(operation, faces)?;
+        let (edges, edge_ids) = expanded(
+            operation,
+            edges
+                .iter()
+                .map(|edge| (edge.id(), edge.keys_at(self, operation))),
+        )?;
+        let (vertices, vertex_ids) = expanded(
+            operation,
+            vertices
+                .iter()
+                .map(|vertex| (vertex.id(), vertex.keys_at(self, operation))),
+        )?;
+        let ids = [face_ids, edge_ids, vertex_ids].concat();
         let entities = golf_ops::Entities {
-            faces: faces.iter().map(ModellingFace::key).collect(),
-            edges: edges.iter().map(ModellingEdge::key).collect(),
-            vertices: vertices.iter().map(ModellingVertex::key).collect(),
+            faces,
+            edges,
+            vertices,
         };
         let built = golf_ops::sweep_entities(self.part(), &entities, motion)
             .map_err(|error| ModelError::kernel(operation, error, &ids))?;
@@ -1486,30 +1636,34 @@ impl Part {
 
     fn pieces_of(built: golf_ops::Pieces) -> Result<Pieces> {
         let part = Self::of(built.part, Some(built.record))?;
-        let at = part.part.key();
+        let at = &part.part;
         Ok(Pieces {
             pieces: built
                 .pieces
                 .iter()
-                .map(|piece| Piece {
-                    body: ModellingBody::new(at, piece.body),
-                    in_target: piece.in_target,
-                    in_tool: piece.in_tool,
+                .map(|piece| {
+                    Ok(Piece {
+                        body: ModellingBody::new(at, piece.body)?,
+                        in_target: piece.in_target,
+                        in_tool: piece.in_tool,
+                    })
                 })
-                .collect(),
+                .collect::<Result<_>>()?,
             shared: built
                 .shared
                 .iter()
-                .map(|pair| SharedFaces {
-                    a: ModellingFace::new(at, pair.a),
-                    b: ModellingFace::new(at, pair.b),
+                .map(|pair| {
+                    Ok(SharedFaces {
+                        a: ModellingFace::new(at, pair.a)?,
+                        b: ModellingFace::new(at, pair.b)?,
+                    })
                 })
-                .collect(),
+                .collect::<Result<_>>()?,
             sheets: built
                 .sheets
                 .iter()
                 .map(|&key| ModellingSheet::new(at, key))
-                .collect(),
+                .collect::<Result<_>>()?,
             part,
         })
     }
@@ -1702,7 +1856,7 @@ impl Part {
         fn keyed<T: crate::Shape, K>(
             parts: &[&Part],
             shapes: &[T],
-            key: impl Fn(&T) -> K,
+            key: impl Fn(&T, &Part) -> Result<K>,
         ) -> Result<Vec<(golf_core::part::PartKey, K)>> {
             shapes
                 .iter()
@@ -1718,13 +1872,17 @@ impl Part {
                             )
                             .with_entities([shape.id()])
                         })?;
-                    Ok((part.part().key(), key(shape)))
+                    Ok((part.part().key(), key(shape, part)?))
                 })
                 .collect()
         }
         let limits = golf_ops::SewLimits {
-            vertices: Some(keyed(parts, vertices, ModellingVertex::key)?),
-            edges: Some(keyed(parts, edges, ModellingEdge::key)?),
+            vertices: Some(keyed(parts, vertices, |vertex, part| {
+                vertex.key_at(part, OPERATION)
+            })?),
+            edges: Some(keyed(parts, edges, |edge, part| {
+                edge.key_at(part, OPERATION)
+            })?),
         };
         Self::made(
             OPERATION,
@@ -1776,34 +1934,20 @@ impl Part {
         first.edit_fork(|branch| branch.intersect(second))
     }
 
-    pub(crate) fn check_selection<T: crate::Shape>(
-        &self,
-        operation: &'static str,
-        shapes: &[T],
-    ) -> Result<()> {
-        let mut errors = shapes
-            .iter()
-            .filter_map(|shape| shape.check(self, operation).err());
-        if let Some(mut first) = errors.next() {
-            for error in errors.filter(|e| e.kind == first.kind) {
-                first.entities.extend(error.entities);
-            }
-            return Err(first);
-        }
-        Ok(())
-    }
-
     fn edge_keys(
         &self,
         operation: &'static str,
         edges: &[ModellingEdge],
     ) -> Result<(Vec<EdgeKey>, Vec<EntityId>)> {
-        let ids = edges.iter().map(ModellingEdge::id).collect::<Vec<_>>();
         if edges.is_empty() {
             return Err(ModelError::invalid(operation, "no edges given"));
         }
-        self.check_selection(operation, edges)?;
-        Ok((edges.iter().map(|e| e.key()).collect(), ids))
+        expanded(
+            operation,
+            edges
+                .iter()
+                .map(|edge| (edge.id(), edge.keys_at(self, operation))),
+        )
     }
 
     pub(crate) fn face_keys(
@@ -1811,9 +1955,12 @@ impl Part {
         operation: &'static str,
         faces: &[ModellingFace],
     ) -> Result<(Vec<FaceKey>, Vec<EntityId>)> {
-        let ids = faces.iter().map(ModellingFace::id).collect::<Vec<_>>();
-        self.check_selection(operation, faces)?;
-        Ok((faces.iter().map(|f| f.key()).collect(), ids))
+        expanded(
+            operation,
+            faces
+                .iter()
+                .map(|face| (face.id(), face.keys_at(self, operation))),
+        )
     }
 
     /// Replaces this part with one whose `edges` are rounded to `radius` millimetres.
@@ -2079,15 +2226,17 @@ impl Part {
                 .collect::<Result<Vec<_>, _>>()?;
             golf_ops::apply_split_faces(op, &cuts, golf_core::part::BASE_TOLERANCE).map(|_| ())
         })?;
-        Ok(self.marks_since(&before))
+        self.marks_since(&before)
     }
 
     /// The marks of the part made since `before`, as [`new_marks`](golf_ops::new_marks) finds them.
-    pub(crate) fn marks_since(&self, before: &golf_core::part::Part) -> Vec<crate::ModellingMark> {
-        let at = self.part.key();
+    pub(crate) fn marks_since(
+        &self,
+        before: &golf_core::part::Part,
+    ) -> Result<Vec<crate::ModellingMark>> {
         golf_ops::new_marks(before, &self.part)
             .into_iter()
-            .map(|(face, i)| crate::ModellingMark::new(ModellingFace::new(at, face), i))
+            .map(|(_, mark)| crate::ModellingMark::new(&self.part, mark))
             .collect()
     }
 
@@ -2109,13 +2258,13 @@ impl Part {
             splits = golf_ops::apply_imprint(op, other.part())?;
             Ok(())
         })?;
-        let at = self.part.key();
+        let at = &self.part;
         Ok(Imprinted {
             edges: splits
                 .edges
                 .iter()
                 .map(|&e| ModellingEdge::new(at, e))
-                .collect(),
+                .collect::<Result<_>>()?,
             faces: splits
                 .faces
                 .iter()
@@ -2123,8 +2272,8 @@ impl Part {
                 .collect::<BTreeSet<_>>()
                 .into_iter()
                 .map(|&f| ModellingFace::new(at, f))
-                .collect(),
-            marks: self.marks_since(&before),
+                .collect::<Result<_>>()?,
+            marks: self.marks_since(&before)?,
         })
     }
 
@@ -2159,7 +2308,7 @@ impl Part {
         sketch: &crate::Sketch,
     ) -> Result<golf_ops::Projection> {
         let bounds = self
-            .bounding_box()
+            .whole_bounds()
             .map_err(|_| ModelError::invalid(operation, "the part has no faces to project onto"))?;
         let plane = sketch.plane();
         let normal = plane.z_dir();
@@ -2308,8 +2457,9 @@ impl Part {
 
     /// Reflects this part in `plane`, keeping its faces facing out.
     ///
-    /// Each record gets a new key, so a handle from before gives [`NotFound`](ErrorKind::NotFound).
-    /// The part has no operation record afterwards.
+    /// Each record gets a new key, so its [`EntityId`] changes, but each entity continues: a handle
+    /// from before names the mirrored entity, and [`resolve`](ModellingFace::resolve) gives its
+    /// new handle. The part has no operation record afterwards.
     ///
     /// # Errors
     ///
@@ -2353,7 +2503,7 @@ impl Part {
     /// [`Failed`](ErrorKind::Failed) only where no mesh can be made at all.
     pub fn mesh(&self, chord: f64, angle: f64) -> Result<Mesh> {
         let tolerance = golf_core::mesh::Tolerance::new(chord, angle.to_radians());
-        let owners = self.part().owners().map(|owner| {
+        let owners = self.product_owners("mesh")?.into_iter().map(|owner| {
             golf_core::mesh::mesh(
                 self.part(),
                 owner,
@@ -2480,6 +2630,40 @@ pub(crate) fn projected_cuts(
     Ok(cuts)
 }
 
+/// The current keys that handles with the ids given resolve to, each once in the order first
+/// found, with the ids. Refuses the whole selection where any handle fails to resolve or resolves to
+/// no entity, naming every such handle.
+pub(crate) fn expanded<K: Copy + Ord>(
+    operation: &'static str,
+    handles: impl Iterator<Item = (EntityId, Result<Vec<K>>)>,
+) -> Result<(Vec<K>, Vec<EntityId>)> {
+    let mut keys = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut ids = Vec::new();
+    let mut failure: Option<ModelError> = None;
+    for (id, resolved) in handles {
+        ids.push(id);
+        let resolved = resolved.and_then(|found| {
+            if found.is_empty() {
+                crate::topology::single(&found, id, operation)?;
+            }
+            Ok(found)
+        });
+        match (resolved, &mut failure) {
+            (Ok(found), _) => keys.extend(found.into_iter().filter(|key| seen.insert(*key))),
+            (Err(error), Some(first)) if first.kind == error.kind => {
+                first.entities.extend(error.entities);
+            }
+            (Err(_), Some(_)) => {}
+            (Err(error), None) => failure = Some(error),
+        }
+    }
+    match failure {
+        Some(error) => Err(error),
+        None => Ok((keys, ids)),
+    }
+}
+
 #[cfg(test)]
 mod measurement_tests {
     use super::*;
@@ -2488,7 +2672,7 @@ mod measurement_tests {
     fn moving_a_part_transfers_its_domain_and_keeps_the_source_geometry_readable() {
         let part = Part::cuboid(2., 4., 6., None).expect("box");
         let source = part.faces()[0];
-        let key = source.key();
+        let key = source.selected_key();
         let domain = part.part.face(key).expect("face").domain().expect("domain");
         let bounds = part.bounding_box().expect("source bounds");
         let mut moved = part;
@@ -2561,7 +2745,7 @@ mod measurement_tests {
         let face = part.edges()[0].faces(&part).expect("incident faces")[0];
         let measured = |part: &Part| {
             part.part()
-                .face(face.key())
+                .face(face.selected_key())
                 .expect("face")
                 .held_measure_local()
                 .expect("valid context")
@@ -2741,14 +2925,14 @@ mod measurement_tests {
     }
 
     #[test]
-    fn a_part_pickle_of_version_one_is_refused() -> Result<()> {
-        const VERSION_ONE: &[u8] = b"GOLFPART\x01";
+    fn a_part_pickle_of_version_two_is_refused() -> Result<()> {
+        const VERSION_TWO: &[u8] = b"GOLFPART\x02";
         let bytes = Part::cuboid(2., 3., 4., None)?.pickle_bytes()?;
         let body = bytes
             .strip_prefix(PART_PICKLE_HEADER)
             .expect("a pickle starts with its header");
-        let old = [VERSION_ONE, body].concat();
-        let error = Part::from_pickle_bytes(&old).expect_err("a version 1 part pickle");
+        let old = [VERSION_TWO, body].concat();
+        let error = Part::from_pickle_bytes(&old).expect_err("a version 2 part pickle");
         assert_eq!(error.kind, crate::ErrorKind::Io);
         assert_eq!(error.message, "unsupported pickle format");
         Ok(())

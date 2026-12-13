@@ -4851,7 +4851,7 @@ fn a_face_s_marks_are_written_as_a_curve_set_and_the_solid_reads_back_the_same()
         golf_spaces::Rigid::new(placement).expect("a finite placement"),
     );
     golf_ops::add_mark(&mut part, top, &curve, (0., span), 1e-6).expect("the line marks the top");
-    assert_eq!(part.face_marks(top).len(), 1);
+    assert_eq!(part.face_mark_keys(top).len(), 1);
 
     let text = write(&one_part(part), &WriteOptions::default()).expect("the part writes");
     assert_eq!(text.matches("GEOMETRIC_CURVE_SET(").count(), 1);

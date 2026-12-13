@@ -258,6 +258,9 @@ impl Worker {
             .stdout(Stdio::piped())
             .stderr(log);
         command.env("GOLF_LIVE_RENDERER", settings.renderer.value.name());
+        let build = crate::part_builds::reserve(root)
+            .map_err(|e| io("reserving the worker's part build", e))?;
+        command.env(crate::part_builds::ENV, build);
         let mut child = command.spawn().map_err(|e| {
             ErrorReply::new(
                 ErrorKind::Crashed,
@@ -627,6 +630,40 @@ mod tests {
         assert_eq!(
             did_not_start(other).message,
             "the worker stopped without replying"
+        );
+    }
+
+    #[test]
+    fn a_worker_whose_part_build_cannot_be_reserved_does_not_start() {
+        let root = tempfile::tempdir().expect("a project folder");
+        let folder = tempfile::tempdir().expect("a folder for the worker's files");
+        fs::write(root.path().join(".golf"), b"a file where the folder goes").expect("a file");
+        let settings = crate::settings::Settings::resolve(
+            &crate::settings::Given::new(),
+            &|_| None,
+            &BTreeMap::new(),
+        )
+        .expect("defaults");
+        // A worker command that would fail to start, to tell a launch from no launch.
+        let given = BTreeMap::from([(
+            "GOLF_LIVE_WORKER".to_owned(),
+            folder.path().join("no-such-worker").display().to_string(),
+        )]);
+        let error = Worker::start(
+            &settings,
+            Environment::Given(&given),
+            root.path(),
+            folder.path(),
+        )
+        .err()
+        .expect("the reservation fails");
+        assert_eq!(error.kind, ErrorKind::Io);
+        assert!(
+            error
+                .message
+                .starts_with("reserving the worker's part build: "),
+            "{}",
+            error.message
         );
     }
 

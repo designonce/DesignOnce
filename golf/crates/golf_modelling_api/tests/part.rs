@@ -236,6 +236,31 @@ fn independent_union_attributes_each_disjoint_body_to_its_input() -> golf_modell
 }
 
 #[test]
+fn a_fuse_with_a_moved_fork_of_the_same_part_attributes_each_body_to_its_operand()
+-> golf_modelling_api::Result<()> {
+    // The fork shares the part's ids, so the part versions tell the operands apart.
+    let mut part = Part::cuboid(2., 2., 2., None)?;
+    let [body]: [_; 1] = part.bodies().try_into().expect("one cube");
+    let mut copy = part.fork()?;
+    copy.move_by(&Location::translation(1., 0., 0.)?)?;
+    let [tool]: [_; 1] = copy.bodies().try_into().expect("one cube");
+    let before = part.part().key();
+    part.fuse(&copy)?;
+    let [merged]: [_; 1] = part.bodies().try_into().expect("one merged body");
+    assert_eq!(
+        part.record().expect("the fuse").body_operands,
+        [(before, body.id()), (copy.part().key(), tool.id())].map(|(operand, from)| {
+            vec![RecordSource {
+                entity: merged.id(),
+                part: operand,
+                from,
+            }]
+        })
+    );
+    Ok(())
+}
+
+#[test]
 fn moving_one_body_reports_its_source_and_preserves_sibling_handles()
 -> Result<(), Box<dyn std::error::Error>> {
     let a = Part::cuboid(2., 3., 4., None)?;
@@ -262,13 +287,8 @@ fn moving_one_body_reports_its_source_and_preserves_sibling_handles()
     );
     assert_eq!(first.colour(&before)?, revised.colour(&part)?);
     assert_eq!(sibling.colour(&before)?, sibling.colour(&part)?);
-    assert_eq!(
-        first
-            .move_by(&mut part, &shift)
-            .expect_err("old revision")
-            .kind,
-        ErrorKind::NotFound
-    );
+    assert_eq!(first, revised);
+    assert_eq!(first.resolve(&part)?, [revised]);
     assert_eq!(
         revised
             .move_by(&mut part.fork()?, &shift)
@@ -688,6 +708,35 @@ fn colours_are_kept_on_the_part_and_its_faces() {
 }
 
 #[test]
+fn a_face_handle_reads_its_colour_after_an_edit_gives_the_face_a_new_key() {
+    const RED: Colour = Colour {
+        red: 1.,
+        green: 0.,
+        blue: 0.,
+        alpha: None,
+    };
+    let mut part = Part::cuboid(1., 2., 3., None).expect("a box");
+    let top = part
+        .faces()
+        .highest(&part, &Axis::Z)
+        .expect("faces to group")
+        .into_vec()
+        .remove(0);
+    part.set_face_colour(&top, Some(RED))
+        .expect("a face of the part");
+    part.mirror_by(&golf_modelling_api::Plane::XY)
+        .expect("the box mirrors");
+    let [now]: [_; 1] = top
+        .resolve(&part)
+        .expect("the top continues")
+        .try_into()
+        .expect("one face");
+    assert_ne!(now.id(), top.id());
+    assert_eq!(now.colour(&part), Ok(Some(RED)));
+    assert_eq!(top.colour(&part), Ok(Some(RED)));
+}
+
+#[test]
 fn a_mesh_follows_the_faces_within_the_chord() {
     const CHORD: f64 = 0.05;
     let part = plate_with_hole();
@@ -757,12 +806,17 @@ fn selections_follow_unchanged_records_through_colouring() {
         .edges()
         .highest(&part, &Axis::Z)
         .expect("the original top remains readable");
-    let error = rounded
-        .chamfer(&top, 0.5)
-        .expect_err("old selections cannot name the changed context");
+    let resolved = |edges: &[golf_modelling_api::ModellingEdge]| {
+        edges
+            .iter()
+            .map(|edge| edge.resolve(&rounded).expect("an edge of the part").len())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(resolved(&top), [1; 4], "the fillets trim the top edges");
     assert_eq!(
-        (error.kind, error.entities),
-        (ErrorKind::NotFound, top.ids())
+        resolved(&vertical),
+        [0; 4],
+        "the fillets round the edges away"
     );
     let mut moved = move_base;
     moved
@@ -929,9 +983,10 @@ fn a_mirrored_part_changes_part_identity_versions_keys_and_lies_reflected() {
             .zip(mirrored.vertices().ids())
             .all(|(before, after)| before.version != after.version)
     );
-    assert_ne!(part.faces()[0], mirrored.faces()[0]);
-    assert_ne!(part.edges()[0], mirrored.edges()[0]);
-    assert_ne!(part.vertices()[0], mirrored.vertices()[0]);
+    assert_eq!(part.faces()[0], mirrored.faces()[0]);
+    assert_eq!(part.edges()[0], mirrored.edges()[0]);
+    assert_eq!(part.vertices()[0], mirrored.vertices()[0]);
+    assert_ne!(part.faces()[0].id(), mirrored.faces()[0].id());
     assert_eq!(mirrored.name(), Some("plate"));
     let (a, b) = (
         part.volume().expect("a volume"),
@@ -1102,8 +1157,8 @@ fn placed_comparisons_leave_the_inputs_editable() {
         500.
     ));
     assert_eq!([a.part().key(), b.part().key()], keys);
-    assert_ne!(difference.part().key().index(), a.part().key().index());
-    assert_ne!(intersection.part().key().index(), a.part().key().index());
+    assert_ne!(difference.part().key().stream(), a.part().key().stream());
+    assert_ne!(intersection.part().key().stream(), a.part().key().stream());
     owner
         .move_by(&shift)
         .expect("the first input remains editable");
@@ -1273,8 +1328,10 @@ fn a_sheet_beside_a_solid_is_written_and_read_back_as_a_sheet() {
     let mut both = golf_ops::cuboid(1., 1., 1.).expect("box").0;
     both.edit(|op| golf_ops::apply_gather(op, &[&sheet]))
         .expect("the sheet is gathered");
-    let part = Part::from_part(both).expect("a part of a box and a sheet");
+    let mut part = Part::from_part(both).expect("a part of a box and a sheet");
     assert_eq!((part.num_solids(), part.num_sheets()), (1, 1));
+    part.set_product(&part.bodies(), &part.sheets(), &[])
+        .expect("the box and the sheet make up the part");
     let group = Group {
         name: String::new(),
         members: vec![Member::Part(std::sync::Arc::new(part.snapshot()))],
@@ -1469,7 +1526,12 @@ fn part_bounds_include_free_points_and_trimmed_curves() -> Result<(), Box<dyn st
         batch.materialize()?;
         Ok(())
     })?;
-    let bounds = Part::from_part(part)?.bounding_box()?;
+    let mut part = Part::from_part(part)?;
+    // The point is outside the product, the cube, until it is chosen.
+    let bounds = part.bounding_box()?;
+    assert!(near(bounds.min.x, -1.) && near(bounds.max.x, 1.));
+    part.set_product(&part.bodies(), &[], &part.wireframes())?;
+    let bounds = part.bounding_box()?;
     assert!(near(bounds.min.x, -1.) && near(bounds.max.x, 12.));
 
     let mut op = Operation::construction()?;
@@ -1616,7 +1678,10 @@ fn a_box_top_extruded_and_an_edge_revolved_add_a_solid_and_a_quarter_disk() {
         .expect("the edge sweeps a quarter disk");
     assert_eq!(pieces.part.num_sheets(), 1);
     let area = pieces.part.area().expect("an area");
-    let expected = 600. + 25. * PI;
+    assert!((area - 600.).abs() <= ROUNDING * 600.);
+    let disk = pieces.part.sheets()[0];
+    let area = disk.area(&pieces.part).expect("the disk's area");
+    let expected = 25. * PI;
     assert!((area - expected).abs() <= ROUNDING * expected);
 }
 

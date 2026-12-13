@@ -14,6 +14,13 @@ fn members(part: &Part, owners: &[Owner]) -> Result<BTreeSet<Entity>, OperationE
             records.extend(members.shells.into_iter().map(Entity::Shell));
             records.extend(members.vertices.into_iter().map(Entity::Vertex));
             records.extend(members.edges.into_iter().map(Entity::Edge));
+            records.extend(
+                members
+                    .faces
+                    .iter()
+                    .flat_map(|&face| part.face_mark_keys(face))
+                    .map(|&mark| Entity::Mark(mark)),
+            );
             records.extend(members.faces.into_iter().map(Entity::Face));
             records.extend(supports.curves.into_iter().map(Entity::Curve));
             records.extend(supports.surfaces.into_iter().map(Entity::Surface));
@@ -147,6 +154,14 @@ impl Operation {
             restore(&mut g.edges, &old.edges, Entity::Edge, &keep, &shared)?;
             restore(&mut g.faces, &old.faces, Entity::Face, &keep, &shared)?;
             restore(&mut g.shells, &old.shells, Entity::Shell, &keep, &shared)?;
+            restore(&mut g.marks, &old.marks, Entity::Mark, &keep, &shared)?;
+            restore(
+                &mut g.profiles,
+                &old.profiles,
+                Entity::Profile,
+                &keep,
+                &shared,
+            )?;
             restore(
                 Arc::make_mut(&mut part.owners.bodies),
                 &original.owners.bodies,
@@ -226,6 +241,8 @@ impl Part {
         restrict(&mut g.edges, Entity::Edge, keep);
         restrict(&mut g.faces, Entity::Face, keep);
         restrict(&mut g.shells, Entity::Shell, keep);
+        restrict(&mut g.marks, Entity::Mark, keep);
+        restrict(&mut g.profiles, Entity::Profile, keep);
         restrict(Arc::make_mut(&mut self.owners.bodies), Entity::Body, keep);
         restrict(Arc::make_mut(&mut self.owners.sheets), Entity::Sheet, keep);
         restrict(
@@ -259,7 +276,9 @@ impl Part {
             return Ok((fork, map));
         }
         fork.restrict_to(&keep)?;
-        fork.origin = None;
+        let mut tracking = self.tracking.fork(self, false, false);
+        tracking.restrict(&keep);
+        fork.tracking = Arc::new(tracking);
         if let Some(step) = fork.owner_history.as_mut().and_then(Arc::get_mut) {
             step.replacements.extend(
                 self.owners()

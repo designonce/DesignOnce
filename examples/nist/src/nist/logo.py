@@ -61,8 +61,8 @@ OUTLINES = [
 ]
 
 
-def sketch(start, steps, height):
-    """One outline at cap height `height`, on XY with u along x and v along y."""
+def sketch(part, start, steps, height):
+    """One outline at cap height `height`, on XY with u along x and v along y, drawn in `part`."""
 
     def scale(p):
         return (p[0] * height, p[1] * height)
@@ -76,10 +76,10 @@ def sketch(start, steps, height):
         else:
             curves.append(SketchCurve.line(a, b))
         a = b
-    return Sketch.from_curves(curves)
+    return Sketch.from_curves(part, curves)
 
 
 def engrave(part, at, height, depth):
     """Cuts the logo `depth` into `part`. `at` is a location on the face: its origin at the N's
     bottom left corner, its x along the text, its y up the letters and its z out of the material."""
-    part.cut_all([tool(sketch(start, steps, height), depth, at) for start, steps in OUTLINES])
+    part.cut_all([tool(lambda p: sketch(p, start, steps, height), depth, at) for start, steps in OUTLINES])

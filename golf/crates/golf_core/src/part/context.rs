@@ -3,16 +3,11 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 
 use std::sync::Arc;
 use std::sync::atomic::AtomicU8;
-use std::sync::atomic::AtomicU32;
+use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
 use crate::geometry::ContextError;
 use crate::geometry::PartKey;
-
-/// Successive occupied slot-map generations are odd.
-const VERSION_STEP: u32 = 2;
-
-static NEXT_STREAM: AtomicU32 = AtomicU32::new(1);
 
 #[derive(Clone, Copy)]
 #[repr(u8)]
@@ -112,15 +107,6 @@ pub(in crate::part) struct PartContext {
     validity: Arc<EditValidity>,
 }
 
-fn allocate_stream(next: &AtomicU32) -> Result<PartKey, ContextError> {
-    let slot = next
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |slot| {
-            slot.checked_add(1)
-        })
-        .map_err(|_| ContextError::Exhausted)?;
-    PartKey::from_parts(slot, 1).ok_or(ContextError::Exhausted)
-}
-
 impl PartContext {
     pub fn is_committed(&self) -> bool {
         self.validity.status.load(Ordering::Acquire) == Status::Committed as u8
@@ -142,14 +128,14 @@ impl PartContext {
     }
 
     pub fn same_operation(&self, other: &Self) -> bool {
-        self.key.index() == other.key.index() && Arc::ptr_eq(&self.validity, &other.validity)
+        self.key.stream() == other.key.stream() && Arc::ptr_eq(&self.validity, &other.validity)
     }
 }
 
 #[derive(Debug)]
 struct Versions {
     initial: PartContext,
-    last: AtomicU32,
+    last: AtomicU64,
 }
 
 #[derive(Clone, Debug)]
@@ -164,12 +150,12 @@ impl PartStream {
     }
 
     fn fresh(validity: Arc<EditValidity>) -> Result<Self, ContextError> {
-        let key = allocate_stream(&NEXT_STREAM)?;
+        let key = crate::part::revision::allocate_stream()?;
         let context = PartContext { key, validity };
         Ok(Self {
             versions: Arc::new(Versions {
                 initial: context.clone(),
-                last: AtomicU32::new(key.version()),
+                last: AtomicU64::new(key.version()),
             }),
             context,
         })
@@ -209,14 +195,13 @@ impl PartStream {
             .versions
             .last
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |last| {
-                last.checked_add(VERSION_STEP)
+                last.checked_add(1)
             })
             .map_err(|_| {
                 self.context.validity.abort();
                 ContextError::Exhausted
             })?;
-        self.context.key = PartKey::from_parts(self.context.key.index(), last + VERSION_STEP)
-            .ok_or(ContextError::Exhausted)?;
+        self.context.key = PartKey::new(self.context.key.stream(), last + 1);
         Ok(self.context.clone())
     }
 }
@@ -226,18 +211,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn stream_and_version_exhaustion_never_wrap() -> Result<(), ContextError> {
-        let next = AtomicU32::new(u32::MAX - 1);
-        assert_eq!(allocate_stream(&next)?.index(), u32::MAX - 1);
-        assert_eq!(allocate_stream(&next), Err(ContextError::Exhausted));
-
+    fn version_exhaustion_never_wraps() -> Result<(), ContextError> {
         let stream = PartStream::new()?;
-        stream
-            .versions
-            .last
-            .store(u32::MAX - VERSION_STEP, Ordering::Relaxed);
+        stream.versions.last.store(u64::MAX - 1, Ordering::Relaxed);
         let (mut candidate, edit) = stream.begin_edit()?;
-        assert_eq!(candidate.advance()?.key().version(), u32::MAX);
+        assert_eq!(candidate.advance()?.key().version(), u64::MAX);
         assert_eq!(candidate.advance().err(), Some(ContextError::Exhausted));
         assert_eq!(edit.commit(), Err(ContextError::Failed));
         let (mut retry, _edit) = stream.begin_edit()?;

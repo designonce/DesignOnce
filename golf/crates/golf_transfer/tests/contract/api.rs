@@ -621,6 +621,7 @@ fn step_preserves_shared_modules_and_multibody_products() -> Result {
         name: Some(name.into()),
         location: Transform::from_kernel(at.pose()),
         colour: None,
+        bodies: None,
     };
     let model = api::AssemblyModel {
         parts: vec![Arc::new(pair)],
@@ -647,6 +648,7 @@ fn step_preserves_shared_modules_and_multibody_products() -> Result {
                 location: Transform::default(),
                 name: None,
                 colour: None,
+                bodies: None,
             }],
         },
     };
@@ -708,6 +710,7 @@ fn authored_replay_distinguishes_an_unedited_fork() -> Result {
                     location: Default::default(),
                     name: None,
                     colour: None,
+                    bodies: None,
                 })
                 .collect(),
         },
@@ -755,6 +758,7 @@ fn authored_changes_move_shared_parts_and_reject_stale_empty_definitions() -> Re
         name: None,
         colour: None,
         location: Transform::from_kernel(location.pose()),
+        bodies: None,
     };
     let mut graph = api::AssemblyModel {
         parts: vec![Arc::new(api::Part::cuboid(2., 3., 4., None)?)],
@@ -814,5 +818,61 @@ fn authored_changes_move_shared_parts_and_reject_stale_empty_definitions() -> Re
         .authoring = None;
     assert!(receiver.apply(&malformed).is_err());
     assert_eq!(receiver, before);
+    Ok(())
+}
+
+#[test]
+fn a_product_or_use_that_names_an_owner_its_part_lacks_twice_or_out_of_order_is_refused() -> Result
+{
+    use golf_transfer::Id;
+    use golf_transfer::OwnerId;
+
+    let mut pair = api::Part::cuboid(2., 2., 2., None)?;
+    pair.fuse(&api::Part::cuboid(
+        1.,
+        1.,
+        1.,
+        Some(&api::Location::translation(5., 0., 0.)?),
+    )?)?;
+    let group = api::Group {
+        name: "root".into(),
+        members: vec![api::Member::Part(Arc::new(pair))],
+    };
+    let File::Model { model } = File::from_bytes(&api::export_transfer(&group, 0.1, 15.)?)? else {
+        panic!("expected a complete scripted group");
+    };
+    let [first, second] = model.parts[0]
+        .ownership
+        .bodies
+        .iter()
+        .map(|body| OwnerId::Body(body.id))
+        .collect::<Vec<_>>()[..]
+    else {
+        panic!("the part has two bodies");
+    };
+    let missing = OwnerId::Body(Id {
+        index: 99,
+        version: 1,
+    });
+    let chosen = |product: Option<Vec<OwnerId>>, owners: Option<Vec<OwnerId>>| {
+        let mut changed = model.clone();
+        changed.parts[0].ownership.product = product;
+        changed.script_uses.as_mut().expect("the group's use")[0].owners = owners;
+        File::Model { model: changed }.to_bytes().map(|_| ())
+    };
+    for list in [vec![], vec![second], vec![first, second]] {
+        chosen(Some(list.clone()), None)?;
+        chosen(None, Some(list))?;
+    }
+    for list in [vec![missing], vec![first, first], vec![second, first]] {
+        for refused in [chosen(Some(list.clone()), None), chosen(None, Some(list))] {
+            assert!(matches!(
+                refused,
+                Err(golf_transfer::Error::Records(
+                    golf_transfer::RecordError::ChosenOwner
+                ))
+            ));
+        }
+    }
     Ok(())
 }

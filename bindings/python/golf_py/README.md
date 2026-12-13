@@ -45,8 +45,9 @@ the rules for how values are passed; the API's
   values, such as `Axis.Z`, are class attributes.
 - `Record.sources()` gives `RecordSource`s, each with `entity()`, the full source version as
   `part()`, and `from_entity()`. `Part.part_key()` gives the corresponding identity for an input
-  part. Each call of a `Mesh`'s `points()`, `triangles()`, `faces()` or `open_edges()` makes a new
-  list.
+  part: its build, part and version as hex fields joined by dots. `Part.part_stream()` gives the
+  build and part, which edits keep. Each call of a `Mesh`'s `points()`, `triangles()`, `faces()` or
+  `open_edges()` makes a new list.
 - `render(parts, *, views=None, size=(800, 600), sheet=None, highlight=(), faint=(), hidden=(), frame=None, frame_box=None, show_hidden_edges=False, section=None, section_ghost=False, show_features=(), renderer=None, path=None)`
   draws one part, a list, or a named dictionary as a PNG `Image`. `Part.render` does not exist.
   Without views or display options, it draws iso. With `sheet=True` and no views, it draws top,

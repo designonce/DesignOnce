@@ -21,7 +21,7 @@ fn header(version: u16) -> Vec<u8> {
 #[test]
 fn header_and_version_are_written() {
     let bytes = empty().to_bytes().expect("encode");
-    assert_eq!(bytes[..10], header(15));
+    assert_eq!(bytes[..10], header(17));
 }
 
 #[test]
@@ -32,7 +32,7 @@ fn empty_model_round_trips() {
 
 #[test]
 fn older_versions_require_a_rerun() {
-    for version in 2..=14 {
+    for version in 2..=16 {
         let error = File::from_bytes(&header(version))
             .expect_err("old headers are refused before decoding");
         assert!(matches!(error, Error::OlderVersion(v) if v == version));
@@ -48,7 +48,7 @@ fn older_versions_require_a_rerun() {
 
 #[test]
 fn unsupported_versions_are_rejected() {
-    for version in [0, 1, 16, u16::MAX] {
+    for version in [0, 1, 18, u16::MAX] {
         assert!(
             matches!(File::from_bytes(&header(version)), Err(Error::Version(v)) if v == version)
         );
@@ -166,12 +166,10 @@ fn part_of(faces: Vec<golf_transfer::Face>) -> golf_transfer::Part {
         colour: None,
         name: None,
         ownership: golf_transfer::Ownership {
-            part: Id {
-                index: 0,
-                version: 1,
-            },
+            part: golf_transfer::PartRevision::file_local(1),
             bodies: Vec::new(),
             sheets_and_wireframes: Vec::new(),
+            product: None,
         },
         marks: Vec::new(),
     }
@@ -231,4 +229,46 @@ fn malformed_packed_mesh_bytes_are_rejected() {
         bytes.push(0xc0);
         assert!(rmp_serde::from_slice::<golf_transfer::FaceMesh>(&bytes).is_err());
     }
+}
+
+#[test]
+fn part_revisions_keep_every_digit_and_refuse_other_spellings() {
+    let revision = golf_core::part::PartKey::new(
+        golf_core::part::PartStreamKey::new(
+            golf_core::part::BuildId {
+                epoch: 0x0123_4567_89ab_cdef_fedc_ba98_7654_3210,
+                attempt: (1 << 53) + 1,
+            },
+            u64::MAX,
+        ),
+        0xfedc_ba98_7654_3211,
+    );
+    let mut part = part_of(Vec::new());
+    part.ownership.part = revision.into();
+    let file = File::Model {
+        model: Box::new(Model {
+            parts: vec![part],
+            ..Default::default()
+        }),
+    };
+    let bytes = file.to_bytes().expect("encode");
+    let fields = [
+        "0123456789abcdeffedcba98765432100020000000000001",
+        "ffffffffffffffff",
+        "fedcba9876543211",
+    ];
+    let at = |text: &str| {
+        bytes
+            .windows(text.len())
+            .position(|window| window == text.as_bytes())
+            .expect("the field is written as hex text")
+    };
+    fields.iter().for_each(|field| {
+        at(field);
+    });
+    assert_eq!(File::from_bytes(&bytes).expect("decode"), file);
+    let upper = at(fields[2]);
+    let mut shouted = bytes.clone();
+    shouted[upper..upper + 16].copy_from_slice(b"FEDCBA9876543211");
+    assert!(matches!(File::from_bytes(&shouted), Err(Error::Decode(_))));
 }

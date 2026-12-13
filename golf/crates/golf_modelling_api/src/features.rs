@@ -401,7 +401,8 @@ impl TryFrom<&golf_features::Skipped> for FeatureSkipped {
             | Entity::Wireframe(_)
             | Entity::Curve(_)
             | Entity::Surface(_)
-            | Entity::Mark(..) => {
+            | Entity::Mark(..)
+            | Entity::Profile(_) => {
                 return Err(ModelError::new(
                     ErrorKind::Failed,
                     "features",

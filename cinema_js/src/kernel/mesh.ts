@@ -21,8 +21,8 @@ export type FaceMesh = {
 
 /**
  * One CAD edge as a polyline, with the ids of its vertices: at its start, then at its end. A mark,
- * a curve on a face that bounds nothing, is a line too: its id is `Mark(<face id>, <index>)`, after
- * golf's `Mark`, `face` is the id of its face, and it has no vertices.
+ * a curve on a face that bounds nothing, is a line too: its id is golf's, such as `Mark(2v1)`,
+ * `face` is the id of its face, and it has no vertices.
  */
 export type EdgeLine = {
   id: string;

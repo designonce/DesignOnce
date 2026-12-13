@@ -124,17 +124,164 @@ def body_handles_follow_their_part():
     bodies = block.bodies()
     assert len(bodies) == 2 and bodies[0].id() != bodies[1].id()
     assert [b.id() for b in bodies] == [b.id() for b in block.bodies()]
+    assert body.resolve(block) == bodies
     try:
         body.colour(block)
-    except golf_py.NotFoundError as error:
+    except golf_py.AmbiguousError as error:
         assert error.entities == [body.id()]
     else:
-        raise AssertionError("a split part accepted a retired body")
+        raise AssertionError("a body split in two was taken as one")
+
+
+def part_keys_name_the_build_part_and_version():
+    """A part key is the process's build and the part and version numbers, in fixed-width hex;
+    edits keep the part's stream, and a fork takes a new one."""
+    block = golf_py.Part.cuboid(1, 1, 1)
+    build, part, version = block.part_key().split(".")
+    assert build == golf_py._part_build()
+    assert (len(build), len(part), len(version)) == (48, 16, 16)
+    assert block.part_stream() == f"{build}.{part}"
+    before = block.part_key()
+    block.move_by(golf_py.Location.translation(1, 0, 0))
+    assert block.part_stream() == f"{build}.{part}"
+    assert block.part_key() == f"{build}.{part}.{int(version, 16) + 1:016x}"
+    assert block.part_key() != before
+    assert block.fork().part_stream() != block.part_stream()
+
+
+def a_chosen_product_is_what_the_whole_part_measures():
+    """A part's product is its bodies by default; a chosen product leaves a kept tool out of the
+    whole part's reads, survives a pickle, and returns to automatic on request."""
+    bracket = golf_py.Part.cuboid(2, 3, 4)
+    tool = golf_py.Part.cuboid(1, 1, 1, golf_py.Location.translation(12, 0, 0))
+    part = golf_py.Part.union([bracket, tool])
+    assert part.product_is_automatic()
+    assert abs(part.volume() - 25) <= 1e-9 * 25, part.volume()
+    chosen, kept = part.bodies()
+    part.set_product([chosen], [], [])
+    assert not part.product_is_automatic()
+    assert part.product_bodies() == [chosen]
+    assert abs(part.volume() - 24) <= 1e-9 * 24, part.volume()
+    restored = pickle.loads(pickle.dumps(part, protocol=5))
+    assert not restored.product_is_automatic()
+    assert restored.product_bodies() == chosen.resolve(restored)
+    assert len(restored.bodies()) == 2
+    restored.set_product([], [], [])
+    assert restored.product_bodies() == []
+    assert restored.area() == 0
+    restored.set_automatic_product()
+    assert restored.product_bodies() == restored.bodies()
+
+
+def a_placement_places_the_bodies_it_chose():
+    """A placement of chosen bodies places what each became in its part. The choice survives a
+    pickle and a transfer, and a STEP export writes those bodies as their own product."""
+    part = golf_py.Part.union(
+        [golf_py.Part.cuboid(2, 2, 2), golf_py.Part.cuboid(2, 2, 2, golf_py.Location.translation(5, 0, 0))]
+    )
+    first, second = part.bodies()
+    group = golf_py.Assembly("group")
+    whole = group.place(part, "whole")
+    one = group.place(part, "one", bodies=[first])
+    assert whole.bodies is None and one.bodies == [first]
+    assert [p.bodies for p in group.iter_placed_parts()] == [None, [first]]
+    try:
+        golf_py.Assembly("other").place(golf_py.Part.cuboid(1, 1, 1), bodies=[first])
+    except golf_py.WrongPartError:
+        pass
+    else:
+        raise AssertionError("a body of another part was placed")
+    try:
+        golf_py.Assembly("nested").place(group, bodies=[first])
+    except TypeError:
+        pass
+    else:
+        raise AssertionError("an assembly placement chose bodies")
+
+    # The whole placement measures the product; the other measures its body alone.
+    whole_use, one_use = group.iter_placed_parts()
+    assert whole_use.placed() is part
+    assert whole_use.placed().centre() == part.centre() != one_use.placed().centre()
+    assert abs(one_use.placed().volume() - 8) <= 1e-9 * 8
+
+    loaded, kept = pickle.loads(pickle.dumps((group, part), protocol=5))
+    # The placement keeps the body it was given; it names the loaded part's body.
+    (chosen,) = loaded.placements[1].bodies
+    assert chosen.stable_id() == first.stable_id()
+    assert chosen.resolve(kept) == first.resolve(kept) == [kept.bodies()[0]]
+    assert [p.bodies for p in loaded.iter_placed_parts()] == [None, first.resolve(kept)]
+    assert [p.placed().centre() for p in loaded.iter_placed_parts()] == [
+        p.placed().centre() for p in group.iter_placed_parts()
+    ]
+
+    read = golf_py.import_transfer(golf_py.export_transfer(group))
+    placed = [None if p.bodies is None else len(p.bodies) for p in read.assembly.iter_placed_parts()]
+    assert placed == [None, 1], placed
+
+    step = golf_py.import_step(golf_py.export_step(group))
+    volumes = sorted(round(p.part.volume(), 6) for p in step.assembly.iter_placed_parts())
+    assert volumes == [8, 16], volumes
+
+    # A split gives the placement both pieces; a body turned into sheets leaves it nothing.
+    part.split(golf_py.Plane.YZ, golf_py.Keep.Both)
+    pieces = [p.bodies for p in group.iter_placed_parts()][1]
+    assert pieces is not None and len(pieces) == 2, pieces
+    for piece in pieces:
+        piece.into_sheet(part)
+    assert [p.bodies for p in group.iter_placed_parts()] == [None, []]
+    step = golf_py.import_step(golf_py.export_step(group))
+    assert [round(p.part.volume(), 6) for p in step.assembly.iter_placed_parts()] == [8]
+
+
+def merged_bodies_show_once_in_each_placement():
+    """A shaft and a collar of one part, placed apart, and the part placed whole with both chosen,
+    each show the body a fuse merges them into once, where they are placed. A pickle keeps that,
+    and a STEP export writes the merged body once at each."""
+    part = golf_py.Part.union(
+        [golf_py.Part.cylinder(2, 20), golf_py.Part.cylinder(4, 3, golf_py.Location.translation(10, 0, 0))]
+    )
+    shaft, collar = part.bodies()
+    part.set_product([shaft, collar], [], [])
+    at = [(0, 50, 0), (0, 0, 50), (50, 0, 0)]
+    group = golf_py.Assembly("group")
+    group.place(part, "shaft", golf_py.Location.translation(*at[0]), bodies=[shaft])
+    group.place(part, "collar", golf_py.Location.translation(*at[1]), bodies=[collar])
+    group.place(part, "whole", golf_py.Location.translation(*at[2]))
+    part.fuse(golf_py.Part.cuboid(10, 1, 1, golf_py.Location.translation(5, 0, 0)))
+    (merged,) = part.bodies()
+    assert shaft.resolve(part) == collar.resolve(part) == part.product_bodies() == [merged]
+    volume = part.volume()
+    centre = part.bounding_box().centre()
+
+    def check(assembly, part):
+        (merged,) = part.bodies()
+        placed = list(assembly.iter_placed_parts())
+        assert [p.bodies for p in placed] == [[merged], [merged], None]
+        assert [p.location.position() for p in placed] == at
+        for p in placed:
+            assert p.placed().num_solids() == 1
+            assert abs(p.placed().volume() - volume) <= 1e-9 * volume
+
+    check(group, part)
+    loaded, kept = pickle.loads(pickle.dumps((group, part), protocol=5))
+    check(loaded, kept)
+
+    step = golf_py.import_step(golf_py.export_step(loaded))
+    placed = list(step.assembly.iter_placed_parts())
+    assert [p.part.num_solids() for p in placed] == [1, 1, 1]
+    assert all(abs(p.part.volume() - volume) <= 1e-6 * volume for p in placed)
+    worlds = sorted(p.location.point(p.part.bounding_box().centre()) for p in placed)
+    expected = sorted(golf_py.Location.translation(*a).point(centre) for a in at)
+    assert all(math.dist(w, e) <= 1e-9 for w, e in zip(worlds, expected)), (worlds, expected)
 
 
 feature_names_preserve_existing_exports()
+a_chosen_product_is_what_the_whole_part_measures()
+a_placement_places_the_bodies_it_chose()
+merged_bodies_show_once_in_each_placement()
 session_parts_are_forked_per_call()
 body_handles_follow_their_part()
+part_keys_name_the_build_part_and_version()
 
 box = golf_py.Part.cuboid(10, 20, 30)
 assert box.is_valid(), box.validate()
@@ -267,21 +414,51 @@ walled = Box(10, 10, 10)
 assert offset(walled, 1, openings=walled.faces().sort_by(Axis.Z)[-1], kind=Kind.INTERSECTION) is walled
 assert abs(walled.volume - (12 * 12 * 11 - 1000)) < 1e-6
 
-sheets = golf_py.Sketch.rectangle(4, 3).fuse(golf_py.Sketch.circle(1).translated(5, 0)).face()
+sheets = golf_py.Part.empty()
+golf_py.Sketch.rectangle(sheets, 4, 3).fuse(sheets, golf_py.Sketch.circle(sheets, 1).translate(sheets, 5, 0)).face(
+    sheets
+)
 assert sheets.num_solids() == 0
 assert sheets.num_faces() == 2
 assert sheets.validate() == []
 assert abs(sheets.area() - (12 + 3.141592653589793)) < 1e-8
 
-sides = golf_py.Sketch.rectangle(2, 2).extrude_open(3)
+sides = golf_py.Part.empty()
+golf_py.Sketch.rectangle(sides, 2, 2).extrude_open(sides, 3)
 assert (sides.num_solids(), sides.num_sheets(), sides.num_faces()) == (0, 1, 4)
 assert sides.validate() == []
 assert abs(sides.area() - 24) < 1e-8
 
-strip = golf_py.Chain.polyline([(0, 0), (3, 0), (3, 2)]).extrude_open(5)
+strip = golf_py.Part.empty()
+golf_py.Chain.polyline(strip, [(0, 0), (3, 0), (3, 2)]).extrude_open(strip, 5)
 assert (strip.num_solids(), strip.num_sheets(), strip.num_faces()) == (0, 1, 2)
 assert strip.validate() == []
 assert abs(strip.area() - 25) < 1e-8
+
+# A sketch is kept by its part: an edit reaches every handle to it, and a copy has its own id.
+plate = golf_py.Part.empty()
+outline = golf_py.Sketch.rectangle(plate, 40, 20)
+alias = outline
+copy = outline.copy(plate)
+assert str(outline.id()) == "Sketch(1v1)" and copy.id() != outline.id()
+outline.fillet_corners(plate, 5)
+assert abs(alias.area(plate) - (800 - (4 - math.pi) * 25)) < 1e-9
+assert abs(copy.area(plate) - 800) < 1e-9
+assert plate.sketches() == [outline, copy]
+# Extruding adds a body and returns its faces by where they are; the sketch stays.
+(made,) = outline.extrude(plate, 4)
+assert [len(made.start_faces()), len(made.end_faces()), len(made.walls())] == [1, 1, 8]
+assert plate.num_solids() == 1 and plate.sketches() == [outline, copy]
+hole = golf_py.Sketch.circle(plate, 2).place_on(plate, made.end_faces()[0].plane(plate))
+(cut,) = hole.extrude_cut(plate, made.body(), -6)
+assert [len(cut.start_faces()), len(cut.end_faces()), len(cut.walls())] == [0, 0, 1]
+apart = golf_py.Sketch.circle(plate, 1).translate(plate, 100, 0)
+try:
+    apart.extrude_add(plate, cut.body(), 2)
+    raise AssertionError("a boss clear of the body was added")
+except golf_py.InvalidArgumentError as e:
+    assert "region 0" in str(e), e
+assert plate.num_solids() == 1
 
 part = golf_py.Part.cuboid(2, 2, 2)
 warm_face, cold_face = part.faces()[:2]
@@ -344,7 +521,7 @@ def record_edit_states():
     same = body.move_by(box, golf_py.Location.translation(0, 0, 0))
     assert same == body
     moved = body.move_by(box, golf_py.Location.translation(2, 3, 4))
-    assert moved != body
+    assert moved == body and moved.id() != body.id()
     steps = json.loads(golf_py.take_operations())
     assert [(s["owner"], s["name"], s["inputs"], s["output"]) for s in steps] == [("Body", "move_by", [0], 1)]
 
@@ -413,11 +590,12 @@ step_import_limits()
 
 
 def offset_circle_loft_survives_transfer():
+    loft = golf_py.Part.empty()
     sections = [
-        golf_py.Sketch.circle(r).moved(golf_py.Location.translation(x, y, z))
+        golf_py.Sketch.circle(loft, r).move_by(loft, golf_py.Location.translation(x, y, z))
         for r, x, y, z in [(10, 0, 0, 0), (8, 1, 2, 10), (12, 3, 1, 22)]
     ]
-    loft = golf_py.Part.loft(sections)
+    loft.loft(sections)
     group = golf_py.Assembly("loft")
     group.place(loft)
     restored = golf_py.import_transfer(golf_py.export_transfer(group))
@@ -595,7 +773,8 @@ def matching_and_edits_in_mixed_frames():
     t = golf_py.Location.translation
     r = golf_py.Location.rotation
     primitive = golf_py.Part.cuboid(4, 6, 4, t(0, -10, 2))
-    baked = golf_py.Sketch.rectangle(4, 6).translated(0, -10).extrude(4)
+    baked = golf_py.Part.empty()
+    golf_py.Sketch.rectangle(baked, 4, 6).translate(baked, 0, -10).extrude(baked, 4)
     for a, b in [(primitive, baked), (baked, primitive)]:
         assert [m.change() for m in a.match_faces(b, 1e-6)] == [golf_py.FaceChange.Identical] * 6
     move = t(40, 4, 3) * r(19, 37, -23)
@@ -688,7 +867,7 @@ def sheets_and_the_opened_error():
     assert box.sheets() == [sheet] and box.bodies() == [] and box.wireframes() == []
     assert sheet.is_closed(box) and len(sheet.faces(box)) == 6
     moved = sheet.move_by(box, golf_py.Location.translation(0, 0, 5))
-    assert moved != sheet and abs(moved.bounding_box(box).min()[2] - 4) < 1e-9
+    assert moved == sheet and abs(moved.bounding_box(box).min()[2] - 4) < 1e-9
     open_part = golf_py.Sheet.from_faces(box, box.faces()[:5])
     assert not open_part.sheets()[0].is_closed(open_part)
     assert open_part.mesh(0.1, 15).issues() == []
@@ -750,6 +929,48 @@ def compat_helix_with_a_cone_angle():
 
 
 compat_helix_with_a_cone_angle()
+
+
+def a_continued_face_keeps_its_stable_id_through_a_mirror_and_a_flatten():
+    part = golf_py.Part.cuboid(10, 20, 30)
+    top = part.faces().highest(part, golf_py.Axis.Z)[0]
+    stable = top.stable_id()
+    assert stable.startswith("Face#") and "@" in stable, stable
+    part.mirror_by(golf_py.Plane.XY)
+    (mirrored,) = top.resolve(part)
+    assert mirrored.id() != top.id()
+    assert mirrored.stable_id() == stable
+    part.flatten_tracking()
+    assert top.resolve(part) == [mirrored]
+    assert mirrored.stable_id() == stable
+    # A load is a history of its own.
+    loaded_top, loaded = pickle.loads(pickle.dumps((mirrored, part)))
+    assert loaded_top in loaded.faces()
+    assert loaded_top.stable_id().startswith("Face#")
+    assert loaded_top.stable_id().split("@")[1] != stable.split("@")[1]
+
+
+a_continued_face_keeps_its_stable_id_through_a_mirror_and_a_flatten()
+
+
+def compat_extrusions_and_revolutions_leave_their_sketch_to_reuse():
+    from golf_py.compat import Rectangle, extrude, revolve
+
+    rectangle = Rectangle(4, 3)
+    for made, volume in (
+        (extrude(rectangle, 2), 24),
+        (extrude(rectangle, 2, both=True), 48),
+        (extrude(rectangle, -1), 12),
+    ):
+        assert abs(made.volume - volume) <= 1e-9 * volume, (made.volume, volume)
+    assert rectangle.area() == 12
+    ring = revolve(Pos(3, 0, 0) * Rectangle(2, 4), Axis.Y)
+    # The ring's volume is integrated, so it is near its closed form, not equal to it.
+    expected = math.pi * (4**2 - 2**2) * 4
+    assert abs(ring.volume - expected) <= 1e-6 * expected, ring.volume
+
+
+compat_extrusions_and_revolutions_leave_their_sketch_to_reuse()
 
 # Python memoises repeated references to one part, including when nested in ordinary data.
 
@@ -914,3 +1135,262 @@ def embedded_modules_have_no_file():
 
 
 embedded_modules_have_no_file()
+
+
+def saved_handles_name_their_entities_after_a_load():
+    block = golf_py.Part.cuboid(4, 4, 4)
+    (body,) = block.bodies()
+    face = block.faces()[0]
+    area = face.area(block)
+    payload = pickle.dumps({"face": face, "body": body, "alias": face, "part": block}, protocol=5)
+    loaded = pickle.loads(payload)
+    part = loaded["part"]
+    assert loaded["alias"] is loaded["face"] and loaded["face"] != face
+    assert loaded["face"] == part.faces()[0] and loaded["face"] in part.faces()
+    assert loaded["face"].area(part) == area
+    part.cut(golf_py.Part.cuboid(1, 8, 8))
+    pieces = loaded["body"].resolve(part)
+    assert len(pieces) == 2 and pieces == part.bodies()
+    try:
+        loaded["body"].colour(part)
+    except golf_py.AmbiguousError as error:
+        assert error.entities == [loaded["body"].id()]
+    else:
+        raise AssertionError("a body split in two was taken as one")
+    again = pickle.loads(payload)
+    other = again["part"]
+    assert other is not part and loaded["body"].resolve(other) == other.bodies()
+    assert len(other.bodies()) == 1 and len(block.bodies()) == 1
+    assert again["face"] != loaded["face"] and again["face"] == other.faces()[0]
+    try:
+        loaded["face"].area(other)
+    except golf_py.WrongPartError:
+        pass
+    else:
+        raise AssertionError("a handle of one load measured another load")
+    try:
+        again["body"].move_by(part, golf_py.Location.translation(5, 0, 0))
+    except golf_py.WrongPartError:
+        pass
+    else:
+        raise AssertionError("a handle of one load moved another load")
+    again["body"].move_by(other, golf_py.Location.translation(5, 0, 0))
+    assert other.bounding_box().min()[0] == 3 and block.bounding_box().min()[0] == -2
+    try:
+        loaded["face"].area(block.fork())
+    except golf_py.WrongPartError:
+        pass
+    else:
+        raise AssertionError("a fork accepted a handle without resolve")
+
+
+saved_handles_name_their_entities_after_a_load()
+
+
+def sketches_chains_and_what_they_make_save_with_their_part():
+    """Handles returned before their part, and an alias of one, load bound to that part."""
+    plate = golf_py.Part.empty()
+    outline = golf_py.Sketch.rectangle(plate, 40, 20)
+    path = golf_py.Chain.polyline(plate, [(0, 0), (10, 0), (10, 10)])
+    feature = outline.extrude(plate, 4)
+    payload = pickle.dumps(
+        {"outline": outline, "path": path, "feature": feature, "again": outline, "part": plate},
+        protocol=5,
+    )
+    loaded = pickle.loads(payload)
+    part = loaded["part"]
+    assert loaded["again"] is loaded["outline"]
+    assert part.sketches() == [loaded["outline"]] and part.chains() == [loaded["path"]]
+    (made,) = loaded["feature"]
+    assert made.body() == part.bodies()[0] and len(made.walls()) == 4
+    assert all(face in part.faces() for face in made.start_faces() + made.end_faces() + made.walls())
+    assert part.volume() == 3200
+    below = loaded["outline"].extrude(part, -4)
+    assert len(below) == 1 and len(part.bodies()) == 2
+    assert len(loaded["path"].extrude_open(part, 4)) == 1
+    other = pickle.loads(payload)["part"]
+    assert len(other.bodies()) == 1 and loaded["outline"].resolve(other) == other.sketches()
+    try:
+        loaded["outline"].extrude(other, 1)
+    except golf_py.WrongPartError:
+        pass
+    else:
+        raise AssertionError("a sketch of one load extruded in another")
+
+
+sketches_chains_and_what_they_make_save_with_their_part()
+
+
+def a_loaded_handle_edits_only_its_load_and_keeps_its_part_through_saves():
+    # A body split by a cut, loaded, does not edit the part it was saved from.
+    part = golf_py.Part.cuboid(4, 4, 4)
+    (body,) = part.bodies()
+    part.cut(golf_py.Part.cuboid(1, 8, 8))
+    loaded_body, _ = pickle.loads(pickle.dumps((body, part)))
+    part.remove_body(part.bodies()[0])
+    (kept,) = part.bodies()
+    try:
+        loaded_body.move_by(part, golf_py.Location.translation(10, 0, 0))
+    except golf_py.WrongPartError:
+        pass
+    else:
+        raise AssertionError("a loaded handle edited the part it was saved from")
+    assert part.bodies() == [kept] and part.bounding_box().max()[0] == 2
+
+    # A handle of a part only a helper held, saved alone and saved again at once.
+    def make():
+        return golf_py.Part.cuboid(2, 3, 4).bodies()[0]
+
+    handle = pickle.loads(pickle.dumps(pickle.loads(pickle.dumps(make()))))
+    _, (_, owner) = copyreg.dispatch_table[golf_py.Body](handle)
+    assert owner.bodies() == [handle] and handle.colour(owner) is None
+    again, again_part = pickle.loads(pickle.dumps(pickle.loads(pickle.dumps((handle, owner)))))
+    assert again_part.bodies() == [again] and again.colour(again_part) is None
+
+    # A handle saved twice still names its entity in a fork; one the load gave out does not.
+    parent = golf_py.Part.cuboid(4, 4, 4)
+    (body,) = parent.bodies()
+    child = parent.fork()
+    for _ in range(2):
+        body, parent, child = pickle.loads(pickle.dumps((body, parent, child)))
+        assert body == parent.bodies()[0] and body.resolve(child) == child.bodies()
+    try:
+        parent.bodies()[0].resolve(child)
+    except golf_py.WrongPartError:
+        pass
+    else:
+        raise AssertionError("a handle the load gave out named an entity of an older fork")
+
+
+a_loaded_handle_edits_only_its_load_and_keeps_its_part_through_saves()
+
+
+def a_copy_to_the_same_part_is_an_argument_error():
+    part = golf_py.Part.empty()
+    for profile in (
+        golf_py.Sketch.rectangle(part, 2, 3),
+        golf_py.Chain.polyline(part, [(0, 0), (1, 0), (1, 1)]),
+    ):
+        try:
+            profile.copy_to(part, part)
+        except golf_py.InvalidArgumentError:
+            pass
+        else:
+            raise AssertionError("a profile was copied to its own part")
+    assert len(part.sketches()) == 1 and len(part.chains()) == 1
+
+
+a_copy_to_the_same_part_is_an_argument_error()
+
+
+def a_placement_keeps_its_selection_for_a_fork_after_saves():
+    # A cube placed by its body, then kept, removed or cut in two in the placed part: after two
+    # saves, placing the saved fork places the whole cube again.
+    for change in ("keep", "remove", "cut"):
+        part = golf_py.Part.cuboid(4, 4, 4)
+        (body,) = part.bodies()
+        assembly = golf_py.Assembly("assembly")
+        assembly.place(part, bodies=[body])
+        fork = part.fork()
+        if change == "remove":
+            part.remove_body(body)
+        elif change == "cut":
+            part.cut(golf_py.Part.cuboid(1, 8, 8))
+        for _ in range(2):
+            assembly, fork = pickle.loads(pickle.dumps((assembly, fork), protocol=5))
+        (placement,) = assembly.placements
+        placement.target = fork
+        (placed,) = assembly.iter_placed_parts()
+        whole = placed.placed()
+        assert placed.bodies == fork.bodies(), change
+        assert whole.num_solids() == 1 and whole.bounding_box().max() == (2, 2, 2), change
+
+
+a_placement_keeps_its_selection_for_a_fork_after_saves()
+
+
+def a_list_of_faces_of_two_parts_saves_with_both():
+    def make():
+        one = golf_py.Part.cuboid(1, 1, 1)
+        two = golf_py.Part.cuboid(2, 2, 2)
+        return one.faces()[:1] + two.faces()[:1], one, two
+
+    faces, one, two = pickle.loads(pickle.dumps(pickle.loads(pickle.dumps(make()))))
+    assert faces[0] in one.faces() and faces[1] in two.faces()
+    # A list whose parts only it holds, and a slice of it.
+    for kept in (make()[0], make()[0][0:2]):
+        kept = pickle.loads(pickle.dumps(pickle.loads(pickle.dumps(kept))))
+        parts = [copyreg.dispatch_table[golf_py.Face](face)[1][1] for face in kept]
+        assert [round(face.area(part), 9) for face, part in zip(kept, parts)] == [1, 4]
+
+
+a_list_of_faces_of_two_parts_saves_with_both()
+
+
+def a_placement_of_bodies_a_fuse_merges_gives_the_merged_body_once():
+    # A shaft and a collar, both placed in one occurrence, then fused with a bar: the occurrence
+    # gives the merged body once. Its two selections stay two through saves, so giving it the fork
+    # from before the fuse places both bodies again.
+    two_cylinders = 128 * math.pi
+    for attached in (True, False):
+        part = golf_py.Part.union(
+            [golf_py.Part.cylinder(2, 20), golf_py.Part.cylinder(4, 3, golf_py.Location.translation(10, 0, 0))]
+        )
+        before = part.fork()
+        assembly = golf_py.Assembly("assembly")
+        placement = assembly.place(part, bodies=part.bodies())
+        part.fuse(golf_py.Part.cuboid(10, 1, 1, golf_py.Location.translation(5, 0, 0)))
+        (placed,) = assembly.iter_placed_parts()
+        assert placed.bodies == list(part.bodies())
+        for _ in range(2):
+            if attached:
+                assembly, part, before = pickle.loads(pickle.dumps((assembly, part, before), protocol=5))
+                (placement,) = assembly.placements
+                (placed,) = assembly.iter_placed_parts()
+                assert placed.bodies == list(part.bodies()), attached
+            else:
+                placement, part, before = pickle.loads(pickle.dumps((placement, part, before), protocol=5))
+            assert len(placement.bodies) == 2, attached
+        placement.target = before
+        assert sorted(b.id() for s in placement.bodies for b in s.resolve(before)) == sorted(
+            b.id() for b in before.bodies()
+        ), attached
+        if attached:
+            (placed,) = assembly.iter_placed_parts()
+            whole = placed.placed()
+            # The volume is integrated, so it is near the closed form, not equal to it.
+            assert len(placed.bodies) == 2 and whole.num_solids() == 2
+            assert abs(whole.volume() - two_cylinders) <= 1e-6 * two_cylinders, whole.volume()
+
+
+a_placement_of_bodies_a_fuse_merges_gives_the_merged_body_once()
+
+
+def an_edge_a_sheet_cut_rebuilds_is_untracked_through_a_flatten_and_a_pickle():
+    plate = golf_py.Part.empty()
+    golf_py.Sketch.rectangle(plate, 4, 2).face(plate)
+    hole = golf_py.Part.empty()
+    golf_py.Sketch.rectangle(hole, 1, 1).face(hole)
+    edge = plate.edges()[0]
+    (face,) = plate.faces()
+    plate.cut_sheets(hole)
+
+    def untracked(edge, part):
+        for read in (edge.resolve, edge.length):
+            try:
+                read(part)
+            except golf_py.UntrackedError:
+                pass
+            else:
+                raise AssertionError("an edge with no known successor was read")
+
+    untracked(edge, plate)
+    plate.flatten_tracking()
+    untracked(edge, plate)
+    assert face.resolve(plate) == list(plate.faces())
+    loaded_edge, loaded_face, loaded = pickle.loads(pickle.dumps((edge, face, plate)))
+    untracked(loaded_edge, loaded)
+    assert loaded_face.resolve(loaded) == list(loaded.faces()) == [loaded_face]
+
+
+an_edge_a_sheet_cut_rebuilds_is_untracked_through_a_flatten_and_a_pickle()

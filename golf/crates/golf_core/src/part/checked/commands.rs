@@ -75,6 +75,18 @@ impl Batch<'_> {
         self.add_source(target, source)
     }
 
+    /// Records a working record as one that `target` continues, as
+    /// [`add_continuation`](Self::add_continuation) does, without publishing a source from this
+    /// version.
+    pub fn add_local_continuation(
+        &mut self,
+        target: BatchEntity,
+        entity: Entity,
+    ) -> Result<(), OperationError> {
+        let source = self.operation.part()?.local_source(entity)?;
+        self.add_continuation(target, source)
+    }
+
     /// Records `source`, a record of this or a committed part, as an origin of `target`, which the
     /// [`OperationReport`] then lists.
     ///
@@ -87,6 +99,31 @@ impl Batch<'_> {
         &mut self,
         target: BatchEntity,
         source: SourceEntity,
+    ) -> Result<(), OperationError> {
+        self.add_origin(target, source, false)
+    }
+
+    /// Records `source`, as [`add_source`](Self::add_source) does, as a record that `target`
+    /// continues: a piece of it, or it trimmed, moved or joined with others. A record of the
+    /// operation's input part keeps its identity in the target or, where it has several
+    /// continuations or the target continues several records, leads to theirs.
+    ///
+    /// # Errors
+    ///
+    /// As [`add_source`](Self::add_source).
+    pub fn add_continuation(
+        &mut self,
+        target: BatchEntity,
+        source: SourceEntity,
+    ) -> Result<(), OperationError> {
+        self.add_origin(target, source, true)
+    }
+
+    fn add_origin(
+        &mut self,
+        target: BatchEntity,
+        source: SourceEntity,
+        continues: bool,
     ) -> Result<(), OperationError> {
         self.submitted = true;
         let valid = match target {
@@ -106,7 +143,10 @@ impl Batch<'_> {
         if let Err(error) = self.operation.check_source_context(&source.context) {
             return self.operation.fail(error);
         }
-        self.sources.entry(target.draft()).or_default().push(source);
+        self.sources
+            .entry(target.draft())
+            .or_default()
+            .push((source, continues));
         Ok(())
     }
 
@@ -125,6 +165,22 @@ impl Batch<'_> {
         self.operation.part()?;
         self.submitted = true;
         self.metadata.name = Some(name);
+        Ok(())
+    }
+
+    /// Sets which owners make up the part.
+    ///
+    /// # Errors
+    ///
+    /// [`OperationError::UnknownProductMember`] where a member is an identity the part's history
+    /// never gave out.
+    pub fn set_product(&mut self, product: Product) -> Result<(), OperationError> {
+        let part = self.operation.part()?;
+        if !part.knows_members(&product) {
+            return self.operation.fail(OperationError::UnknownProductMember);
+        }
+        self.submitted = true;
+        self.metadata.product = Some(product);
         Ok(())
     }
 
@@ -397,19 +453,83 @@ impl Batch<'_> {
         Ok(())
     }
 
-    /// Sets the marks of the face, replacing any it has; none removes them. The marks are in the
-    /// face's surface's parameters as the face has it when the batch is materialized.
+    /// Sets the marks of the face, in order, replacing any it has; none removes them. The marks are
+    /// in the face's surface's parameters as the face has it when the batch is materialized. A
+    /// mark of the part that no face holds afterwards is removed.
+    ///
+    /// # Errors
+    ///
+    /// [`ForeignBatch`](OperationError::ForeignBatch) or [`Removed`](OperationError::Removed) where
+    /// `reference` is from another batch or was removed. Materializing fails with
+    /// [`OperationError::Access`] where an input names a mark the part does not have, and
+    /// [`OperationError::RepeatedMark`] where inputs keep or continue one mark twice.
     pub fn set_face_marks(
         &mut self,
         reference: BatchRef<Face>,
-        marks: Vec<crate::geometry::Mark>,
+        marks: Vec<MarkInput>,
     ) -> Result<(), OperationError> {
         self.submitted = true;
         if let Err(error) = self.face_input(reference) {
             return self.operation.fail(error);
         }
-        self.metadata.marks.insert(reference.id, marks.into());
+        self.metadata.marks.insert(reference.id, marks);
         Ok(())
+    }
+
+    /// Adds `profile` to the part. Its key is in the [`BatchResult`]'s
+    /// [`profiles`](BatchResult::profiles) at the index this returns.
+    ///
+    /// # Errors
+    ///
+    /// The operation's earlier failure.
+    pub fn add_profile(&mut self, profile: Profile) -> Result<usize, OperationError> {
+        self.operation.part()?;
+        self.submitted = true;
+        self.metadata.profiles.push(ProfileEdit::Add(profile));
+        Ok(self.profile_count() - 1)
+    }
+
+    /// Replaces the part's profile `key` with `profile`, which keeps the key and its identity. The
+    /// key is in the [`BatchResult`]'s [`profiles`](BatchResult::profiles) at the index this returns.
+    ///
+    /// # Errors
+    ///
+    /// [`OperationError::Access`] where the part has no such profile.
+    pub fn replace_profile(
+        &mut self,
+        key: ProfileKey,
+        profile: Profile,
+    ) -> Result<usize, OperationError> {
+        if let Err(error) = self.operation.part()?.profile(key) {
+            return self.operation.fail(error.into());
+        }
+        self.submitted = true;
+        self.metadata
+            .profiles
+            .push(ProfileEdit::Replace(key, profile));
+        Ok(self.profile_count() - 1)
+    }
+
+    /// Removes the part's profile `key`.
+    ///
+    /// # Errors
+    ///
+    /// [`OperationError::Access`] where the part has no such profile.
+    pub fn remove_profile(&mut self, key: ProfileKey) -> Result<(), OperationError> {
+        if let Err(error) = self.operation.part()?.profile(key) {
+            return self.operation.fail(error.into());
+        }
+        self.submitted = true;
+        self.metadata.profiles.push(ProfileEdit::Remove(key));
+        Ok(())
+    }
+
+    fn profile_count(&self) -> usize {
+        self.metadata
+            .profiles
+            .iter()
+            .filter(|edit| !matches!(edit, ProfileEdit::Remove(_)))
+            .count()
     }
 
     /// Sets the face's [tolerance](crate::part#terms), and whether it is a maximum, recorded in the
@@ -1677,7 +1797,7 @@ impl Batch<'_> {
                 let tables = self.operation.working.owner_tables();
                 for (target, sources) in &self.sources {
                     if let Some(target) = target.resolved(&result).and_then(Entity::owner) {
-                        for source in sources {
+                        for (source, _) in sources {
                             if source.context.key() == input
                                 && let Some(old) = source.entity.owner()
                             {

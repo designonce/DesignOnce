@@ -308,13 +308,13 @@ impl Part {
                 ownership: crate::Ownership::from_kernel(part)?,
                 marks: part
                     .marks()
-                    .map(|(face, marks)| {
+                    .map(|(face, _)| {
                         let surface = part.face_record(face)?.owned_surface_local();
                         Ok(FaceMarks {
                             face: index(&face_index, &face, Table::Faces)?,
-                            marks: marks
-                                .iter()
-                                .map(|mark| face_mark(mark, &surface, options))
+                            marks: part
+                                .face_marks(face)
+                                .map(|(key, mark)| face_mark(key, mark, &surface, options))
                                 .collect::<Result<_, Error>>()?,
                         })
                     })
@@ -327,6 +327,7 @@ impl Part {
 
 /// The mark, with a line through points at the mesh tolerance in the face's frame, as edges have.
 fn face_mark(
+    key: g::MarkKey,
     mark: &g::Mark,
     surface: &std::sync::Arc<g::Placed<g::Surface>>,
     options: &Options,
@@ -348,6 +349,7 @@ fn face_mark(
         })
         .transpose()?;
     Ok(FaceMark {
+        id: Id::from(key),
         pcurve: PcurveRecord::from_kernel(mark.pcurve())?,
         range: [from.0, to.0],
         tolerance: mark.tolerance,

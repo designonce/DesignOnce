@@ -102,6 +102,41 @@ impl Ownership {
             )
     }
 
+    /// The owners that make up the part, as [`owners`](Self::owners) gives them.
+    pub(crate) fn product_owners(&self) -> Vec<(OwnerId, OwnerId)> {
+        match &self.product {
+            Some(chosen) => self.chosen(chosen),
+            None => {
+                let bodies = self.owners().take(self.bodies.len()).collect::<Vec<_>>();
+                if !bodies.is_empty() {
+                    return bodies;
+                }
+                let others = self.owners().skip(self.bodies.len());
+                let (sheets, wireframes): (Vec<_>, Vec<_>) = others
+                    .partition(|(id, _)| matches!(id, OwnerId::Other(crate::ShellOwner::Sheet, _)));
+                if sheets.is_empty() {
+                    wireframes
+                } else {
+                    sheets
+                }
+            }
+        }
+    }
+
+    /// The owners of `chosen`, as [`owners`](Self::owners) gives them.
+    pub(crate) fn chosen(&self, chosen: &[OwnerId]) -> Vec<(OwnerId, OwnerId)> {
+        let chosen = chosen.iter().collect::<HashSet<_>>();
+        self.owners()
+            .filter(|(id, _)| chosen.contains(id))
+            .collect()
+    }
+
+    /// Whether `chosen` names owners of the part, each once, in the order of the owners.
+    pub(crate) fn is_chosen(&self, chosen: &[OwnerId]) -> bool {
+        let mut owners = self.owners().map(|(id, _)| id);
+        chosen.iter().all(|id| owners.any(|owner| owner == *id))
+    }
+
     pub(crate) fn from_kernel(part: &golf_core::part::Part) -> Result<Self, Error> {
         let bodies = part
             .bodies()
@@ -143,10 +178,28 @@ impl Ownership {
                 )
             }))
             .collect::<Result<_, Error>>()?;
+        let product = match part.product() {
+            golf_core::part::Product::Automatic => None,
+            golf_core::part::Product::Explicit(_) => Some(
+                part.product_owners()?
+                    .into_iter()
+                    .map(|owner| match owner {
+                        golf_core::part::Owner::Body(key) => OwnerId::Body(key.into()),
+                        golf_core::part::Owner::Sheet(key) => {
+                            OwnerId::Other(ShellOwner::Sheet, key.into())
+                        }
+                        golf_core::part::Owner::Wireframe(key) => {
+                            OwnerId::Other(ShellOwner::Wireframe, key.into())
+                        }
+                    })
+                    .collect(),
+            ),
+        };
         Ok(Self {
             part: part.key().into(),
             bodies,
             sheets_and_wireframes,
+            product,
         })
     }
 
@@ -167,6 +220,13 @@ impl Ownership {
         let mut owners = HashSet::new();
         if !self.owners().all(|(id, _)| owners.insert(id)) {
             return Err(Error::Records(RecordError::RepeatedOwner));
+        }
+        if self
+            .product
+            .as_deref()
+            .is_some_and(|chosen| !self.is_chosen(chosen))
+        {
+            return Err(Error::Records(RecordError::ChosenOwner));
         }
         let mut ids = HashSet::new();
         let mut shells = Vec::new();

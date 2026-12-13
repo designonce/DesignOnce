@@ -1273,6 +1273,7 @@ pub(crate) mod fixture {
                         name: None,
                         colour: None,
                         location: Default::default(),
+                        bodies: None,
                     }],
                 }],
                 roots: vec![golf::transfer::PlacementRecord {
@@ -1280,6 +1281,7 @@ pub(crate) mod fixture {
                     name: None,
                     colour: None,
                     location: Default::default(),
+                    bodies: None,
                 }],
             },
         }

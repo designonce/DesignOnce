@@ -342,7 +342,10 @@ can call `show` again: each call replaces the last one with that name, in the or
 - Models and scripts have `remove()`, and an annotation has `dispose()`. `viewer.dispose()` removes
   everything.
 - Errors are `ViewerError` with a `code` from Cinema's list where one fits (`InvalidValue`,
-  `NotFound`, `CapabilityMissing`), or golf's own `GolfError` from a golf call.
+  `NotFound`, `CapabilityMissing`), or golf's own `GolfError` from a golf call. `applyChange`
+  refuses a change from a part version the model does not have with `WrongBase`, and one that alters
+  the owners of a part the model places body by body with `RefreshRequired`; the model is unchanged,
+  and the caller loads the full model.
 - `instance.feature(name)` selects the entities that `features.json` gives that name. A feature can
   hold faces, edges and vertices; each id says its kind (`Face(...)`, `Edge(...)`, `Vertex(...)`).
 - A model can be shown in several viewers: `other.add(model)`. The golf values and the GPU meshes
@@ -724,11 +727,12 @@ draw the same things meanwhile.
      example, `Face(1v1)` becomes `Face(1v3)`). The kernel also sends the adjacent faces because
      joining their meshes can add points along each shared edge. For a face that keeps its key, the
      kernel sends it again if its effective colour changed.
-  3. **Anything else.** A rebuilt part or explicit fork has a different stream slot and replaces its
+  3. **Anything else.** A rebuilt part or explicit fork has a different stream and replaces its
      whole GPU body. A rigid move versions all its faces, also producing a whole-body replace. A
      change of body colour replaces the whole body so every face gets the new colour.
-- `Part.part_key()` gives the complete stream slot and version. Versioned entity keys prove reuse
-  only within one stream slot; matching raw keys across rebuilt bodies or forks prove nothing.
+- `Part.part_key()` gives the build, part and version as hex fields joined by dots, and
+  `Part.part_stream()` the build and part. Versioned entity keys prove reuse only within one stream;
+  matching raw keys across rebuilt bodies or forks prove nothing.
 - Face and edge ids keep styles, notes and sections on the records they name. A changed record's new
   version retires its old id.
 - For a changed body, the kernel calls `Part.mesh`, which reuses golf's kept face and edge meshes
@@ -865,11 +869,11 @@ geometry, not styled CAD edges.
 A mark is a curve on a face that bounds nothing. A transfer file gives each mark's line, from the
 same chord tolerance as the edges. The viewer draws each mark as an edge with the same colour and
 width, dashed with the look's `dash` and `gap` (in line widths), so it is not taken for an edge. A
-pick within six pixels of a mark gives a hit of kind `mark`, with the id `Mark(<face id>, <index>)`
-that golf gives it; marks have no vertices to pick. `instance.marks(ids)` selects marks, and a
-selected mark is drawn in the highlight colour, as a selected edge is. A change replaces the marks
-of each face it names, and a removed face's marks go with it. A model the viewer's kernel meshes
-from a golf part draws no marks: only a transfer file has their lines.
+pick within six pixels of a mark gives a hit of kind `mark`, with the id, such as `Mark(2v1)`, that
+golf gives it; marks have no vertices to pick. `instance.marks(ids)` selects marks, and a selected
+mark is drawn in the highlight colour, as a selected edge is. A change replaces the marks of each
+face it names, and a removed face's marks go with it. A model the viewer's kernel meshes from a golf
+part draws no marks: only a transfer file has their lines.
 
 - Each sample is one call into golf. They run in the kernel, and only for changed edges.
 - The samples are not the mesh's points, so a line can lie up to the chord tolerance off the

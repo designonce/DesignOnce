@@ -327,8 +327,10 @@ pub(super) fn blend(
                     let loops = a.exact_pcurves(record.surface_local(), loops)?;
                     let reference = a.edit.face(f)?;
                     a.edit.set_face_loops(reference, loops)?;
-                    a.edit
-                        .add_source(BatchEntity::Face(reference), part.source(Entity::Face(f))?)?;
+                    a.edit.add_continuation(
+                        BatchEntity::Face(reference),
+                        part.source(Entity::Face(f))?,
+                    )?;
                 }
                 for (&v, joint) in &joints {
                     let Some(face) = &joint.sphere else {
@@ -902,6 +904,7 @@ fn sphere_corner(
             from: 0.,
             to: span,
             pcurve: None,
+            source: None,
         })
     };
     let around = vec![arc(0, 1)?, arc(1, 2)?, arc(2, 0)?];
@@ -1747,7 +1750,11 @@ fn side(
     }
     // A line carried on past its end is the segment between its new ends.
     if line && !(inside(from) && inside(to)) {
-        return crate::planar::segment(run.curve.point(Umm(from)), run.curve.point(Umm(to)));
+        let segment = crate::planar::segment(run.curve.point(Umm(from)), run.curve.point(Umm(to)))?;
+        return Ok(Run {
+            source: run.source,
+            ..segment
+        });
     }
     Ok(pieced(Run { from, to, ..run }))
 }
@@ -1836,6 +1843,7 @@ fn cut_at(loops: &mut [Vec<Run>], p: Point3, tolerance: f64) -> Result<(), OpErr
                 from,
                 to,
                 pcurve: None,
+                source: run.source,
             };
             continue;
         }
@@ -2784,6 +2792,7 @@ impl Edge {
                                 from: 0.,
                                 to: mitre.curve.geometry.span(),
                                 pcurve: None,
+                                source: None,
                             };
                             match &mitre.cut {
                                 Some((edge, cut_face, cut_points)) if *edge == self.key => {
@@ -3076,6 +3085,7 @@ impl Edge {
                         from: 0.,
                         to: length,
                         pcurve: None,
+                        source: None,
                     };
                     (vec![run], 0.)
                 }
@@ -3118,6 +3128,7 @@ impl Edge {
                             from: contact.at(us_first[i] - pipe.from, length),
                             to: contact.at(us_last[i] - pipe.from, length),
                             pcurve: pipe.pcurves[i].clone().map(Arc::new),
+                            source: None,
                         })
                     })
                     .collect::<Result<Vec<_>, OpError>>()?;
@@ -3430,6 +3441,7 @@ impl Edge {
                 from: 0.,
                 to: span,
                 pcurve: None,
+                source: None,
             },
             error,
         ))
@@ -3479,6 +3491,7 @@ impl Edge {
             from: 0.,
             to: span,
             pcurve: None,
+            source: None,
         };
         // The arc is in the plane of the pipe's circle, through the contacts' ends.
         let error = points
@@ -3551,6 +3564,7 @@ impl Edge {
             from: 0.,
             to: span,
             pcurve: None,
+            source: None,
         };
         Ok(Some((vec![(run.clone(), run)], error)))
     }
@@ -3804,6 +3818,7 @@ impl Edge {
             from,
             to,
             pcurve: None,
+            source: None,
         })
     }
 
@@ -3820,6 +3835,7 @@ impl Edge {
                 from: contact.range.0,
                 to: contact.range.1,
                 pcurve: pipe.pcurves[i].clone().map(Arc::new),
+                source: None,
             })
         };
         Ok([run(0)?, run(1)?])
@@ -3992,6 +4008,7 @@ impl Edge {
             from: 0.,
             to: span,
             pcurve: None,
+            source: None,
         })
     }
 
@@ -5202,6 +5219,7 @@ fn cut(
                     from,
                     to,
                     pcurve: Some(Arc::new(segment.pcurves[k].clone())),
+                    source: None,
                 };
                 (run(0), run(1))
             })

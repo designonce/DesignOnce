@@ -54,7 +54,7 @@ pub(crate) fn add_marks(
     let mut section_cuts = BTreeMap::<usize, Vec<(f64, usize)>>::new();
     let mut made = Vec::new();
     let mut places = Vec::new();
-    for (f, marks) in part.marks() {
+    for (f, _) in part.marks() {
         let id = FaceId(operand, f);
         let on_face = found
             .on(id)
@@ -67,7 +67,7 @@ pub(crate) fn add_marks(
         let record = part.face_record(f)?;
         let surface = record.owned_surface_local();
         let face_own = Own::face(record);
-        for (place, mark) in (0u32..).zip(marks) {
+        for (place, mark) in part.face_marks(f) {
             let curve = Arc::new(mark.curve_on(surface.clone())?);
             let own = face_own.looser(Own::of(mark.tolerance));
             let range = (mark.range().0.0, mark.range().1.0);
@@ -261,24 +261,30 @@ fn parts(
         .collect()
 }
 
-/// Each part of `loose` that lies on face `face` of `part`, as a mark on that face, where it is a
-/// part of a mark or `all` takes every loose part.
+/// Each part of `loose` that lies on face `face` of the first operand, as a mark on that face, with
+/// the mark of that operand it is a piece of, where it is a part of a mark or `all` takes every
+/// loose part.
 pub(crate) fn loose_marks(
     found: &Found,
     face: FaceKey,
     loose: &[LoosePart],
     marks: &MarkSections,
     all: bool,
-) -> Result<Vec<(FaceKey, Mark)>, OpError> {
+) -> Result<Vec<(FaceKey, Mark, Option<golf_core::part::MarkKey>)>, OpError> {
     loose
         .iter()
         .filter(|(s, ..)| all || marks.holds(*s))
         .filter_map(|&(s, from, to)| {
             let section = &found.sections[s];
             let (_, _, pcurve) = section.cuts.iter().find(|(f, ..)| *f == FaceId(0, face))?;
+            let origin = s
+                .checked_sub(found.first_mark)
+                .and_then(|i| found.mark_places.get(i))
+                .filter(|(f, _)| f.0 == 0)
+                .map(|&(_, key)| key);
             Some(
                 Mark::new(pcurve.clone(), (Umm(from), Umm(to)), section.tolerance)
-                    .map(|mark| (face, mark))
+                    .map(|mark| (face, mark, origin))
                     .map_err(OpError::from),
             )
         })

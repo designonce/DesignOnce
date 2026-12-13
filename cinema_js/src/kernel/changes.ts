@@ -30,9 +30,8 @@ export function changedFaces(
   if (!previous) {
     return { whole: true };
   }
-  const stream = (part: GolfPart) => part.part_key().split('v')[0];
   if (
-    (!sharedStream && stream(previous) !== stream(next)) ||
+    (!sharedStream && previous.part_stream() !== next.part_stream()) ||
     previous.name() !== next.name() ||
     JSON.stringify(previous.colour()) !== JSON.stringify(next.colour())
   ) {

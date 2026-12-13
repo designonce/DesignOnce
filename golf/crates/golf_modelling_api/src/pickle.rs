@@ -21,7 +21,7 @@ use crate::Part;
 use crate::Result;
 use crate::part::PickledPartReads;
 
-const GROUP_PICKLE_HEADER: &[u8] = b"GOLFGROUP\x02";
+const GROUP_PICKLE_HEADER: &[u8] = b"GOLFGROUP\x03";
 
 pub(crate) fn encode_error(error: impl Display) -> ModelError {
     ModelError::new(ErrorKind::Failed, "pickle", error.to_string())
@@ -244,7 +244,7 @@ impl Group {
     }
 }
 
-const ASSEMBLY_PICKLE_HEADER: &[u8] = b"GOLFGROUP\x02";
+const ASSEMBLY_PICKLE_HEADER: &[u8] = b"GOLFGROUP\x03";
 
 /// An assembly as part definitions and a layout that places them, each definition held once
 /// however many times it is placed.
@@ -344,8 +344,8 @@ mod tests {
     }
 
     #[test]
-    fn a_group_pickle_of_version_one_is_refused() -> Result<()> {
-        const VERSION_ONE: &[u8] = b"GOLFGROUP\x01";
+    fn a_group_pickle_of_version_two_is_refused() -> Result<()> {
+        const VERSION_TWO: &[u8] = b"GOLFGROUP\x02";
         let group = Group {
             name: String::new(),
             members: vec![Member::Part(Arc::new(Part::cuboid(2., 3., 4., None)?))],
@@ -354,8 +354,8 @@ mod tests {
         let body = bytes
             .strip_prefix(GROUP_PICKLE_HEADER)
             .expect("a pickle starts with its header");
-        let old = [VERSION_ONE, body].concat();
-        let error = Group::from_pickle_bytes(&old).expect_err("a version 1 group pickle");
+        let old = [VERSION_TWO, body].concat();
+        let error = Group::from_pickle_bytes(&old).expect_err("a version 2 group pickle");
         assert_eq!(error.kind, ErrorKind::Io);
         assert_eq!(error.message, "unsupported pickle format");
         Ok(())

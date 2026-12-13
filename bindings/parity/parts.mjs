@@ -66,11 +66,11 @@ function sewnValues() {
   const sheet = g.Part.sew(facesApart(6), 1e-3);
   const solid = g.Part.sew_solid(facesApart(6), 1e-3);
   const closed = g.Part.sew(facesApart(6), 1e-3);
-  const body = closed.sheets()[0].into_solid(closed, 1e-3);
+  const body = closed.sheets().get(0).into_solid(closed, 1e-3);
   const defaulted = g.Part.sew_solid(facesApart(6));
   const given = g.Part.sew(facesApart(6), g.Tolerance.given(1e-3));
   const picked = g.Part.sew(facesApart(6), g.Tolerance.DEFAULT);
-  picked.sheets()[0].into_solid(picked);
+  picked.sheets().get(0).into_solid(picked);
   // `PartList.to_array` gives forks, so the first part's entities come from the array.
   const apart = sheetsApart(6);
   const limited = g.Part.sew_limited(
@@ -80,7 +80,7 @@ function sewnValues() {
     apart[0].edges(),
   );
   return [
-    sheetValues(sheet, sheet.sheets()),
+    sheetValues(sheet, sheet.sheets().to_array()),
     [solid.num_solids(), solid.num_sheets(), solid.volume(), solid.faces().length],
     [body.id(), closed.num_solids(), closed.num_sheets()],
     [defaulted.num_solids(), defaulted.volume(), given.num_sheets(), picked.num_solids()],
@@ -103,9 +103,19 @@ function thickenedValues() {
   ];
 }
 
+/** A new part holding what `make` adds to it. */
+function built(make) {
+  const part = g.Part.empty();
+  make(part);
+  return part;
+}
+
+/** A 2 by 2 square sheet about the origin, with the sketch it was made from. */
+const squareFace = () => built((p) => g.Sketch.rectangle(p, 2, 2).face(p));
+
 function sheetBoolean(name) {
-  const part = g.Sketch.rectangle(2, 2).face();
-  part[name](g.Sketch.rectangle(2, 2).translated(1, 1).face());
+  const part = squareFace();
+  part[name](built((p) => g.Sketch.rectangle(p, 2, 2).translate(p, 1, 1).face(p)));
   return [part.num_sheets(), part.area(), part.faces().ids(), part.edges().length];
 }
 
@@ -124,7 +134,7 @@ function sheetValues(part, sheets) {
     ];
   };
   return [
-    part.sheets().map((s) => s.id()),
+    part.sheets().to_array().map((s) => s.id()),
     [part.num_solids(), part.num_sheets(), part.num_wireframes(), part.wireframes().length],
     sheets.map(one),
   ];
@@ -331,13 +341,13 @@ function closePoint(found, expected) {
 
 function translatedSweepValues() {
   // The rectangle keeps its area across z all the way up: 2 * 3 * 12.
-  const prism = g.Sketch.rectangle(2, 3).sweep_translated(g.Path.line([0, 0, 0], [5, 0, 12]));
+  const prism = built((p) => g.Sketch.rectangle(p, 2, 3).sweep_translated(p, g.Path.line([0, 0, 0], [5, 0, 12])));
   // The open sweeps: a tube of 2 pi * 12 along a spline on one line, and a strip of 3 along x
   // moved up 12 along a bowed spline, whose area is its length times the rise.
   const straight = g.Path.spline([0, 0, 0, 0, 0, 4, 0, 0, 8, 0, 0, 12]);
-  const tube = g.Sketch.circle(1).sweep_translated_open(straight);
+  const tube = built((p) => g.Sketch.circle(p, 1).sweep_translated_open(p, straight));
   const bowed = g.Path.spline([0, 0, 0, 2, 0, 4, 5, 0, 8, 6, 0, 12]);
-  const strip = g.Chain.polyline([0, 0, 3, 0]).sweep_translated_open(bowed);
+  const strip = built((p) => g.Chain.polyline(p, [0, 0, 3, 0]).sweep_translated_open(p, bowed));
   return [
     close(prism.volume(), 72),
     prism.faces().length,
@@ -350,7 +360,7 @@ function roundedTaperValues() {
   // A 10 square leaning out 5 degrees over 10: its sections grow by d = z tan 5 with round
   // corners, of area 100 + 40 d + pi d^2.
   const lean = Math.tan((5 * Math.PI) / 180);
-  const part = g.Sketch.rectangle(10, 10).extrude_tapered_rounded(10, -5);
+  const part = built((p) => g.Sketch.rectangle(p, 10, 10).extrude_tapered_rounded(p, 10, -5));
   const volume = 1000 + 40 * lean * 50 + (Math.PI * lean * lean * 1000) / 3;
   return [close(part.volume(), volume), part.faces().length, part.edges().length];
 }
@@ -460,7 +470,7 @@ function offsetChamferValues() {
 function markedBox() {
   const part = g.Part.cuboid(10, 20, 30);
   const top = part.faces().highest(part, z).get(0);
-  const made = part.add_mark(top, g.Chain.polyline([-2, -3, 3, 4]).moved(at(0, 0, 15)));
+  const made = part.add_mark(top, g.Chain.polyline(part, [-2, -3, 3, 4]).move_by(part, at(0, 0, 15)));
   if (made.length !== 1) throw new Error(`the line made ${made.length} marks`);
   return part;
 }
@@ -481,7 +491,7 @@ function marksValues() {
   const part = markedBox();
   const top = part.faces().highest(part, z).get(0);
   const mark = part.marks()[0];
-  if (!mark.equals(top.marks(part)[0]) || !mark.face().equals(top)) throw new Error("the mark is not the top's");
+  if (!mark.equals(top.marks(part)[0]) || !mark.face(part).equals(top)) throw new Error("the mark is not the top's");
   const found = nums(mark.ends(part));
   const ends = [closePoint(found.slice(0, 3), [-2, -3, 15]), closePoint(found.slice(3), [3, 4, 15])];
   const middle = closePoint(nums(mark.point_at(part, 0.5)), [0.5, 0.5, 15]);
@@ -504,7 +514,7 @@ function marksValues() {
   // A circle marks the face as one closed mark; the face keeps its area.
   const ring = g.Part.cuboid(10, 20, 30);
   const ringTop = ring.faces().highest(ring, z).get(0);
-  const circle = ring.add_mark_sketch(ringTop, g.Sketch.circle(2).moved(at(0, 0, 15)));
+  const circle = ring.add_mark_sketch(ringTop, g.Sketch.circle(ring, 2).move_by(ring, at(0, 0, 15)));
   // An offset moves the top off its surface, so its mark is dropped and recorded.
   const grown = part.fork();
   grown.offset(1);
@@ -512,8 +522,8 @@ function marksValues() {
   return [
     ends,
     middle,
-    [mark.index(), mark.is_closed(part), part.faces().length, part.edges().length, part.is_valid()],
-    [split.num_solids(), split.marks().length, split.is_valid()],
+    [mark.is_closed(part), part.faces().length, part.edges().length, part.is_valid()],
+    [split.num_solids(), split.marks().length, mark.resolve(split).length, split.is_valid()],
     [circle.length, circle[0].is_closed(ring), close(ring.area(), 2 * (200 + 300 + 600))],
     [grown.marks().length, record.dropped_marks().map((s) => s.from_entity()), nums(record.dropped_mark_counts())],
   ];
@@ -542,21 +552,29 @@ const parts = {
     box.fuse_all(list(g.PartList, g.Part.cylinder(1, 34).placed_at(g.Location.polar(3, 4))));
     return box;
   },
-  revolve: () => g.Sketch.rectangle(2, 4).translated(6, 0).placed_on(g.Plane.XZ).revolve(z),
+  revolve: () =>
+    built((p) => g.Sketch.rectangle(p, 2, 4).translate(p, 6, 0).place_on(p, g.Plane.XZ).revolve(p, z)),
   revolve_about: () =>
-    g.Sketch.rectangle(2, 4)
-      .translated(4, 2)
-      .revolve_about(new g.Axis([10, 1, 2], [1, 0, 0]), [0, 1, 0]),
-  loft: () => g.Part.loft(list(g.SketchList, [g.Sketch.circle(4), g.Sketch.rectangle(6, 6).moved(at(0, 0, 10))])),
+    built((p) =>
+      g.Sketch.rectangle(p, 2, 4)
+        .translate(p, 4, 2)
+        .revolve_about(p, new g.Axis([10, 1, 2], [1, 0, 0]), [0, 1, 0]),
+    ),
+  loft: () =>
+    built((p) =>
+      p.loft(list(g.SketchList, [g.Sketch.circle(p, 4), g.Sketch.rectangle(p, 6, 6).move_by(p, at(0, 0, 10))])),
+    ),
   loft_ruled: () =>
-    g.Part.loft(
-      list(g.SketchList, [
-        g.Sketch.rectangle(2, 2),
-        g.Sketch.rectangle(4, 4).moved(at(0, 0, 1)),
-        g.Sketch.rectangle(2, 2).moved(at(0, 0, 2)),
-      ]),
-      true,
-      true,
+    built((p) =>
+      p.loft(
+        list(g.SketchList, [
+          g.Sketch.rectangle(p, 2, 2),
+          g.Sketch.rectangle(p, 4, 4).move_by(p, at(0, 0, 1)),
+          g.Sketch.rectangle(p, 2, 2).move_by(p, at(0, 0, 2)),
+        ]),
+        true,
+        true,
+      ),
     ),
   skin: () =>
     g.Part.skin(
@@ -596,11 +614,11 @@ const parts = {
     return box;
   },
   split_face: () => {
-    box.split_face(box.faces().highest(box, z).get(0), g.Sketch.rectangle(4, 40).moved(at(0, 0, 15)));
+    box.split_face(box.faces().highest(box, z).get(0), g.Sketch.rectangle(box, 4, 40).move_by(box, at(0, 0, 15)));
     return box;
   },
   project: () => {
-    box.project(g.Sketch.rectangle(4, 40).moved(at(0, 0, 40)));
+    box.project(g.Sketch.rectangle(box, 4, 40).move_by(box, at(0, 0, 40)));
     return box;
   },
   holes: () => {
@@ -618,24 +636,31 @@ const parts = {
     return placed;
   },
   spring: () =>
-    g.Sketch.circle(0.4)
-      .placed_on(new g.Plane(g.Path.helix(2, 6, 3).start(), [0, 0, 1], [0, 1, 0]))
-      .sweep(g.Path.helix(2, 6, 3)),
+    built((p) =>
+      g.Sketch.circle(p, 0.4)
+        .place_on(p, new g.Plane(g.Path.helix(2, 6, 3).start(), [0, 0, 1], [0, 1, 0]))
+        .sweep(p, g.Path.helix(2, 6, 3)),
+    ),
   spline: () =>
-    g.Sketch.rectangle(0.6, 2.4)
-      .placed_on(new g.Plane([4, 0, 50], [1, 0, 0], [0, 0, -1]))
-      .sweep(g.Path.spline([4, 0, 50, 4.6, 0, 44, 6, 0, 30, 5.5, 0, 20], [0, 0, -1, 0, 0, -1])),
+    built((p) =>
+      g.Sketch.rectangle(p, 0.6, 2.4)
+        .place_on(p, new g.Plane([4, 0, 50], [1, 0, 0], [0, 0, -1]))
+        .sweep(p, g.Path.spline([4, 0, 50, 4.6, 0, 44, 6, 0, 30, 5.5, 0, 20], [0, 0, -1, 0, 0, -1])),
+    ),
   builder: () =>
-    g.Sketch.circle(0.5)
-      .placed_on(new g.Plane([0, 0, 0], [0, 1, 0], [1, 0, 0]))
-      .sweep(
-        g.Path.spline_from(
-          new g.PathSplineBuilder()
-            .points([0, 0, 0, 5, 1, 0, 10, -1, 2, 15, 0, 3])
-            .start(g.EndCondition.derivative([5, 0, 0]))
-            .end(g.EndCondition.ESTIMATED),
+    built((p) =>
+      g.Sketch.circle(p, 0.5)
+        .place_on(p, new g.Plane([0, 0, 0], [0, 1, 0], [1, 0, 0]))
+        .sweep(
+          p,
+          g.Path.spline_from(
+            new g.PathSplineBuilder()
+              .points([0, 0, 0, 5, 1, 0, 10, -1, 2, 15, 0, 3])
+              .start(g.EndCondition.derivative([5, 0, 0]))
+              .end(g.EndCondition.ESTIMATED),
+          ),
         ),
-      ),
+    ),
   aligned: () => {
     box.align(g.Align.Min, undefined, g.Align.Max);
     return box;
@@ -650,22 +675,26 @@ const parts = {
   },
   scaled: () => box.scaled(2),
   "sketch corners": () =>
-    g.Sketch.circle(10)
-      .cut(g.Sketch.circle(6))
-      .split([0, 0], [1, 0], g.Keep.Above)
-      .fillet_corners(1)
-      .offset(0.5)
-      .extrude(2),
-  "sketch extended offset": () => g.Sketch.regular_polygon(5, 5).offset_with(1, g.Corners.Extend).extrude(1),
-  "sketch outline": () => g.Sketch.rectangle(10, 6).outline(1, g.OutlineSide.Both, g.Corners.Extend).extrude(1),
+    built((p) =>
+      g.Sketch.circle(p, 10)
+        .cut(p, g.Sketch.circle(p, 6))
+        .split(p, [0, 0], [1, 0], g.Keep.Above)
+        .fillet_corners(p, 1)
+        .offset(p, 0.5)
+        .extrude(p, 2),
+    ),
+  "sketch extended offset": () =>
+    built((p) => g.Sketch.regular_polygon(p, 5, 5).offset_with(p, 1, g.Corners.Extend).extrude(p, 1)),
+  "sketch outline": () =>
+    built((p) => g.Sketch.rectangle(p, 10, 6).outline(p, 1, g.OutlineSide.Both, g.Corners.Extend).extrude(p, 1)),
 };
-const slot = () => g.Sketch.slot(8, 2).extrude(1);
+const slot = () => built((p) => g.Sketch.slot(p, 8, 2).extrude(p, 1));
 const errors = {
   "negative box": () => g.Part.cuboid(-1, 1, 1),
-  "large sketch fillet": () => g.Sketch.rectangle(2, 2).fillet_corners(1.5),
+  "large sketch fillet": () => built((p) => g.Sketch.rectangle(p, 2, 2).fillet_corners(p, 1.5)),
   "missing id": () => box.face("Face(999v1)"),
   "bad id": () => box.face("a face"),
-  "two sides": () => g.Sketch.regular_polygon(1, 2),
+  "two sides": () => g.Sketch.regular_polygon(g.Part.empty(), 1, 2),
   "outer face removed": () => box.remove_faces(box.faces().highest(box, z)),
   "three tangents": () => g.Path.spline([0, 0, 0, 1, 1, 0], [1, 0, 0, 1, 0, 0, 1, 0, 0]),
   "curved fillet": () =>
@@ -694,19 +723,19 @@ const errors = {
     coloured.set_colour([1, 0, 0, 1.5]);
     return coloured;
   },
-  "short sketch point": () => g.Sketch.polygon([0, 0, 1, 0, 1]),
+  "short sketch point": () => g.Sketch.polygon(g.Part.empty(), [0, 0, 1, 0, 1]),
   "sheet from no faces": () => g.Sheet.from_faces(box, new g.FaceList()),
-  "sheet of another part": () => box.fork().bodies()[0].into_sheet(box),
+  "sheet of another part": () => box.fork().bodies().get(0).into_sheet(box),
   "open faces sewn into a solid": () => g.Part.sew_solid(facesApart(5), 1e-3),
   "open sheet into a solid": () => {
     const part = g.Part.sew(facesApart(5), 1e-3);
-    return part.sheets()[0].into_solid(part, 1e-3);
+    return part.sheets().get(0).into_solid(part, 1e-3);
   },
   "sewing tolerance": () => g.Part.sew(facesApart(2), 0),
   "negative sewing tolerance": () => g.Part.sew_solid(facesApart(2), -1e-3),
   "tolerance that is not a number": () => {
     const part = g.Part.sew(facesApart(6), 1e-3);
-    return part.sheets()[0].into_solid(part, NaN);
+    return part.sheets().get(0).into_solid(part, NaN);
   },
   "matching tolerance of zero": () => box.match_faces(box.fork(), 0),
   "tolerance that is a string": () => box.match_faces(box.fork(), "1e-3"),
@@ -714,13 +743,16 @@ const errors = {
   "given tolerance of zero": () => g.Tolerance.given(0),
   "mark outside its face": () => {
     const part = box.fork();
-    return part.add_mark(part.faces().highest(part, z).get(0), g.Chain.polyline([20, 0, 30, 0]).moved(at(0, 0, 15)));
+    return part.add_mark(
+      part.faces().highest(part, z).get(0),
+      g.Chain.polyline(part, [20, 0, 30, 0]).move_by(part, at(0, 0, 15)),
+    );
   },
   "sewing limited to another part's vertex": () =>
     g.Part.sew_limited(facesApart(2), 1e-3, box.vertices(), list(g.EdgeList, [])),
   "thickened solid": () => box.fork().thicken(1),
   "thickened closed sheet": () => g.Part.sew(facesApart(6), 1e-3).thicken(1),
-  "pieces of a sheet": () => box.pieces(g.Sketch.rectangle(2, 2).face()),
+  "pieces of a sheet": () => box.pieces(squareFace()),
   "entities swept along no direction": () =>
     box.extrude_entities(
       box.faces().highest(box, z),
@@ -730,12 +762,10 @@ const errors = {
       5,
     ),
   "sheets not in one plane": () =>
-    g.Sketch.rectangle(2, 2)
-      .face()
-      .fuse_sheets(g.Sketch.rectangle(2, 2).face().placed_at(list(g.LocationList, [at(0, 0, 1)]))[0]),
+    squareFace().fuse_sheets(squareFace().placed_at(list(g.LocationList, [at(0, 0, 1)]))[0]),
   "sheet inside a solid": () => {
     const part = box.fork();
-    part.split_by(g.Sketch.rectangle(2, 2).face(), g.Keep.Both);
+    part.split_by(squareFace(), g.Keep.Both);
     return part;
   },
   "tool that cuts no solid": () => {
@@ -750,7 +780,8 @@ const defaults = {
     g.Location.polar(5, 3)
       .to_array()
       .map((loc) => nums(loc.position())),
-  revolve: () => g.Sketch.rectangle(1, 1).translated(3, 0).placed_on(g.Plane.XZ).revolve(z).volume(),
+  revolve: () =>
+    built((p) => g.Sketch.rectangle(p, 1, 1).translate(p, 3, 0).place_on(p, g.Plane.XZ).revolve(p, z)).volume(),
   helix: () => nums(g.Path.helix(2, 6, 3).end()),
   colour: () => {
     const coloured = box.fork();
@@ -832,43 +863,74 @@ const values = {
   "face distance": () => box.faces().get(0).distance_to(box, box.faces().get(1)).distance(),
   "sketch face": () =>
     ((part) => [part.area(), part.num_solids(), part.faces().ids(), part.edges().length])(
-      g.Sketch.rectangle(4, 4).cut(g.Sketch.circle(1)).fuse(g.Sketch.circle(1).translated(6, 0)).face(),
+      built((p) =>
+        g.Sketch.rectangle(p, 4, 4)
+          .cut(p, g.Sketch.circle(p, 1))
+          .fuse(p, g.Sketch.circle(p, 1).translate(p, 6, 0))
+          .face(p),
+      ),
     ),
   "open builders": () =>
     [
-      g.Sketch.rectangle(4, 4).cut(g.Sketch.circle(1)).extrude_open(3),
-      g.Sketch.rectangle(2, 4).translated(6, 0).placed_on(g.Plane.XZ).revolve_open(z, 90),
-      g.Sketch.rectangle(2, 2).placed_on(g.Plane.YZ).sweep_open(g.Path.polyline([0, 0, 0, 10, 0, 0])),
-      g.Part.loft_open(list(g.SketchList, [g.Sketch.circle(4), g.Sketch.rectangle(6, 6).moved(at(0, 0, 10))])),
+      built((p) => g.Sketch.rectangle(p, 4, 4).cut(p, g.Sketch.circle(p, 1)).extrude_open(p, 3)),
+      built((p) => g.Sketch.rectangle(p, 2, 4).translate(p, 6, 0).place_on(p, g.Plane.XZ).revolve_open(p, z, 90)),
+      built((p) =>
+        g.Sketch.rectangle(p, 2, 2)
+          .place_on(p, g.Plane.YZ)
+          .sweep_open(p, g.Path.polyline([0, 0, 0, 10, 0, 0])),
+      ),
+      built((p) =>
+        p.loft_open(
+          list(g.SketchList, [g.Sketch.circle(p, 4), g.Sketch.rectangle(p, 6, 6).move_by(p, at(0, 0, 10))]),
+        ),
+      ),
     ].map((part) => [part.area(), part.num_solids(), part.num_sheets(), part.faces().ids(), part.edges().length]),
   "open chains": () =>
     [
-      g.Chain.polyline([0, 0, 3, 0, 3, 2]).extrude_open(5),
-      g.Chain.from_curves(list(g.SketchCurveList, [g.SketchCurve.arc([3, 0], [3, -1], 180)]))
-        .placed_on(g.Plane.XZ)
-        .revolve_open(z, 90),
-      g.Chain.polyline([0, 0, 1, 0, 1, 1]).placed_on(g.Plane.YZ).sweep_open(g.Path.polyline([0, 0, 0, 10, 0, 0])),
-      g.Part.loft_open_chains(
-        list(g.ChainList, [g.Chain.polyline([-2, 0, 2, 0]), g.Chain.polyline([1, 0, -1, 0]).moved(at(0, 0, 10))]),
+      built((p) => g.Chain.polyline(p, [0, 0, 3, 0, 3, 2]).extrude_open(p, 5)),
+      built((p) =>
+        g.Chain.from_curves(p, list(g.SketchCurveList, [g.SketchCurve.arc([3, 0], [3, -1], 180)]))
+          .place_on(p, g.Plane.XZ)
+          .revolve_open(p, z, 90),
+      ),
+      built((p) =>
+        g.Chain.polyline(p, [0, 0, 1, 0, 1, 1])
+          .place_on(p, g.Plane.YZ)
+          .sweep_open(p, g.Path.polyline([0, 0, 0, 10, 0, 0])),
+      ),
+      built((p) =>
+        p.loft_open_chains(
+          list(g.ChainList, [
+            g.Chain.polyline(p, [-2, 0, 2, 0]),
+            g.Chain.polyline(p, [1, 0, -1, 0]).move_by(p, at(0, 0, 10)),
+          ]),
+        ),
       ),
     ].map((part) => [part.area(), part.num_solids(), part.num_sheets(), part.faces().ids(), part.edges().length]),
   "chain offsets": () => {
-    const l = g.Chain.polyline([0, 0, 2, 0, 2, 1]);
-    const chains = (found) => (Array.isArray(found) ? found : found.to_array());
+    const part = g.Part.empty();
+    const l = g.Chain.polyline(part, [0, 0, 2, 0, 2, 1]);
+    const all = (found) => (Array.isArray(found) ? found : found.to_array());
+    const sheetArea = (c) =>
+      all(c.extrude_open(part, 1)).reduce((total, s) => total + s.area(part), 0);
+    const loops = g.Chain.polyline(part, [-0.5, 4, -0.5, 2, -2, 2, -2, 0, 2, 0, 2, 2, 0.5, 2, 0.5, 4]).offset_both(
+      part,
+      0.6,
+      g.Corners.Round,
+    );
     return [
       ...[
         [0.5, g.Corners.Round],
         [-0.5, g.Corners.Round],
         [-0.5, g.Corners.Extend],
       ].map(([d, corners]) =>
-        chains(l.offset(d, corners).chains()).map((c) => [chains(c.curves()).length, c.extrude_open(1).area()]),
+        all(l.offset(part, d, corners).chains()).map((c) => [all(c.curves(part)).length, sheetArea(c)]),
       ),
-      chains(l.offset_both(0.5, g.Corners.Extend).chains()).map((c) => chains(c.curves()).length),
-      ((k) => [chains(k.chains()).length, chains(k.loops()).map((s) => s.area())])(
-        g.Chain.polyline([-0.5, 4, -0.5, 2, -2, 2, -2, 0, 2, 0, 2, 2, 0.5, 2, 0.5, 4]).offset_both(0.6, g.Corners.Round),
-      ),
-      chains(
+      all(l.offset_both(part, 0.5, g.Corners.Extend).chains()).map((c) => all(c.curves(part)).length),
+      [all(loops.chains()).length, all(loops.loops()).map((s) => s.area(part))],
+      all(
         g.trim_offsets(
+          part,
           list(g.SketchCurveList, [g.SketchCurve.line([0, 0.5], [2, 0.5]), g.SketchCurve.line([1.5, 0], [1.5, 1])]),
           list(g.ChainList, [l]),
           0.5,
@@ -921,17 +983,18 @@ const values = {
       .map((f) => round.is_coaxial(plate, f))
       .concat([rims.get(0).is_coaxial(plate, rims.get(1))]);
   },
-  sheets: () => sheetValues(box, box.bodies()[0].into_sheet(box)),
+  sheets: () => sheetValues(box, box.bodies().get(0).into_sheet(box).to_array()),
   "trimmed sheet": () => {
-    const part = g.Sketch.rectangle(10, 20).face();
-    return sheetValues(part, part.sheets()[0].trim(part, g.Sketch.rectangle(4, 40).moved(at(0, 0, 5)), [3, 0, 0]));
+    const part = built((p) => g.Sketch.rectangle(p, 10, 20).face(p));
+    const tool = g.Sketch.rectangle(part, 4, 40).move_by(part, at(0, 0, 5));
+    return sheetValues(part, part.sheets().get(0).trim(part, tool, [3, 0, 0]).to_array());
   },
   "sheet from faces": () => {
     const part = g.Sheet.from_faces(box, list(g.FaceList, box.faces().to_array().slice(0, 5)));
     return [
       part.num_solids(),
       part.faces().ids(),
-      part.sheets().map((s) => [s.id(), s.is_closed(part), s.area(part)]),
+      part.sheets().to_array().map((s) => [s.id(), s.is_closed(part), s.area(part)]),
       part
         .edges()
         .to_array()
@@ -998,13 +1061,13 @@ const values = {
       pieces.part().volume(),
       pieces.pieces().map((p) => [p.body().id(), p.in_target(), p.in_tool()]),
       pieces.shared().map((s) => [s.a().id(), s.b().id()]),
-      pieces.sheets().map((s) => s.id()),
+      pieces.sheets().to_array().map((s) => s.id()),
       pieces.part().area(),
     ])(box.pieces(sheetAt(0))),
   "cookie cut": () =>
     [g.Combine.Fuse, g.Combine.Cut, g.Combine.Intersect].map((op) =>
       ((part) => [
-        part.cookie_cut(g.Part.cuboid(10, 20, 30, at(5, 5, 5)), op).map((s) => s.id()),
+        part.cookie_cut(g.Part.cuboid(10, 20, 30, at(5, 5, 5)), op).to_array().map((s) => s.id()),
         part.num_solids(),
         part.faces().ids(),
         part.area(),
@@ -1014,9 +1077,7 @@ const values = {
 
 /** A 40 by 40 square sheet in the plane at height `z`. */
 function sheetAt(z) {
-  return g.Sketch.rectangle(40, 40)
-    .face()
-    .placed_at(list(g.LocationList, [at(0, 0, z)]))[0];
+  return built((p) => g.Sketch.rectangle(p, 40, 40).face(p)).placed_at(list(g.LocationList, [at(0, 0, z)]))[0];
 }
 
 function resetParts() {

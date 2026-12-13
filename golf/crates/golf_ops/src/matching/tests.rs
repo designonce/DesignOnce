@@ -819,7 +819,7 @@ fn versions_in_one_stream_are_prepared_as_distinct_snapshots() {
     changed.add_body(wire, vec![], None).expect("wire owner");
     changed.materialize().expect("append complete edge");
     let changed = operation.commit().expect("accept version").0;
-    assert_eq!(source.key().index(), changed.key().index());
+    assert_eq!(source.key().stream(), changed.key().stream());
     assert_ne!(source.key(), changed.key());
     let b = PartMatcher::new(&changed);
     assert_eq!(a.preparation().edges, 3);

@@ -54,8 +54,7 @@ fn face_at(part: &Part, z: f64) -> FaceKey {
 fn mark_ends(part: &Part, face: FaceKey) -> Vec<[Point3; 2]> {
     let record = part.face_record(face).expect("the face");
     part.face_marks(face)
-        .iter()
-        .map(|mark| {
+        .map(|(_, mark)| {
             let curve = mark
                 .curve_on(record.owned_surface_local())
                 .expect("a mark raises onto its face");
@@ -79,7 +78,12 @@ fn cube() -> Part {
     golf_ops::cuboid(SIDE, SIDE, SIDE).expect("a box").0
 }
 
-fn marked(part: &mut Part, face: FaceKey, from: Point3, to: Point3) -> Vec<usize> {
+fn marked(
+    part: &mut Part,
+    face: FaceKey,
+    from: Point3,
+    to: Point3,
+) -> Vec<golf_core::part::MarkKey> {
     let (curve, range) = line(from, to);
     add_mark(part, face, &curve, range, TOLERANCE)
         .expect("the curve marks the face")
@@ -95,8 +99,8 @@ fn a_mark_is_on_its_face_and_in_no_loop() {
     let mut part = cube();
     let top = face_at(&part, 2.);
     let made = marked(&mut part, top, p(0., 2., 2.), p(1.2, 0.8, 2.));
-    assert_eq!(made, vec![0]);
     let top = face_at(&part, 2.);
+    assert_eq!(made, part.face_mark_keys(top));
     assert!(same_ends(
         &mark_ends(&part, top),
         &[[p(0., 2., 2.), p(1.2, 0.8, 2.)]]
@@ -147,8 +151,8 @@ fn crossing_marks_are_split_where_they_cross() {
     marked(&mut part, top, p(0.5, 1., 2.), p(1.5, 1., 2.));
     let top = face_at(&part, 2.);
     let made = marked(&mut part, top, p(1., 0.5, 2.), p(1., 1.5, 2.));
-    assert_eq!(made, vec![2, 3]);
     let top = face_at(&part, 2.);
+    assert_eq!(made, part.face_mark_keys(top)[2..]);
     let middle = p(1., 1., 2.);
     assert!(same_ends(
         &mark_ends(&part, top),
@@ -221,7 +225,7 @@ fn a_mark_that_closes_a_region_with_a_cut_becomes_an_edge() {
 fn an_edge_made_from_a_mark_records_the_mark_as_its_source() {
     let mut part = cube();
     let top = face_at(&part, 2.);
-    marked(&mut part, top, p(0., 1., 2.), p(1., 1., 2.));
+    let made_mark = marked(&mut part, top, p(0., 1., 2.), p(1., 1., 2.))[0];
     let top = face_at(&part, 2.);
     let input = part.key();
     let (curve, range) = line(p(1., -1., 2.), p(1., 3., 2.));
@@ -242,7 +246,7 @@ fn an_edge_made_from_a_mark_records_the_mark_as_its_source() {
     assert_eq!(made.len(), 1);
     let mark = golf_core::part::EntityIdentity {
         part: input,
-        key: Entity::Mark(top, 0),
+        key: Entity::Mark(made_mark),
     };
     assert!(
         record
@@ -440,19 +444,30 @@ fn marks_that_leave_their_face_or_cross_are_found() {
         part.edit(|op| {
             let mut batch = op.batch()?;
             let face = batch.face(top)?;
+            let marks = marks
+                .into_iter()
+                .map(|mark| golf_core::part::MarkInput::Made(mark, Vec::new()))
+                .collect();
             batch.set_face_marks(face, marks)?;
             batch.materialize().map(|_| ())
         })
         .expect("marks are set");
         let top = face_at(&part, 2.);
-        (part.validate_marks(), top)
+        (
+            part.validate_marks(),
+            top,
+            part.face_mark_keys(top).to_vec(),
+        )
     };
-    let (issues, top) = with(vec![pcurve(p(-1., 1., 2.), p(1., 1., 2.))]);
+    let (issues, top, keys) = with(vec![pcurve(p(-1., 1., 2.), p(1., 1., 2.))]);
     assert_eq!(
         issues,
-        vec![golf_core::part::Issue::MarkOutside { face: top, mark: 0 }]
+        vec![golf_core::part::Issue::MarkOutside {
+            face: top,
+            mark: keys[0]
+        }]
     );
-    let (issues, top) = with(vec![
+    let (issues, top, keys) = with(vec![
         pcurve(p(0.5, 1., 2.), p(1.5, 1., 2.)),
         pcurve(p(1., 0.5, 2.), p(1., 1.5, 2.)),
     ]);
@@ -461,19 +476,19 @@ fn marks_that_leave_their_face_or_cross_are_found() {
         vec![
             golf_core::part::Issue::MarksCross {
                 face: top,
-                first: 0,
-                second: 1
+                first: keys[0],
+                second: keys[1]
             },
             golf_core::part::Issue::MarksCross {
                 face: top,
-                first: 1,
-                second: 0
+                first: keys[1],
+                second: keys[0]
             },
         ]
     );
-    let (issues, top) = with(vec![pcurve(p(0.5, 0., 2.), p(1.5, 0., 2.))]);
+    let (issues, top, keys) = with(vec![pcurve(p(0.5, 0., 2.), p(1.5, 0., 2.))]);
     assert!(
-        matches!(issues.as_slice(), [golf_core::part::Issue::MarkAlong { face, mark: 0, .. }] if *face == top)
+        matches!(issues.as_slice(), [golf_core::part::Issue::MarkAlong { face, mark, .. }] if *face == top && *mark == keys[0])
     );
 }
 

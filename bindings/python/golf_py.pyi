@@ -56,7 +56,7 @@ class Assembly:
     def __init__(self, name: str = "") -> None: ...
     @property
     def placements(self) -> tuple[Placement, ...]: ...
-    def place(self, target: Part | Assembly, name: str | None = None, location: Location | None = None, colour: Sequence[float | None] | None = None) -> Placement: ...
+    def place(self, target: Part | Assembly, name: str | None = None, location: Location | None = None, colour: Sequence[float | None] | None = None, bodies: Sequence[Body] | None = None) -> Placement: ...
     def remove(self, index: int) -> Placement: ...
     def reorder(self, index: int, new_index: int) -> None: ...
     def fork(self) -> Assembly: ...
@@ -71,6 +71,7 @@ class Placement:
     def colour(self) -> tuple[float, float, float, float | None] | None: ...
     @colour.setter
     def colour(self, value: Sequence[float | None] | None) -> None: ...
+    bodies: list[Body] | None
 
 class PlacedPart:
     @property
@@ -79,6 +80,9 @@ class PlacedPart:
     def path(self) -> tuple[int, ...]: ...
     @property
     def location(self) -> Location: ...
+    @property
+    def bodies(self) -> list[Body] | None: ...
+    def placed(self) -> Part: ...
 
 class GolfError(Exception):
     kind: str
@@ -90,6 +94,10 @@ class UnsupportedError(GolfError, NotImplementedError): ...
 class FailedError(GolfError, RuntimeError): ...
 class WrongPartError(GolfError, ValueError): ...
 class NotFoundError(GolfError, LookupError): ...
+class AmbiguousError(GolfError, LookupError): ...
+class UntrackedError(GolfError, LookupError): ...
+class WrongBaseError(GolfError, ValueError): ...
+class RefreshRequiredError(GolfError, ValueError): ...
 class IoError(GolfError, OSError): ...
 class OpenedError(FailedError):
     part: Part
@@ -353,174 +361,241 @@ class SketchCurve:
     def __repr__(self) -> str: ...
 
 class Sketch:
-    """Closed regions in a plane, bounded by curves."""
+    """Closed regions in a plane, bounded by curves, kept by a part as construction geometry: a handle
+    that names the sketch in its part. Its edits change it in place and keep its id, so every handle
+    to it sees them; `copy` makes another with an id of its own. Two sketches are equal when they
+    are the same entity of the same part.
+    """
     @staticmethod
-    def from_curves(curves: SketchCurve | Sequence[SketchCurve]) -> Sketch:
-        """The regions the curves bound."""
+    def from_curves(part: Part, curves: SketchCurve | Sequence[SketchCurve]) -> Sketch:
+        """The regions the curves bound, added to `part`."""
     @staticmethod
-    def polygon(corners: Sequence[Sequence[float]]) -> Sketch: ...
+    def polygon(part: Part, corners: Sequence[Sequence[float]]) -> Sketch: ...
     @staticmethod
-    def rectangle(width: float, height: float) -> Sketch:
+    def rectangle(part: Part, width: float, height: float) -> Sketch:
         """A rectangle centred on the origin."""
     @staticmethod
-    def rounded_rectangle(width: float, height: float, radius: float) -> Sketch: ...
+    def rounded_rectangle(part: Part, width: float, height: float, radius: float) -> Sketch: ...
     @staticmethod
-    def circle(radius: float) -> Sketch: ...
+    def circle(part: Part, radius: float) -> Sketch: ...
     @staticmethod
-    def regular_polygon(radius: float, sides: int) -> Sketch:
+    def regular_polygon(part: Part, radius: float, sides: int) -> Sketch:
         """The polygon of `sides` sides with its corners `radius` from the origin."""
     @staticmethod
-    def slot(centre_distance: float, width: float) -> Sketch:
+    def slot(part: Part, centre_distance: float, width: float) -> Sketch:
         """A slot whose end centres are `centre_distance` apart."""
     @staticmethod
-    def slot_overall(length: float, width: float) -> Sketch:
+    def slot_overall(part: Part, length: float, width: float) -> Sketch:
         """A slot `length` long overall."""
     @staticmethod
-    def trapezoid(width: float, height: float, left_angle: float, right_angle: float) -> Sketch: ...
-    def plane(self) -> Plane: ...
-    def curves(self) -> list[SketchCurve]: ...
-    def bounds(self) -> tuple[tuple[float, float], tuple[float, float]]:
+    def trapezoid(part: Part, width: float, height: float, left_angle: float, right_angle: float) -> Sketch: ...
+    def id(self) -> str:
+        """Its id, such as `Sketch(1v1)`."""
+    def stable_id(self) -> str:
+        """Its identity in its part's history, such as `Sketch#1@` and the history's key: edits that
+        continue it keep it.
+        """
+    def resolve(self, part: Part) -> list[Sketch]:
+        """What this handle names in `part`, a later version of its part or a fork of it: none where
+        it was removed.
+        """
+    def plane(self, part: Part) -> Plane: ...
+    def curves(self, part: Part) -> list[SketchCurve]: ...
+    def bounds(self, part: Part) -> tuple[tuple[float, float], tuple[float, float]]:
         """The box round the curves in the plane's coordinates: its lowest and highest corners."""
-    def area(self) -> float: ...
-    def aligned(self, x: Align | None = None, y: Align | None = None) -> Sketch:
-        """Moved so that its bounds are placed against the plane's origin as asked, along x and y."""
-    def translated(self, x: float, y: float) -> Sketch: ...
-    def rotated(self, angle: float) -> Sketch:
-        """Turned about the plane's origin by `angle` degrees."""
-    def moved(self, location: Location) -> Sketch: ...
-    def placed_on(self, plane: Plane) -> Sketch:
-        """The same regions, on another plane."""
-    def placed_at(self, locations: Location | Sequence[Location]) -> Sketch:
-        """A copy at each location, in the plane's coordinates, fused."""
-    def fillet_corners(self, radius: float) -> Sketch:
-        """Each corner of its loops, where the curves either side meet at an angle, rounded by an arc
+    def area(self, part: Part) -> float: ...
+    def copy(self, part: Part) -> Sketch:
+        """A copy in `part`, with an id of its own."""
+    def copy_to(self, part: Part, to: Part) -> Sketch:
+        """A copy of the sketch of `part` in `to`, with an id of its own."""
+    def align(self, part: Part, x: Align | None = None, y: Align | None = None) -> Sketch:
+        """Moves it so that its bounds are placed against the plane's origin as asked, along x and y."""
+    def translate(self, part: Part, x: float, y: float) -> Sketch: ...
+    def rotate(self, part: Part, angle: float) -> Sketch:
+        """Turns it about the plane's origin by `angle` degrees."""
+    def move_by(self, part: Part, location: Location) -> Sketch: ...
+    def place_on(self, part: Part, plane: Plane) -> Sketch:
+        """Puts the same regions on another plane."""
+    def place_at(self, part: Part, locations: Location | Sequence[Location]) -> Sketch:
+        """Replaces it with a copy at each location, in the plane's coordinates, fused."""
+    def fillet_corners(self, part: Part, radius: float) -> Sketch:
+        """Rounds each corner of its loops, where the curves either side meet at an angle, by an arc
         of `radius` touching both.
         """
-    def offset(self, distance: float) -> Sketch:
-        """Grown by `distance`, with arcs at its corners, or shrunk where `distance` is negative."""
-    def offset_with(self, distance: float, corners: Corners) -> Sketch:
-        """Grown by `distance`, or shrunk where it is negative, with the corners it moves away from
+    def offset(self, part: Part, distance: float) -> Sketch:
+        """Grows it by `distance`, with arcs at its corners, or shrinks it where `distance` is
+        negative.
+        """
+    def offset_with(self, part: Part, distance: float, corners: Corners) -> Sketch:
+        """Grows it by `distance`, or shrinks it where negative, with the corners it moves away from
         filled by `corners`: `Corners.Extend` runs a line on along each moved side to where the two
         meet.
         """
-    def outline(self, width: float, side: OutlineSide, corners: Corners) -> Sketch:
-        """The band `width` wide along its outlines and holes, on the side asked for, its edge moved
-        as `offset_with` moves it. Where the sketch shrunk by `width` leaves nothing, the band
-        inside is the whole sketch.
+    def outline(self, part: Part, width: float, side: OutlineSide, corners: Corners) -> Sketch:
+        """Replaces it with the band `width` wide along its outlines and holes, on the side asked for,
+        its edge moved as `offset_with` moves it. Where the sketch shrunk by `width` leaves nothing,
+        the band inside is the whole sketch.
         """
-    def split(self, through: Sequence[float], direction: Sequence[float], keep: Keep) -> Sketch:
-        """The part on one side of the line through `through` along `direction`: its left for
+    def split(self, part: Part, through: Sequence[float], direction: Sequence[float], keep: Keep) -> Sketch:
+        """Keeps the part on one side of the line through `through` along `direction`: its left for
         `Keep.Above`, its right for `Keep.Below`.
         """
-    def fuse(self, other: Sketch) -> Sketch: ...
-    def cut(self, other: Sketch) -> Sketch: ...
-    def intersect(self, other: Sketch) -> Sketch: ...
-    def __and__(self, other: Sketch) -> Sketch: ...
-    def fuse_all(self, others: Sketch | Sequence[Sketch]) -> Sketch: ...
-    def __add__(self, others: Sketch | Sequence[Sketch]) -> Sketch: ...
-    def cut_all(self, others: Sketch | Sequence[Sketch]) -> Sketch: ...
-    def __sub__(self, others: Sketch | Sequence[Sketch]) -> Sketch: ...
-    def extrude(self, distance: float) -> Part:
-        """The regions carried `distance` along the plane's normal."""
-    def extrude_open(self, distance: float) -> Part:
-        """The sides of `extrude` without its caps, as sheets: one for each loop of each region,
-        gathered into one part, not fused.
+    def fuse(self, part: Part, tool: Sketch) -> Sketch:
+        """Adds the regions of `tool`, a sketch of `part`, which stays."""
+    def cut(self, part: Part, tool: Sketch) -> Sketch:
+        """Removes the regions of `tool`, a sketch of `part`, which stays."""
+    def intersect(self, part: Part, tool: Sketch) -> Sketch:
+        """Keeps only what is also in `tool`, a sketch of `part`, which stays."""
+    def fuse_all(self, part: Part, tools: Sketch | Sequence[Sketch]) -> Sketch:
+        """Adds the regions of each of `tools`, sketches of `part`, which stay."""
+    def cut_all(self, part: Part, tools: Sketch | Sequence[Sketch]) -> Sketch:
+        """Removes the regions of each of `tools`, sketches of `part`, which stay."""
+    def extrude(self, part: Part, distance: float) -> list[Extruded]:
+        """Adds to `part` the solid each region sweeps carried `distance` along the plane's normal, or
+        against it where negative, each a body. Returns each body with its faces on the sketch's
+        plane, at the far end, and swept by its curves. The sketch stays.
         """
-    def face(self) -> Part:
-        """A sheet for each region: the face of the plane it bounds, with its holes. The sheets are
-        gathered into one part, not fused.
+    def extrude_add(self, part: Part, target: Body, distance: float) -> list[Extruded]:
+        """Fuses the solid `extrude` would make to `target`, a body of `part`, in one edit. A region
+        that would not touch `target` raises `InvalidArgumentError` naming it, and the part is
+        unchanged. Returns the bodies made with their faces from the extrusion.
         """
-    def extrude_both_ways(self, distance: float) -> Part:
-        """The regions carried `distance` each way along the plane's normal."""
-    def extrude_along(self, direction: Sequence[float], distance: float) -> Part: ...
-    def extrude_tapered(self, distance: float, angle: float) -> Part:
-        """Extruded with its sides turned in by `angle` degrees about the sketch's plane, out where
-        negative; holes widen where the outside narrows.
+    def extrude_cut(self, part: Part, target: Body, distance: float) -> list[Extruded]:
+        """Cuts the solid `extrude` would make from `target`, a body of `part`, in one edit. A region
+        that would remove nothing raises `InvalidArgumentError` naming it, and the part is
+        unchanged. Returns the bodies left with their faces from the extrusion: a blind pocket's
+        floor is among the end faces; a cut through has none.
         """
-    def extrude_tapered_rounded(self, distance: float, angle: float) -> Part:
+    def extrude_open(self, part: Part, distance: float) -> list[Sheet]:
+        """Adds to `part` the sides of `extrude` without its caps, as sheets: one for each loop of
+        each region.
+        """
+    def face(self, part: Part) -> list[Sheet]:
+        """Adds to `part` a sheet for each region: the face of the plane it bounds, with its holes."""
+    def extrude_both_ways(self, part: Part, distance: float) -> list[Body]:
+        """Adds to `part` the solids of the regions carried `distance` each way along the plane's
+        normal.
+        """
+    def extrude_along(self, part: Part, direction: Sequence[float], distance: float) -> list[Body]: ...
+    def extrude_tapered(self, part: Part, distance: float, angle: float) -> list[Body]:
+        """Adds to `part` the solids of `extrude` with their sides turned in by `angle` degrees about
+        the sketch's plane, out where negative; holes widen where the outside narrows.
+        """
+    def extrude_tapered_rounded(self, part: Part, distance: float, angle: float) -> list[Body]:
         """As `extrude_tapered`, with each corner the sides move apart at filled by a cone about the
         sketch's normal with its apex at the corner, so each section is the sketch grown or shrunk
         with round corners.
         """
-    def revolve(self, axis: Axis, angle: float = 360.) -> Part:
-        """The regions turned about the axis by `angle` degrees."""
-    def revolve_open(self, axis: Axis, angle: float = 360.) -> Part:
-        """The faces of `revolve` other than the regions at the start and end of the turn, as sheets
-        gathered into one part. All the way round, a region's sheets are closed.
+    def revolve(self, part: Part, axis: Axis, angle: float = 360.) -> list[Body]:
+        """Adds to `part` the solids of the regions turned about the axis by `angle` degrees."""
+    def revolve_open(self, part: Part, axis: Axis, angle: float = 360.) -> list[Sheet]:
+        """Adds to `part` the faces of `revolve` other than the regions at the start and end of the
+        turn, as sheets. All the way round, a region's sheets are closed.
         """
-    def revolve_about(self, axis: Axis, start: Sequence[float], angle: float = 360.) -> Part:
-        """The regions turned by `angle` degrees about an axis anywhere, as drawn on the XY plane
-        with x out from the axis towards `start` and y along the axis.
+    def revolve_about(self, part: Part, axis: Axis, start: Sequence[float], angle: float = 360.) -> list[Body]:
+        """Adds to `part` the solids of the regions turned by `angle` degrees about an axis anywhere,
+        as drawn on the XY plane with x out from the axis towards `start` and y along the axis.
         """
-    def sweep(self, path: Path, frenet: bool = False) -> Part:
-        """The regions carried along the path, by a Frenet frame where `frenet`, and otherwise by one
-        that turns as little as it can.
+    def sweep(self, part: Part, path: Path, frenet: bool = False) -> list[Body]:
+        """Adds to `part` the solids of the regions carried along the path, by a Frenet frame where
+        `frenet`, and otherwise by one that turns as little as it can.
         """
-    def sweep_open(self, path: Path, frenet: bool = False) -> Part:
-        """The faces of `sweep` other than its caps at the path's start and end, as sheets gathered
-        into one part. Along a closed path a region's sheets are closed.
+    def sweep_open(self, part: Part, path: Path, frenet: bool = False) -> list[Sheet]:
+        """Adds to `part` the faces of `sweep` other than its caps at the path's start and end, as
+        sheets. Along a closed path a region's sheets are closed.
         """
-    def sweep_translated(self, path: Path) -> Part:
-        """The regions carried along the path without turning: each point of the sketch follows the
-        path moved to start there. The path must keep rising along the sketch's normal, or keep
-        falling; a helix is not supported.
+    def sweep_translated(self, part: Part, path: Path) -> list[Body]:
+        """Adds to `part` the solids of the regions carried along the path without turning: each
+        point of the sketch follows the path moved to start there. The path must keep rising along
+        the sketch's normal, or keep falling; a helix is not supported.
         """
-    def sweep_translated_open(self, path: Path) -> Part:
-        """The faces of `sweep_translated` other than the sketch at the path's start and end, as
-        sheets gathered into one part.
+    def sweep_translated_open(self, part: Part, path: Path) -> list[Sheet]:
+        """Adds to `part` the faces of `sweep_translated` other than the sketch at the path's start
+        and end, as sheets.
         """
+    def __repr__(self) -> str: ...
+    def __eq__(self, other: object) -> bool: ...
+    def __hash__(self) -> int: ...
+
+class Extruded:
+    """One body an extrusion made or changed, with its faces the extrusion made."""
+    def body(self) -> Body: ...
+    def start_faces(self) -> list[Face]:
+        """Its faces on the sketch's plane, where the extrusion starts."""
+    def end_faces(self) -> list[Face]:
+        """Its faces where the extrusion ends."""
+    def walls(self) -> list[Face]:
+        """Its faces the sketch's curves swept."""
     def __repr__(self) -> str: ...
 
 class Chain:
-    """Curves in a plane joined end to end into one open chain, which bounds no area: a profile the
-    open builders sweep into a sheet.
+    """Curves in a plane joined end to end into one open chain, which bounds no area, kept by a part
+    as construction geometry: a handle that names the chain in its part, edited and copied as a
+    `Sketch` is. The open builders sweep it into sheets.
     """
     @staticmethod
-    def from_curves(curves: SketchCurve | Sequence[SketchCurve]) -> Chain:
-        """The chain the curves make, joined end to end. Curves that close a loop or make more than
-        one chain are refused.
+    def from_curves(part: Part, curves: SketchCurve | Sequence[SketchCurve]) -> Chain:
+        """The chain the curves make, joined end to end, added to `part`. Curves that close a loop or
+        make more than one chain are refused.
         """
     @staticmethod
-    def polyline(points: Sequence[Sequence[float]]) -> Chain:
-        """The straight lines through the points in order."""
-    def plane(self) -> Plane: ...
-    def curves(self) -> list[SketchCurve]:
-        """The curves from the chain's start to its end."""
-    def translated(self, x: float, y: float) -> Chain: ...
-    def rotated(self, angle: float) -> Chain:
-        """Turned about the plane's origin by `angle` degrees."""
-    def moved(self, location: Location) -> Chain: ...
-    def placed_on(self, plane: Plane) -> Chain:
-        """The same chain, on another plane."""
-    def offset(self, distance: float, corners: Corners) -> ChainOffset:
-        """Moved `distance` to its left, seen from the side the plane's normal points to, or to its
-        right where `distance` is negative, with the gaps at the corners the moved curves part at
-        filled by `corners` and nothing at its ends. The moved curves are cut where they cross,
-        the parts nearer the chain than the distance are left out, and the rest join into chains
-        that run its way, and into loops, each a sketch: none where nothing is left.
+    def polyline(part: Part, points: Sequence[Sequence[float]]) -> Chain:
+        """The straight lines through the points in order, added to `part`."""
+    def id(self) -> str:
+        """Its id, such as `Chain(1v1)`."""
+    def stable_id(self) -> str:
+        """Its identity in its part's history, such as `Chain#1@` and the history's key: edits that
+        continue it keep it.
         """
-    def offset_both(self, distance: float, corners: Corners) -> ChainOffset:
+    def resolve(self, part: Part) -> list[Chain]:
+        """What this handle names in `part`, a later version of its part or a fork of it: none where
+        it was removed.
+        """
+    def plane(self, part: Part) -> Plane: ...
+    def curves(self, part: Part) -> list[SketchCurve]:
+        """The curves from the chain's start to its end."""
+    def copy(self, part: Part) -> Chain:
+        """A copy in `part`, with an id of its own."""
+    def copy_to(self, part: Part, to: Part) -> Chain:
+        """A copy of the chain of `part` in `to`, with an id of its own."""
+    def translate(self, part: Part, x: float, y: float) -> Chain: ...
+    def rotate(self, part: Part, angle: float) -> Chain:
+        """Turns it about the plane's origin by `angle` degrees."""
+    def move_by(self, part: Part, location: Location) -> Chain: ...
+    def place_on(self, part: Part, plane: Plane) -> Chain:
+        """Puts the same chain on another plane."""
+    def offset(self, part: Part, distance: float, corners: Corners) -> ChainOffset:
+        """Adds to `part` the chain moved `distance` to its left, seen from the side the plane's
+        normal points to, or to its right where `distance` is negative, with the gaps at the
+        corners the moved curves part at filled by `corners` and nothing at its ends. The moved
+        curves are cut where they cross, the parts nearer the chain than the distance are left out,
+        and the rest join into chains that run its way, and into loops, each a sketch: none where
+        nothing is left. The chain stays.
+        """
+    def offset_both(self, part: Part, distance: float, corners: Corners) -> ChainOffset:
         """`offset` to both sides at once, the two sides cut against each other. A distance that is
         not positive is refused.
         """
-    def extrude_open(self, distance: float) -> Part:
-        """The sheet the chain sweeps carried `distance` along the plane's normal."""
-    def revolve_open(self, axis: Axis, angle: float = 360.) -> Part:
-        """The sheet the chain sweeps turned about the axis by `angle` degrees."""
-    def sweep_open(self, path: Path, frenet: bool = False) -> Part:
-        """The sheet the chain sweeps carried along the path, by a Frenet frame where `frenet`, and
-        otherwise by one that turns as little as it can.
+    def extrude_open(self, part: Part, distance: float) -> list[Sheet]:
+        """Adds to `part` the sheet the chain sweeps carried `distance` along the plane's normal."""
+    def revolve_open(self, part: Part, axis: Axis, angle: float = 360.) -> list[Sheet]:
+        """Adds to `part` the sheet the chain sweeps turned about the axis by `angle` degrees."""
+    def sweep_open(self, part: Part, path: Path, frenet: bool = False) -> list[Sheet]:
+        """Adds to `part` the sheet the chain sweeps carried along the path, by a Frenet frame where
+        `frenet`, and otherwise by one that turns as little as it can.
         """
-    def sweep_translated_open(self, path: Path) -> Part:
-        """The sheet the chain sweeps along the path without turning: each point of the chain follows
-        the path moved to start there. The path must keep rising along the chain's normal, or keep
-        falling; a helix is not supported.
+    def sweep_translated_open(self, part: Part, path: Path) -> list[Sheet]:
+        """Adds to `part` the sheet the chain sweeps along the path without turning: each point of
+        the chain follows the path moved to start there. The path must keep rising along the
+        chain's normal, or keep falling; a helix is not supported.
         """
     def __repr__(self) -> str: ...
+    def __eq__(self, other: object) -> bool: ...
+    def __hash__(self) -> int: ...
 
 class ChainOffset:
-    """What a chain's offset leaves: the parts that join into open chains, and those that join into
-    loops.
+    """What a chain's offset added to its part: the parts that join into open chains, and those that
+    join into loops.
     """
     def chains(self) -> list[Chain]:
         """The open chains, each running the way the chain offset does."""
@@ -659,6 +734,9 @@ class Knots:
 class Part:
     """A solid with its name and the record of the operation that produced it."""
     @staticmethod
+    def empty() -> Part:
+        """A part with nothing in it, to add sketches and bodies to."""
+    @staticmethod
     def cuboid(length: float, width: float, height: float, at: Location | None = None) -> Part:
         """A box of the given sizes along x, y and z, centred on the origin."""
     @staticmethod
@@ -672,13 +750,16 @@ class Part:
     @staticmethod
     def torus(major_radius: float, minor_radius: float, at: Location | None = None) -> Part:
         """A torus about z."""
-    @staticmethod
-    def loft(sections: Sketch | Sequence[Sketch], match_curves: bool = False, ruled: bool = False) -> Part:
+    def loft(self, sections: Sketch | Sequence[Sketch], match_curves: bool = False, ruled: bool = False) -> list[Body]:
         """The solid joining the sketches, one region each, in order. Their outlines are matched at
         equal shares of their lengths, or, where `match_curves`, curve to curve, so that lines are
         ruled to lines and arcs to arcs: then every sketch needs as many curves. Through more than
         two sketches the sides follow a smooth spline, or where `ruled` are ruled from each sketch
         to the next, with edges at the sketches between.
+
+        The sketches are the part's; the solid is added to it, and they stay.
+
+        Changes this part. To keep the original, call `fork()` first and select from the fork.
         """
     @staticmethod
     def skin(sections: PathLoop | Sequence[PathLoop], match_curves: bool = False, ruled: bool = False, capped: bool = True) -> Part:
@@ -691,21 +772,88 @@ class Part:
         the four sharpest corners as its sides; a cap whose surface may fold is refused. Without
         caps the sides are one sheet.
         """
-    @staticmethod
-    def loft_open(sections: Sketch | Sequence[Sketch], match_curves: bool = False) -> Part:
-        """The side faces of `loft` without its caps, as one sheet."""
-    @staticmethod
-    def loft_open_chains(sections: Chain | Sequence[Chain], match_curves: bool = False) -> Part:
-        """The sheet through the chains in order, matched end to end; each chain after the first runs
-        the way that puts its ends nearer the one before's.
+    def loft_open(self, sections: Sketch | Sequence[Sketch], match_curves: bool = False) -> list[Sheet]:
+        """The side faces of `loft` without its caps, as one sheet added to the part.
+
+        Changes this part. To keep the original, call `fork()` first and select from the fork.
+        """
+    def loft_open_chains(self, sections: Chain | Sequence[Chain], match_curves: bool = False) -> list[Sheet]:
+        """The sheet through the part's chains in order, matched end to end, added to the part; each
+        chain after the first runs the way that puts its ends nearer the one before's.
+
+        Changes this part. To keep the original, call `fork()` first and select from the fork.
+        """
+    def sketches(self) -> list[Sketch]:
+        """The sketches the part keeps, in the order they were added."""
+    def chains(self) -> list[Chain]:
+        """The chains the part keeps, in the order they were added."""
+    def remove_body(self, body: Body) -> None:
+        """Removes `body`, a body of the part, with its faces, edges and vertices.
+
+        Changes this part and returns nothing. To keep the original, call `fork()` first and select
+        from the fork.
+        """
+    def remove_sketch(self, sketch: Sketch) -> None:
+        """Removes `sketch`, a sketch of the part.
+
+        Changes this part and returns nothing. To keep the original, call `fork()` first and select
+        from the fork.
+        """
+    def remove_chain(self, chain: Chain) -> None:
+        """Removes `chain`, a chain of the part.
+
+        Changes this part and returns nothing. To keep the original, call `fork()` first and select
+        from the fork.
         """
     def part_key(self) -> str:
-        """The part's complete stream slot and version, used to qualify record sources."""
+        """The part's version: its build, part and version numbers as 48, 16 and 16 hex digits
+        joined by dots. Record sources name their part by it.
+        """
+    def part_stream(self) -> str:
+        """The part's history, which its edits keep and a fork or load leaves: the first two fields
+        of `part_key`.
+        """
     def name(self) -> str | None: ...
+    def flatten_tracking(self) -> None:
+        """Shortens the record of what each entity identity became, so that resolving a handle reads
+        one step however many edits it went through. Every handle resolves as before, and the
+        part's version and ids do not change.
+        """
     def set_name(self, name: str) -> None:
         """Changes this part and returns nothing. To keep the original, call `fork()` first and select
         from the fork.
         """
+    def set_product(self, bodies: Body | Sequence[Body], sheets: Sheet | Sequence[Sheet], wireframes: Wireframe | Sequence[Wireframe]) -> None:
+        """Chooses the bodies, sheets and wireframes that make up the part: what placing the whole
+        part, exporting it, measuring it and checking it for overlap use. The others stay in the
+        part for modelling. Owners a later edit makes join only when chosen again. Give each
+        list, empty where none of that kind is wanted; three empty lists make the product empty.
+        `set_automatic_product` undoes the choice.
+
+        Changes this part and returns nothing. To keep the original, call `fork()` first and select
+        from the fork.
+        """
+    def set_automatic_product(self) -> None:
+        """Makes the part's product automatic: all its bodies where it has any, otherwise all its
+        sheets, otherwise all its wireframes, as the part is at each read.
+
+        Changes this part and returns nothing. To keep the original, call `fork()` first and select
+        from the fork.
+        """
+    def with_only_bodies(self, bodies: Body | Sequence[Body]) -> Part:
+        """A read-only copy of the part holding only what `bodies` became in it, with the automatic
+        product: what a placement of those bodies places. No bodies give an empty copy.
+        """
+    def product_is_automatic(self) -> bool:
+        """Whether the part's product is the automatic choice rather than lists given to
+        `set_product`.
+        """
+    def product_bodies(self) -> list[Body]:
+        """The bodies of the part's product now, in key order."""
+    def product_sheets(self) -> list[Sheet]:
+        """The sheets of the part's product now, in key order."""
+    def product_wireframes(self) -> list[Wireframe]:
+        """The wireframes of the part's product now, in key order."""
     def volume(self) -> float: ...
     def area(self) -> float: ...
     def centre(self) -> tuple[float, float, float]:
@@ -782,7 +930,8 @@ class Part:
         nothing; operations carry marks along with their faces.
         """
     def add_mark(self, face: Face, chain: Chain) -> list[Mark]:
-        """Adds the parts of the curves of `chain` that lie inside `face` to it as marks, and returns
+        """Adds the parts of the curves of `chain`, a chain of the part, that lie inside `face` to it
+        as marks, and returns
         them. The curves must lie on the face's surface. A curve is split where it crosses the
         face's loops or its other marks, which are split there too; parts outside the face or along
         its edges or other marks are left out. A chain with no part inside the face raises
@@ -791,8 +940,8 @@ class Part:
         Changes this part. To keep the original, call `fork()` first and select from the fork.
         """
     def add_mark_sketch(self, face: Face, sketch: Sketch) -> list[Mark]:
-        """The same as `add_mark`, with the closed curves of `sketch`, such as a circle drawn on a
-        face.
+        """The same as `add_mark`, with the closed curves of `sketch`, a sketch of the part, such as a
+        circle drawn on a face.
 
         Changes this part. To keep the original, call `fork()` first and select from the fork.
         """
@@ -1298,6 +1447,14 @@ class Curvature:
 
 class Body:
     def id(self) -> str: ...
+    def stable_id(self) -> str:
+        """Its identity in its part's history: its kind, `#`, a number, `@` and the history's key.
+        Edits that continue it, such as a move or a mirror, keep it, where they may change `id()`.
+        """
+    def resolve(self, part: Part) -> list[Body]:
+        """What this handle names in `part`, a later version of its part or a fork of it: none where
+        it was removed, more than one where it was split.
+        """
     def colour(self, part: Part) -> tuple[float, float, float, float | None] | None: ...
     def move_by(self, part: Part, location: Location) -> Body:
         """Moves this body in its part and returns its revised handle."""
@@ -1313,6 +1470,14 @@ class Sheet:
     equal when they are the same entity of the same part.
     """
     def id(self) -> str: ...
+    def stable_id(self) -> str:
+        """Its identity in its part's history: its kind, `#`, a number, `@` and the history's key.
+        Edits that continue it, such as a move or a mirror, keep it, where they may change `id()`.
+        """
+    def resolve(self, part: Part) -> list[Sheet]:
+        """What this handle names in `part`, a later version of its part or a fork of it: none where
+        it was removed, more than one where it was split.
+        """
     def faces(self, part: Part) -> FaceList:
         """Its faces, in the order of its shell."""
     def edges(self, part: Part) -> EdgeList:
@@ -1344,7 +1509,9 @@ class Sheet:
     @staticmethod
     def from_faces(part: Part, faces: Face | Sequence[Face]) -> Part:
         """A new part holding copies of the faces, all of one part, as sheets: one for each set of
-        faces that join. The copies keep the faces' ids; the part is unchanged.
+        faces that join. The copies keep the faces' ids; the part is unchanged. The new part has
+        the automatic product. A sheet of the part resolves in it to the sheets made of its faces;
+        a body resolves to nothing.
         """
     def __eq__(self, other: object) -> bool: ...
     def __hash__(self) -> int: ...
@@ -1354,6 +1521,14 @@ class Wireframe:
     are the same entity of the same part.
     """
     def id(self) -> str: ...
+    def stable_id(self) -> str:
+        """Its identity in its part's history: its kind, `#`, a number, `@` and the history's key.
+        Edits that continue it, such as a move or a mirror, keep it, where they may change `id()`.
+        """
+    def resolve(self, part: Part) -> list[Wireframe]:
+        """What this handle names in `part`, a later version of its part or a fork of it: none where
+        it was removed, more than one where it was split.
+        """
     def edges(self, part: Part) -> EdgeList:
         """Its edges, each once."""
     def vertices(self, part: Part) -> VertexList:
@@ -1371,6 +1546,14 @@ class Wireframe:
 class Face:
     """A face of a part. Two faces are equal when they are the same entity of the same part."""
     def id(self) -> str: ...
+    def stable_id(self) -> str:
+        """Its identity in its part's history: its kind, `#`, a number, `@` and the history's key.
+        Edits that continue it, such as a move or a mirror, keep it, where they may change `id()`.
+        """
+    def resolve(self, part: Part) -> list[Face]:
+        """What this handle names in `part`, a later version of its part or a fork of it: none where
+        it was removed, more than one where it was split.
+        """
     def kind(self, part: Part) -> SurfaceKind: ...
     def area(self, part: Part) -> float: ...
     def centre(self, part: Part) -> tuple[float, float, float]: ...
@@ -1421,6 +1604,14 @@ class Face:
 class Edge:
     """An edge of a part. Two edges are equal when they are the same entity of the same part."""
     def id(self) -> str: ...
+    def stable_id(self) -> str:
+        """Its identity in its part's history: its kind, `#`, a number, `@` and the history's key.
+        Edits that continue it, such as a move or a mirror, keep it, where they may change `id()`.
+        """
+    def resolve(self, part: Part) -> list[Edge]:
+        """What this handle names in `part`, a later version of its part or a fork of it: none where
+        it was removed, more than one where it was split.
+        """
     def kind(self, part: Part) -> CurveKind: ...
     def length(self, part: Part) -> float: ...
     def moments(self, part: Part) -> CurveMoments:
@@ -1457,6 +1648,14 @@ class Edge:
 class Vertex:
     """A vertex of a part. Two vertices are equal when they are the same entity of the same part."""
     def id(self) -> str: ...
+    def stable_id(self) -> str:
+        """Its identity in its part's history: its kind, `#`, a number, `@` and the history's key.
+        Edits that continue it, such as a move or a mirror, keep it, where they may change `id()`.
+        """
+    def resolve(self, part: Part) -> list[Vertex]:
+        """What this handle names in `part`, a later version of its part or a fork of it: none where
+        it was removed, more than one where it was split.
+        """
     def point(self, part: Part) -> tuple[float, float, float]: ...
     def edges(self, part: Part) -> EdgeList: ...
     def __repr__(self) -> str: ...
@@ -1465,16 +1664,22 @@ class Vertex:
 
 class Mark:
     """A curve on a face that bounds nothing: it is in none of the face's loops, so the face's area,
-    mass, mesh and edges do not include it. A mark is named by its face and its place in the
-    face's marks, which an operation on the part may change. Two marks are equal when they have
-    the same face and place.
+    mass, mesh and edges do not include it. An edit that keeps the mark keeps the handle's mark;
+    one that cuts it leads to its pieces. Two marks are equal when they are the same entity of the
+    same part.
     """
     def id(self) -> str:
-        """Its id, such as `Mark(Face(3v1), 0)`: its face's id and its place in the face's marks."""
-    def face(self) -> Face:
-        """The face the mark is on."""
-    def index(self) -> int:
-        """Its place in the face's marks."""
+        """Its id, such as `Mark(2v1)`."""
+    def stable_id(self) -> str:
+        """Its identity in its part's history: its kind, `#`, a number, `@` and the history's key.
+        Edits that continue it, such as a move or a mirror, keep it, where they may change `id()`.
+        """
+    def resolve(self, part: Part) -> list[Mark]:
+        """What this handle names in `part`, a later version of its part or a fork of it: none where
+        it was removed, more than one where it was cut.
+        """
+    def face(self, part: Part) -> Face:
+        """The face that holds the mark in `part`."""
     def point_at(self, part: Part, t: float) -> tuple[float, float, float]:
         """The point `t` of the way along the mark's parameter, from 0 at its start to 1 at its end."""
     def ends(self, part: Part) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
@@ -2229,10 +2434,11 @@ def import_stl(data: bytes, angle: float = 10.) -> Part:
 def diff(a: Part, b: Part, chord: float | None = None, angle: float = 15.0, method: str | None = None) -> Diff:
     """Where `b` differs from `a`, as `a.diff(b)` gives it."""
 
-def trim_offsets(curves: SketchCurve | Sequence[SketchCurve], chains: Chain | Sequence[Chain], distance: float) -> list[SketchCurve]:
-    """The parts of the curves at least `distance` from every curve of the chains: each curve is cut
-    where it crosses itself or another and where it passes that distance from a chain, and the
-    parts nearer a chain are left out. The curves are in the chains' plane's coordinates.
+def trim_offsets(part: Part, curves: SketchCurve | Sequence[SketchCurve], chains: Chain | Sequence[Chain], distance: float) -> list[SketchCurve]:
+    """The parts of the curves at least `distance` from every curve of the chains, chains of `part`:
+    each curve is cut where it crosses itself or another and where it passes that distance from a
+    chain, and the parts nearer a chain are left out. The curves are in the chains' plane's
+    coordinates.
     """
 
 def compare_assemblies_json(old: bytes, new: bytes, corrections: str | None = None, options: str | None = None) -> str:

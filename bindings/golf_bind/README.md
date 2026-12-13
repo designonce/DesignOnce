@@ -15,7 +15,7 @@ with both features on compiles too, as `cargo build --workspace` builds it.
 | File                         | What                                                                                                           |
 | ---------------------------- | -------------------------------------------------------------------------------------------------------------- |
 | `src/placement.rs`           | `Location`, `Axis`, `Plane`, `Align`                                                                           |
-| `src/sketch.rs`              | `SketchCurve`, `Sketch`                                                                                        |
+| `src/sketch.rs`              | `SketchCurve`, the `Sketch` and `Chain` handles a part keeps, `Extruded`, `ChainOffset`                        |
 | `src/path.rs`                | `Path`, `PathSplineBuilder`, `EndCondition`, `Spacing`, `Knots`                                                |
 | `src/part.rs`                | `Part`, `Keep`, `Tolerance`                                                                                    |
 | `src/topology.rs`            | `Body`, `Sheet`, `Wireframe`, `Face`, `Edge`, `Vertex`, `Filter`, `SortBy`, the kinds and the three selections |

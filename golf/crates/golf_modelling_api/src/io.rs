@@ -461,7 +461,7 @@ fn place_group(
                     }
                 };
                 let mut leaves = Vec::new();
-                for owner in definition.owners() {
+                for owner in crate::product::product_owners(definition, operation)? {
                     let id = assembly
                         .place_body(
                             parent,
@@ -488,6 +488,7 @@ fn place_group(
                             location: Default::default(),
                             colour: shown.as_ref().and_then(|(_, c)| c.map(Into::into)),
                             name: shown.map(|(name, _)| name),
+                            owners: None,
                         },
                         leaves,
                     ));
@@ -499,8 +500,20 @@ fn place_group(
 }
 
 fn write(assembly: &Assembly, operation: &'static str) -> Result<String> {
-    golf_step_io::write(assembly, &Default::default())
-        .map_err(|e| ModelError::new(ErrorKind::Io, operation, e.to_string()))
+    golf_step_io::write(assembly, &Default::default()).map_err(|e| step_error(operation, e))
+}
+
+/// `Untracked` where a part's product could not be followed, `Failed` for another tracking error,
+/// and `Io` otherwise.
+fn step_error(operation: &'static str, error: golf_step_io::WriteError) -> ModelError {
+    let kind = match &error {
+        golf_step_io::WriteError::Tracking(golf_core::part::TrackingError::Unresolved {
+            ..
+        }) => ErrorKind::Untracked,
+        golf_step_io::WriteError::Tracking(_) => ErrorKind::Failed,
+        _ => ErrorKind::Io,
+    };
+    ModelError::new(kind, operation, error.to_string())
 }
 
 /// The parts of a transfer file, each placed where its instance is, and for each part the entity
@@ -606,14 +619,11 @@ fn use_file_local_part_ids(
         .iter_mut()
         .enumerate()
         .map(|(row, part)| {
-            let id = golf_transfer::Id {
-                index: u32::try_from(row + 1)?,
-                version: 1,
-            };
+            let id = golf_transfer::PartRevision::file_local(u64::try_from(row + 1)?);
             Ok((std::mem::replace(&mut part.ownership.part, id), id))
         })
         .collect::<std::result::Result<HashMap<_, _>, golf_transfer::Error>>()?;
-    let remap = |id: &mut golf_transfer::Id| {
+    let remap = |id: &mut golf_transfer::PartRevision| {
         *id = ids.get(id).copied().ok_or(golf_transfer::Error::Tree(
             golf_transfer::TreeError::MissingLeafPart,
         ))?;
@@ -692,7 +702,9 @@ fn transfer_file(
 }
 
 /// The group that [`export_transfer`] wrote, with its nested groups and member order, and parts
-/// that hold no body.
+/// that hold no body. Each part keeps the product the file gives it. A use that chooses owners
+/// gives a copy of its part with only them and the automatic product, empty where it chooses none;
+/// uses of the same owners of a part share that copy.
 ///
 /// # Errors
 ///
@@ -717,18 +729,24 @@ pub fn import_group_transfer(bytes: &[u8]) -> Result<Group> {
     let mut parts = HashMap::new();
     for (index, row) in model.parts.into_iter().enumerate() {
         let key = row.ownership.part;
-        let (part, _) = match &model.script_slots {
-            Some(slots) => row.to_part_with_slots(&slots[index]),
+        let (part, map) = match &model.script_slots {
+            Some(slots) => row.to_part_with_slots(&slots[index], &[]),
             None => row.to_part(),
         }
         .map_err(failed)?;
+        let part =
+            crate::assembly_import::with_product(part, row.ownership.product.as_deref(), &map)?;
         if parts
-            .insert(key, Arc::new(Part::from_part(part)?))
+            .insert(key, (Arc::new(Part::from_part(part)?), map))
             .is_some()
         {
             return Err(invalid("duplicate part definition"));
         }
     }
+    // A use that chooses owners places a copy with only them; uses that choose the same owners of
+    // a part share it.
+    let mut chosen =
+        HashMap::<(golf_transfer::PartRevision, Vec<golf_transfer::OwnerId>), Arc<Part>>::new();
     let mut members = HashMap::<(Id, usize), golf_transfer::ScriptUse>::new();
     for row in uses {
         if members
@@ -783,10 +801,32 @@ pub fn import_group_transfer(bytes: &[u8]) -> Result<Group> {
         let mut ordered = Vec::new();
         loop {
             if let Some(row) = members.remove(&(id, ordered.len())) {
-                let mut part = parts
+                let (whole, map) = parts
                     .get(&row.part)
-                    .ok_or_else(|| invalid("missing part definition"))?
-                    .clone();
+                    .ok_or_else(|| invalid("missing part definition"))?;
+                let mut part = match row.owners {
+                    None => Arc::clone(whole),
+                    Some(owners) => match chosen.entry((row.part, owners)) {
+                        std::collections::hash_map::Entry::Occupied(entry) => {
+                            Arc::clone(entry.get())
+                        }
+                        std::collections::hash_map::Entry::Vacant(entry) => {
+                            let owners = entry
+                                .key()
+                                .1
+                                .iter()
+                                .map(|owner| {
+                                    map.owners.get(owner).copied().ok_or_else(|| {
+                                        invalid("a use chooses an owner the part does not have")
+                                    })
+                                })
+                                .collect::<Result<Vec<_>>>()?;
+                            let mut only = whole.retaining(&owners, OP)?;
+                            only.set_automatic_product()?;
+                            Arc::clone(entry.insert(Arc::new(only.snapshot())))
+                        }
+                    },
+                };
                 let placement = compose(placement, &row.location)?;
                 let colour = row
                     .colour
@@ -862,11 +902,11 @@ pub fn transfer_change(before: &Part, after: &Part, chord: f64, angle: f64) -> R
             .map_err(|error| ModelError::kernel("transfer_change", error.into(), &[]))?;
     }
     let record = after.operation_record();
-    let related = if source.index() == target.index() {
+    let related = if source.stream() == target.stream() {
         source.version() < target.version()
     } else {
         before.part().unedited_origin().is_some_and(|origin| {
-            origin.index() == target.index() && origin.version() <= target.version()
+            origin.stream() == target.stream() && origin.version() <= target.version()
         }) || record.is_some_and(|r| r.input == source && r.output == target)
             || after.part().descends_from(before.part())
     };
@@ -901,12 +941,25 @@ pub fn transfer_change(before: &Part, after: &Part, chord: f64, angle: f64) -> R
 ///
 /// # Errors
 ///
+/// - [`WrongBase`](ErrorKind::WrongBase) where the change is from a part version the model does
+///   not have, including one that names only a row of a view export.
+/// - [`RefreshRequired`](ErrorKind::RefreshRequired) where the change alters which owners make
+///   up a part that the model places body by body.
 /// - [`Io`](ErrorKind::Io) where a file cannot be read, or the change does not apply to the model.
 /// - [`InvalidArgument`](ErrorKind::InvalidArgument) where `model` is not a model file or `change`
 ///   is not a change file.
 pub fn apply_transfer_change(model: &[u8], change: &[u8]) -> Result<Vec<u8>> {
     let failed = |e: golf_transfer::Error| {
-        ModelError::new(ErrorKind::Io, "apply_transfer_change", e.to_string())
+        let kind = match e {
+            golf_transfer::Error::Change(golf_transfer::ChangeError::WrongBase) => {
+                ErrorKind::WrongBase
+            }
+            golf_transfer::Error::Change(golf_transfer::ChangeError::RefreshRequired) => {
+                ErrorKind::RefreshRequired
+            }
+            _ => ErrorKind::Io,
+        };
+        ModelError::new(kind, "apply_transfer_change", e.to_string())
     };
     let not = |what: &str| {
         ModelError::new(
@@ -1121,6 +1174,7 @@ impl crate::AssemblyModel {
 
     fn native(&self) -> Result<(Assembly, ScriptUses, golf_transfer::AssemblyLayout)> {
         use golf_core::part::NodeKey;
+        use golf_core::part::Owner;
         use golf_core::part::PlacedBody;
         use golf_core::part::Placement;
         use golf_transfer::Definition;
@@ -1183,11 +1237,18 @@ impl crate::AssemblyModel {
                         .as_deref()
                         .or(definition.name())
                         .unwrap_or(&fallback);
-                    let owners: Vec<_> = assembly
+                    let placed = assembly
                         .part(part)
-                        .ok_or_else(|| ModelError::invalid(OP, "missing part"))?
-                        .owners()
-                        .collect();
+                        .ok_or_else(|| ModelError::invalid(OP, "missing part"))?;
+                    let chosen = row
+                        .bodies
+                        .as_deref()
+                        .map(|bodies| crate::product::chosen_bodies(placed, bodies, OP))
+                        .transpose()?;
+                    let owners = match &chosen {
+                        Some(bodies) => bodies.iter().copied().map(Owner::Body).collect(),
+                        None => crate::product::product_owners(placed, OP)?,
+                    };
                     let leaves = owners
                         .into_iter()
                         .map(|owner| {
@@ -1215,40 +1276,96 @@ impl crate::AssemblyModel {
                             name: row.name.clone(),
                             colour: row.colour,
                             location: row.location.clone(),
+                            owners: chosen.map(|bodies| {
+                                bodies
+                                    .into_iter()
+                                    .map(|key| golf_transfer::OwnerId::Body(key.into()))
+                                    .collect()
+                            }),
                         },
                         leaves,
                     ));
                 }
             }
         }
+        // A transfer file gives the owners each use places, not the handles that chose them.
+        let mut layout = layout;
+        for row in layout
+            .assemblies
+            .iter_mut()
+            .flat_map(|a| &mut a.children)
+            .chain(&mut layout.roots)
+        {
+            row.bodies = None;
+        }
         Ok((assembly, uses, layout))
     }
 
     /// The STEP text of the assembly, with each part definition written once and placed where the
-    /// layout places it.
+    /// layout places it. Placements of the same bodies of a part share one definition, and bodies
+    /// that are the part's whole product share the part's.
     ///
     /// # Errors
     ///
     /// - [`InvalidArgument`](ErrorKind::InvalidArgument) where the layout names a part or assembly
     ///   the model does not have, or a placement cannot be written.
+    /// - [`Untracked`](ErrorKind::Untracked) where a part's product or a placement's bodies cannot
+    ///   be followed.
     /// - [`Io`](ErrorKind::Io) where the STEP writer fails.
     pub fn export_step(&self) -> Result<String> {
         use golf_step_io::ProductDefinition;
         use golf_step_io::ProductUse;
         use golf_transfer::Definition;
+        const OP: &str = "export_step";
         self.layout
             .validate(self.parts.len())
-            .map_err(|e| ModelError::invalid("export_step", e.to_string()))?;
-        let target = |d: Definition| match d {
+            .map_err(|e| ModelError::invalid(OP, e.to_string()))?;
+        // The owners a placement of one body places, for each such placement, and one product
+        // for each part and set of owners.
+        let rows = self
+            .layout
+            .assemblies
+            .iter()
+            .flat_map(|a| &a.children)
+            .chain(&self.layout.roots);
+        let mut chosen = HashMap::new();
+        let mut subsets = Vec::new();
+        for row in rows {
+            let (Definition::Part(index), Some(bodies)) = (row.target, &row.bodies) else {
+                continue;
+            };
+            let part = self.parts[index].part();
+            let owners = crate::product::chosen_bodies(part, bodies, OP)?
+                .into_iter()
+                .map(golf_core::part::Owner::Body)
+                .collect::<Vec<_>>();
+            // Bodies that are the part's whole product place what a placement of the part does.
+            if owners == crate::product::product_owners(part, OP)? {
+                chosen.insert(std::ptr::from_ref(row), index);
+                continue;
+            }
+            let at = match subsets
+                .iter()
+                .position(|(at, known)| *at == index && *known == owners)
+            {
+                Some(at) => at,
+                None => {
+                    subsets.push((index, owners.clone()));
+                    subsets.len() - 1
+                }
+            };
+            chosen.insert(std::ptr::from_ref(row), self.parts.len() + at);
+        }
+        let target = |row: &golf_transfer::PlacementRecord| match row.target {
+            _ if row.bodies.is_some() => chosen[&std::ptr::from_ref(row)],
             Definition::Part(i) => i,
-            Definition::Assembly(i) => self.parts.len() + i,
+            Definition::Assembly(i) => self.parts.len() + subsets.len() + i,
         };
         let placement = |row: &golf_transfer::PlacementRecord| -> Result<ProductUse> {
             let name = row.name.as_deref().unwrap_or("");
-            let failed =
-                |e: golf_transfer::Error| ModelError::invalid("export_step", e.to_string());
+            let failed = |e: golf_transfer::Error| ModelError::invalid(OP, e.to_string());
             Ok(ProductUse {
-                definition: target(row.target),
+                definition: target(row),
                 name: name.to_owned(),
                 placement: row.location.to_kernel().map_err(failed)?,
                 colour: row
@@ -1262,6 +1379,14 @@ impl crate::AssemblyModel {
             .parts
             .iter()
             .map(|part| ProductDefinition::Part(part.part()))
+            .chain(
+                subsets
+                    .iter()
+                    .map(|(index, owners)| ProductDefinition::Owners {
+                        part: self.parts[*index].part(),
+                        owners: owners.clone(),
+                    }),
+            )
             .collect();
         for node in &self.layout.assemblies {
             definitions.push(ProductDefinition::Assembly {
@@ -1279,7 +1404,7 @@ impl crate::AssemblyModel {
                     && only.name.is_none()
                     && only.colour.is_none() =>
             {
-                target(only.target)
+                target(only)
             }
             roots => {
                 let index = definitions.len();
@@ -1292,7 +1417,7 @@ impl crate::AssemblyModel {
         };
         golf_step_io::write_products(&definitions, root, &Default::default())
             .map(|(text, _)| text)
-            .map_err(|e| ModelError::new(ErrorKind::Io, "export_step", e.to_string()))
+            .map_err(|e| step_error("export_step", e))
     }
 
     /// A transfer file of the assembly, with each face's mesh and each edge's line within `chord`

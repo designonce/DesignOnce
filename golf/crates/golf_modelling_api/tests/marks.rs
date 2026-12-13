@@ -10,6 +10,7 @@ use golf_modelling_api::Keep;
 use golf_modelling_api::Location;
 use golf_modelling_api::ModellingEdge;
 use golf_modelling_api::ModellingFace;
+use golf_modelling_api::ModellingMark;
 use golf_modelling_api::Part;
 use golf_modelling_api::Plane;
 use golf_modelling_api::Point2;
@@ -210,8 +211,14 @@ fn a_fuse_away_from_the_mark_keeps_it() {
 #[test]
 fn a_split_across_the_mark_leaves_a_mark_on_each_side() {
     let mut part = marked();
+    let mark = part.marks()[0];
     part.split(&Plane::YZ, Keep::Both).expect("the box splits");
     assert_eq!(part.num_solids(), 2);
+    let mut pieces = mark.resolve(&part).expect("the mark's pieces");
+    pieces.sort_by_key(|piece| piece.id());
+    let mut marks = part.marks();
+    marks.sort_by_key(|piece| piece.id());
+    assert_eq!(pieces, marks);
     assert!(same_ends(
         &ends(&part),
         &[[MARK[0], CROSSING], [CROSSING, MARK[1]]]
@@ -229,7 +236,7 @@ fn an_edge_made_from_a_mark_names_the_mark_as_its_source() {
         .expect("a placed line");
     let made = part.add_mark(&top, &chain).expect("the line marks the top");
     let id = made[0].id();
-    assert_eq!(id.to_string(), format!("Mark({}, 0)", top_of(&part).id()));
+    assert_eq!(id.to_string(), "Mark(1v1)");
     assert_eq!(id.to_string().parse::<EntityId>(), Ok(id));
     part.split(&Plane::YZ, Keep::Both).expect("the box splits");
     assert!(part.marks().is_empty());
@@ -337,4 +344,74 @@ fn imprint_returns_the_marks_it_made() {
         ]
     ));
     assert!(part.is_valid());
+}
+
+/// A line on the top of the 10 x 20 x 30 box, from `a` to `b` in its x and y.
+fn top_line(a: [f64; 2], b: [f64; 2]) -> Chain {
+    Chain::polyline(&[Point2::new(a[0], a[1]), Point2::new(b[0], b[1])])
+        .and_then(|c| c.moved(&Location::translation(0., 0., 15.)?))
+        .expect("a placed line")
+}
+
+#[test]
+fn a_mark_handle_keeps_its_mark_when_another_mark_of_the_face_is_cut() {
+    let mut part = Part::cuboid(10., 20., 30., None).expect("a box");
+    let first = part
+        .add_mark(&top_of(&part), &top_line([-4., -5.], [-4., 5.]))
+        .expect("the first mark")[0];
+    let second = part
+        .add_mark(&top_of(&part), &top_line([2., -5.], [2., 5.]))
+        .expect("the second mark")[0];
+    let before = second.ends(&part).expect("the second mark's ends");
+    // A third mark crosses the first, which is cut in two, so the second moves from second place to
+    // third among the face's marks.
+    part.add_mark(&top_of(&part), &top_line([-5., 0.], [-3., 0.]))
+        .expect("the crossing mark");
+    assert_eq!(
+        first.resolve(&part).expect("the first mark's pieces").len(),
+        2
+    );
+    assert_eq!(
+        second.resolve(&part).expect("the second mark"),
+        vec![second]
+    );
+    assert_eq!(second.ends(&part).expect("the second mark's ends"), before);
+    let marks = top_of(&part).marks(&part).expect("the top's marks");
+    assert_eq!(marks.iter().position(|mark| *mark == second), Some(2));
+    let restored =
+        Part::from_pickle_bytes(&part.pickle_bytes().expect("pickled")).expect("unpickled");
+    let saved = ModellingMark::from_saved_in(&second.saved().expect("saved handle"), &restored)
+        .expect("restored handle");
+    assert_eq!(
+        saved.ends(&restored).expect("the restored mark's ends"),
+        before
+    );
+}
+
+#[test]
+fn the_marks_an_imprint_makes_follow_a_later_edit() {
+    let mut part = Part::cuboid(10., 20., 30., None).expect("a box");
+    let sheet = Sketch::rectangle(10., 40.)
+        .and_then(|s| s.translated(5., 0.))
+        .and_then(|s| s.face())
+        .expect("a sheet");
+    let imprinted = part.imprint(&sheet).expect("the sheet imprints");
+    part.move_by(&Location::translation(0., 0., 1.).expect("a move"))
+        .expect("the part moves");
+    let moved = imprinted
+        .marks
+        .iter()
+        .map(|mark| {
+            let [now] = <[ModellingMark; 1]>::try_from(mark.resolve(&part).expect("resolves"))
+                .expect("one mark");
+            now.ends(&part).expect("its ends")
+        })
+        .collect::<Vec<_>>();
+    assert!(same_ends(
+        &moved,
+        &[
+            [p(0., -10., 1.), p(5., -10., 1.)],
+            [p(0., 10., 1.), p(5., 10., 1.)]
+        ]
+    ));
 }

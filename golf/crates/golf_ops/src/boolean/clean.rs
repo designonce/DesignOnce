@@ -541,8 +541,7 @@ fn onto(
     // `b`'s marks, fitted onto `a`'s surface in its parameters.
     let marks = edit
         .face_marks(b)
-        .iter()
-        .map(|mark| {
+        .map(|(key, mark)| {
             let curve = mark.curve_on(face.owned_surface_local())?;
             let uncertainty = Uncertainty {
                 curve: mark.tolerance,
@@ -552,7 +551,7 @@ fn onto(
                 pcurve_over(&surface, &curve, mark.range(), tolerance, uncertainty)?;
             let mut moved = mark.with_pcurve(pcurve, mark.range())?;
             moved.tolerance = moved.tolerance.max(error);
-            Ok(moved)
+            Ok(golf_core::part::MarkInput::Continues(key, moved))
         })
         .collect::<Result<Vec<_>, OpError>>()?;
     let placement = surface.isometry;

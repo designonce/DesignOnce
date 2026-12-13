@@ -30,8 +30,12 @@ use crate::geometry::FaceKey;
 use crate::geometry::Handle;
 use crate::geometry::Key;
 use crate::geometry::Keyed;
+use crate::geometry::Mark;
+use crate::geometry::MarkKey;
 use crate::geometry::Owner;
 use crate::geometry::Pcurve;
+use crate::geometry::Profile;
+use crate::geometry::ProfileKey;
 use crate::geometry::Sheet;
 use crate::geometry::SheetKey;
 use crate::geometry::Shell;
@@ -59,6 +63,8 @@ use frame::StagedFrames;
 pub use owners::BatchOwner;
 pub use owners::Members;
 pub use owners::Supports;
+pub use product::Product;
+pub use product::ProductMember;
 pub use provenance::BatchEntity;
 pub use provenance::BodySources;
 pub use provenance::DroppedMarks;
@@ -70,6 +76,15 @@ pub use topology::EdgeJoin;
 pub use topology::EdgeSplit;
 pub use topology::FaceMerge;
 pub use topology::FaceSplit;
+pub use tracking::ForkLink;
+pub use tracking::StableId;
+pub use tracking::Tracked;
+pub use tracking::TrackedId;
+pub use tracking::TrackedKind;
+pub use tracking::TrackedNode;
+pub use tracking::TrackingBounds;
+pub use tracking::TrackingError;
+pub use tracking::TrackingSnapshot;
 
 /// Why an [`Operation`], one of its batches, or a read of its part failed.
 ///
@@ -137,6 +152,9 @@ pub enum OperationError {
     /// [`ChangeMap::copied`] was given a pair of records of different kinds.
     #[error("a copy must map records of the same kind")]
     WrongEntityKind,
+    /// A batch's marks keep or continue one mark of the part more than once.
+    #[error("a batch keeps or continues the mark {0:?} more than once")]
+    RepeatedMark(MarkKey),
     /// A body lists one shell more than once among its bounding and void shells.
     #[error("a body lists a shell more than once")]
     RepeatedBodyShell,
@@ -170,6 +188,9 @@ pub enum OperationError {
     /// A vertex's point is not finite.
     #[error("a vertex point must be finite")]
     InvalidPoint,
+    /// A [`Product`] names an identity the part's history never gave out.
+    #[error("the product names an owner identity the part never had")]
+    UnknownProductMember,
     /// A placement is not finite or not rigid.
     #[error("a placement must be finite and rigid")]
     InvalidPlacement,
@@ -281,6 +302,8 @@ struct Geometry {
     edges: SlotMap<Edge, Arc<Edge>>,
     faces: SlotMap<Face, Arc<Face>>,
     shells: SlotMap<Shell, Arc<Shell>>,
+    marks: SlotMap<Mark, Arc<Mark>>,
+    profiles: SlotMap<Profile, Arc<Profile>>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -288,15 +311,40 @@ struct Metadata {
     colour: Option<Colour>,
     name: Option<String>,
     face_colours: BTreeMap<FaceKey, Colour>,
-    face_marks: BTreeMap<FaceKey, Arc<[crate::geometry::Mark]>>,
+    /// Each face's marks, in the order the face lists them.
+    face_marks: BTreeMap<FaceKey, Arc<[MarkKey]>>,
+    product: Product,
+}
+
+/// A mark for [`Batch::set_face_marks`], with the marks it comes from.
+#[derive(Clone, Debug)]
+pub enum MarkInput {
+    /// The part's mark with this key, unchanged.
+    Kept(MarkKey),
+    /// A mark that continues the part's mark with this key, as when it is trimmed or its face's
+    /// parameters change. It takes over the key's identity.
+    Continues(MarkKey, Mark),
+    /// A mark made from these marks, of this part or of a committed part: a piece of one, or one
+    /// carried over from another part. Each source leads to it; with none, it is new.
+    Made(Mark, Vec<SourceEntity>),
 }
 
 #[derive(Default)]
 struct MetadataEdit {
     colour: Option<Option<Colour>>,
     name: Option<String>,
+    product: Option<Product>,
     faces: BTreeMap<DraftId, Option<Colour>>,
-    marks: BTreeMap<DraftId, Arc<[crate::geometry::Mark]>>,
+    marks: BTreeMap<DraftId, Vec<MarkInput>>,
+    /// Profile edits, in the order they were made.
+    profiles: Vec<ProfileEdit>,
+}
+
+/// One edit of a part's profiles in a batch.
+enum ProfileEdit {
+    Add(Profile),
+    Replace(ProfileKey, Profile),
+    Remove(ProfileKey),
 }
 
 impl Geometry {
@@ -309,8 +357,7 @@ impl Geometry {
     }
 }
 
-/// A stream slot and the version of one complete model state in that stream.
-pub type PartKey = Key<Part>;
+pub use crate::part::revision::PartKey;
 
 /// One version of a boundary representation: a set of records and the keys that name them.
 ///
@@ -362,7 +409,7 @@ pub struct Part {
     cache: Arc<OnceLock<crate::part::cache::CacheOwner>>,
     pub(in crate::part) placed_bounds: Arc<crate::part::cache::PartBounds>,
     frozen: bool,
-    origin: Option<PartKey>,
+    tracking: Arc<tracking::Tracking>,
     owner_history: Option<Arc<OwnerRevision>>,
 }
 
@@ -418,6 +465,11 @@ impl CommittedPart {
         Operation::new(self.0)
     }
 
+    /// Flattens the part's identities, as [`Part::flatten_tracking`] does.
+    pub fn flatten_tracking(&mut self) {
+        self.0.flatten_tracking();
+    }
+
     /// A read-only copy of this version, as a [`Part`].
     pub fn read_part(&self) -> Part {
         self.snapshot().0
@@ -469,7 +521,7 @@ impl Part {
             cache: Arc::default(),
             placed_bounds: Arc::default(),
             frozen: false,
-            origin: None,
+            tracking: Arc::default(),
             owner_history: None,
         })
     }
@@ -578,7 +630,7 @@ impl Part {
             stream: self.stream.clone(),
             placed_bounds: self.placed_bounds.clone(),
             frozen: self.frozen,
-            origin: self.origin,
+            tracking: self.tracking.clone(),
             owner_history: self.owner_history.clone(),
         }
     }
@@ -598,12 +650,16 @@ impl Part {
     /// The version this part was copied from by [`fork`](Self::fork); `None` for a part that is not
     /// a fork.
     pub fn origin(&self) -> Option<PartKey> {
-        self.origin
+        self.tracking
+            .ancestry()
+            .last()
+            .filter(|link| link.whole)
+            .map(|link| link.source)
     }
 
     /// The source key when this version still holds the initial state of its fork.
     pub fn unedited_origin(&self) -> Option<PartKey> {
-        self.origin
+        self.origin()
             .filter(|_| self.key() == self.stream.initial_context().key())
     }
 
@@ -645,9 +701,13 @@ impl Part {
             self,
             events,
         )?;
+        // A domain carried from a face this one replaced names that face's records, so the
+        // domain the restored part builds would not match it; the restored part computes its
+        // values again.
         snapshot.domains = self.derived.get().map(|d| {
             d.faces
                 .iter()
+                .filter(|(_, face)| face.names_own_records())
                 .filter_map(|(key, face)| {
                     let domain = face.domain().ok()?.parametric()?;
                     Some(([key.index(), key.version()], domain.domain.snapshot_cache()))
@@ -752,10 +812,10 @@ impl Part {
             let step = history.filter(|step| step.output == tip)?;
             let start = before
                 .unedited_origin()
-                .filter(|origin| origin.index() == tip.index())
+                .filter(|origin| origin.stream() == tip.stream())
                 .unwrap_or(before.key());
-            if start.index() == tip.index()
-                && step.input.index() == tip.index()
+            if start.stream() == tip.stream()
+                && step.input.stream() == tip.stream()
                 && start.version() > step.input.version()
                 && let Some((input, replacements)) = &step.batch
             {
@@ -834,7 +894,18 @@ impl Part {
     /// [`OperationError::Context`] where no more part histories can be made.
     pub fn fork(&self) -> Result<(Self, ChangeMap), OperationError> {
         let stream = self.context().fork_stream()?;
-        self.forked(stream)
+        self.forked(stream, false)
+    }
+
+    /// [`Self::fork`] as a copy of this part loaded from where it was saved: what a script saved
+    /// with this part names the same records in the copy, as in this part.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Self::fork`].
+    pub fn fork_loaded(&self) -> Result<(Self, ChangeMap), OperationError> {
+        let stream = self.context().fork_stream()?;
+        self.forked(stream, true)
     }
 
     /// [`Self::fork`] on a stream of its own, so the copy stays readable after an operation it
@@ -843,13 +914,17 @@ impl Part {
         if !self.context().is_valid() {
             return Err(ContextError::Aborted.into());
         }
-        self.forked(PartStream::new()?)
+        self.forked(PartStream::new()?, false)
     }
 
-    fn forked(&self, stream: PartStream) -> Result<(Self, ChangeMap), OperationError> {
+    fn forked(
+        &self,
+        stream: PartStream,
+        loaded: bool,
+    ) -> Result<(Self, ChangeMap), OperationError> {
         self.check_ownership()?;
         let fork = Self {
-            origin: Some(self.key()),
+            tracking: Arc::new(self.tracking.fork(self, true, loaded)),
             owner_history: Some(Arc::new(OwnerRevision {
                 input: self.key(),
                 output: stream.context().key(),
@@ -874,6 +949,8 @@ impl Part {
             bodies: BTreeMap::new(),
             sheets: BTreeMap::new(),
             wireframes: BTreeMap::new(),
+            marks: BTreeMap::new(),
+            profiles: BTreeMap::new(),
             created: BTreeSet::new(),
         };
         Ok((fork, changes))
@@ -898,6 +975,8 @@ pub struct ChangeMap {
     bodies: BTreeMap<BodyKey, Option<BodyKey>>,
     sheets: BTreeMap<SheetKey, Option<SheetKey>>,
     wireframes: BTreeMap<WireframeKey, Option<WireframeKey>>,
+    marks: BTreeMap<MarkKey, Option<MarkKey>>,
+    profiles: BTreeMap<ProfileKey, Option<ProfileKey>>,
     created: BTreeSet<Entity>,
 }
 
@@ -915,6 +994,8 @@ impl PartialEq for ChangeMap {
             && self.bodies == other.bodies
             && self.sheets == other.sheets
             && self.wireframes == other.wireframes
+            && self.marks == other.marks
+            && self.profiles == other.profiles
             && self.created == other.created
     }
 }
@@ -951,6 +1032,8 @@ impl ChangeMap {
             bodies: BTreeMap::new(),
             sheets: BTreeMap::new(),
             wireframes: BTreeMap::new(),
+            marks: BTreeMap::new(),
+            profiles: BTreeMap::new(),
             created: BTreeSet::new(),
         }
     }
@@ -990,6 +1073,12 @@ impl ChangeMap {
                 }
                 (Entity::Wireframe(a), Entity::Wireframe(b)) => {
                     map.wireframes.insert(a, Some(b));
+                }
+                (Entity::Mark(a), Entity::Mark(b)) => {
+                    map.marks.insert(a, Some(b));
+                }
+                (Entity::Profile(a), Entity::Profile(b)) => {
+                    map.profiles.insert(a, Some(b));
                 }
                 (Entity::Curve(a), Entity::Curve(b)) => {
                     map.curves.insert(a, Some(b));
@@ -1084,12 +1173,18 @@ impl ChangeMap {
                 .copied()
                 .unwrap_or_else(|| self.implicit_identity.then_some(key))
                 .map(Entity::Wireframe),
-            Entity::Mark(face, place) => self
-                .faces
-                .get(&face)
+            Entity::Mark(key) => self
+                .marks
+                .get(&key)
                 .copied()
-                .unwrap_or_else(|| self.implicit_identity.then_some(face))
-                .map(|face| Entity::Mark(face, place)),
+                .unwrap_or_else(|| self.implicit_identity.then_some(key))
+                .map(Entity::Mark),
+            Entity::Profile(key) => self
+                .profiles
+                .get(&key)
+                .copied()
+                .unwrap_or_else(|| self.implicit_identity.then_some(key))
+                .map(Entity::Profile),
         }
     }
 
@@ -1146,6 +1241,16 @@ impl ChangeMap {
     /// The key of the wireframe that `key` became; `None` where it was removed.
     pub fn wireframe(&self, key: WireframeKey) -> Result<Option<WireframeKey>, OperationError> {
         self.replacement(key, &self.wireframes)
+    }
+
+    /// The key of the mark that `key` became; `None` where it was removed or cut into pieces.
+    pub fn mark(&self, key: MarkKey) -> Result<Option<MarkKey>, OperationError> {
+        self.replacement(key, &self.marks)
+    }
+
+    /// The key of the profile that `key` became; `None` where it was removed.
+    pub fn profile(&self, key: ProfileKey) -> Result<Option<ProfileKey>, OperationError> {
+        self.replacement(key, &self.profiles)
     }
 
     /// Each body, sheet and wireframe this map replaces or removes, with its replacement.
@@ -1285,6 +1390,26 @@ impl ChangeMap {
             ),
             Entity::Wireframe,
         );
+        Self::compose(
+            &mut self.marks,
+            &next.marks,
+            (
+                self.implicit_identity,
+                next.implicit_identity,
+                &self.created,
+            ),
+            Entity::Mark,
+        );
+        Self::compose(
+            &mut self.profiles,
+            &next.profiles,
+            (
+                self.implicit_identity,
+                next.implicit_identity,
+                &self.created,
+            ),
+            Entity::Profile,
+        );
         self.implicit_identity &= next.implicit_identity;
         self.created = std::mem::take(&mut self.created)
             .into_iter()
@@ -1366,6 +1491,9 @@ pub struct Operation {
     batch_open: bool,
     tolerances: Vec<ToleranceEvent>,
     dropped_marks: Vec<DroppedMarks>,
+    unresolved: BTreeSet<Entity>,
+    /// The owners [`Operation::choose_product`] chose, made the product at the commit.
+    chosen_product: Option<BTreeSet<Owner>>,
 }
 
 impl Operation {
@@ -1439,6 +1567,8 @@ impl Operation {
             batch_open: false,
             tolerances: Vec::new(),
             dropped_marks: Vec::new(),
+            unresolved: BTreeSet::new(),
+            chosen_product: None,
         }
     }
 
@@ -1602,6 +1732,27 @@ impl Operation {
         Ok(())
     }
 
+    /// Makes `owners` the part's product when the operation commits: [`Product::Explicit`] of
+    /// the identities they have then, which an owner made in this operation has only from the
+    /// commit. It replaces any product a batch of the operation set; no owners give an empty
+    /// product.
+    ///
+    /// # Errors
+    ///
+    /// [`OperationError::Access`] where the part has no such owner now. The commit fails the same
+    /// way where a later step removes one.
+    pub fn choose_product(&mut self, owners: BTreeSet<Owner>) -> Result<(), OperationError> {
+        self.part()?;
+        if let Some(error) = owners
+            .iter()
+            .find_map(|&owner| self.working.owner_shells(owner).err())
+        {
+            return self.fail(error.into());
+        }
+        self.chosen_product = Some(owners);
+        Ok(())
+    }
+
     /// The new version of the part, with the map from the source part's keys to its keys.
     ///
     /// # Errors
@@ -1618,6 +1769,23 @@ impl Operation {
         }
         self.working.check_ownership()?;
         self.retain_owner_history(None)?;
+        self.working.tracking = Arc::new(self.committed_tracking()?);
+        if let Some(owners) = self.chosen_product.take() {
+            let members = owners
+                .into_iter()
+                .map(|owner| {
+                    self.working.owner_shells(owner)?;
+                    self.working
+                        .product_member(owner)
+                        .map_err(|_| OperationError::UnknownProductMember)
+                })
+                .collect::<Result<_, OperationError>>();
+            let members = match members {
+                Ok(members) => members,
+                Err(error) => return self.fail(error),
+            };
+            Arc::make_mut(&mut self.working.metadata).product = Product::Explicit(members);
+        }
         self.edit.commit()?;
         Ok((self.working, self.changes))
     }
@@ -1668,7 +1836,7 @@ pub struct Batch<'a> {
     face_references: BTreeSet<DraftId>,
     shell_references: BTreeSet<DraftId>,
     metadata: MetadataEdit,
-    sources: BTreeMap<provenance::DraftEntity, Vec<SourceEntity>>,
+    sources: BTreeMap<provenance::DraftEntity, Vec<provenance::Origin>>,
     tolerances: Vec<provenance::PendingTolerance>,
     registration: registration::Registration<DraftId>,
     added: usize,
@@ -1827,9 +1995,19 @@ pub struct BatchResult {
     bodies: BTreeMap<DraftId, BodyKey>,
     sheets: BTreeMap<DraftId, SheetKey>,
     wireframes: BTreeMap<DraftId, WireframeKey>,
+    /// Each mark the batch made, with the marks it came from.
+    made_marks: Vec<(MarkKey, Vec<SourceEntity>)>,
+    /// The key of each profile the batch added or replaced, in the order of the calls.
+    profiles: Vec<ProfileKey>,
 }
 
 impl BatchResult {
+    /// The key of each profile the batch added or replaced, in the order of
+    /// [`Batch::add_profile`] and [`Batch::replace_profile`] calls.
+    pub fn profiles(&self) -> &[ProfileKey] {
+        &self.profiles
+    }
+
     fn key<T: Keyed>(
         &self,
         reference: BatchRef<T>,
@@ -1943,6 +2121,7 @@ mod install;
 mod marks;
 pub(in crate::part) mod owners;
 mod placed_part;
+mod product;
 mod provenance;
 mod queries;
 mod read;
@@ -1950,6 +2129,7 @@ mod registration;
 #[cfg(test)]
 pub(in crate::part) mod tests;
 mod topology;
+mod tracking;
 mod transform;
 mod validation;
 pub use marks::MarkContact;

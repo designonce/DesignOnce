@@ -34,6 +34,7 @@ impl Batch<'_> {
             let mut bodies = unchanged(&body_drafts.references);
             let mut sheets = unchanged(&sheet_drafts.references);
             let mut wireframes = unchanged(&wireframe_drafts.references);
+            let mut installed = Installed::default();
             if self.submitted {
                 let part = &mut self.operation.working;
                 changes.target = part.stream.advance()?;
@@ -69,13 +70,21 @@ impl Batch<'_> {
                     )?;
                 }
                 targets.previous.append(&mut targets.installed);
-                self.metadata.install(
+                let source = changes.source.key();
+                installed = self.metadata.install(
                     &mut part.metadata,
+                    &mut part.geometry,
                     &BTreeMap::new(),
-                    &mut changes.faces,
-                    &mut self.operation.command_targets,
+                    MetadataChanges {
+                        faces: &mut changes.faces,
+                        marks: &mut changes.marks,
+                        profiles: &mut changes.profiles,
+                        created: &mut changes.created,
+                        targets: &mut self.operation.command_targets,
+                    },
                     &BTreeSet::new(),
-                );
+                    source,
+                )?;
                 self.operation.changes.then(&changes)?;
             }
             let result = BatchResult {
@@ -90,6 +99,8 @@ impl Batch<'_> {
                 bodies,
                 sheets,
                 wireframes,
+                made_marks: installed.marks,
+                profiles: installed.profiles,
             };
             return Ok(result);
         }
@@ -203,6 +214,8 @@ impl Batch<'_> {
             bodies: BTreeMap::new(),
             sheets: BTreeMap::new(),
             wireframes: BTreeMap::new(),
+            marks: BTreeMap::new(),
+            profiles: BTreeMap::new(),
             created: BTreeSet::new(),
         };
         let mut targets = InstallTargets {
@@ -696,13 +709,21 @@ impl Batch<'_> {
             )?);
         }
         targets.previous.append(&mut targets.installed);
-        self.metadata.install(
+        let source = changes.source.key();
+        let installed = self.metadata.install(
             &mut part.metadata,
+            &mut part.geometry,
             &faces,
-            &mut changes.faces,
-            targets.previous,
+            MetadataChanges {
+                faces: &mut changes.faces,
+                marks: &mut changes.marks,
+                profiles: &mut changes.profiles,
+                created: targets.created,
+                targets: targets.previous,
+            },
             &stale_marks,
-        );
+            source,
+        )?;
         if part_bounds_changed {
             part.placed_bounds = Arc::default();
         }
@@ -734,6 +755,8 @@ impl Batch<'_> {
             bodies,
             sheets,
             wireframes,
+            made_marks: installed.marks,
+            profiles: installed.profiles,
         };
         Ok(result)
     }
@@ -1020,20 +1043,48 @@ fn install_shell(contents: crate::part::ShellRecords) -> Result<Arc<Shell>, Oper
     Ok(Arc::new(Shell::from_contents(contents)))
 }
 
+/// The marks and profiles a batch made.
+#[derive(Default)]
+struct Installed {
+    /// Each mark made, with the marks it came from.
+    marks: Vec<(MarkKey, Vec<SourceEntity>)>,
+    /// The key of each profile added or replaced, in the order of the edits.
+    profiles: Vec<ProfileKey>,
+}
+
+/// Where `MetadataEdit::install` records what it changes.
+struct MetadataChanges<'a> {
+    faces: &'a mut BTreeMap<FaceKey, Option<FaceKey>>,
+    marks: &'a mut BTreeMap<MarkKey, Option<MarkKey>>,
+    profiles: &'a mut BTreeMap<ProfileKey, Option<ProfileKey>>,
+    created: &'a mut BTreeSet<Entity>,
+    targets: &'a mut BTreeSet<Entity>,
+}
+
 impl MetadataEdit {
     fn install(
         &mut self,
         metadata: &mut Arc<Metadata>,
+        geometry: &mut Arc<Geometry>,
         resolved: &BTreeMap<DraftId, FaceKey>,
-        changes: &mut BTreeMap<FaceKey, Option<FaceKey>>,
-        targets: &mut BTreeSet<Entity>,
+        MetadataChanges {
+            faces: changes,
+            marks: mark_changes,
+            profiles: profile_changes,
+            created,
+            targets,
+        }: MetadataChanges<'_>,
         stale_marks: &BTreeSet<FaceKey>,
-    ) {
+        part: PartKey,
+    ) -> Result<Installed, OperationError> {
         if let Some(colour) = self.colour {
             Arc::make_mut(metadata).colour = colour;
         }
         if let Some(name) = self.name.take() {
             Arc::make_mut(metadata).name = Some(name);
+        }
+        if let Some(product) = self.product.take() {
+            Arc::make_mut(metadata).product = product;
         }
         for (&old, &new) in changes.iter() {
             if let Some(colour) = metadata.face_colours.get(&old).copied() {
@@ -1053,18 +1104,71 @@ impl MetadataEdit {
                 }
             }
         }
-        for (id, marks) in std::mem::take(&mut self.marks) {
+        let mut made = Vec::new();
+        let mut taken = BTreeSet::new();
+        for (id, inputs) in std::mem::take(&mut self.marks) {
             let key = match id.existing() {
                 Some(old) => *changes.entry(old).or_insert(Some(old)),
                 None => resolved.get(&id).copied(),
             };
-            if let Some(key) = key {
-                targets.insert(Entity::Face(key));
-                let held = &mut Arc::make_mut(metadata).face_marks;
-                match marks.is_empty() {
-                    true => held.remove(&key),
-                    false => held.insert(key, marks),
-                };
+            let Some(key) = key else {
+                continue;
+            };
+            targets.insert(Entity::Face(key));
+            let records = &mut Arc::make_mut(geometry).marks;
+            let mut keys = Vec::with_capacity(inputs.len());
+            for input in inputs {
+                if let MarkInput::Kept(old) | MarkInput::Continues(old, _) = input {
+                    if !records.contains_key(old) {
+                        return Err(AccessError::Missing {
+                            part,
+                            entity: Entity::Mark(old),
+                        }
+                        .into());
+                    }
+                    if !taken.insert(old) {
+                        return Err(OperationError::RepeatedMark(old));
+                    }
+                }
+                keys.push(match input {
+                    MarkInput::Kept(old) => old,
+                    MarkInput::Continues(old, mark) => {
+                        let new = records.insert(Arc::new(mark));
+                        mark_changes.insert(old, Some(new));
+                        new
+                    }
+                    MarkInput::Made(mark, sources) => {
+                        let new = records.insert(Arc::new(mark));
+                        created.insert(Entity::Mark(new));
+                        made.push((new, sources));
+                        new
+                    }
+                });
+            }
+            let held = &mut Arc::make_mut(metadata).face_marks;
+            match keys.is_empty() {
+                true => held.remove(&key),
+                false => held.insert(key, keys.into()),
+            };
+        }
+        if !geometry.marks.is_empty() {
+            let mut held = BTreeSet::new();
+            for &mark in metadata.face_marks.values().flat_map(|keys| keys.iter()) {
+                if !held.insert(mark) || mark_changes.get(&mark).is_some_and(Option::is_some) {
+                    return Err(OperationError::RepeatedMark(mark));
+                }
+            }
+            let loose = geometry
+                .marks
+                .keys()
+                .filter(|mark| !held.contains(mark))
+                .collect::<Vec<_>>();
+            if !loose.is_empty() {
+                let records = &mut Arc::make_mut(geometry).marks;
+                for mark in loose {
+                    records.remove(mark);
+                    mark_changes.entry(mark).or_insert(None);
+                }
             }
         }
         for (&id, &colour) in &self.faces {
@@ -1084,6 +1188,33 @@ impl MetadataEdit {
                 };
             }
         }
+        let mut profiles = Vec::new();
+        for edit in std::mem::take(&mut self.profiles) {
+            let records = &mut Arc::make_mut(geometry).profiles;
+            let missing = |key| AccessError::Missing {
+                part,
+                entity: Entity::Profile(key),
+            };
+            match edit {
+                ProfileEdit::Add(profile) => {
+                    let new = records.insert(Arc::new(profile));
+                    created.insert(Entity::Profile(new));
+                    profiles.push(new);
+                }
+                ProfileEdit::Replace(key, profile) => {
+                    *records.get_mut(key).ok_or_else(|| missing(key))? = Arc::new(profile);
+                    profiles.push(key);
+                }
+                ProfileEdit::Remove(old) => {
+                    records.remove(old).ok_or_else(|| missing(old))?;
+                    profile_changes.insert(old, None);
+                }
+            }
+        }
+        Ok(Installed {
+            marks: made,
+            profiles,
+        })
     }
 }
 

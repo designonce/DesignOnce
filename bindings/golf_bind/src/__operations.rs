@@ -212,12 +212,6 @@ impl Shape for api::Part {
     }
 }
 
-impl Shape for api::Sketch {
-    fn summary(&self) -> String {
-        "sketch".to_owned()
-    }
-}
-
 impl<T: Shape> Shape for Vec<T> {
     fn summary(&self) -> String {
         format!("{} shapes", self.len())

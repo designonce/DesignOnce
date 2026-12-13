@@ -35,7 +35,7 @@ fn forked_candidates_depend_on_the_parent_operation() {
             assert_eq!(fork.origin(), Some(pending.key()));
             assert_eq!(map.source(), pending.key());
             assert_eq!(map.target(), fork.key());
-            assert_ne!(fork.key().index(), pending.key().index());
+            assert_ne!(fork.key().stream(), pending.key().stream());
             let mut child = fork.fork().expect("another fork").0;
             for copy in [&mut fork, &mut child] {
                 assert_eq!(

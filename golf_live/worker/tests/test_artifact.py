@@ -1,6 +1,7 @@
 # Copyright (C) 2026 Admix Pty. Ltd.
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
+import copyreg
 import hashlib
 import io
 import json
@@ -315,6 +316,224 @@ class ArtifactTest(unittest.TestCase):
         self.assertEqual(restored_hole.kind(), hole.kind())
         self.assertEqual([face.id() for face in restored_hole.faces()], [face.id() for face in hole.faces()])
         self.assertEqual([step.kind() for step in restored_hole.steps()], [step.kind() for step in hole.steps()])
+
+    def test_handles_saved_with_their_part_name_its_entities_in_each_load(self):
+        block = g.Part.cuboid(4, 4, 4)
+        (body,) = block.bodies()
+        face = block.faces()[0]
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp) / "model"
+            save_model(folder, {"body": body, "top": face, "alias": face, "part": block}, {})
+            snapshot = ModelArtifact(folder)
+            loaded = snapshot.load()
+            again = snapshot.load()
+        part = loaded["part"]
+        self.assertIs(loaded["alias"], loaded["top"])
+        self.assertEqual(loaded["top"].area(part), face.area(block))
+        part.cut(g.Part.cuboid(1, 8, 8))
+        self.assertEqual(loaded["body"].resolve(part), part.bodies())
+        self.assertEqual(len(part.bodies()), 2)
+        self.assertEqual(again["body"].resolve(again["part"]), again["part"].bodies())
+        self.assertEqual(len(again["part"].bodies()), 1)
+
+    def test_a_handle_edits_only_the_load_it_was_saved_with_and_resolves_in_another(self):
+        block = g.Part.cuboid(4, 4, 4)
+        (body,) = block.bodies()
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp) / "model"
+            save_model(folder, (body, block), {})
+            snapshot = ModelArtifact(folder)
+            first_body, first = snapshot.load()
+            second_body, second = snapshot.load()
+        self.assertNotEqual(first_body, second_body)
+        self.assertEqual(first_body, first.bodies()[0])
+        with self.assertRaises(g.WrongPartError):
+            first_body.move_by(second, g.Location.translation(5, 0, 0))
+        self.assertEqual(first_body.resolve(second), second.bodies())
+        first_body.move_by(first, g.Location.translation(5, 0, 0))
+        self.assertEqual(first.bounding_box().min()[0], 3)
+        self.assertEqual(second.bounding_box().min()[0], -2)
+
+    def test_sketches_chains_and_extrusions_returned_before_their_part_load_with_it(self):
+        plate = g.Part.empty()
+        outline = g.Sketch.rectangle(plate, 40, 20)
+        path = g.Chain.polyline(plate, [(0, 0), (10, 0), (10, 10)])
+        feature = outline.extrude(plate, 4)
+        value = {"outline": outline, "path": path, "feature": feature, "again": outline, "part": plate}
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp) / "model"
+            save_model(folder, value, {})
+            display, _ = read_geometry(folder)
+            loaded = ModelArtifact(folder).load()
+        self.assertEqual(len(display.placements), 1)
+        part = loaded["part"]
+        self.assertIs(loaded["again"], loaded["outline"])
+        self.assertEqual(part.sketches(), [loaded["outline"]])
+        self.assertEqual(part.chains(), [loaded["path"]])
+        (made,) = loaded["feature"]
+        self.assertEqual(made.body(), part.bodies()[0])
+        self.assertEqual(len(loaded["outline"].extrude(part, -4)), 1)
+        self.assertEqual(len(loaded["path"].extrude_open(part, 4)), 1)
+        self.assertEqual(len(part.bodies()), 2)
+
+    def test_a_part_only_a_handle_names_is_kept_without_being_shown(self):
+        plate = g.Part.empty()
+        outline = g.Sketch.rectangle(plate, 40, 20)
+        outline.extrude(plate, 4)
+        shown = g.Part.cuboid(1, 2, 3)
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp) / "model"
+            save_model(folder, {"outline": outline, "shown": shown}, {})
+            display, _ = read_geometry(folder)
+            loaded = ModelArtifact(folder).load()
+        self.assertEqual([placement.name for placement in display.placements], ["shown"])
+        self.assertEqual(loaded["outline"].id(), outline.id())
+        with self.assertRaises(g.WrongPartError):
+            loaded["outline"].extrude(loaded["shown"], 1)
+
+    def test_a_reducer_runs_once_and_its_part_is_the_part_shown(self):
+        class Grows:
+            calls = 0
+
+            def __reduce__(self):
+                Grows.calls += 1
+                return tuple, ([g.Part.cuboid(Grows.calls, 1, 1)],)
+
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp) / "model"
+            save_model(folder, Grows(), {})
+            display, _ = read_geometry(folder)
+            artifact = ModelArtifact(folder)
+            definitions, _, _ = artifact.geometry.restore()
+            (loaded,) = artifact.load()
+        self.assertEqual(Grows.calls, 1)
+        self.assertEqual(len(display.placements), 1)
+        self.assertEqual([part.bounding_box().max()[0] for part in definitions], [0.5])
+        self.assertEqual(loaded.bounding_box().max()[0], 0.5)
+
+    def test_a_handle_of_a_local_part_keeps_its_part_through_a_second_save(self):
+        def make():
+            return g.Part.cuboid(2, 3, 4).bodies()[0]
+
+        body = make()
+        with tempfile.TemporaryDirectory() as temp:
+            for name in ("first", "second"):
+                folder = Path(temp) / name
+                save_model(folder, body, {})
+                display, _ = read_geometry(folder)
+                artifact = ModelArtifact(folder)
+                definitions, _, _ = artifact.geometry.restore()
+                body = artifact.load()
+                self.assertEqual(len(display.placements), 0)
+                self.assertEqual([part.bounding_box().max() for part in definitions], [(1, 1.5, 2)])
+        _, (_, part) = copyreg.dispatch_table[g.Body](body)
+        self.assertEqual(part.bodies(), [body])
+        self.assertEqual(body.colour(part), None)
+
+    def test_a_placement_chooses_bodies_of_its_target_after_two_saves(self):
+        part = g.Part.cuboid(4, 4, 4)
+        assembly = g.Assembly("assembly")
+        placement = assembly.place(part, bodies=part.bodies())
+        for value in ({"assembly": assembly, "placement": placement}, placement):
+            with self.subTest(attached=isinstance(value, dict)), tempfile.TemporaryDirectory() as temp:
+                for name in ("first", "second"):
+                    folder = Path(temp) / name
+                    save_model(folder, value, {})
+                    value = ModelArtifact(folder).load()
+                    loaded = value["placement"] if isinstance(value, dict) else value
+                    if isinstance(value, dict):
+                        self.assertIs(loaded, value["assembly"].placements[0])
+                    self.assertEqual(loaded.bodies[0].resolve(loaded.target), loaded.target.bodies())
+                    self.assertEqual(loaded.bodies[0].colour(loaded.target), None)
+
+    def _saved_twice(self, value):
+        with tempfile.TemporaryDirectory() as temp:
+            for name in ("first", "second"):
+                folder = Path(temp) / name
+                save_model(folder, value, {})
+                value = ModelArtifact(folder).load()
+        return value
+
+    def test_a_placement_keeps_its_selection_for_a_fork_after_two_saves(self):
+        for change in ("keep", "remove", "cut"):
+            with self.subTest(change=change):
+                part = g.Part.cuboid(4, 4, 4)
+                (body,) = part.bodies()
+                assembly = g.Assembly("assembly")
+                assembly.place(part, bodies=[body])
+                fork = part.fork()
+                if change == "remove":
+                    part.remove_body(body)
+                elif change == "cut":
+                    part.cut(g.Part.cuboid(1, 8, 8))
+                assembly, fork = self._saved_twice((assembly, fork))
+                (placement,) = assembly.placements
+                placement.target = fork
+                (placed,) = assembly.iter_placed_parts()
+                self.assertEqual(placed.bodies, fork.bodies())
+                self.assertEqual(placed.placed().num_solids(), 1)
+                self.assertEqual(placed.placed().bounding_box().max(), (2, 2, 2))
+
+    def test_a_list_of_faces_of_two_parts_keeps_each_part(self):
+        def make():
+            one = g.Part.cuboid(1, 1, 1)
+            two = g.Part.cuboid(2, 2, 2)
+            return one.faces()[:1] + two.faces()[:1], one, two
+
+        faces, one, two = self._saved_twice(make())
+        self.assertIn(faces[0], one.faces())
+        self.assertIn(faces[1], two.faces())
+        for kept in (make()[0], make()[0][0:2]):
+            kept = self._saved_twice(kept)
+            parts = [copyreg.dispatch_table[g.Face](face)[1][1] for face in kept]
+            self.assertEqual([round(face.area(part), 9) for face, part in zip(kept, parts)], [1, 4])
+
+    def test_a_placement_of_an_assembly_only_a_placement_reaches_stays_its_child(self):
+        inner = g.Assembly("inner")
+        leaf = inner.place(g.Part.cuboid(1, 1, 1))
+        carrier = g.Assembly("outer").place(inner)
+        with tempfile.TemporaryDirectory() as temp:
+            for name in ("first", "second"):
+                folder = Path(temp) / name
+                save_model(folder, (carrier, leaf), {})
+                display, _ = read_geometry(folder)
+                carrier, leaf = ModelArtifact(folder).load()
+                self.assertEqual(len(display.placements), 0)
+                self.assertIs(carrier.target.placements[0], leaf)
+                leaf.name = name
+                self.assertEqual(carrier.target.placements[0].name, name)
+
+    def test_a_placement_of_bodies_a_fuse_merges_keeps_both_selections(self):
+        two_cylinders = 128 * math.pi
+        for attached in (True, False):
+            with self.subTest(attached=attached), tempfile.TemporaryDirectory() as temp:
+                part = g.Part.union([g.Part.cylinder(2, 20), g.Part.cylinder(4, 3, g.Location.translation(10, 0, 0))])
+                before = part.fork()
+                assembly = g.Assembly("assembly")
+                placement = assembly.place(part, bodies=part.bodies())
+                part.fuse(g.Part.cuboid(10, 1, 1, g.Location.translation(5, 0, 0)))
+                value = (assembly if attached else placement, part, before)
+                for name in ("first", "second"):
+                    folder = Path(temp) / name
+                    save_model(folder, value, {})
+                    value = ModelArtifact(folder).load()
+                    held, part, before = value
+                    placement = held.placements[0] if attached else held
+                    self.assertEqual(len(placement.bodies), 2)
+                    if attached:
+                        (placed,) = held.iter_placed_parts()
+                        self.assertEqual(placed.bodies, list(part.bodies()))
+                placement.target = before
+                self.assertEqual(
+                    sorted(b.id() for s in placement.bodies for b in s.resolve(before)),
+                    sorted(b.id() for b in before.bodies()),
+                )
+                if attached:
+                    (placed,) = held.iter_placed_parts()
+                    whole = placed.placed()
+                    self.assertEqual((len(placed.bodies), whole.num_solids()), (2, 2))
+                    # The volume is integrated, so it is near the closed form, not equal to it.
+                    self.assertLessEqual(abs(whole.volume() - two_cylinders), 1e-6 * two_cylinders)
 
     def test_incompatible_protocol_and_corrupt_cached_payload(self):
         with tempfile.TemporaryDirectory() as temp:

@@ -195,6 +195,39 @@ class Worker:
 IDENT = "0123456789abcdef0123456789abcdef"
 
 
+class PartBuild(unittest.TestCase):
+    """The worker makes parts in the build golf-live reserved for it, given in GOLF_PART_BUILD."""
+
+    BUILD = "0123456789abcdef0123456789abcdef0000000000000007"
+
+    def run_python(self, code, build):
+        environment = {key: value for key, value in os.environ.items() if key != "GOLF_PART_BUILD"}
+        if build is not None:
+            environment["GOLF_PART_BUILD"] = build
+        return subprocess.run(
+            [sys.executable, "-c", code], env=environment, capture_output=True, text=True, check=False
+        )
+
+    def test_parts_made_after_the_imports_carry_the_reserved_build(self):
+        code = (
+            "from golf_live_worker.__main__ import load_modules\n"
+            "load_modules()\n"
+            "import golf_py\n"
+            "print(golf_py.Part.cuboid(1, 1, 1).part_key())\n"
+        )
+        done = self.run_python(code, self.BUILD)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        build, part, version = done.stdout.strip().split(".")
+        self.assertEqual(build, self.BUILD)
+        self.assertEqual((len(part), len(version)), (16, 16))
+
+    def test_a_build_set_after_a_part_is_made_is_refused(self):
+        code = f"import golf_py\ngolf_py.Part.cuboid(1, 1, 1)\ngolf_py._install_part_build({self.BUILD!r})\n"
+        done = self.run_python(code, None)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("RuntimeError: the process already has a build", done.stderr)
+
+
 class BuildId(unittest.TestCase):
     """The worker reports the `build-id` of the distribution that holds both it and golf_py."""
 

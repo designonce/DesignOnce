@@ -281,6 +281,8 @@ impl Run {
             saved_occurrences: true,
             ..Self::default()
         };
+        // One copy for each part and choice of bodies, shared by the placements that make it.
+        let mut chosen = std::collections::HashMap::new();
         let mut stack: Vec<_> = model
             .layout
             .roots
@@ -312,14 +314,38 @@ impl Run {
                     }));
                 }
                 Definition::Part(index) => {
-                    let part = &model.parts[index];
+                    let part = match &row.bodies {
+                        None => model.parts[index].clone(),
+                        Some(bodies) => match chosen.get(&(index, bodies)) {
+                            Some(part) => Arc::clone(part),
+                            None => {
+                                let failed = |e: golf::modelling_api::ModelError| {
+                                    ShowError::BadDisplay(e.to_string())
+                                };
+                                let handles = bodies
+                                    .iter()
+                                    .map(|&body| {
+                                        golf::modelling_api::ModellingBody::from_chosen(body)
+                                    })
+                                    .collect::<Result<Vec<_>, _>>()
+                                    .map_err(failed)?;
+                                let part = Arc::new(
+                                    model.parts[index]
+                                        .with_only_bodies(&handles)
+                                        .map_err(failed)?,
+                                );
+                                chosen.insert((index, bodies), Arc::clone(&part));
+                                part
+                            }
+                        },
+                    };
                     let options = ShowOptions {
                         name: row.name.clone(),
                         colour,
                         ..Default::default()
                     };
                     let group_path = path[..path.len() - 1].to_vec();
-                    run.push(part.clone(), options, groups, Some(group_path), None)?;
+                    run.push(part, options, groups, Some(group_path), None)?;
                     if let Some(shown) = run.shown.last_mut() {
                         shown.location = location;
                         shown.ancestor_colour = inherited;
@@ -439,6 +465,12 @@ impl Run {
         {
             return Err(ShowError::ShownTwice(earlier.name.clone()));
         }
+        // What is shown is the part's product: its other owners are not drawn, measured or checked.
+        let part = match part.product_part() {
+            Ok(view) if std::ptr::eq(view, part.as_ref()) => part,
+            Ok(view) => Arc::new(view.snapshot()),
+            Err(error) => return Err(ShowError::BadDisplay(error.to_string())),
+        };
         let (name, next_suffix) = match name {
             Some(base) if self.saved_occurrences => {
                 let base = if base.chars().any(char::is_alphanumeric) {

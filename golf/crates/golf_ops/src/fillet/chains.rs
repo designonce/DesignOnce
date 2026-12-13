@@ -160,8 +160,10 @@ pub(super) fn blend(
                 let loops = a.exact_pcurves(face.surface_local(), loops)?;
                 let reference = a.edit.face(f)?;
                 a.edit.set_face_loops(reference, loops)?;
-                a.edit
-                    .add_source(BatchEntity::Face(reference), part.source(Entity::Face(f))?)?;
+                a.edit.add_continuation(
+                    BatchEntity::Face(reference),
+                    part.source(Entity::Face(f))?,
+                )?;
             }
             for s in &strips {
                 let (surface, same, loop_runs) = blend_face(part, s, kind)?;

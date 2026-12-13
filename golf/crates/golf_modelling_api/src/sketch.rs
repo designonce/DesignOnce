@@ -1011,6 +1011,56 @@ impl Sketch {
     pub(crate) fn chains(&self) -> Vec<&Wire> {
         self.wires.iter().filter(|w| !w.closed).collect()
     }
+
+    /// The record a part keeps for the sketch, or for a chain's where `kind` says so.
+    pub(crate) fn profile(
+        &self,
+        kind: golf_core::part::ProfileKind,
+    ) -> Result<golf_core::part::Profile> {
+        use golf_core::part::ProfileCurve;
+        use golf_core::part::ProfileWire;
+        Ok(golf_core::part::Profile {
+            kind,
+            plane: self.plane.isometry()?,
+            wires: self
+                .wires
+                .iter()
+                .map(|w| ProfileWire {
+                    curves: w
+                        .curves
+                        .iter()
+                        .map(|c| ProfileCurve {
+                            pcurve: std::sync::Arc::new(c.pcurve.clone()),
+                            reversed: c.reversed,
+                        })
+                        .collect(),
+                    closed: w.closed,
+                })
+                .collect(),
+        })
+    }
+
+    /// The sketch a part's `profile` records.
+    pub(crate) fn from_profile(profile: &golf_core::part::Profile) -> Result<Self> {
+        Ok(Self {
+            plane: Plane::from_location(&Location::from_pose(*profile.plane.raw())?),
+            wires: profile
+                .wires
+                .iter()
+                .map(|w| Wire {
+                    curves: w
+                        .curves
+                        .iter()
+                        .map(|c| WireCurve {
+                            pcurve: (*c.pcurve).clone(),
+                            reversed: c.reversed,
+                        })
+                        .collect(),
+                    closed: w.closed,
+                })
+                .collect(),
+        })
+    }
 }
 
 /// Curves on a plane joined end to end into one open chain, which bounds no area: a profile for

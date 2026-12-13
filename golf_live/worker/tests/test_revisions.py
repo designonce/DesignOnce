@@ -140,6 +140,22 @@ class RevisionTests(unittest.TestCase):
                 self.assertEqual(stop["source"]["occurrence"], f"/{drawn.index('target')}")
         self.assertEqual([stop["source"]["occurrence"] for stop in slider["stops"]], ["/3", "/4"])
 
+    def test_revision_source_and_measurement_follow_the_placed_bodies(self):
+        pair = g.Part.union([g.Part.cuboid(1, 1, 1), g.Part.cuboid(1, 1, 1, g.Location.translation(5, 0, 0))])
+        first, second = pair.bodies()
+        pair.set_product([first], [], [])
+        assembly = g.Assembly("parts")
+        assembly.place(pair, bodies=[])
+        assembly.place(pair)
+        assembly.place(pair, name="selected", bodies=[second])
+        hidden = g.Part.cuboid(3, 3, 3)
+        value = {"handle": hidden.faces()[0], "selected": assembly}
+        with patch.object(revisions, "_input_sources", {"a": "source", "b": "source"}):
+            report = revisions.compare(["a", "b"], part="selected", a=value, b=value)
+        self.assertEqual(report.summary["revision_slider"]["stops"][0]["source"]["occurrence"], "/1")
+        self.assertNotEqual(report.overlays["revision-0/original"].geometry.centre(), pair.centre())
+        self.assertAlmostEqual(report.overlays["revision-0/original"].geometry.volume(), 1)
+
     def test_part_names_per_revision(self):
         before = g.Part.cuboid(1, 1, 1)
         before.set_name("old")

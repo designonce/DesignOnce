@@ -3875,6 +3875,107 @@ fn a_part_with_highlighted_faces_is_drawn_faint_unless_opaque() {
 }
 
 #[test]
+fn a_saved_placement_of_chosen_bodies_shows_only_what_they_became() {
+    use golf::transfer::AssemblyLayout;
+    use golf::transfer::Definition;
+    use golf::transfer::PlacementRecord;
+
+    let mut pair = cuboid();
+    let apart = Location::translation(50., 0., 0.).expect("finite");
+    pair.fuse(&Part::cuboid(10., 20., 30., Some(&apart)).expect("a box"))
+        .expect("two boxes apart");
+    let [first, _] = pair.bodies()[..] else {
+        panic!("boxes apart stay two bodies");
+    };
+    let placement = |name: &str, bodies| PlacementRecord {
+        name: Some(name.to_owned()),
+        target: Definition::Part(0),
+        colour: None,
+        location: Default::default(),
+        bodies,
+    };
+    let model = api::AssemblyModel {
+        parts: vec![std::sync::Arc::new(pair)],
+        layout: AssemblyLayout {
+            assemblies: Vec::new(),
+            roots: vec![
+                placement("whole", None),
+                placement("one", Some(vec![first.chosen()])),
+                placement("none", Some(Vec::new())),
+            ],
+        },
+    };
+    let mut session = Session::new();
+    let mut run = Run::from_saved_model(&model).expect("three uses of the same part");
+    session.commit(&mut run).expect("load placements");
+    let vertices = |name: &str| {
+        ok(&session.inspect(name, None, false))["entities"]["vertices"]
+            .as_array()
+            .expect("vertices")
+            .len()
+    };
+    assert_eq!(["whole", "one", "none"].map(vertices), [16, 8, 0]);
+}
+
+#[test]
+fn a_placed_part_is_shown_measured_and_checked_as_its_product() {
+    use golf::transfer::AssemblyLayout;
+    use golf::transfer::Definition;
+    use golf::transfer::PlacementRecord;
+
+    // A box and a tool box beside it; the product is the box alone. A neighbour overlaps the tool.
+    let mut pair = cuboid();
+    let tool_at = Location::translation(50., 0., 0.).expect("finite");
+    pair.fuse(&Part::cuboid(10., 20., 30., Some(&tool_at)).expect("a box"))
+        .expect("two boxes apart");
+    let [first, _] = pair.bodies()[..] else {
+        panic!("boxes apart stay two bodies");
+    };
+    pair.set_product(&[first], &[], &[])
+        .expect("the product is the first box");
+    let neighbour_at = Location::translation(55., 0., 0.).expect("finite");
+    let neighbour = Part::cuboid(10., 20., 30., Some(&neighbour_at)).expect("a box");
+    let placement = |name: &str, target, bodies| PlacementRecord {
+        name: Some(name.to_owned()),
+        target: Definition::Part(target),
+        colour: None,
+        location: Default::default(),
+        bodies,
+    };
+    let model = api::AssemblyModel {
+        parts: vec![std::sync::Arc::new(pair), std::sync::Arc::new(neighbour)],
+        layout: AssemblyLayout {
+            assemblies: Vec::new(),
+            roots: vec![
+                placement("whole", 0, None),
+                placement("none", 0, Some(Vec::new())),
+                placement("neighbour", 1, None),
+            ],
+        },
+    };
+    let mut session = Session::new();
+    let mut run = Run::from_saved_model(&model).expect("three placements");
+    session.commit(&mut run).expect("load placements");
+    let vertices = |name: &str| {
+        ok(&session.inspect(name, None, false))["entities"]["vertices"]
+            .as_array()
+            .expect("vertices")
+            .len()
+    };
+    assert_eq!(["whole", "none", "neighbour"].map(vertices), [8, 0, 8]);
+    let survey = ok(&contacts(&mut session, json!({})));
+    assert_eq!(
+        survey["counts"],
+        json!({"overlap": 0, "unclear": 0, "touch": 0, "gap": 0})
+    );
+    assert_eq!(survey["warnings"], json!([]), "{survey}");
+    let params = serde_json::from_value(json!({ "format": "transfer" })).expect("an export");
+    let reply = session.export(&params, &mut NoEvents);
+    assert_eq!(ok(&reply)["warnings"], json!([]));
+    assert_eq!(reply.outputs.len(), 1);
+}
+
+#[test]
 fn saved_placements_report_world_vertices_normals_and_contact_witnesses() {
     use golf::transfer::AssemblyLayout;
     use golf::transfer::Definition;
@@ -3886,6 +3987,7 @@ fn saved_placements_report_world_vertices_normals_and_contact_witnesses() {
         target: Definition::Part(0),
         colour: None,
         location: Transform::from_kernel(at.pose()),
+        bodies: None,
     };
     let offset = Location::translation(20., 0., 0.).expect("finite");
     let rotate = Location::rotation(0., 0., 90.).expect("finite");
@@ -3976,6 +4078,7 @@ fn saved_rotated_bounds_are_tight_around_the_geometry() {
                 name: Some("cylinder".into()),
                 colour: None,
                 location: Transform::from_kernel(turn.pose()),
+                bodies: None,
             }],
         },
     };

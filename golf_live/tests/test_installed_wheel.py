@@ -878,7 +878,9 @@ def check_legacy_builds(binary, project, environment, version, prefix):
     helper.write_text("WIDTH = 3\n")
     edited = build()
     assert first != edited
-    assert edited == build()
+    # A schema-1 project runs its script on every build, and each run makes its parts in a build
+    # of its own, so the same shapes saved again have a new fingerprint.
+    assert edited != build()
     assert (project / "calls").read_text() == "build\nbuild\nbuild\n"
     assert config.read_bytes() == config_before
 
@@ -1136,6 +1138,7 @@ def analyse(model):
     calls("trial", "trial")
     assert state.read_bytes() == original
 
+    expected_recovery_calls = ("clearance",)
     if os.name != "nt":
         payloads = state.parent / "payloads"
         external = project / "saved-payloads"
@@ -1147,9 +1150,12 @@ def analyse(model):
         (original_payload,) = external.iterdir()
         link = payloads / original_payload.name
         link.symlink_to(original_payload)
-        assert cli("build", "bracket")["fingerprint"] == bracket["fingerprint"]
-        assert not link.is_symlink() and link.read_bytes() == original_payload.read_bytes()
+        # A linked payload is not reused: the bracket is built again, in a build of its own.
+        assert cli("build", "bracket")["fingerprint"] != bracket["fingerprint"]
+        assert [path.is_symlink() for path in payloads.iterdir()] == [False]
         calls("bracket")
+        # The repaired bracket has a new fingerprint. Its assembly must rebuild on the next analysis.
+        expected_recovery_calls = ("machine", "clearance")
 
     helper.write_text("raise RuntimeError('broken bracket')\n")
     refused("analyse", "clearance", message="broken bracket")
@@ -1158,7 +1164,7 @@ def analyse(model):
     assert json.loads((report / "report.json").read_bytes()) == {"bracket_volume": 12}
     helper.write_text("HEIGHT = 4\n")
     assert cli("analyse", "clearance")["result"] == {"bracket_volume": 12}
-    calls("clearance")
+    calls(*expected_recovery_calls)
 
     config = project / "pyproject.toml"
     valid = config.read_bytes()

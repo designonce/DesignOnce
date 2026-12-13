@@ -13,6 +13,7 @@ use golf_modelling_api::FilletSection;
 use golf_modelling_api::FilletSide;
 use golf_modelling_api::Filter;
 use golf_modelling_api::Location;
+use golf_modelling_api::ModellingEdge;
 use golf_modelling_api::ModellingFace;
 use golf_modelling_api::ModellingSheet;
 use golf_modelling_api::Part;
@@ -78,10 +79,8 @@ fn a_body_turned_into_a_sheet_is_listed_and_measured_as_one()
     let moved = sheet.move_by(&mut part, &up)?;
     assert_eq!(moved.placement(&part)?, (up * placed)?);
     assert_eq!(part.sheets(), [moved]);
-    assert_eq!(
-        sheet.faces(&part).map_err(|e| e.kind),
-        Err(ErrorKind::NotFound)
-    );
+    assert_eq!(sheet, moved);
+    assert_eq!(sheet.faces(&part)?.ids(), moved.faces(&part)?.ids());
     let bounds = moved.bounding_box(&part)?;
     assert!(near_point(bounds.min, Point3::new(9., -1.5, 3.)));
     Ok(())
@@ -249,13 +248,7 @@ fn a_wireframe_of_an_edge_gives_the_box_round_it_and_moves()
     let moved = wireframe.move_by(&mut part, &up)?;
     assert_eq!(moved.placement(&part)?, up);
     assert_eq!(part.wireframes(), [moved]);
-    assert_eq!(
-        wireframe
-            .edges(&part)
-            .map(|_| ())
-            .map_err(|e| (e.kind, e.operation)),
-        Err((ErrorKind::NotFound, "edges"))
-    );
+    assert_eq!(wireframe.edges(&part)?.ids(), moved.edges(&part)?.ids());
     let bounds = moved.bounding_box(&part)?;
     assert!(
         near_point(bounds.min, Point3::new(-1., 0., 5.)),
@@ -302,6 +295,7 @@ fn a_sheet_s_queries_name_themselves_in_its_errors() -> Result<(), Box<dyn std::
         names.map(|name| Err((ErrorKind::WrongPart, name, vec![sheet.id()])))
     );
     sheet.move_by(&mut part, &Location::translation(1., 0., 0.)?)?;
+    sheet.into_solid(&mut part, SEWING)?;
     assert_eq!(
         queries(&part),
         names.map(|name| Err((ErrorKind::NotFound, name, vec![sheet.id()])))
@@ -624,6 +618,66 @@ fn sheets_in_one_plane_fuse_cut_and_intersect() -> Result<(), Box<dyn std::error
         .fuse_sheets(&raised)
         .expect_err("the sheets are in two planes");
     assert_eq!(refused.kind, ErrorKind::Unsupported);
+    Ok(())
+}
+
+/// A 4 by 2 plate cut by a square over its middle, leaving two pieces, and by a hole inside it.
+#[test]
+fn a_cut_sheet_leads_its_sheet_and_face_to_what_is_left() -> Result<(), Box<dyn std::error::Error>>
+{
+    let plate = || Sketch::rectangle(4., 2.)?.face();
+    let hole = Sketch::rectangle(1., 1.)?.face()?;
+    let across = Sketch::rectangle(1., 4.)?.face()?;
+    for (tool, pieces, area) in [(&hole, 1, 7.), (&across, 2, 6.)] {
+        let mut part = plate()?;
+        let [sheet]: [_; 1] = part.sheets().try_into().expect("one sheet");
+        let [face]: [_; 1] = part.faces().into_vec().try_into().expect("one face");
+        part.set_product(&[], &[sheet], &[])?;
+        part.cut_sheets(tool)?;
+        assert_eq!(sheet.resolve(&part)?, part.sheets());
+        assert_eq!(part.sheets().len(), pieces);
+        assert_eq!(face.resolve(&part)?, part.faces().into_vec());
+        assert_eq!(part.product_sheets()?, part.sheets());
+        assert!(near(part.area()?, area), "{}", part.area()?);
+        if pieces == 1 {
+            assert!(near(face.area(&part)?, area));
+        }
+    }
+
+    // The tool's edges are new; the plate's edges have no known successor. A flatten and a pickle
+    // keep that, and leave the plate's face, which the cut continues, resolving.
+    let mut part = plate()?;
+    let edge = part.edges().into_vec()[0];
+    let [face]: [_; 1] = part.faces().into_vec().try_into().expect("one face");
+    let saved = edge.saved()?;
+    part.cut_sheets(&hole)?;
+    let untracked = |edge: &ModellingEdge, part: &Part| {
+        assert_eq!(
+            edge.resolve(part).map_err(|e| e.kind),
+            Err(ErrorKind::Untracked)
+        );
+        assert_eq!(
+            edge.length(part).map_err(|e| e.kind),
+            Err(ErrorKind::Untracked)
+        );
+    };
+    untracked(&edge, &part);
+    part.flatten_tracking();
+    untracked(&edge, &part);
+    assert_eq!(face.resolve(&part)?, part.faces().into_vec());
+    let loaded = Part::from_pickle_bytes(&part.pickle_bytes()?)?;
+    untracked(&ModellingEdge::from_saved_in(&saved, &loaded)?, &loaded);
+    // Read without a part, it is used only through resolve.
+    let unbound = ModellingEdge::from_saved(&saved)?;
+    assert_eq!(
+        unbound.resolve(&loaded).map_err(|e| e.kind),
+        Err(ErrorKind::Untracked)
+    );
+    assert_eq!(
+        unbound.length(&loaded).map_err(|e| e.kind),
+        Err(ErrorKind::WrongPart)
+    );
+    assert_eq!(face.resolve(&loaded)?, loaded.faces().into_vec());
     Ok(())
 }
 
@@ -1051,10 +1105,75 @@ fn a_part_s_mesh_lists_the_hole_in_a_sheet_and_not_its_free_edges()
         ];
         Ok(r.own(sheet, true)?)
     })?;
+    // The product is the cube alone until the sheet is chosen with it.
+    assert_eq!(sides(&part.mesh(0.01, 15.)?), []);
+    let mut part = part;
+    part.set_product(&part.bodies(), &part.sheets(), &[])?;
     let mut expected = (0..3)
         .map(|k| (inner[k] + inner[(k + 1) % 3]) / 2.)
         .collect::<Vec<_>>();
     expected.sort_by_key(|p| p.to_array().map(f64::to_bits));
     assert_eq!(sides(&part.mesh(0.01, 15.)?), expected);
+    Ok(())
+}
+
+#[test]
+fn faces_copied_from_a_chosen_product_make_a_part_of_their_own_product()
+-> Result<(), Box<dyn std::error::Error>> {
+    let step_box = |part: &Part| -> Result<_, Box<dyn std::error::Error>> {
+        let text = golf_modelling_api::export_step(&[part])?;
+        let read = golf_modelling_api::import_step(text.as_bytes(), &Default::default())?;
+        let [read]: [_; 1] = read.parts.try_into().expect("one part");
+        let (found, expected) = (read.bounding_box()?, part.bounding_box()?);
+        Ok(near_point(found.min, expected.min) && near_point(found.max, expected.max))
+    };
+
+    // Five faces of a cube as one sheet, chosen as the product; two of its faces copied.
+    let cube = Part::cuboid(2., 2., 2., None)?;
+    let mut open = ModellingSheet::from_faces(&cube, &cube.faces()[..5])?;
+    let [sheet]: [_; 1] = open.sheets().try_into().expect("one sheet");
+    open.set_product(&[], &[sheet], &[])?;
+    let two = ModellingSheet::from_faces(&open, &sheet.faces(&open)?[..2])?;
+    assert_eq!(sheet.resolve(&two)?, two.sheets());
+    assert!(two.product_is_automatic());
+    assert!(near(two.area()?, 8.));
+    assert!(step_box(&two)?);
+    assert_eq!(
+        (
+            open.product_is_automatic(),
+            open.product_sheets()?,
+            open.num_faces()
+        ),
+        (false, vec![sheet], 5)
+    );
+
+    // Two cubes, the first chosen as the product; its faces copied make one closed sheet, which
+    // does not continue the body.
+    let mut cubes = Part::union(&[
+        &Part::cuboid(2., 2., 2., None)?,
+        &Part::cuboid(2., 2., 2., Some(&Location::translation(10., 0., 0.)?))?,
+    ])?;
+    let [first, _]: [_; 2] = cubes.bodies().try_into().expect("two cubes");
+    cubes.set_product(&[first], &[], &[])?;
+    let ids = cubes.with_only_bodies(&[first])?.faces().ids();
+    let faces = cubes
+        .faces()
+        .into_vec()
+        .into_iter()
+        .filter(|face| ids.contains(&face.id()))
+        .collect::<Vec<_>>();
+    let shell = ModellingSheet::from_faces(&cubes, &faces)?;
+    assert_eq!(first.resolve(&shell)?, Vec::new());
+    assert_eq!((shell.num_solids(), shell.num_sheets()), (0, 1));
+    assert!(near(shell.area()?, 24.));
+    assert!(step_box(&shell)?);
+    assert_eq!(
+        (
+            cubes.product_is_automatic(),
+            cubes.product_bodies()?,
+            cubes.num_solids()
+        ),
+        (false, vec![first], 2)
+    );
     Ok(())
 }

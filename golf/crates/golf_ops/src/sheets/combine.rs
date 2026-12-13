@@ -3,6 +3,9 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 
 //! Planar faces as sketch regions, and Booleans of sheets that lie in one plane.
 
+use std::collections::BTreeSet;
+use std::collections::HashMap;
+
 use golf_core::geometry::Isometry;
 use golf_core::geometry::Pcurve;
 use golf_core::geometry::Surface;
@@ -12,7 +15,9 @@ use golf_core::part::Entity;
 use golf_core::part::FaceKey;
 use golf_core::part::Operation;
 use golf_core::part::OperationRecord;
+use golf_core::part::Owner;
 use golf_core::part::Part;
+use golf_core::part::SheetKey;
 use golf_sketch::Combine;
 use golf_sketch::Region;
 use golf_sketch::Wire;
@@ -252,12 +257,49 @@ pub fn apply_combine_sheets(
                 })
                 .collect::<Result<Vec<_>, _>>()
         };
-        let made = golf_sketch::combine(
-            &regions(target, &ours)?,
-            &regions(tool, &theirs)?,
-            op,
-            tolerance,
-        )?;
+        let our_regions = regions(target, &ours)?;
+        let made = golf_sketch::combine(&our_regions, &regions(tool, &theirs)?, op, tolerance)?;
+        let overlaps = made
+            .iter()
+            .map(|region| {
+                our_regions
+                    .iter()
+                    .map(|ours| overlap(region, ours, tolerance))
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>();
+        let sheet_of = target
+            .sheets()
+            .map(|(key, sheet)| Ok((key, target.shell_record(sheet.shell)?.face_keys().collect())))
+            .collect::<Result<Vec<(SheetKey, Vec<FaceKey>)>, OpError>>()?
+            .into_iter()
+            .flat_map(|(key, faces)| faces.into_iter().map(move |face| (face, key)))
+            .collect::<HashMap<_, _>>();
+        // An old face whose overlap with a result could not be decided, with its sheet, and the
+        // old edges and vertices, which no result names, have no known successor.
+        let unknown = overlaps
+            .iter()
+            .flat_map(|row| row.iter().enumerate())
+            .filter(|(_, overlap)| overlap.is_none())
+            .flat_map(|(i, _)| {
+                [Entity::Face(ours[i])]
+                    .into_iter()
+                    .chain(sheet_of.get(&ours[i]).map(|&sheet| Entity::Sheet(sheet)))
+            })
+            .collect::<BTreeSet<_>>();
+        let rebuilt = target
+            .sheets()
+            .map(|(key, _)| target.owner_members(Owner::Sheet(key)))
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .flat_map(|members| {
+                members
+                    .edges
+                    .into_iter()
+                    .map(Entity::Edge)
+                    .chain(members.vertices.into_iter().map(Entity::Vertex))
+            })
+            .collect::<BTreeSet<_>>();
         let sheets = made
             .iter()
             .map(|region| Ok(face_from_region(region, plane.raw())?.0))
@@ -281,8 +323,19 @@ pub fn apply_combine_sheets(
         };
         {
             let mut batch = operation.batch()?;
-            let mut origins = Vec::new();
-            for sheet in &sheets {
+            for (sheet, overlaps) in sheets.iter().zip(&overlaps) {
+                // The old faces this result overlaps, and their sheets, continue into it.
+                let continued = ours
+                    .iter()
+                    .zip(overlaps)
+                    .filter(|(_, overlap)| **overlap == Some(true))
+                    .map(|(&face, _)| face)
+                    .collect::<Vec<_>>();
+                let continued_sheets = continued
+                    .iter()
+                    .filter_map(|face| sheet_of.get(face).copied())
+                    .collect::<BTreeSet<_>>();
+                let mut origins = Vec::new();
                 copy_into(
                     &mut batch,
                     sheet,
@@ -290,22 +343,25 @@ pub fn apply_combine_sheets(
                     None,
                     &mut origins,
                 )?;
-            }
-            for (entity, _) in origins {
-                let face = match entity {
-                    BatchEntity::Face(face) => face,
-                    BatchEntity::Sheet(sheet) => {
-                        batch.set_owner_colour(sheet.into(), sheet_colour)?;
-                        continue;
+                for (entity, _) in origins {
+                    match entity {
+                        BatchEntity::Face(face) => {
+                            batch.set_face_colour(face, face_colour)?;
+                            for &f in &continued {
+                                batch.add_local_continuation(entity, Entity::Face(f))?;
+                            }
+                            for source in &tool_sources {
+                                batch.add_source(entity, source.clone())?;
+                            }
+                        }
+                        BatchEntity::Sheet(made) => {
+                            batch.set_owner_colour(made.into(), sheet_colour)?;
+                            for &old in &continued_sheets {
+                                batch.add_local_continuation(entity, Entity::Sheet(old))?;
+                            }
+                        }
+                        _ => {}
                     }
-                    _ => continue,
-                };
-                batch.set_face_colour(face, face_colour)?;
-                for &f in &ours {
-                    batch.add_local_source(entity, Entity::Face(f))?;
-                }
-                for source in &tool_sources {
-                    batch.add_source(entity, source.clone())?;
                 }
             }
             for (sheet, shell) in old {
@@ -321,8 +377,24 @@ pub fn apply_combine_sheets(
             batch.materialize()?;
         }
         operation.remove_unused()?;
+        unknown
+            .into_iter()
+            .chain(rebuilt)
+            .try_for_each(|entity| operation.record_unresolved(entity))?;
         crate::check::validate(operation, Empty::Allowed)
     })
+}
+
+/// Whether the regions share any area: `None` where combining them fails, so it is not known.
+fn overlap(a: &Region, b: &Region, tolerance: f64) -> Option<bool> {
+    golf_sketch::combine(
+        std::slice::from_ref(a),
+        std::slice::from_ref(b),
+        Combine::Intersect,
+        tolerance,
+    )
+    .ok()
+    .map(|common| !common.is_empty())
 }
 
 /// The faces of `part`'s sheets, in the order of its sheets.

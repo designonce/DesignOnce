@@ -43,19 +43,98 @@ fn owner_records<'a>(
 }
 
 macro_rules! owner_handle {
-    ($(#[$doc:meta])* $name:ident, $key:ty) => {
+    ($(#[$doc:meta])* $name:ident, $key:ty, $record:ty) => {
         $(#[$doc])*
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
         pub struct $name(OwnerHandle<$key>);
 
         impl $name {
-            pub(crate) fn new(read_at: PartKey, key: $key) -> Self {
-                Self(OwnerHandle::new(read_at, key))
+            pub(crate) fn new(part: &golf_core::part::Part, key: $key) -> Result<Self> {
+                OwnerHandle::new(part, key).map(Self)
             }
 
-            /// Its id, the same on every run of the same script.
+            /// The keys of what it became in `part`, where the handle may be used on `part`.
+            pub(crate) fn keys_at(&self, part: &Part, operation: &'static str) -> Result<Vec<$key>> {
+                self.0.keys_at(part, false, operation)
+            }
+
+            /// The handle as bytes that [`from_saved`](Self::from_saved) reads, to save with its part.
+            ///
+            /// # Errors
+            ///
+            /// [`Failed`](crate::ErrorKind::Failed) where the bytes cannot be written.
+            pub fn saved(&self) -> Result<Vec<u8>> {
+                self.0.saved()
+            }
+
+            /// The handle [`saved`](Self::saved) wrote. It names the same entity in the part saved with
+            /// it, once that part is restored.
+            ///
+            /// # Errors
+            ///
+            /// [`Io`](crate::ErrorKind::Io) where `bytes` is not a saved handle of this kind.
+            pub fn from_saved(bytes: &[u8]) -> Result<Self> {
+                OwnerHandle::from_saved(bytes).map(Self)
+            }
+
+            /// The handle [`saved`](Self::saved) wrote, read back with `part`, the part restored from the
+            /// same save: `part`'s own handle where it names one owner of `part`. Other parts restored from
+            /// that save take it only through `resolve`.
+            ///
+            /// # Errors
+            ///
+            /// [`Io`](crate::ErrorKind::Io) where `bytes` is not a saved handle of this kind, and
+            /// [`WrongPart`](crate::ErrorKind::WrongPart) where `part` was not restored from the handle's
+            /// part.
+            pub fn from_saved_in(bytes: &[u8], part: &Part) -> Result<Self> {
+                OwnerHandle::from_saved_in(bytes, part).map(Self)
+            }
+
+            pub(crate) fn restored(
+                read_at: PartKey,
+                key: $key,
+                tracked: golf_core::part::StableId<$record>,
+            ) -> Self {
+                Self(OwnerHandle::restored(read_at, key, tracked))
+            }
+
+            /// Its id when it was selected, the same on every run of the same script.
             pub fn id(&self) -> EntityId {
                 self.0.id()
+            }
+
+            /// The history of the part it is used on without `resolve`: the part it was loaded
+            /// with, or else the part it was read from.
+            pub fn history(&self) -> Option<golf_core::part::PartStreamKey> {
+                self.0.history()
+            }
+
+            /// Its identity in its part's history, which edits that continue it keep.
+            pub fn stable_entity_id(&self) -> crate::StableEntityId {
+                self.0.stable_entity_id()
+            }
+
+            /// The part version it was selected from.
+            pub fn read_at(&self) -> PartKey {
+                self.0.read_at
+            }
+
+            /// Its identity in its part's history, which edits that continue it keep.
+            pub fn stable_id(&self) -> golf_core::part::StableId<$record> {
+                self.0.tracked
+            }
+
+            /// What it became in `part`, a later version of its part or a fork of it made after
+            /// it was selected: itself, the pieces an edit split it into, or none where an edit
+            /// removed it or turned it into another kind of owner.
+            ///
+            /// # Errors
+            ///
+            /// [`WrongPart`](crate::ErrorKind::WrongPart) where `part` is not such a part, and
+            /// [`Untracked`](crate::ErrorKind::Untracked) where an edit could not say what it
+            /// became.
+            pub fn resolve(&self, part: &Part) -> Result<Vec<Self>> {
+                Ok(self.0.resolve(part)?.into_iter().map(Self).collect())
             }
 
             /// Its own colour, if it has one, which its faces without their own show in place of
@@ -77,27 +156,27 @@ macro_rules! owner_handle {
             /// Its edges, each once, in key order.
             pub fn edges(&self, part: &Part) -> Result<ShapeList<ModellingEdge>> {
                 let owner = self.0.checked(part, "edges")?;
-                Ok(part
+                part
                     .part()
                     .owner_members(owner)
                     .map_err(|e| failed("edges", e))?
                     .edges
                     .into_iter()
-                    .map(|key| ModellingEdge::new(part.part().key(), key))
-                    .collect())
+                    .map(|key| ModellingEdge::new(part.part(), key))
+                    .collect()
             }
 
             /// Its vertices, each once, in key order.
             pub fn vertices(&self, part: &Part) -> Result<ShapeList<ModellingVertex>> {
                 let owner = self.0.checked(part, "vertices")?;
-                Ok(part
+                part
                     .part()
                     .owner_members(owner)
                     .map_err(|e| failed("vertices", e))?
                     .vertices
                     .into_iter()
-                    .map(|key| ModellingVertex::new(part.part().key(), key))
-                    .collect())
+                    .map(|key| ModellingVertex::new(part.part(), key))
+                    .collect()
             }
 
             /// Moves it in its part and returns its revised handle.
@@ -112,14 +191,16 @@ owner_handle!(
     /// A sheet of a part: one connected face shell, open or closed, with no inside. Two handles are
     /// equal when they name the same sheet of the same part.
     ModellingSheet,
-    SheetKey
+    SheetKey,
+    golf_core::part::Sheet
 );
 
 owner_handle!(
     /// A wireframe of a part: one wire of edges, or one lone point. Two handles are equal when they
     /// name the same wireframe of the same part.
     ModellingWireframe,
-    WireframeKey
+    WireframeKey,
+    golf_core::part::Wireframe
 );
 
 impl ModellingSheet {
@@ -130,11 +211,11 @@ impl ModellingSheet {
 
     fn faces_for(&self, part: &Part, operation: &'static str) -> Result<ShapeList<ModellingFace>> {
         let owner = self.0.checked(part, operation)?;
-        Ok(owner_records(part, owner, operation)?
+        owner_records(part, owner, operation)?
             .into_iter()
             .flat_map(|shell| shell.face_keys())
-            .map(|key| ModellingFace::new(part.part().key(), key))
-            .collect())
+            .map(|key| ModellingFace::new(part.part(), key))
+            .collect()
     }
 
     /// The sum of its faces' areas, in square millimetres.
@@ -180,17 +261,17 @@ impl ModellingSheet {
         part: &mut Part,
         tolerance: impl golf_spaces::IntoTolerance,
     ) -> Result<crate::ModellingBody> {
-        self.0.checked(part, "into_solid")?;
+        let key = self.0.key_at(part, "into_solid")?;
         let tolerance = tolerance
             .into_tolerance()
             .map_err(|e| crate::ModelError::invalid("into_solid", e.to_string()))?;
         let mut body = None;
         part.edit_session("into_solid", &[self.id()], |op| {
-            body = Some(golf_ops::apply_into_solid(op, self.0.key, tolerance)?);
+            body = Some(golf_ops::apply_into_solid(op, key, tolerance)?);
             Ok(())
         })?;
         let body = body.ok_or_else(|| failed("into_solid", "no solid was made"))?;
-        Ok(crate::ModellingBody::new(part.part().key(), body))
+        crate::ModellingBody::new(part.part(), body)
     }
 
     /// Trims this sheet along the placed sketch's curves, where they land first on its faces,
@@ -217,31 +298,30 @@ impl ModellingSheet {
             .iter()
             .copied()
             .collect::<Vec<_>>();
+        let sheet = self.0.key_at(part, operation)?;
         let (keys, _) = part.face_keys(operation, &faces)?;
         let projection = part.projection_of(operation, sketch)?;
         let curves = sketch.free_curves()?;
         let mut sheets = Vec::new();
         part.edit_session(operation, &[self.id()], |op| {
             let cuts = crate::part::projected_cuts(op.part()?, &keys, &curves, projection)?;
-            sheets = golf_ops::apply_trim_sheet(
-                op,
-                self.0.key,
-                &cuts,
-                golf_ops::TrimKeep::Containing(keep),
-            )?;
+            sheets =
+                golf_ops::apply_trim_sheet(op, sheet, &cuts, golf_ops::TrimKeep::Containing(keep))?;
             Ok(())
         })?;
-        let read_at = part.part().key();
-        Ok(sheets
+        sheets
             .into_iter()
-            .map(|key| ModellingSheet::new(read_at, key))
-            .collect())
+            .map(|key| ModellingSheet::new(part.part(), key))
+            .collect()
     }
 
-    /// A new part holding copies of `faces`, all of `part`, as sheets. `part` does not change.
+    /// A new part holding copies of `faces`, all of `part`, as sheets, with the automatic product.
+    /// `part` does not change.
     ///
     /// Each sheet is one set of one owner's faces that join through edges or vertices, with that
-    /// owner's placement and colour. The copies keep their ids and the part's name.
+    /// owner's placement and colour. The copies keep their ids and the part's name. A sheet of
+    /// `part` resolves in the new part to the sheets made of its faces; a body, of another kind,
+    /// resolves to nothing.
     ///
     /// # Errors
     ///
@@ -256,7 +336,12 @@ impl ModellingSheet {
         let (keys, ids) = part.face_keys(operation, faces)?;
         part.edit_fork(|copy| {
             copy.edit_session(operation, &ids, |op| {
-                golf_ops::apply_sheets_from_faces(op, &keys).map(|_| ())
+                golf_ops::apply_sheets_from_faces(op, &keys)?;
+                // A new part of the faces: its product is every sheet in it.
+                let mut batch = op.batch()?;
+                batch.set_product(golf_core::part::Product::Automatic)?;
+                batch.materialize()?;
+                Ok(())
             })
         })
     }
@@ -300,8 +385,7 @@ impl Part {
         arc: crate::FilletArc,
     ) -> Result<Part> {
         let operation = "fillet_between";
-        first.check_selection(operation, std::slice::from_ref(a))?;
-        second.check_selection(operation, std::slice::from_ref(b))?;
+        let (a_key, b_key) = (a.key_at(first, operation)?, b.key_at(second, operation)?);
         let ids = [a.id(), b.id()];
         let options = golf_ops::FilletBetween {
             radius,
@@ -309,7 +393,7 @@ impl Part {
             section,
             arc,
         };
-        golf_ops::fillet_between(first.part(), a.key(), second.part(), b.key(), &options)
+        golf_ops::fillet_between(first.part(), a_key, second.part(), b_key, &options)
             .map_err(|error| ModelError::kernel(operation, error, &ids))
             .and_then(|(part, record)| Part::of(part, Some(record)))
     }
@@ -352,13 +436,12 @@ impl Opened {
             Err(shared) => shared.detach().map_err(failed)?.0,
         };
         let part = Part::of(part, Some(opened.record))?;
-        let read_at = part.part().key();
         Ok(Self {
             sheets: opened
                 .sheets
                 .into_iter()
-                .map(|key| ModellingSheet::new(read_at, key))
-                .collect(),
+                .map(|key| ModellingSheet::new(part.part(), key))
+                .collect::<Result<_>>()?,
             part,
         })
     }

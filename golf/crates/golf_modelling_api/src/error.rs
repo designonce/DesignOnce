@@ -12,6 +12,7 @@ use golf_core::part::EdgeKey;
 use golf_core::part::Entity;
 use golf_core::part::FaceKey;
 use golf_core::part::ShellKey;
+use golf_core::part::TrackingError;
 use golf_core::part::VertexKey;
 use golf_ops::OpError;
 use golf_sketch::SketchError;
@@ -53,9 +54,19 @@ pub enum ErrorKind {
     NotFound,
     /// A file that could not be read or written.
     Io,
+    /// A handle that names several entities of the part, after an edit split its entity, where
+    /// the operation takes one.
+    Ambiguous,
+    /// A handle whose entity an edit could not follow.
+    Untracked,
     /// The result would leave a body open. The error holds the result with each such body as
     /// sheets; the part operated on is unchanged.
     Opened,
+    /// A change file is from a part version the model does not have. Load the full model.
+    WrongBase,
+    /// A change file alters which owners make up a part the model places body by body. Load the
+    /// full model.
+    RefreshRequired,
 }
 
 impl ModelError {
@@ -180,6 +191,11 @@ fn kind_and_named(error: &OpError) -> (ErrorKind, Vec<EntityId>) {
         ),
         OpError::InsideOut(shell) => (ErrorKind::Failed, vec![EntityId::from(*shell)]),
         OpError::EmptyResult | OpError::NotPositive(_) => (ErrorKind::Failed, Vec::new()),
+        OpError::Tracking(
+            TrackingError::ForeignPart { .. } | TrackingError::NotInherited { .. },
+        ) => (ErrorKind::WrongPart, Vec::new()),
+        OpError::Tracking(TrackingError::Unresolved { .. }) => (ErrorKind::Untracked, Vec::new()),
+        OpError::Tracking(TrackingError::Missing { .. }) => (ErrorKind::Failed, Vec::new()),
         // The sheets it names are records of the result it gives back, not of the part.
         OpError::Opened(_) => (ErrorKind::Opened, Vec::new()),
         OpError::Geometry(geometry)
@@ -251,11 +267,16 @@ pub(crate) fn issue_entities(issue: &golf_core::part::Issue) -> Vec<EntityId> {
             vec![sheet.into(), shell.into()]
         }
         Issue::WireframeShell { wireframe, shell } => vec![wireframe.into(), shell.into()],
-        Issue::MarkFace { face }
-        | Issue::MarkOutside { face, .. }
-        | Issue::MarkUnchecked { face, .. }
-        | Issue::MarksCross { face, .. } => vec![face.into()],
-        Issue::MarkAlong { face, edge, .. } => vec![face.into(), edge.into()],
+        Issue::MarkFace { face } => vec![face.into()],
+        Issue::MarkOutside { face, mark } | Issue::MarkUnchecked { face, mark, .. } => {
+            vec![face.into(), mark.into()]
+        }
+        Issue::MarksCross {
+            face,
+            first,
+            second,
+        } => vec![face.into(), first.into(), second.into()],
+        Issue::MarkAlong { face, mark, edge } => vec![face.into(), mark.into(), edge.into()],
     }
 }
 
@@ -280,8 +301,12 @@ pub enum EntityKind {
     Sheet,
     /// A wireframe: a wire or a lone point.
     Wireframe,
-    /// A mark, named by its face's key and its place in the face's marks.
+    /// A mark: a curve on a face that bounds nothing.
     Mark,
+    /// A sketch: closed curves on a plane, kept with a part.
+    Sketch,
+    /// A chain: an open run of curves on a plane, kept with a part.
+    Chain,
 }
 
 impl EntityKind {
@@ -297,41 +322,32 @@ impl EntityKind {
             EntityKind::Sheet => "Sheet",
             EntityKind::Wireframe => "Wireframe",
             EntityKind::Mark => "Mark",
+            EntityKind::Sketch => "Sketch",
+            EntityKind::Chain => "Chain",
         }
     }
 }
 
-/// An entity of a part, written as its kind and key, such as `Face(3v1)`, or for a mark as its
-/// face's id and its place in the face's marks, such as `Mark(Face(3v1), 0)`. The same script gives
-/// the same ids on every run, and an operation keeps the ids of the entities it does not change.
+/// An entity of a part, written as its kind and key, such as `Face(3v1)` or `Mark(2v1)`. The same
+/// script gives the same ids on every run, and an operation keeps the ids of the entities it does
+/// not change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct EntityId {
     /// What kind of entity the id names.
     pub kind: EntityKind,
-    /// The entity's slot in the part; for a mark, its face's slot.
+    /// The entity's slot in the part.
     pub index: u32,
     /// The slot's version, which changes when the slot is used again, so the id of a removed entity
-    /// names no later one; for a mark, its face's.
+    /// names no later one.
     pub version: u32,
-    /// For a mark, its place in the face's marks; 0 for every other kind.
-    pub place: u32,
 }
 
 impl EntityId {
-    fn of<T>(kind: EntityKind, key: Key<T>) -> Self {
+    pub(crate) fn of<T>(kind: EntityKind, key: Key<T>) -> Self {
         Self {
             kind,
             index: key.index(),
             version: key.version(),
-            place: 0,
-        }
-    }
-
-    /// The id of the mark at `place` in the marks of `face`.
-    pub fn mark(face: FaceKey, place: u32) -> Self {
-        Self {
-            place,
-            ..Self::of(EntityKind::Mark, face)
         }
     }
 
@@ -380,6 +396,12 @@ impl From<golf_core::part::SheetKey> for EntityId {
     }
 }
 
+impl From<golf_core::part::MarkKey> for EntityId {
+    fn from(key: golf_core::part::MarkKey) -> Self {
+        Self::of(EntityKind::Mark, key)
+    }
+}
+
 impl From<golf_core::part::WireframeKey> for EntityId {
     fn from(key: golf_core::part::WireframeKey) -> Self {
         Self::of(EntityKind::Wireframe, key)
@@ -398,21 +420,36 @@ impl From<Entity> for EntityId {
             Entity::Surface(k) => Self::of(EntityKind::Surface, k),
             Entity::Sheet(k) => Self::of(EntityKind::Sheet, k),
             Entity::Wireframe(k) => Self::of(EntityKind::Wireframe, k),
-            Entity::Mark(face, place) => Self::mark(face, place),
+            Entity::Mark(k) => Self::of(EntityKind::Mark, k),
+            // The kernel does not say which; a chain's handle gives its own id.
+            Entity::Profile(k) => Self::of(EntityKind::Sketch, k),
         }
     }
 }
 
 impl fmt::Display for EntityId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.kind {
-            EntityKind::Mark => write!(
-                f,
-                "Mark(Face({}v{}), {})",
-                self.index, self.version, self.place
-            ),
-            kind => write!(f, "{}({}v{})", kind.name(), self.index, self.version),
-        }
+        write!(f, "{}({}v{})", self.kind.name(), self.index, self.version)
+    }
+}
+
+/// An entity's identity in its part's history, written as `Face#3@` and the history's key. An
+/// [`EntityId`] names a record of one version; this names the entity as edits that continue it,
+/// such as a move, a mirror or a colour change, keep it. A split or merge gives the pieces new
+/// identities. A fork, and each load of a saved part, is a history of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct StableEntityId {
+    /// The history that gave the identity out.
+    pub history: golf_core::part::PartStreamKey,
+    /// What kind of entity it names.
+    pub kind: EntityKind,
+    /// Its number, unique for its kind in the history.
+    pub number: u64,
+}
+
+impl fmt::Display for StableEntityId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}#{}@{}", self.kind.name(), self.number, self.history)
     }
 }
 
@@ -426,21 +463,6 @@ impl FromStr for EntityId {
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         let error = || ParseEntityIdError(s.to_owned());
-        if let Some(rest) = s.strip_prefix("Mark(") {
-            let (face, place) = rest
-                .strip_suffix(')')
-                .and_then(|rest| rest.split_once(", "))
-                .ok_or_else(error)?;
-            let face = face.parse::<Self>().map_err(|_| error())?;
-            if face.kind != EntityKind::Face {
-                return Err(error());
-            }
-            return Ok(Self {
-                kind: EntityKind::Mark,
-                place: place.parse().map_err(|_| error())?,
-                ..face
-            });
-        }
         let (name, rest) = s.split_once('(').ok_or_else(error)?;
         let (index, version) = rest
             .strip_suffix(')')
@@ -456,6 +478,9 @@ impl FromStr for EntityId {
             EntityKind::Surface,
             EntityKind::Sheet,
             EntityKind::Wireframe,
+            EntityKind::Mark,
+            EntityKind::Sketch,
+            EntityKind::Chain,
         ]
         .into_iter()
         .find(|k| k.name() == name)
@@ -464,7 +489,6 @@ impl FromStr for EntityId {
             kind,
             index: index.parse().map_err(|_| error())?,
             version: version.parse().map_err(|_| error())?,
-            place: 0,
         })
     }
 }

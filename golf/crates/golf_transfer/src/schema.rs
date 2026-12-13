@@ -88,16 +88,15 @@ impl Default for Model {
     }
 }
 
-/// One use of a whole part by a script: a leaf for each of the part's bodies, sheets and
-/// wireframes, all at one place.
+/// One use of a part by a script: a leaf for each owner it places, all at one place.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ScriptUse {
     /// The id of the [`AssemblyNode`] the use is in.
     pub parent: Id,
     /// The use's index among the placements of its parent's assembly definition.
     pub position: u32,
-    /// The id of the part version used, its [`PartKey`](golf_core::part::PartKey).
-    pub part: Id,
+    /// The part version used.
+    pub part: PartRevision,
     /// The name of the leaves when neither the use nor the part has one.
     pub fallback_name: String,
     /// The name the use gives its leaves, in place of the part's name.
@@ -106,6 +105,9 @@ pub struct ScriptUse {
     pub colour: Option<Colour>,
     /// Where the part is placed in its parent's frame.
     pub location: Transform,
+    /// The owners this use places, in the order of the part's owners: `None` for the part's
+    /// product, possibly an empty list.
+    pub owners: Option<Vec<OwnerId>>,
 }
 
 /// An assembly tree: nodes that place their children, and leaves that each place one body, sheet
@@ -170,8 +172,8 @@ impl From<golf_core::part::LeafKey> for LeafId {
 pub struct Leaf {
     /// The leaf's id.
     pub id: LeafId,
-    /// The id of the part version, one of [`Model::parts`].
-    pub part: Id,
+    /// The part version, one of [`Model::parts`].
+    pub part: PartRevision,
     /// The body, sheet or wireframe of the part that the leaf places.
     pub owner: OwnerId,
     /// The leaf's name.
@@ -259,6 +261,78 @@ pub struct Id {
     pub version: u32,
 }
 
+/// A part version's key, its [`PartKey`](golf_core::part::PartKey): the build its history was
+/// started in, the history's number there and the version's number in the history.
+///
+/// Written as three lowercase hex strings of 48, 16 and 16 digits, so a reader without 64-bit
+/// integers keeps every digit. Reading refuses any other spelling.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct PartRevision(pub golf_core::part::PartKey);
+
+impl Serialize for PartRevision {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let key = self.0;
+        (
+            key.build().to_string(),
+            format!("{:016x}", key.part()),
+            format!("{:016x}", key.version()),
+        )
+            .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for PartRevision {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        let (build, part, version) = <(String, String, String)>::deserialize(deserializer)?;
+        let hex = |text: &str, digits: usize| {
+            (text.len() == digits && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+                .then_some(())
+                .ok_or_else(|| {
+                    D::Error::custom(format!("a part revision field is not {digits} hex digits"))
+                })
+        };
+        hex(&build, 48)?;
+        hex(&part, 16)?;
+        hex(&version, 16)?;
+        let parse64 = |text: &str| u64::from_str_radix(text, 16).map_err(D::Error::custom);
+        let build = build.parse().map_err(D::Error::custom)?;
+        let stream = golf_core::part::PartStreamKey::new(build, parse64(&part)?);
+        Ok(Self(golf_core::part::PartKey::new(
+            stream,
+            parse64(&version)?,
+        )))
+    }
+}
+
+impl PartRevision {
+    /// The build of [`file_local`](Self::file_local) revisions, which no run of the kernel has.
+    pub const FILE_LOCAL_BUILD: golf_core::part::BuildId = golf_core::part::BuildId {
+        epoch: 0,
+        attempt: 0,
+    };
+
+    /// A part's row in one file, from 1, written where the file does not name part versions. Such
+    /// a revision means nothing outside that file.
+    pub fn file_local(row: u64) -> Self {
+        Self(golf_core::part::PartKey::new(
+            golf_core::part::PartStreamKey::new(Self::FILE_LOCAL_BUILD, row),
+            1,
+        ))
+    }
+
+    /// Whether this is a [`file_local`](Self::file_local) row number.
+    pub fn is_file_local(self) -> bool {
+        self.0.build() == Self::FILE_LOCAL_BUILD
+    }
+}
+
+impl From<golf_core::part::PartKey> for PartRevision {
+    fn from(key: golf_core::part::PartKey) -> Self {
+        Self(key)
+    }
+}
+
 snapshot_record! {
     /// One version of a part: a table of each kind of record, each record with its key as an
     /// [`Id`]. A record refers to another of the same part by its index in these tables, or in a
@@ -312,6 +386,9 @@ snapshot_record! {
     /// One mark: a curve on a face that bounds nothing.
     #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
     pub struct FaceMark as SnapshotFaceMark {
+        /// The mark's id. A mark keeps it through edits that keep the mark; a piece of a cut mark
+        /// gets a new one.
+        pub id: Id,
         /// The mark's curve in the face's surface's parameters, with origin 0.
         pub pcurve: PcurveRecord,
         /// The range of the mark in the pcurve's `u`, increasing.
@@ -328,12 +405,15 @@ snapshot_record! {
 /// A part version's key, and its bodies, sheets and wireframes with the shells each owns.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Ownership {
-    /// The part version's key, its [`PartKey`](golf_core::part::PartKey).
-    pub part: Id,
+    /// The part version's key.
+    pub part: PartRevision,
     /// The part's bodies.
     pub bodies: Vec<Body>,
     /// The part's sheets, then its wireframes.
     pub sheets_and_wireframes: Vec<SheetOrWireframe>,
+    /// The owners that make up the part, in the order of the owners: `None` for the automatic
+    /// choice, all bodies where there are any, otherwise all sheets, otherwise all wireframes.
+    pub product: Option<Vec<OwnerId>>,
 }
 
 /// A body by its id alone, or a sheet or wireframe by its kind and id. Bodies, sheets and
@@ -624,9 +704,9 @@ pub struct Change {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct OccurrenceChange {
     /// The ids of the model's parts before the change, in order.
-    pub source_parts: Vec<Id>,
+    pub source_parts: Vec<PartRevision>,
     /// The ids of the model's parts after the change, in order.
-    pub target_parts: Vec<Id>,
+    pub target_parts: Vec<PartRevision>,
     /// The parts in [`target_parts`](Self::target_parts) that the model does not have before.
     pub added_parts: Vec<Part>,
     /// Each leaf that changed, by id: the leaf before and after, `None` where it is added or
@@ -675,12 +755,12 @@ pub struct PartChange {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PartVersions {
     /// The earlier version's key.
-    pub source: Id,
+    pub source: PartRevision,
     /// The later version's key.
-    pub target: Id,
+    pub target: PartRevision,
     /// The version the earlier one was forked from, where the earlier one is a fork not yet
     /// edited.
-    pub origin: Option<Id>,
+    pub origin: Option<PartRevision>,
     /// The steps that made and replaced bodies, sheets and wireframes, in order.
     pub steps: Vec<SuccessorStep<OwnerId>>,
 }
@@ -747,8 +827,8 @@ pub struct Record {
 pub struct RecordSource {
     /// The entity of the result, as id text such as `Face(3v1)`.
     pub entity: String,
-    /// The complete source part slot and version.
-    pub part: Id,
+    /// The source part version.
+    pub part: PartRevision,
     /// The source entity, as id text.
     pub from: String,
 }

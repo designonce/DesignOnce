@@ -4681,6 +4681,45 @@ fn gathering_parts_adds_each_as_solids_of_their_own_with_their_sources() {
 }
 
 #[test]
+fn a_scaled_part_chooses_what_its_chosen_product_became() {
+    // A unit cube and, apart from it, a 2 x 1 x 1 box; scaling by 2 makes them 8 and 16.
+    let (mut two, _) = edit_fork(&placed_box(1., 1., 1., [0., 0., 0.]), |target| {
+        boolean(
+            target,
+            &placed_box(2., 1., 1., [5., 0., 0.]),
+            BooleanOp::Fuse,
+        )
+    })
+    .expect("the boxes are fused apart");
+    let volume = |part: &Part, owner| {
+        part.fork_owners(&[owner])
+            .expect("the owner alone")
+            .0
+            .mass_properties()
+            .expect("every face has a domain")
+            .volume
+    };
+    let cube = two
+        .bodies()
+        .map(|(key, _)| golf_core::part::Owner::Body(key))
+        .find(|&owner| (volume(&two, owner) - 1.).abs() <= VOLUME)
+        .expect("the cube");
+    let member = two.product_member(cube).expect("the cube's identity");
+    two.edit(|operation| {
+        let mut batch = operation.batch()?;
+        batch.set_product(golf_core::part::Product::Explicit(BTreeSet::from([member])))?;
+        batch.materialize()?;
+        Ok::<_, golf_core::part::OperationError>(())
+    })
+    .expect("the cube is chosen");
+    let (scaled, _) = golf_ops::scaled(&two, 2.).expect("the boxes scale");
+    assert_eq!(scaled.bodies().count(), 2);
+    let owners = scaled.product_owners().expect("the chosen owners resolve");
+    let [chosen]: [_; 1] = owners.try_into().expect("one chosen owner");
+    assert!((volume(&scaled, chosen) - 8.).abs() <= VOLUME * 8.);
+}
+
+#[test]
 fn a_scaled_part_is_its_own_shape_with_every_length_times_the_factor() {
     let by = 2.5;
     // Across the box at a slant, so that the hole's edges are ellipses.

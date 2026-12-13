@@ -110,6 +110,7 @@ pub(crate) fn run(curve: Curve<Vector3>, isometry: Isometry<3>) -> Result<Run, O
         from: 0.,
         to: span,
         pcurve: None,
+        source: None,
     })
 }
 

@@ -320,16 +320,73 @@ impl Part {
             .or(self.colour())
     }
 
-    /// The face's marks: curves on it that bound nothing; none for an unknown key.
-    pub fn face_marks(&self, key: FaceKey) -> &[crate::geometry::Mark] {
+    /// The face's marks, curves on it that bound nothing, in the face's order; none for an unknown
+    /// key.
+    pub fn face_marks(&self, key: FaceKey) -> impl Iterator<Item = (MarkKey, &Mark)> + Clone + '_ {
+        self.face_mark_keys(key)
+            .iter()
+            .filter_map(|&mark| Some((mark, self.geometry.marks.get(mark)?.as_ref())))
+    }
+
+    /// The keys of the face's marks, in the face's order; none for an unknown key.
+    pub fn face_mark_keys(&self, key: FaceKey) -> &[MarkKey] {
         self.metadata
             .face_marks
             .get(&key)
             .map_or(&[], |marks| marks)
     }
 
-    /// Each face that has marks, in key order, with its marks.
-    pub fn marks(&self) -> impl Iterator<Item = (FaceKey, &[crate::geometry::Mark])> {
+    /// The mark record `key`.
+    ///
+    /// # Errors
+    ///
+    /// [`AccessError::Missing`] where the part has no such mark.
+    pub fn mark(&self, key: MarkKey) -> Result<&Mark, AccessError> {
+        self.geometry
+            .marks
+            .get(key)
+            .map(Arc::as_ref)
+            .ok_or_else(|| AccessError::Missing {
+                part: self.key(),
+                entity: Entity::Mark(key),
+            })
+    }
+
+    /// The profile `key`.
+    ///
+    /// # Errors
+    ///
+    /// [`AccessError::Missing`] where the part has no such profile.
+    pub fn profile(&self, key: ProfileKey) -> Result<&Profile, AccessError> {
+        self.geometry
+            .profiles
+            .get(key)
+            .map(Arc::as_ref)
+            .ok_or_else(|| AccessError::Missing {
+                part: self.key(),
+                entity: Entity::Profile(key),
+            })
+    }
+
+    /// Every profile of the part, in key order.
+    pub fn profiles(&self) -> impl Iterator<Item = (ProfileKey, &Profile)> {
+        self.geometry
+            .profiles
+            .iter()
+            .map(|(key, profile)| (key, profile.as_ref()))
+    }
+
+    /// The face that holds the mark `key`; `None` where the part has no such mark.
+    pub fn mark_face(&self, key: MarkKey) -> Option<FaceKey> {
+        self.metadata
+            .face_marks
+            .iter()
+            .find(|(_, marks)| marks.contains(&key))
+            .map(|(&face, _)| face)
+    }
+
+    /// Each face that has marks, in key order, with the keys of its marks in the face's order.
+    pub fn marks(&self) -> impl Iterator<Item = (FaceKey, &[MarkKey])> {
         self.metadata
             .face_marks
             .iter()

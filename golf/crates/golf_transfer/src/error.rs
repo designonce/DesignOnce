@@ -19,6 +19,10 @@ pub enum Error {
     /// committed when it is written.
     #[error(transparent)]
     Operation(#[from] golf_core::part::OperationError),
+    /// The owners that make up a part could not be found
+    /// ([`TrackingError`](golf_core::part::TrackingError)).
+    #[error(transparent)]
+    Tracking(#[from] golf_core::part::TrackingError),
     /// A record refers to a table index past the end of its table.
     #[error("invalid reference {index} into the {table} table of length {len}")]
     Reference {
@@ -186,6 +190,10 @@ pub enum RecordError {
     /// Two bodies, sheets or wireframes have the same id.
     #[error("duplicate body, sheet or wireframe id")]
     RepeatedOwner,
+    /// A part's product or a use names an owner the part does not have, or names one twice or
+    /// out of order.
+    #[error("a product or use names an owner the part does not have, twice or out of order")]
+    ChosenOwner,
     /// Two shells have the same id.
     #[error("duplicate shell id")]
     RepeatedShell,
@@ -285,6 +293,9 @@ pub enum TreeError {
     /// A placement in the layout refers to a part or assembly definition it does not hold.
     #[error("assembly placement refers to a missing definition")]
     MissingDefinition,
+    /// A placement of an assembly chooses bodies, which only a placement of a part can.
+    #[error("a placement of an assembly chooses bodies")]
+    ChosenBodiesOfAssembly,
     /// The layout's definitions contain a cycle.
     #[error("assembly definitions contain a cycle")]
     DefinitionCycle,
@@ -335,9 +346,17 @@ pub enum ChangeError {
     /// A change holds both part changes and an assembly change.
     #[error("mixed assembly and part-only changes")]
     Mixed,
-    /// A part change is from a part version the model does not hold.
+    /// A part change does not name its own versions consistently.
     #[error("part change version mismatch")]
     PartVersion,
+    /// A part change is from a part version the model does not hold, or from a version that only
+    /// names a row of a view export. The model is unchanged; load the full model instead.
+    #[error("the change is from a part version this model does not have; load the full model")]
+    WrongBase,
+    /// A part change moves the product of a part that the model's tree places body by body in a
+    /// way the placed bodies cannot follow. The model is unchanged; load the full model instead.
+    #[error("the change alters which owners make up a placed part; load the full model")]
+    RefreshRequired,
     /// A part change removes one id twice.
     #[error("repeated removed id")]
     RepeatedRemoved,

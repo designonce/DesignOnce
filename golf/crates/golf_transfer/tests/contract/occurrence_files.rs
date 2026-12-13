@@ -49,7 +49,7 @@ fn rename(change: &mut Change, replace: impl Fn(LeafId) -> LeafId) {
 
 #[test]
 fn occurrence_writer_bytes() -> Result {
-    // A fresh process starts the kernel's part-version allocator at a deterministic ID.
+    // A fresh process given a fixed build makes the same part keys on every run.
     if std::env::var_os("GOLF_OCCURRENCE_CHILD").is_none() {
         let status = std::process::Command::new(std::env::current_exe()?)
             .args([
@@ -62,6 +62,10 @@ fn occurrence_writer_bytes() -> Result {
         assert!(status.success());
         return Ok(());
     }
+    golf_core::part::install_build(golf_core::part::BuildId {
+        epoch: 0x0123_4567_89ab_cdef_0123_4567_89ab_cdef,
+        attempt: 1,
+    })?;
     macro_rules! pin {
         ($name:literal,$bytes:expr) => {{
             let bytes = $bytes;
@@ -317,6 +321,7 @@ fn occurrence_writer_bytes() -> Result {
         name: Some(name.to_owned()),
         colour: None,
         location: Default::default(),
+        bodies: None,
     };
     let mut graph = api::AssemblyModel {
         parts: vec![std::sync::Arc::new(api::Part::cuboid(2., 3., 4., None)?)],
@@ -341,6 +346,273 @@ fn occurrence_writer_bytes() -> Result {
     pin!(
         "authored-change",
         bytes(Change::between_authored_models(&initial, &final_model)?)?
+    );
+    // A second body joins the beam's automatic product, which the one leaf of `beam` cannot
+    // follow.
+    let mut grown = original.fork()?;
+    grown.fuse(&api::Part::cuboid(
+        1.,
+        1.,
+        1.,
+        Some(&api::Location::translation(0., 9., 0.)?),
+    )?)?;
+    pin!(
+        "refresh",
+        api::transfer_change(&original, &grown, 0.1, 15.)?
+    );
+    // One part of two cubes placed twice, each use placing one of them; then the second use
+    // places the first cube instead, and then the first use places none.
+    let cubes = std::sync::Arc::new(api::Part::union(&[
+        &api::Part::cuboid(2., 2., 2., None)?,
+        &api::Part::cuboid(2., 2., 2., Some(&api::Location::translation(5., 0., 0.)?))?,
+    ])?);
+    let [first_cube, second_cube]: [_; 2] = cubes.bodies().try_into().expect("two cubes");
+    let chosen = |name: &str, y: f64, bodies: &[api::ModellingBody]| {
+        Ok::<_, Box<dyn std::error::Error>>(golf_transfer::PlacementRecord {
+            location: golf_transfer::geometry::Transform::from_kernel(
+                api::Location::translation(0., y, 0.)?.pose(),
+            ),
+            bodies: Some(bodies.iter().map(api::ModellingBody::chosen).collect()),
+            ..placement(name)
+        })
+    };
+    let mut subsets = api::AssemblyModel {
+        parts: vec![cubes],
+        layout: golf_transfer::AssemblyLayout {
+            assemblies: Vec::new(),
+            roots: vec![
+                chosen("near", 0., &[first_cube])?,
+                chosen("far", 8., &[second_cube])?,
+            ],
+        },
+    };
+    let models =
+        |graph: &api::AssemblyModel| -> std::result::Result<_, Box<dyn std::error::Error>> {
+            let written = graph.export_transfer(0.1, 15., false)?;
+            let File::Model { model } = File::from_bytes(&written)? else {
+                unreachable!()
+            };
+            Ok((written, model))
+        };
+    let (written, placed_cubes) = models(&subsets)?;
+    pin!("subsets", written);
+    subsets.layout.roots[1] = chosen("far", 8., &[first_cube])?;
+    let (_, replaced) = models(&subsets)?;
+    pin!(
+        "subsets-replaced",
+        bytes(Change::between_authored_models(&placed_cubes, &replaced)?)?
+    );
+    subsets.layout.roots[0] = chosen("near", 0., &[])?;
+    let (_, emptied) = models(&subsets)?;
+    pin!(
+        "subsets-emptied",
+        bytes(Change::between_authored_models(&replaced, &emptied)?)?
+    );
+    // A placement of the first of two cubes; then that cube becomes a sheet, which it does not
+    // lead to, so the placement places nothing.
+    let mut cubes = api::Part::union(&[
+        &api::Part::cuboid(2., 2., 2., None)?,
+        &api::Part::cuboid(2., 2., 2., Some(&api::Location::translation(5., 0., 0.)?))?,
+    ])?;
+    let [first, _]: [_; 2] = cubes.bodies().try_into().expect("two cubes");
+    let export = |part: &api::Part| -> std::result::Result<_, Box<dyn std::error::Error>> {
+        let model = api::AssemblyModel {
+            parts: vec![std::sync::Arc::new(part.snapshot())],
+            layout: golf_transfer::AssemblyLayout {
+                assemblies: Vec::new(),
+                roots: vec![golf_transfer::PlacementRecord {
+                    target: golf_transfer::Definition::Part(0),
+                    name: Some("first".to_owned()),
+                    colour: None,
+                    location: Default::default(),
+                    bodies: Some(vec![first.chosen()]),
+                }],
+            },
+        };
+        Ok(model.export_transfer(0.1, 15., false)?)
+    };
+    let before = export(&cubes)?;
+    pin!("chosen-body", before.clone());
+    let original = cubes.snapshot();
+    first.into_sheet(&mut cubes)?;
+    let change = api::transfer_change(&original, &cubes, 0.1, 15.)?;
+    pin!("chosen-body-into-sheet", change.clone());
+    let uses = |bytes: &[u8]| -> std::result::Result<_, Box<dyn std::error::Error>> {
+        let File::Model { model } = File::from_bytes(bytes)? else {
+            panic!("a model")
+        };
+        let owners = model
+            .script_uses
+            .expect("script uses")
+            .into_iter()
+            .map(|use_| use_.owners)
+            .collect::<Vec<_>>();
+        Ok((owners, model.assembly.leaves.len()))
+    };
+    let full = uses(&export(&cubes)?)?;
+    assert_eq!(full, (vec![Some(Vec::new())], 0));
+    assert_eq!(uses(&api::apply_transfer_change(&before, &change)?)?, full);
+    Ok(())
+}
+
+#[test]
+fn a_flattened_import_places_each_parts_product_and_each_uses_chosen_bodies() -> Result {
+    use api::Member;
+
+    // Two cubes; the product is the first. Uses place the whole part, the second cube twice, and
+    // nothing.
+    let mut cubes = api::Part::union(&[
+        &api::Part::cuboid(2., 2., 2., None)?,
+        &api::Part::cuboid(2., 2., 2., Some(&api::Location::translation(5., 0., 0.)?))?,
+    ])?;
+    let [first, second]: [_; 2] = cubes.bodies().try_into().expect("two cubes");
+    cubes.set_product(&[first], &[], &[])?;
+    let placement =
+        |name: &str, bodies: Option<&[api::ModellingBody]>| golf_transfer::PlacementRecord {
+            target: golf_transfer::Definition::Part(0),
+            name: Some(name.to_owned()),
+            colour: None,
+            location: Default::default(),
+            bodies: bodies.map(|bodies| bodies.iter().map(api::ModellingBody::chosen).collect()),
+        };
+    let model = api::AssemblyModel {
+        parts: vec![std::sync::Arc::new(cubes)],
+        layout: golf_transfer::AssemblyLayout {
+            assemblies: Vec::new(),
+            roots: vec![
+                placement("whole", None),
+                placement("second", Some(&[second])),
+                placement("none", Some(&[])),
+                placement("again", Some(&[second])),
+            ],
+        },
+    };
+    let group = api::import_group_transfer(&model.export_transfer(0.1, 15., false)?)?;
+    let parts = group
+        .members
+        .iter()
+        .map(|member| match member {
+            Member::Shown { part, .. } => part.clone(),
+            _ => panic!("each use is named"),
+        })
+        .collect::<Vec<_>>();
+    let [whole, second, none, again] = &parts[..] else {
+        panic!("four uses");
+    };
+    let bounds = |part: &api::Part| -> std::result::Result<_, Box<dyn std::error::Error>> {
+        let bounds = part.bounding_box()?;
+        Ok((bounds.min.x, bounds.max.x, part.product_bodies()?.len()))
+    };
+    assert_eq!(bounds(whole)?, (-1., 1., 1));
+    assert_eq!(whole.bodies().len(), 2);
+    assert_eq!(bounds(second)?, (4., 6., 1));
+    assert_eq!(second.bodies().len(), 1);
+    assert_eq!(none.part().owners().count(), 0);
+    assert!(
+        std::sync::Arc::ptr_eq(second, again),
+        "the same choice shares its part"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_flattened_import_keeps_a_mixed_product_and_shares_a_part_between_identical_uses() -> Result {
+    use api::Member;
+
+    // A cube, a far cube and a sheet; the product is the first cube and the sheet.
+    let mut part = api::Part::union(&[
+        &api::Part::cuboid(2., 2., 2., None)?,
+        &api::Part::cuboid(2., 2., 2., Some(&api::Location::translation(5., 0., 0.)?))?,
+        &api::Part::cuboid(1., 1., 1., Some(&api::Location::translation(-5., 0., 0.)?))?,
+    ])?;
+    let [first, _, small]: [_; 3] = part.bodies().try_into().expect("three cubes");
+    let sheet = small.into_sheet(&mut part)?;
+    part.set_product(&[first], &sheet, &[])?;
+    let place = |name: &str| golf_transfer::PlacementRecord {
+        target: golf_transfer::Definition::Part(0),
+        name: Some(name.to_owned()),
+        colour: None,
+        location: Default::default(),
+        bodies: None,
+    };
+    let model = api::AssemblyModel {
+        parts: vec![std::sync::Arc::new(part)],
+        layout: golf_transfer::AssemblyLayout {
+            assemblies: Vec::new(),
+            roots: vec![place("one"), place("two")],
+        },
+    };
+    let group = api::import_group_transfer(&model.export_transfer(0.1, 15., false)?)?;
+    let [one, two] = &group
+        .members
+        .iter()
+        .map(|member| match member {
+            Member::Shown { part, .. } => part.clone(),
+            _ => panic!("each use is named"),
+        })
+        .collect::<Vec<_>>()[..]
+    else {
+        panic!("two uses");
+    };
+    assert!(
+        std::sync::Arc::ptr_eq(one, two),
+        "identical uses share their part"
+    );
+    assert_eq!((one.bodies().len(), one.sheets().len()), (2, 1));
+    assert_eq!(
+        (one.product_bodies()?.len(), one.product_sheets()?.len()),
+        (1, 1)
+    );
+    let bounds = one.bounding_box()?;
+    assert_eq!((bounds.min.x, bounds.max.x), (-5.5, 1.));
+    Ok(())
+}
+
+#[test]
+fn a_placement_of_the_bodies_of_a_parts_product_shares_its_step_definition() -> Result {
+    // Two cubes, the first the product: placed whole, and placed as the first cube.
+    let mut cubes = api::Part::union(&[
+        &api::Part::cuboid(2., 2., 2., None)?,
+        &api::Part::cuboid(2., 2., 2., Some(&api::Location::translation(5., 0., 0.)?))?,
+    ])?;
+    let [first, second]: [_; 2] = cubes.bodies().try_into().expect("two cubes");
+    cubes.set_product(&[first], &[], &[])?;
+    let place =
+        |name: &str, bodies: Option<&[api::ModellingBody]>| golf_transfer::PlacementRecord {
+            target: golf_transfer::Definition::Part(0),
+            name: Some(name.to_owned()),
+            colour: None,
+            location: Default::default(),
+            bodies: bodies.map(|bodies| bodies.iter().map(api::ModellingBody::chosen).collect()),
+        };
+    let model = |roots| api::AssemblyModel {
+        parts: vec![std::sync::Arc::new(cubes.snapshot())],
+        layout: golf_transfer::AssemblyLayout {
+            assemblies: Vec::new(),
+            roots,
+        },
+    };
+    let solids = |model: api::AssemblyModel| -> std::result::Result<_, Box<dyn std::error::Error>> {
+        let text = model.export_step()?;
+        Ok((
+            text.matches("MANIFOLD_SOLID_BREP(").count(),
+            text.matches("NEXT_ASSEMBLY_USAGE_OCCURRENCE(").count(),
+        ))
+    };
+    // One solid for both placements; the second cube is its own definition.
+    assert_eq!(
+        solids(model(vec![
+            place("whole", None),
+            place("first", Some(&[first]))
+        ]))?,
+        (1, 2)
+    );
+    assert_eq!(
+        solids(model(vec![
+            place("whole", None),
+            place("second", Some(&[second]))
+        ]))?,
+        (2, 2)
     );
     Ok(())
 }

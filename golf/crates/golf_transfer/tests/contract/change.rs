@@ -247,6 +247,7 @@ fn public_transfer_excludes_detached_definitions() -> Result {
         location: Default::default(),
         name: None,
         colour: None,
+        bodies: None,
     };
     let cube = Arc::new(api::Part::cuboid(1., 2., 3., None)?);
     let empty_part = golf_core::part::Operation::construction()?.commit()?.0;
@@ -328,6 +329,7 @@ fn an_occurrence_change_that_adds_or_reorders_parts_clears_the_slot_table() -> R
         location: Default::default(),
         name: None,
         colour: None,
+        bodies: None,
     };
     let mut graph = api::AssemblyModel {
         parts: vec![Arc::new(api::Part::cuboid(1., 2., 3., None)?)],
@@ -1032,5 +1034,68 @@ fn a_split_at_either_key_limit_preserves_the_model() -> Result {
         assert_eq!(model, old);
         assert_eq!(model.read_assembly()?.assembly.body_instances().len(), 1);
     }
+    Ok(())
+}
+
+#[test]
+fn a_change_from_a_version_the_model_lacks_or_moving_a_placed_product_needs_the_full_model()
+-> Result {
+    let mut part = api::Part::cuboid(1., 2., 3., None)?;
+    let before = part.snapshot();
+    let mut assembly = golf_core::part::Assembly::new();
+    let key = assembly.store_part(before.retained_part())?;
+    let body = before.part().bodies().next().expect("cuboid body").0;
+    assembly.place_body(
+        assembly.root_key(),
+        golf_core::part::PlacedBody {
+            part: key,
+            owner: golf_core::part::Owner::Body(body),
+            name: "block".into(),
+            placement: golf_spaces::typed::Isometry::identity(),
+            colour: None,
+        },
+    )?;
+    let bytes = File::Model {
+        model: Box::new(Model::from_assembly(&assembly, &Options::default())?),
+    }
+    .to_bytes()?;
+    let kind = |result: api::Result<Vec<u8>>| result.map(|_| ()).map_err(|e| e.kind);
+
+    // A second body joins the automatic product, which the tree's one leaf cannot follow.
+    part.fuse(&api::Part::cuboid(
+        1.,
+        1.,
+        1.,
+        Some(&api::Location::translation(9., 0., 0.)?),
+    )?)?;
+    let grown = api::transfer_change(&before, &part, 0.1, 15.)?;
+    assert_eq!(
+        kind(api::apply_transfer_change(&bytes, &grown)),
+        Err(api::ErrorKind::RefreshRequired)
+    );
+    // Choosing the first body alone keeps the product the leaf places.
+    let first = part.bodies()[0];
+    part.set_product(&[first], &[], &[])?;
+    let chosen = api::transfer_change(&before, &part, 0.1, 15.)?;
+    api::apply_transfer_change(&bytes, &chosen)?;
+
+    // A change of another part, and one from a row of a view export, are from the wrong base.
+    let other = api::Part::cuboid(4., 4., 4., None)?;
+    let mut moved = other.fork()?;
+    moved.move_by(&api::Location::translation(1., 0., 0.)?)?;
+    let foreign = api::transfer_change(&other, &moved, 0.1, 15.)?;
+    assert_eq!(
+        kind(api::apply_transfer_change(&bytes, &foreign)),
+        Err(api::ErrorKind::WrongBase)
+    );
+    let File::Change { mut change } = File::from_bytes(&chosen)? else {
+        panic!("a part change");
+    };
+    change.parts[0].versions.source = golf_transfer::PartRevision::file_local(1);
+    let local = File::Change { change }.to_bytes()?;
+    assert_eq!(
+        kind(api::apply_transfer_change(&bytes, &local)),
+        Err(api::ErrorKind::WrongBase)
+    );
     Ok(())
 }

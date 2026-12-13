@@ -201,9 +201,14 @@ pub fn section(target: &Part, tool: &Part) -> Result<Part, OpError> {
             .collect::<Result<Vec<_>, OpError>>()?;
         faces.sort();
         match faces.is_empty() {
-            true => crate::retain_shells(operation, &[]),
-            false => crate::apply_sheets_from_faces(operation, &faces).map(|_| ()),
+            true => crate::retain_shells(operation, &[])?,
+            false => drop(crate::apply_sheets_from_faces(operation, &faces)?),
         }
+        // The section is a new part: its product is every sheet in it.
+        let mut batch = operation.batch()?;
+        batch.set_product(golf_core::part::Product::Automatic)?;
+        batch.materialize()?;
+        Ok::<_, OpError>(())
     })?;
     Ok(sliced)
 }

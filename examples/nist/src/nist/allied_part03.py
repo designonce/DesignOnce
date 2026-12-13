@@ -25,7 +25,7 @@ not whole thousandths of an inch.
 
 import math
 
-from golf_py import Axis, Sketch
+from golf_py import Axis, Part, Sketch
 
 from nist.features import CLEAR, boss, hole, inch, on, pocket, prism, slot, step, thou, tool, upright_edges
 
@@ -204,42 +204,64 @@ def at_bearing(bearing, across, out):
     return (across * tx + out * rx, across * ty + out * ry)
 
 
-def spoke(sketch, bearing):
-    """A sketch drawn about +y, turned to an axis `bearing` degrees right of +y."""
-    return sketch.rotated(-bearing)
+# The helpers below draw in the part `d` they are given. Those that combine or offset sketches give a
+# new sketch and leave the ones they are given as they are.
+def spoke(d, sketch, bearing):
+    """Turns `sketch`, drawn about +y, to an axis `bearing` degrees right of +y, and returns it."""
+    return sketch.rotate(d, -bearing)
 
 
-def box(x0, x1, y0, y1):
+def box(d, x0, x1, y0, y1):
     """A rectangle from (x0, y0) to (x1, y1)."""
-    return Sketch.rectangle(x1 - x0, y1 - y0).translated((x0 + x1) / 2, (y0 + y1) / 2)
+    return Sketch.rectangle(d, x1 - x0, y1 - y0).translate(d, (x0 + x1) / 2, (y0 + y1) / 2)
 
 
-def rbox(x0, x1, y0, y1, r):
+def rbox(d, x0, x1, y0, y1, r):
     """A rectangle from (x0, y0) to (x1, y1) with its corners rounded to `r`."""
-    return Sketch.rounded_rectangle(x1 - x0, y1 - y0, r).translated((x0 + x1) / 2, (y0 + y1) / 2)
+    return Sketch.rounded_rectangle(d, x1 - x0, y1 - y0, r).translate(d, (x0 + x1) / 2, (y0 + y1) / 2)
 
 
-def opened(sketch, r):
+def plus(d, sketch, *others):
+    """A new sketch of `sketch` with each of `others` added."""
+    return sketch.copy(d).fuse_all(d, list(others))
+
+
+def minus(d, sketch, *others):
+    """A new sketch of `sketch` less each of `others`."""
+    return sketch.copy(d).cut_all(d, list(others))
+
+
+def common(d, sketch, other):
+    """A new sketch of what is in both `sketch` and `other`."""
+    return sketch.copy(d).intersect(d, other)
+
+
+def opened(d, sketch, r):
     """What a cutter of radius `r` reaches of a region: its inside corners rounded to `r`."""
-    return sketch.offset(-r).offset(r)
+    return sketch.copy(d).offset(d, -r).offset(d, r)
 
 
-def closed(sketch, r):
+def closed(d, sketch, r):
     """A region with its outside corners (where material points in) rounded to `r`."""
-    return sketch.offset(r).offset(-r)
+    return sketch.copy(d).offset(d, r).offset(d, -r)
 
 
-def reached(region, tight):
+def reached(d, region, tight):
     """What the cavity cutters reach of a region: the larger cutter everywhere, and the smaller one
     within `tight`."""
-    return opened(region, cav_r) + (opened(region, cav_r_tight) & tight)
+    return plus(d, opened(d, region, cav_r), common(d, opened(d, region, cav_r_tight), tight))
 
 
-def dsub(flat):
-    """A D connector cutout about the origin, its long flat `flat` towards +y."""
+def drawn(d, sketch):
+    """The outline that copies `sketch`, of `d`, into the part it is passed."""
+    return lambda p: sketch.copy_to(d, p)
+
+
+def dsub(p, flat):
+    """A D connector cutout about the origin, its long flat `flat` towards +y, drawn in `p`."""
     dv = dsub_h / 2 - dsub_r
     short = flat / 2 - 2 * dv * math.tan(math.radians(dsub_slant))
-    return Sketch.polygon([(-flat / 2, dv), (-short, -dv), (short, -dv), (flat / 2, dv)]).offset(dsub_r)
+    return Sketch.polygon(p, [(-flat / 2, dv), (-short, -dv), (short, -dv), (flat / 2, dv)]).offset(p, dsub_r)
 
 
 def cut_pad_connector(part, bearing, rho, top_z, pocket_z, flat, holes):
@@ -249,14 +271,15 @@ def cut_pad_connector(part, bearing, rho, top_z, pocket_z, flat, holes):
     _, (tx, ty) = dirs(bearing)
     cx, cy = at_bearing(bearing, 0, rho)
     entry = on((cx, cy, top_z), UP, (tx, ty, 0))
-    part.cut(tool(dsub(flat), web_t, entry))
+    part.cut(tool(lambda p: dsub(p, flat), web_t, entry))
     slot(part, on((cx, cy, pocket_z), DOWN, (tx, ty, 0)), length=holes + cbore_w, width=cbore_w, depth=cbore_d)
     hole(part, [on(entry.point((s * holes / 2, 0, 0)), UP) for s in (-1, 1)], diameter=screw_dia)
 
 
 def build():
     # ------------------------------------------------------------------------------ body and rim
-    part = (Sketch.circle(body_r) & box(-FAR, FAR, front_y, FAR)).extrude(body_h)
+    part = prism(lambda p: Sketch.circle(p, body_r).intersect(p, box(p, -FAR, FAR, front_y, FAR)), 0.0, body_h)
+    d = Part.empty()  # the part the recess's and the cavity's outlines are worked out in
 
     for sx in (1, -1):
         entry = on((sx * (side_x + cnotch_w / 2), front_y, body_h / 2), (0, -1, 0), (1, 0, 0))
@@ -277,34 +300,41 @@ def build():
     # ------------------------------------------------------------------------------ lid recess
     # The recess follows the rim one lip thickness in, stops short of each side, and goes round the
     # corner notches square; its inside corners take the cutter and the lip's corner is rounded.
-    rec = (Sketch.circle(body_r - lip_t) & box(-rec_x, rec_x, -FAR, FAR)).fillet_corners(rec_side_r)
-    rec = rec & box(-FAR, FAR, front_y + lip_t, FAR)
-    rec = rec - spoke(
-        rbox(-chord_w / 2 - lip_t, chord_w / 2 + lip_t, body_r - chord_d - lip_t, FAR, chord_r + lip_t),
-        -chord_ang,
+    rec = Sketch.circle(d, body_r - lip_t).intersect(d, box(d, -rec_x, rec_x, -FAR, FAR))
+    rec.fillet_corners(d, rec_side_r)
+    rec.intersect(d, box(d, -FAR, FAR, front_y + lip_t, FAR))
+    rec.cut(
+        d,
+        spoke(
+            d,
+            rbox(d, -chord_w / 2 - lip_t, chord_w / 2 + lip_t, body_r - chord_d - lip_t, FAR, chord_r + lip_t),
+            -chord_ang,
+        ),
     )
-    rec = rec - rbox(-uslot_w / 2 - lip_t, uslot_w / 2 + lip_t, body_r - uslot_d - lip_t, FAR, uslot_r + lip_t)
+    rec.cut(d, rbox(d, -uslot_w / 2 - lip_t, uslot_w / 2 + lip_t, body_r - uslot_d - lip_t, FAR, uslot_r + lip_t))
     for sx in (1, -1):
         x0, x1 = sorted((sx * (side_x - lip_t), sx * FAR))
-        rec = rec - box(x0, x1, -FAR, notch_y + lip_t)
-    rec = closed(opened(rec, rec_r), rec_lip_r)
-    part.cut(prism(rec, ledge_z, body_h))
+        rec.cut(d, box(d, x0, x1, -FAR, notch_y + lip_t))
+    rec = closed(d, opened(d, rec, rec_r), rec_lip_r)
+    part.cut(prism(drawn(d, rec), ledge_z, body_h))
 
     # ------------------------------------------------------------------------------ cavity regions
     # The cavity before its corners are rounded: inside the walls, less everything that stands to the
     # full height.
-    cav = Sketch.circle(inner_r) & box(-inner_side, inner_side, inner_front, FAR)
+    cav = Sketch.circle(d, inner_r).intersect(d, box(d, -inner_side, inner_side, inner_front, FAR))
     # The wall behind the chord notch: square corners, which the left tab and the solid by the slot hide.
-    cav = cav - spoke(box(-chord_w / 2 - wall_t, chord_w / 2 + wall_t, body_r - chord_d - wall_t, FAR), -chord_ang)
-    cav = cav - box(-FAR, 0, body_r - uslot_d - wall_t, FAR)  # solid between that notch and the slot
-    cav = cav - rbox(-uslot_w / 2 - wall_t, uslot_w / 2 + wall_t, body_r - uslot_d - wall_t, FAR, uslot_r + wall_t)
+    cav.cut(
+        d, spoke(d, box(d, -chord_w / 2 - wall_t, chord_w / 2 + wall_t, body_r - chord_d - wall_t, FAR), -chord_ang)
+    )
+    cav.cut(d, box(d, -FAR, 0, body_r - uslot_d - wall_t, FAR))  # solid between that notch and the slot
+    cav.cut(d, rbox(d, -uslot_w / 2 - wall_t, uslot_w / 2 + wall_t, body_r - uslot_d - wall_t, FAR, uslot_r + wall_t))
     for sx in (1, -1):
-        cav = cav - rbox(sx * ear_x - ear_w / 2, sx * ear_x + ear_w / 2, front_y - ear_len, front_y + ear_len, ear_r)
-    cav = cav - spoke(rbox(-tab_w / 2, tab_w / 2, body_r - tab_len, FAR, tab_r), tabr_ang)
+        cav.cut(d, rbox(d, sx * ear_x - ear_w / 2, sx * ear_x + ear_w / 2, front_y - ear_len, front_y + ear_len, ear_r))
+    cav.cut(d, spoke(d, rbox(d, -tab_w / 2, tab_w / 2, body_r - tab_len, FAR, tab_r), tabr_ang))
     # The left tab runs on into the wall behind the chord notch, so only its left corner shows. That
     # corner is round above the bosses; below, the boss beside it blends into the tab's flat end.
-    cav_low = cav - spoke(box(-tab_w / 2, body_r, body_r - tab_len, FAR), -tabl_ang)
-    cav = cav - spoke(rbox(-tab_w / 2, body_r, body_r - tab_len, FAR, tab_r), -tabl_ang)
+    cav_low = minus(d, cav, spoke(d, box(d, -tab_w / 2, body_r, body_r - tab_len, FAR), -tabl_ang))
+    cav.cut(d, spoke(d, rbox(d, -tab_w / 2, body_r, body_r - tab_len, FAR, tab_r), -tabl_ang))
 
     # Bosses. The one named "tboss" stands on pad 1, the rest on the cavity floor.
     bosses = {
@@ -318,75 +348,81 @@ def build():
         "iboss1": (-iboss1_x, iboss1_y),
         "iboss2": (iboss2_x, iboss2_y),
     }
-    boss_discs = None
-    for bx, by in bosses.values():
-        disc = Sketch.circle(boss_dia / 2).translated(bx, by)
-        boss_discs = disc if boss_discs is None else boss_discs + disc
+    discs = [Sketch.circle(d, boss_dia / 2).translate(d, bx, by) for bx, by in bosses.values()]
+    boss_discs = discs[0].fuse_all(d, discs[1:])
 
     # Pocket 1's outline: the rectangular part, the part behind D connector 1 out to its leaning end
     # wall, and the left wall running out to the chord notch.
     p1_y0 = rc_cy - rc_margin
-    p1_rect = rbox(-p1_half_w, p1_half_w, p1_y0, FAR, p1_r)
+    p1_rect = rbox(d, -p1_half_w, p1_half_w, p1_y0, FAR, p1_r)
     rho0 = d1_rho - p1_floor
     lean = math.radians(p1_end_ang)
     p1_dsub = spoke(
+        d,
         Sketch.polygon(
+            d,
             [
                 (-rho0 * math.tan(math.radians(d1_ang)), rho0),
                 (p1_end_tan, rho0),
                 (p1_end_tan + FAR * math.sin(lean), rho0 + FAR * math.cos(lean)),
                 (-rho0 * math.tan(math.radians(d1_ang)), rho0 + FAR * math.cos(lean)),
-            ]
+            ],
         ),
         d1_ang,
     )
-    p1_dsub = opened(p1_dsub, p1_end_r)
+    p1_dsub = opened(d, p1_dsub, p1_end_r)
     turn_y = (p1_left_t + p1_half_w * math.cos(math.radians(chord_ang))) / math.sin(math.radians(chord_ang))
     turn_rho = -p1_half_w * crx + turn_y * cry  # where the left wall turns, out along the chord notch's axis
-    p1_left = spoke(box(p1_left_t, p1_left_t + p1_half_w, turn_rho - 2 * p1_round_r, FAR), -chord_ang)
-    p1_sketch = closed(p1_rect + p1_dsub + p1_left, p1_round_r)
-    pad1 = p1_sketch.offset(web_t)
+    p1_left = spoke(d, box(d, p1_left_t, p1_left_t + p1_half_w, turn_rho - 2 * p1_round_r, FAR), -chord_ang)
+    p1_sketch = closed(d, plus(d, p1_rect, p1_dsub, p1_left), p1_round_r)
+    pad1 = p1_sketch.copy(d).offset(d, web_t)
     # The right rim boss blends into pad 1's straight edge, carried on a little past where the edge
     # turns round the pocket's end corner.
     turn_tan = p1_end_tan - p1_end_r / math.tan(math.radians((90 + p1_end_ang) / 2))
-    pad1 = pad1 + spoke(box(turn_tan - CLEAR, turn_tan + CLEAR, rho0 - web_t, rho0 - web_t + CLEAR), d1_ang)
+    pad1.fuse(d, spoke(d, box(d, turn_tan - CLEAR, turn_tan + CLEAR, rho0 - web_t, rho0 - web_t + CLEAR), d1_ang))
 
     # Pad 2: the web over pocket 2, squared off at the front.
     pad2_r = p2_r + web_t
     pad2_s0 = -p2_w / 2 - web_t  # its edge beside the right rim boss, across the connector's axis
     pad2_rho0 = d2_rho - p2_floor - web_t  # its edge towards the middle of the cavity
-    pad2_square = spoke(box(pad2_s0, FAR, pad2_rho0, FAR), d2_ang) & box(-FAR, FAR, inner_front + pad2_front, FAR)
-    pad2 = opened(pad2_square, pad2_r)
+    pad2_square = spoke(d, box(d, pad2_s0, FAR, pad2_rho0, FAR), d2_ang)
+    pad2_square.intersect(d, box(d, -FAR, FAR, inner_front + pad2_front, FAR))
+    pad2 = opened(d, pad2_square, pad2_r)
     # Below the bosses' tops its corner by the right rim boss is square: the boss blends into its edge.
-    pad2_corner = spoke(box(pad2_s0 - CLEAR, pad2_s0 + 2 * pad2_r, pad2_rho0 - CLEAR, pad2_rho0 + 2 * pad2_r), d2_ang)
-    pad2_low = pad2 + (pad2_square & pad2_corner)
+    pad2_corner = spoke(
+        d, box(d, pad2_s0 - CLEAR, pad2_s0 + 2 * pad2_r, pad2_rho0 - CLEAR, pad2_rho0 + 2 * pad2_r), d2_ang
+    )
+    pad2_low = plus(d, pad2, common(d, pad2_square, pad2_corner))
 
     # Where the smaller cutter is used: the inner side of each ear, and the right wall between the
     # corner boss and pad 2.
-    tight = None
+    windows = []
     for sx in (1, -1):
         x0, x1 = sorted((sx * (ear_x - ear_w / 2 - 2 * cav_r), sx * ear_x))
-        window = box(x0, x1, inner_front - CLEAR, front_y + ear_len - 0.6 * ear_r)
-        tight = window if tight is None else tight + window
+        windows.append(box(d, x0, x1, inner_front - CLEAR, front_y + ear_len - 0.6 * ear_r))
     cbx, cby = bosses["cboss_r"]
-    tight = tight + box(
-        cbx - 0.75 * boss_dia,
-        inner_side + CLEAR,
-        cby + 0.25 * boss_dia,
-        inner_front + pad2_front + 0.2 * (p2_r + web_t),
+    windows.append(
+        box(
+            d,
+            cbx - 0.75 * boss_dia,
+            inner_side + CLEAR,
+            cby + 0.25 * boss_dia,
+            inner_front + pad2_front + 0.2 * (p2_r + web_t),
+        )
     )
+    tight = windows[0].fuse_all(d, windows[1:])
 
-    level_pad2 = cav - pad2  # open down to the bosses' tops
-    level_boss = cav_low - pad2_low - boss_discs  # open down to pad 1
-    level_floor = level_boss - pad1  # open down to the floor
+    level_pad2 = minus(d, cav, pad2)  # open down to the bosses' tops
+    level_boss = minus(d, cav_low, pad2_low, boss_discs)  # open down to pad 1
+    level_floor = minus(d, level_boss, pad1)  # open down to the floor
 
     # ------------------------------------------------------------------------------ cavity
     # Cut level by level, each cutter pass inside the one above it: down to pad 2, to the bosses'
     # tops, to pad 1, and to the floor.
-    part.cut(prism(reached(cav, tight), pad2_z, body_h))
-    part.cut(prism(reached(level_pad2, tight), boss_z, pad2_z))
-    part.cut(prism(reached(level_boss, tight), pad1_z, boss_z))
-    part.cut(prism(reached(level_floor, tight), floor_z, pad1_z))
+    part.cut(prism(drawn(d, reached(d, cav, tight)), pad2_z, body_h))
+    part.cut(prism(drawn(d, reached(d, level_pad2, tight)), boss_z, pad2_z))
+    part.cut(prism(drawn(d, reached(d, level_boss, tight)), pad1_z, boss_z))
+    part.cut(prism(drawn(d, reached(d, level_floor, tight)), floor_z, pad1_z))
 
     # The pads and bosses are what those passes leave standing, with the corners between a boss and
     # a wall left round by the cutter.
@@ -414,7 +450,7 @@ def build():
     hole(part, mounts, diameter=mount_dia, depth=mount_depth)
 
     # Pocket 1: under pad 1, open to the rim.
-    part.cut(prism(p1_sketch, 0.0, p1_depth))
+    part.cut(prism(drawn(d, p1_sketch), 0.0, p1_depth))
 
     # Pocket 2: a step in from the rim under pad 2.
     (d2rx, d2ry), (d2tx, d2ty) = dirs(d2_ang)
@@ -452,7 +488,7 @@ def build():
     # D connector in the front wall. Its screw holes go through that wall only, not on across the
     # cavity into the wall behind.
     entry = on((-fc_x, front_y, fc_z), FRONT, (1, 0, 0))
-    part.cut(tool(dsub(fc_flat), wall_t, entry))
+    part.cut(tool(lambda p: dsub(p, fc_flat), wall_t, entry))
     slot(part, entry, length=fc_holes + cbore_w, width=cbore_w, depth=cbore_d)
     hole(part, [on(entry.point((s * fc_holes / 2, 0, 0)), FRONT) for s in (-1, 1)], diameter=screw_dia, depth=wall_t)
     return part

@@ -37,7 +37,7 @@ pub(crate) enum Caps {
 }
 
 /// The faces a builder made across its profile where the sweep starts and where it ends.
-pub(crate) type EndFaces = [Vec<golf_core::part::FaceKey>; 2];
+pub type EndFaces = [Vec<golf_core::part::FaceKey>; 2];
 
 /// Builds into one batch of `operation` with `build`, which returns the faces it made across the
 /// profile at the start and at the end, and returns those faces' keys in the result.

@@ -294,6 +294,7 @@ fn raised(surface: &Arc<Placed<Surface>>, pcurve: &Pcurve) -> Result<Run, OpErro
         from: 0.,
         to: pcurve.span(),
         pcurve: Some(Arc::new(pcurve)),
+        source: None,
     })
 }
 

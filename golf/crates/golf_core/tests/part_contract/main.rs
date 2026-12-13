@@ -1169,7 +1169,7 @@ fn instances_of_one_part_share_it_until_one_is_made_unique() {
         leaves.map(|id| assembly.placed_body(id).expect("leaf").part),
         [original, unique]
     );
-    assert_ne!(original.index(), unique.index());
+    assert_ne!(original.stream(), unique.stream());
 }
 
 #[test]

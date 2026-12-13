@@ -339,9 +339,9 @@ pub(crate) struct Found {
     pub kept_points: Vec<(Point3, f64)>,
     /// The first section that is a part of a mark: every section from it on is one.
     pub first_mark: usize,
-    /// The face and the place in its marks of the mark that each section from `first_mark` on is
-    /// a part of, in the same order as those sections.
-    pub mark_places: Vec<(FaceId, u32)>,
+    /// The face and the mark that each section from `first_mark` on is a part of, in the same
+    /// order as those sections.
+    pub mark_places: Vec<(FaceId, golf_core::part::MarkKey)>,
 }
 
 impl Found {

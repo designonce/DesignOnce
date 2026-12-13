@@ -1,6 +1,7 @@
 /* Copyright (C) 2026 Admix Pty. Ltd.
 SPDX-License-Identifier: MIT OR Apache-2.0 */
 
+use golf_core::part::Entity;
 use golf_spaces::RecordEventIndex;
 use golf_spaces::RecordEventTable;
 use serde::Deserialize;
@@ -122,7 +123,6 @@ same_record!(
     crate::EdgeLine,
     crate::FaceMesh,
     crate::Id,
-    crate::Ownership,
     crate::Vertex,
     crate::geometry::CanalSurfaceRecord,
     crate::geometry::FrameSample,
@@ -132,6 +132,59 @@ same_record!(
     crate::geometry::Transform,
     crate::geometry::WeightedPoint,
 );
+
+/// An [`Ownership`](crate::Ownership) with a tagged owner id, which Bitcode can read.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct SnapshotOwnership {
+    part: crate::PartRevision,
+    bodies: Vec<crate::Body>,
+    sheets_and_wireframes: Vec<crate::SheetOrWireframe>,
+    product: Option<Vec<SnapshotOwnerId>>,
+}
+
+#[derive(Serialize, Deserialize)]
+enum SnapshotOwnerId {
+    Body(crate::Id),
+    Other(crate::schema::ShellOwner, crate::Id),
+}
+
+impl SnapshotType for crate::Ownership {
+    type Record = SnapshotOwnership;
+
+    fn into_snapshot(self) -> Self::Record {
+        SnapshotOwnership {
+            part: self.part,
+            bodies: self.bodies,
+            sheets_and_wireframes: self.sheets_and_wireframes,
+            product: self.product.map(|owners| {
+                owners
+                    .into_iter()
+                    .map(|owner| match owner {
+                        crate::OwnerId::Body(id) => SnapshotOwnerId::Body(id),
+                        crate::OwnerId::Other(kind, id) => SnapshotOwnerId::Other(kind, id),
+                    })
+                    .collect()
+            }),
+        }
+    }
+
+    fn from_snapshot(record: Self::Record) -> Self {
+        Self {
+            part: record.part,
+            bodies: record.bodies,
+            sheets_and_wireframes: record.sheets_and_wireframes,
+            product: record.product.map(|owners| {
+                owners
+                    .into_iter()
+                    .map(|owner| match owner {
+                        SnapshotOwnerId::Body(id) => crate::OwnerId::Body(id),
+                        SnapshotOwnerId::Other(kind, id) => crate::OwnerId::Other(kind, id),
+                    })
+                    .collect()
+            }),
+        }
+    }
+}
 
 impl<T: SnapshotType> SnapshotType for Vec<T> {
     type Record = Vec<T::Record>;
@@ -243,16 +296,104 @@ impl PartSnapshot {
     }
 }
 
-/// A part's records and the versions of its empty vertex, edge and face slots: the
-/// [`PartSnapshot`] without caches.
+/// A part's records, the versions of its empty vertex, edge and face slots and the identities of
+/// its records: the [`PartSnapshot`] without caches.
 #[derive(Serialize, Deserialize)]
 pub struct PartGeometrySnapshot {
     records: SnapshotPart,
     slots: [Vec<u32>; 3],
+    profiles: Vec<SnapshotProfile>,
+    tracking: golf_core::part::TrackingSnapshot,
+}
+
+/// A profile of a part, which transfer files do not hold.
+#[derive(Serialize, Deserialize)]
+struct SnapshotProfile {
+    id: crate::Id,
+    chain: bool,
+    plane: crate::geometry::Transform,
+    wires: Vec<SnapshotProfileWire>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SnapshotProfileWire {
+    closed: bool,
+    curves: Vec<(
+        <crate::geometry::PcurveRecord as SnapshotType>::Record,
+        bool,
+    )>,
+}
+
+impl SnapshotProfile {
+    fn capture(
+        key: golf_core::part::ProfileKey,
+        profile: &golf_core::part::Profile,
+    ) -> Result<Self, Error> {
+        Ok(Self {
+            id: crate::Id::from(key),
+            chain: profile.kind == golf_core::part::ProfileKind::Chain,
+            plane: crate::geometry::Transform::from_kernel(profile.plane),
+            wires: profile
+                .wires
+                .iter()
+                .map(|wire| {
+                    Ok(SnapshotProfileWire {
+                        closed: wire.closed,
+                        curves: wire
+                            .curves
+                            .iter()
+                            .map(|c| {
+                                Ok((
+                                    crate::geometry::PcurveRecord::from_kernel(&c.pcurve)?
+                                        .into_snapshot(),
+                                    c.reversed,
+                                ))
+                            })
+                            .collect::<Result<_, Error>>()?,
+                    })
+                })
+                .collect::<Result<_, Error>>()?,
+        })
+    }
+
+    fn restore(self) -> Result<golf_core::part::Profile, Error> {
+        use golf_core::part::ProfileCurve;
+        use golf_core::part::ProfileKind;
+        use golf_core::part::ProfileWire;
+        Ok(golf_core::part::Profile {
+            kind: match self.chain {
+                true => ProfileKind::Chain,
+                false => ProfileKind::Sketch,
+            },
+            plane: self.plane.to_kernel()?,
+            wires: self
+                .wires
+                .into_iter()
+                .map(|wire| {
+                    Ok(ProfileWire {
+                        closed: wire.closed,
+                        curves: wire
+                            .curves
+                            .into_iter()
+                            .map(|(pcurve, reversed)| {
+                                Ok(ProfileCurve {
+                                    pcurve: std::sync::Arc::new(
+                                        crate::geometry::PcurveRecord::from_snapshot(pcurve)
+                                            .to_kernel()?,
+                                    ),
+                                    reversed,
+                                })
+                            })
+                            .collect::<Result<_, Error>>()?,
+                    })
+                })
+                .collect::<Result<_, Error>>()?,
+        })
+    }
 }
 
 impl PartGeometrySnapshot {
-    /// The records and empty slots of `part`, without meshes.
+    /// The records, empty slots and identities of `part`, without meshes.
     ///
     /// # Errors
     ///
@@ -262,17 +403,64 @@ impl PartGeometrySnapshot {
         Ok(Self {
             records: records.into_snapshot(),
             slots: part.vacant_topology_slots(),
+            profiles: part
+                .profiles()
+                .map(|(key, profile)| SnapshotProfile::capture(key, profile))
+                .collect::<Result<_, Error>>()?,
+            tracking: part.tracking_snapshot(),
         })
     }
 
-    /// The part, with the same keys and records as the part captured.
+    /// The part, with the same keys, records and identities as the part captured, as a fork of
+    /// the version captured.
     ///
     /// # Errors
     ///
-    /// Those of [`Part::to_part_with_slots`](crate::Part::to_part_with_slots).
+    /// Those of [`Part::to_part_with_slots`](crate::Part::to_part_with_slots), and
+    /// [`Error::Operation`] where the identities do not fit the records.
     pub fn restore(self) -> Result<golf_core::part::Part, Error> {
         let records = crate::Part::from_snapshot(self.records);
-        let (part, _) = records.to_part_with_slots(&self.slots)?;
+        let ids = self.profiles.iter().map(|p| p.id).collect::<Vec<_>>();
+        let profiles = self
+            .profiles
+            .into_iter()
+            .map(SnapshotProfile::restore)
+            .collect::<Result<Vec<_>, Error>>()?;
+        let (mut part, map) = records.to_part_with_slots(&self.slots, &profiles)?;
+        let renamed = map
+            .owners
+            .iter()
+            .map(|(&id, &owner)| {
+                let key = |id: crate::schema::Id| {
+                    golf_core::geometry::Key::<()>::from_parts(id.index, id.version)
+                        .ok_or(Error::Records(crate::RecordError::TopologyKey))
+                };
+                let saved = match id {
+                    crate::schema::OwnerId::Body(id) => Entity::Body(key(id)?.cast()),
+                    crate::schema::OwnerId::Other(crate::schema::ShellOwner::Sheet, id) => {
+                        Entity::Sheet(key(id)?.cast())
+                    }
+                    crate::schema::OwnerId::Other(crate::schema::ShellOwner::Wireframe, id) => {
+                        Entity::Wireframe(key(id)?.cast())
+                    }
+                };
+                Ok((saved, Entity::from(owner)))
+            })
+            .chain(ids.iter().zip(&map.profiles).map(|(&id, &key)| {
+                let saved = golf_core::geometry::Key::from_parts(id.index, id.version)
+                    .ok_or(Error::Records(crate::RecordError::TopologyKey))?;
+                Ok((Entity::Profile(saved), Entity::Profile(key)))
+            }))
+            .chain(map.marks.iter().map(|(&id, keys)| {
+                let saved = golf_core::geometry::Key::from_parts(id.index, id.version)
+                    .ok_or(Error::Records(crate::RecordError::TopologyKey))?;
+                match keys.as_slice() {
+                    &[key] => Ok((Entity::Mark(saved), Entity::Mark(key))),
+                    _ => Err(Error::Records(crate::RecordError::TopologyKey)),
+                }
+            }))
+            .collect::<Result<_, Error>>()?;
+        part.restore_tracking(self.tracking, &renamed)?;
         Ok(part)
     }
 }

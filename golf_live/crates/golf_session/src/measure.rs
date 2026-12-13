@@ -36,10 +36,11 @@ pub fn run_chord(shown: &Shown) -> f64 {
 }
 
 /// The chord tolerance a file of several parts is meshed at: `CHORD_FRACTION` of the diagonal of
-/// the box around them all, from `FINEST_CHORD` to `COARSEST_CHORD`.
+/// the box around the parts that are not empty, from `FINEST_CHORD` to `COARSEST_CHORD`.
 pub fn scene_chord<'a>(shown: impl IntoIterator<Item = &'a Shown>) -> Result<f64, ModelError> {
     let bounds = shown
         .into_iter()
+        .filter(|shown| !shown.is_empty())
         .try_fold(None::<BoundingBox>, |bounds, shown| {
             let next = shown.world_bounds()?;
             Ok::<_, ModelError>(Some(match bounds {
@@ -67,6 +68,11 @@ pub(crate) struct WorldBounds {
 }
 
 impl Shown {
+    /// Whether the part has no bodies, sheets or wireframes, as a placement of no bodies has none.
+    pub fn is_empty(&self) -> bool {
+        self.part.part().owners().next().is_none()
+    }
+
     /// Materialize world geometry for operations that require a placed kernel part.
     pub fn world_part(&self) -> Result<Arc<Part>, ModelError> {
         if self.location == Location::IDENTITY {

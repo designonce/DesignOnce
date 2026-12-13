@@ -30,6 +30,27 @@ pub struct PlacementRecord {
     pub name: Option<String>,
     /// The colour of this placement, where it has one.
     pub colour: Option<Colour>,
+    /// The bodies of the placed part this placement places, where it places chosen bodies rather
+    /// than the part's product: what each became, possibly none. Only a saved model holds them; a
+    /// transfer file gives the owners each use places instead.
+    pub bodies: Option<Vec<ChosenBody>>,
+}
+
+/// A body handle saved with a placement: the part version it was read from, its key there, its
+/// identity in the part's history, which edits that continue it keep, and the identity it was
+/// first given out as, which names it in parts restored from an earlier save.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ChosenBody {
+    /// The part version the body was read from.
+    pub read_at: crate::PartRevision,
+    /// The body's key in that version.
+    pub key: crate::Id,
+    /// The body's identity in the part's history.
+    pub tracked: u64,
+    /// The part version that first gave the body out, before any save.
+    pub origin: crate::PartRevision,
+    /// The body's identity there.
+    pub origin_tracked: u64,
 }
 
 /// An assembly a script defines once and can place many times.
@@ -83,6 +104,9 @@ impl AssemblyLayout {
             placement.colour.map(|c| c.to_kernel()).transpose()?;
             match placement.target {
                 Definition::Part(index) if index < parts => Ok(()),
+                Definition::Assembly(_) if placement.bodies.is_some() => {
+                    Err(Error::Tree(TreeError::ChosenBodiesOfAssembly))
+                }
                 Definition::Assembly(index) if index < count => Ok(()),
                 _ => Err(Error::Tree(TreeError::MissingDefinition)),
             }
@@ -143,14 +167,44 @@ impl AssemblyLayout {
 }
 
 impl crate::Model {
-    /// Checks that [`layout`](Self::layout), when the model has one, is valid and expands to the
+    fn validate_chosen_owners(&self) -> Result<(), Error> {
+        let parts: std::collections::HashMap<_, _> = self
+            .parts
+            .iter()
+            .map(|part| (part.ownership.part, &part.ownership))
+            .collect();
+        let products = self
+            .parts
+            .iter()
+            .filter_map(|part| Some((part.ownership.part, part.ownership.product.as_ref()?)));
+        let uses = self
+            .script_uses
+            .iter()
+            .flatten()
+            .filter_map(|member| Some((member.part, member.owners.as_ref()?)));
+        let refused = products.chain(uses).any(|(part, chosen)| {
+            !parts
+                .get(&part)
+                .is_some_and(|ownership| ownership.is_chosen(chosen))
+        });
+        if refused {
+            return Err(Error::Records(crate::RecordError::ChosenOwner));
+        }
+        Ok(())
+    }
+
+    /// Checks that each part's product and each script use's owners are owners of the part, and
+    /// that
+    /// [`layout`](Self::layout), when the model has one, is valid and expands to the
     /// model's assembly tree and [`script_uses`](Self::script_uses): the same nodes, leaves, names,
     /// placements and colours, in the same order.
     ///
     /// # Errors
     ///
     /// [`Error::Tree`] when they differ, a part version is listed twice, or the tree has
-    /// removed leaves; and the errors of [`AssemblyLayout::validate`].
+    /// removed leaves; [`RecordError::ChosenOwner`](crate::RecordError::ChosenOwner) where a
+    /// product or script use names an owner its part lacks, twice or out of order; and the errors of
+    /// [`AssemblyLayout::validate`].
     pub fn validate_layout(&self) -> Result<(), Error> {
         use std::collections::HashMap;
         use std::collections::HashSet;
@@ -158,6 +212,7 @@ impl crate::Model {
         use crate::Child;
         use crate::LeafId;
 
+        self.validate_chosen_owners()?;
         let Some(layout) = &self.layout else {
             return Ok(());
         };
@@ -174,6 +229,15 @@ impl crate::Model {
             return Err(Error::Tree(TreeError::NativeHistory));
         }
         let invalid = || Error::Tree(TreeError::LayoutMismatch);
+        if layout
+            .assemblies
+            .iter()
+            .flat_map(|a| &a.children)
+            .chain(&layout.roots)
+            .any(|row| row.bodies.is_some())
+        {
+            return Err(invalid());
+        }
         let uses = self.script_uses.as_deref().ok_or_else(invalid)?;
         let nodes: HashMap<_, _> = self.assembly.nodes.iter().map(|n| (n.id, n)).collect();
         let leaves: HashMap<_, _> = self.assembly.leaves.iter().map(|l| (l.id, l)).collect();
@@ -235,7 +299,11 @@ impl crate::Model {
                             .or(part.name.as_ref())
                             .unwrap_or(&member.fallback_name);
                         let scope = u32::try_from(*scope)?;
-                        for (owner, first) in part.ownership.owners() {
+                        let placed = match &member.owners {
+                            Some(chosen) => part.ownership.chosen(chosen),
+                            None => part.ownership.product_owners(),
+                        };
+                        for (owner, first) in placed {
                             let leaf_id = LeafId::Script(scope, first);
                             if children.next() != Some(&Child::Leaf(leaf_id)) {
                                 return Err(invalid());

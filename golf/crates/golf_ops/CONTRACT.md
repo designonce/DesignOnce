@@ -73,7 +73,10 @@
 - `apply_sheets_from_faces(operation, faces)` keeps only the faces given, of bodies or sheets, as
   sheets: one for each set of one owner's faces that join through edges or vertices they share, with
   that owner's placement and colour, in the order of their first faces. Everything else is removed;
-  call it on a fork to copy faces. No faces is `Invalid`.
+  call it on a fork to copy faces. A sheet made from a sheet's faces continues that sheet; one made
+  from a body's faces does not continue the body, which is of another kind. The part keeps its
+  product choice, so an explicit product holds what its owners became, possibly nothing; a caller
+  that makes a new part of the faces chooses its product. No faces is `Invalid`.
 
 ## Builders without caps
 
@@ -145,12 +148,17 @@
   facing that way. The new sheets take the colour of the target's first sheet, and their faces the
   colour the target's sheet faces share, where they share one. Solids in either part are kept as
   they are and take no part. The faces of each part's sheets must not overlap one another. Each new
-  face names every face of both parts' sheets as its sources; its edges and vertices are new and
-  name none. Sheets not all in one plane, including faces that are not planar, are `Unsupported`; no
-  sheet in either part is `Invalid`; a tolerance that is not positive and finite is `Tolerance`; and
-  what `combine` and `face_from_region` refuse is refused, with the target unchanged. An exclusive
-  or is the two cuts, one each way, gathered. `apply_combine_sheets(operation, tool, op, tolerance)`
-  does the same in the caller's operation; the tool must be committed.
+  face continues every target sheet face whose region shares area with it, as `golf_sketch::combine`
+  intersecting the two finds, and each new sheet the target sheets of those faces; so a cut plate
+  keeps its identities and a plate cut in two leads to both pieces. A target face, with its sheet,
+  where that test fails is recorded as unresolved, and so are the target sheets' edges and vertices:
+  the new edges and vertices are new and name none. Each new face also names every face of the
+  tool's sheets as a source. Sheets not all in one plane, including faces that are not planar, are
+  `Unsupported`; no sheet in either part is `Invalid`; a tolerance that is not positive and finite
+  is `Tolerance`; and what `combine` and `face_from_region` refuse is refused, with the target
+  unchanged. An exclusive or is the two cuts, one each way, gathered.
+  `apply_combine_sheets(operation, tool, op, tolerance)` does the same in the caller's operation;
+  the tool must be committed.
 
 ## Splitting faces
 
@@ -161,6 +169,9 @@
   it meets an edge at its end, it ends at that vertex. Curves on one face are split where they
   cross. A closed curve that meets no edge, such as a circle inside a face, bounds a new face, and
   the face round it gets a hole.
+- An edit that regroups a part's faces into shells and bodies, as fillet, replane and resurface do,
+  makes each new body a piece of every body whose faces it takes: a body divided in two leads to
+  both, and bodies joined into one lead to it.
 - Each new face goes into the shells of the face it comes from: a sheet stays one sheet, and a body
   keeps its shells and stays closed. Faces either side of a new edge stay apart, though they lie on
   one surface; `heal` joins them again. No face, edge or vertex the part had is merged away: a face
@@ -249,6 +260,7 @@
 - `section(target, tool)` is a new part of sheets: the parts of the tool's sheets inside the
   target's bodies, from the same cut as `slice`, facing as the tool does; empty where they miss. Of
   the two caps on each part of a sheet, it keeps the one that faces as the tool face it comes from.
+  Its product is automatic.
 - Refused, each with its own error: sheets that end inside a body, as
   `Unsupported("the tool does not cut through")`; sheets that cut through a body but leave it in one
   piece, as through one side of a ring, as
@@ -318,10 +330,11 @@
   does, and keeps what `TrimKeep` names: `Containing(point)` the faces joined, other than across the
   cuts, to the face nearest the point; `NotContaining(point)` every other face; `Both` every face.
   With a point, what is kept is one sheet for each set of faces that join through edges or vertices:
-  the first keeps the sheet's key, and the others are new sheets with its placement and colour,
-  whose source is the sheet. `Both` is `split_faces`: it does not read `sheet`, and the sheet stays
-  one sheet, as each face's pieces join along their cut. `apply_trim_sheet` does the same in the
-  caller's operation and gives the sheets kept; with `Both`, the sheets with a face a cut split.
+  the first keeps the sheet's key, and the others are new sheets with its placement and colour, each
+  a piece of the sheet: the sheet's identity leads to every piece. `Both` is `split_faces`: it does
+  not read `sheet`, and the sheet stays one sheet, as each face's pieces join along their cut.
+  `apply_trim_sheet` does the same in the caller's operation and gives the sheets kept; with `Both`,
+  the sheets with a face a cut split.
 - Sheets only: with `Containing` or `NotContaining`, a cut on a body's face is refused as `Invalid`
   with a message naming `into_sheet`, and a cut on another sheet's face is `Invalid`. `Both` is
   `split_faces`, and splits a body's faces too. Also refused as `Invalid`, with `Containing` or
@@ -1127,8 +1140,10 @@ torus |
   taken away. Faces that meet another face other than along whole loops of it that are not its outer
   loop are `Unsupported`.
 - `scaled(part, by)` gives a new part, the part scaled about the origin: every point, length,
-  parameter and tolerance `by` times its own, each entity with its source. A surface or curve
-  `golf_core::geometry`'s `sized` cannot scale is `Unsupported`.
+  parameter and tolerance `by` times its own, each entity with its source. Where the part chose its
+  product, the new part chooses the owners its members became, none where it chose none; otherwise
+  its product is automatic. A chosen owner an edit could not follow is `OpError::Tracking`. A
+  surface or curve `golf_core::geometry`'s `sized` cannot scale is `Unsupported`.
 - `apply_gather(operation, others)` adds a copy of each of `others` to the operation's part as
   solids of its own, not combined with the part's, each entity with its source. Faces take colours
   as a Boolean's tool faces do.

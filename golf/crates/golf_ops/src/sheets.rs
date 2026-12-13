@@ -109,7 +109,8 @@ pub fn apply_into_sheet(
 
 /// Keeps only `faces` of the part, as sheets, and removes every other owner, shell and face. Each
 /// sheet is one set of faces that join through shared edges or vertices, with their owner's
-/// placement and colour. The sheets are in the order of their first faces.
+/// placement and colour. The sheets are in the order of their first faces. The part keeps its
+/// product choice: an explicit product follows its owners to the sheets that continue them.
 ///
 /// # Errors
 ///
@@ -138,8 +139,13 @@ pub fn apply_sheets_from_faces(
             .filter_map(|set| Some((*set.first()?, set)))
             .map(|(first, set)| {
                 let owner = crate::solids::face_owner(part, first)?;
+                // A sheet's faces continue it; a body's faces are of another kind.
+                let from = match owner {
+                    golf_core::part::Owner::Sheet(_) => MadeFrom::Piece(Entity::from(owner)),
+                    _ => MadeFrom::Source(Entity::from(owner)),
+                };
                 Ok::<_, OpError>((
-                    Entity::from(owner),
+                    from,
                     part.owner_placement(owner)?,
                     part.owner_colour(owner)?,
                     set,
@@ -168,8 +174,8 @@ pub fn apply_sheets_from_faces(
         }
         let made = plan
             .into_iter()
-            .map(|(source, placement, colour, set)| {
-                add_sheet_of(&mut batch, set, placement, colour, source)
+            .map(|(from, placement, colour, set)| {
+                add_sheet_of(&mut batch, set, placement, colour, from)
             })
             .collect::<Result<Vec<_>, _>>()?;
         let sheets = installed_sheets(batch, made)?;
@@ -238,17 +244,33 @@ pub(crate) fn as_sheets(
                 match becomes {
                     Becomes::Wireframe => {
                         let wireframe = batch.add_wireframe(reference, colour)?;
-                        place(&mut batch, wireframe.into(), placement, source)?;
+                        place(
+                            &mut batch,
+                            wireframe.into(),
+                            placement,
+                            MadeFrom::Source(source),
+                        )?;
                     }
                     Becomes::Sheets(sets) if sets.len() == 1 => {
                         let sheet = batch.add_sheet(reference, colour)?;
-                        place(&mut batch, sheet.into(), placement, source)?;
+                        place(
+                            &mut batch,
+                            sheet.into(),
+                            placement,
+                            MadeFrom::Source(source),
+                        )?;
                         made.push(sheet);
                     }
                     Becomes::Sheets(sets) => {
                         batch.remove_shell(reference)?;
                         for faces in sets {
-                            made.push(add_sheet_of(&mut batch, faces, placement, colour, source)?);
+                            made.push(add_sheet_of(
+                                &mut batch,
+                                faces,
+                                placement,
+                                colour,
+                                MadeFrom::Source(source),
+                            )?);
                         }
                     }
                 }
@@ -258,15 +280,29 @@ pub(crate) fn as_sheets(
     })
 }
 
-/// Gives `owner` `placement` and records that it was made from `source`.
+/// What a new owner is to the record it was made from.
+#[derive(Clone, Copy)]
+pub(crate) enum MadeFrom {
+    /// Made from a record of another kind, which keeps no identity in it.
+    Source(Entity),
+    /// A piece of a record of the same kind, which leads to it.
+    Piece(Entity),
+}
+
+/// Gives `owner` `placement` and records what it was made from.
 fn place(
     batch: &mut Batch<'_>,
     owner: BatchOwner,
     placement: Placement,
-    source: Entity,
+    from: MadeFrom,
 ) -> Result<(), OpError> {
     batch.set_owner_placement(owner, placement)?;
-    batch.add_local_source(BatchEntity::from(owner), source)?;
+    match from {
+        MadeFrom::Source(source) => batch.add_local_source(BatchEntity::from(owner), source)?,
+        MadeFrom::Piece(source) => {
+            batch.add_local_continuation(BatchEntity::from(owner), source)?
+        }
+    }
     Ok(())
 }
 
@@ -276,7 +312,7 @@ pub(crate) fn add_sheet_of(
     faces: Vec<FaceKey>,
     placement: Placement,
     colour: Option<Colour>,
-    source: Entity,
+    from: MadeFrom,
 ) -> Result<BatchRef<Sheet>, OpError> {
     let faces = faces
         .into_iter()
@@ -284,7 +320,7 @@ pub(crate) fn add_sheet_of(
         .collect::<Result<Vec<_>, _>>()?;
     let shell = batch.add_shell(faces)?;
     let sheet = batch.add_sheet(shell, colour)?;
-    place(batch, sheet.into(), placement, source)?;
+    place(batch, sheet.into(), placement, from)?;
     Ok(sheet)
 }
 

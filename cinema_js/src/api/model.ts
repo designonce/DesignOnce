@@ -435,7 +435,7 @@ export class Instance extends Node {
     return new Selection(this, [idOrIds].flat());
   }
 
-  /** Marks, curves on faces that bound nothing, by id: `Mark(<face id>, <index>)`. */
+  /** Marks, curves on faces that bound nothing, by id, such as `Mark(2v1)`. */
   marks(idOrIds: string | string[]): Selection {
     this.assertCurrent();
     return new Selection(this, [idOrIds].flat());

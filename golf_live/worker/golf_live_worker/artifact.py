@@ -3,6 +3,7 @@
 
 """Persist trusted Python model values and their native geometry in an ordinary pickle."""
 
+import copyreg
 import errno
 import hashlib
 import io
@@ -85,18 +86,51 @@ def _geometry_names(value):
     return names
 
 
+# The classes whose pickle names the part they belong to, which loads them bound to that part.
+_HANDLES = (
+    golf_py.Face,
+    golf_py.Edge,
+    golf_py.Vertex,
+    golf_py.Body,
+    golf_py.Sheet,
+    golf_py.Wireframe,
+    golf_py.Mark,
+    golf_py.Sketch,
+    golf_py.Chain,
+)
+
+
 class _ModelPickler(pickle.Pickler):
+    """Pickles a return value in one pass, with its parts, assemblies and placements as references.
+
+    References number each kind in the order the pickle finds them. The value's own parts and
+    assemblies are shown; a part only its handles name, and what only placements reach, is kept
+    without being shown. `metadata` records where `geometry` stores each part it numbered.
+    """
+
     def __init__(self, stream, value):
         super().__init__(stream, protocol=PICKLE_PROTOCOL)
         self.names = _geometry_names(value)
         self.parts = []
+        self.shown = []
         self.assemblies = []
         self.placements = []
         self.references = {}
-        self.root_counts = (0, 0)
+        self.shown_assemblies = None
+        self.owner = None
+
+    def reducer_override(self, obj):
+        if not isinstance(obj, _HANDLES):
+            return NotImplemented
+        reduced = copyreg.dispatch_table[type(obj)](obj)
+        # The handle's part follows in its arguments: kept, but not shown for the handle.
+        self.owner = reduced[1][1]
+        return reduced
 
     def persistent_id(self, obj):
         if isinstance(obj, golf_py.Part):
+            shown = obj is not self.owner and self.shown_assemblies is None
+            self.owner = None
             kind, collection = "part", self.parts
         elif isinstance(obj, golf_py.Assembly):
             kind, collection = "assembly", self.assemblies
@@ -108,19 +142,31 @@ class _ModelPickler(pickle.Pickler):
         if key not in self.references:
             self.references[key] = (kind, len(collection))
             collection.append(obj)
+            if kind == "part":
+                self.shown.append(shown)
+        elif kind == "part" and shown:
+            self.shown[self.references[key][1]] = True
         return self.references[key]
 
     def metadata(self, value_bytes):
-        self.root_counts = len(self.parts), len(self.assemblies)
-        if not self.placements:
-            return value_bytes
-        # Metadata can reference a placement before it references the assembly that owns it.
-        # Resolve these aliases once the enclosing pickler has discovered all direct references.
-        for placement in self.placements:
-            self.persistent_id(placement.target)
+        """The metadata to store before `value_bytes`: where each part is stored, then each
+        placement's row. Parts and assemblies found from here on are kept without being shown."""
+        self.shown_assemblies = len(self.assemblies)
+        rows = io.BytesIO()
+        _RowPickler(rows, self).dump(self._placement_rows())
+        positions = {index: position for position, index in enumerate(self._stored())}
+        header = pickle.dumps([positions[index] for index in range(len(self.parts))], protocol=PICKLE_PROTOCOL)
+        return header + rows.getvalue() + value_bytes
+
+    def _placement_rows(self):
+        # A placement of an assembly the model holds is stored as that assembly's child, so that
+        # loading gives the same object as the assembly's `placements`.
         wanted = {id(placement) for placement in self.placements}
-        owners = {}
-        pending = list(self.assemblies)
+        attached = {}
+        # An assembly only a placement reaches holds its placements too.
+        pending = list(self.assemblies) + [
+            placement.target for placement in self.placements if isinstance(placement.target, golf_py.Assembly)
+        ]
         seen = set()
         while pending:
             assembly = pending.pop()
@@ -129,28 +175,33 @@ class _ModelPickler(pickle.Pickler):
             seen.add(id(assembly))
             for index, placement in enumerate(assembly.placements):
                 if id(placement) in wanted:
-                    owners[id(placement)] = (self.persistent_id(assembly), index)
+                    attached.setdefault(id(placement), (assembly, index))
                 if isinstance(placement.target, golf_py.Assembly):
                     pending.append(placement.target)
         rows = []
         for placement in self.placements:
-            owner = owners.get(id(placement))
-            if owner is not None:
-                rows.append(owner)
+            if id(placement) in attached:
+                rows.append(attached[id(placement)])
             else:
                 _, (target, *state) = placement.__reduce__()
-                rows.append((self.persistent_id(target), *state))
-        return b"P" + pickle.dumps(rows, protocol=PICKLE_PROTOCOL) + value_bytes
+                rows.append((target, *state))
+        return rows
+
+    def _stored(self):
+        return [index for index, shown in enumerate(self.shown) if shown] + [
+            index for index, shown in enumerate(self.shown) if not shown
+        ]
 
     def geometry(self):
-        part_roots, assembly_roots = self.root_counts
+        stored = self._stored()
+        shown = sum(self.shown)
         parts = [
             (part, None if part.name() is not None else self.names.get(id(part), f"part{index}"))
-            for index, part in enumerate(self.parts[:part_roots])
+            for index, part in ((index, self.parts[index]) for index in stored[:shown])
         ]
         return golf_py._pickle_assembly(
-            parts + [(assembly, None) for assembly in self.assemblies[:assembly_roots]],
-            self.parts[part_roots:] + self.assemblies[assembly_roots:],
+            parts + [(assembly, None) for assembly in self.assemblies[: self.shown_assemblies]],
+            [self.parts[index] for index in stored[shown:]] + self.assemblies[self.shown_assemblies :],
         )
 
 
@@ -164,8 +215,8 @@ def drawn_occurrence(value, selected, path=()):
     writer = _ModelPickler(stream, value)
     writer.dump(value)
     writer.metadata(stream.getvalue())
-    parts, assemblies = writer.root_counts
-    roots = writer.parts[:parts] + writer.assemblies[:assemblies]
+    roots = [part for part, shown in zip(writer.parts, writer.shown) if shown]
+    roots += writer.assemblies[: writer.shown_assemblies]
     # As the saved model does, keep only the roots that no root places.
     nested = {}
     pending = [
@@ -181,44 +232,60 @@ def drawn_occurrence(value, selected, path=()):
     if not any(root is selected for root in roots):
         return None
     drawn = 0
-    stack = [(root, root is selected, ()) for root in reversed(roots)]
-    while stack:
-        node, chosen, trail = stack.pop()
-        if isinstance(node, golf_py.Assembly):
-            stack.extend(
-                (placement.target, chosen, (*trail, index))
-                for index, placement in reversed(list(enumerate(node.placements)))
+    for root in roots:
+        if isinstance(root, golf_py.Assembly):
+            uses = ((use.part, use.path, use.bodies) for use in root.iter_placed_parts())
+        else:
+            uses = [(root, (), None)]
+        for part, trail, bodies in uses:
+            count = (
+                len(bodies)
+                if bodies is not None
+                else len(part.product_bodies()) + len(part.product_sheets()) + len(part.product_wireframes())
             )
-            continue
-        # Each body, sheet and wireframe of a part is one drawn node.
-        count = len(node.bodies()) + len(node.sheets()) + len(node.wireframes())
-        if chosen and trail == tuple(path):
-            return f"/{drawn}" if count == 1 else None
-        drawn += count
+            if root is selected and trail == tuple(path):
+                return f"/{drawn}" if count == 1 else None
+            drawn += count
     return None
+
+
+class _RowPickler(pickle.Pickler):
+    """Pickles placement rows with the references of `model`, the pickler of the value."""
+
+    def __init__(self, stream, model):
+        super().__init__(stream, protocol=PICKLE_PROTOCOL)
+        self.model = model
+
+    def reducer_override(self, obj):
+        return self.model.reducer_override(obj)
+
+    def persistent_id(self, obj):
+        return self.model.persistent_id(obj)
 
 
 class _ModelReader(pickle.Unpickler):
     def __init__(self, serialized, geometry, file_modules=None, load_file_module=None):
         stream = io.BytesIO(serialized)
-        has_placements = serialized.startswith(b"P")
-        if has_placements:
-            stream.read(1)
-            placement_rows = pickle.load(stream)
-        super().__init__(stream)
+        positions = pickle.load(stream)
         parts, assemblies, _ = geometry.restore()
-        self.geometry = {"part": parts, "assembly": assemblies}
-        if has_placements:
-            placements = []
-            for reference, *state in placement_rows:
-                target = self.persistent_load(reference)
-                if len(state) == 1:
-                    placements.append(target.placements[state[0]])
-                else:
-                    placements.append(golf_py._restore_placement(target, *state))
-            self.geometry["placement"] = placements
+        # Parts only assemblies reach are stored after those the pickle numbered.
+        if (
+            type(positions) is not list
+            or any(type(position) is not int or not 0 <= position < len(parts) for position in positions)
+            or len(set(positions)) != len(positions)
+        ):
+            raise pickle.UnpicklingError("invalid Golf part positions")
+        self.geometry = {"part": [parts[position] for position in positions], "assembly": assemblies}
         self.file_modules = file_modules
         self.load_file_module = load_file_module
+        rows = _RowReader(stream, self).load()
+        self.geometry["placement"] = [
+            target.placements[state[0]]
+            if isinstance(target, golf_py.Assembly) and len(state) == 1
+            else golf_py._restore_placement(target, *state)
+            for target, *state in rows
+        ]
+        super().__init__(stream)
 
     def find_class(self, module, name):
         if self.load_file_module is not None and module in self.file_modules:
@@ -233,6 +300,20 @@ class _ModelReader(pickle.Unpickler):
             return self.geometry[kind][index]
         except IndexError as error:
             raise pickle.UnpicklingError(f"invalid Golf geometry reference {reference!r}") from error
+
+
+class _RowReader(pickle.Unpickler):
+    """Loads placement rows with the references of `model`, the reader of the value."""
+
+    def __init__(self, stream, model):
+        super().__init__(stream)
+        self.model = model
+
+    def find_class(self, module, name):
+        return self.model.find_class(module, name)
+
+    def persistent_load(self, reference):
+        return self.model.persistent_load(reference)
 
 
 def _restore_model(geometry, metadata):
@@ -377,13 +458,13 @@ def _check_model_destination(folder):
 def save_model(folder, value, provenance):
     """Publish one pickle containing the return value and its geometry."""
     stream = io.BytesIO()
-    writer = _ModelPickler(stream, value)
     try:
+        writer = _ModelPickler(stream, value)
         writer.dump(value)
+        metadata = writer.metadata(stream.getvalue())
     except (pickle.PicklingError, AttributeError, TypeError) as error:
         error.add_note(f"Cannot pickle the model for {folder}.")
         raise
-    metadata = writer.metadata(stream.getvalue())
     serialized, snapshot = _encode_model(writer.geometry(), metadata)
     fingerprint = _digest(serialized)
     manifest = {

@@ -163,7 +163,7 @@ fn add_pieces(
                     targets
                         .iter()
                         .chain(&tools)
-                        .try_for_each(|source| batch.add_source(new, source.clone()))?;
+                        .try_for_each(|source| batch.add_continuation(new, source.clone()))?;
                     bodies.push((body, targets, tools, stage.inside));
                     continue;
                 }
@@ -173,7 +173,7 @@ fn add_pieces(
                 if let Some(inputs) = originals.get(&entity) {
                     inputs
                         .iter()
-                        .try_for_each(|input| batch.add_source(new, input.clone()))?;
+                        .try_for_each(|input| batch.add_continuation(new, input.clone()))?;
                 }
             }
         }
@@ -251,7 +251,7 @@ pub(crate) fn add_cells(
                 let sources = cell.of(entity)?;
                 sources
                     .iter()
-                    .try_for_each(|source| batch.add_source(new, source.clone()))?;
+                    .try_for_each(|source| batch.add_continuation(new, source.clone()))?;
                 if let BatchEntity::Body(body) = new {
                     let (targets, tools): (Vec<_>, Vec<_>) = sources
                         .into_iter()
@@ -287,7 +287,7 @@ struct Cell<'a> {
 /// An operand, or a part made from them.
 enum Held<'a> {
     Operand(&'a Part),
-    Made(Part),
+    Made(Box<Part>),
 }
 
 impl<'a> Cell<'a> {
@@ -361,7 +361,7 @@ impl<'a> Cell<'a> {
         }
         let common = op == BooleanOp::Common;
         Ok(Some(Cell {
-            part: Held::Made(result),
+            part: Held::Made(Box::new(result)),
             sources: Some(sources),
             in_target: self.in_target || common && other.in_target,
             in_tool: self.in_tool || common && other.in_tool,

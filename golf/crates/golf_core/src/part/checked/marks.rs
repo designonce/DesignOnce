@@ -15,7 +15,7 @@ use crate::part::PartError;
 pub enum MarkContact {
     /// An edge of one of the face's loops.
     Edge(EdgeKey),
-    /// Another mark of the face, by its place in the face's marks.
+    /// Another of the marks compared, by its place among them.
     Mark(usize),
 }
 
@@ -146,17 +146,21 @@ impl Part {
     /// line with the faces after rebuilding them.
     pub fn validate_marks(&self) -> Vec<Issue> {
         let mut issues = Vec::new();
-        for (face, marks) in self.marks() {
+        for (face, _) in self.marks() {
             if self.face_record(face).is_err() {
                 issues.push(Issue::MarkFace { face });
                 continue;
             }
-            for (i, mark) in marks.iter().enumerate() {
-                let issue = match self.mark_issue(face, mark, marks, i) {
+            let (keys, marks): (Vec<_>, Vec<_>) = self
+                .face_marks(face)
+                .map(|(key, mark)| (key, mark.clone()))
+                .unzip();
+            for (i, &key) in keys.iter().enumerate() {
+                let issue = match self.mark_issue(face, (&keys, &marks), i) {
                     Ok(issue) => issue,
                     Err(error) => Some(Issue::MarkUnchecked {
                         face,
-                        mark: i,
+                        mark: key,
                         error: error.to_string(),
                     }),
                 };
@@ -169,31 +173,31 @@ impl Part {
     fn mark_issue(
         &self,
         face: FaceKey,
-        mark: &Mark,
-        marks: &[Mark],
+        (keys, marks): (&[MarkKey], &[Mark]),
         i: usize,
     ) -> Result<Option<Issue>, OperationError> {
+        let (key, mark) = (keys[i], &marks[i]);
         let meets = self.mark_meets(face, mark, marks, Some(i))?;
         for meet in &meets {
             let issue = match (meet.with, meet.along) {
                 (MarkContact::Edge(edge), true) => Issue::MarkAlong {
                     face,
-                    mark: i,
+                    mark: key,
                     edge,
                 },
                 (MarkContact::Mark(other), true) => Issue::MarksCross {
                     face,
-                    first: i,
-                    second: other,
+                    first: key,
+                    second: keys[other],
                 },
                 (_, false) if self.at_mark_end(face, mark, meet.on_mark.0)? => continue,
-                (MarkContact::Edge(_), false) => Issue::MarkOutside { face, mark: i },
+                (MarkContact::Edge(_), false) => Issue::MarkOutside { face, mark: key },
                 (MarkContact::Mark(other), false) => {
                     // A crossing at an end of the other mark only is a crossing of this one.
                     Issue::MarksCross {
                         face,
-                        first: i,
-                        second: other,
+                        first: key,
+                        second: keys[other],
                     }
                 }
             };
@@ -203,7 +207,7 @@ impl Part {
         let middle = (from.0 + to.0) / 2.;
         Ok(
             (self.locate_on_face(face, mark, middle)? != Location::Inside)
-                .then_some(Issue::MarkOutside { face, mark: i }),
+                .then_some(Issue::MarkOutside { face, mark: key }),
         )
     }
 }

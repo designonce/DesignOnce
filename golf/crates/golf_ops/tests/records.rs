@@ -337,11 +337,11 @@ fn a_boolean_keeps_what_it_does_not_cut_with_its_keys() {
     }
     let top = face(&part, BOX_TOP);
     let side = face(&part, BOX_X0);
-    let stream = part.key().index();
+    let stream = part.key().stream();
     let edges = part.edges().count();
     let hole = moved(golf_ops::cylinder(1., 20.).expect("valid").0, 7., 3., -5.);
     let record = golf_ops::boolean(&mut part, &hole, BooleanOp::Cut).expect("the hole is cut");
-    assert_eq!(part.key().index(), stream);
+    assert_eq!(part.key().stream(), stream);
     assert_eq!(part.face_record(side).map(|_| ()), Ok(()));
     assert_eq!(record.revisions.face(side), Ok(Some(side)));
     // The top and bottom are cut and receive mapped keys; the split edge is not joined again.
@@ -372,9 +372,9 @@ fn a_fillet_and_a_draft_keep_the_faces_they_do_not_reach() {
         .expect("the upright edge")
         .0;
     let far = [BOX_X0, BOX_Y0].map(|i| face(&part, i));
-    let stream = part.key().index();
+    let stream = part.key().stream();
     golf_ops::fillet(&mut part, &[upright], 1.).expect("the edge rounds");
-    assert_eq!(part.key().index(), stream);
+    assert_eq!(part.key().stream(), stream);
     for f in far {
         assert_eq!(part.face_record(f).map(|_| ()), Ok(()));
         assert!(part.face(f).is_ok());
@@ -383,13 +383,13 @@ fn a_fillet_and_a_draft_keep_the_faces_they_do_not_reach() {
     let mut part = cube(10.);
     let side = face(&part, BOX_X0);
     let kept = [BOX_X, BOX_BOTTOM].map(|i| face(&part, i));
-    let stream = part.key().index();
+    let stream = part.key().stream();
     let neutral = golf_surfacing::Through {
         point: golf_spaces::Point3::ZERO,
         direction: golf_spaces::Vector3::Z,
     };
     golf_ops::draft(&mut part, &[side], &neutral, 0.1).expect("the side drafts");
-    assert_eq!(part.key().index(), stream);
+    assert_eq!(part.key().stream(), stream);
     for f in kept {
         assert_eq!(part.face_record(f).map(|_| ()), Ok(()));
         assert!(part.face(f).is_ok());

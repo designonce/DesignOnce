@@ -217,11 +217,15 @@ impl ReportEntities {
     }
 }
 
+/// A record an entity came from, and whether the entity continues it (as a trimmed or split face
+/// continues the face it was cut from) rather than being made from it.
+pub(super) type Origin = (SourceEntity, bool);
+
 #[derive(Default)]
 pub(super) struct History {
     bodies: BTreeMap<BodyKey, BodySources>,
     body_order: [BTreeMap<(PartKey, BodyKey), usize>; 2],
-    entries: BTreeMap<Entity, Vec<(PartKey, Vec<SourceEntity>)>>,
+    entries: BTreeMap<Entity, Vec<(PartKey, Vec<Origin>)>>,
 }
 
 impl History {
@@ -229,11 +233,12 @@ impl History {
         self.entries.keys().filter_map(|entity| entity.owner())
     }
 
+    /// The records of other versions that `source` came from, each marked as continued or not.
     pub fn sources(
         &self,
         source: &SourceEntity,
         operation: &Operation,
-    ) -> Result<Vec<SourceEntity>, OperationError> {
+    ) -> Result<Vec<Origin>, OperationError> {
         if !source.context.is_valid() {
             return Err(ContextError::Aborted.into());
         }
@@ -250,23 +255,66 @@ impl History {
                 .original
                 .contains(source.entity, &operation.original_owners)
             {
-                return Ok(vec![SourceEntity {
-                    context: operation.changes.source.clone(),
-                    entity: source.entity,
-                }]);
+                return Ok(vec![(
+                    SourceEntity {
+                        context: operation.changes.source.clone(),
+                        entity: source.entity,
+                    },
+                    true,
+                )]);
             }
             return Ok(Vec::new());
         }
-        Ok(vec![source.clone()])
+        Ok(vec![(source.clone(), true)])
     }
 
-    pub fn record(&mut self, entity: Entity, context: PartKey, mut sources: Vec<SourceEntity>) {
-        sources.sort_by_key(SourceEntity::identity);
-        sources.dedup_by_key(|source| source.identity());
+    pub fn record(&mut self, entity: Entity, context: PartKey, mut sources: Vec<Origin>) {
+        // A record both continued and made from is continued.
+        sources.sort_by_key(|(source, continues)| (source.identity(), !continues));
+        sources.dedup_by_key(|(source, _)| source.identity());
         self.entries
             .entry(entity)
             .or_default()
             .push((context, sources));
+    }
+
+    /// For each record of the working part, the records of the input part it came from, each
+    /// marked as continued or not. A Boolean's result body continues its input part's bodies.
+    pub(super) fn links(
+        &self,
+        operation: &Operation,
+    ) -> Result<BTreeMap<Entity, BTreeSet<(Entity, bool)>>, OperationError> {
+        let part = operation.part()?;
+        let input = operation.changes.source();
+        let mut links = BTreeMap::<Entity, BTreeSet<(Entity, bool)>>::new();
+        for &entity in self.entries.keys() {
+            if !part.geometry.contains(entity, &part.owners) {
+                continue;
+            }
+            let current = SourceEntity {
+                context: part.context().clone(),
+                entity,
+            };
+            let origins = self
+                .sources(&current, operation)?
+                .into_iter()
+                .filter(|(source, _)| source.context.key() == input)
+                .map(|(source, continues)| (source.entity, continues));
+            links.entry(entity).or_default().extend(origins);
+        }
+        for (&body, group) in &self.bodies {
+            if !part.owners.bodies.contains_key(body) {
+                continue;
+            }
+            let origins = group
+                .targets
+                .iter()
+                .chain(&group.tools)
+                .filter(|(part, _)| *part == input)
+                .map(|&(_, key)| (Entity::Body(key), true));
+            links.entry(Entity::Body(body)).or_default().extend(origins);
+        }
+        Ok(links)
     }
 
     fn report_entities(&self, operation: &Operation) -> Result<ReportEntities, OperationError> {
@@ -291,7 +339,7 @@ impl History {
                 sources.extend(
                     self.sources(&current, operation)?
                         .into_iter()
-                        .map(|source| (entity, source.identity())),
+                        .map(|(source, _)| (entity, source.identity())),
                 );
             }
         }
@@ -322,7 +370,8 @@ impl super::Geometry {
             Entity::Body(key) => owners.bodies.contains_key(key),
             Entity::Sheet(key) => owners.sheets.contains_key(key),
             Entity::Wireframe(key) => owners.wireframes.contains_key(key),
-            Entity::Mark(face, _) => self.faces.contains_key(face),
+            Entity::Mark(key) => self.marks.contains_key(key),
+            Entity::Profile(key) => self.profiles.contains_key(key),
         }
     }
 }
@@ -364,11 +413,7 @@ impl Part {
         if !self.context().is_valid() {
             return Err(ContextError::Aborted.into());
         }
-        let marked = match entity {
-            Entity::Mark(face, place) => self.face_marks(face).len() > place as usize,
-            _ => true,
-        };
-        if !marked || !self.geometry.contains(entity, &self.owners) {
+        if !self.geometry.contains(entity, &self.owners) {
             return Err(self.missing(entity).into());
         }
         Ok(SourceEntity {
@@ -377,8 +422,8 @@ impl Part {
         })
     }
 
-    /// Every record of this version: vertices, curves, surfaces, edges, faces, shells, then owners,
-    /// each kind in key order. Marks are not listed.
+    /// Every record of this version: vertices, curves, surfaces, edges, faces, shells, owners, then
+    /// marks, each kind in key order.
     pub fn entities(&self) -> impl Iterator<Item = Entity> + '_ {
         self.geometry
             .vertices
@@ -405,12 +450,19 @@ impl Part {
                     .map(|(key, _)| Entity::Shell(key)),
             )
             .chain(self.owners().map(Entity::from))
+            .chain(self.geometry.marks.iter().map(|(key, _)| Entity::Mark(key)))
+            .chain(
+                self.geometry
+                    .profiles
+                    .iter()
+                    .map(|(key, _)| Entity::Profile(key)),
+            )
     }
 }
 
 impl ChangeMap {
     /// The record of the target version that `entity` of the source version became; `None` where it
-    /// was removed. A mark follows its face.
+    /// was removed.
     ///
     /// # Errors
     ///
@@ -426,9 +478,8 @@ impl ChangeMap {
             Entity::Body(key) => self.body(key).map(|key| key.map(Entity::Body)),
             Entity::Sheet(key) => self.sheet(key).map(|key| key.map(Entity::Sheet)),
             Entity::Wireframe(key) => self.wireframe(key).map(|key| key.map(Entity::Wireframe)),
-            Entity::Mark(face, place) => self
-                .face(face)
-                .map(|face| face.map(|face| Entity::Mark(face, place))),
+            Entity::Mark(key) => self.mark(key).map(|key| key.map(Entity::Mark)),
+            Entity::Profile(key) => self.profile(key).map(|key| key.map(Entity::Profile)),
         }
     }
 
@@ -465,6 +516,16 @@ impl ChangeMap {
                 self.owner_replacements()
                     .map(|(old, new)| (old.into(), new.map(Entity::from))),
             )
+            .chain(
+                self.marks
+                    .iter()
+                    .map(|(&old, &new)| (Entity::Mark(old), new.map(Entity::Mark))),
+            )
+            .chain(
+                self.profiles
+                    .iter()
+                    .map(|(&old, &new)| (Entity::Profile(old), new.map(Entity::Profile))),
+            )
     }
 }
 
@@ -499,9 +560,12 @@ impl Operation {
         source: &SourceEntity,
     ) -> Result<Vec<EntityIdentity>, OperationError> {
         self.part()?;
-        self.provenance
-            .sources(source, self)
-            .map(|sources| sources.iter().map(SourceEntity::identity).collect())
+        self.provenance.sources(source, self).map(|sources| {
+            sources
+                .iter()
+                .map(|(source, _)| source.identity())
+                .collect()
+        })
     }
 
     /// Sets the operand order a Boolean's [`BodySources`] are sorted in: the input part's bodies in
@@ -670,7 +734,7 @@ impl Batch<'_> {
     }
 
     pub(super) fn record_provenance(&mut self, result: &BatchResult) -> Result<(), OperationError> {
-        let mut outputs = BTreeMap::<Entity, Vec<SourceEntity>>::new();
+        let mut outputs = BTreeMap::<Entity, Vec<Origin>>::new();
         for (old, new) in result.changes.replacements() {
             if let (Entity::Body(before), Some(Entity::Body(after))) = (old, new)
                 && let Some(sources) = self.operation.provenance.bodies.get(&before).cloned()
@@ -714,11 +778,22 @@ impl Batch<'_> {
             };
             let origins = sources
                 .iter()
-                .map(|source| self.operation.provenance.sources(source, self.operation))
-                .collect::<Result<Vec<_>, _>>()?
+                .map(|(source, continues)| {
+                    let origins = self.operation.provenance.sources(source, self.operation)?;
+                    Ok(origins
+                        .into_iter()
+                        .map(move |(origin, through)| (origin, through && *continues)))
+                })
+                .collect::<Result<Vec<_>, OperationError>>()?
                 .into_iter()
                 .flatten();
             output.extend(origins);
+        }
+        for (mark, sources) in &result.made_marks {
+            let output = outputs.entry(Entity::Mark(*mark)).or_default();
+            for source in sources {
+                output.extend(self.operation.provenance.sources(source, self.operation)?);
+            }
         }
         outputs.into_iter().for_each(|(entity, sources)| {
             self.operation

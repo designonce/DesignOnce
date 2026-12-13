@@ -609,3 +609,70 @@ fn retained_clearance_mesh_measures_the_original_after_its_part_moves() {
     assert!((gap(&saved) - 8.).abs() <= ROUNDING);
     assert!((gap(&meshed(&moved)) - 5.).abs() <= ROUNDING);
 }
+
+#[test]
+fn meshed_faces_hold_only_the_parts_product() {
+    // A cube and a tool cube beside it; the product is the first cube. A neighbour overlaps the tool.
+    let mut pair = cube(10., [0., 0., 0.]);
+    pair.fuse(&cube(10., [50., 0., 0.]))
+        .expect("two cubes apart");
+    let [first, _] = pair.bodies()[..] else {
+        panic!("cubes apart stay two bodies");
+    };
+    pair.set_product(&[first], &[], &[])
+        .expect("the product is the first cube");
+    let neighbour = cube(10., [55., 0., 0.]);
+    let faces = meshed(&pair);
+    assert_eq!(faces.part().num_faces(), 6);
+    let c = contacts(&faces, &meshed(&neighbour), 0.).expect("the parts are measured");
+    // The cubes are centred: 45 from the first cube's face at x 5 to the neighbour's at x 50.
+    assert_eq!((c.state, c.nearest.distance), (State::Gap, 45.));
+
+    let view = pair.product_part().expect("the product resolves");
+    // The view is a copy, so its bodies keep their ids but are of its own history.
+    assert_eq!(
+        view.bodies().iter().map(|b| b.id()).collect::<Vec<_>>(),
+        vec![first.id()]
+    );
+    let bounds = view.bounding_box().expect("a box");
+    assert_eq!(
+        (bounds.min, bounds.max),
+        (Point3::new(-5., -5., -5.), Point3::new(5., 5., 5.))
+    );
+    pair.set_automatic_product().expect("every body again");
+    let whole = pair.product_part().expect("the product resolves");
+    assert!(std::ptr::eq(whole, &pair), "every body is the product");
+}
+
+#[test]
+fn contacts_of_a_moved_copy_of_a_chosen_product_name_the_faces_of_its_source() {
+    // Two cubes, the first the product, moved up; a plate sits on the first cube's top.
+    let mut pair = cube(2., [0., 0., 0.]);
+    pair.fuse(&cube(2., [10., 0., 0.]))
+        .expect("two cubes apart");
+    let [first, _] = pair.bodies()[..] else {
+        panic!("cubes apart stay two bodies");
+    };
+    pair.set_product(&[first], &[], &[])
+        .expect("the first cube");
+    let mut moved = pair.fork().expect("a copy");
+    moved
+        .move_by(&Location::translation(0., 0., 5.).expect("finite"))
+        .expect("moved up");
+    let plate = cube(2., [0., 0., 7.]);
+    let c = contacts(&meshed(&moved), &meshed(&plate), 0.).expect("the parts are measured");
+    assert_eq!(c.state, State::Touch);
+    // Every contact names a face of the chosen cube as the source part has it, the top among them.
+    let source = pair.with_only_bodies(&[first]).expect("the first cube");
+    let ids = source.faces().ids();
+    assert!(
+        c.faces.iter().all(|f| ids.contains(&f.faces[0])),
+        "{:?}",
+        c.faces
+    );
+    let pair_ids = [
+        facing(&source, Vector3::Z).id(),
+        facing(&plate, -Vector3::Z).id(),
+    ];
+    assert!(c.faces.iter().any(|f| f.faces == pair_ids), "{:?}", c.faces);
+}

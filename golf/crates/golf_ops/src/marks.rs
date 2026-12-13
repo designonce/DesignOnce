@@ -16,6 +16,8 @@ use golf_core::part::Entity;
 use golf_core::part::EntityIdentity;
 use golf_core::part::FaceKey;
 use golf_core::part::MarkContact;
+use golf_core::part::MarkInput;
+use golf_core::part::MarkKey;
 use golf_core::part::Operation;
 use golf_core::part::OperationRecord;
 use golf_core::part::Part;
@@ -30,8 +32,8 @@ pub struct MarkRecord {
     pub record: OperationRecord,
     /// The face marked, under its key after the edges it splits.
     pub face: FaceKey,
-    /// The places, in the face's marks, of the marks made from the curve, in order along it.
-    pub marks: Vec<usize>,
+    /// The marks made from the curve, in order along it.
+    pub marks: Vec<MarkKey>,
 }
 
 /// `part` with the parts of `curve` over `range` that lie inside `face` added to it as marks. The
@@ -67,7 +69,7 @@ pub fn add_mark(
 }
 
 /// [`add_mark`] in the caller's operation; gives the face's key after the edges it splits, and
-/// the places of the new marks in its marks.
+/// the new marks.
 ///
 /// # Errors
 ///
@@ -81,7 +83,7 @@ pub fn apply_add_mark(
     curve: &SpaceCurve,
     range: (f64, f64),
     tolerance: f64,
-) -> Result<(FaceKey, Vec<usize>), OpError> {
+) -> Result<(FaceKey, Vec<MarkKey>), OpError> {
     if !(tolerance.is_finite() && tolerance > 0.) {
         return Err(OpError::Invalid("a tolerance must be positive and finite"));
     }
@@ -92,7 +94,10 @@ pub fn apply_add_mark(
         (Umm(cut.range.0), Umm(cut.range.1)),
         tolerance,
     )?;
-    let existing = part.face_marks(face).to_vec();
+    let (keys, existing): (Vec<_>, Vec<_>) = part
+        .face_marks(face)
+        .map(|(key, mark)| (key, mark.clone()))
+        .unzip();
     let meets = part.mark_meets(face, &mark, &existing, None)?;
     // Where the new mark crosses each other mark, in that mark's `u`.
     let mut crossings = BTreeMap::<usize, Vec<f64>>::new();
@@ -110,10 +115,10 @@ pub fn apply_add_mark(
         }
     }
     let mut kept = Vec::new();
-    for (i, other) in existing.iter().enumerate() {
+    for (i, (&key, other)) in keys.iter().zip(&existing).enumerate() {
         match crossings.get(&i) {
-            Some(cuts) => kept.extend(pieces(other, cuts.clone())?),
-            None => kept.push(other.clone()),
+            Some(cuts) => kept.extend(keyed(part, key, other, pieces(other, cuts.clone())?)?),
+            None => kept.push(MarkInput::Kept(key)),
         }
     }
     let first_new = kept.len();
@@ -125,19 +130,40 @@ pub fn apply_add_mark(
             .any(|&(a, b)| a.min(b) <= middle && middle <= a.max(b))
             && part.locate_on_face(face, &piece, middle)? == Location::Inside;
         if inside {
-            kept.push(piece);
+            kept.push(MarkInput::Made(piece, Vec::new()));
         }
     }
     if kept.len() == first_new {
         return Err(OpError::Invalid("no part of the curve is inside its face"));
     }
-    let made = (first_new..kept.len()).collect();
     let mut batch = operation.batch()?;
     let reference = batch.face(face)?;
     batch.set_face_marks(reference, kept)?;
     batch.materialize()?;
     let face = split_at_mark_ends(operation, face)?;
+    let made = operation.part()?.face_mark_keys(face)[first_new..].to_vec();
     Ok((face, made))
+}
+
+/// The inputs that give `pieces` of the mark `key` of `part`, `mark`: the mark kept where it is
+/// one piece equal to it, continued where it is one other piece, and made from it otherwise.
+pub(crate) fn keyed(
+    part: &Part,
+    key: MarkKey,
+    mark: &Mark,
+    pieces: Vec<Mark>,
+) -> Result<Vec<MarkInput>, OpError> {
+    Ok(match <[Mark; 1]>::try_from(pieces) {
+        Ok([piece]) if piece == *mark => vec![MarkInput::Kept(key)],
+        Ok([piece]) => vec![MarkInput::Continues(key, piece)],
+        Err(pieces) => {
+            let source = part.source(Entity::Mark(key))?;
+            pieces
+                .into_iter()
+                .map(|piece| MarkInput::Made(piece, vec![source.clone()]))
+                .collect()
+        }
+    })
 }
 
 /// Splits each edge of `face` where one of its marks ends inside the edge, and gives the face's
@@ -145,7 +171,10 @@ pub fn apply_add_mark(
 fn split_at_mark_ends(operation: &mut Operation, mut face: FaceKey) -> Result<FaceKey, OpError> {
     loop {
         let part = operation.part()?;
-        let marks = part.face_marks(face).to_vec();
+        let marks = part
+            .face_marks(face)
+            .map(|(_, mark)| mark.clone())
+            .collect::<Vec<_>>();
         let mut split = None;
         for (i, mark) in marks.iter().enumerate() {
             let record = part.face_record(face)?;
@@ -319,40 +348,54 @@ pub fn settle_marks(operation: &mut Operation, sources: &[&Part]) -> Result<(), 
     let mut settled = BTreeMap::<FaceKey, Vec<Mark>>::new();
     let mut changes = Vec::new();
     for (f, _) in part.faces() {
-        let current = part.face_marks(f);
+        let current = part.face_mark_keys(f);
         // Keys change with every revision, so a key of the part the operation edits names the
         // same record; keys of a part it did not start from name other records.
         if before.is_some_and(|b| b.face_record(f).is_ok()) {
-            settled.insert(f, current.to_vec());
+            settled.insert(f, part.face_marks(f).map(|(_, m)| m.clone()).collect());
             continue;
         }
-        let marks = match current.is_empty() {
-            false => clip(part, f, current)?,
-            true => {
-                let mut marks = Vec::new();
-                for &(i, s) in from.get(&f).map_or(&[][..], Vec::as_slice) {
-                    let source = sources[i];
-                    let mut candidates = Vec::new();
-                    for mark in source.face_marks(s) {
-                        if same_parameters(part, f, source, s, mark)? {
-                            candidates.push(mark.clone());
-                        }
+        let mut inputs = Vec::new();
+        let mut marks = Vec::new();
+        if current.is_empty() {
+            for &(i, s) in from.get(&f).map_or(&[][..], Vec::as_slice) {
+                let source = sources[i];
+                for (key, mark) in source.face_marks(s) {
+                    if !same_parameters(part, f, source, s, mark)? {
+                        continue;
                     }
-                    marks.extend(clip(part, f, &candidates)?);
+                    let origin = source.source(Entity::Mark(key))?;
+                    for piece in clip(part, f, std::slice::from_ref(mark))? {
+                        marks.push(piece.clone());
+                        inputs.push(MarkInput::Made(piece, vec![origin.clone()]));
+                    }
                 }
-                marks
             }
-        };
-        if marks.as_slice() != current {
-            changes.push((f, marks.clone()));
+        } else {
+            for (key, mark) in part.face_marks(f) {
+                let pieces = clip(part, f, std::slice::from_ref(mark))?;
+                marks.extend(pieces.iter().cloned());
+                inputs.extend(keyed(part, key, mark, pieces)?);
+            }
+        }
+        let unchanged = inputs.len() == current.len()
+            && inputs
+                .iter()
+                .zip(current)
+                .all(|(input, key)| matches!(input, MarkInput::Kept(k) if k == key));
+        if !unchanged {
+            changes.push((f, inputs));
         }
         settled.insert(f, marks);
     }
     let kept = settled.values().flatten().collect::<Vec<_>>();
     let mut dropped = Vec::new();
     for source in sources {
-        for (s, held) in source.marks() {
-            let count = held.iter().filter(|m| !covered(m, &kept)).count();
+        for (s, _) in source.marks() {
+            let count = source
+                .face_marks(s)
+                .filter(|(_, m)| !covered(m, &kept))
+                .count();
             let face = EntityIdentity {
                 part: source.key(),
                 key: Entity::Face(s),
@@ -400,14 +443,14 @@ fn covered(mark: &Mark, kept: &[&Mark]) -> bool {
 /// split rebuilt them, became, with `from` naming the face of `model` each face made or kept for a
 /// region comes from. A face from one of `reset`, whose marks the split took as candidate cuts,
 /// holds only those `placed` on it; another holds its own and those placed on it. Each mark of
-/// `placed`, on a face of `model`, goes to the face from that face whose domain holds its middle;
-/// one in no such face is left out.
+/// `placed`, on a face of `model` and with the mark of `model` it is a piece of where it is one,
+/// goes to the face from that face whose domain holds its middle; one in no such face is left out.
 pub(crate) fn place_marks(
     operation: &mut Operation,
     model: &Part,
     from: &std::collections::HashMap<FaceKey, FaceKey>,
     reset: &BTreeSet<FaceKey>,
-    placed: Vec<(FaceKey, Mark)>,
+    placed: Vec<(FaceKey, Mark, Option<MarkKey>)>,
 ) -> Result<(), OpError> {
     if reset.is_empty() && placed.is_empty() {
         return Ok(());
@@ -423,19 +466,23 @@ pub(crate) fn place_marks(
             && a.placement_local == b.placement_local;
         Ok(same.then_some(s))
     };
-    let mut marks = BTreeMap::<FaceKey, Vec<Mark>>::new();
+    let mut marks = BTreeMap::<FaceKey, Vec<MarkInput>>::new();
     let mut sources = BTreeMap::new();
     for (f, _) in part.faces() {
         if let Some(s) = on_source(f)? {
             sources.insert(f, s);
             let held = match reset.contains(&s) {
                 true => Vec::new(),
-                false => part.face_marks(f).to_vec(),
+                false => part
+                    .face_mark_keys(f)
+                    .iter()
+                    .map(|&key| MarkInput::Kept(key))
+                    .collect(),
             };
             marks.insert(f, held);
         }
     }
-    for (s, mark) in placed {
+    for (s, mark, origin) in placed {
         let (start, end) = mark.range();
         let middle = (start.0 + end.0) / 2.;
         let mut target = None;
@@ -446,12 +493,26 @@ pub(crate) fn place_marks(
             }
         }
         if let Some(f) = target {
-            marks.entry(f).or_default().push(mark);
+            let origins = origin
+                .map(|key| model.source(Entity::Mark(key)))
+                .into_iter()
+                .collect::<Result<Vec<_>, _>>()?;
+            marks
+                .entry(f)
+                .or_default()
+                .push(MarkInput::Made(mark, origins));
         }
     }
     let changes = marks
         .into_iter()
-        .filter(|(f, held)| part.face_marks(*f) != held.as_slice())
+        .filter(|(f, held)| {
+            let current = part.face_mark_keys(*f);
+            held.len() != current.len()
+                || held
+                    .iter()
+                    .zip(current)
+                    .any(|(input, key)| !matches!(input, MarkInput::Kept(k) if k == key))
+        })
         .collect::<Vec<_>>();
     if changes.is_empty() {
         return Ok(());
@@ -465,22 +526,21 @@ pub(crate) fn place_marks(
     Ok(())
 }
 
-/// The marks of `after` made since `before`, by face and place: those whose pcurve no mark of
-/// `before` has. A piece of a mark keeps its pcurve, so marks carried or cut are not new.
-pub fn new_marks(before: &Part, after: &Part) -> Vec<(FaceKey, usize)> {
+/// The marks of `after` made since `before`, by face: those whose pcurve no mark of `before` has.
+/// A piece of a mark keeps its pcurve, so marks carried or cut are not new.
+pub fn new_marks(before: &Part, after: &Part) -> Vec<(FaceKey, MarkKey)> {
     let old = before
         .marks()
-        .flat_map(|(_, marks)| marks.iter().map(|m| m.pcurve().clone()))
+        .flat_map(|(face, _)| before.face_marks(face).map(|(_, m)| m.pcurve().clone()))
         .collect::<Vec<_>>();
     after
         .marks()
-        .flat_map(|(face, marks)| {
+        .flat_map(|(face, _)| {
             let old = &old;
-            marks
-                .iter()
-                .enumerate()
+            after
+                .face_marks(face)
                 .filter(move |(_, m)| !old.iter().any(|p| p == m.pcurve()))
-                .map(move |(i, _)| (face, i))
+                .map(move |(key, _)| (face, key))
         })
         .collect()
 }

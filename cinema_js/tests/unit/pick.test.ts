@@ -441,7 +441,7 @@ test('dense Ctrl snap picks the nearest vertex with few whole-scene ray picks', 
 test('a mark is hit as a mark, with no vertices at its ends', () => {
   const { scene } = stacked();
   const mark = {
-    id: 'Mark(Face(1v1), 0)',
+    id: 'Mark(1v1)',
     points: new Float32Array([-2, -3, 5, 3, 4, 5]),
     vertices: [],
     face: 'Face(1v1)',

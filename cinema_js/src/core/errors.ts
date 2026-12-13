@@ -1,8 +1,17 @@
 // Copyright (C) 2026 Admix Pty. Ltd.
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-/** The kinds of error the viewer gives, from Cinema's list where one fits. */
-export type ViewerErrorCode = 'InvalidValue' | 'NotFound' | 'CapabilityMissing' | 'KernelLost';
+/**
+ * The kinds of error the viewer gives, from Cinema's list where one fits. `WrongBase` and
+ * `RefreshRequired` refuse a change file the loaded model cannot take; load the full model.
+ */
+export type ViewerErrorCode =
+  | 'InvalidValue'
+  | 'NotFound'
+  | 'CapabilityMissing'
+  | 'KernelLost'
+  | 'WrongBase'
+  | 'RefreshRequired';
 
 /** An error of the viewer itself, as opposed to golf's `GolfError`. */
 export class ViewerError extends Error {

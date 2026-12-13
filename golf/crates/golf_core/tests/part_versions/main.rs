@@ -719,7 +719,7 @@ fn ordinary_placement_edits_version_parents_and_preserve_retained_shapes() {
         .expect("the edge remains");
     assert_ne!(current_edge, edge);
     assert_ne!(changes.shell(shell).expect("the map is valid"), Some(shell));
-    assert_eq!(after.key().index(), edge_base.key().index());
+    assert_eq!(after.key().stream(), edge_base.key().stream());
     assert_ne!(after.key(), edge_base.key());
     let current = after.edge(current_edge).expect("the revised edge exists");
     assert_eq!(current.curve.key, old_edge.curve.key);
@@ -1596,7 +1596,7 @@ fn a_snapshot_keeps_its_bounds_when_the_part_releases_its_own() {
     assert_eq!(copied.bounds(), Ok(expected));
     assert_eq!(part.key(), key);
     let (mut fork, _) = part.fork().expect("the accepted part forks");
-    assert_ne!(fork.key().index(), key.index());
+    assert_ne!(fork.key().stream(), key.stream());
     assert_eq!(fork.bounds(), Ok(expected));
     fork.release_bounds();
     assert!(!fork.holds_bounds());
@@ -1619,7 +1619,7 @@ fn a_fork_of_a_stream_being_edited_keeps_its_keys_and_edits_on_its_own() {
         Some(part.key())
     );
     let fork = part.fork().expect("fork while editing").0;
-    assert_ne!(fork.key().index(), part.key().index());
+    assert_ne!(fork.key().stream(), part.key().stream());
     assert!(std::ptr::eq(
         part.face_record(faces[0]).expect("source face"),
         fork.face_record(faces[0]).expect("forked model face")
@@ -1743,7 +1743,7 @@ fn a_snapshot_and_fork_keep_their_edge_bounds_after_an_aborted_edit() {
         );
     }
     assert_eq!(copied.key(), source.key());
-    assert_ne!(forked.key().index(), source.key().index());
+    assert_ne!(forked.key().stream(), source.key().stream());
 }
 
 #[test]
@@ -2470,7 +2470,7 @@ fn retries_advance_past_both_batches_of_a_failed_edit()
             );
         }
         assert_eq!(part.key(), base);
-        assert_eq!(versions, [base.version() + 2, base.version() + 4]);
+        assert_eq!(versions, [base.version() + 1, base.version() + 2]);
         part.edit(|op| {
             let mut batch = op.batch()?;
             let vertex = batch.add_vertex(Point3::Z, BASE_TOLERANCE)?;
@@ -2478,7 +2478,7 @@ fn retries_advance_past_both_batches_of_a_failed_edit()
             batch.materialize()?;
             Ok::<_, OperationError>(())
         })?;
-        assert_eq!(part.key().version(), versions[1] + 2);
+        assert_eq!(part.key().version(), versions[1] + 1);
     }
     Ok(())
 }

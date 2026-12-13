@@ -44,7 +44,7 @@ def _placed(value, name, select):
         if len(matches) != 1:
             raise ValueError(f"Part {name!r} must identify exactly one placed occurrence")
         use = matches[0]
-        result = use.part.fork()
+        result = use.placed().fork()
         result.move_by(use.location)
         node = selected
         inherited = None

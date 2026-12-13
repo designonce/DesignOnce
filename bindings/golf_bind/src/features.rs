@@ -43,7 +43,7 @@ fn has_faces<'a>(
     read_at: golf::part::PartKey,
     faces: impl Iterator<Item = &'a api::Face>,
 ) -> bool {
-    read_at.index() == part.part().key().index()
+    read_at.stream() == part.part().key().stream()
         && faces.map(api::Face::id).all(|id| part.face(&id).is_ok())
 }
 

@@ -1873,16 +1873,82 @@ class SavedInputs(InitializedProject):
         self.command("analyse", "probe.py:analyse")
         self.assertTrue((self.root / "executed").exists())
 
+    def test_a_hit_keeps_the_saved_revision_and_a_rebuild_takes_a_new_build(self):
+        built = self.command("build")
+
+        def payload(build):
+            return (Path(build["model"]) / "payloads" / (build["fingerprint"] + ".pickle")).read_bytes()
+
+        saved = payload(built)
+        again = self.command("build")
+        self.assertEqual((again["fingerprint"], payload(again)), (built["fingerprint"], saved))
+        settings = tomllib.loads((self.root / "pyproject.toml").read_text())["tool"]["golf"]
+        module = settings["models"][settings["default"]]["entry"].split(":")[0]
+        source = self.root / settings["src"] / (module.replace(".", "/") + ".py")
+        source.write_text(source.read_text() + "\n# The same shapes, made again.\n")
+        rebuilt = self.command("build")
+        self.assertNotEqual(rebuilt["fingerprint"], built["fingerprint"])
+        self.assertNotEqual(payload(rebuilt), saved)
+
+    def test_a_part_made_at_import_is_one_revision_by_its_target_or_its_entry(self):
+        config = self.root / "pyproject.toml"
+        settings = tomllib.loads(config.read_text())["tool"]["golf"]
+        package = settings["models"][settings["default"]]["entry"].split(":")[0].rpartition(".")[0]
+        source = self.root / settings["src"] / package.replace(".", "/") / "plate.py"
+        # The plate is made when the module is imported; its key names the build that made it.
+        source.write_text(
+            "import golf_py\n\nPLATE = golf_py.Part.cuboid(4, 5, 6)\n\n\n"
+            "def build():\n    return {'part': PLATE, 'key': PLATE.part_key()}\n"
+        )
+        entry = f"{package}.plate:build"
+        config.write_text(config.read_text() + f'\n[tool.golf.models.plate]\nentry = "{entry}"\n')
+        (self.root / "identity.py").write_text("def analyse(model):\n    return {'key': model['key']}\n")
+        builds = self.root / ".golf/part-builds.json"
+
+        def payload(build):
+            return (Path(build["model"]) / "payloads" / (build["fingerprint"] + ".pickle")).read_bytes()
+
+        def key(build):
+            return self.command("analyse", "identity.py:analyse", "--model", build["model"])["result"]["key"]
+
+        # Listing the targets starts no worker, so it reserves no build for one.
+        reserved = builds.read_bytes() if builds.exists() else None
+        listed = self.command("targets", "--json")
+        self.assertIn(("plate", "new"), [(t["name"], t["state"]) for t in listed["targets"]])
+        self.assertEqual(builds.read_bytes() if builds.exists() else None, reserved)
+
+        built = self.command("build", "plate")
+        self.assertEqual(built["targets"]["plate"]["status"], "built")
+        saved, first = payload(built), key(built)
+        # The worker installs the checkout's next build before it imports the project.
+        self.assertEqual(first.split(".")[0][:32], json.loads(builds.read_bytes())["epoch"])
+        for again in (self.command("build", "plate"), self.command("build", entry)):
+            self.assertEqual(again["targets"]["plate"]["status"], "hit")
+            self.assertEqual((again["fingerprint"], payload(again)), (built["fingerprint"], saved))
+            self.assertEqual(key(again), first)
+
+        # A one-off run of the entry writes its own output, in a build of its own.
+        trial = self.command("build", entry, "--out", "build/plate-trial")
+        self.assertNotEqual(Path(trial["model"]).resolve(), Path(built["model"]).resolve())
+        tried = key(trial)
+        self.assertNotEqual(tried.split(".")[0], first.split(".")[0])
+        self.assertEqual(payload(self.command("build", "plate")), saved)
+
+        source.write_text(source.read_text() + "\n# The same plate, made again.\n")
+        rebuilt = self.command("build", entry)
+        self.assertEqual(rebuilt["targets"]["plate"]["status"], "built")
+        self.assertNotEqual(rebuilt["fingerprint"], built["fingerprint"])
+        self.assertNotIn(key(rebuilt).split(".")[0], {first.split(".")[0], tried.split(".")[0]})
+
     @unittest.skipUnless(os.name == "posix", "symlinks require POSIX")
-    def test_rebuild_repairs_linked_files_and_refuses_a_linked_payload_directory(self):
-        self.use_legacy_project()
+    def test_a_rebuild_replaces_linked_files_and_refuses_a_linked_payload_directory(self):
         built = self.command("build")
         folder = Path(built["model"]) / "payloads"
         external = self.root / "saved-original"
         folder.rename(external)
         original = {path.name: path.read_bytes() for path in external.iterdir()}
         folder.symlink_to(external, target_is_directory=True)
-        failed = self.start("build", "--param", "height=8")
+        failed = self.start("build")
         _, err = failed.communicate(timeout=30)
         self.assertNotEqual(failed.returncode, 0)
         self.assertIn("linked payload directory", err)
@@ -1892,10 +1958,11 @@ class SavedInputs(InitializedProject):
         for name in original:
             (folder / name).symlink_to(external / name)
         repaired = self.command("build")
-        self.assertEqual(repaired["fingerprint"], built["fingerprint"])
-        for name, data in original.items():
-            self.assertFalse((folder / name).is_symlink())
-            self.assertEqual((folder / name).read_bytes(), data)
+        # A linked payload is not reused: the model is built again, in a build of its own.
+        self.assertNotEqual(repaired["fingerprint"], built["fingerprint"])
+        self.assertEqual([path.is_symlink() for path in folder.iterdir()], [False])
+        self.assertTrue((folder / (repaired["fingerprint"] + ".pickle")).is_file())
+        self.assertEqual({path.name: path.read_bytes() for path in external.iterdir()}, original)
 
     def test_an_incompatible_manifest_names_the_rebuild_command(self):
         built = self.command("build")

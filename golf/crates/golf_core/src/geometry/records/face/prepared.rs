@@ -89,6 +89,26 @@ impl FacePrepared {
         self.geometry.as_ref().map(|geometry| &geometry.domain)
     }
 
+    /// Whether the domain names the face's own edges and vertices by their keys, as one made for
+    /// the face does. A domain carried from a face this face replaced can name that face's.
+    pub(crate) fn names_own_records(&self) -> bool {
+        let Ok(PreparedGeometry {
+            bindings: Ok(bindings),
+            ..
+        }) = &self.geometry
+        else {
+            return false;
+        };
+        bindings
+            .edges
+            .iter()
+            .all(|(&id, edge)| edge.key == crate::geometry::edge_key(id))
+            && bindings
+                .vertices
+                .iter()
+                .all(|(&id, vertex)| vertex.key == crate::geometry::vertex_key(id))
+    }
+
     /// The approximations and repairs behind a parametric domain; empty for any other.
     pub(crate) fn report(&self) -> golf_spaces::Record {
         match self.domain().map(Arc::as_ref) {

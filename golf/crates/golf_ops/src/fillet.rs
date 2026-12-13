@@ -1023,6 +1023,7 @@ fn blend_mixed(
                 from: rec.range().0.0,
                 to: rec.range().1.0,
                 pcurve: None,
+                source: None,
             },
             tolerance: rec.tolerance().max(BASE_TOLERANCE),
         })
@@ -1433,8 +1434,10 @@ fn blend_lines_with(
                 let loops = a.exact_pcurves(face.surface_local(), loops)?;
                 let reference = a.edit.face(f)?;
                 a.edit.set_face_loops(reference, loops)?;
-                a.edit
-                    .add_source(BatchEntity::Face(reference), part.source(Entity::Face(f))?)?;
+                a.edit.add_continuation(
+                    BatchEntity::Face(reference),
+                    part.source(Entity::Face(f))?,
+                )?;
             }
             for (&e, b) in &model.blends {
                 for face in model.blend_faces(e, b)? {
@@ -2125,6 +2128,11 @@ impl<'b> Model<'b> {
                             _ => runs.extend(contacts.iter().rev().map(Run::reversed)),
                         }
                     }
+                    // A line no blend runs along is shortened, and goes on as the same edge.
+                    None => runs.push(Run {
+                        source: Some(l[i].edge_key()),
+                        ..segment(start, end)?
+                    }),
                     _ => runs.push(segment(start, end)?),
                 }
                 if let Shape::Curve(r) = &shapes[i] {

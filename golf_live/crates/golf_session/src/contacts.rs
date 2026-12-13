@@ -56,11 +56,13 @@ fn rank(s: State) -> usize {
     }
 }
 
-/// The meshed faces of each part, and a warning for each part left out as it has no mesh.
+/// The meshed faces of each part that is not empty, and a warning for each part left out as it
+/// could not be meshed.
 pub fn meshed<'a>(shown: &[&'a Shown]) -> (Vec<(&'a Shown, MeshedFaces)>, Vec<String>) {
     let mut warnings = Vec::new();
     let meshed = shown
         .iter()
+        .filter(|s| !s.is_empty())
         .filter_map(|s| {
             let faces = s.mesh().map_err(|e| e.to_string()).and_then(|m| {
                 s.world_part()

@@ -33,18 +33,22 @@ too.
   `entities` (ids as text). One of kind `Opened`, a result that would leave a body open, also has
   `part`, that result with each open body turned into sheets, and `sheets`, an array of those
   `Sheet`s; the part operated on is unchanged.
-- `part.sheets()` and `part.wireframes()` give arrays of `Sheet` and `Wireframe` handles beside
-  `part.bodies()`. `body.into_sheet(part)` turns a body into sheets in its part, and
-  `Sheet.from_faces(part, faces)` gives a new part with copies of faces as sheets.
-  `Part.sew(parts, tolerance)` sews every face of the parts into sheets and `Part.sew_solid` into
-  solids; `sheet.into_solid(part, tolerance)` makes a sheet a solid. Where a result does not close,
-  the error is of kind `Opened`. `part.thicken(distance)` makes each sheet a solid between it and
-  its faces moved along their normals, and `part.offset(distance)` moves each sheet and keeps it a
-  sheet; at a crease both round the moved faces where they move apart and trim them where they move
-  into each other. `Part.fillet_between(first, a, second, b, radius, side_a, side_b, section, arc)`
-  gives a new part holding the fillet between face `a` of `first` and face `b` of `second` as
-  sheets. The sides default to `FilletSide.Front`, the section to `FilletSection.Circle` and the arc
-  to `FilletArc.Short`; `FilletArc.Mirror` reflects the arc about the line between the contacts,
+- `part.bodies()`, `part.sheets()` and `part.wireframes()` give a `BodyList`, `SheetList` and
+  `WireframeList` of handles (`length`, `get(i)`, `to_array()`).
+  `part.set_product(bodies, sheets, wireframes)` takes those lists to choose the owners that make up
+  the part, and `set_automatic_product()` returns to all bodies, else sheets, else wireframes.
+  `part.with_only_bodies(bodies)` gives a read-only copy with only what those bodies became.
+  `body.into_sheet(part)` turns a body into sheets in its part, and `Sheet.from_faces(part, faces)`
+  gives a new part with copies of faces as sheets. `Part.sew(parts, tolerance)` sews every face of
+  the parts into sheets and `Part.sew_solid` into solids; `sheet.into_solid(part, tolerance)` makes
+  a sheet a solid. Where a result does not close, the error is of kind `Opened`.
+  `part.thicken(distance)` makes each sheet a solid between it and its faces moved along their
+  normals, and `part.offset(distance)` moves each sheet and keeps it a sheet; at a crease both round
+  the moved faces where they move apart and trim them where they move into each other.
+  `Part.fillet_between(first, a, second, b, radius, side_a, side_b, section, arc)` gives a new part
+  holding the fillet between face `a` of `first` and face `b` of `second` as sheets. The sides
+  default to `FilletSide.Front`, the section to `FilletSection.Circle` and the arc to
+  `FilletArc.Short`; `FilletArc.Mirror` reflects the arc about the line between the contacts,
   `FilletArc.Complement` takes the longer arc, and `FilletArc.MirrorComplement` both.
 - Colours are arrays of red, green, blue and, where one was given, opacity, each from 0 to 1;
   `undefined` is no colour.
@@ -52,7 +56,8 @@ too.
   values and a list's `length` are properties.
 - `Record.sources()` gives `RecordSource`s, each with `entity()`, the full source version as
   `part()`, and `from_entity()`. `Part.part_key()` gives the corresponding identity for an input
-  part.
+  part: its build, part and version as hex fields joined by dots. `Part.part_stream()` gives the
+  build and part, which edits keep.
 - `part.features()` gives holes and thin walls from the part, with their faces and measurements.
 - golf_js draws no images: drawing on the CPU in WebAssembly blocks the page. It has no `Renderer`,
   `Rendered` or `Run.render`; Python has them. A page shows parts with Cinema JS.

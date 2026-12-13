@@ -35,7 +35,7 @@ export function wireAndPoint(x: number, colour: number[]) {
       10,
     )
     .part();
-  for (const wireframe of part.wireframes()) {
+  for (const wireframe of part.wireframes().to_array()) {
     const line = wireframe.edges(part).length > 0;
     wireframe.move_by(
       part,
@@ -44,6 +44,8 @@ export function wireAndPoint(x: number, colour: number[]) {
         : golf.Location.translation(x + 4 - cx, 4 - cy, -cz),
     );
   }
+  // The cube, the wire and the point all make up the part, so all three are shown.
+  part.set_product(part.bodies(), part.sheets(), part.wireframes());
   part.set_colour(colour);
   return part;
 }

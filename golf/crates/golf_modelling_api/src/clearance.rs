@@ -65,11 +65,17 @@ impl golf_clearance::PartSource for Part {
     }
 }
 
+/// A read-only copy of `part` with only its product, which clearance measures.
+fn product(part: &Part) -> Result<Part> {
+    Ok(part.product_part()?.snapshot())
+}
+
 impl MeshedFaces {
-    /// The faces of `part`, or those of `only`, as `mesh`, which must be the part's, has them.
-    /// A face without triangles is left out.
+    /// The faces of `part`'s product, or those of `only`, as `mesh`, which must be the part's, has
+    /// them. A face without triangles is left out.
     pub fn new(part: &Part, mesh: &Mesh, only: Option<&[EntityId]>) -> Result<Self> {
-        let only = only.map(|ids| keys(part, ids)).transpose()?;
+        let part = Arc::new(product(part)?);
+        let only = only.map(|ids| keys(&part, ids)).transpose()?;
         let mut faces = BTreeMap::new();
         let triangles = mesh
             .triangles
@@ -79,7 +85,7 @@ impl MeshedFaces {
                 let key = match faces.get(id) {
                     Some(key) => *key,
                     None => {
-                        let key = part.face(id)?.key();
+                        let key = part.face(id)?.selected_key();
                         faces.insert(*id, key);
                         key
                     }
@@ -87,7 +93,6 @@ impl MeshedFaces {
                 Ok((*triangle, key))
             })
             .collect::<Result<Vec<_>>>()?;
-        let part = Arc::new(part.snapshot());
         let meshed = golf_clearance::MeshedFaces::new(
             part.clone(),
             mesh.points.clone(),
@@ -99,10 +104,12 @@ impl MeshedFaces {
         Ok(Self { part, meshed })
     }
 
-    /// The faces of `part`, or those of `only`, meshed at a chord from the size of its box.
+    /// The faces of `part`'s product, or those of `only`, meshed at a chord from the size of its
+    /// box.
     pub fn of_part(part: &Part, only: Option<&[EntityId]>) -> Result<Self> {
-        let only = only.map(|ids| keys(part, ids)).transpose()?;
-        let part = Arc::new(part.snapshot());
+        let part = product(part)?;
+        let only = only.map(|ids| keys(&part, ids)).transpose()?;
+        let part = Arc::new(part);
         let meshed = golf_clearance::MeshedFaces::of_part(part.clone(), only.as_ref())
             .map_err(model_error)?;
         Ok(Self { part, meshed })
@@ -131,7 +138,7 @@ impl MeshedFaces {
 /// The keys of the faces `ids` names, each of which must be `part`'s.
 fn keys(part: &Part, ids: &[EntityId]) -> Result<BTreeSet<FaceKey>> {
     ids.iter()
-        .map(|id| part.face(id).map(|f| f.key()))
+        .map(|id| part.face(id).map(|f| f.selected_key()))
         .collect()
 }
 
@@ -397,7 +404,8 @@ const OVERLAP_CHORD_RANGE: [f64; 2] = [1e-3, 0.05];
 const SHEET: f64 = 1e-9;
 
 impl Part {
-    /// The space inside both parts, and its volume. It is the exact intersection where that passes
+    /// The space inside the bodies of both parts' products, and its volume. A part whose product
+    /// has no bodies, such as an empty one or one of sheets, encloses nothing. It is the exact intersection where that passes
     /// [`validate`](Self::validate) and meshes closed, otherwise the intersection of the parts'
     /// meshes.
     ///
@@ -411,6 +419,29 @@ impl Part {
     /// - [`Failed`](ErrorKind::Failed) where a part's box cannot be found, or neither the exact
     ///   intersection nor the meshes' intersection can be made.
     pub fn overlap(&self, other: &Part, chord: Option<f64>) -> Result<Clash> {
+        fn solids(part: &Part) -> Result<Option<&Part>> {
+            let owners = part.product_owners("overlap")?;
+            if !owners
+                .iter()
+                .any(|owner| matches!(owner, golf_core::part::Owner::Body(_)))
+            {
+                return Ok(None);
+            }
+            part.solid_part("overlap").map(Some)
+        }
+        let (Some(this), Some(other)) = (solids(self)?, solids(other)?) else {
+            return Ok(Clash {
+                method: DiffMethod::Exact,
+                fallback: None,
+                regions: Vec::new(),
+                volume: 0.,
+                uncertainty: 0.,
+            });
+        };
+        this.overlap_of_products(other, chord)
+    }
+
+    fn overlap_of_products(&self, other: &Part, chord: Option<f64>) -> Result<Clash> {
         let chord = match chord {
             Some(c) if !(c.is_finite() && c > 0.) => {
                 return Err(ModelError::invalid(
@@ -554,14 +585,25 @@ fn mesh_overlap(a: &Part, b: &Part, chord: f64, fallback: String) -> Result<Clas
 }
 
 impl Part {
-    /// The nearest points of the two parts' faces, and the faces they are on.
+    /// The nearest points of the faces of the two parts' products, and the faces they are on.
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidArgument`](ErrorKind::InvalidArgument) where either product is empty.
     pub fn distance_to(&self, other: &Part) -> Result<Distance> {
-        golf_clearance::distance(
-            &golf_clearance::MeshedFaces::borrowed(self.part(), None).map_err(model_error)?,
-            &golf_clearance::MeshedFaces::borrowed(other.part(), None).map_err(model_error)?,
-        )
-        .map(Distance::from)
-        .map_err(model_error)
+        fn meshed(part: &Part) -> Result<golf_clearance::MeshedFaces<'_>> {
+            let product = part.product_part_for("distance_to")?;
+            if product.part().owners().next().is_none() {
+                return Err(ModelError::invalid(
+                    "distance_to",
+                    "the part's product is empty, so it has no distance",
+                ));
+            }
+            golf_clearance::MeshedFaces::borrowed(product.part(), None).map_err(model_error)
+        }
+        golf_clearance::distance(&meshed(self)?, &meshed(other)?)
+            .map(Distance::from)
+            .map_err(model_error)
     }
 }
 
@@ -577,8 +619,8 @@ impl ModellingFace {
             f: &ModellingFace,
             part: &'a Part,
         ) -> Result<golf_clearance::MeshedFaces<'a>> {
-            f.view(part, "distance_to")?;
-            golf_clearance::MeshedFaces::borrowed(part.part(), Some(&BTreeSet::from([f.key()])))
+            let key = f.key_at(part, "distance_to")?;
+            golf_clearance::MeshedFaces::borrowed(part.part(), Some(&BTreeSet::from([key])))
                 .map_err(model_error)
         }
         golf_clearance::distance(

@@ -529,6 +529,9 @@ def main(argv=None):
     from .process_lifetime import bind_to_parent
 
     bind_to_parent()
+    from .part_build import install_part_build
+
+    install_part_build()
     parser = argparse.ArgumentParser()
     parser.add_argument("--project", type=Path, default=Path.cwd())
     parser.add_argument("--runtime-build", required=True)

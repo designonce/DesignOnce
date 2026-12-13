@@ -11,7 +11,7 @@ use crate::RecordError;
 use crate::TreeError;
 
 /// Any schema change increments this: records are written as arrays of their fields in order.
-pub const VERSION: u16 = 15;
+pub const VERSION: u16 = 17;
 const MAGIC: &[u8; 8] = b"GOLFTRNS";
 const HEADER: usize = MAGIC.len() + size_of::<u16>();
 

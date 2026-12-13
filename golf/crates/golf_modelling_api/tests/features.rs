@@ -30,7 +30,8 @@ fn entity_id(entity: golf_core::geometry::Entity) -> EntityId {
         | Entity::Wireframe(_)
         | Entity::Curve(_)
         | Entity::Surface(_)
-        | Entity::Mark(..) => {
+        | Entity::Mark(..)
+        | Entity::Profile(_) => {
             panic!("features diagnose the topology of bodies")
         }
     }
@@ -297,7 +298,9 @@ fn assert_matches(part: &Part, chord: f64, angle: f64) {
         | EntityKind::Surface
         | EntityKind::Sheet
         | EntityKind::Wireframe
-        | EntityKind::Mark => {
+        | EntityKind::Mark
+        | EntityKind::Sketch
+        | EntityKind::Chain => {
             panic!("unexpected feature entity {id:?}")
         }
     });

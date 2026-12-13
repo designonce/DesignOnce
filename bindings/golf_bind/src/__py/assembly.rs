@@ -35,6 +35,8 @@ pub struct Placement {
     #[pyo3(get, set)]
     name: Option<String>,
     colour: Option<api::Colour>,
+    /// The bodies of the target part it places, or `None` for the part's product.
+    bodies: Option<Vec<api::Body>>,
 }
 
 #[pyclass(module = "golf_py", frozen)]
@@ -44,6 +46,7 @@ struct PlacedPart {
     #[pyo3(get)]
     path: Py<PyTuple>,
     location: api::Location,
+    bodies: Option<Vec<api::Body>>,
 }
 
 #[pymethods]
@@ -51,6 +54,27 @@ impl PlacedPart {
     #[getter]
     fn location(&self) -> py::Location {
         self.location.into()
+    }
+
+    #[getter]
+    fn bodies(&self, py: Python<'_>) -> Option<Vec<py::Body>> {
+        handles(self.bodies.as_deref(), self.part.bind(py).as_any())
+    }
+
+    /// The part as this occurrence places it, to measure: the part itself where it places the
+    /// product, otherwise a read-only copy holding only the placed bodies.
+    fn placed(&self, py: Python<'_>) -> PyResult<Py<py::Part>> {
+        let Some(bodies) = &self.bodies else {
+            return Ok(self.part.clone_ref(py));
+        };
+        let copy = self
+            .part
+            .bind(py)
+            .try_borrow()?
+            .0
+            .with_only_bodies(bodies)
+            .map_err(error)?;
+        Py::new(py, py::Part(copy))
     }
 
     fn __reduce__<'py>(
@@ -63,6 +87,7 @@ impl PlacedPart {
             self.path.bind(py),
             self.location.position().to_array(),
             self.location.pose().rotation().to_array(),
+            self.bodies(py),
         )
             .into_pyobject(py)?;
         Ok((restore, args))
@@ -88,12 +113,82 @@ fn _restore_placed_part(
     path: Py<PyTuple>,
     position: [f64; 3],
     rotation: [f64; 4],
+    bodies: Option<Vec<PyRef<'_, py::Body>>>,
 ) -> PyResult<PlacedPart> {
     Ok(PlacedPart {
         part,
         path,
         location: location_from_arrays(position, rotation)?,
+        bodies: bodies.map(|bodies| bodies.iter().map(|body| body.0).collect()),
     })
+}
+
+/// The bodies of `part` that `chosen` became, each once, in the order the selections give them.
+fn current_bodies(chosen: &[api::Body], part: &api::Part) -> PyResult<Vec<api::Body>> {
+    let mut found = Vec::new();
+    for body in chosen {
+        for now in body.resolve(part).map_err(error)? {
+            if !found.contains(&now) {
+                found.push(now);
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// `bodies` as Python bodies: those of the history of `target`, the part that places them, held
+/// by it, and others by the part they came from.
+fn handles(bodies: Option<&[api::Body]>, target: &Bound<'_, PyAny>) -> Option<Vec<py::Body>> {
+    let owner = target
+        .cast::<py::Part>()
+        .map_or_else(|_| super::Owner::default(), super::Owner::of);
+    bodies.map(|bodies| {
+        bodies
+            .iter()
+            .map(|&body| {
+                let found = owner.only(body.history());
+                match found.is_empty() {
+                    true => py::Body::from(body),
+                    false => py::Body(body, found),
+                }
+            })
+            .collect()
+    })
+}
+
+/// The bodies `target` places: `None` for its product, otherwise `bodies`, which must each be a
+/// body of the part `target` or of its history.
+fn chosen_bodies(
+    target: &Bound<'_, PyAny>,
+    bodies: Option<Vec<api::Body>>,
+) -> PyResult<Option<Vec<api::Body>>> {
+    let Some(bodies) = bodies else {
+        return Ok(None);
+    };
+    let part = target_part(target)?;
+    let part = part.try_borrow()?;
+    // Each selection is kept as given, so that a later target, or a load, resolves it again. Only
+    // a selection given twice, with the same identity it was first given out as, is kept once.
+    let mut chosen: Vec<api::Body> = Vec::new();
+    for body in bodies {
+        body.resolve(&part.0).map_err(error)?;
+        if !chosen.iter().any(|kept| kept.chosen() == body.chosen()) {
+            chosen.push(body);
+        }
+    }
+    Ok(Some(chosen))
+}
+
+/// The part a placement that chooses bodies places.
+fn target_part<'a, 'py>(target: &'a Bound<'py, PyAny>) -> PyResult<&'a Bound<'py, py::Part>> {
+    target
+        .cast::<py::Part>()
+        .map_err(|_| PyTypeError::new_err("only a placement of a Part can choose bodies"))
+}
+
+/// The API bodies of `bodies`.
+fn api_bodies(bodies: Option<Vec<PyRef<'_, py::Body>>>) -> Option<Vec<api::Body>> {
+    bodies.map(|bodies| bodies.iter().map(|body| body.0).collect())
 }
 
 impl Placement {
@@ -144,6 +239,7 @@ impl Placement {
             location: self.location,
             name: self.name.clone(),
             colour: self.colour,
+            bodies: self.bodies.clone(),
         })
     }
 }
@@ -158,7 +254,34 @@ impl Placement {
     #[setter]
     fn set_target(slf: &Bound<'_, Self>, target: Bound<'_, PyAny>) -> PyResult<()> {
         Self::validate(&target, slf.as_ptr() as usize)?;
-        slf.try_borrow_mut()?.target = Some(target.unbind());
+        let bodies = slf.try_borrow()?.bodies.clone();
+        let bodies = chosen_bodies(&target, bodies)?;
+        let mut placement = slf.try_borrow_mut()?;
+        placement.target = Some(target.unbind());
+        placement.bodies = bodies;
+        Ok(())
+    }
+
+    /// The bodies of the target part it places, or `None` for the part's product.
+    #[getter]
+    fn bodies<'py>(&self, py: Python<'py>) -> PyResult<Option<Vec<PyRef<'py, py::Body>>>> {
+        handles(self.bodies.as_deref(), self.target_ref()?.bind(py))
+            .map(|bodies| {
+                bodies
+                    .into_iter()
+                    .map(|body| Ok(Bound::new(py, body)?.borrow()))
+                    .collect()
+            })
+            .transpose()
+    }
+
+    #[setter]
+    fn set_bodies(
+        &mut self,
+        py: Python<'_>,
+        bodies: Option<Vec<PyRef<'_, py::Body>>>,
+    ) -> PyResult<()> {
+        self.bodies = chosen_bodies(self.target_ref()?.bind(py), api_bodies(bodies))?;
         Ok(())
     }
 
@@ -196,6 +319,18 @@ impl Placement {
             self.location.pose().rotation().to_array(),
             self.name.as_deref(),
             self.colour(),
+            // The selections as they were given, which loading keeps as they are.
+            self.bodies
+                .as_ref()
+                .map(|bodies| {
+                    bodies
+                        .iter()
+                        .map(|body| {
+                            Ok(pyo3::types::PyBytes::new(py, &body.saved().map_err(error)?))
+                        })
+                        .collect::<PyResult<Vec<_>>>()
+                })
+                .transpose()?,
         )
             .into_pyobject(py)?;
         Ok((restore, args))
@@ -217,9 +352,20 @@ fn _restore_placement(
     rotation: [f64; 4],
     name: Option<String>,
     rgba: Option<Vec<Option<f64>>>,
+    bodies: Option<Vec<Vec<u8>>>,
 ) -> PyResult<Placement> {
     Placement::validate(&target, 0)?;
+    let bodies = bodies
+        .map(|bodies| {
+            let part = target_part(&target)?.try_borrow()?;
+            bodies
+                .iter()
+                .map(|saved| api::Body::from_saved_selection_in(saved, &part.0).map_err(error))
+                .collect::<PyResult<Vec<_>>>()
+        })
+        .transpose()?;
     Ok(Placement {
+        bodies: chosen_bodies(&target, bodies)?,
         target: Some(target.unbind()),
         location: location_from_arrays(position, rotation)?,
         name,
@@ -245,18 +391,20 @@ impl Assembly {
         PyTuple::new(py, self.children.iter().map(|item| item.bind(py)))
     }
 
-    #[pyo3(signature = (target, name=None, location=None, colour=None))]
+    #[pyo3(signature = (target, name=None, location=None, colour=None, bodies=None))]
     fn place(
         slf: &Bound<'_, Self>,
         target: Bound<'_, PyAny>,
         name: Option<String>,
         location: Option<&py::Location>,
         colour: Option<Vec<Option<f64>>>,
+        bodies: Option<Vec<PyRef<'_, py::Body>>>,
     ) -> PyResult<Py<Placement>> {
         Placement::validate(&target, slf.as_ptr() as usize)?;
         let child = Py::new(
             slf.py(),
             Placement {
+                bodies: chosen_bodies(&target, api_bodies(bodies))?,
                 target: Some(target.unbind()),
                 location: location.map_or(api::Location::IDENTITY, |loc| loc.0),
                 name,
@@ -353,6 +501,7 @@ struct Pending {
     target: Py<PyAny>,
     path: Vec<usize>,
     location: api::Location,
+    bodies: Option<Vec<api::Body>>,
 }
 
 #[pyclass(module = "golf_py")]
@@ -371,6 +520,7 @@ impl PartIterator {
                 target: root.clone().into_any().unbind(),
                 path: Vec::new(),
                 location: api::Location::IDENTITY,
+                bodies: None,
             }],
             visited: unique.then(Default::default),
         }
@@ -397,12 +547,17 @@ impl PartIterator {
                 return Ok(Some(if self.visited.is_some() {
                     node.target
                 } else {
+                    let bodies = node
+                        .bodies
+                        .map(|chosen| current_bodies(&chosen, &part.try_borrow()?.0))
+                        .transpose()?;
                     Py::new(
                         py,
                         PlacedPart {
                             part: part.clone().unbind(),
                             path: PyTuple::new(py, node.path)?.unbind(),
                             location: node.location,
+                            bodies,
                         },
                     )?
                     .into_any()
@@ -436,6 +591,7 @@ impl PartIterator {
                     target: child.target_ref()?.clone_ref(py),
                     path,
                     location,
+                    bodies: child.bodies.clone(),
                 });
             }
         }
@@ -528,6 +684,7 @@ impl Definitions {
                     name: name.clone(),
                     location: Transform::default(),
                     colour: None,
+                    bodies: None,
                 })
             })
             .collect::<PyResult<Vec<_>>>()?;
@@ -544,11 +701,24 @@ impl Definitions {
                 .map(|child| {
                     let child = child.bind(py).try_borrow()?;
                     let target = definitions.index(child.target_ref()?.bind(py))?;
+                    let bodies = match (target, &child.bodies) {
+                        (Definition::Part(index), Some(bodies)) => {
+                            // The selections as given, for a load to resolve again.
+                            let part = &definitions.parts[index];
+                            bodies
+                                .iter()
+                                .try_for_each(|body| body.resolve(part).map(|_| ()))
+                                .map_err(error)?;
+                            Some(bodies.iter().map(api::Body::chosen).collect())
+                        }
+                        _ => None,
+                    };
                     Ok(PlacementRecord {
                         target,
                         location: Transform::from_kernel(child.location.pose()),
                         name: child.name.clone(),
                         colour: child.colour.map(Into::into),
+                        bodies,
                     })
                 })
                 .collect::<PyResult<_>>()?;
@@ -598,10 +768,12 @@ fn _pickle_assembly<'py>(
 type Restored = (Vec<Py<py::Part>>, Vec<Py<Assembly>>, Py<Assembly>);
 
 fn restore(py: Python<'_>, model: &api::AssemblyModel) -> PyResult<Restored> {
+    // The snapshot's parts were restored with their own histories; each load forks them again, so
+    // that two loads of one snapshot give independent parts. Each load adds a fork link.
     let parts = model
         .parts
         .iter()
-        .map(|part| Py::new(py, py::Part(part.fork().map_err(error)?)))
+        .map(|part| Py::new(py, py::Part(part.fork_loaded().map_err(error)?)))
         .collect::<PyResult<Vec<_>>>()?;
     let assemblies = model
         .layout
@@ -615,6 +787,25 @@ fn restore(py: Python<'_>, model: &api::AssemblyModel) -> PyResult<Restored> {
                 let target = match row.target {
                     Definition::Part(index) => parts[index].clone_ref(py).into_any(),
                     Definition::Assembly(index) => assemblies[index].clone_ref(py).into_any(),
+                };
+                let bodies = match (row.target, &row.bodies) {
+                    (_, None) => None,
+                    (Definition::Part(index), Some(bodies)) => {
+                        let part = parts[index].bind(py).try_borrow()?;
+                        Some(
+                            bodies
+                                .iter()
+                                .map(|&body| {
+                                    api::Body::from_chosen_in(body, &part.0).map_err(error)
+                                })
+                                .collect::<PyResult<Vec<_>>>()?,
+                        )
+                    }
+                    (Definition::Assembly(_), Some(_)) => {
+                        return Err(PyValueError::new_err(
+                            "a saved placement of an assembly chooses bodies",
+                        ));
+                    }
                 };
                 Py::new(
                     py,
@@ -633,6 +824,7 @@ fn restore(py: Python<'_>, model: &api::AssemblyModel) -> PyResult<Restored> {
                             .map(|c| c.to_kernel())
                             .transpose()
                             .map_err(|e| PyValueError::new_err(e.to_string()))?,
+                        bodies,
                     },
                 )
             })
@@ -830,6 +1022,7 @@ fn step_model(value: Bound<'_, PyAny>) -> PyResult<api::AssemblyModel> {
             Assembly::place(
                 root.bind(py),
                 part.into_bound(py).into_any(),
+                None,
                 None,
                 None,
                 None,

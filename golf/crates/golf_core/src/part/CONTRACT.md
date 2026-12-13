@@ -54,8 +54,8 @@ The tests in `golf_core/tests/` whose names start with `part_` check this contra
 - `add_source` records additional origins independently of revision mappings. Reports trace final
   outputs to original input/operand identities through batches, preserving split and merge origins.
   Removed intermediate outputs do not appear as final records. Reporting computes no geometry.
-- An `Entity::Mark(face, place)` is a valid source while the part has the face and the face has a
-  mark at `place`. It follows its face through revisions; no edit removes or replaces it.
+- An `Entity::Mark(key)` names a mark record, as other entities name theirs; it is a valid source
+  while the part has the mark.
 - An explicit face colour change includes the surviving face in `command_targets()`, even when
   another command in the batch replaces that face.
 - Sources retain identity/validity without retaining their part store. A source from another
@@ -104,10 +104,22 @@ See [Writing checked operations](editing.md) for the batch/query cycle and failu
 - A shell revision revises its owner under a new key that keeps the owner's first key, and updates
   the shell-to-owner index. So does a new placement or colour. Snapshots and forks keep the previous
   owner and index. A checked rigid placement maps an owner's local coordinates into the part frame.
+- `Part::product` is the choice of the owners that make up the part. `Product::Automatic`, the
+  default, is all bodies where there are any, otherwise all sheets, otherwise all wireframes.
+  `Product::Explicit` holds the stable identities of chosen owners (`ProductMember`);
+  `product_owners` resolves them as `resolve` does, so a split member gives its pieces and a removed
+  one nothing, and a member an edit could not follow is `TrackingError::Unresolved`.
+  `Batch::set_product` changes the choice as an edit; a member the part's history never gave out is
+  `OperationError::UnknownProductMember`. `Operation::choose_product(owners)` chooses owners by key,
+  including owners the operation made, which have identities only from the commit: the commit makes
+  them the product, in place of any a batch set, and fails with `OperationError::Access` where the
+  part no longer has one. Forks keep the choice, and `tracking_snapshot` and `restore_tracking`
+  carry it.
 - `successors_since(before)` follows each owner of `before` through committed revisions to its
   current keys. A successor can be of another kind than the owner it replaces.
 - `Operation::with_owners` and `Part::fork_owners` take any bodies, sheets and wireframes, as
-  `with_bodies` and `fork_bodies` take bodies.
+  `with_bodies` and `fork_bodies` take bodies. A fork of some owners keeps the marks of their faces
+  and none of the part's sketches or chains: a profile handle resolves to nothing in it.
 - In `Operation::with_bodies`, replacing a shared curve or surface copies it for the selected uses.
   Other bodies, and every sheet and wireframe, keep their original support, even when the edit
   removes all selected uses. A support used only by the selection follows the usual replacement
@@ -132,11 +144,27 @@ See [Writing checked operations](editing.md) for the batch/query cycle and failu
   values already computed: each face's pcurve fits and the seams its domain leaves out. Leaf
   geometry types carry records without keys; the part names the entity.
 - A face may hold marks (`geometry::Mark`): curves on it that bound nothing, in no loop, so nothing
-  that reads loops, edges or vertices sees them. `face_marks(face)` lists a face's marks, `marks()`
-  every marked face in key order, and `Batch::set_face_marks` replaces a face's marks. A face's
-  marks follow it through revisions that keep its surface and its placement, or move it rigidly; a
-  revision that changes either drops them, unless the batch sets them. Mirroring maps them onto the
-  mirrored surface's parameters. Snapshots, forks and scoped edits keep them.
+  that reads loops, edges or vertices sees them. Each mark is a record with its own `MarkKey` and
+  tracked identity (`TrackedKind::Mark`). `face_marks(face)` lists a face's marks with their keys in
+  the face's order, `face_mark_keys(face)` their keys, `mark(key)` one mark, `mark_face(key)` the
+  face that holds it, and `marks()` every marked face in key order.
+- `Batch::set_face_marks` sets a face's marks in order from `MarkInput`s: `Kept(key)` keeps a mark
+  of the part; `Continues(key, mark)` replaces it, and the replacement takes over its identity;
+  `Made(mark, sources)` makes a mark, which each source mark leads to, so the pieces of a cut mark
+  are what its identity resolves to. A mark of the part that no face holds after the batch is
+  removed. Keeping or continuing one mark twice is `OperationError::RepeatedMark`.
+- A face's marks follow it through revisions that keep its surface and its placement, or move it
+  rigidly; a revision that changes either drops them, unless the batch sets them. Mirroring maps
+  them onto the mirrored surface's parameters and continues each. Snapshots, forks and scoped edits
+  keep them; a fork of some owners keeps the marks of their faces.
+- A part keeps planar profiles (`geometry::Profile`): a sketch's closed wires or a chain's open one,
+  as parameter curves on a placed plane, in a table of their own with `ProfileKey`s and tracked
+  identity (`TrackedKind::Profile`, `Entity::Profile`). No owner holds a profile, so nothing that
+  reads owners, shells or the product sees it. `profile(key)` reads one and `profiles()` lists them
+  in key order. `Batch::add_profile`, `replace_profile` and `remove_profile` change them; a
+  replacement keeps the key and its identity. Moving and mirroring the part move and mirror its
+  profiles in place, a mirror reversing each closed wire so it keeps its sense about the plane's
+  normal. Forks of the whole part and scoped edits keep them; a fork of some owners keeps none.
 - `validate_marks()` lists marks held for a face the part does not have (`MarkFace`), marks that
   leave their face's domain or meet its loops other than at their ends (`MarkOutside`), run along
   one of its edges (`MarkAlong`), or meet another mark of the face other than at their ends
@@ -195,7 +223,7 @@ See [Writing checked operations](editing.md) for the batch/query cycle and failu
   conservatively discards derived values. Unsupported geometry fails the complete operation.
 - `ChangeMap::then` composes exactly consecutive version mappings. `convert` checks the full input
   part identity; aborted or unrelated mappings are errors. Operation reports include the complete
-  revision map and source identities qualified by part slot and version.
+  revision map and source identities qualified by their complete part key.
 
 ## Views
 
@@ -331,7 +359,9 @@ first needed. The code names the levels by number.
   or record.
 - `snapshot_caches(events)` saves the part's cached values with both kept results of every edge and
   face, and `restore_snapshot_caches(snapshot, events)` installs them on a part rebuilt from the
-  same records, so that the mesher reuses them as before.
+  same records, so that the mesher reuses them as before. A face's domain values are saved only
+  where its domain names the face's own edges and vertices; one carried from a face it replaced is
+  made again on the rebuilt part.
 - `release(level, faces)` drops the meshes of `faces` (`Level::FaceMesh`) or the parameter plans of
   their edges (`Level::EdgePoints`). It changes no model versions, keys or record allocations.
   Release requires exclusive access to the session. Drop the borrowed query before releasing its
