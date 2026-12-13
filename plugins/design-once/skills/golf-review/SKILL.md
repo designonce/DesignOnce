@@ -12,8 +12,8 @@ Use [golf-cad](../golf-cad/SKILL.md) to collect measurements. Read
 [engineering judgement](reference/engineering.md) for the evidence to collect and
 [comparison guidance](reference/compare.md) for revision comparisons.
 
-For a STEP assembly, save the following function in `summary.py`. Run
-`golf analyse summary.py:analyse` after the build. The generated STEP builder returns an assembly.
+For a STEP assembly, save the following function in `summary.py`. Register it as a named analysis
+with the imported model bound to `model`. The generated STEP builder returns an assembly.
 
 ```python
 def analyse(model):
@@ -27,8 +27,9 @@ For two **STEP assembly files**, first establish identity and placement with
 `golf compare-assemblies OLD NEW` using project-local copies of the originals; report movement
 separately. For saved golf versions, establish identity and shared coordinates from their saved
 scripts/parts instead; `compare-assemblies` does not accept version numbers. Only after a shared
-frame is established, show a diff and order changed regions by size. Read import warnings and report
-incomplete evidence. Then scale to the request:
+frame is established, publish a revision report using the built-in entry
+`golf_live_worker.revisions:compare` and show the diff on the renderer stage's slider. Order changed
+regions by size. Read import warnings and report incomplete evidence. Then scale to the request:
 
 | Request                                     | Next checks                                                                                                                                               |
 | ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -39,8 +40,9 @@ incomplete evidence. Then scale to the request:
 For a full review, use a separate reviewer when the session supports one; otherwise verify findings
 against their sources yourself and state that independent review was unavailable. For a narrower
 check, use a separate reviewer only when requested. Quote the supporting golf command result for
-every number or pass/fail claim; label estimates, assumptions and untested pairs. Do not create
-persistent tests unless the user wants the check kept.
+every number or pass/fail claim; label estimates, assumptions and untested pairs. Show each finding
+in the viewer, framed on its faces or section, not as an image. Do not create persistent tests
+unless the user wants the check kept.
 
 For a requested interactive review, use [golf-pages](../golf-pages/SKILL.md) for publishing and
 host-specific questions. A review in chat does not need a composed page; offline sweep notes are not

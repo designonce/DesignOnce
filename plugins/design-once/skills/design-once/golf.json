@@ -1,16 +1,17 @@
 {
-  "version": "0.3.2",
+  "version": "0.3.3",
   "build_id": {
-    "linux": "1ab5f0593a1270d2a4cfd46b2e5eeb60",
-    "windows": "e00767c953d49d173e909b12f27660d2"
+    "linux": "c71cf80cb704adc2628da19d32935f1a",
+    "windows": "97f4492fb77a3b459c7a512c5974f865"
   },
   "channel": "full",
   "protocol": "6",
-  "install": "uv tool install --force 'design-once==0.3.2'",
-  "commit": "64b65d866ed1580c2bb7e0b8867a9b8d8bcc6859",
+  "install": "uv tool install --force 'design-once==0.3.3'",
+  "commit": "2bcaa28b366379b2bd5f3357a33609eed64b9478",
+  "source_repository": "designonce/hotel",
   "npm": {
-    "version": "0.3.2",
-    "cinema": "@design-once/cinema-js@0.3.2",
-    "kernel": "@design-once/golf-js@0.3.2"
+    "version": "0.3.3",
+    "cinema": "@design-once/cinema-js@0.3.3",
+    "kernel": "@design-once/golf-js@0.3.3"
   }
 }

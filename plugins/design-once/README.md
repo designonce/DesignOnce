@@ -11,9 +11,9 @@ used.
 
 When a CAD task needs golf, the installer skill installs the exact `design-once` release named in
 its `golf.json` as the `golf` CLI with `uv`. Full releases install from PyPI with `uv tool install`.
-Beta and branch releases run the bundled `scripts/wheel_cache.py`, which downloads from the Design
-Once package index, can fall back to the matching GitHub release, and verifies wheel hashes before
-installing. The full plugin ships no scripts.
+Beta and branch releases run the bundled `scripts/wheel_cache.py`, which verifies wheel hashes
+before installing. Beta downloads from PyPI. Branch releases download from the Design Once package
+index and can fall back to the matching GitHub release. The full plugin ships no scripts.
 
 In Claude Code, install from the `design-once` marketplace in `designonce/DesignOnce`:
 
@@ -40,9 +40,10 @@ before it makes them, the first time it sets up golf in a project. If you agree,
   removes it.
 - runs `golf init` in the project. This creates or updates `pyproject.toml`, `.gitignore`, `src/`
   and a `.venv/` folder.
-- in Claude Code, adds a Stop hook to `.claude/settings.local.json` in the folder where Claude Code
-  started, when the live page opens. The hook lets the page send your clicks and messages to the
-  agent. `golf live hook --remove` removes it.
+- in Claude Code, adds two hooks to `.claude/settings.local.json` in the folder where Claude Code
+  started, when the live page opens. The `Stop` hook lets the page send your messages to the agent.
+  The `UserPromptSubmit` hook adds what you selected on the page to your next message.
+  `golf live hook --remove` removes both.
 
 In a hosted workspace, such as remote Claude Code, Claude chat or ChatGPT Work, the agent makes the
 same changes after a one-line notice. The agent installs or removes plugins and marketplaces only

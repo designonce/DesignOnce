@@ -8,7 +8,8 @@ description: Builds or changes an initialized golf model with Python scripts. Lo
 If golf is not installed or the project is not initialized, follow [golf](../golf/SKILL.md)'s first
 steps first.
 
-For an existing project, read `pyproject.toml` to find its build entry and output directory.
+Read `pyproject.toml` for the named models, prerequisites and output directories. For a multi-file
+assembly, read [project targets and saved models](reference/saved-models.md).
 
 ## Build and inspect
 
@@ -21,13 +22,16 @@ For an existing project, read `pyproject.toml` to find its build entry and outpu
        return {"plate": g.Part.cuboid(40, 30, thickness), "material": "aluminium"}
    ```
 
-2. Run `golf build` for the default entry. To retain a variant, use
-   `golf build --param thickness=8 --out build/thick`. Each result identifies its model directory
-   and fingerprint. Keep source history in Git.
+2. Run `golf build` for the default model or `golf build <name>` for a named model. To keep a
+   one-off variant, add `--param thickness=8 --out build/thick`. Keep source history in Git. Before
+   changing a published model the user may want to compare, run
+   `golf snapshot NAME --as <baseline>`. After editing, bind `snapshot:<baseline>` and the working
+   model to a named `golf_live_worker.revisions:compare` analysis, run `golf analyse NAME`, and show
+   its slider on the renderer stage.
 
 3. Use `golf inspect plate --summary`, `golf features plate`, or `golf validate plate`. For a
-   variant, add `--model build/thick`. Inspect IDs again after a rebuild. Render a selected face
-   with `golf render --part plate --highlight '<face ID>'` (see
+   variant, add `--model build/thick`. Inspect IDs again after a rebuild. Show a face to the user in
+   the viewer, with a `presentation` or geometry link (see
    [live commands](reference/live-commands.md)). For assemblies, use `golf contacts --within 0.5`.
    See [the modelling API](reference/api.md).
 
@@ -43,11 +47,13 @@ def analyse(model):
     return {"material": model["material"], "volume_mm3": model["plate"].volume()}
 ```
 
-- Run `golf analyse checks.py:analyse`. The reply includes the report path and the model
-  fingerprint.
+- Register repeatable analyses under `[tool.golf.analyses.<name>]`. Run `golf analyse <name>` to
+  update the report and its named inputs. For a one-off against a saved value, use
+  `golf analyse checks.py:analyse --model build/plate`.
 - For two inputs, use named arguments such as `--model before=build/base --model after=build/thick`.
 - To illustrate a change, write a separate modifier function that returns the edited model. Run
   `golf build modify.py:build --model build/base --out build/example`.
+- For “make the hole N mm bigger,” confirm whether N changes the diameter or radius if unclear.
 - Use the `model` pytest fixture for assertions. Each test gets an independent value from the saved
   build. Run pytest with the project interpreter.
 - For STEP inputs, use `golf init model.step`. The builder returns a `golf_py.Assembly` with the

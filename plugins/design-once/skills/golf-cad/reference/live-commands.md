@@ -20,46 +20,62 @@ answers in chat. See [golf-pages](../../golf-pages/SKILL.md) for page compositio
   active thread, and the events not yet delivered or answered. Models and history are kept per
   project across sessions. Resume a thread only if it belongs to this task.
 - `golf live status` also gives `last_displayed_models`: each model entry the user's stage or full
-  page shows, with its fingerprint, as `golf build` reports it. A matching fingerprint confirms the
-  user sees that build. `null` means the user has not opened a page yet; renders do not need one.
+  page loaded, with its fingerprint, as `golf build` reports it. A matching fingerprint confirms
+  loading, not current visibility or renderer health (a hidden model or lost context can retain it).
+  Check current-generation `renderer_stage.status: ready` before claiming the stage works.
+  `renderer_stage: null` is unknown, not failure; `failed` includes the reason in `error`. A changed
+  failure is delivered once by the prompt hook, separately from selection; follow its failure output
+  to repair the stage. `null` models means the user has not opened a page yet.
+- `golf live selection` prints the latest format 4 selection as `{ "golf_selection": ... }`. Run it
+  when the user refers to the live page or its geometry. It reads a connected Site through
+  `golf live site-connect`. The record includes `tree.selected` and explicit `tree.hidden` targets
+  (model name and optional node path, or report and overlay), alongside face groups. Transfer-group
+  keys and owner tokens are not serialized. Inherited hides are not listed. `revisions` is null
+  until the user commits a slider position. A commit carries `{report, from, to, fraction}`: at a
+  stop `from` equals `to` and `fraction` is zero; between stops the keys name adjacent report
+  inputs. The last commit remains while dragging. An absent catalog source at a fallback stop adds
+  `faceSharing: "unsupported"`; do not use its faces as source identities. For each face set, check
+  `artifact`, `fingerprint` and `occurrence` against the catalog, then read its `ids` for individual
+  faces. Older formats, including format 3, require a page reload. It prints null when there is no
+  selection. A stale generation prints null with `stale: true`.
+- `golf live hook --prompt` is the Claude Code `UserPromptSubmit` hook command. It reads hook JSON
+  from standard input. It adds a changed page selection to the prompt context. Do not run it in
+  normal agent work. `golf live hook --install` and `--remove` manage both this hook and Stop.
 - `golf live open` starts command routes, then the page. Its reply includes `stage_url` (default
   `url`), `full_page_url` (`--full` selects this as `url`), `browser_reachable`, `profile`,
   `hook_setup` when applicable, `command_routes`, `page_access`, `wake` and `next`. The local
   `stage_url` is `http://127.0.0.1:PORT/`, and `full_page_url` is `http://127.0.0.1:PORT/live.html`;
   neither contains a token. Old token URLs still work. The browser reloads either page when its
   HTML, JS or CSS changes (checks once a second); the server and model worker remain running, but
-  temporary viewer state resets. `tools/golf-live` serves page sources directly. Use
-  `golf live --dev-assets FOLDER` or `GOLF_LIVE_DEV_ASSETS` for another source folder, stopping a
-  running server first. Rust or compiled viewer changes need a rebuild. Follow the session file for
-  background execution and host-specific wake. If the process stops between turns, start it again.
-- If the browser cannot reach the page (including in a container or private network), continue CAD
-  work in chat with screenshots; use `golf live status` to see whether commands still reach the
-  process.
+  temporary viewer state resets. Follow the session file for background execution and host-specific
+  wake. If the process stops between turns, start it again.
+- If the browser cannot reach the page (including in a container or private network), tell the user,
+  offer another page route and use `golf live status` to see whether commands still reach the
+  process. Do not send screenshots in place of the viewer. If the stage fails, repair or restart it
+  and follow the failure output; do not give a local URL to someone who cannot reach it.
 - Until `golf live status` reports `agent.confirmed: true`, do not promise the user live replies.
   The page server confirms the wake from what it sees: the user's browser loaded the page, and a
   test event reached this session and was answered with its `reply_with` command. The first turn the
   page starts is that test event.
-- If the page does not load for the user, or no event comes after they open it, continue in chat
-  with rendered images. `golf live status` shows whether commands still reach the process.
+- If the page does not load for the user, or no event comes after they open it, continue in chat and
+  fix the page. Use `golf live status` to check whether commands still reach the process, and ask
+  for replies in chat until the wake route is confirmed. Send images only if the user asks for them.
 - If the open threads are another task's, tell the user, and start a new thread for this task.
 - One agent session has a project's page. If `golf live open` says another session has it, tell the
   user; do not take it over. `golf live message`, `close`, `reply` and `stop` work only from the
   session that has the page.
-- `golf live stop` stops the page server. Where the page server cannot see the agent's process
-  (Codex, or `CLAUDE_PID` unset), it stops after 2 hours with no command, no request and no browser
-  on the page. If the session that has the page has ended and the page server still runs, a new
-  session cannot attach: tell the user, and offer `golf live stop --force`, which stops it from any
-  session, then `golf live open`. TCP agent commands need the private `.golf/live/live-call-token`
-  file. Unix socket and file-queue commands use private folders instead. The browser has only the
-  token-free page URL. It can answer questions and submit captures. Only the agent can attach, reply
-  to events or stop the process.
+- `golf live stop` stops the page server. Where the page server cannot see the agent's process (as
+  in Codex), it stops after 2 hours with no command, no request and no browser on the page. If the
+  session that has the page has ended and the page server still runs, a new session cannot attach:
+  tell the user, and offer `golf live stop --force`, which stops it from any session, then
+  `golf live open`. Agent commands use a private token file or private folders. The browser has only
+  the token-free page URL. It can answer questions and submit captures. Only the agent can attach,
+  reply to events or stop the process.
 - If golf reports a live process from a different golf, stop that process outside golf (for example,
   stop its background job). `golf live stop --force` cannot stop it. Then start `golf live open`
   with this build.
 - The file queue needs write access to `.golf/live/live-queue/`. Read-only access cannot send
   commands or wake the agent.
-- `XDG_RUNTIME_DIR` or `HOME/.cache` supplies a private socket folder when the project's path is too
-  long for a Unix socket. Without one, commands can use TCP or the file queue instead.
 
 ## 2. Work in threads
 
@@ -78,10 +94,10 @@ answers in chat. See [golf-pages](../../golf-pages/SKILL.md) for page compositio
   `{"summary":"The plate has four 4 mm holes."}`.
 - A STEP comparison reports `worker: "held"` when the page worker runs it. It reports
   `worker: "local"` when a separate worker runs it.
-- Run `golf build` to update the saved model. Run `golf analyse <module:function>` to update one
-  report. Local Live reads published model fingerprints and report inputs from the project catalog.
-  Use `golf live message` to tell the user what changed. The saved outputs remain available after
-  the viewer closes.
+- Run `golf build` to update the saved model. Run `golf analyse <name>` to update a named report.
+  Local Live reads published model fingerprints and report inputs from the project catalog. Use
+  `golf live message` to tell the user what changed. The saved outputs remain available after the
+  viewer closes.
 - Name faces and features with links, `[bore 6](geometry:bore)`, and give each name a presentation
   in `links`:
   - `parts`, and `faces` of exactly one part, with ids from `golf inspect` on the saved model. The
@@ -116,12 +132,14 @@ discussing.
 - In Activity, the user can replay a note that has a model view. Give the note a short first line
   that names the inspection.
 - The user can change the page theme with the control beside the view cube.
-- `golf render` returns image paths. Run it whenever you need images; it needs no page and no flag.
-  Cinema JS draws every render, `--model` included, with the script's display settings and part
-  styles: on a page the user has open (out of sight; their view does not change), else in golf's
-  headless browser. `golf live open` keeps one running; without it, `golf render` starts one for the
-  render. Which one drew the images does not matter: do not check, report it, or ask the user to
-  open a page for renders. A headless page never counts as the user watching.
+- `golf render` returns image paths. Run it to look at the model yourself, or for a PDF or other
+  static file the user asked for; never to show geometry to the user in place of the viewer. It
+  needs no page and no flag. Cinema JS draws every render, `--model` included, with the script's
+  display settings and part styles: on a page the user has open (out of sight; their view does not
+  change), else in golf's headless browser. `golf live open` keeps one running; without it,
+  `golf render` starts one for the render. Which one drew the images does not matter: do not check,
+  report it, or ask the user to open a page for renders. A headless page never counts as the user
+  watching.
 - Only where no browser can run, `golf render` fails and says why and how to fix it; that error
   offers `--cpu-fallback` (golf_render on the CPU, whose images differ). Use it only after that
   error. `golf live open --no-browser` or `GOLF_RENDER_BROWSER=none` turns golf's headless browser
@@ -131,31 +149,22 @@ discussing.
 
 When the next step depends on the user, ask one question in the main chat. Show the same question on
 the live root with `golf live message`. Set `ask_in_chat` and frame the relevant geometry. Use face
-IDs from the saved model. This example reads the JSON replies from the build and feature commands.
-Replace `plate` with the name of the inspected part.
+IDs from the saved model. This note asks about a hole in the part `plate`. Copy `artifact` and
+`fingerprint` from the `golf build` result, and the hole's `id` from `golf features plate`. Write
+the note to `note.json`, then run `golf live message note.json`.
 
-```sh
-golf build > build-result.json
-golf features plate > features.json
-python - <<'PYTHON'
-import json
-from pathlib import Path
-
-build = json.loads(Path("build-result.json").read_text())
-features = json.loads(Path("features.json").read_text())
-hole = {
-    "artifact": build["artifact"],
-    "fingerprint": build["fingerprint"],
-    "show_features": [{"part": "plate", "id": features["holes"][0]["id"]}],
+```json
+{
+  "message": "Should I widen [this hole](geometry:hole)?",
+  "ask_in_chat": true,
+  "links": {
+    "hole": {
+      "artifact": "<artifact from golf build>",
+      "fingerprint": "<fingerprint from golf build>",
+      "show_features": [{ "part": "plate", "id": "<hole id from golf features plate>" }]
+    }
+  }
 }
-note = {
-    "message": "Should I widen [this hole](geometry:hole)?",
-    "ask_in_chat": True,
-    "links": {"hole": hole},
-}
-Path("note.json").write_text(json.dumps(note))
-PYTHON
-golf live message note.json
 ```
 
 The link shows the selected hole. On a hosted Site, only the main chat delivers their reply. When
@@ -165,8 +174,9 @@ they answer, post a progress note showing how their decision changes the model o
 
 - Use face IDs from the saved model that the link identifies.
 - Answer from the geometry (`golf inspect`, `golf contacts`), with every number's basis.
-- If `golf live open` says the page's files are missing, tell the user and work in the chat with
-  `golf render` images.
+- If `golf live open` says the page's files are missing, tell the user the URL, folder and missing
+  files it names. Work in chat until the page loads; run `golf live status`, repair or restart the
+  stage, and follow the failure output. Send images only if the user asks for them.
 
 `golf live close` also takes an optional `history_summary`, `presentation` or `links` alongside its
 JSON `summary`.
