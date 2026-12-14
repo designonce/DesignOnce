@@ -1,0 +1,194 @@
+# Working on a model with the user
+
+The live stage is golf live's one page: it shows the model, the user's selection and a history of
+the commands you ran, and nothing else. golf records the commands by itself. A composed page can
+subscribe to the same feed; `golf live post` sends it data and files. Ask questions in chat. See
+[golf-pages](../../golf-pages/SKILL.md) for page composition.
+
+- [Open and diagnose the page](#1-open-and-diagnose-the-page)
+- [Show the user a view](#2-show-the-user-a-view)
+- [What the page shows by itself](#what-the-page-shows-by-itself)
+- [Ask with a script](#3-ask-with-a-script)
+- [Rules](#rules)
+
+## 1. Open and diagnose the page
+
+- Work from the main session, never a subagent: the page's test event wakes only the main session.
+- `golf live status` shows `command_routes` and `route_used` for commands, `page_access` for the
+  browser, and `wake` for replies separately. `hook_error`, when present, is the last failed Stop
+  hook wait; a successful wait clears it. It also says whether the live process runs, whether it can
+  wake this session and whether that is confirmed (`agent`), whether the user has the page open, and
+  the events not yet delivered. Models and history are kept per project across sessions.
+- `golf live status` also gives `last_displayed_models`: each model entry the user's stage loaded,
+  with its fingerprint, as `golf build` reports it. A matching fingerprint confirms loading, not
+  current visibility or renderer health (a hidden model or lost context can retain it). Check
+  current-generation `renderer_stage.status: ready` before claiming the stage works.
+  `renderer_stage: null` is unknown, not failure; `failed` includes the reason in `error`. A changed
+  failure is delivered once by the prompt hook, separately from selection; follow its failure output
+  to repair the stage. `null` models means the user has not opened a page yet.
+- `golf live selection` prints the latest format 4 selection as `{ "golf_selection": ... }`. Run it
+  when the user refers to the live page or its geometry. It reads a connected Site through
+  `golf live site-connect`. The record includes `tree.selected` and explicit `tree.hidden` targets
+  (model name and optional node path, or report and overlay), alongside face groups. Transfer-group
+  keys and owner tokens are not serialized. Inherited hides are not listed. `revisions` is null
+  until the user commits a slider position. A commit carries `{report, from, to, fraction}`: at a
+  stop `from` equals `to` and `fraction` is zero; between stops the keys name adjacent report
+  inputs. The last commit remains while dragging. An absent catalog source at a fallback stop adds
+  `faceSharing: "unsupported"`; do not use its faces as source identities. For each face set, check
+  `artifact`, `fingerprint` and `occurrence` against the catalog, then read its `ids` for individual
+  faces. Older formats, including format 3, require a page reload. It prints null when there is no
+  selection. A stale generation prints null with `stale: true`.
+- `golf live hook --prompt` is the Claude Code `UserPromptSubmit` hook command. It reads hook JSON
+  from standard input. It adds a changed page selection to the prompt context. Do not run it in
+  normal agent work. `golf live hook --install` and `--remove` manage both this hook and Stop.
+- `golf live open` starts command routes, then the page. Its reply includes `url`,
+  `browser_reachable`, `profile`, `hook_setup` when applicable, `command_routes`, `page_access`,
+  `wake` and `next`. The local `url` is `http://127.0.0.1:PORT/`, the stage; it contains no token.
+  Old token URLs still work. The browser reloads the page when its HTML, JS or CSS changes (checks
+  once a second); the server and model worker remain running, but temporary viewer state resets.
+  Follow the session file for background execution and host-specific wake. If the process stops
+  between turns, start it again.
+- If the browser cannot reach the page (including in a container or private network), tell the user,
+  offer another page route and use `golf live status` to see whether commands still reach the
+  process. Do not send screenshots in place of the viewer. If the stage fails, repair or restart it
+  and follow the failure output; do not give a local URL to someone who cannot reach it.
+- Until `golf live status` reports `agent.confirmed: true`, the page cannot wake this session. The
+  user answers in chat either way. The page server confirms the wake from what it sees: the user's
+  browser loaded the page, and a test event reached this session and was answered with its
+  `reply_with` command. The first turn the page starts is that test event. `golf live reply` answers
+  only this test event; the page sends no other events.
+- If the page does not load for the user, or no event comes after they open it, continue in chat and
+  fix the page. Use `golf live status` to check whether commands still reach the process, and ask
+  for replies in chat until the wake route is confirmed. Send images only if the user asks for them.
+- One agent session has a project's page. If `golf live open` says another session has it, tell the
+  user; do not take it over. `golf live reply` and `stop` work only from the session that has the
+  page.
+- `golf live stop` stops the page server. Where the page server cannot see the agent's process (as
+  in Codex), it stops after 2 hours with no command, no request and no browser on the page. If the
+  session that has the page has ended and the page server still runs, a new session cannot attach:
+  tell the user, and offer `golf live stop --force`, which stops it from any session, then
+  `golf live open`. Agent commands use a private token file or private folders. The browser has only
+  the token-free page URL. Only the agent can attach, reply to events or stop the process.
+- If golf reports a live process from a different golf, stop that process outside golf (for example,
+  stop its background job). `golf live stop --force` cannot stop it. Then start `golf live open`
+  with this build.
+- The file queue needs write access to `.golf/live/live-queue/`. Read-only access cannot send
+  commands or wake the agent.
+
+## 2. Show the user a view
+
+Use chat for the conversation. The page never shows text you write; it shows the model and the
+commands you run.
+
+- Run `golf build` to update the saved model. Run `golf analyse <name>` to update a named report.
+  Local Live reads published model fingerprints and report inputs from the project catalog. Tell the
+  user in chat what changed. The saved outputs remain available after the viewer closes.
+- A STEP comparison reports `worker: "held"` when the page worker runs it. It reports
+  `worker: "local"` when a separate worker runs it.
+- To point the user at a view, a section, or faint or hidden parts, run `golf render` with that
+  view: it moves the user's camera to the render's view (see below).
+- The user can change the page theme with the control beside the view cube.
+- `golf render` returns image paths. Run it to look at the model yourself, or for a PDF or other
+  static file the user asked for; never to show geometry to the user in place of the viewer. It
+  needs no page and no flag. Cinema JS draws every render, `--model` included, with the script's
+  display settings and part styles: on a page the user has open (out of sight, in a second viewer),
+  else in golf's headless browser. `golf live open` keeps one running; without it, `golf render`
+  starts one for the render. Which one drew the images does not matter: do not check, report it, or
+  ask the user to open a page for renders. A headless page never counts as the user watching.
+- Only where no browser can run, `golf render` fails and says why and how to fix it; that error
+  offers `--cpu-fallback` (golf_render on the CPU, whose images differ). Use it only after that
+  error. `golf live open --no-browser` or `GOLF_RENDER_BROWSER=none` turns golf's headless browser
+  off; `GOLF_RENDER_BROWSER` can also name the browser to use.
+
+## What the page shows by itself
+
+The stage follows your commands; you do nothing to make them show:
+
+- A run card at the top left, to the right of the assembly tree, says "Connected" until you run
+  something, then shows the latest run: its command and script, such as "build drill" or "analyse
+  clearance" (a build with no script takes its target, "build frame"), with a spinner, a check or a
+  cross, then the script's module docstring. Start every script with one or two lines that say what
+  it does. A run whose docstring ends with `?` is marked "Answer in chat". Commands that run no
+  script (`golf contacts`, `render`, `inspect`, `features`, `validate`, `export`) one after another
+  count as one run, titled by the commands and then what the latest worked on, such as "contacts,
+  render stand", until a script runs.
+- After the run the card keeps its results until the next run: a "Changes" toggle for a build that
+  changed parts (the changes, and the revision slider at the top centre), a button for each geometry
+  query an analysis script made, each command of a series as a button that shows it again, or the
+  error of a failed run. Last, it lists the targets the run builds in the order they build, each
+  queued, building, reused, built, failed or skipped, folded to one line unless the user opens the
+  list.
+- The card's history button opens the history under it: each command you run, newest first. A folded
+  row shows only the run's title. A `golf build` or `golf analyse` row shows the script's docstring,
+  its target, time and outcome and the parts and queries it sent; opening it shows the error,
+  checks, output and the targets it resolved. Only the newest render row shows a small picture, and
+  the history keeps at most 20 renders. Render and query rows show their render or faces again.
+- On a phone the model fills the screen with one line for the run at the top. Tapping it opens a
+  sheet with the tabs Run, History and Tree (the assembly tree).
+- When a page was open as a build began, each part the build places in an assembly appears as it is
+  made, up to 256 per build. A local or Site page opened during that build shows the parts made so
+  far. Without a page open as the build began, pages show the saved model when the build ends. golf
+  then compares each changed part with the part before the build, in a separate process: the
+  material a part added shows solid green, the material it removed see-through red and the material
+  it kept mostly transparent, until the next run of that model or until the user turns the changes
+  off. Once the build ends, the revision slider shows the changed parts between Before and After,
+  and the parts the build did not change are hidden in the assembly tree until the changes go off. A
+  part that only moved shows a dashed outline where it was. A part whose comparison failed or took
+  more than 15 s gets an outline. Clicks on a changed part select the saved part, which keeps its
+  own colours under the change. `golf page send` makes the same comparisons for an artifact page.
+- `golf render` moves the visible camera to the render's view and plays a scan line labelled "Agent
+  Viewing Geometry".
+- `golf inspect`, `features`, `contacts`, `validate`, and the geometry queries a build or analysis
+  script makes when a page was open as it began (`part.faces().highest()`, `part.volume()`), frame
+  the part and scan the faces they name in blue, labelled "Agent Inspecting Geometry", or the whole
+  part (or model) when they name no faces.
+- `golf live open` watches the files each saved model's build read (its Python sources, declared
+  files and CAD assets). While you edit one, the models built from it pulse and the view says "Agent
+  Editing Geometry". When the edit stops, they are drawn faint and grey and marked "Out of date", in
+  the view and on their latest build in the history, until `golf build` saves them again. A model
+  whose input target is out of date, or whose last build failed or was not valid, is out of date
+  too. A volatile build is marked "May be out of date" and keeps its look. Rebuild what you changed
+  before you ask the user to look at it.
+- The page follows you until the user turns off its **Follow agent** toggle. Moving the view or
+  selecting does not turn it off, and a camera move waits while the user holds a pointer down on the
+  view. With the toggle off, a render only adds its row to the history and a query only colours its
+  faces.
+
+A page open as a build begins can be a local page or a page of the Site connected with
+`golf live site-connect`. A Site gets the rest as it happens. Only these two pages list each
+target's state while a build runs. A Claude artifact page changes only when you deliver
+`golf page send`, and then lists each run's targets as they ended, not their states while the build
+runs. `golf live post` sends data and files to custom pages under `pages/`; the stage does not show
+them.
+
+## 3. Ask with a script
+
+When the next step depends on the user's view of the geometry, ask one question at a time. Write a
+script whose module docstring is the question, ending with `?`, and that returns the model the
+question is about. Run it with `golf build` or `golf analyse`; the page marks that run "Answer in
+chat". Ask the same question in the main chat; the user answers there. Replace `plate` with the name
+of the saved model.
+
+```python
+# ask_hole.py
+"""Should I widen the 6 mm hole in the plate to 8 mm?"""
+
+def build(plate):
+    return plate
+```
+
+```sh
+golf build ask_hole.py:build --model build/plate --out build/ask-hole
+```
+
+To point at the hole, follow with a `golf render` of a section through it (see
+[the section view example](workflow.md#show-the-inside-with-a-section-view)). When the user answers,
+change the model and tell them in chat what changed.
+
+## Rules
+
+- Use face IDs from the saved model of the latest build.
+- Answer from the geometry (`golf inspect`, `golf contacts`), with every number's basis.
+- If `golf live open` says the page's files are missing, tell the user the URL, folder and missing
+  files it names. Work in chat until the page loads; run `golf live status`, repair or restart the
+  stage, and follow the failure output. Send images only if the user asks for them.

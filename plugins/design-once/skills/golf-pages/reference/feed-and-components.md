@@ -1,0 +1,249 @@
+# Feed and page components
+
+- [Viewer and revisions](#viewer-and-revisions)
+- [System recordings](#system-recordings)
+- [Selection sharing](#selection-sharing)
+
+Edit the page under `pages/` in the project that `golf init` created. Keep its HTML, CSS and scripts
+together. Import from the same relative paths as the generated stage; `golf page prepare` supplies
+those modules. On a custom page under `pages/`, display the saved project models and reports with
+this code:
+
+```js
+import { openFeed } from './golf-feed.js';
+import { openProjectViewer } from './components/viewer.js';
+const feed = await openFeed();
+const stop = openProjectViewer(document.querySelector('#stage'), feed);
+window.addEventListener('pagehide', () => {
+  stop();
+  feed.close();
+}, { once: true });
+```
+
+Give the stage an explicit height. The project viewer follows the catalog and loads each named model
+in its authored placement. It lists analysis reports with their summaries and changed inputs. A
+complete, current revision report automatically adds Cinema's slider instead of a list entry. Pass
+`{ revisions: false }` as the third argument to suppress the slider. Multiple reports get a picker
+(newest publication first). The slider names each revision above its node on the track; a click on a
+node or a label moves to that revision. Its Added, Removed and Shared badges turn the surfaces of
+each kind of region on and off for that viewer; read the settings from `viewer.revisionRegionState`
+and change one with `viewer.setRevisionRegion(region, on)`. The slider draws through
+`viewer.setDisplayLayer(name, entries)`, whose layers appear in captures by default; pass
+`{ capture: false }` as the third argument for a layer excluded from captures. Clear a layer with
+`viewer.setDisplayLayer(name, null)`. Between stops, unrelated models are masked by that temporary
+layer, not hidden in the user's model state; inactive report helpers use a separate temporary layer.
+At a stop, a model retains its own visibility. A model loaded again after a build keeps the model
+and node hides of the one it replaces, by path. The badge state is not part of the selection record.
+The two-argument helper also starts selection sharing and stage acknowledgement; supplied callbacks
+customize these.
+
+The generated stage also follows the agent: parts as a build makes them (pulsing and drawn over
+everything until the build ends), the material each changed part added and removed (added green,
+removed red, unchanged faint; a part whose change golf could not compute gets an outline), and
+camera moves and labelled scans for renders and queries, which stop while the user has turned its
+**Follow agent** toggle off. A run card at the top left, right of the assembly tree, names the
+latest run with its state and shows its docstring, once it ends its results (a Changes toggle that
+shows the changes with the revision slider at the top centre, query buttons, or its error), and last
+its targets in build order, folded to one line. Its history, which the run card's history button
+opens under it, lists each command the agent ran, newest first; each finished row but the newest is
+one line, the run's title such as `build drill`, until the user opens it. On a phone the model fills
+the screen, the run card shows as one line at the top, and a sheet from the bottom holds the run
+card, the history and the assembly tree under tabs. To get the same on a custom page, import
+`createFollow` from `./follow.js`, pass `follow: createFollow({ feed, element: stage })` to
+`openProjectViewer`, and call its `dispose()` on teardown. For the history, import `createHistory`
+and `createRunCards` from `./history.js`, call `createHistory({ feed, element, follow })` with an
+element inside the stage, where it floats under the run card, then
+`createRunCards({ feed, element: stage, history, follow })`, and for the phone layout
+`createPhoneSheet({ element: stage, cards, history })` with those cards; pass
+`presented: () => history.presented()` to `openProjectViewer` so render pictures draw once their
+model shows, and call `dispose()` on each on teardown. `runEntries(rows)` groups the history's rows
+into runs (a script, or a series of other commands) as the run card shows them. To mark the saved
+models the agent is editing (they pulse, and the view says "Agent Editing Geometry") and those out
+of date (drawn faint and grey under everything else with `depthMode: 'underlay'`), part by part
+where golf knows which parts are affected, import `createModelStates` from `./model-state.js`, call
+`createModelStates({ feed, onChange })`, call its `attach(viewer)` once the viewer exists, call its
+`presented(catalog, visible, findModel)` from `openProjectViewer`'s `presented`, and call its
+`dispose()` on teardown. Its `treeMarks({ target })` gives the marks of saved model `target`'s row
+("Out of date", or "2 parts out of date" where only some parts are), and
+`treeMarks({ target, path })` those of the row of its part at node `path` (pass them to
+`viewer.tree.setMarks`, keyed by `treeKey({ model: model.name, path })`); `historyMarks` gives those
+of a history row (pass it in `createHistory`'s `marks`). `onChange` is called when they change, so
+set the tree's marks and call `history.redraw()` then. It reads the `model_state` records golf live
+sends: `model`, `state` (`editing`, `out_of_date`, `maybe_out_of_date` or `current`, the most urgent
+of the model's parts), `fingerprint`, `reason`, `files` and `parts`; `feed.state.model_states` holds
+the latest of each model that is not current. `parts`, when present, lists the parts that are not
+current as groups `{ state, reason, nodes }`, `nodes` runs `[first, count]` of the saved model's
+drawn nodes (`/0`, `/1` and on); parts it does not list are current. Without `parts`, the state is
+the whole model's. A part placed from an input target's saved model takes that input's state for the
+part; the parts the model's own script makes take the state of its own files. `files` names only
+files inside the project; `reason` counts those outside it.
+
+`feed.state.activities` is the history as a list of the commands the agent ran, oldest first. Each
+has `id`, `tool`, `started`, `finished`, `phase`, `about` (the script's docstring, cut to two lines
+and 200 characters), `asks`, `arguments`, `result`, `error`, `presentation` and `targets`. `asks` is
+true when the script's whole docstring ends with `?`: mark a question with `asks`, not `about`. A
+build's or analysis's `arguments` hold its `entry` as typed and its `script`, the file it runs,
+relative to the project. Its `targets` list the targets it resolves in the order they build, the
+target asked for last; they change while it runs, through `activity_targets` records, only on a page
+served by `golf live open` or a connected Site; an artifact page gets each run's targets as they
+ended.
+
+A signed-out artifact viewer sees saved state but no model, live DB changes or playable recording.
+Do not show this snapshot as current: show its `snapshotMadeAt` date when available and ask the user
+to sign in. Show loading and errors until the model succeeds. If the stage fails, run
+`golf live status`, repair or restart the stage, and follow the failure output. Avoid concurrent
+presentations when updates arrive during model loading; dispose on a generation change. For
+selection, dispose its handle **before** the viewer.
+
+| Feed API                     | Meaning                                                                                                                                   |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `feed.state`                 | `catalog` (hosted model and report manifest), `posts` (`Map`), `generation`, `progress_id`, `activities`                                  |
+| `feed.status`                | `kind`: `connecting`, `live`, `catching-up`, `not-live`, `signed-out`; `missing` flags a gap; `snapshotMadeAt` is milliseconds when known |
+| `feed.projectGeometry(path)` | Loads public geometry from the hosted project catalog                                                                                     |
+| `feed.subscribe(fn)`         | Calls `fn(feed, change)` on updates; returns an unsubscribe function                                                                      |
+| `feed.close()`               | Stops polling/subscriptions; call on teardown                                                                                             |
+
+- Read a named post with `feed.state.posts.get(name)?.value`. Use
+  `printf '%s\n' '{"finding":"Check this bore"}' | golf live post findings` or run
+  `golf live post findings --clear` to remove it. Render **all post text as text**, never HTML
+  (`textContent`, not `innerHTML`): posted data is untrusted, and shared readers see it.
+- File posts: `golf live post simulation --file build/sim/run.json` copies the file and posts
+  `{file: {sha256, bytes, format?}}`. `await feed.file('simulation')` returns bytes after size and
+  SHA-256 checks, or rejects missing/bad data. A Site snapshot includes file blobs; an artifact
+  uploads files before ordered documents, splitting raw files over 12 MiB into pieces. Deliver each
+  artifact `page` send per [the artifact session](../sessions/claude-artifact.md).
+- Local progress IDs detect gaps and reload; Sites use cursors and restart at a snapshot after a
+  gap; artifacts apply ordered documents and checkpoints. Show “Missing update” on `status.missing`,
+  not “Current”. Site push needs a running process; posts made offline arrive on its next start.
+  Signed-out visitors see saved state (dated if available), not a model or live updates. A new
+  `generation` invalidates selections from the previous session.
+
+## Viewer and revisions
+
+| Module from `.golf/pages/components/` | Use                                                                                                                                                                                                                                                                                                                                          |
+| ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `viewer.js`                           | `openProjectViewer(stage, feed, options)` displays project models with a built-in assembly tree and revision slider and returns a cleanup function. Its two-argument form shares selection and renderer health automatically. For an offline bundle, use `loadViewer({stage, message})`. Pass `{revisions: false}` to opt out of the slider. |
+| `revisions.js`                        | `createRevisions({viewer, stage, catalog, findOverlay, findSource})` binds a report to Cinema's slider. `openProjectViewer` uses it automatically. Its `update(catalog)` preserves an unchanged slider; `setSuspended('playback', true)` suspends it during playback and `setSuspended('playback', false)` resumes it.                       |
+| `system-playback.js`                  | `createSystemPlayback({feed, viewer, container, controls?, panels?, onShow?, onHide?, partModels?})` uses the **same** viewer; see below.                                                                                                                                                                                                    |
+| `selection.js`                        | `shareSelection({feed, viewer, presenter, status})` adds a status line and Ctrl+C hint to the share `loadViewer` starts; keep it beside `viewer.js`; see below.                                                                                                                                                                              |
+
+For sections, measurements, overlays and offline bundle loading, read
+[Cinema JS API](cinema-api.md). `components/example.js` is an optional **offline** bundle example,
+not the hosted page workflow.
+
+## System recordings
+
+In a modelling script, construct a `golf_py.system.Model`, call `model.run()` and then
+`run.export(path=..., parts=..., bodies=...)` (see
+[System models](../../golf-cad/reference/api.md#system-models)), then post the file as above.
+`golf-system-recording` versions 1 and 2 are checked; `feed.file` checks bytes before playback. In a
+custom page:
+
+```js
+import { createSystemPlayback } from './components/system-playback.js';
+const system = createSystemPlayback({ feed, viewer: page.viewer,
+  container: document.querySelector('#simulation'),
+  onShow: () => { /* suspend the revision view */ }, onHide: () => { /* resume it */ } });
+const stopSystem = feed.subscribe(() => system.render());
+await system.select();
+system.playback?.play();
+// On teardown: stopSystem(); await system.dispose();
+```
+
+`hide()` pauses and restores the CAD view; `dispose()` cleans up. `playback` supports `play`,
+`pause`, `seek(seconds)`, `value`, `poses` and `onChange`. Optional `panels` names: `inspector`,
+`diagram`, `scopes`, `events`, `measures`. Include inline `transfer` parts in the recording. Feed
+playback does not fetch `transfer_url` parts. Signed-out artifact visitors cannot play feed-backed
+recordings.
+
+## Selection sharing
+
+The user selects faces and assembly tree targets independently. The built-in tree lists models,
+their nodes and part occurrences, and report overlays. Clicking a row highlights it without changing
+a face group; its eye toggles an explicit hide. Children of hidden parents are dimmed, but only
+explicit hides appear in `tree.hidden`. Pointing at a face shows it in a light version of the
+current group colour. Click selects a face. Shift-click adds or removes faces in the current group.
+A left drag selects fully enclosed visible faces by default. Ctrl takes faces the box touches; Alt
+includes hidden faces. Both modes work together. Sections, hidden models and faces styled invisible
+stay excluded. Shift held during a drag adds to the current group. Each key reverses its option
+until released, and the controls hint lists these keys while the box is drawn. Set
+`viewer.inclusiveSelect` or `viewer.xraySelect` from code. Right drag orbits. Middle drag pans.
+Selected face edges use the group colour and a wider line. A key change updates a stationary box.
+The box uses the resolved binding holds, so a remapped hold can replace Alt or Ctrl. The hint shows
+active bindings and updates when the page changes `viewer.bindings`; `viewer.addHint` lines stay
+until removed. See [controls and bindings](cinema-api.md#controls-and-bindings) before changing page
+input. On touch, one finger orbits, two fingers pan, pinch zooms and twist rolls. Orbit and roll
+ease with motion smoothing; pan follows the pointer.
+
+The groups are orange, green and blue. Orange is the default. `viewer.selectionGroups` returns all
+three groups, including empty groups. `viewer.selectionGroup` names the active group.
+`viewer.select(face)` replaces every group. Use `{ group: 'green', add: true }` to retain other
+groups without changing the active group. The selection component reads `selectionGroups` for
+sharing; wire records still use `groups` and `colour`. After the first selection or reference, the
+dots at the bottom select a group. A ring marks the current group. New selections and references use
+that group. The component reads the public `viewer.references` handle snapshot and subscribes to
+`referencechange` and `modelvisibilitychange`. The latter carries `{ model, paths, revision }` for
+stored `hidden` or `shown` changes and attached references whose effective visibility changes
+through styles. The viewer's private store supplies badge counts and removal by kind;
+`viewer.references` has no collection methods. A committed model removal drops its handles in every
+viewer before the model change event. A rebuild drops unattached references and any attached
+reference without proof that the same face survives. Lines with removed points also go away. A
+removed handle keeps its options but rejects changes.
+
+The reference tool is beside theme, hidden edges and measurement on the view-cube wheel. Click
+places a point that can start a chain. Shift-click connects the new point to the last point. A plain
+click starts a new chain without a line. Ctrl snaps to an edge or vertex. On macOS, Cmd also snaps.
+Alt-click places a surface-normal axis. Alt-Shift-click places a plane normal to the surface. The
+resolved modes control both placement and preview: plane takes priority over axis and chain, and
+axis takes priority over chain. A remapped axis action can place an axis without Alt. The cursor
+previews the point or datum. Escape ends a chain. Axis and plane gizmos change their direction or
+position. Badges under the cube count each group and reference kind. Their X removes that kind and
+group. The faint bottom-left hint lists the current controls. A badge uses a colored edge instead of
+a color name. The badges hide while the inspection panel is open. The measure and reference tools
+turn each other off. Measurement keeps the selection for sharing but hides its model colors and
+hover. Clicks and box drags do not select while measuring. The hint lists the measure actions.
+
+The project stage writes
+`{ "golf_selection": { "format": 4, "generation": "…", "version": null, "at": 1760000000000, "groups": [ … ], "tree": { "selected": null, "hidden": [] }, "revisions": null, "omitted": 0, "unsupported": 0 } }`.
+Each group has `colour`, `faces` and `references`. Each `faces` entry has `part` and
+`ids: [{ id, instance? }]`. Project entries also have `artifact`, `fingerprint` and `occurrence`
+once per model, occurrence and part. References have model-space coordinates, a kind and a name.
+Sharing copies each checked handle's options to plain data, not the token or wrapper. It checks the
+current owner and attachment before adding an artifact identity. A hidden, missing or mismatched
+attachment counts as unsupported. The component listens for `modelvisibilitychange` to refresh
+without a new selection or reference write. The `on` field identifies a verified face and its
+instance. When there is a selection or reference, the highlighted Copy selection hint shows Ctrl+C
+(Cmd+C on macOS). In an artifact open beside a conversation, the shortcut adds the selection to the
+chat box as one attachment: its readable lines, and the JSON record when it fits in 4 KiB. Elsewhere
+it copies the readable lines followed by the complete JSON record. The page claims copy through
+`viewer.onAction('copySelection', handler)`, returning `true` only when it has a record. Canvas keys
+go through the input router; outside a focused canvas one page listener chooses the active share.
+Editable controls and selected text keep the browser's copy action. Disposal removes the claim and,
+after the last share, the page listener. Older formats, including format 3, are refused with a
+reload message. Tree-only and revision-only changes also write records. On slider release, node or
+label click or keyboard commit, `revisions` becomes
+`{ "report": "bracket-history", "from": "accepted", "to": "working", "fraction": 0.4 }`. At an exact
+stop, `from` and `to` are the same input key and `fraction` is zero. A face or tree edit while
+dragging retains the last committed revision, not the live position. A fallback stop with no source
+model adds `faceSharing: "unsupported"` and increments `unsupported`; changing or removing its
+report clears the committed state. The selected target, revision, hidden targets, faces and
+references share a 4096-entry/1 MiB limit (256 face/reference/tree entries or 3072 bytes in an
+artifact). Tree targets identify the artifact or report/overlay, fingerprint, runtime model name and
+optional node path (`occurrence`). They never contain transfer-group keys or owner tokens. Check the
+catalog and request a fresh selection after geometry changes.
+
+`components/selection.js` must be beside `components/viewer.js`. A viewer made with `createViewer`
+shares nothing until the page calls `shareSelection`. A second `shareSelection` call adds a status
+line. A pick names the logical artifact, fingerprint, occurrence path and part. Two copies can have
+the same name and ID. Use the occurrence path to distinguish them.
+
+| Host                      | Delivery                                                                                                                        |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| Claude artifact           | The artifact store at `golf_context/selection` and presence hold `{ golf_selection: ... }`.                                     |
+| Claude Code live page     | The page posts the record. The installed `UserPromptSubmit` hook adds a changed record to the next prompt.                      |
+| Codex or a fallback agent | Run `golf live selection` when the user refers to the page or its geometry.                                                     |
+| Site                      | The page posts to its Worker. `golf live selection` reads it through `golf live site-connect`. Static snapshots have copy only. |
+
+For a geometry request, match each face set's artifact and fingerprint against `golf context`, then
+use its `ids` for individual faces. Check the page generation, `omitted` and `unsupported` before
+editing. If a selected model changed, ask for a fresh selection.
