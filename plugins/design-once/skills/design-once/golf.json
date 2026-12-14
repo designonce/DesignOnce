@@ -1,13 +1,13 @@
 {
-  "version": "0.1.0.dev20261214040041",
+  "version": "0.1.0.dev20261214053034",
   "build_id": {
-    "linux": "41e47b61f875764d2aba58e6a5d10564",
-    "windows": "8f9c959003753976dff34134b64a62b3"
+    "linux": "aeec4ef02dde9d00a6cdbb4ff108d095",
+    "windows": "ef5b6cc5d2bbf655a241c833e66733f7"
   },
   "channel": "branch-passive-live",
   "protocol": "7",
-  "install": "python scripts/wheel_cache.py 0.1.0.dev20261214040041 --install --index https://designonce.github.io/golf-live/branch-passive-live/simple/",
+  "install": "python scripts/wheel_cache.py 0.1.0.dev20261214053034 --install --index https://designonce.github.io/golf-live/branch-passive-live/simple/",
   "fallback_release": "https://api.github.com/repos/designonce/golf-live/releases/tags/branch-passive-live",
-  "commit": "758f0383e3d10537b4afbc57773583b89abf9942",
+  "commit": "3a965624d79a67e392e48ba4c8b86e2518c7e9c0",
   "source_repository": "designonce/hotel"
 }

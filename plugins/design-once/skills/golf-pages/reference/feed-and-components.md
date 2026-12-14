@@ -38,18 +38,19 @@ The two-argument helper also starts selection sharing and stage acknowledgement;
 customize these.
 
 The generated stage also follows the agent: parts as a build makes them (pulsing and drawn over
-everything until the build ends), the material each changed part added and removed (added green,
-removed red, unchanged faint; a part whose change golf could not compute gets an outline), and
-camera moves and labelled scans for renders and queries, which stop while the user has turned its
-**Follow agent** toggle off. A run card at the top left, right of the assembly tree, names the
-latest run with its state and shows its docstring, once it ends its results (a Changes toggle that
-shows the changes with the revision slider at the top centre, query buttons, or its error), and last
-its targets in build order, folded to one line. Its history, which the run card's history button
-opens under it, lists each command the agent ran, newest first; each finished row but the newest is
-one line, the run's title such as `build drill`, until the user opens it. On a phone the model fills
-the screen, the run card shows as one line at the top, and a sheet from the bottom holds the run
-card, the history and the assembly tree under tabs. To get the same on a custom page, import
-`createFollow` from `./follow.js`, pass `follow: createFollow({ feed, element: stage })` to
+everything while they are being built: a part an unchanged input gave does not pulse, and a part
+stops once golf finds what it changed or the build ends), the material each changed part added and
+removed (added green, removed red, unchanged faint; a part whose change golf could not compute gets
+an outline), and camera moves and labelled scans for renders and queries, which stop while the user
+has turned its **Follow agent** toggle off. A run card at the top left, right of the assembly tree,
+names the latest run with its state and shows its docstring, once it ends its results (a Changes
+toggle that shows the changes with the revision slider at the top centre, query buttons, or its
+error), and last its targets in build order, folded to one line. Its history, which the run card's
+history button opens under it, lists each command the agent ran, newest first; each finished row but
+the newest is one line, the run's title such as `build drill`, until the user opens it. On a phone
+the model fills the screen, the run card shows as one line at the top, and a sheet from the bottom
+holds the run card, the history and the assembly tree under tabs. To get the same on a custom page,
+import `createFollow` from `./follow.js`, pass `follow: createFollow({ feed, element: stage })` to
 `openProjectViewer`, and call its `dispose()` on teardown. For the history, import `createHistory`
 and `createRunCards` from `./history.js`, call `createHistory({ feed, element, follow })` with an
 element inside the stage, where it floats under the run card, then
