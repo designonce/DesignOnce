@@ -42,6 +42,7 @@
             "x": 200,
             "y": 150,
             "button": 2,
+            "buttons": 2,
             "shiftKey": false,
             "ctrlKey": false,
             "altKey": false,
@@ -57,6 +58,7 @@
             "x": 240,
             "y": 160,
             "button": 2,
+            "buttons": 2,
             "shiftKey": false,
             "ctrlKey": false,
             "altKey": false,
@@ -72,6 +74,7 @@
             "x": 240,
             "y": 160,
             "button": 2,
+            "buttons": 0,
             "shiftKey": false,
             "ctrlKey": false,
             "altKey": false,
@@ -87,6 +90,7 @@
             "x": 200,
             "y": 150,
             "button": 2,
+            "buttons": 2,
             "shiftKey": false,
             "ctrlKey": false,
             "altKey": false,
@@ -102,6 +106,7 @@
             "x": 230,
             "y": 150,
             "button": 2,
+            "buttons": 2,
             "shiftKey": false,
             "ctrlKey": false,
             "altKey": false,
@@ -117,6 +122,7 @@
             "x": 230,
             "y": 150,
             "button": 2,
+            "buttons": 0,
             "shiftKey": false,
             "ctrlKey": false,
             "altKey": false,
@@ -430,7 +436,11 @@
             "type": "wheel",
             "x": 200,
             "y": 150,
-            "deltaY": -16000
+            "deltaY": -16000,
+            "shiftKey": false,
+            "ctrlKey": false,
+            "altKey": false,
+            "metaKey": false
           },
           "now": 1000
         },
@@ -442,6 +452,7 @@
             "x": 200,
             "y": 150,
             "button": 2,
+            "buttons": 2,
             "shiftKey": false,
             "ctrlKey": false,
             "altKey": false,
@@ -457,6 +468,7 @@
             "x": 230,
             "y": 150,
             "button": 2,
+            "buttons": 2,
             "shiftKey": false,
             "ctrlKey": false,
             "altKey": false,
@@ -472,6 +484,7 @@
             "x": 230,
             "y": 150,
             "button": 2,
+            "buttons": 0,
             "shiftKey": false,
             "ctrlKey": false,
             "altKey": false,
@@ -705,7 +718,11 @@
             "type": "wheel",
             "x": 200,
             "y": 150,
-            "deltaY": -16000
+            "deltaY": -16000,
+            "shiftKey": false,
+            "ctrlKey": false,
+            "altKey": false,
+            "metaKey": false
           },
           "now": 1000
         },
@@ -717,6 +734,7 @@
             "x": 200,
             "y": 150,
             "button": 2,
+            "buttons": 2,
             "shiftKey": false,
             "ctrlKey": false,
             "altKey": false,
@@ -732,6 +750,7 @@
             "x": 230,
             "y": 150,
             "button": 2,
+            "buttons": 2,
             "shiftKey": false,
             "ctrlKey": false,
             "altKey": false,
@@ -747,6 +766,7 @@
             "x": 230,
             "y": 150,
             "button": 2,
+            "buttons": 0,
             "shiftKey": false,
             "ctrlKey": false,
             "altKey": false,
@@ -762,6 +782,7 @@
             "x": 200,
             "y": 150,
             "button": 2,
+            "buttons": 2,
             "shiftKey": false,
             "ctrlKey": false,
             "altKey": false,
@@ -777,6 +798,7 @@
             "x": 250,
             "y": 170,
             "button": 2,
+            "buttons": 2,
             "shiftKey": false,
             "ctrlKey": false,
             "altKey": false,
@@ -792,6 +814,7 @@
             "x": 250,
             "y": 170,
             "button": 2,
+            "buttons": 0,
             "shiftKey": false,
             "ctrlKey": false,
             "altKey": false,
@@ -1144,6 +1167,7 @@
             "x": 200,
             "y": 150,
             "button": 2,
+            "buttons": 2,
             "shiftKey": true,
             "ctrlKey": false,
             "altKey": false,
@@ -1159,6 +1183,7 @@
             "x": 230,
             "y": 160,
             "button": 2,
+            "buttons": 2,
             "shiftKey": true,
             "ctrlKey": false,
             "altKey": false,
@@ -1174,6 +1199,7 @@
             "x": 230,
             "y": 160,
             "button": 2,
+            "buttons": 0,
             "shiftKey": true,
             "ctrlKey": false,
             "altKey": false,
@@ -1366,6 +1392,7 @@
             "x": 200,
             "y": 150,
             "button": 1,
+            "buttons": 4,
             "shiftKey": false,
             "ctrlKey": false,
             "altKey": false,
@@ -1381,6 +1408,7 @@
             "x": -400,
             "y": 150,
             "button": 1,
+            "buttons": 4,
             "shiftKey": false,
             "ctrlKey": false,
             "altKey": false,
@@ -1396,6 +1424,7 @@
             "x": -400,
             "y": 150,
             "button": 1,
+            "buttons": 0,
             "shiftKey": false,
             "ctrlKey": false,
             "altKey": false,
@@ -1602,7 +1631,11 @@
             "type": "wheel",
             "x": 300,
             "y": 80,
-            "deltaY": -100
+            "deltaY": -100,
+            "shiftKey": false,
+            "ctrlKey": false,
+            "altKey": false,
+            "metaKey": false
           },
           "now": 1000
         },
@@ -1611,7 +1644,11 @@
             "type": "wheel",
             "x": 300,
             "y": 80,
-            "deltaY": 8000
+            "deltaY": 8000,
+            "shiftKey": false,
+            "ctrlKey": false,
+            "altKey": false,
+            "metaKey": false
           },
           "now": 1100
         }
@@ -1802,7 +1839,11 @@
             "type": "wheel",
             "x": 300,
             "y": 80,
-            "deltaY": -100
+            "deltaY": -100,
+            "shiftKey": false,
+            "ctrlKey": false,
+            "altKey": false,
+            "metaKey": false
           },
           "now": 1000
         },
@@ -1811,7 +1852,11 @@
             "type": "wheel",
             "x": 10,
             "y": 20,
-            "deltaY": 300
+            "deltaY": 300,
+            "shiftKey": false,
+            "ctrlKey": false,
+            "altKey": false,
+            "metaKey": false
           },
           "now": 1100
         }
@@ -1961,7 +2006,11 @@
             "type": "wheel",
             "x": 200,
             "y": 150,
-            "deltaY": -2000
+            "deltaY": -2000,
+            "shiftKey": false,
+            "ctrlKey": false,
+            "altKey": false,
+            "metaKey": false
           },
           "now": 1000
         },
@@ -1970,7 +2019,11 @@
             "type": "wheel",
             "x": 200,
             "y": 150,
-            "deltaY": -2000
+            "deltaY": -2000,
+            "shiftKey": false,
+            "ctrlKey": false,
+            "altKey": false,
+            "metaKey": false
           },
           "now": 1100
         }
@@ -2096,7 +2149,11 @@
             "type": "wheel",
             "x": 200,
             "y": 150,
-            "deltaY": -1800
+            "deltaY": -1800,
+            "shiftKey": false,
+            "ctrlKey": false,
+            "altKey": false,
+            "metaKey": false
           },
           "now": 1000
         }
@@ -2183,7 +2240,11 @@
             "type": "wheel",
             "x": 200,
             "y": 150,
-            "deltaY": -2000
+            "deltaY": -2000,
+            "shiftKey": false,
+            "ctrlKey": false,
+            "altKey": false,
+            "metaKey": false
           },
           "now": 1000
         },
@@ -2192,7 +2253,11 @@
             "type": "wheel",
             "x": 200,
             "y": 150,
-            "deltaY": -1000
+            "deltaY": -1000,
+            "shiftKey": false,
+            "ctrlKey": false,
+            "altKey": false,
+            "metaKey": false
           },
           "now": 1100
         },
@@ -2201,7 +2266,11 @@
             "type": "wheel",
             "x": 200,
             "y": 150,
-            "deltaY": 2000
+            "deltaY": 2000,
+            "shiftKey": false,
+            "ctrlKey": false,
+            "altKey": false,
+            "metaKey": false
           },
           "now": 1200
         }
@@ -2386,8 +2455,12 @@
           "event": {
             "type": "keydown",
             "key": "ArrowLeft",
+            "code": "ArrowLeft",
+            "repeat": false,
             "shiftKey": false,
-            "repeat": false
+            "ctrlKey": false,
+            "altKey": false,
+            "metaKey": false
           },
           "now": 1000
         },
@@ -2395,8 +2468,12 @@
           "event": {
             "type": "keydown",
             "key": "ArrowUp",
+            "code": "ArrowUp",
+            "repeat": false,
             "shiftKey": true,
-            "repeat": false
+            "ctrlKey": false,
+            "altKey": false,
+            "metaKey": false
           },
           "now": 1010
         },
@@ -2404,8 +2481,12 @@
           "event": {
             "type": "keydown",
             "key": "+",
+            "code": "Equal",
+            "repeat": false,
             "shiftKey": false,
-            "repeat": false
+            "ctrlKey": false,
+            "altKey": false,
+            "metaKey": false
           },
           "now": 1020
         },
@@ -2413,8 +2494,12 @@
           "event": {
             "type": "keydown",
             "key": "3",
+            "code": "Digit3",
+            "repeat": false,
             "shiftKey": false,
-            "repeat": false
+            "ctrlKey": false,
+            "altKey": false,
+            "metaKey": false
           },
           "now": 1100
         },
@@ -2716,7 +2801,11 @@
             "type": "wheel",
             "x": 300,
             "y": 80,
-            "deltaY": -100
+            "deltaY": -100,
+            "shiftKey": false,
+            "ctrlKey": false,
+            "altKey": false,
+            "metaKey": false
           },
           "now": 1000
         },
@@ -2913,6 +3002,7 @@
             "x": 180,
             "y": 150,
             "button": 0,
+            "buttons": 1,
             "shiftKey": false,
             "ctrlKey": false,
             "altKey": false,
@@ -2928,6 +3018,7 @@
             "x": 220,
             "y": 150,
             "button": 0,
+            "buttons": 1,
             "shiftKey": false,
             "ctrlKey": false,
             "altKey": false,
@@ -2943,6 +3034,7 @@
             "x": 200,
             "y": 150,
             "button": 0,
+            "buttons": 1,
             "shiftKey": false,
             "ctrlKey": false,
             "altKey": false,
@@ -2958,6 +3050,7 @@
             "x": 240,
             "y": 150,
             "button": 0,
+            "buttons": 1,
             "shiftKey": false,
             "ctrlKey": false,
             "altKey": false,
@@ -3164,6 +3257,7 @@
             "x": 180,
             "y": 140,
             "button": 0,
+            "buttons": 1,
             "shiftKey": false,
             "ctrlKey": false,
             "altKey": false,
@@ -3179,6 +3273,7 @@
             "x": 260,
             "y": 120,
             "button": 0,
+            "buttons": 1,
             "shiftKey": false,
             "ctrlKey": false,
             "altKey": false,
@@ -3194,6 +3289,7 @@
             "x": 200,
             "y": 150,
             "button": 0,
+            "buttons": 1,
             "shiftKey": false,
             "ctrlKey": false,
             "altKey": false,
@@ -3209,6 +3305,7 @@
             "x": 280,
             "y": 140,
             "button": 0,
+            "buttons": 1,
             "shiftKey": false,
             "ctrlKey": false,
             "altKey": false,
@@ -3224,6 +3321,7 @@
             "x": 280,
             "y": 140,
             "button": 0,
+            "buttons": 0,
             "shiftKey": false,
             "ctrlKey": false,
             "altKey": false,

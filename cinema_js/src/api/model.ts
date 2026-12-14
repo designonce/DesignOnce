@@ -6,7 +6,7 @@
 
 import { type ColorInput, parseColor } from '../core/color.ts';
 import { invalid, ViewerError } from '../core/errors.ts';
-import { checkStyle, type StyleOptions, type StyleTable } from '../core/style.ts';
+import { checkStyle, type StyleOptions, type StyleRead, type StyleTable } from '../core/style.ts';
 import { Vec3 } from '../core/vec3.ts';
 import type { Box } from '../core/views.ts';
 import type { GolfLocation, GolfPart } from '../kernel/golf-types.ts';
@@ -105,11 +105,61 @@ const PROPERTIES = [
   'computedMaterialColors',
 ] as const;
 
+/** A style option as a property takes it: a real value, never `undefined`. */
+type StyleWrite = Required<StyleOptions>;
+
+/**
+ * The style options as properties, which `styleProperties` defines at run time. A read gives
+ * `undefined` where the targets disagree, such as faces of a selection with different colours; a
+ * write takes a real value. Colours can be set in any form `ColorInput` allows. `position` and
+ * `rotation` are left out on purpose: they read as a live `Vec3`, not as their `StyleOptions`
+ * value.
+ */
+export interface Styled {
+  get color(): StyleRead['color'];
+  set color(value: ColorInput);
+  get opacity(): StyleRead['opacity'];
+  set opacity(value: StyleWrite['opacity']);
+  get visible(): StyleRead['visible'];
+  set visible(value: StyleWrite['visible']);
+  get pickable(): StyleRead['pickable'];
+  set pickable(value: StyleWrite['pickable']);
+  get surface(): StyleRead['surface'];
+  set surface(value: StyleWrite['surface']);
+  get strokeWidth(): StyleRead['strokeWidth'];
+  set strokeWidth(value: StyleWrite['strokeWidth']);
+  get borderCurves(): StyleRead['borderCurves'];
+  set borderCurves(value: StyleWrite['borderCurves']);
+  get curveShape(): StyleRead['curveShape'];
+  set curveShape(value: StyleWrite['curveShape']);
+  get tubeRadius(): StyleRead['tubeRadius'];
+  set tubeRadius(value: StyleWrite['tubeRadius']);
+  get strokeStyle(): StyleRead['strokeStyle'];
+  set strokeStyle(value: StyleWrite['strokeStyle']);
+  /** Reads as `#rrggbb` or `none`; set a colour or `none`. */
+  get outline(): StyleRead['outline'];
+  set outline(value: ColorInput);
+  get outlineDepth(): StyleRead['outlineDepth'];
+  set outlineDepth(value: StyleWrite['outlineDepth']);
+  get showThrough(): StyleRead['showThrough'];
+  set showThrough(value: StyleWrite['showThrough']);
+  get thickness(): StyleRead['thickness'];
+  set thickness(value: StyleWrite['thickness']);
+  get blendMode(): StyleRead['blendMode'];
+  set blendMode(value: StyleWrite['blendMode']);
+  get depthMode(): StyleRead['depthMode'];
+  set depthMode(value: StyleWrite['depthMode']);
+  get side(): StyleRead['side'];
+  set side(value: StyleWrite['side']);
+  get computedMaterial(): StyleRead['computedMaterial'];
+  set computedMaterial(value: StyleWrite['computedMaterial']);
+  get computedMaterialColors(): StyleRead['computedMaterialColors'];
+  set computedMaterialColors(value: readonly ColorInput[]);
+}
+
 /** Something with styles: its targets in the style table. */
+// biome-ignore lint/suspicious/noUnsafeDeclarationMerging: `styleProperties` defines the interface's properties at run time on `Selection`, `Node` and `Model`; `Instance` inherits them from `Node`.
 export abstract class Styled {
-  declare borderCurves: StyleOptions['borderCurves'];
-  declare curveShape: StyleOptions['curveShape'];
-  declare tubeRadius: StyleOptions['tubeRadius'];
   protected abstract readonly owner: ModelHost;
   protected abstract readonly modelName: string;
   protected abstract readonly token: ModelOwnerToken;
@@ -119,7 +169,10 @@ export abstract class Styled {
   protected abstract targets(): Array<{ path: string; entity?: string }>;
 
   /** Sets styles (merged with what is set), or removes them for `null`; with no argument, reads. */
-  style(options?: Record<string, unknown> | null): StyleOptions | undefined | this {
+  style(): StyleRead | undefined;
+  style(options: Record<string, unknown> | null): this;
+  style(options?: Record<string, unknown> | null): StyleRead | undefined | this;
+  style(options?: Record<string, unknown> | null): StyleRead | undefined | this {
     this.assertCurrent();
     if (options === undefined) {
       const values = this.targets().map((t) =>
@@ -134,7 +187,7 @@ export abstract class Styled {
         const a = JSON.stringify(first[key]);
         out[key] = values.every((v) => JSON.stringify(v[key]) === a) ? first[key] : undefined;
       }
-      return out as StyleOptions;
+      return out as StyleRead;
     }
     let duration = 0;
     let checked: Partial<StyleOptions> | null = null;
@@ -226,7 +279,7 @@ function styleProperties(target: { prototype: Styled }): void {
   for (const name of PROPERTIES) {
     Object.defineProperty(target.prototype, name, {
       get(this: Styled) {
-        const value = (this.style() as StyleOptions | undefined)?.[name];
+        const value = this.style()?.[name];
         if ((name === 'position' || name === 'rotation') && Array.isArray(value)) {
           const [x, y, z] = value as number[];
           const v = new Vec3(x, y, z);
@@ -545,20 +598,29 @@ export class Instance extends Node {
 
 /** A list of instances, with `style` for all of them. */
 export type InstanceList = Instance[] & {
-  style(options?: Record<string, unknown> | null): InstanceList | Array<StyleOptions | undefined>;
+  style(): Array<StyleRead | undefined>;
+  style(options: Record<string, unknown> | null): InstanceList;
+  style(options?: Record<string, unknown> | null): InstanceList | Array<StyleRead | undefined>;
 };
 
 function instanceList(items: Instance[]): InstanceList {
-  const list = items as InstanceList;
-  list.style = (options?: Record<string, unknown> | null) => {
+  function style(): Array<StyleRead | undefined>;
+  function style(options: Record<string, unknown> | null): InstanceList;
+  function style(
+    options?: Record<string, unknown> | null,
+  ): InstanceList | Array<StyleRead | undefined>;
+  function style(
+    options?: Record<string, unknown> | null,
+  ): InstanceList | Array<StyleRead | undefined> {
     if (options === undefined) {
-      return items.map((i) => i.style() as StyleOptions | undefined);
+      return items.map((i) => i.style());
     }
     for (const item of items) {
       item.style(options);
     }
     return list;
-  };
+  }
+  const list: InstanceList = Object.assign(items, { style });
   return list;
 }
 

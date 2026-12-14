@@ -22,7 +22,7 @@ export function wireAndPoint(x: number, colour: number[]) {
     return list;
   };
   // A vertex turned about an axis through it stays a point.
-  const axis = new golf.Axis([cx, cy, cz], [0, 0, 1]);
+  const axis = new golf.Axis(Float64Array.of(cx, cy, cz), Float64Array.of(0, 0, 1));
   const pointed = box
     .revolve_entities(new golf.FaceList(), new golf.EdgeList(), only(corner), axis, 90)
     .part();
@@ -31,7 +31,7 @@ export function wireAndPoint(x: number, colour: number[]) {
       new golf.FaceList(),
       new golf.EdgeList(),
       only(pointed.vertex(corner.id())),
-      [0, 1, 0],
+      Float64Array.of(0, 1, 0),
       10,
     )
     .part();
@@ -46,6 +46,6 @@ export function wireAndPoint(x: number, colour: number[]) {
   }
   // The cube, the wire and the point all make up the part, so all three are shown.
   part.set_product(part.bodies(), part.sheets(), part.wireframes());
-  part.set_colour(colour);
+  part.set_colour(Float64Array.from(colour));
   return part;
 }

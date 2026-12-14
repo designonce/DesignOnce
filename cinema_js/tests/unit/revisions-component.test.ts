@@ -253,8 +253,10 @@ test('revision sharing retains a commit during drag and clears on report replace
   const f = fixture();
   try {
     const commits: any[] = [];
-    f.component.onCommit(() => commits.push(f.component.sharingState));
-    assert.equal(f.component.sharingState, null);
+    // Read again at each check: the state changes between them.
+    const sharing = () => f.component.sharingState;
+    f.component.onCommit(() => commits.push(sharing()));
+    assert.equal(sharing(), null);
     f.viewer.emit('revisionschange', {
       state: { from: 'before', to: 'after', fraction: 0.4 },
       committed: false,
@@ -264,7 +266,7 @@ test('revision sharing retains a commit during drag and clears on report replace
       state: { from: 'before', to: 'after', fraction: 0.4 },
       committed: true,
     });
-    assert.deepEqual(f.component.sharingState, {
+    assert.deepEqual(sharing(), {
       report: 'newer',
       from: 'before',
       to: 'after',
@@ -274,19 +276,19 @@ test('revision sharing retains a commit during drag and clears on report replace
       state: { from: 'before', to: 'after', fraction: 0.6 },
       committed: false,
     });
-    assert.equal(f.component.sharingState.fraction, 0.4);
+    assert.equal(sharing()?.fraction, 0.4);
     f.component.update(structuredClone(f.catalog));
-    assert.equal(f.component.sharingState.fraction, 0.4);
+    assert.equal(sharing()?.fraction, 0.4);
     f.catalog.reports.newer.summary.revision_slider.created_at++;
     f.component.update(f.catalog);
-    assert.equal(f.component.sharingState, null, 'replaced report clears its old commit');
+    assert.equal(sharing(), null, 'replaced report clears its old commit');
     f.viewer.emit('revisionschange', {
       state: { from: 'after', to: 'after', fraction: 0 },
       committed: true,
     });
     f.catalog.reports.newer.status = 'failed';
     f.component.update(f.catalog);
-    assert.equal(f.component.sharingState, null);
+    assert.equal(sharing(), null);
     assert.equal(commits.length, 4);
   } finally {
     f.restore();

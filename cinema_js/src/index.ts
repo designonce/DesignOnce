@@ -111,6 +111,10 @@ export {
   readSystemRecording,
   recordedSystemVariables,
   type SystemBody,
+  type SystemColumnBlock,
+  type SystemColumnBlocks,
+  type SystemColumnInput,
+  type SystemColumnList,
   type SystemComponent,
   type SystemElement,
   type SystemEventAction,
@@ -131,10 +135,12 @@ export {
   type SystemPlaybackOptions,
   type SystemPose,
   type SystemRecording,
+  type SystemRecordingInput,
   type SystemScopeLimit,
   type SystemScopeSeries,
   type SystemScopeView,
   type SystemSegment,
+  type SystemSegmentInput,
   type SystemSeries,
   type SystemTrace,
   type SystemTracePath,
@@ -212,7 +218,7 @@ export { ViewerError, type ViewerErrorCode } from './core/errors.ts';
 export { look } from './core/look.ts';
 export type { ViewerConfiguration, ViewerOptions } from './core/options.ts';
 export type { Shape, ShapeStyle } from './core/shapes.ts';
-export type { StyleOptions } from './core/style.ts';
+export type { StyleOptions, StyleRead } from './core/style.ts';
 export { Vec3 } from './core/vec3.ts';
 export { VIEW_NAMES, type ViewName } from './core/views.ts';
 export type { InspectMeasurement, InspectReport } from './kernel/inspect.ts';

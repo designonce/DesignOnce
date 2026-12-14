@@ -9,6 +9,7 @@ import { test } from 'node:test';
 import { Camera, cameraState } from '../../src/core/camera.ts';
 import { f32Step, heightLimits, keepInPanArea } from '../../src/core/view-limits.ts';
 import { Controls } from './action-controls.ts';
+import { wheelInput } from './input.ts';
 
 const cube = { min: [-5, -5, -5] as const, max: [5, 5, 5] as const };
 
@@ -67,7 +68,7 @@ test('the wheel stops at the limits, and the options narrow them further', () =>
     };
     for (const deltaY of [100, -100]) {
       for (let i = 0; i < 400; i += 1) {
-        controls.handle({ type: 'wheel', x: 50, y: 50, deltaY }, tick(50));
+        controls.handle(wheelInput(50, 50, deltaY), tick(50));
       }
       heights.push(camera.height);
     }
@@ -157,7 +158,7 @@ test('a long pan stops with the model at the area edge, and a zoom in keeps it t
   assert.ok(toRight || 5 - target[0] < -height / 2, `${target} ${height}`);
   // Zooming in about the far side of the view carries the model outwards past the area's edge.
   for (let i = 0; i < 30; i += 1) {
-    controls.handle({ type: 'wheel', x: toRight ? 1 : 99, y: 50, deltaY: -100 }, tick(50));
+    controls.handle(wheelInput(toRight ? 1 : 99, 50, -100), tick(50));
     assert.equal(outside(camera), 0, `zoom ${i}`);
   }
   // The model's near side is on the area's edge, two view heights from the middle, both after the

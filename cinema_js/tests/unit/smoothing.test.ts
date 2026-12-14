@@ -9,6 +9,7 @@ import { test } from 'node:test';
 import { Camera, type CameraState, cameraState } from '../../src/core/camera.ts';
 import { catchUp, interpolateView, type MotionSmoothing } from '../../src/core/smoothing.ts';
 import { Controls } from './action-controls.ts';
+import { noModifiers, wheelInput } from './input.ts';
 
 const box = { min: [-5, -5, -5] as const, max: [5, 5, 5] as const };
 const near = (a: readonly number[], b: readonly number[], what: string, tolerance = 1e-9) =>
@@ -163,7 +164,7 @@ test('a direct camera change cancels wheel easing, even before its first frame',
     (camera: Camera) => camera.fit(),
   ]) {
     const { camera, controls } = setup('full');
-    controls.handle({ type: 'wheel', x: 50, y: 50, deltaY: -300 }, 1000);
+    controls.handle(wheelInput(50, 50, -300), 1000);
     assert.equal(controls.running, true);
     change(camera);
     const target = cameraState(camera);
@@ -192,7 +193,7 @@ test('a direct camera view change cancels an active eased orbit', () => {
 
 test('a direct camera change cancels queued touch pair easing', () => {
   const { camera, controls } = setup('full');
-  const touch = { ...keys, device: 'touch' as const, button: 0, buttons: 1 };
+  const touch = { ...noModifiers, device: 'touch' as const, button: 0, buttons: 1 };
   controls.handle({ type: 'pointerdown', id: 1, x: 30, y: 50, ...touch }, 1000);
   controls.handle({ type: 'pointerdown', id: 2, x: 70, y: 50, ...touch }, 1001);
   controls.handle({ type: 'pointermove', id: 2, x: 90, y: 50, ...touch }, 1016);
@@ -267,7 +268,7 @@ test('wheel input zooms with and without Ctrl', () => {
 test('wheel zooms ease over frames to about the same height', () => {
   const run = (level: MotionSmoothing) => {
     const { camera, controls } = setup(level);
-    controls.handle({ type: 'wheel', x: 50, y: 50, deltaY: -300 }, 1000);
+    controls.handle(wheelInput(50, 50, -300), 1000);
     const first = camera.height;
     let now = 1000;
     const tick = (ms: number) => {

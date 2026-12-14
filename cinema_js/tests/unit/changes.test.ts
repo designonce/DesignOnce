@@ -58,7 +58,7 @@ test('a rebuilt part is replaced whole and a rigid move keeps all local mesh rec
   assert.equal(changedFaces(a, a.fork()).whole, true);
   const colourBranch = a.fork();
   const original = snapshot(colourBranch);
-  colourBranch.set_colour([1, 0, 0]);
+  colourBranch.set_colour(Float64Array.of(1, 0, 0));
   assert.equal(changedFaces(original, colourBranch).whole, true);
   const beforeMove = snapshot(a);
   a.move_by(golf.Location.translation(1, 0, 0));
@@ -93,7 +93,7 @@ test('the kernel sends the tree, then the changed faces of a part shown again', 
 test('recolouring and clearing a face sends just its unchanged id', () => {
   const part = golf.Part.cuboid(2, 3, 4);
   const face = part.faces().to_array()[0];
-  for (const colour of [[1, 0, 0], undefined]) {
+  for (const colour of [Float64Array.of(1, 0, 0), undefined]) {
     const before = snapshot(part);
     part.set_face_colour(face, colour);
     assert.deepEqual(changedFaces(before, part), {
@@ -199,7 +199,7 @@ test('the live stage draws only the product of a part, and nothing of an empty p
   const drawn = events
     .filter((e) => e.kind === 'changes')
     .map((e) => e.payload as BodyChanges)
-    .map((c) => [c.whole, c.faces.length, c.edges.length, c.points.length]);
+    .map((c) => [c.whole, c.faces.length, c.edges.length, c.points?.length]);
   // The tool cube is not drawn; then nothing is.
   assert.deepEqual(drawn, [
     [true, 6, 12, 0],

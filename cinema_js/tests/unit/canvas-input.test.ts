@@ -12,7 +12,7 @@ function setup(consume: (input: PortInput) => boolean = () => false) {
   canvas.setPointerCapture = () => {};
   canvas.focus = () => {};
   canvas.getBoundingClientRect = () => ({ left: 0, top: 0 }) as DOMRect;
-  canvas.style = {} as CSSStyleDeclaration;
+  Object.assign(canvas, { style: {} });
   const inputs: PortInput[] = [];
   const listener = listenToCanvas(holder, canvas, (input) => {
     inputs.push(input);

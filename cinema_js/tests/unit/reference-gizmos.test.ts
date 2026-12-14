@@ -15,6 +15,7 @@ import {
   alignFrame,
   pickReference,
   REFERENCE_RING_AXES,
+  type ReferenceGizmo,
   ROTATION_STEP,
   referenceRingColor,
   referenceRingRadius,
@@ -22,6 +23,14 @@ import {
   snapRotation,
 } from '../../src/render/reference-gizmos.ts';
 import { golf } from './golf.ts';
+import { keyInput } from './input.ts';
+
+/** The reference gizmos last sent to the drawing layer. */
+function shownGizmos(renderer: FakeRenderer): readonly ReferenceGizmo[] {
+  const gizmos = renderer.of('setReferenceGizmos').at(-1)?.[0];
+  assert.ok(Array.isArray(gizmos), 'the gizmos were sent');
+  return gizmos;
+}
 
 test('rotation ticks have 24 angles in the selected ring plane and longer quarter marks', () => {
   for (const axis of ['X', 'Y', 'Z'] as const) {
@@ -155,7 +164,7 @@ test('clicking an axis shows its gizmo', async () => {
   click(renderer, 390, 280);
   assert.deepEqual(renderer.of('setReferenceGizmos').at(-1)?.[0], []);
   click(renderer, 205, 150);
-  assert.equal(renderer.of('setReferenceGizmos').at(-1)?.[0]?.[0]?.name, axis.name);
+  assert.equal(shownGizmos(renderer)[0]?.name, axis.name);
   viewer.dispose();
 });
 
@@ -175,16 +184,13 @@ test('Escape dismisses the active gizmo before clearing selection', async () => 
       normal: new Vec3(0, 0, 1),
     });
     click(renderer);
-    assert.equal(renderer.of('setReferenceGizmos').at(-1)?.[0]?.[0]?.name, plane.name);
+    assert.equal(shownGizmos(renderer)[0]?.name, plane.name);
     const selectionSize = viewer.selection.length;
     assert.ok(selectionSize);
-    assert.equal(
-      renderer.send({ type: 'keydown', key: 'Escape', shiftKey: false, repeat: false }).consumed,
-      true,
-    );
-    assert.equal(renderer.of('setReferenceGizmos').at(-1)?.[0]?.length, 0);
+    assert.equal(renderer.send(keyInput('keydown', 'Escape')).consumed, true);
+    assert.equal(shownGizmos(renderer).length, 0);
     assert.equal(viewer.selection.length, selectionSize);
-    renderer.send({ type: 'keydown', key: 'Escape', shiftKey: false, repeat: false });
+    renderer.send(keyInput('keydown', 'Escape'));
     assert.equal(viewer.selection.length, 0);
   } finally {
     viewer.dispose();
@@ -208,7 +214,7 @@ test('clicking an earlier axis changes the visible gizmo', async () => {
     direction: new Vec3(0, 1, 0),
   });
   click(renderer, 200, 150);
-  assert.equal(renderer.of('setReferenceGizmos').at(-1)?.[0]?.[0]?.name, first.name);
+  assert.equal(shownGizmos(renderer)[0]?.name, first.name);
   viewer.dispose();
 });
 
@@ -252,7 +258,7 @@ test('a dismissed near plane can be reselected in select mode', async () => {
   click(renderer, 390, 280);
   assert.deepEqual(renderer.of('setReferenceGizmos').at(-1)?.[0], []);
   click(renderer);
-  assert.equal(renderer.of('setReferenceGizmos').at(-1)?.[0]?.[0]?.name, plane.name);
+  assert.equal(shownGizmos(renderer)[0]?.name, plane.name);
   assert.equal(viewer.selection.length, 0);
   viewer.dispose();
 });

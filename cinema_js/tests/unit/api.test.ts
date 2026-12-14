@@ -14,6 +14,7 @@ import { SECTION_CAP_COLOR, SECTION_OUTLINE } from '../../src/api/section.ts';
 import { Session } from '../../src/api/session.ts';
 import { createViewer } from '../../src/api/viewer.ts';
 import { ViewerError } from '../../src/core/errors.ts';
+import type { PointerInput } from '../../src/core/input.ts';
 import { look } from '../../src/core/look.ts';
 import { directTransport } from '../../src/kernel/client.ts';
 import { createKernel } from '../../src/kernel/kernel.ts';
@@ -21,6 +22,7 @@ import { dataModuleLoader } from '../../src/kernel/module-loader.ts';
 import { kernelDir } from '../../src/kernel/wasm-loader.ts';
 import type { SectionDraw } from '../../src/render/sections.ts';
 import { golf } from './golf.ts';
+import { keyInput, wheelInput } from './input.ts';
 
 const make = (renderer = new FakeRenderer(), element = {} as HTMLElement) => {
   const session = new Session(async (s) => {
@@ -321,9 +323,8 @@ test('dispose closes the kernel client, and later calls fail with NotFound', asy
 
 test('home() takes one step a call; options are properties; measure reaches the drawing layer', async () => {
   const { viewer, renderer } = make();
-  const v = viewer as typeof viewer & Record<string, unknown>;
   // Moves happen at once without smoothing; the fake renderer runs no frames.
-  v.motionSmoothing = 'none';
+  viewer.motionSmoothing = 'none';
   await viewer.show(golf.Part.cuboid(80, 60, 10), 'plate');
   viewer.camera.setView('front');
   viewer.camera.target = [30, 0, 0];
@@ -335,18 +336,17 @@ test('home() takes one step a call; options are properties; measure reaches the 
   assert.equal(viewer.home(), 'zoom');
   assert.equal(viewer.home(), null);
 
-  for (const [key, value] of [
-    ['orbitPivot', 'modelCenter'],
-    ['modelClickPivot', true],
-    ['motionSmoothing', 'full'],
-    ['motionGizmo', false],
-    ['zoomOutLimit', 0],
-    ['panLimit', 0],
-  ] as const) {
-    v[key] = value;
-    assert.equal(v[key], value, key);
-  }
-  v.measure = false;
+  const roundTrip = <K extends keyof typeof viewer>(key: K, value: (typeof viewer)[K]) => {
+    viewer[key] = value;
+    assert.equal(viewer[key], value, key);
+  };
+  roundTrip('orbitPivot', 'modelCenter');
+  roundTrip('modelClickPivot', true);
+  roundTrip('motionSmoothing', 'full');
+  roundTrip('motionGizmo', false);
+  roundTrip('zoomOutLimit', 0);
+  roundTrip('panLimit', 0);
+  viewer.measure = false;
   assert.deepEqual(renderer.of('setMeasure').at(-1), [false]);
 });
 
@@ -439,7 +439,9 @@ test('addSection cuts the models it names, caps and outlines in its colours, and
   assert.equal(viewer.sections.length, 1);
   section.remove();
   assert.equal(viewer.sections.length, 0);
-  assert.equal(last()?.length, 1);
+  const remaining = last();
+  assert.ok(Array.isArray(remaining));
+  assert.equal(remaining.length, 1);
   assert.throws(() => section.set({ show: false }), ViewerError);
   for (const bad of [
     { plane: [0, 0, 0, 1] },
@@ -786,7 +788,7 @@ test('a click selects the face under it, Shift adds and removes, and Escape clea
   renderer.send({ ...on, shiftKey: true });
   assert.equal(viewer.selection.length, 0, 'Shift takes it out again');
   renderer.send(on);
-  renderer.send({ type: 'keydown', key: 'Escape', shiftKey: false, repeat: false });
+  renderer.send(keyInput('keydown', 'Escape'));
   assert.equal(viewer.selection.length, 0, 'Escape clears');
   renderer.send(on);
   renderer.send(off);
@@ -804,10 +806,10 @@ test('a left drag selects only visible faces fully inside its box', async () => 
     x: number,
     y: number,
     keys: { shiftKey?: boolean } = {},
-  ) => ({
+  ): PointerInput => ({
     type,
     id: 1,
-    device: 'mouse' as const,
+    device: 'mouse',
     x,
     y,
     button: 0,
@@ -848,7 +850,7 @@ test('a left drag selects only visible faces fully inside its box', async () => 
   viewer.clearSelection();
   renderer.send(pointer('pointerdown', 1, 1));
   renderer.send(pointer('pointermove', width - 1, height - 1));
-  renderer.send({ type: 'keydown', key: 'Escape', shiftKey: false, repeat: false });
+  renderer.send(keyInput('keydown', 'Escape'));
   renderer.send(pointer('pointerup', width - 1, height - 1));
   assert.deepEqual(faces(), []);
   // A custom left orbit replaces the default box selection.
@@ -1080,10 +1082,10 @@ test('the default wheel zooms with or without Ctrl', () => {
   try {
     viewer.set({ motionSmoothing: 'none' });
     const before = viewer.camera.height;
-    renderer.send({ type: 'wheel', x: 10, y: 10, deltaY: 100 });
+    renderer.send(wheelInput(10, 10, 100));
     const plain = viewer.camera.height;
     assert.notEqual(plain, before);
-    renderer.send({ type: 'wheel', x: 10, y: 10, deltaY: 100, ctrlKey: true });
+    renderer.send(wheelInput(10, 10, 100, { ctrlKey: true }));
     assert.notEqual(viewer.camera.height, plain);
   } finally {
     viewer.dispose();
@@ -1128,12 +1130,18 @@ test('difference and intersection are golf Booleans of two instances where they 
   const b = viewer.shown.find('b') as Instance;
   // b moved half its width by a style: they share half of a.
   b.style({ position: [5, 0, 0] });
+  const volumeOf = async (instance: Instance) => {
+    const { volume } = await instance.info();
+    assert.ok(typeof volume === 'number', 'the info has a volume');
+    return volume;
+  };
   const cut = await viewer.difference(a, b);
   const left = cut.find('a-minus-b') as Instance;
-  assert.ok(Math.abs((await left.info()).volume - 500) < 1e-6, `${(await left.info()).volume}`);
+  const leftVolume = await volumeOf(left);
+  assert.ok(Math.abs(leftVolume - 500) < 1e-6, `${leftVolume}`);
   const both = await viewer.intersection(a, b, { name: 'shared' });
   const shared = both.find('shared') as Instance;
-  assert.ok(Math.abs((await shared.info()).volume - 500) < 1e-6);
+  assert.ok(Math.abs((await volumeOf(shared)) - 500) < 1e-6);
   assert.equal(both.name, 'comparison');
   await assert.rejects(() => viewer.difference(a, 7 as never), ViewerError);
 });

@@ -706,7 +706,10 @@ function named(events: any[]) {
 }
 
 /** The live page's code for renders of saved models, with fakes for its viewers and server. */
-function savedModelPage({ load }: { load?: () => Promise<unknown> | undefined } = {}) {
+/** A model the fake viewer loads: removing it is all the page does with it. */
+type LoadedModel = { remove(): Promise<void> };
+
+function savedModelPage({ load }: { load?: () => Promise<LoadedModel> | undefined } = {}) {
   const calls: string[] = [];
   const events: any[] = [];
   const timers: Array<{ run: () => void; ms: number }> = [];
@@ -932,7 +935,7 @@ test('a saved model the page does not draw in time leaves the kernel before its 
     load: () =>
       loads++
         ? undefined
-        : new Promise((resolve) => {
+        : new Promise<LoadedModel>((resolve) => {
             finish = () =>
               resolve({
                 async remove() {

@@ -32,5 +32,8 @@ test('the select bindings alone supply mouse navigation, selection and wheel', (
   assert.equal(sample('drag', 1, 'selection'), 'selectBox');
   assert.equal(sample('tap', 1, 'selection'), 'selectFace');
   assert.equal(sample('wheel', 0), 'zoom');
-  assert.ok(bindings.every((binding) => binding.device !== 'touch'));
+  assert.deepEqual(
+    new Set(bindings.map((binding) => binding.device)),
+    new Set(['mouse', 'wheel', 'keyboard']),
+  );
 });

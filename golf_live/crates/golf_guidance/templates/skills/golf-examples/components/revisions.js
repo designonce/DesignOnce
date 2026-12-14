@@ -28,7 +28,9 @@ export function createRevisions({ viewer, stage, catalog, findOverlay, findSourc
   let selected = null;
   let explicitSelection = false;
   let signature = null;
+  /** @type {{ report: string, meta: { stops: Array<{ key: string, source?: { artifact?: string } }> } } | null} */
   let current = null;
+  /** @type {{ report: string, from: string, to: string, fraction: number } | null} */
   let committed = null;
   const listeners = new Set();
   const notify = () => { for (const listener of listeners) listener(); };

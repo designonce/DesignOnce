@@ -13,6 +13,7 @@ import type { InputEvent } from '../../src/core/input.ts';
 import { type NavigationView, namedView } from '../../src/core/navigation.ts';
 import type { ViewName } from '../../src/core/views.ts';
 import { NavigationInput as Navigation } from './action-controls.ts';
+import { keyInput, wheelInput } from './input.ts';
 
 type Reply = {
   camera: CameraState | null;
@@ -147,12 +148,11 @@ test('without zoomToCursor the wheel zooms about the middle; + zooms in and - ou
     pivotHit: null,
   };
   const navigation = new Navigation();
-  const wheel = navigation.handle({ type: 'wheel', x: 300, y: 80, deltaY: -100 }, view, 1000);
+  const wheel = navigation.handle(wheelInput(300, 80, -100), view, 1000);
   assert.deepEqual(wheel.camera?.target, [5, 0, 10]);
   assert.ok((wheel.camera?.height ?? 0) < 60);
   const key = (k: string) =>
-    navigation.handle({ type: 'keydown', key: k, shiftKey: false, repeat: false }, view, 1000)
-      .camera?.height ?? 0;
+    navigation.handle(keyInput('keydown', k), view, 1000).camera?.height ?? 0;
   assert.ok(key('+') < 60, 'plus zooms in');
   assert.ok(key('-') > 60, 'minus zooms out');
 });

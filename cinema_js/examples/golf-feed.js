@@ -3,6 +3,70 @@
 
 // The same progress records and model files on the local server, a Site and an artifact.
 const digestPattern = /^[a-f0-9]{64}$/;
+// The types below follow golf_live's Thread, Activity, Question and PageEvent records.
+/**
+ * @typedef {object} Activity A tool call in a thread.
+ * @property {number} id
+ * @property {string} tool
+ * @property {number} started
+ * @property {number | null} finished
+ * @property {string | null} [phase] The step running now; null once it finishes.
+ * @property {unknown} arguments
+ * @property {unknown} result
+ * @property {boolean} error
+ * @property {object} presentation
+ */
+/**
+ * @typedef {string | { label: string, presentation: object }} QuestionOption An answer to offer:
+ * text, or a label with a view to show.
+ */
+/**
+ * @typedef {object} Question A question the agent asked in a thread.
+ * @property {string | null} [title]
+ * @property {string} text
+ * @property {QuestionOption[]} [options]
+ * @property {string | null} [answer]
+ */
+/**
+ * @typedef {object} Thread
+ * @property {number} id
+ * @property {string | null} [title]
+ * @property {string} message
+ * @property {number} started
+ * @property {number | null} [closed]
+ * @property {Question[]} questions
+ * @property {Activity[]} activity
+ */
+/**
+ * @typedef {object} PageEvent Something the user did on the page for the agent.
+ * @property {string} id
+ * @property {string} kind
+ * @property {string} text
+ * @property {number} [thread]
+ */
+/**
+ * @typedef {object} FeedState
+ * @property {Thread[]} threads
+ * @property {PageEvent[]} events
+ * @property {number | null} current_version
+ * @property {Array<{ version: number }>} versions
+ * @property {Map<string, { value: unknown, version?: number }>} posts Keyed by name, or name:version.
+ * @property {number} progress_id
+ * @property {string | undefined} generation
+ * @property {boolean} [viewer_connected]
+ * @property {unknown} [agent]
+ * @property {Record<string, string>} [project_files] Each project file's SHA-256, by path.
+ * @property {number[]} [unavailable_models]
+ */
+/**
+ * @typedef {object} FeedChange What a feed's listeners hear: a record's type, or a change of the feed's own.
+ * @property {string} type
+ * @property {Record<string, unknown>} [data]
+ * @property {string} [source]
+ * @property {unknown} [error]
+ */
+
+/** @returns {FeedState} */
 const empty = () => ({
   threads: [],
   events: [],
@@ -218,6 +282,7 @@ class Feed {
     this.host = host;
     this.base = base;
     this.state = empty();
+    /** @type {{ kind: string, missing: boolean, snapshotMadeAt?: number }} */
     this.status = { kind: 'connecting', missing: false };
     this.listeners = new Set();
     this.blobs = { models: new Map(), extras: new Map(), files: new Map(), project: new Map() };
@@ -236,6 +301,7 @@ class Feed {
   url(path) {
     return new URL(path, this.base).href;
   }
+  /** @param {(feed: Feed, change: FeedChange) => void} listener */
   subscribe(listener) {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);

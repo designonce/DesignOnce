@@ -82,6 +82,7 @@ test('viewer.load draws an OBJ file without the kernel', async () => {
   );
   const right = loaded.children[1] as Instance;
   assert.equal(right.edgeIds.length, 12);
-  const centre = right.centre() ?? [];
+  const centre = right.centre();
+  assert.ok(centre);
   assert.ok(Math.abs(centre[0] - 3.5) < 1e-6, `the middle of the right cube: ${centre}`);
 });

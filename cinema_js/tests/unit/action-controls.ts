@@ -32,14 +32,11 @@ export class NavigationInput extends CameraNavigation {
       platform: 'other',
       preparePress: (press) => {
         const view = this.viewInput;
+        const bounds = view.bounds;
         const pivot =
           view.pivotHit ??
-          (view.bounds
-            ? (view.bounds.min.map((v, i) => (v + view.bounds.max[i]) / 2) as [
-                number,
-                number,
-                number,
-              ])
+          (bounds
+            ? (bounds.min.map((v, i) => (v + bounds.max[i]) / 2) as [number, number, number])
             : view.camera.target);
         const gesture: CameraGesture = {
           ...press,
@@ -84,11 +81,7 @@ export class NavigationInput extends CameraNavigation {
       return this.last;
     }
     this.last = { ...this.last, camera: null };
-    const input =
-      'shiftKey' in event
-        ? { shiftKey: false, ctrlKey: false, altKey: false, metaKey: false, ...event }
-        : event;
-    for (const command of this.resolver.handle(input, now)) {
+    for (const command of this.resolver.handle(event, now)) {
       if (command.type === 'transformTouch' && command.payload.step === 'begin')
         this.replayPair = { gesture: command.payload.gesture, contacts: command.payload.contacts };
       if (
@@ -122,17 +115,7 @@ export class Controls extends CameraControls {
   handle(event: InputEvent, now: number): void {
     if (event.type === 'touchpair')
       throw new Error('Supply pointer contacts to the camera resolver');
-    const input =
-      'shiftKey' in event
-        ? {
-            shiftKey: false,
-            ctrlKey: false,
-            altKey: false,
-            metaKey: false,
-            ...event,
-          }
-        : event;
-    const commands = this.resolver.handle(input, now);
+    const commands = this.resolver.handle(event, now);
     if (event.type === 'wheel' && commands.length === 0) this.flushPending(now);
     for (const command of commands) {
       if (command.type === 'fit') {

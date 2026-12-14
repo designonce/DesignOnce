@@ -172,6 +172,7 @@ import { directTransport } from '../../src/kernel/client.ts';
 import { createKernel } from '../../src/kernel/kernel.ts';
 import { dataModuleLoader } from '../../src/kernel/module-loader.ts';
 import { golf } from './golf.ts';
+import { keyboard, keyInput } from './input.ts';
 
 const wait = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
 async function until(predicate: () => boolean, description: string) {
@@ -717,12 +718,9 @@ test('Escape cancels a box before it clears the selected face', async () => {
       altKey: false,
       metaKey: false,
     });
-    assert.equal(
-      renderer.send({ type: 'keydown', key: 'Escape', shiftKey: false, repeat: false }).consumed,
-      true,
-    );
+    assert.equal(renderer.send(keyInput('keydown', 'Escape')).consumed, true);
     assert.equal(viewer.selection.length, before);
-    renderer.send({ type: 'keydown', key: 'Escape', shiftKey: false, repeat: false });
+    renderer.send(keyInput('keydown', 'Escape'));
     assert.equal(viewer.selection.length, 0);
   } finally {
     viewer.dispose();
@@ -746,16 +744,10 @@ test('Escape is unclaimed when selected faces cannot be cleared', async () => {
     assert.ok(instance);
     viewer.select(instance.faces(face.id));
     viewer.set({ controls: false, selectOnClick: false });
-    assert.equal(
-      renderer.send({ type: 'keydown', key: 'Escape', shiftKey: false, repeat: false }).consumed,
-      false,
-    );
+    assert.equal(renderer.send(keyInput('keydown', 'Escape')).consumed, false);
     assert.equal(viewer.selection.length, 1);
     viewer.set({ selectOnClick: true });
-    assert.equal(
-      renderer.send({ type: 'keydown', key: 'Escape', shiftKey: false, repeat: false }).consumed,
-      true,
-    );
+    assert.equal(renderer.send(keyInput('keydown', 'Escape')).consumed, true);
     assert.equal(viewer.selection.length, 0);
   } finally {
     viewer.dispose();
@@ -806,13 +798,13 @@ test('fit keys consume only dispatched non-repeat commands', () => {
       ['I', false],
       [' ', false],
     ] as const) {
-      assert.equal(renderer.send({ type: 'keydown', key, shiftKey, repeat: false }).consumed, true);
-      assert.equal(renderer.send({ type: 'keydown', key, shiftKey, repeat: true }).consumed, false);
+      assert.equal(renderer.send(keyInput('keydown', key, { shiftKey })).consumed, true);
+      assert.equal(
+        renderer.send(keyInput('keydown', key, { shiftKey, repeat: true })).consumed,
+        false,
+      );
     }
-    assert.equal(
-      renderer.send({ type: 'keydown', key: 'h', shiftKey: false, repeat: false }).consumed,
-      false,
-    );
+    assert.equal(renderer.send(keyInput('keydown', 'h')).consumed, false);
   } finally {
     viewer.dispose();
   }
@@ -868,7 +860,7 @@ test('box previews visible faces in the current group and clears on exit', async
       [[], groupHex('green')],
       'Shift omits already selected faces',
     );
-    renderer.send({ type: 'keydown', key: 'Escape', shiftKey: false, repeat: false });
+    renderer.send(keyInput('keydown', 'Escape'));
     assert.deepEqual(renderer.of('setBoxPreview').at(-1), [null, groupHex('green')]);
     pointer('pointerdown', 1, 1);
     pointer('pointermove', 399, 299);
@@ -903,7 +895,8 @@ test('pointercancel and blur discard an active box and keep the selection', asyn
     const block = viewer.shown.find('block') as Instance;
     assert.ok(block);
     viewer.select(block.faces(block.faceIds[0]));
-    const selected = viewer.selection;
+    const faceIds = () => viewer.selection.map((item) => ('ids' in item ? item.ids : []));
+    const selected = faceIds();
     const pointer = (type: 'pointerdown' | 'pointermove' | 'pointercancel', x: number, y: number) =>
       renderer.send({
         type,
@@ -932,10 +925,7 @@ test('pointercancel and blur discard an active box and keep the selection', asyn
       assert.deepEqual(renderer.of('setBoxPreview').at(-1), [null, groupHex('orange')]);
       renderer.tick(1);
       assert.equal(renderer.of('setBoxPreview').at(-1)?.[0], null);
-      assert.deepEqual(
-        viewer.selection.map((item) => item.name),
-        selected.map((item) => item.name),
-      );
+      assert.deepEqual(faceIds(), selected);
     }
   } finally {
     viewer.dispose();
@@ -1123,20 +1113,8 @@ test('remapped box holds replace the old Alt and Ctrl keys during a real box', (
       altKey: false,
       metaKey: false,
     });
-  let shift = false;
-  let meta = false;
-  const key = (name: string, on: boolean) => {
-    if (name === 'Shift') shift = on;
-    if (name === 'Meta') meta = on;
-    return renderer.send({
-      type: on ? ('keydown' as const) : ('keyup' as const),
-      key: name,
-      code: name,
-      repeat: false,
-      shiftKey: shift,
-      metaKey: meta,
-    });
-  };
+  const press = keyboard();
+  const key = (name: string, on: boolean) => renderer.send(press(on ? 'keydown' : 'keyup', name));
   try {
     viewer.bindings.set({
       keys: {
@@ -1215,8 +1193,8 @@ test('Ctrl and Alt invert box toggles; Meta only does so on macOS', async () => 
         altKey,
         metaKey,
       });
-    const key = (type: 'keydown' | 'keyup', name: string) =>
-      renderer.send({ type, key: name, shiftKey: false, repeat: false });
+    const press = keyboard();
+    const key = (type: 'keydown' | 'keyup', name: string) => renderer.send(press(type, name));
     const preview = () => renderer.of('setBoxPreview').at(-1)?.[0];
     pointer('pointerdown');
     pointer('pointermove');
@@ -1426,7 +1404,7 @@ function element() {
   };
 }
 function setup() {
-  const handlers = new Map<string, Set<() => void>>();
+  const handlers = new Map<string, Set<(event?: unknown) => void>>();
   const model = { name: 'version-7', tokenValue: {}, children: [] as any[] };
   const hints: any[] = [];
   const claims = new Set<() => boolean>();
@@ -1478,7 +1456,7 @@ function setup() {
             },
       );
     },
-    on(name: string, fn: () => void) {
+    on(name: string, fn: (event?: unknown) => void) {
       if (!handlers.has(name)) handlers.set(name, new Set());
       need(handlers.get(name)).add(fn);
       return () => need(handlers.get(name)).delete(fn);
@@ -1917,6 +1895,7 @@ test('revision and tree entries share the byte and entry budgets', () => {
     },
   ];
   const value = record(s.viewer, s.feed, s.presenter, OPEN_LIMITS);
+  assert.ok(value);
   assert.equal(value.groups[0].faces[0].ids.length, 4095);
   assert.equal(value.omitted, 1);
   assert.ok(new TextEncoder().encode(JSON.stringify(value)).length <= OPEN_LIMITS.bytes);
@@ -2096,12 +2075,14 @@ test('a 64-character fingerprint is stored once and 134 faces fit in an artifact
     },
   ];
   const value = record(s.viewer, { ...s.feed, host: 'artifact' } as any, s.presenter);
+  assert.ok(value);
   assert.deepEqual(value.groups[0].faces[0].artifact, 'stand');
   assert.equal(value.groups[0].faces[0].fingerprint, 'a'.repeat(64));
   assert.equal(value.groups[0].faces[0].ids.length, 134);
   assert.equal(value.omitted, 166);
   assert.ok(new TextEncoder().encode(JSON.stringify(value)).length <= 3072);
   const all = record(s.viewer, s.feed, s.presenter, { entries: 256, bytes: 1048576 });
+  assert.ok(all);
   assert.equal(all.groups[0].faces[0].ids.length, 256);
   assert.equal(all.omitted, 44);
 });
@@ -3026,12 +3007,14 @@ test('external focus sends copy to one live viewer and keeps native keys', async
     (globalThis as any).window.getSelection = () => ({ isCollapsed: true });
     assert.equal(send(controls[0], { repeat: true }), false, 'copy does not repeat');
     assert.equal(copies.length, 2);
+    assert.ok(one);
     one.dispose();
     one = undefined;
     assert.equal(send(controls[0]), true, 'the remaining active share owns external copy');
     await wait();
     assert.equal(copies.length, 3);
     assert.match(copies[2], /second Face\(2v1\)/);
+    assert.ok(two);
     two.dispose();
     two = undefined;
     assert.equal(listeners.has('keydown'), false, 'the final share removes the document listener');

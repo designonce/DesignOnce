@@ -12,10 +12,12 @@ import {
   readSystemRecording,
   recordedSystemVariables,
   SYSTEM_SEGMENT_FIELDS,
+  type SystemColumnList,
   type SystemExaggeration,
   type SystemMotionScale,
   SystemPlayback,
   type SystemRecording,
+  type SystemRecordingInput,
   sampleSystem,
   sampleSystemBodies,
   systemMotionScales,
@@ -44,14 +46,19 @@ import type { Viewer } from '../../src/api/viewer.ts';
 import { golf } from './golf.ts';
 
 const fixture = (name: string) => new URL(`../fixtures/${name}`, import.meta.url);
-const handmade = (): SystemRecording =>
+const handmade = (): SystemRecordingInput =>
   JSON.parse(readFileSync(fixture('system_recording_handmade.json'), 'utf8'));
 const close = (a: number | null, b: number, tolerance = 1e-9) =>
   assert.ok(a !== null && Math.abs(a - b) <= tolerance, `${a} is not within ${tolerance} of ${b}`);
 
+/** Version 1 reader input, whose columns are plain lists. */
+type PlainRecording = Extract<SystemRecordingInput, { version: 1 }>;
+/** Reader input with parts, bodies and every view list, so tests can change them. */
+type TestRecording = PlainRecording & Pick<SystemRecording, 'parts' | 'bodies' | 'views'>;
+
 /** A recording with only what a test needs, as JSON gives it (plain arrays). */
-function small(): SystemRecording {
-  return json({
+function small(): TestRecording {
+  return {
     format: 'golf-system-recording',
     version: 1,
     metadata: {
@@ -201,26 +208,23 @@ function small(): SystemRecording {
         ],
       },
     ],
-    views: { scopes: [], measures: [] },
-  });
+    views: { scopes: [], measures: [], traces: [], exaggeration: [] },
+  };
 }
 
-/** A recording as parsed JSON: the reader's input, typed as its output for brevity. */
-const json = (value: unknown) => value as SystemRecording;
-/** The plain-array view of the first series' first segment, to edit a test recording. */
-const segment = (r: SystemRecording) =>
-  r.recording.series[0].segments[0] as unknown as Record<string, number[]> & { start: number };
+/** The first series' first segment, to edit a test recording. */
+const segment = (r: PlainRecording) => r.recording.series[0].segments[0];
 
 test('the reader copies the recording, fills optional fields and keeps unknown ones', () => {
-  const input = small() as unknown as Record<string, unknown>;
+  const input: PlainRecording & { extra?: number } = small();
   delete input.views;
-  (input.metadata as Record<string, unknown>).groups = undefined;
-  (input as { extra?: number }).extra = 4;
+  input.metadata.groups = undefined;
+  input.extra = 4;
   const read = readSystemRecording(input);
   assert.deepEqual(read.views, { scopes: [], measures: [], traces: [], exaggeration: [] });
   assert.deepEqual(read.metadata.groups, []);
   assert.equal((read as unknown as { extra: number }).extra, 4);
-  segment(input as unknown as SystemRecording).last[0] = 99;
+  segment(input).last[0] = 99;
   assert.equal(read.recording.series[0].segments[0].last[0], 1);
   assert.ok(read.recording.series[0].segments[0].last instanceof Float64Array);
   const handmadeRead = readSystemRecording(handmade());
@@ -229,7 +233,7 @@ test('the reader copies the recording, fills optional fields and keeps unknown o
 });
 
 test('the reader names the first wrong field', () => {
-  const cases: [(r: SystemRecording) => void, RegExp][] = [
+  const cases: [(r: TestRecording) => void, RegExp][] = [
     [
       (r) => {
         (r as { format: string }).format = 'other';
@@ -298,13 +302,13 @@ test('the reader names the first wrong field', () => {
     ],
     [
       (r) => {
-        (r.recording.full_rate[0].values as unknown as number[]).pop();
+        r.recording.full_rate[0].values = [0, 0.001, 0.002, 0.003];
       },
       /full_rate\[0\]\.values/,
     ],
     [
       (r) => {
-        r.recording.full_rate_times[2] = 0.1;
+        r.recording.full_rate_times = [0, 0.5, 0.1, 1.5, 2];
       },
       /full_rate_times\[2\]/,
     ],
@@ -673,15 +677,15 @@ test('compact series: segments, step times, last values at interval ends', () =>
   r.recording.interval = 0.01;
   r.recording.timestep = 0.001;
   r.recording.end_time = 0.074;
-  r.recording.full_rate_times = json([]) as unknown as Float64Array;
+  r.recording.full_rate_times = [];
   r.recording.full_rate = [];
   r.bodies = [];
   r.recording.events = [];
   // Intervals 2-3, a gap, then 6-7: the run's last sample is at step 4 of interval 7.
-  r.recording.series[0].segments = json([
+  r.recording.series[0].segments = [
     { start: 2, min: [1, 3], max: [2, 4], last: [2, 4], min_step: [3, 0], max_step: [9, 9] },
     { start: 6, min: [5, 6], max: [6, 8], last: [6, 7], min_step: [0, 1], max_step: [9, 4] },
-  ]);
+  ];
   const read = readSystemRecording(r);
   const [first, second] = read.recording.series[0].segments;
   for (const field of SYSTEM_SEGMENT_FIELDS) assert.ok(first[field] instanceof Float64Array);
@@ -725,7 +729,7 @@ test('compact series: segments, step times, last values at interval ends', () =>
   old.recording.series[0] = { id: 'a.b.x', unit: 'm', first: [0], last: [0] };
   assert.throws(() => readSystemRecording(old), /older layout without segments/);
   const short = small();
-  segment(short).max.pop();
+  segment(short).max = [1];
   assert.throws(
     () => readSystemRecording(short),
     /series\[0\]\.segments\[0\]\.max has 1 entries, not 2/,
@@ -919,7 +923,7 @@ test('scope views take series, limits and plain variables', () => {
   assert.deepEqual(styled.variables, ['a.b.x', 'a.n.position']);
   assert.equal(styled.unit, null);
   assert.deepEqual(scopeSeries({ title: 'x', variables: ['v'] }), [{ variable: 'v' }]);
-  const cases: [(r: SystemRecording) => void, RegExp][] = [
+  const cases: [(r: TestRecording) => void, RegExp][] = [
     [
       (r) =>
         r.views.scopes.push({
@@ -1358,19 +1362,19 @@ test('caller-owned models are used and never removed, also when shared between r
  * A recording the size of the router's rapids job (54 s at 10 ms, 77 variables), as parsed JSON
  * with plain arrays.
  */
-function large(variables = 77, intervals = 5427): SystemRecording {
+function large(variables = 77, intervals = 5427): TestRecording {
   const r = small();
   const step = 0.01;
   r.recording.interval = step;
   r.recording.timestep = step / 10;
   r.recording.end_time = intervals * step;
-  r.recording.full_rate_times = json([]) as unknown as Float64Array;
+  r.recording.full_rate_times = [];
   r.recording.full_rate = [];
   r.bodies = [];
   r.recording.series = Array.from({ length: variables }, (_, v) => {
     const column = (f: (i: number) => number) => Array.from({ length: intervals }, (_, i) => f(i));
     const value = (t: number) => Math.sin(t * (1 + v / 10)) * (v + 1);
-    return json({
+    return {
       id: `v${v}`,
       unit: 'm',
       segments: [
@@ -1383,7 +1387,7 @@ function large(variables = 77, intervals = 5427): SystemRecording {
           max_step: column(() => 4),
         },
       ],
-    }) as unknown as SystemRecording['recording']['series'][number];
+    };
   });
   r.metadata.variables.push(
     ...r.recording.series.map((s) => ({
@@ -1420,19 +1424,30 @@ test('a playback of a recording the size of the router rapids job keeps its colu
 
 test('compact recordings preserve samples and plot envelopes at every zoom', () => {
   const source = small();
-  const input = JSON.parse(JSON.stringify(source));
-  input.version = 2;
-  input.recording.full_rate_times = {
-    blocks: [{ exponent: -2, first: 0, deltas: [50, 50, 50, 50] }],
+  const block = (column: SystemColumnList) => ({ blocks: [Array.from(column)] });
+  const input: SystemRecordingInput = {
+    ...source,
+    version: 2,
+    recording: {
+      ...source.recording,
+      full_rate_times: { blocks: [{ exponent: -2, first: 0, deltas: [50, 50, 50, 50] }] },
+      full_rate: [
+        {
+          ...source.recording.full_rate[0],
+          values: { blocks: [{ exponent: -3, first: 0, deltas: [1, 1, 1, 1] }] },
+        },
+      ],
+      series: source.recording.series.map((series) => ({
+        ...series,
+        segments: series.segments.map((segment) => ({
+          ...segment,
+          min: block(segment.min),
+          max: block(segment.max),
+          last: block(segment.last),
+        })),
+      })),
+    },
   };
-  input.recording.full_rate[0].values = {
-    blocks: [{ exponent: -3, first: 0, deltas: [1, 1, 1, 1] }],
-  };
-  for (const series of input.recording.series) {
-    for (const segment of series.segments) {
-      for (const key of ['min', 'max', 'last']) segment[key] = { blocks: [segment[key]] };
-    }
-  }
   const plain = readSystemRecording(source);
   const compact = readSystemRecording(input);
   assert.deepEqual(compact.recording, plain.recording);

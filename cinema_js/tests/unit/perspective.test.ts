@@ -172,7 +172,7 @@ test('fit and home frame all eight corners with a crop and lens shift', () => {
 
 test('perspective clipping stays ordered for the minimum eye distance and bounds behind it', () => {
   const c = new Camera({ projection: 'perspective', position: [0, -0.0001, 0] });
-  for (const bounds of [null, { min: [-0.001, -1, -0.001], max: [0.001, -0.5, 0.001] }]) {
+  for (const bounds of [null, { min: [-0.001, -1, -0.001], max: [0.001, -0.5, 0.001] }] as const) {
     const { near, far } = depthRange(cameraState(c), bounds);
     assert.ok(Number.isFinite(far) && far > near && near > 0, `${near}, ${far}`);
   }

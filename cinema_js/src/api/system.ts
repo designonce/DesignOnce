@@ -220,6 +220,60 @@ export type SystemRecording = {
   views: SystemViews;
 };
 
+/** A numeric column as a plain list, as JSON gives it, or one the reader already copied. */
+export type SystemColumnList = number[] | Float64Array;
+/**
+ * A block of a version 2 compact column, 1 to 1024 numbers: the numbers as a list, `count` copies
+ * of `value`, or the integers `first`, `first + deltas[0]`, `first + deltas[0] + deltas[1]`, ...
+ * each times 10 to the power `exponent`.
+ */
+export type SystemColumnBlock =
+  | number[]
+  | { count: number; value: number }
+  | { exponent: number; first: number; deltas: number[] };
+/** A version 2 compact column: its blocks' numbers, in order. */
+export type SystemColumnBlocks = { blocks: SystemColumnBlock[] };
+/** A numeric column as `readSystemRecording` takes it. Only version 2 takes `blocks`. */
+export type SystemColumnInput = SystemColumnList | SystemColumnBlocks;
+/** A decimated series segment as `readSystemRecording` takes it. */
+export type SystemSegmentInput<Column extends SystemColumnInput = SystemColumnInput> = {
+  start: number;
+} & Record<(typeof SYSTEM_SEGMENT_FIELDS)[number], Column>;
+/** A recording of the given version whose numeric columns are of type `Column`. */
+type SystemRecordingInputOf<Version extends 1 | 2, Column extends SystemColumnInput> = Omit<
+  SystemRecording,
+  'version' | 'metadata' | 'recording' | 'monitors' | 'energy' | 'parts' | 'bodies' | 'views'
+> & {
+  version: Version;
+  metadata: Omit<SystemMetadata, 'parameters' | 'groups'> &
+    Partial<Pick<SystemMetadata, 'parameters' | 'groups'>>;
+  recording: Omit<
+    SystemRecordingData,
+    'series' | 'full_rate_times' | 'full_rate' | 'full_rate_windows'
+  > & {
+    series: (Omit<SystemSeries, 'segments'> & { segments: SystemSegmentInput<Column>[] })[];
+    full_rate_times?: Column;
+    full_rate: (Omit<SystemFullRateSeries, 'values'> & { values: Column })[];
+    full_rate_windows?: [number, number][];
+  };
+  monitors?: SystemMonitorResult[];
+  energy?: Record<string, unknown> | null;
+  parts?: SystemPart[];
+  bodies?: (Omit<SystemBody, 'motions'> & {
+    motions: (Omit<SystemMotion, 'offset'> & { offset?: number })[];
+  })[];
+  views?: Partial<SystemViews>;
+};
+/**
+ * A recording as `readSystemRecording` takes it, such as parsed JSON: version 1 with plain lists
+ * for columns, or version 2 with plain lists or compact `blocks` columns (the exporter's default).
+ * Fields the reader fills in may be left out. A `SystemRecording` is one too. The reader still
+ * checks every field, so it takes any value; this type describes what it accepts.
+ */
+export type SystemRecordingInput =
+  | SystemRecordingInputOf<1, SystemColumnList>
+  | SystemRecordingInputOf<2, SystemColumnInput>;
+
 /** A part's placement: `p' = R·p + position`, with R the rotation. */
 export type SystemPose = { position_mm: Triple; rotation_xyzw: Quaternion };
 
@@ -240,12 +294,14 @@ const cssColour = (value: unknown) =>
 
 /** Recordings `readSystemRecording` returned, which `SystemPlayback` need not check again. */
 const checked = new WeakSet<object>();
+const isChecked = (recording: SystemRecordingInput): recording is SystemRecording =>
+  checked.has(recording);
 
 /**
  * Validates a version 1 or 2 system recording and returns a copy with optional fields filled in
  * (`bodies`, `views` and its lists, `metadata.groups`, motion `offset`, scope `series`,
  * `variables` and `limits`). Series columns become `Float64Array`s. Unknown fields are kept.
- * The error names the first field that is wrong.
+ * The error names the first field that is wrong. `SystemRecordingInput` describes what it accepts.
  */
 export function readSystemRecording(input: unknown): SystemRecording {
   const failure = (where: string, problem: string): Error =>
@@ -1187,11 +1243,11 @@ export class SystemPlayback extends PlaybackClock {
   private paths: SystemTracePath[] | null;
 
   constructor(
-    recording: SystemRecording,
+    recording: SystemRecordingInput,
     models: ReadonlyMap<string, Model>,
     options: SystemPlaybackOptions = {},
   ) {
-    const copy = checked.has(recording) ? recording : readSystemRecording(recording);
+    const copy = isChecked(recording) ? recording : readSystemRecording(recording);
     super('system', 0, copy.recording.end_time);
     this.recording = copy;
     this.models = new Map(models);

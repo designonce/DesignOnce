@@ -17,6 +17,7 @@ import type { MotionSmoothing } from '../../src/core/smoothing.ts';
 import type { HeightLimits } from '../../src/core/view-limits.ts';
 import type { Box, ViewName } from '../../src/core/views.ts';
 import { Controls, type InputEvent, type PointerInput } from './action-controls.ts';
+import { keyInput, noModifiers, wheelInput } from './input.ts';
 
 type V3 = [number, number, number];
 
@@ -164,8 +165,13 @@ const OPTIONS: Options = {
 const BOX: Box = { min: [-5, -10, -2], max: [15, 10, 22] };
 const VIEWPORT = { width: 400, height: 300 };
 
-const KEYS = { shiftKey: false, ctrlKey: false, altKey: false, metaKey: false };
+/** The `buttons` bit of each `button`: left, middle, right. */
+const BUTTON_BITS = [1, 4, 2];
 
+/**
+ * `buttons` is what is held after the event: by default `button` alone while pressed, and nothing
+ * after a release.
+ */
 function pointer(
   type: PointerInput['type'],
   x: number,
@@ -174,10 +180,12 @@ function pointer(
   button = 0,
   id = 1,
   device: PointerInput['device'] = 'mouse',
+  buttons?: number,
 ): ControlsAction {
   // The recorded scripts use camera intents: orbit, roll and pan. Resolve those
   // through select's right, Shift+right and middle bindings, respectively.
   const mapped = device === 'mouse' ? [2, 2, 1][button] : button;
+  const released = type === 'pointerup' || type === 'pointercancel';
   return {
     event: {
       type,
@@ -186,7 +194,8 @@ function pointer(
       x,
       y,
       button: mapped,
-      ...KEYS,
+      buttons: buttons ?? (released ? 0 : BUTTON_BITS[mapped]),
+      ...noModifiers,
       shiftKey: device === 'mouse' && button === 1,
     },
     now,
@@ -195,7 +204,16 @@ function pointer(
 
 // A left click belongs to selection; it does not issue a camera command.
 const selectClick = (type: 'pointerdown' | 'pointerup', now: number): ControlsAction => ({
-  event: { type, id: 1, device: 'mouse', x: 200, y: 150, button: 0, ...KEYS },
+  event: {
+    type,
+    id: 1,
+    device: 'mouse',
+    x: 200,
+    y: 150,
+    button: 0,
+    buttons: type === 'pointerdown' ? 1 : 0,
+    ...noModifiers,
+  },
   now,
 });
 
@@ -203,12 +221,12 @@ const finger = (type: PointerInput['type'], id: number, x: number, y: number, no
   pointer(type, x, y, now, 0, id, 'touch');
 
 const wheel = (x: number, y: number, deltaY: number, now: number): ControlsAction => ({
-  event: { type: 'wheel', x, y, deltaY },
+  event: wheelInput(x, y, deltaY),
   now,
 });
 
 const key = (k: string, now: number, shiftKey = false, repeat = false): ControlsAction => ({
-  event: { type: 'keydown', key: k, shiftKey, repeat },
+  event: keyInput('keydown', k, { shiftKey, repeat }),
   now,
 });
 
@@ -365,9 +383,9 @@ const CONTROLS_SCRIPTS: ControlsScript[] = [
   ]),
   script('right orbit interrupted by a middle-button chord', [
     pointer('pointerdown', 200, 150, 1000, 0),
-    pointer('pointerdown', 200, 150, 1010, 2),
-    pointer('pointermove', 230, 150, 1020, 2),
-    pointer('pointerup', 230, 150, 1030, 2),
+    pointer('pointerdown', 200, 150, 1010, 2, 1, 'mouse', 6),
+    pointer('pointermove', 230, 150, 1020, 2, 1, 'mouse', 6),
+    pointer('pointerup', 230, 150, 1030, 2, 1, 'mouse', 2),
     pointer('pointermove', 240, 150, 1040, 0),
     pointer('pointerup', 240, 150, 1050, 0),
   ]),

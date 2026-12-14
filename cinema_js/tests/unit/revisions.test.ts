@@ -43,7 +43,7 @@ test('revision stops retain source styles; intermediate frames fade regions with
   }, 'page');
   const viewer = createViewer({} as HTMLElement, { kernel: 'page' }, { session, port: () => port });
   const source = golf.Part.cuboid(10, 10, 10);
-  source.set_face_colour(source.faces().to_array()[0], [0, 0, 1]);
+  source.set_face_colour(source.faces().to_array()[0], Float64Array.of(0, 0, 1));
   const bytes = golf.export_transfer(new golf.Group('root').with_part(source), 0.1, 15);
   const a = await viewer.load(bytes),
     b = await viewer.load(bytes);
@@ -65,9 +65,9 @@ test('revision stops retain source styles; intermediate frames fade regions with
   const events: Array<{ committed: boolean }> = [];
   viewer.on('revisionschange', (event) => events.push(event as { committed: boolean }));
   const faceId = viewer.nodes(added.name).find((n) => n.part !== undefined)?.path ?? '';
-  added.node(faceId).faces('Face(1v1)').style({ color: '#ff00ff' });
+  added.instance(faceId).faces('Face(1v1)').style({ color: '#ff00ff' });
   shared
-    .node(
+    .instance(
       (
         viewer.nodes(shared.name).find((n) => n.part !== undefined) ??
         assert.fail('missing shared part')
@@ -80,6 +80,8 @@ test('revision stops retain source styles; intermediate frames fade regions with
     treeRefreshes++;
   };
   const slider = viewer.revisions(options);
+  const near = (value: number | undefined, expected: number) =>
+    value !== undefined && Math.abs(value - expected) < 1e-9;
   const row = (model: string) => {
     const calls = port.of('setStyles').filter((c) => c[0] === model);
     return (calls.at(-1)?.[2] as InstanceStyle[])[0];
@@ -163,7 +165,7 @@ test('revision stops retain source styles; intermediate frames fade regions with
   slider.setPosition(0.02);
   port.tick(0);
   await Promise.resolve();
-  assert.ok(Math.abs(row(a.name).face.opacity - 0.6) < 1e-9);
+  assert.ok(near(row(a.name).face.opacity, 0.6));
   assert.equal(row(a.name).face.visible, true);
   assert.equal(row(a.name).face.color, '#224466', 'the fading source keeps its own colour');
   assert.equal(row(shared.name).face.opacity, 1, 'the shared region is solid under it');
@@ -171,7 +173,7 @@ test('revision stops retain source styles; intermediate frames fade regions with
   slider.setPosition(0.98);
   port.tick(0);
   await Promise.resolve();
-  assert.ok(Math.abs(row(b.name).face.opacity - 0.6) < 1e-9);
+  assert.ok(near(row(b.name).face.opacity, 0.6));
   assert.equal(
     row(b.name).edge.opacity,
     1,

@@ -12,6 +12,7 @@ import { directTransport } from '../../src/kernel/client.ts';
 import { createKernel } from '../../src/kernel/kernel.ts';
 import { dataModuleLoader } from '../../src/kernel/module-loader.ts';
 import { golf } from './golf.ts';
+import { asInstance } from './instances.ts';
 
 function setup() {
   const session = new Session(async (s) => {
@@ -231,14 +232,14 @@ test('inspect rejects stale and foreign instances and selections before dispatch
   const foreign = setup().make();
   try {
     const model = await viewer.show(golf.Part.cuboid(2, 2, 2), 'part', { model: 'owned' });
-    const old = model.children[0];
+    const old = asInstance(model.children[0]);
     const selection = old.faces(old.faceIds[0]);
     const remote = await foreign.show(golf.Part.cuboid(2, 2, 2), 'part', { model: 'owned' });
-    assert.throws(() => viewer.inspect(remote.children[0]), { code: 'NotFound' });
+    assert.throws(() => viewer.inspect(asInstance(remote.children[0])), { code: 'NotFound' });
     await model.remove();
     await viewer.show(golf.Part.cuboid(2, 2, 2), 'part', { model: 'owned' });
     assert.throws(() => viewer.inspect(old), { code: 'NotFound' });
-    assert.throws(() => viewer.inspect(viewer.models[0].children[0], selection), {
+    assert.throws(() => viewer.inspect(asInstance(viewer.models[0].children[0]), selection), {
       code: 'NotFound',
     });
   } finally {
@@ -264,7 +265,7 @@ test('inspect rechecks ownership after waiting for transfer reads', async () => 
     const transfer = session.transfers.get(model.name);
     assert.ok(transfer);
     transfer.read = wait;
-    const inspection = viewer.inspect(model.children[0]);
+    const inspection = viewer.inspect(asInstance(model.children[0]));
     session.remove(model.name, model.tokenValue);
     release();
     await assert.rejects(inspection, { code: 'NotFound' });
@@ -279,14 +280,19 @@ test('Booleans reject stale and foreign instances before dispatch and after tran
   const foreign = setup().make();
   try {
     const model = await viewer.show(golf.Part.cuboid(2, 2, 2), 'part', { model: 'owned' });
-    const old = model.children[0];
+    const old = asInstance(model.children[0]);
     const remote = await foreign.show(golf.Part.cuboid(2, 2, 2), 'part', { model: 'owned' });
-    await assert.rejects(viewer.intersection(old, remote.children[0]), { code: 'NotFound' });
-    await model.remove();
-    const replacement = await viewer.show(golf.Part.cuboid(2, 2, 2), 'part', { model: 'owned' });
-    await assert.rejects(viewer.difference(old, replacement.children[0], { name: 'stale-cut' }), {
+    await assert.rejects(viewer.intersection(old, asInstance(remote.children[0])), {
       code: 'NotFound',
     });
+    await model.remove();
+    const replacement = await viewer.show(golf.Part.cuboid(2, 2, 2), 'part', { model: 'owned' });
+    await assert.rejects(
+      viewer.difference(old, asInstance(replacement.children[0]), { name: 'stale-cut' }),
+      {
+        code: 'NotFound',
+      },
+    );
     const bytes = golf.export_transfer(
       new golf.Group('root').with_part(golf.Part.cuboid(1, 1, 1)),
       0.1,
@@ -300,7 +306,10 @@ test('Booleans reject stale and foreign instances before dispatch and after tran
     const pendingTransfer = session.transfers.get(transfer.name);
     assert.ok(pendingTransfer);
     pendingTransfer.read = wait;
-    const intersection = viewer.intersection(replacement.children[0], transfer.children[0]);
+    const intersection = viewer.intersection(
+      asInstance(replacement.children[0]),
+      asInstance(transfer.children[0]),
+    );
     session.remove(transfer.name, transfer.tokenValue);
     release();
     await assert.rejects(intersection, { code: 'NotFound' });
@@ -563,7 +572,7 @@ test('worker loss invalidates both viewers but retains transfer-only models', as
       golf.export_transfer(new golf.Group('root').with_part(golf.Part.cuboid(1, 1, 1)), 0.1, 15),
     );
     b.add(transfer);
-    await a.inspect(transfer.children[0]);
+    await a.inspect(asInstance(transfer.children[0]));
     assert.equal(session.transfers.has(transfer.name), true);
     const seen: string[] = [];
     for (const [viewer, label] of [

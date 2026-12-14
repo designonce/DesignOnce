@@ -418,8 +418,10 @@ is the value at the interval's last sample; the reader shows it at the interval'
 series are a value per entry of `full_rate_times`.
 
 - `readSystemRecording(input)` checks and copies a recording; segment columns become
-  `Float64Array`s. Older series layouts, without `segments`, are refused. An error names the first
-  wrong field, for example `bodies[0].motions[1].variable is not a recorded variable`.
+  `Float64Array`s. `SystemRecordingInput` is the type of what it accepts: version 1 with plain lists
+  for columns, version 2 with plain lists or `blocks` columns, or a recording it returned. Older
+  series layouts, without `segments`, are refused. An error names the first wrong field, for example
+  `bodies[0].motions[1].variable is not a recorded variable`.
 
 - `fetchSystemRecording(url)` fetches JSON or gzipped JSON (`.json.gz` served as is) and reads it.
 
@@ -521,26 +523,26 @@ Open `/system.html` with the example server for the turntable arm of
 
 ## Targets
 
-| Target                                     | What                                                     |
-| ------------------------------------------ | -------------------------------------------------------- |
-| `oss//cinema_js:dist`                      | `cinema.js`, `worker.js` and golf's WASM files, to serve |
-| `oss//cinema_js:shipping_dist`             | the same, minified                                       |
-| `oss//cinema_js:serve`                     | the examples on `http://127.0.0.1:8080/`                 |
-| `oss//cinema_js:unit_test`                 | the Node unit tests, run in CI                           |
-| `oss//cinema_js:typecheck`                 | `tsc` over `src/`                                        |
-| `oss//cinema_js:browser_simulation`        | recorded physics playback and capture in Chromium        |
-| `oss//cinema_js:browser_system`            | system recordings: parts, diagram, scopes, example page  |
-| `oss//cinema_js:browser_scene`             | the scene and its buffers in Chromium                    |
-| `oss//cinema_js:browser_report`            | report walkthrough                                       |
-| `oss//cinema_js:browser_edges_styles`      | CAD edges and styles in Chromium                         |
-| `oss//cinema_js:browser_contours`          | styled surface contours in Chromium                      |
-| `oss//cinema_js:browser_cube_capture`      | the view cube and capture in Chromium                    |
-| `oss//cinema_js:browser_grid`              | the ground grid in both projections and up axes          |
-| `oss//cinema_js:browser_perspective`       | off-centre photo-size capture and face picking           |
-| `oss//cinema_js:browser_end_to_end_worker` | the public API end to end, kernel in a worker            |
-| `oss//cinema_js:browser_end_to_end_page`   | the public API end to end, kernel on the page            |
-| `oss//cinema_js:measure_wasm_load`         | the WASM load times below                                |
-| `oss//cinema_js:measure_replace`           | the whole-body replace times below                       |
+| Target                                     | What                                                          |
+| ------------------------------------------ | ------------------------------------------------------------- |
+| `oss//cinema_js:dist`                      | `cinema.js`, `worker.js` and golf's WASM files, to serve      |
+| `oss//cinema_js:shipping_dist`             | the same, minified                                            |
+| `oss//cinema_js:serve`                     | the examples on `http://127.0.0.1:8080/`                      |
+| `oss//cinema_js:unit_test`                 | the Node unit tests, run in CI                                |
+| `oss//cinema_js:typecheck`                 | `tsc` over `src/`, then over the unit tests with Node's types |
+| `oss//cinema_js:browser_simulation`        | recorded physics playback and capture in Chromium             |
+| `oss//cinema_js:browser_system`            | system recordings: parts, diagram, scopes, example page       |
+| `oss//cinema_js:browser_scene`             | the scene and its buffers in Chromium                         |
+| `oss//cinema_js:browser_report`            | report walkthrough                                            |
+| `oss//cinema_js:browser_edges_styles`      | CAD edges and styles in Chromium                              |
+| `oss//cinema_js:browser_contours`          | styled surface contours in Chromium                           |
+| `oss//cinema_js:browser_cube_capture`      | the view cube and capture in Chromium                         |
+| `oss//cinema_js:browser_grid`              | the ground grid in both projections and up axes               |
+| `oss//cinema_js:browser_perspective`       | off-centre photo-size capture and face picking                |
+| `oss//cinema_js:browser_end_to_end_worker` | the public API end to end, kernel in a worker                 |
+| `oss//cinema_js:browser_end_to_end_page`   | the public API end to end, kernel on the page                 |
+| `oss//cinema_js:measure_wasm_load`         | the WASM load times below                                     |
+| `oss//cinema_js:measure_replace`           | the whole-body replace times below                            |
 
 The `browser_*` and `measure_*` targets are `cinema_local`: they need a browser and a GPU driver on
 this machine, and CI does not run them. Run the `browser_*` targets after a change to `render/`,

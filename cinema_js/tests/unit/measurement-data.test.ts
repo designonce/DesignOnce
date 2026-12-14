@@ -24,6 +24,7 @@ const report: InspectReport = {
 const measured = (field: string, value: number, witnessPoints: number[][]): InspectMeasurement => ({
   field,
   value,
+  unit: '',
   status: 'Complete',
   sources: [0],
   witnesses: witnessPoints.map((point, selection) => ({

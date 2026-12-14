@@ -255,7 +255,7 @@ test('static Site gives a copyable structured health record without posting', as
   const posts: any[] = [];
   (globalThis as any).document = {
     createElement: () => ({
-      children: [],
+      children: [] as unknown[],
       append(...children: any[]) {
         this.children.push(...children);
       },

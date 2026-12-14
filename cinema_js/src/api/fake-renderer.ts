@@ -31,6 +31,11 @@ import type {
   ViewerControls,
 } from './port.ts';
 
+type Click = Extract<PortInput, { type: 'click' }>;
+
+/** A click as a test writes it: unset pointer fields and modifiers are a plain left click's. */
+export type SentClick = Pick<Click, 'type' | 'x' | 'y' | 'clientX' | 'clientY'> & Partial<Click>;
+
 export class FakeRenderer implements RenderPort {
   readonly calls: Array<[string, ...unknown[]]> = [];
   readonly picks = new PickScene();
@@ -60,6 +65,8 @@ export class FakeRenderer implements RenderPort {
   setReferenceUi(state: Parameters<NonNullable<RenderPort['setReferenceUi']>>[0]): void {
     this.referenceUi = state;
   }
+  /** Absent, as a port without an assembly tree has it, until a test sets it to count refreshes. */
+  declare refreshAssemblyTree?: () => void;
   disposed = false;
   private input: InputHandler = () => ({ consumed: false });
   private sections: readonly SectionDraw[] = [];
@@ -330,7 +337,7 @@ export class FakeRenderer implements RenderPort {
   setSelectionBox(box: ScreenBox | null): void {
     this.record('setSelectionBox', box);
   }
-  async capture(): Promise<Blob> {
+  async capture(_options?: Parameters<RenderPort['capture']>[0]): Promise<Blob> {
     return new Blob([], { type: 'image/png' });
   }
   three(): Record<string, unknown> {
@@ -339,8 +346,14 @@ export class FakeRenderer implements RenderPort {
   onInput(handler: InputHandler): void {
     this.input = handler;
   }
-  /** Sends input as the canvas would. */
-  send(input: PortInput): InputResult {
+  /**
+   * Sends input as the canvas would. Two overloads, not one `PortInput | SentClick` parameter: the
+   * optional fields of `SentClick` make tsc treat them as discriminants, and a test's pointer event
+   * with a union `type` then has too many combinations to match `PortInput`.
+   */
+  send(input: PortInput): InputResult;
+  send(input: SentClick): InputResult;
+  send(input: PortInput | SentClick): InputResult {
     if (input.type === 'click')
       return this.input({
         ...input,

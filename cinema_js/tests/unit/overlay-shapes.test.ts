@@ -16,6 +16,9 @@ import {
 import { placeCamera } from '../../src/render/scene.ts';
 import { DEFAULT_RENDER, DEPTH_CLEAR_ORDER, renderOrder } from '../../src/render/variants.ts';
 
+/** The meshes drawShapes makes, with one material each. */
+type ShapeMesh = THREE.Mesh<THREE.BufferGeometry, THREE.Material>;
+
 const ortho = (group: THREE.Group, half: number) =>
   fitToPixels(
     group,
@@ -59,7 +62,7 @@ test('front overlay lines draw after x-ray edges and above their translucent fil
       style: { color: '#ff0000', depth: 'front', onTop: true },
     },
   ]);
-  const [fill, line] = group.children as THREE.Mesh[];
+  const [fill, line] = group.children as ShapeMesh[];
   assert.ok(FRONT_OVERLAY_ORDER > DEPTH_CLEAR_ORDER);
   assert.ok(FRONT_OVERLAY_ORDER > renderOrder({ ...DEFAULT_RENDER, depthMode: 'xray' }) + 0.3);
   assert.equal(fill.renderOrder, FRONT_OVERLAY_ORDER);
@@ -90,7 +93,7 @@ test('reference plane fill and outline draw against model depth without writing 
       style: { color: '#ff8800', opacity: 0.6, depth: 'model', width: 2, onTop: true },
     },
   ]);
-  const [fillFront, fillCovered, lineFront, lineCovered] = group.children as THREE.Mesh[];
+  const [fillFront, fillCovered, lineFront, lineCovered] = group.children as ShapeMesh[];
   for (const [front, covered, opacity] of [
     [fillFront, fillCovered, 0.3],
     [lineFront, lineCovered, 0.6],
@@ -143,7 +146,7 @@ test('arrowed model lines update one shared position buffer per fit', () => {
       style: { color: '#ff0000', depth: 'model' },
     },
   ]);
-  const [front, covered] = group.children as THREE.Mesh[];
+  const [front, covered] = group.children as ShapeMesh[];
   assert.equal(front.geometry, covered.geometry);
   const start = front.geometry.getAttribute('instanceStart') as THREE.InterleavedBufferAttribute;
   const end = front.geometry.getAttribute('instanceEnd') as THREE.InterleavedBufferAttribute;
@@ -263,7 +266,7 @@ test('reference points, lines and arrowheads draw against model depth, moved tow
       style: { color: '#ff8800', depth: 'model', width: 2 },
     },
   ]);
-  const objects = group.children as THREE.Mesh[];
+  const objects = group.children as ShapeMesh[];
   assert.equal(objects.length, 6, 'two passes each of the point, the line and the arrowhead');
   for (let i = 0; i < objects.length; i += 2) {
     const [front, covered] = [objects[i], objects[i + 1]];

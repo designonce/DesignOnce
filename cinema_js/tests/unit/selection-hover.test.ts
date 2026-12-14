@@ -50,7 +50,7 @@ test('hover shows the face under the cursor', async () => {
   const face = renderer.pickAt(camera, 200, 150).find((hit) => hit.kind === 'face');
   assert.ok(face);
   viewer.selectionGroup = 'green';
-  const events: ViewerHit[][] = [];
+  const events: Array<readonly ViewerHit[]> = [];
   viewer.on('hover', ({ hits }) => events.push(hits));
   const original = renderer.pickAt.bind(renderer);
   let picks = 0;

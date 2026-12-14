@@ -34,6 +34,24 @@ http_archive(
     strip_prefix = "three",
 )
 
+# Node's types, for the unit tests only (tsconfig.tests.json): the release that matches the dev
+# shell's Node 24, and the undici-types release it requires.
+http_archive(
+    name = "node_types",
+    urls = ["https://registry.npmjs.org/@types/node/-/node-24.19.5.tgz"],
+    sha256 = "e4fdf54226e020848c345f00efb9cd0fb698510e0365569103e11da894b3f27a",
+    type = "tar.gz",
+    strip_prefix = "node v24.19",
+)
+
+http_archive(
+    name = "undici_types",
+    urls = ["https://registry.npmjs.org/undici-types/-/undici-types-7.24.6.tgz"],
+    sha256 = "2abf595a86b87dd22951218848ec4ad89c018db0e656716dc04b8b2f9290a0f4",
+    type = "tar.gz",
+    strip_prefix = "package",
+)
+
 SOURCES = glob(["src/**/*.ts"])
 
 # Ship the same components in the live page and in agent-built pages.
@@ -87,7 +105,7 @@ genrule(
 # tsc read as they are.
 genrule(
     name = "tree",
-    srcs = SOURCES + glob(["tests/unit/**/*.ts", "tests/unit/**/*.json", "tests/types/**/*.ts", "tests/fixtures/*.json"]) + ["tsconfig.json", "examples/live.js", "examples/render-capture.js", "examples/stage.js", "examples/golf-feed.js", ":live_revisions", ":live_version_list", ":live_system_playback", ":live_selection", ":live_viewer"],
+    srcs = SOURCES + glob(["tests/unit/**/*.ts", "tests/unit/**/*.json", "tests/types/**/*.ts", "tests/fixtures/*.json"]) + ["tsconfig.json", "tsconfig.tests.json", "examples/live.js", "examples/render-capture.js", "examples/stage.js", "examples/golf-feed.js", ":live_revisions", ":live_version_list", ":live_system_playback", ":live_selection", ":live_viewer"],
     out = "tree",
     cmd = " && ".join([
         "mkdir -p $OUT/node_modules/@types",
@@ -98,6 +116,8 @@ genrule(
         "cp -R $(location oss//bindings/wasm/golf_js:golf_js-node) $OUT/golf_js",
         "cp -R $(location :three) $OUT/node_modules/three",
         "cp -R $(location :three_types) $OUT/node_modules/@types/three",
+        "cp -R $(location :node_types) $OUT/node_modules/@types/node",
+        "cp -R $(location :undici_types) $OUT/node_modules/undici-types",
         "mkdir -p $OUT/tests/data",
         "cp -R $(location oss//golf/crates/golf_transfer:occurrence_fixtures)/tests/contract/occurrences $OUT/tests/data/",
         "cp $(location oss//golf/crates/golf_test_data:data)/admix/torus_holes.step $OUT/tests/data/",
@@ -127,7 +147,7 @@ sh_test(
 genrule(
     name = "typecheck_result",
     out = "typecheck.txt",
-    cmd = "{} -p $(location :tree)/tsconfig.json && echo 'TypeScript check passed' > $OUT".format(TSC),
+    cmd = "{tsc} -p $(location :tree)/tsconfig.json && {tsc} -p $(location :tree)/tsconfig.tests.json && echo 'TypeScript check passed' > $OUT".format(tsc = TSC),
     default_target_platform = "oss//build/platforms:wasm32",
     modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
 )

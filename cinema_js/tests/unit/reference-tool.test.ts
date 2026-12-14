@@ -12,12 +12,14 @@ import { createViewer } from '../../src/api/viewer.ts';
 import type { CameraState } from '../../src/core/camera.ts';
 import { ViewerError } from '../../src/core/errors.ts';
 import { project } from '../../src/core/projection.ts';
+import type { Shape } from '../../src/core/shapes.ts';
 import { Vec3 } from '../../src/core/vec3.ts';
 import { directTransport } from '../../src/kernel/client.ts';
 import { createKernel } from '../../src/kernel/kernel.ts';
 import { dataModuleLoader } from '../../src/kernel/module-loader.ts';
 import { PickScene, snapAt } from '../../src/render/pick.ts';
 import { golf } from './golf.ts';
+import { keyboard } from './input.ts';
 
 async function setup(size = 10) {
   const renderer = new FakeRenderer();
@@ -38,13 +40,8 @@ async function setup(size = 10) {
     y = 150,
     keys: { shiftKey?: boolean; ctrlKey?: boolean; altKey?: boolean; metaKey?: boolean } = {},
   ) => renderer.send({ type: 'click', x, y, clientX: x, clientY: y, ...keys });
-  const key = (type: 'keydown' | 'keyup', name: string) =>
-    renderer.send({
-      type,
-      key: name,
-      shiftKey: name === 'Shift' && type === 'keydown',
-      repeat: false,
-    });
+  const press = keyboard();
+  const key = (type: 'keydown' | 'keyup', name: string) => renderer.send(press(type, name));
   return { viewer, renderer, click, key };
 }
 
@@ -696,7 +693,7 @@ test('snap interpolates a perspective edge at different depths', () => {
   assert.equal(hit?.kind, 'edge');
   assert.ok(Math.abs(hit.point[0] + 2 / 3) < 1e-6);
   assert.ok(Math.abs(hit.point[2] + 10 / 3) < 1e-6);
-  const at = project(camera, rect, hit.point);
+  const at = project(camera, rect, hit.point.toArray());
   assert.ok(Math.abs(at.x - (a.x + b.x) / 2) < 1e-6);
 });
 
@@ -704,8 +701,9 @@ test('alt plane uses one quarter of the model bounding-box diagonal even below 1
   const { viewer, click, renderer } = await setup(0.2);
   click(200, 150, { altKey: true, shiftKey: true });
   const overlays = renderer.of('setOverlay').filter(([name]) => name === 'references');
-  const shapes = overlays.at(-1)?.[1];
-  assert.ok(Array.isArray(shapes));
+  const sent = overlays.at(-1)?.[1];
+  assert.ok(Array.isArray(sent));
+  const shapes: readonly Shape[] = sent;
   const polygon = shapes.find((shape) => shape.type === 'polygon');
   assert.ok(polygon?.type === 'polygon');
   const outline = shapes.find((shape) => shape.type === 'line');
@@ -856,14 +854,10 @@ test('plain move previews the point and leaving clears it', async () => {
       .of('setOverlay')
       .filter(([name]) => name === 'reference-preview')
       .at(-1)?.[1];
+  const shown = preview();
   assert.ok(
-    Array.isArray(preview()) && preview().some((shape) => shape.type === 'point'),
-    JSON.stringify(
-      renderer
-        .of('setOverlay')
-        .filter(([name]) => name === 'reference-preview')
-        .at(-1),
-    ),
+    Array.isArray(shown) && shown.some((shape) => shape.type === 'point'),
+    JSON.stringify(shown),
   );
   renderer.send({ type: 'pointerleave' });
   assert.equal(preview(), null);

@@ -27,6 +27,7 @@ import {
   type TransferModel,
 } from '../../src/transfer/read.ts';
 import { golf, wireAndPoint } from './golf.ts';
+import { asInstance } from './instances.ts';
 
 const assembly = () => {
   const block = golf.Part.cuboid(10, 8, 6);
@@ -54,7 +55,7 @@ test('transfer history proves an unchanged face but not its removal and re-addit
   const id = face.id();
   const original = faceIdentity(source, '/0', id);
   assert.ok(original);
-  plate.set_face_colour(face, [1, 0, 0]);
+  plate.set_face_colour(face, Float64Array.of(1, 0, 0));
   const delta = readTransfer(golf.transfer_change(before, plate, 0.1, 15));
   assert.equal(delta.kind, 'change');
   const change = delta.change;
@@ -127,7 +128,7 @@ test('transfer history proves an unchanged face but not its removal and re-addit
 });
 
 test('committed transfer recolour keeps proven attachments, while kernel rebuild removes them', async () => {
-  const { viewer } = await transferViewer(false);
+  const { viewer, session } = await transferViewer(false);
   try {
     const plate = golf.Part.cuboid(1, 2, 3);
     const loaded = await viewer.load(
@@ -163,7 +164,7 @@ test('committed transfer recolour keeps proven attachments, while kernel rebuild
       .to_array()
       .find((f) => f.id() === face);
     assert.ok(changed);
-    plate.set_face_colour(changed, [1, 0, 0]);
+    plate.set_face_colour(changed, Float64Array.of(1, 0, 0));
     await loaded.applyChange(golf.transfer_change(before, plate, 0.1, 15));
     assert.deepEqual(
       viewer.references.map((ref) => ref.name),
@@ -176,7 +177,7 @@ test('committed transfer recolour keeps proven attachments, while kernel rebuild
       model(golf.export_transfer(new golf.Group('').with_part(plate), 0.1, 15)),
     );
     // A committed kernel geometry update has no transfer history.
-    viewer.session.accept({ v: 1, kind: 'changes', payload: event.bodies[0] });
+    session.accept({ v: 1, kind: 'changes', payload: event.bodies[0] });
     assert.deepEqual(
       viewer.references.map((ref) => ref.name),
       [],
@@ -223,7 +224,7 @@ test('a transfer change that re-adds the same face ID removes its attached handl
       .to_array()
       .find((row) => row.id() === face);
     assert.ok(changed);
-    plate.set_face_colour(changed, [1, 0, 0]);
+    plate.set_face_colour(changed, Float64Array.of(1, 0, 0));
     const [kind, record] = decodeFile(golf.transfer_change(before, plate, 0.1, 15));
     const edit = (record[0] as unknown[][])[0];
     const removed = edit[0] as unknown[][];
@@ -649,11 +650,18 @@ test('a part reads its marks, and needs its ownership and marks', () => {
 
 test("a face's marks are lines named by the face, and a change replaces them", () => {
   const part = golf.Part.cuboid(10, 20, 30);
-  const top = () => part.faces().highest(part, golf.Axis.Z).get(0);
+  const top = () => {
+    const face = part.faces().highest(part, golf.Axis.Z).get(0);
+    assert.ok(face);
+    return face;
+  };
   const mark = (xy: number[]) =>
     part.add_mark(
       top(),
-      golf.Chain.polyline(part, xy).move_by(part, golf.Location.translation(0, 0, 15)),
+      golf.Chain.polyline(part, Float64Array.from(xy)).move_by(
+        part,
+        golf.Location.translation(0, 0, 15),
+      ),
     );
   const [made] = mark([-2, -3, 3, 4]);
   const once = new golf.Group('').with_part(part).fork_part(0);
@@ -781,7 +789,7 @@ test('the kernel applies change files to a transfer file before it reads it', as
   before.set_name('block');
   const after = before;
   const saved = new golf.Group('').with_part(before).fork_part(0);
-  after.set_face_colour(before.faces().to_array()[0], [1, 0, 0]);
+  after.set_face_colour(before.faces().to_array()[0], Float64Array.of(1, 0, 0));
   const bytes = golf.export_transfer(new golf.Group('').with_part(saved), 0.1, 15);
   const change = golf.transfer_change(saved, after, 0.1, 15);
   await host.handle({
@@ -828,7 +836,8 @@ test('an instance lists its drawn faces and finds their middle', async () => {
   // A cylinder's edges include its two end circles.
   assert.ok(pin.edgeIds.length >= 2, `the pin's edges: ${pin.edgeIds}`);
   assert.ok(pin.edgeIds.every((id) => id.startsWith('Edge(')));
-  const centre = pin.centre() ?? [];
+  const centre = pin.centre();
+  assert.ok(centre);
   // The mean of the drawn points: inside the pin, which has radius 2 about x = 20, y = 0.
   assert.ok(Math.hypot(centre[0] - 20, centre[1]) < 2, `the middle is inside the pin: ${centre}`);
   assert.equal(pin.centre('Face(999v1)'), undefined);
@@ -952,7 +961,7 @@ for (const kernel of ['before', 'after'] as const)
       if (kernel === 'after') await instance.info();
       const face = block.faces().to_array()[0];
       const before = block.fork();
-      block.set_face_colour(face, [1, 0, 0]);
+      block.set_face_colour(face, Float64Array.of(1, 0, 0));
       const bytes = golf.transfer_change(before, block, 0.1, 15);
       const change = readTransfer(bytes);
       assert.equal(change.kind, 'change');
@@ -994,14 +1003,14 @@ test('default transfer preload fits the full model but does not refit a moved ca
     assert.deepEqual(viewer.camera.target.toArray(), fitted.target);
     assert.equal(viewer.camera.height, fitted.height);
     await untilTransfer(() => loads.length === 1);
-    await viewer.inspect(model.children[0]);
+    await viewer.inspect(asInstance(model.children[0]));
     assert.deepEqual(viewer.camera.target.toArray(), fitted.target);
     assert.equal(viewer.camera.height, fitted.height);
 
     viewer.camera.target.x += 12;
     const moved = viewer.camera.toJSON();
     crash();
-    await viewer.inspect(model.children[0]);
+    await viewer.inspect(asInstance(model.children[0]));
     assert.deepEqual(
       viewer.camera.toJSON(),
       moved,
@@ -1015,9 +1024,9 @@ test('default transfer preload fits the full model but does not refit a moved ca
 test('loaded colours, page styles, reset and modelColours option', async () => {
   const part = golf.Part.cuboid(2, 3, 4);
   part.set_name('coloured');
-  part.set_colour([0, 1, 0]);
+  part.set_colour(Float64Array.of(0, 1, 0));
   const painted = part;
-  painted.set_face_colour(part.faces().to_array()[0], [1, 0, 0]);
+  painted.set_face_colour(part.faces().to_array()[0], Float64Array.of(1, 0, 0));
   const bytes = golf.export_transfer(new golf.Group('root').with_part(painted), 0.1, 15);
   const file = model(bytes);
   const faces = file.bodies[0].faces;
@@ -1073,7 +1082,7 @@ test('loaded colours, page styles, reset and modelColours option', async () => {
     // A face recoloured by a change keeps its new file colour after a page style is removed.
     const previous = painted.fork();
     const changed = painted;
-    changed.set_face_colour(painted.faces().to_array()[1], [0, 0, 1]);
+    changed.set_face_colour(painted.faces().to_array()[1], Float64Array.of(0, 0, 1));
     const change = golf.transfer_change(previous, changed, 0.1, 15);
     await loaded.applyChange(change);
     const updated = readTransfer(change);
@@ -1116,7 +1125,7 @@ test('default preload and body changes survive worker recovery with occurrence m
     before.set_name('lead');
     const after = before;
     const saved = new golf.Group('').with_part(before).fork_part(0);
-    after.set_face_colour(before.faces().to_array()[0], [1, 0, 0]);
+    after.set_face_colour(before.faces().to_array()[0], Float64Array.of(1, 0, 0));
     const source = new golf.Group('root').with_group(new golf.Group('same').with_part(saved));
     const model = await viewer.load(golf.export_transfer(source, 0.1, 15));
     const lead = model.children[0] as import('../../src/api/model.ts').Instance;
@@ -1184,7 +1193,7 @@ test('preload opt-out waits for inspection and a failed background read can be r
     const model = await lazy.viewer.load(golf.export_transfer(assembly(), 0.1, 15));
     await new Promise((resolve) => setTimeout(resolve, 0));
     assert.deepEqual(lazy.loads, []);
-    await lazy.viewer.inspect(model.children[0]);
+    await lazy.viewer.inspect(asInstance(model.children[0]));
     assert.deepEqual(lazy.loads, [0]);
   } finally {
     lazy.viewer.dispose();
@@ -1196,7 +1205,7 @@ test('preload opt-out waits for inspection and a failed background read can be r
     retry.refuse();
     const model = await retry.viewer.load(golf.export_transfer(assembly(), 0.1, 15));
     await untilTransfer(() => warnings.some((message) => message.includes('read refused')));
-    await retry.viewer.inspect(model.children[0]);
+    await retry.viewer.inspect(asInstance(model.children[0]));
     assert.deepEqual(retry.loads, [0, 0]);
   } finally {
     retry.viewer.dispose();
@@ -1215,10 +1224,10 @@ test('a shared transfer can recover after the viewer that loaded it is disposed'
   );
   try {
     const coloured = golf.Part.cuboid(1, 2, 3);
-    coloured.set_colour([0, 1, 0]);
+    coloured.set_colour(Float64Array.of(0, 1, 0));
     const source = new golf.Group('root').with_group(new golf.Group('same').with_part(coloured));
     const model = await viewer.load(golf.export_transfer(source, 0.1, 15));
-    await viewer.inspect(model.children[0]);
+    await viewer.inspect(asInstance(model.children[0]));
     const shared = other.add(model);
     await new Promise<void>(queueMicrotask);
     const rows = otherPort.of('setStyles').at(-1)?.[2] as Array<{ face: { color: string } }>;
@@ -1226,7 +1235,7 @@ test('a shared transfer can recover after the viewer that loaded it is disposed'
     const before = (shared.children[0] as import('../../src/api/model.ts').Instance).groupRefs;
     viewer.dispose();
     crash();
-    await other.inspect(shared.children[0]);
+    await other.inspect(asInstance(shared.children[0]));
     assert.deepEqual(loads, [0, 0]);
     assert.deepEqual(
       (shared.children[0] as import('../../src/api/model.ts').Instance).groupRefs,
@@ -1355,7 +1364,7 @@ test('getter forks still find and replace their definition after a transfer reco
       loaded.instancesOf(held).map((i) => i.path),
       ['/0'],
     );
-    plate.set_colour([1, 0, 0]);
+    plate.set_colour(Float64Array.of(1, 0, 0));
     await loaded.applyChange(golf.transfer_change(before, plate, 0.1, 15));
     await instance.info();
     assert.deepEqual(
@@ -1423,7 +1432,7 @@ test('a colour change keeps an unmeshed face in the file and the mesh open', asy
         .to_array()
         .find((f) => f.id() === id);
       assert.ok(face, `the part has ${id}`);
-      plate.set_face_colour(face, [1, 0, 0]);
+      plate.set_face_colour(face, Float64Array.of(1, 0, 0));
       await loaded.applyChange(golf.transfer_change(before, plate, 0.1, 15));
       assert.equal(closed(), false);
       assert.ok(!loaded.instance('/0').faceIds.includes(unmeshed));
@@ -1634,7 +1643,7 @@ test('standalone occurrence replay validates retirements before changing the vie
     const split = await viewer.load(fixture('two'));
     await split.applyChange(fixture('place-and-split'));
     assert.equal(split.children.length, 4);
-    await model.children[0].info();
+    await asInstance(model.children[0]).info();
     await model.applyChange(fixture('delete'));
     assert.equal(model.children.length, 1);
   } finally {

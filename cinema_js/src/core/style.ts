@@ -39,6 +39,9 @@ export type StyleOptions = {
   computedMaterialColors: string[];
 };
 
+/** The style options as a read of several targets gives them: `undefined` where their values differ. */
+export type StyleRead = { [K in keyof StyleOptions]: StyleOptions[K] | undefined };
+
 export const BLEND_MODES = ['normal', 'add', 'multiply', 'premultiplied', 'screen'] as const;
 export type BlendMode = (typeof BLEND_MODES)[number];
 export const DEPTH_MODES = ['normal', 'overlay', 'xray'] as const;

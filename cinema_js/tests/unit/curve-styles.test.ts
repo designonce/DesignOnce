@@ -103,7 +103,9 @@ test('face bounds and contour ownership resolve separately from fill and outline
     viewer.select(face, { group: 'green' });
     const selected = rows()[0];
     assert.equal(selected.contours.find((c) => c.id === id)?.style.color, groupHex('green'));
-    assert.equal(selected.contours.find((c) => c.id === id)?.style.width > 1, true);
+    const selectedContour = selected.contours.find((c) => c.id === id);
+    assert.ok(selectedContour);
+    assert.equal(selectedContour.style.width > 1, true);
     const edgeId = port
       .of('applyChanges')
       .flatMap((call) => call[0] as Array<{ faces: Array<{ id: string; edges?: string[] }> }>)

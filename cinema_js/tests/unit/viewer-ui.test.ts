@@ -21,10 +21,10 @@ class Element {
   dataset: Record<string, string> = {};
   style = Object.assign(
     {
-      setProperty(key: string, value: string) {
+      setProperty(this: Record<string, string>, key: string, value: string) {
         this[key] = value;
       },
-      removeProperty(key: string) {
+      removeProperty(this: Record<string, string>, key: string) {
         delete this[key];
       },
     },

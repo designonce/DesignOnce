@@ -47,7 +47,9 @@ test('scheme options and touch bindings are refused while mouse overrides work',
   assert.throws(
     () =>
       compileBindings([], {
-        entries: { tap: { id: 'tap', device: 'touch', phase: 'tap', command: { action: 'pick' } } },
+        entries: {
+          tap: { id: 'tap', device: 'touch' as never, phase: 'tap', command: { action: 'pick' } },
+        },
       }),
     /touch/,
   );

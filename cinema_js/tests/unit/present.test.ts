@@ -5,9 +5,11 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Instance } from '../../src/api/model.ts';
 import type { Viewer } from '../../src/api/viewer.ts';
+import type { InspectReport } from '../../src/kernel/inspect.ts';
 import { createPresenter } from '../../src/present/present.ts';
 
-function fakeViewer(onLoad?: (source: unknown) => void) {
+/** A load returns its model only once `loading`, if given, settles. */
+function fakeViewer(onLoad?: (source: unknown) => void, loading?: Promise<void>) {
   const calls: unknown[][] = [];
   const part = (name: string) => {
     const instance = Object.create(Instance.prototype) as Instance;
@@ -49,6 +51,7 @@ function fakeViewer(onLoad?: (source: unknown) => void) {
     load: async (source: unknown) => {
       calls.push(['load', source]);
       onLoad?.(source);
+      if (loading) await loading;
       return models[loads++];
     },
     applyStyles: (model: string, entries: unknown) => calls.push(['applyStyles', model, entries]),
@@ -230,13 +233,20 @@ test('measurements show native units, precision and status', async (t) => {
     unit: string,
     status = 'ClosedForm',
     error?: number,
-  ) => ({
-    items: [{ measurements: [{ field, value, unit, status, error }] }],
+  ): InspectReport => ({
+    items: [
+      {
+        selection: 0,
+        kind: 'Plane',
+        basis: [],
+        measurements: [{ field, value, unit, status, error, sources: [0], witnesses: [] }],
+      },
+    ],
     pairs: [],
     totals: [],
     diagnostics: [],
   });
-  const inspect = (native: ReturnType<typeof report>) => {
+  const inspect = (native: InspectReport) => {
     viewer.inspect = async () => ({ values: {}, report: native });
   };
   const measure = (field?: string) =>
@@ -338,17 +348,16 @@ test('dispose hides and removes cached versions, comparison and extras', async (
 });
 
 test('a model load finishing after dispose is removed, not cached', async () => {
-  const { viewer, calls, models } = fakeViewer();
-  let finish!: (model: (typeof models)[number]) => void;
-  viewer.load = async () =>
-    new Promise((resolve) => {
-      finish = resolve;
-    });
+  let finish!: () => void;
+  const loading = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  const { viewer, calls, models } = fakeViewer(undefined, loading);
   const presenter = createPresenter(viewer, { model: (v) => `model-${v}` });
   const presenting = presenter.present({}, 1);
   await Promise.resolve();
   presenter.dispose();
-  finish(models[0]);
+  finish();
   await presenting;
   assert.equal((models[0] as (typeof models)[0] & { hidden?: boolean }).hidden, true);
   assert.deepEqual(

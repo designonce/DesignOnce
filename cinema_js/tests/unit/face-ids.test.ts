@@ -263,7 +263,7 @@ test('the ID pass keeps a body mesh between reads and frees it, not the geometry
   const original = InstancedMesh.prototype.dispose;
   InstancedMesh.prototype.dispose = function () {
     disposed++;
-    original.call(this);
+    return original.call(this);
   };
   const pass = new FaceIdPass(fakeRenderer());
   // An occluder's copy shares the source's instance buffers, so the pass never disposes it.

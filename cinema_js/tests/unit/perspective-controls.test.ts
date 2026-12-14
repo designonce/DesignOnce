@@ -9,6 +9,7 @@ import type { NavigationView } from '../../src/core/navigation.ts';
 import { project, unproject } from '../../src/core/projection.ts';
 import { interpolateView } from '../../src/core/smoothing.ts';
 import { Controls, NavigationInput as Navigation } from './action-controls.ts';
+import { keyInput, wheelInput } from './input.ts';
 
 const viewport = { width: 400, height: 300 };
 const box = { min: [-5, -5, -5] as const, max: [5, 5, 5] as const };
@@ -71,7 +72,7 @@ test('wheel dolly has a fixed lens, anchors a picked surface and stops before it
   const { camera, apply } = setup();
   const surface = unproject(cameraState(camera), viewport, 270, 120, 70);
   const fov = camera.fov;
-  for (let i = 0; i < 500; i++) apply({ type: 'wheel', x: 270, y: 120, deltaY: -100 }, surface);
+  for (let i = 0; i < 500; i++) apply(wheelInput(270, 120, -100), surface);
   const image = project(cameraState(camera), viewport, surface);
   close(image.x, 270, 'surface x');
   close(image.y, 120, 'surface y');
@@ -82,7 +83,7 @@ test('wheel dolly has a fixed lens, anchors a picked surface and stops before it
 test('infinity dolly advances target at minimum distance without changing fov', () => {
   const { camera, apply } = setup();
   const fov = camera.fov;
-  for (let i = 0; i < 600; i++) apply({ type: 'wheel', x: 200, y: 150, deltaY: -100 });
+  for (let i = 0; i < 600; i++) apply(wheelInput(200, 150, -100));
   assert.ok(camera.target.y > 0, 'the target goes through its old position');
   assert.ok(camera.position.y > camera.target.y - 1);
   assert.equal(camera.fov, fov);
@@ -182,7 +183,7 @@ test('dolly caps eye travel at the minimum height before moving', () => {
   camera.fov = 50;
   const nav = new Navigation();
   const next = nav.handle(
-    { type: 'wheel', x: 200, y: 150, deltaY: -1800 },
+    wheelInput(200, 150, -1800),
     {
       camera: cameraState(camera),
       ...viewport,
@@ -254,7 +255,7 @@ test('auto pivot stays sticky through a perspective orbit and changes after zoom
   assert.deepEqual(pivots[0], [0, 0, 0]);
   assert.deepEqual(pivots[2], [0, 0, 0]);
   camera.height = 2;
-  controls.handle({ type: 'wheel', x: 200, y: 150, deltaY: 100 }, 20);
+  controls.handle(wheelInput(200, 150, 100), 20);
   drag(30);
   assert.ok(
     pivots.some((p) => p?.[0] === 1),
@@ -294,7 +295,7 @@ test('settling depth keeps the image fixed and preserves the eye', () => {
       motionSmoothing: 'none',
     }),
   });
-  controls.handle({ type: 'keydown', key: 'not-a-key', shiftKey: false, repeat: false }, 0);
+  controls.handle(keyInput('keydown', 'not-a-key'), 0);
   assert.deepEqual(camera.position.toArray(), eye);
   const after = project(cameraState(camera), viewport, point);
   close(after.x, before.x, 'settle x');

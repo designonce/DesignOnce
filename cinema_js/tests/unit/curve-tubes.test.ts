@@ -3,18 +3,39 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import type { BodyChanges, EdgeLine } from '../../src/kernel/mesh.ts';
 import { EdgeLayer } from '../../src/render/edges.ts';
+
+const edge = (id: string, points: number[]): EdgeLine => ({
+  id,
+  vertices: [],
+  points: new Float32Array(points),
+});
+
+/** A change to the edges of body `b` of model `m`, and nothing else. */
+const edgeChanges = (
+  whole: boolean,
+  edges: EdgeLine[],
+  removedEdges: string[] = [],
+): BodyChanges => ({
+  model: 'm',
+  body: 'b',
+  whole,
+  faces: [],
+  removedFaces: [],
+  edges,
+  removedEdges,
+  bounds: { min: [0, 0, 0], max: [0, 0, 0] },
+  closed: false,
+  warnings: [],
+});
 
 test('CAD tube uses sampled segments, flat ends and the given millimetre radius', () => {
   const layer = new EdgeLayer();
   layer.apply({
-    whole: true,
-    model: 'm',
-    body: 'b',
+    ...edgeChanges(true, [edge('Edge(1)', [0, 0, 0, 2, 0, 0, 2, 2, 0])]),
     points: [],
-    edges: [{ id: 'Edge(1)', points: new Float32Array([0, 0, 0, 2, 0, 0, 2, 2, 0]) }],
-    removedEdges: [],
-  } as Parameters<EdgeLayer['apply']>[0]);
+  });
   const mesh = layer.tube(new Set(['Edge(1)']), 0.5);
   assert.ok(mesh);
   const positions = mesh.geometry.getAttribute('position');
@@ -30,25 +51,13 @@ test('CAD tube uses sampled segments, flat ends and the given millimetre radius'
   assert.equal(Math.abs(positions.getX(20) - 2), 0.5);
   mesh.geometry.dispose();
   mesh.material.dispose();
-  layer.apply({
-    whole: false,
-    model: 'm',
-    body: 'b',
-    edges: [{ id: 'Edge(1)', points: new Float32Array([0, 0, 0, 4, 0, 0]) }],
-    removedEdges: [],
-  } as Parameters<EdgeLayer['apply']>[0]);
+  layer.apply(edgeChanges(false, [edge('Edge(1)', [0, 0, 0, 4, 0, 0])]));
   const edited = layer.tube(new Set(['Edge(1)']), 0.5);
   assert.equal(edited?.geometry.getAttribute('position').count, 20);
   assert.equal(edited.geometry.getAttribute('position').getX(10), 4);
   edited.geometry.dispose();
   edited.material.dispose();
-  layer.apply({
-    whole: false,
-    model: 'm',
-    body: 'b',
-    edges: [],
-    removedEdges: ['Edge(1)'],
-  } as Parameters<EdgeLayer['apply']>[0]);
+  layer.apply(edgeChanges(false, [], ['Edge(1)']));
   assert.equal(layer.tube(new Set(['Edge(1)']), 0.5), null);
   layer.dispose();
 });

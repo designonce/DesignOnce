@@ -8,14 +8,16 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { sphereInsideViewport } from '../../src/core/box-viewport.ts';
 import { Camera, cameraState } from '../../src/core/camera.ts';
+import type { ControlsHost } from '../../src/core/controls.ts';
 import { namedView } from '../../src/core/navigation.ts';
 import { defaultOptions } from '../../src/core/options.ts';
 import { project } from '../../src/core/projection.ts';
 import { Controls } from './action-controls.ts';
+import { keyInput, wheelInput } from './input.ts';
 
-const options = {
+const options: ReturnType<ControlsHost['options']> = {
   orbitSensitivity: 1,
-  orbitPivot: 'viewCenter' as 'auto' | 'viewCenter' | 'modelCenter',
+  orbitPivot: 'viewCenter',
   modelClickPivot: false,
   zoomToCursor: true,
   minHeight: 1,
@@ -23,8 +25,8 @@ const options = {
   zoomOutLimit: 0.01,
   panLimit: 4,
   navigationAnimation: 0,
-  upAxis: 'z' as const,
-  motionSmoothing: 'none' as 'none' | 'light' | 'full',
+  upAxis: 'z',
+  motionSmoothing: 'none',
 };
 
 const setup = (
@@ -61,7 +63,7 @@ const setup = (
   let now = 1000;
   const key = (k: string, shiftKey = false, repeat = false) => {
     now += 100;
-    controls.handle({ type: 'keydown', key: k, shiftKey, repeat }, now);
+    controls.handle(keyInput('keydown', k, { shiftKey, repeat }), now);
   };
   const setBox = (next: typeof box) => {
     box = next;
@@ -156,17 +158,17 @@ test('the wheel zooms about the cursor, within minHeight and maxHeight', () => {
   const before = world(80, 30);
   const h = camera.height;
   let now = 1000;
-  controls.handle({ type: 'wheel', x: 80, y: 30, deltaY: -100 }, now);
+  controls.handle(wheelInput(80, 30, -100), now);
   assert.ok(camera.height < h);
   near(world(80, 30), before, 'the point under the cursor');
   for (let i = 0; i < 60; i += 1) {
     now += 100;
-    controls.handle({ type: 'wheel', x: 50, y: 50, deltaY: -100 }, now);
+    controls.handle(wheelInput(50, 50, -100), now);
   }
   assert.equal(camera.height, 5);
   for (let i = 0; i < 60; i += 1) {
     now += 100;
-    controls.handle({ type: 'wheel', x: 50, y: 50, deltaY: 100 }, now);
+    controls.handle(wheelInput(50, 50, 100), now);
   }
   assert.equal(camera.height, 30);
 });
@@ -449,7 +451,7 @@ test('auto keeps a centre hit when orbiting brings the sphere fully on screen', 
   assert.equal(sphereInsideViewport(box, cameraState(camera), { width: 100, height: 100 }), true);
   orbit(controls);
   assert.deepEqual(pivots, [hit, null, hit, null]);
-  controls.handle({ type: 'wheel', x: 50, y: 50, deltaY: 100 }, 20000);
+  controls.handle(wheelInput(50, 50, 100), 20000);
   orbit(controls);
   assert.deepEqual(pivots.slice(-2), [[0, 0, 0], null]);
 });
@@ -478,7 +480,7 @@ test('after a pan, a wheel zoom or a key, the target is back at the depth of the
     if (input === 'pan') {
       orbit(controls, 1);
     } else if (input === 'wheel') {
-      controls.handle({ type: 'wheel', x: 50, y: 50, deltaY: -100 }, 3000);
+      controls.handle(wheelInput(50, 50, -100), 3000);
     } else {
       key('ArrowLeft');
     }

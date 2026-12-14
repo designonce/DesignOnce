@@ -107,7 +107,9 @@ export function record(viewer, feed, presenter, limits = feed.host === 'artifact
   let omitted = 0;
   const tree = { selected: null, hidden: [] };
   const base = { format: 4, generation: feed.state.generation ?? null, version: presenter.version ?? null,
-    at: Date.now(), groups: output, tree, revisions: null, omitted: 0, unsupported: 0 };
+    at: Date.now(), groups: output, tree,
+    revisions: /** @type {{ report: string, from: string, to: string, fraction: number } | null} */ (null),
+    omitted: 0, unsupported: 0 };
   if (base.generation != null && bytes(base.generation) > 1023) return null;
   if (['local', 'site'].includes(feed.host) && typeof base.generation !== 'string') return null;
   if (!presenter.identify && (typeof base.generation !== 'string' ||
@@ -301,6 +303,7 @@ function writeIfOwner(claimed, write) {
 /**
  * Share only picks from the version currently shown by the presenter. A second call for the same
  * viewer returns the share already running, showing it in the new status if given.
+ * @param {{ feed: object, viewer: object, presenter: object, status?: object }} share
  */
 export function shareSelection({ feed, viewer, presenter, status }) {
   const running = shares.get(viewer);
@@ -696,6 +699,7 @@ export function runtimeAcknowledgement(feed) {
       clearTimeout(timer);
     }
   }
+  /** @param {{ status: string, error: string | null } | null} [renderer] The stage's health. */
   function acknowledge(version, catalog, models, expectedCount, renderer = null, generation = feed.state.generation ?? null) {
     if (!db || disposed) return;
     desired = { generation, version, catalog, models, expectedCount, renderer };

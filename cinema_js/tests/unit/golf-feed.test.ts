@@ -616,10 +616,10 @@ test('a corrected frozen asset retries without replaying progress', async () => 
     ];
     await send(artifactDoc('1', entries('@upload:0')));
     let progress = 0;
-    const retried: number[] = [];
+    const retried: unknown[] = [];
     feed.subscribe((_, change) => {
       if (change.type === 'thread_opened') progress++;
-      if (change.type === 'blob_registered') retried.push(change.data.version);
+      if (change.type === 'blob_registered') retried.push(change.data?.version);
     });
     await send(artifactDoc('1', entries('asset-3')));
     assert.equal((feed as any).blobs.models.get('3').asset, 'asset-3');
@@ -736,7 +736,7 @@ test('Site retries failed event blobs from the same cursor and rejects older sna
       await (feed as any).sitePoll();
       assert.equal(feed.state.threads[0].title, 'Plate');
       assert.equal(feed.state.current_version, 3);
-      assert.equal(feed.state.posts.get('note').value, 'live');
+      assert.equal(feed.state.posts.get('note')?.value, 'live');
       assert.equal(feed.status.kind, 'live');
       const before = feed.state.progress_id;
       await (feed as any).siteSnapshot();

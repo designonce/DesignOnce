@@ -111,7 +111,7 @@ test('invalid combined writes preserve a handle owner and reference hold', () =>
       { orbitSensitivity: 2 },
     ]) {
       assert.throws(
-        () => viewer.set({ ...scalar, bindings: { touches: { ONE: 'invalid' as 'pan' } } }),
+        () => viewer.set({ ...scalar, bindings: { touches: { ONE: 'invalid' } } as never }),
         (error: unknown) => error instanceof ViewerError && error.code === 'InvalidValue',
       );
       assert.equal(facade.effectiveBindings, bindings);
@@ -375,8 +375,11 @@ test('effective bindings are detached and disposal rejects later writes', () => 
   facade.dispose();
   facade.dispose();
   assert.throws(
-    () => facade.set({ touches: { ONE: 'pan' } }),
-    (error: unknown) => error instanceof ViewerError && error.code === 'InvalidValue',
+    () => facade.set({ mouseButtons: { MIDDLE: 'orbit' } }),
+    (error: unknown) =>
+      error instanceof ViewerError &&
+      error.code === 'InvalidValue' &&
+      /viewer is disposed/.test(error.message),
   );
   viewer.dispose();
 });
