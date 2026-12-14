@@ -11,10 +11,9 @@
 // the models it cuts (their materials are not drawn), but its stencil meshes still count them, so
 // its caps show alone.
 //
-// `union` sections that cut a body keep what any of them keeps (Three.js's `clipIntersection`), so
-// together they remove only what is below all of them. The cap of each is then drawn only where it
-// is below the other union planes, the part of its plane that bounds what is kept. A `ghost` draws
-// what the planes cut away faintly: the body again, and its edges, cut by the planes turned round.
+// Ordinary sections all have to keep a point; at least one union section must also keep it when
+// any apply. Per-material shader tests express both groups. Caps and cut outlines are grouped by
+// model, and ghosts use the complement of the surface test.
 
 import {
   AlwaysStencilFunc,
@@ -50,6 +49,7 @@ import {
 } from 'three';
 import { look } from '../core/look.ts';
 import { EdgeLayer } from './edges.ts';
+import { type SectionClip, sectionClip } from './section-clip.ts';
 import type { SectionHandles } from './section-handles.ts';
 import { cut, type Segments } from './section-outline.ts';
 import { type StyleTexture, useStyleTexture } from './style-texture.ts';
@@ -68,8 +68,8 @@ export type SectionDraw = {
   show: boolean;
   /** The line round each cut, `#rrggbb` and a width in CSS pixels; `null` for none. */
   outline: { color: string; width: number } | null;
-  /** A drag handle that moves the plane along its normal. */
-  handle?: boolean;
+  /** Translation along local Z, rotation about local X/Y, or both. */
+  handle?: boolean | 'translate' | 'rotate' | 'both';
   /** Whether the models it cuts are hidden, so that only its caps and outline show. */
   sliceOnly?: boolean;
   /** Draw diagonal hatching on the cut material. */
@@ -81,6 +81,13 @@ export type SectionDraw = {
   union?: boolean;
   /** Whether what the sections cut away from its models is drawn faint, with no cap. */
   ghost?: boolean;
+};
+
+/** Identity and drag position supplied by the viewer, independently of drawing options. */
+export type SectionUpdate = {
+  keys?: readonly object[];
+  index?: number;
+  pivot?: readonly number[];
 };
 
 /** The colour of a drawn plane. */
@@ -121,6 +128,9 @@ const ORDER = 0.1;
 export class Sections {
   private list: SectionDraw[] = [];
   private planes: Plane[] = [];
+  private keys: readonly object[] = [];
+  private readonly pivots = new WeakMap<object, Vector3>();
+  private readonly boxes = new WeakMap<object, Box3>();
   /** Each plane turned round: it keeps what the plane cuts away. */
   private flipped: Plane[] = [];
   /** The stencil meshes, caps and drawn planes of the sections, made again when they change. */
@@ -132,6 +142,7 @@ export class Sections {
   /** The outline of each section that has one: cut again whenever the section is placed. */
   private outlines: Array<{
     index: number;
+    model: string;
     layer: EdgeLayer;
     mesh: Mesh<InstancedBufferGeometry, ShaderMaterial>;
   }> = [];
@@ -168,13 +179,17 @@ export class Sections {
   }
 
   /**
-   * Whether `point` (world) of a body of `model` is kept: by every section that cuts it, or by any
-   * when they are all union sections.
+   * Whether every ordinary section and at least one union section (when present) keep a point.
    */
   keeps(model: string, point: readonly number[]): boolean {
     const p = new Vector3(...point);
-    const kept = this.cutting(model).map((i) => this.planes[i].distanceToPoint(p) >= -1e-6);
-    return this.unites(model) ? kept.some(Boolean) : kept.every(Boolean);
+    const cutting = this.cutting(model);
+    const keeps = (i: number) => this.planes[i].distanceToPoint(p) >= -1e-6;
+    const union = cutting.filter((i) => this.list[i].union);
+    return (
+      cutting.filter((i) => !this.list[i].union).every(keeps) &&
+      (union.length === 0 || union.some(keeps))
+    );
   }
 
   /** The indices of the sections that cut the bodies of `model`. */
@@ -182,10 +197,15 @@ export class Sections {
     return this.list.flatMap((s, i) => (applies(s, model) ? [i] : []));
   }
 
-  /** Whether the sections that cut `model` are all union sections, so they keep what any keeps. */
-  unites(model: string): boolean {
-    const cutting = this.cutting(model);
-    return cutting.length > 0 && cutting.every((i) => this.list[i].union === true);
+  private clip(indices: readonly number[]): SectionClip {
+    return {
+      ordinary: indices.filter((i) => !this.list[i].union).map((i) => this.planes[i]),
+      union: indices.filter((i) => this.list[i].union).map((i) => this.planes[i]),
+    };
+  }
+
+  pivot(index: number): number[] | undefined {
+    return this.pivots.get(this.keys[index])?.toArray();
   }
 
   /** Whether a section hides the bodies of `model`, so that only its slice shows. */
@@ -193,13 +213,30 @@ export class Sections {
     return this.list.some((s) => s.sliceOnly && applies(s, model));
   }
 
-  set(list: readonly SectionDraw[]): void {
+  set(list: readonly SectionDraw[], update: SectionUpdate = {}): void {
+    const keys = update.keys ?? list.map((_, i) => this.keys[i] ?? {});
+    list.forEach((s, i) => {
+      const plane = new Plane(new Vector3(...s.plane.slice(0, 3)), -s.plane[3]);
+      const pivot = this.pivots.get(keys[i]);
+      if (update.index === i && update.pivot) {
+        this.pivots.set(keys[i], new Vector3(...update.pivot));
+      } else if (pivot) {
+        plane.projectPoint(pivot, pivot);
+      }
+    });
+    const sameKeys = keys.length === this.keys.length && keys.every((k, i) => k === this.keys[i]);
+    this.keys = keys;
     // Only planes moved, as while a section is dragged: every material holds the same Plane
     // objects, so they change in place, and the caps and outlines are placed and cut again,
     // without making their meshes again.
     const shape = (all: readonly SectionDraw[]) =>
       JSON.stringify(all.map((s) => ({ ...s, plane: null })));
-    if (list.length > 0 && list.length === this.list.length && shape(list) === shape(this.list)) {
+    if (
+      sameKeys &&
+      list.length > 0 &&
+      list.length === this.list.length &&
+      shape(list) === shape(this.list)
+    ) {
       list.forEach((s, i) => {
         this.list[i] = { ...s };
         this.planes[i].normal.set(s.plane[0], s.plane[1], s.plane[2]);
@@ -240,17 +277,13 @@ export class Sections {
    * The planes that cut the edges of a body of `model`, as its own, and whether an edge is kept
    * where any of them keeps it. A union section that keeps edges whole keeps every edge.
    */
-  edgeClip(model: string): { planes: Plane[]; union: boolean } {
-    if (this.global) return { planes: [], union: false };
+  edgeClip(model: string): SectionClip {
+    if (this.global) return { ordinary: [], union: [] };
     const cutting = this.cutting(model);
-    if (this.unites(model)) {
-      const whole = cutting.some((i) => this.list[i].keepEdges);
-      return { planes: whole ? [] : cutting.map((i) => this.planes[i]), union: true };
-    }
-    return {
-      planes: cutting.filter((i) => !this.list[i].keepEdges).map((i) => this.planes[i]),
-      union: false,
-    };
+    const wholeUnion = cutting.some((i) => this.list[i].union && this.list[i].keepEdges);
+    return this.clip(
+      cutting.filter((i) => !this.list[i].keepEdges && !(wholeUnion && this.list[i].union)),
+    );
   }
 
   /** Before a draw: makes the planes and caps again if they changed, and places the caps. */
@@ -289,126 +322,129 @@ export class Sections {
     const all = [...bodies];
     for (const body of all) {
       const cut = this.global ? [] : this.cutting(body.model);
-      const union = this.unites(body.model);
+      const clip = this.clip(cut);
       const shown = !this.hides(body.model);
       for (const material of body.materials()) {
-        material.clippingPlanes = cut.map((i) => this.planes[i]);
-        material.clipIntersection = union;
+        sectionClip(material, clip);
         material.visible = shown;
       }
       const edges = this.edgeClip(body.model);
       for (const material of body.edgeMaterials()) {
-        material.clippingPlanes = edges.planes;
-        material.clipIntersection = edges.union;
+        sectionClip(material, edges);
         material.visible = shown;
       }
-      if (shown && cut.some((i) => this.list[i].ghost)) this.ghost(body, cut, union);
+      if (shown && cut.some((i) => this.list[i].ghost)) this.ghost(body, clip);
     }
     // The other sections that cut everything a section cuts also cut its cap and its outline. Of
     // union sections, the others keep the cap only where they cut away: where it bounds what is kept.
-    const othersOf = (index: number) =>
-      this.list.flatMap((s, i) =>
-        i !== index && covers(s, this.list[index])
-          ? [s.union && this.list[index].union ? this.flipped[i] : this.planes[i]]
-          : [],
-      );
+    const othersOf = (index: number, model: string): SectionClip => {
+      const others = this.cutting(model).filter((i) => i !== index);
+      if (!this.list[index].union) return this.clip(others);
+      return {
+        ordinary: others.map((i) => (this.list[i].union ? this.flipped[i] : this.planes[i])),
+        union: [],
+      };
+    };
     this.list.forEach((section, index) => {
       const meshes: Mesh[] = [];
-      if (section.outline) {
-        const layer = new EdgeLayer();
-        const mesh = layer.mesh();
-        mesh.name = 'section outline';
-        mesh.material.uniforms.color.value.set(section.outline.color);
-        // Its own plane does not cut it: the outline lies on that plane.
-        mesh.material.clippingPlanes = othersOf(index);
-        mesh.renderOrder = 1;
-        this.outlines.push({ index, layer, mesh });
-        this.add(mesh);
-      }
-      const order = ORDER + index * 0.01;
-      const closed = all.filter((b) => b.closed && applies(section, b.model));
-      if (section.cap !== null && closed.length > 0) {
-        for (const body of closed) {
-          for (const [side, op] of [
-            [BackSide, IncrementWrapStencilOp],
-            [FrontSide, DecrementWrapStencilOp],
-          ] as const) {
-            const material = new MeshStandardMaterial({
-              colorWrite: false,
-              depthWrite: false,
-              depthTest: false,
-              side,
-              clippingPlanes: [this.planes[index]],
-              stencilWrite: true,
-              stencilFunc: AlwaysStencilFunc,
-              stencilFail: op,
-              stencilZFail: op,
-              stencilZPass: op,
-            });
-            // Only opaque faces count towards caps; faint bodies have no cap.
-            useStyleTexture(material, body.styles, this.background, 'cap');
-            const mesh = follower(body, material);
-            if (mesh instanceof InstancedMesh && body.object instanceof InstancedMesh) {
-              const zero = new Matrix4().makeScale(0, 0, 0);
-              mesh.instanceMatrix = new InstancedBufferAttribute(
-                new Float32Array(body.object.instanceMatrix.array),
-                16,
-              );
-              mesh.onBeforeRender = () => {
-                const source = body.object as InstancedMesh;
-                mesh.instanceMatrix.array.set(source.instanceMatrix.array);
-                body.capVisible().forEach((visible, i) => {
-                  if (!visible) mesh.setMatrixAt(i, zero);
-                });
-                mesh.instanceMatrix.needsUpdate = true;
-              };
-            } else {
-              mesh.onBeforeRender = () => mesh.scale.setScalar(body.capVisible()[0] ? 1 : 0);
-            }
-            mesh.name = 'section stencil';
-            mesh.renderOrder = order;
-            this.parts.push(mesh);
-            this.stencils.push({ mesh, body, index });
-          }
+      const models = [...new Set(all.filter((b) => applies(section, b.model)).map((b) => b.model))];
+      for (const model of models) {
+        if (section.outline) {
+          const layer = new EdgeLayer();
+          const mesh = layer.mesh();
+          mesh.name = 'section outline';
+          mesh.material.uniforms.color.value.set(section.outline.color);
+          // Its own plane does not cut it: the outline lies on that plane.
+          sectionClip(mesh.material, othersOf(index, model));
+          mesh.renderOrder = 1;
+          this.outlines.push({ index, model, layer, mesh });
+          this.add(mesh);
         }
-        const others = othersOf(index);
-        const cap = new Mesh(
-          new PlaneGeometry(1, 1),
-          new MeshStandardMaterial({
-            color: new Color(section.cap),
-            metalness: section.capMetalness ?? 0.16,
-            roughness: section.capRoughness ?? 0.7,
-            side: DoubleSide,
-            clippingPlanes: others,
-            stencilWrite: true,
-            stencilRef: 0,
-            stencilFunc: NotEqualStencilFunc,
-            stencilFail: ReplaceStencilOp,
-            stencilZFail: ReplaceStencilOp,
-            stencilZPass: ReplaceStencilOp,
-          }),
-        );
-        if (section.hatch) {
-          cap.material.onBeforeCompile = (shader) => {
-            shader.fragmentShader = shader.fragmentShader.replace(
-              '#include <color_fragment>',
-              `#include <color_fragment>
+        const order = ORDER + (index + models.indexOf(model) / Math.max(models.length, 1)) * 0.01;
+        const closed = all.filter((b) => b.closed && b.model === model);
+        if (section.cap !== null && closed.length > 0) {
+          for (const body of closed) {
+            for (const [side, op] of [
+              [BackSide, IncrementWrapStencilOp],
+              [FrontSide, DecrementWrapStencilOp],
+            ] as const) {
+              const material = new MeshStandardMaterial({
+                colorWrite: false,
+                depthWrite: false,
+                depthTest: false,
+                side,
+                clippingPlanes: [this.planes[index]],
+                stencilWrite: true,
+                stencilFunc: AlwaysStencilFunc,
+                stencilFail: op,
+                stencilZFail: op,
+                stencilZPass: op,
+              });
+              // Only opaque faces count towards caps; faint bodies have no cap.
+              useStyleTexture(material, body.styles, this.background, 'cap');
+              const mesh = follower(body, material);
+              if (mesh instanceof InstancedMesh && body.object instanceof InstancedMesh) {
+                const zero = new Matrix4().makeScale(0, 0, 0);
+                mesh.instanceMatrix = new InstancedBufferAttribute(
+                  new Float32Array(body.object.instanceMatrix.array),
+                  16,
+                );
+                mesh.onBeforeRender = () => {
+                  const source = body.object as InstancedMesh;
+                  mesh.instanceMatrix.array.set(source.instanceMatrix.array);
+                  body.capVisible().forEach((visible, i) => {
+                    if (!visible) mesh.setMatrixAt(i, zero);
+                  });
+                  mesh.instanceMatrix.needsUpdate = true;
+                };
+              } else {
+                mesh.onBeforeRender = () => mesh.scale.setScalar(body.capVisible()[0] ? 1 : 0);
+              }
+              mesh.name = 'section stencil';
+              mesh.renderOrder = order;
+              this.parts.push(mesh);
+              this.stencils.push({ mesh, body, index });
+            }
+          }
+          const others = othersOf(index, model);
+          const cap = new Mesh(
+            new PlaneGeometry(1, 1),
+            new MeshStandardMaterial({
+              color: new Color(section.cap),
+              metalness: section.capMetalness ?? 0.16,
+              roughness: section.capRoughness ?? 0.7,
+              side: DoubleSide,
+              stencilWrite: true,
+              stencilRef: 0,
+              stencilFunc: NotEqualStencilFunc,
+              stencilFail: ReplaceStencilOp,
+              stencilZFail: ReplaceStencilOp,
+              stencilZPass: ReplaceStencilOp,
+            }),
+          );
+          if (section.hatch) {
+            cap.material.onBeforeCompile = (shader) => {
+              shader.fragmentShader = shader.fragmentShader.replace(
+                '#include <color_fragment>',
+                `#include <color_fragment>
               float stripe = abs(fract((gl_FragCoord.x + gl_FragCoord.y) / 16.0) - 0.5);
               diffuseColor.rgb *= mix(0.45, 1.0, smoothstep(0.025, 0.105, stripe));`,
-            );
-          };
+              );
+            };
+          }
+          sectionClip(cap.material, others);
+          cap.name = 'section cap';
+          // A single non-instanced solid can carry its identity through the cap depth pass.
+          if (closed.length === 1 && !(closed[0].object instanceof InstancedMesh)) {
+            cap.userData.thicknessBody = closed[0].object;
+          }
+          cap.renderOrder = order + 0.005 / Math.max(models.length, 1);
+          // Pixels the other planes clip keep their count, so the next section starts from zero.
+          cap.onAfterRender = (renderer) => renderer.clearStencil();
+          cap.frustumCulled = false;
+          meshes.push(cap);
+          this.add(cap);
         }
-        cap.name = 'section cap';
-        // A single non-instanced solid can carry its identity through the cap depth pass.
-        if (closed.length === 1 && !(closed[0].object instanceof InstancedMesh)) {
-          cap.userData.thicknessBody = closed[0].object;
-        }
-        cap.renderOrder = order + 0.005;
-        // Pixels the other planes clip keep their count, so the next section starts from zero.
-        cap.onAfterRender = (renderer) => renderer.clearStencil();
-        cap.frustumCulled = false;
-        meshes.push(cap);
-        this.add(cap);
       }
       if (section.show) {
         const plane = new Mesh(
@@ -429,22 +465,18 @@ export class Sections {
       }
       if (meshes.length) this.quads.push({ index, meshes });
     });
-    const handled = this.list.flatMap((s, i) => (s.handle ? [i] : []));
-    if (this.handles && JSON.stringify(handled) !== JSON.stringify(this.handles.indices)) {
-      this.handles.set(handled, () => this.planes);
-    }
+    const handled = this.list.flatMap((s, index) =>
+      s.handle ? [{ index, mode: s.handle === true ? ('translate' as const) : s.handle }] : [],
+    );
+    if (this.handles) this.handles.set(handled, () => this.planes, this.keys);
     this.stale = true;
   }
 
   /**
-   * Draws what the sections `cut` (indices) cut away from `body` faintly, without highlights: a copy
-   * of its surface in each instance's own colour and of each instance's edges, cut by the planes
-   * turned round. Union sections cut away only what is
-   * below all of them, so the copy keeps what every turned plane keeps; other sections cut away
-   * what is below any, so it keeps what any turned plane keeps.
+   * Draws the rejected portion faintly, without highlights, using the inverse of the surface test.
+   * Each instance keeps its own colour; the copy has no cap.
    */
-  private ghost(body: SectionBody, cut: number[], union: boolean): void {
-    const planes = cut.map((i) => this.flipped[i]);
+  private ghost(body: SectionBody, clip: SectionClip): void {
     const surface = body.surface.clone();
     useGhostLooks(surface, body.looks);
     Object.assign(surface, {
@@ -452,9 +484,8 @@ export class Sections {
       transparent: true,
       opacity: look.faintOpacity,
       depthWrite: false,
-      clippingPlanes: planes,
-      clipIntersection: !union,
     });
+    sectionClip(surface, { ...clip, inverse: true });
     const mesh = follower(body, surface);
     mesh.name = 'section ghost';
     this.parts.push(mesh);
@@ -468,9 +499,8 @@ export class Sections {
         clipping: true,
         transparent: true,
         depthWrite: false,
-        clippingPlanes: planes,
-        clipIntersection: !union,
       });
+      sectionClip(material, { ...clip, inverse: true });
       const line = new Mesh(edges.geometry, material);
       line.name = 'section ghost edges';
       line.frustumCulled = false;
@@ -515,11 +545,11 @@ export class Sections {
       const bounds = boundsOf(body);
       mesh.visible = !bounds.isEmpty() && this.planes[index].intersectsBox(bounds);
     }
-    for (const { index, layer } of this.outlines) {
+    for (const { index, model, layer } of this.outlines) {
       const plane = this.planes[index];
       const out: Segments = { starts: [], ends: [] };
       for (const body of all) {
-        if (!applies(this.list[index], body.model) || !body.object.visible) continue;
+        if (body.model !== model || !body.object.visible) continue;
         const bounds = boundsOf(body);
         if (bounds.isEmpty() || !plane.intersectsBox(bounds)) continue;
         const geometry = body.geometry;
@@ -557,17 +587,23 @@ export class Sections {
         mesh.scale.set(size, size, 1);
       }
     }
-    // Each handle in the middle of what its section cuts, on the plane.
+    // Handle pivots start at the shown box centre, then follow the recorded cause of a change.
     for (const index of handled) {
-      const section = this.list[index];
       box.makeEmpty();
       for (const body of all) {
-        if (applies(section, body.model) && body.object.visible) box.union(boundsOf(body));
+        if (body.object.visible) box.union(boundsOf(body));
       }
       if (box.isEmpty()) continue;
       const plane = this.planes[index];
-      const centre = plane.projectPoint(box.getCenter(new Vector3()), new Vector3());
-      this.handles?.place(index, centre, plane);
+      const key = this.keys[index];
+      let pivot = this.pivots.get(key);
+      const before = this.boxes.get(key);
+      if (!pivot || (before && !before.equals(box) && !box.containsPoint(pivot))) {
+        pivot = plane.projectPoint(box.getCenter(new Vector3()), new Vector3());
+        this.pivots.set(key, pivot);
+      }
+      this.boxes.set(key, box.clone());
+      this.handles?.place(index, pivot, plane);
     }
   }
 
@@ -663,12 +699,6 @@ if (vGhost.r >= 0.0) diffuseColor.rgb = vGhost.rgb;`,
 
 function applies(section: SectionDraw, model: string): boolean {
   return section.models === null || section.models.includes(model);
-}
-
-/** Whether `outer` cuts every model that `inner` cuts. */
-function covers(outer: SectionDraw, inner: SectionDraw): boolean {
-  if (outer.models === null) return true;
-  return inner.models?.every((m) => outer.models?.includes(m)) ?? false;
 }
 
 /**

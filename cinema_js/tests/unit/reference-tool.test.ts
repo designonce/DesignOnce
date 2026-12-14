@@ -140,34 +140,11 @@ test('pointer snapshots replace reference holds without keyup', async () => {
   viewer.dispose();
 });
 
-test('a remapped axis binding places an axis without Alt', async () => {
+test('the axis choice previews and places without Alt, then resets on activation', async () => {
   const { viewer, renderer, click } = await setup();
-  viewer.bindings.set({
-    entries: {
-      'custom/axis': {
-        id: 'custom/axis',
-        device: 'keyboard',
-        phase: 'key',
-        key: 'a',
-        context: 'reference',
-        command: { action: 'setMode', mode: 'axis', activation: 'toggle' },
-      },
-    },
-  });
+  assert.equal(viewer.referenceTool.kind, 'point');
+  viewer.referenceTool.kind = 'axis';
   try {
-    assert.equal(
-      renderer.send({
-        type: 'keydown',
-        key: 'a',
-        code: 'KeyA',
-        shiftKey: false,
-        ctrlKey: false,
-        altKey: false,
-        metaKey: false,
-        repeat: false,
-      }).consumed,
-      true,
-    );
     renderer.send({
       type: 'pointermove',
       id: 1,
@@ -188,6 +165,24 @@ test('a remapped axis binding places an axis without Alt', async () => {
     assert.equal(preview?.[0]?.type, 'line');
     click();
     assert.equal(viewer.references[0]?.kind, 'axis');
+    assert.equal(viewer.referenceTool.kind, 'axis');
+    renderer.send({
+      type: 'keydown',
+      key: 'Escape',
+      code: 'Escape',
+      repeat: false,
+      shiftKey: false,
+      ctrlKey: false,
+      altKey: false,
+      metaKey: false,
+    });
+    assert.equal(viewer.referenceTool.kind, 'axis');
+    viewer.referenceTool.on = false;
+    viewer.referenceTool.on = true;
+    assert.equal(viewer.referenceTool.kind, 'point');
+    assert.throws(() => {
+      viewer.referenceTool.kind = 'line' as never;
+    }, ViewerError);
   } finally {
     viewer.dispose();
   }
@@ -265,7 +260,7 @@ test('bound actions carry resolved placement, face and box modes', async () => {
     selectionAction: (action: {
       type: string;
       payload: {
-        modes?: { axis?: boolean; xray?: boolean; inclusive?: boolean };
+        modes?: { kind?: string; xray?: boolean; inclusive?: boolean };
         mode?: string;
         group: string;
       };
@@ -274,7 +269,7 @@ test('bound actions carry resolved placement, face and box modes', async () => {
   const original = host.selectionAction.bind(host);
   const actions: Array<{
     type: string;
-    modes?: { axis?: boolean; xray?: boolean; inclusive?: boolean };
+    modes?: { kind?: string; xray?: boolean; inclusive?: boolean };
     mode?: string;
     group: string;
   }> = [];
@@ -287,9 +282,10 @@ test('bound actions carry resolved placement, face and box modes', async () => {
     });
     return original(action);
   };
-  click(200, 150, { altKey: true });
+  viewer.referenceTool.kind = 'axis';
+  click(200, 150);
   assert.equal(actions.at(-1)?.type, 'placeReference');
-  assert.equal(actions.at(-1)?.modes?.axis, true);
+  assert.equal(actions.at(-1)?.modes?.kind, 'axis');
   viewer.referenceTool.on = false;
   const pickReference = renderer.pickReference.bind(renderer);
   renderer.pickReference = () => null;
@@ -697,9 +693,10 @@ test('snap interpolates a perspective edge at different depths', () => {
   assert.ok(Math.abs(at.x - (a.x + b.x) / 2) < 1e-6);
 });
 
-test('alt plane uses one quarter of the model bounding-box diagonal even below 1 mm', async () => {
+test('a chosen plane uses one quarter of the model bounding-box diagonal even below 1 mm', async () => {
   const { viewer, click, renderer } = await setup(0.2);
-  click(200, 150, { altKey: true, shiftKey: true });
+  viewer.referenceTool.kind = 'plane';
+  click(200, 150);
   const overlays = renderer.of('setOverlay').filter(([name]) => name === 'references');
   const sent = overlays.at(-1)?.[1];
   assert.ok(Array.isArray(sent));
@@ -720,14 +717,15 @@ test('alt plane uses one quarter of the model bounding-box diagonal even below 1
   viewer.dispose();
 });
 
-test('alt click places one axis', async () => {
+test('the axis choice ignores Shift for placement', async () => {
   const { viewer, click, key, renderer } = await setup();
-  click(200, 150, { altKey: true });
+  viewer.referenceTool.kind = 'axis';
+  click(200, 150, { shiftKey: true });
   assert.deepEqual(
     viewer.references.map((r) => r.kind),
     ['axis'],
   );
-  key('keyup', 'Alt');
+  key('keyup', 'Shift');
   assert.equal(viewer.references.length, 1);
   assert.ok(
     renderer
@@ -742,8 +740,9 @@ test('alt click places one axis', async () => {
   viewer.dispose();
 });
 
-test('alt and shift preview and place one plane with the surface normal', async () => {
+test('the plane choice previews and places one plane with the surface normal', async () => {
   const { viewer, click, renderer } = await setup();
+  viewer.referenceTool.kind = 'plane';
   renderer.send({
     type: 'pointermove',
     id: 1,
@@ -754,7 +753,7 @@ test('alt and shift preview and place one plane with the surface normal', async 
     buttons: 0,
     shiftKey: true,
     ctrlKey: false,
-    altKey: true,
+    altKey: false,
     metaKey: false,
   });
   assert.ok(
@@ -768,20 +767,21 @@ test('alt and shift preview and place one plane with the surface normal', async 
           shapes.some((s) => s.type === 'line' && s.style.depth === 'model'),
       ),
   );
-  click(210, 150, { altKey: true, shiftKey: true });
+  click(210, 150, { shiftKey: true });
   const [plane] = viewer.references;
   assert.equal(plane.kind, 'plane');
   if (plane.kind === 'plane') assert.ok(Math.abs(plane.options.normal[2]) > 0.9);
   viewer.dispose();
 });
 
-test('a plane picked on a face retains its surface in the format 4 record', async () => {
+test('a plane picked on a face retains its surface in the format 5 record', async () => {
   const { viewer, renderer, click } = await setup();
   const camera = renderer.camera;
   assert.ok(camera);
   const surface = renderer.pickSurface(camera, 200, 150);
   assert.ok(surface);
-  click(200, 150, { altKey: true, shiftKey: true });
+  viewer.referenceTool.kind = 'plane';
+  click(200, 150);
   const [plane] = viewer.references;
   assert.equal(plane.kind, 'plane');
   if (plane.kind === 'plane')
@@ -795,7 +795,7 @@ test('a plane picked on a face retains its surface in the format 4 record', asyn
     { version: 1, model: viewer.shownModel },
     ARTIFACT_LIMITS,
   );
-  assert.equal(value?.format, 4);
+  assert.equal(value?.format, 5);
   assert.deepEqual(value?.tree, { selected: null, hidden: [] });
   assert.equal(value?.revisions, null);
   const shared = value?.groups[0].references[0];

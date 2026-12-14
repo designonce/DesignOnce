@@ -485,7 +485,7 @@ class CommandLine(InitializedProject):
             page_script = (DIST / "live/live.js").read_text()
             self.assertIn("if (viewer && !projectMode)", page_script)
             selection = {
-                "format": 4,
+                "format": 5,
                 "generation": generation,
                 "version": 1,
                 "at": int(time.time() * 1000),
@@ -500,6 +500,10 @@ class CommandLine(InitializedProject):
                 ],
                 "tree": {"selected": {"artifact": "bracket", "fingerprint": "abc", "model": "bracket"}, "hidden": []},
                 "revisions": None,
+                "sections": [
+                    {"name": "user", "plane": [0, 0, 1, 2], "by": "user", "on": False},
+                    {"name": "cut", "plane": [1, 0, 0, 3], "by": "agent", "on": True},
+                ],
                 "omitted": 0,
                 "unsupported": 0,
             }
@@ -511,7 +515,7 @@ class CommandLine(InitializedProject):
             )
             with urllib.request.urlopen(event, timeout=3) as response:
                 self.assertEqual(response.status, 200)
-            for old_format in (1, 2, 3, 5):
+            for old_format in (1, 2, 3, 4, 6):
                 obsolete = urllib.request.Request(
                     stage + "event",
                     data=json.dumps({"action": "selection", "value": {"format": old_format}}).encode(),
@@ -521,6 +525,21 @@ class CommandLine(InitializedProject):
                 with self.assertRaises(urllib.error.HTTPError) as refused:
                     urllib.request.urlopen(obsolete, timeout=3)
                 self.assertEqual(refused.exception.code, 400)
+                self.assertIn(
+                    "golf selection requires format 5; reload the page to replace an older selection",
+                    refused.exception.read().decode(),
+                )
+            broken = {**selection, "sections": [{"name": "user", "plane": [0, 0, 2, 0], "by": "user", "on": True}]}
+            invalid = urllib.request.Request(
+                stage + "event",
+                data=json.dumps({"action": "selection", "value": broken}).encode(),
+                headers={"Content-Type": "application/json", "Origin": stage.rstrip("/")},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as refused:
+                urllib.request.urlopen(invalid, timeout=3)
+            self.assertEqual(refused.exception.code, 400)
+            self.assertIn("selection requires a valid format 5 record or null", refused.exception.read().decode())
             received, code = self.project.cli("live", "selection", env=environment)
             self.assertEqual(received, {"golf_selection": selection})
             prompt = {"hook_event_name": "UserPromptSubmit", "session_id": "prompt-test"}
@@ -542,8 +561,9 @@ class CommandLine(InitializedProject):
                 {
                     "hookSpecificOutput": {
                         "hookEventName": "UserPromptSubmit",
-                        "additionalContext": "The user's selection on the golf page (format 4):\n"
-                        + json.dumps(selection, separators=(",", ":"), sort_keys=True),
+                        "additionalContext": "The user's selection on the golf page (format 5):\n"
+                        + json.dumps(selection, separators=(",", ":"), sort_keys=True)
+                        + '\nSection "user" (user, off): [0,0,1,2]\nSection "cut" (agent, on): [1,0,0,3]',
                     }
                 },
             )

@@ -32,7 +32,19 @@ export class ReferenceTool {
   };
   private readonly stop: () => void;
   private previous: string | null = null;
-  private modes: ReferenceModes = { chain: false, snap: false, axis: false, plane: false };
+  private choice: ReferenceModes['kind'] = 'point';
+  get kind(): ReferenceModes['kind'] {
+    return this.choice;
+  }
+  set kind(kind: ReferenceModes['kind']) {
+    if (!['point', 'axis', 'plane'].includes(kind))
+      throw new ViewerError('InvalidValue', 'referenceTool.kind: expected point, axis or plane');
+    if (this.choice === kind) return;
+    this.choice = kind;
+    this.cancel();
+    this.host.onChanged();
+    this.refreshPreview();
+  }
   private cursor: { x: number; y: number } | null = null;
   private drawingOverride: { name: string; origin: Vec3; normal: Vec3 } | null = null;
 
@@ -59,6 +71,7 @@ export class ReferenceTool {
       this.cancel();
       this.host.port.setOverlay('reference-preview', null);
     }
+    this.choice = 'point';
     this.enabled = value;
     this.host.onChanged();
     if (value) {
@@ -68,8 +81,7 @@ export class ReferenceTool {
   }
 
   setModes(modes: ReferenceModes, _reason: 'input' | 'cancel'): void {
-    this.modes = { ...modes };
-    this.refreshPreview();
+    this.preview(this.cursor ? [this.cursor.x, this.cursor.y] : null, modes, this.host.group());
   }
 
   cancel(): boolean {
@@ -84,7 +96,9 @@ export class ReferenceTool {
     this.cursor = { x, y };
     this.host.beforePick();
     const state = cameraState(this.host.camera);
-    const { snap, chain, axis, plane } = modes;
+    const { snap, chain, kind } = modes;
+    const plane = kind === 'plane',
+      axis = kind === 'axis';
     const hit = snap ? this.host.port.snapAt(state, x, y, 8) : null;
     const surface = this.host.port.pickSurface(state, x, y);
     if (plane || axis) {
@@ -268,7 +282,6 @@ export class ReferenceTool {
   }
 
   preview(at: Point2 | null, modes: ReferenceModes, group: GroupColour): void {
-    this.modes = { ...modes };
     this.cursor = at ? { x: at[0], y: at[1] } : null;
     if (!this.on || !this.cursor || this.host.port.referenceGizmoBusy?.()) {
       this.host.port.setOverlay('reference-preview', null);
@@ -277,7 +290,9 @@ export class ReferenceTool {
     const { x, y } = this.cursor;
     const state = cameraState(this.host.camera);
     const shapes: Shape[] = [];
-    const { snap, axis, plane } = modes;
+    const { snap, kind } = modes;
+    const plane = kind === 'plane',
+      axis = kind === 'axis';
     const edge = snap ? this.host.port.snapAt(state, x, y, 8) : null;
     const surface = this.host.port.pickSurface(state, x, y);
     if ((edge || !snap) && surface) {

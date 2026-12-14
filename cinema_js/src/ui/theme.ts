@@ -43,6 +43,13 @@ export function uiToken(element: HTMLElement, name: string): string {
 export const REVISION_THUMB = 12;
 
 const styles = /* css */ `
+.golf-viewer-ui .golf-inspection.golf-section-panel {z-index:4;max-width:calc(100% - 16px)}
+.golf-viewer-ui .golf-section-axes,.golf-viewer-ui .golf-section-checks {display:flex;gap:8px;margin:6px 0}
+.golf-viewer-ui .golf-section-checks label {display:flex;align-items:center;gap:4px}
+.golf-viewer-ui .golf-section-slider {display:grid;grid-template-columns:1fr auto;gap:4px;margin:10px 0}
+.golf-viewer-ui .golf-section-slider output {max-width:150px;overflow:auto;font:11px var(--golf-font-mono)}
+.golf-viewer-ui .golf-section-slider input {grid-column:1 / -1;width:100%;margin:0;accent-color:var(--golf-primary)}
+
 .golf-viewer-ui .golf-ui-button {
   box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;gap:6px;
   min-height:34px;padding:6px 10px;border:1.5px solid var(--golf-control-border);border-radius:0;
@@ -141,6 +148,11 @@ const styles = /* css */ `
   gap:4px;max-height:calc(100% - 220px);overflow:auto;pointer-events:auto;z-index:3;
 }
 .golf-viewer-ui .golf-reference-badges[hidden] {display:none}
+.golf-viewer-ui.golf-reference-placing .golf-reference-badges {top:var(--golf-reference-bottom, 250px);max-height:calc(100% - var(--golf-reference-bottom, 250px) - 12px)}
+.golf-viewer-ui .golf-reference-ring {position:absolute;top:8px;right:8px;width:208px;height:208px;overflow:visible;pointer-events:none;transform-origin:top right;z-index:3}
+.golf-viewer-ui .golf-reference-ring[hidden] {display:none}
+.golf-viewer-ui .golf-reference-choice {position:absolute;width:36px;height:26px;min-height:26px;padding:0;border:0;box-shadow:none;background:transparent;font-size:10px;pointer-events:auto}
+.golf-viewer-ui .golf-reference-choice[aria-pressed="true"] {background:transparent;color:var(--golf-primary)}
 .golf-viewer-ui .golf-reference-badge {
   display:flex;align-items:center;gap:8px;min-height:24px;box-sizing:border-box;
   padding:0 0 0 7px;border:1px solid var(--golf-ink);border-left:3px solid var(--golf-reference-colour);

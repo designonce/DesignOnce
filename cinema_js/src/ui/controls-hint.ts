@@ -31,8 +31,6 @@ const descriptions: Record<string, string> = {
   copySelection: 'Copy selection',
   chain: 'Chain points',
   snap: 'Snap to edges',
-  axis: 'Surface-normal axis',
-  plane: 'Surface plane',
   xraySelect: 'X-ray select',
   inclusiveSelect: 'Inclusive select',
   cancel: 'Cancel',
@@ -184,6 +182,7 @@ export class ControlsHint {
     if (this.measureOn) {
       rows.push(...describeBindings(bindings, 'measure', this.platform));
     } else if (this.referenceOn) {
+      rows.push({ keys: 'Point / Axis / Plane', text: 'Choose reference' });
       rows.push(...describeBindings(bindings, 'reference', this.platform));
     } else if (this.selectOnClick) {
       rows.push(...describeBindings(bindings, 'selection', this.platform));

@@ -21,8 +21,8 @@ if requested, not a purported live link.
 Ask and answer in chat by default. Only use the local page's question/wake route after
 `golf live status` confirms `agent.confirmed == true`; if it cannot wake this session, ask in chat.
 A local page is not a hosted artifact: do not assume a message in a custom page starts a turn. For
-geometry selections, the page posts format 4 records. The installed `UserPromptSubmit` hook adds
-each changed record to the next Claude Code prompt. If the hook is unavailable, run
-`golf live selection` when the user refers to the page or its geometry. Check the current version
-and IDs before editing. For optional static review/spin pages, see
+geometry selections, the page posts format 5 records with a required `sections` list. The installed
+`UserPromptSubmit` hook adds each changed record to the next Claude Code prompt. If the hook is
+unavailable, run `golf live selection` when the user refers to the page or its geometry. Check the
+current version and IDs before editing. For optional static review/spin pages, see
 [offline examples](../reference/offline-review-spin.md).

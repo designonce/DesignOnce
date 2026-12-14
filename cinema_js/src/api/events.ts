@@ -31,7 +31,11 @@ export interface ViewerEventMap {
   themechange: Base<'themechange'> & { theme: 'light' | 'dark' };
   camerachange: Base<'camerachange'> & { camera: Camera };
   change: Base<'change'> & { model: Model };
-  sectionchange: Base<'sectionchange'> & { section: Section };
+  sectionchange: Base<'sectionchange'> & {
+    section: Section;
+    change: 'add' | 'update' | 'remove';
+    final: boolean;
+  };
   selectionchange: SelectionChangeEvent;
   treechange: Base<'treechange'> & { state: import('./assembly-tree.ts').TreeState };
   revisionschange: Base<'revisionschange'> & {

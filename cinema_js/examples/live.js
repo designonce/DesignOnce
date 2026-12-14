@@ -371,10 +371,13 @@ async function present(number, presentation = {}, activity, ticket, questionView
     title: questionView ? 'Question' : 'Agent note',
   });
   if (ticket !== generation || closed) return;
+  const hasCut =
+    presentation.sections?.some((section) => !('remove' in section)) ||
+    Boolean(presentation.feature_section);
   const runView =
     activity?.tool === 'run' &&
     !presentation.faces?.length &&
-    !presentation.section?.length &&
+    !hasCut &&
     !presentation.measurement &&
     presentation.compare_version == null;
   if (activity?.tool !== 'render' && (!hasPresentationView(presentation) || runView) && model) {
@@ -412,7 +415,7 @@ async function present(number, presentation = {}, activity, ticket, questionView
           ? 'Green planes · thickness references'
           : presentation.measurement
             ? 'Green faces · measurement references'
-            : presentation.section?.length
+            : hasCut
               ? 'Hatched faces · cut stock'
               : presentation.faces?.length
                 ? 'Highlighted face · selected surface'
@@ -585,7 +588,8 @@ function enqueue(
     try {
       await present(number, presentation, activity, ticket, questionView);
       if (ticket === generation && activity?.tool === 'render')
-        if (!isArtifactMode) await capture(key, activity, ticket, replay || isSiteMode);
+        if (!isArtifactMode)
+          await capture(key, activity, ticket, replay || isSiteMode, presentation);
       if (ticket === generation) {
         connection.classList.remove('error');
         retryRegistered = undefined;
@@ -639,12 +643,17 @@ function enqueue(
   pending = pending.then(attempt, attempt);
 }
 /** The render tool's views, captured here and sent to golf-live as PNGs. */
-async function capture(key, activity, ticket, replay) {
+async function capture(key, activity, ticket, replay, presentation = {}) {
   const args = activity.result?.resolved_render ?? activity.arguments;
   if (!replay) renderedFrame = undefined;
   presenter.reset();
   // The request's styles stay until the next presentation, which clears them (`reset`).
   rendered = applyRender(viewer, model, args);
+  const restore = async () => {
+    if (ticket !== generation || closed) return;
+    clearRender();
+    await presenter.present(presentation, version, { skipCamera: true, skipFaces: true });
+  };
   if (replay) {
     // Another render of the same parts framed the same way keeps the view the user set.
     const view = args.views?.[0] ?? (args.sheet ? 'top' : 'iso');
@@ -658,22 +667,27 @@ async function capture(key, activity, ticket, replay) {
     ]);
     if (frame !== renderedFrame) viewer.camera.copy(rendered.camera(view));
     renderedFrame = frame;
+    await restore();
     return;
   }
   const interrupted = () =>
     new Error('Capture interrupted because the viewer closed. Reopen the viewer and retry render.');
   if (ticket !== generation) throw interrupted();
   const thread = Number(key.split(':')[1]);
-  const images = await captureRender(viewer, rendered, args);
-  if (ticket !== generation) throw interrupted();
-  await event({
-    action: 'capture',
-    page,
-    thread,
-    activity: activity.id,
-    images: await Promise.all(images.map(dataUrl)),
-    headless,
-  });
+  try {
+    const images = await captureRender(viewer, rendered, args);
+    if (ticket !== generation) throw interrupted();
+    await event({
+      action: 'capture',
+      page,
+      thread,
+      activity: activity.id,
+      images: await Promise.all(images.map(dataUrl)),
+      headless,
+    });
+  } finally {
+    await restore();
+  }
 }
 /** Name the operation a render applies. */
 function renderTitle(activity) {
@@ -1913,6 +1927,8 @@ async function displayProject() {
     acknowledge: runtimeAcknowledgement(feed),
     selection(viewer, identity) {
       document.querySelector('#selection-controls').hidden = false;
+      // Project identity tracks catalog models; the page owns presentation sections separately.
+      Object.defineProperty(identity, 'sections', { get: () => presenter.sections });
       return shareSelection({
         feed,
         viewer,

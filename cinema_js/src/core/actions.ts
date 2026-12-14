@@ -6,7 +6,7 @@ import type { CameraState } from './camera.ts';
 import type { Vec3Input } from './vec3.ts';
 import type { ViewName } from './views.ts';
 
-export type ModeName = 'chain' | 'snap' | 'axis' | 'plane' | 'xraySelect' | 'inclusiveSelect';
+export type ModeName = 'chain' | 'snap' | 'xraySelect' | 'inclusiveSelect';
 export type ToolName = 'reference' | 'measure';
 export type Point2 = readonly [number, number];
 export type Point3 = readonly [number, number, number];
@@ -23,8 +23,7 @@ export type SelectionMode = 'replaceGroup' | 'add' | 'toggle';
 export type ReferenceModes = Readonly<{
   chain: boolean;
   snap: boolean;
-  axis: boolean;
-  plane: boolean;
+  kind: 'point' | 'axis' | 'plane';
 }>;
 export type BoxModes = Readonly<{ xray: boolean; inclusive: boolean }>;
 export type CameraPolicy = Readonly<{

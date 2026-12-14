@@ -5,11 +5,26 @@ import { Vector3 } from 'three';
 import type { Annotation } from '../api/annotation.ts';
 import type { Instance, Model, Styled } from '../api/model.ts';
 import { applyRender } from '../api/render-request.ts';
+import { Section, type SectionOptions } from '../api/section.ts';
 import type { Viewer } from '../api/viewer.ts';
 import { look } from '../core/look.ts';
 import type { Point3, Shape } from '../core/shapes.ts';
 import type { ViewName } from '../core/views.ts';
 import { formatMeasurementValue, measurementLabel, selectMeasurement } from './measurement.ts';
+
+/** A named cut, or an explicit removal, in a stage presentation. */
+export type PresentationSection =
+  | {
+      name: string;
+      plane: [number, number, number, number];
+      handle?: SectionOptions['handle'];
+      show?: boolean;
+      ghost?: boolean;
+      hatch?: boolean;
+      union?: boolean;
+      models?: string[];
+    }
+  | { name: string; remove: true };
 
 /** The view of a saved model version. */
 export interface Presentation {
@@ -18,8 +33,9 @@ export interface Presentation {
   parts?: string[];
   faces?: string[];
   view?: string;
-  section?: [number, number, number, number] | [number, number, number, number][] | null;
-  section_ghost?: boolean;
+  sections?: PresentationSection[];
+  /** Internal cut resolved from show_features, separate from named sections. */
+  feature_section?: { planes: [number, number, number, number][]; ghost: boolean };
   frame?: string[];
   frame_box?: number[];
   highlights?: Record<string, string[]>;
@@ -63,6 +79,8 @@ export interface Presenter {
   dispose(): void;
   readonly version: number | undefined;
   readonly model: Model | undefined;
+  /** Agent sections of the last presentation still in the viewer; excludes user and feature cuts. */
+  readonly sections: readonly Section[];
 }
 
 /** A fit target over the displayed instances. */
@@ -98,13 +116,93 @@ export function createPresenter(
   let styled: Styled[] = [];
   let sectioned: ReturnType<typeof applyRender> | undefined;
   let disposed = false;
+  let revision = 0;
+  const agentSections = new Map<string, Section>();
+  const clearSections = () => {
+    for (const section of agentSections.values()) section.remove();
+    agentSections.clear();
+  };
+  // Validate before changing the view. Section supplies the same defaults and plane checks as
+  // addSection, without adding anything to the viewer or emitting events.
+  const readSections = (p: Presentation) => {
+    if ('section' in p || 'section_ghost' in p)
+      throw new Error('Presentation section and section_ghost were replaced by named sections');
+    const entries = p.sections ?? [];
+    if (!Array.isArray(entries) || entries.length > 8)
+      throw new Error('Presentation sections needs at most eight entries');
+    const names = new Set<string>();
+    return entries.map((entry): { name: string; options?: Omit<SectionOptions, 'name'> } => {
+      const name = entry?.name;
+      if (
+        typeof name !== 'string' ||
+        !name.trim() ||
+        name.startsWith('__') ||
+        new TextEncoder().encode(name).length > 64 ||
+        names.has(name)
+      )
+        throw new Error(
+          'Presentation section names must be unique, nonempty, at most 64 bytes and not start with __',
+        );
+      names.add(name);
+      const removing = 'remove' in entry;
+      const keys = removing
+        ? ['name', 'remove']
+        : ['name', 'plane', 'handle', 'show', 'ghost', 'hatch', 'union', 'models'];
+      if (Object.keys(entry).some((key) => !keys.includes(key)))
+        throw new Error(`Unknown field in presentation section ${name}`);
+      if (removing) {
+        if (entry.remove !== true) throw new Error('Section removal needs remove:true');
+        return { name };
+      }
+      if (!Array.isArray(entry.plane)) throw new Error('Presentation section needs a plane');
+      if (entry.models !== undefined && !Array.isArray(entry.models))
+        throw new Error('Presentation section models needs viewer model names');
+      return { name, options: new Section(viewer, entry).options };
+    });
+  };
+  const reconcileSections = (entries: ReturnType<typeof readSections>) => {
+    const shown = new Set(
+      viewer.models.filter((model) => !model.hidden).map((model) => model.name),
+    );
+    const existing = viewer.sections;
+    for (const { name, options } of entries) {
+      if (!options) continue;
+      for (const model of options.models ?? [])
+        if (!shown.has(model))
+          throw new Error(`Section ${name}: viewer model ${model} is not shown`);
+      const section = existing.find((section) => section.name === name);
+      if (section && name !== 'user' && agentSections.get(name) !== section)
+        throw new Error(`Section ${name} belongs to page code, not this presenter`);
+    }
+    const wanted = new Set(entries.filter((entry) => entry.options).map((entry) => entry.name));
+    for (const [name, section] of agentSections) {
+      if (!wanted.has(name) || !existing.includes(section)) {
+        section.remove();
+        agentSections.delete(name);
+      }
+    }
+    for (const { name, options } of entries) {
+      const section =
+        name === 'user'
+          ? existing.find((section) => section.name === name)
+          : agentSections.get(name);
+      if (!options) {
+        section?.remove();
+      } else if (section) {
+        section.set(options);
+      } else {
+        const added = viewer.addSection({ name, ...options });
+        if (name !== 'user') agentSections.set(name, added);
+      }
+    }
+  };
   const instances = (of = model) =>
     of ? of.children.filter((n): n is Instance => typeof (n as Instance).faces === 'function') : [];
   const style = (target: Styled, value: Record<string, unknown>) => {
     target.style(value);
     styled.push(target);
   };
-  const current = () => !disposed && options.isCurrent?.() !== false;
+  const active = () => !disposed && options.isCurrent?.() !== false;
   const keep = options.keep ?? 3;
   if (!Number.isInteger(keep) || keep < 1)
     throw new Error('keep needs a whole number of at least 1');
@@ -128,7 +226,7 @@ export function createPresenter(
     drawn.remove().catch((error: Error) => console.warn(`golf: ${error.message}`));
   };
 
-  const reset = () => {
+  const resetView = () => {
     if (dimensionDrawn) viewer.setOverlay('presentation-dimension', null);
     dimensionDrawn = false;
     if (options.measurementReadout) options.measurementReadout.hidden = true;
@@ -143,10 +241,16 @@ export function createPresenter(
     comparison = undefined;
     extras = undefined;
   };
+  const reset = () => {
+    revision += 1;
+    resetView();
+    clearSections();
+  };
 
   const measure = async (
     measurement: NonNullable<Presentation['measurement']>,
     number: number | null | undefined,
+    current: () => boolean,
   ) => {
     const surfaces = measurement.surfaces;
     if (surfaces.length < 1 || surfaces.length > 2) throw new Error('Select one or two surfaces');
@@ -264,6 +368,9 @@ export function createPresenter(
     get model() {
       return model;
     },
+    get sections() {
+      return [...agentSections.values()].filter((section) => viewer.sections.includes(section));
+    },
     reset,
     dispose() {
       if (disposed) return;
@@ -275,122 +382,138 @@ export function createPresenter(
       version = undefined;
     },
     async present(p, number, o = {}) {
-      if (disposed) return;
-      number = p.version ?? number;
-      if (displayed && number != null)
-        throw new Error('A named model presentation cannot select a version');
-      if (number != null && number !== version) {
-        let next = loaded.get(number);
-        if (!next) {
-          const source = await options.model(number);
+      if (!active()) return;
+      const entries = readSections(p);
+      const ticket = ++revision;
+      const current = () => ticket === revision && active();
+      let started = false;
+      let completed = false;
+      try {
+        number = p.version ?? number;
+        if (displayed && number != null)
+          throw new Error('A named model presentation cannot select a version');
+        if (number != null && number !== version) {
+          let next = loaded.get(number);
+          if (!next) {
+            const source = await options.model(number);
+            if (!current()) return;
+            next = await viewer.load(source);
+            // Kept hidden until it is shown, so a load that is no longer wanted draws nothing.
+            next.hidden = true;
+            if (disposed) {
+              drop(next);
+              return;
+            }
+            await remember(number, next);
+            if (!current()) return;
+          }
+          resetView();
+          clearSections();
+          if (model) model.hidden = true;
+          next.hidden = false;
+          model = next;
+          version = number;
+          await remember(number, next);
+        }
+        if (!current()) return;
+        started = true;
+        resetView();
+        const planes = p.feature_section?.planes ?? [];
+        if (model && (planes.length || p.frame_box || p.frame?.length || p.highlights)) {
+          sectioned = applyRender(
+            viewer,
+            model,
+            {
+              section: planes,
+              section_ghost: p.feature_section?.ghost === true,
+              section_hatch: options.hatchSections,
+              frame_box: p.frame_box,
+              frame: p.frame,
+            },
+            Object.entries(p.highlights || {}).map(([name, highlight]) => ({ name, highlight })),
+          );
+        }
+        const all = instances();
+        const wanted = p.parts || [];
+        const selected = wanted.length ? all.filter((i) => wanted.includes(i.name)) : all;
+        for (const name of wanted)
+          if (!selected.some((i) => i.name === name))
+            throw new Error(`Part ${name} is unavailable in version ${number}`);
+        for (const instance of all)
+          if (!selected.includes(instance)) style(instance, { opacity: look.faintOpacity });
+        const faces = o.skipFaces ? [] : [...new Set(p.faces || [])];
+        if (faces.length && selected.length !== 1)
+          throw new Error('Face IDs need exactly one displayed part');
+        if (faces.length) {
+          const instance = selected[0];
+          for (const face of faces)
+            if (!instance.faceIds.includes(face))
+              throw new Error(`Face ${face} is unavailable in ${instance.name}`);
+          if (!sectioned?.clipped.includes(instance))
+            style(instance, { opacity: look.faintOpacity });
+          style(instance.faces(faces), {
+            color: o.faceColor ?? options.accent ?? '#a86bd9',
+            opacity: 1,
+            side: 'double',
+          });
+        }
+        if (p.compare_version != null) {
+          const source = await options.model(p.compare_version);
           if (!current()) return;
-          next = await viewer.load(source);
-          // Kept hidden until it is shown, so a load that is no longer wanted draws nothing.
-          next.hidden = true;
-          if (disposed) {
-            drop(next);
+          const ghost = await viewer.load(source);
+          if (!current()) {
+            await ghost.remove();
             return;
           }
-          await remember(number, next);
+          comparison = ghost;
+          for (const instance of instances(ghost))
+            instance.style({ color: '#ba9cff', opacity: look.faintOpacity, pickable: false });
+        }
+        if (p.extras != null && options.extras) {
+          const source = await options.extras(p.extras);
           if (!current()) return;
+          const drawn = await viewer.load(source);
+          if (!current()) {
+            await drawn.remove();
+            return;
+          }
+          extras = drawn;
+          for (const instance of instances(drawn))
+            instance.style({ color: options.accent ?? '#a86bd9', pickable: false });
         }
-        reset();
-        if (model) model.hidden = true;
-        next.hidden = false;
-        model = next;
-        version = number;
-        await remember(number, next);
-      }
-      if (!current()) return;
-      reset();
-      const planes = p.section ?? [];
-      if (model && (planes.length || p.frame_box || p.frame?.length || p.highlights)) {
-        sectioned = applyRender(
-          viewer,
-          model,
-          {
-            section:
-              !planes.length || Array.isArray(planes[0])
-                ? (planes as number[][])
-                : [planes as number[]],
-            section_ghost: p.section_ghost === true,
-            section_hatch: options.hatchSections,
-            frame_box: p.frame_box,
-            frame: p.frame,
-          },
-          Object.entries(p.highlights || {}).map(([name, highlight]) => ({ name, highlight })),
-        );
-      }
-      const all = instances();
-      const wanted = p.parts || [];
-      const selected = wanted.length ? all.filter((i) => wanted.includes(i.name)) : all;
-      for (const name of wanted)
-        if (!selected.some((i) => i.name === name))
-          throw new Error(`Part ${name} is unavailable in version ${number}`);
-      for (const instance of all)
-        if (!selected.includes(instance)) style(instance, { opacity: look.faintOpacity });
-      const faces = o.skipFaces ? [] : [...new Set(p.faces || [])];
-      if (faces.length && selected.length !== 1)
-        throw new Error('Face IDs need exactly one displayed part');
-      if (faces.length) {
-        const instance = selected[0];
-        for (const face of faces)
-          if (!instance.faceIds.includes(face))
-            throw new Error(`Face ${face} is unavailable in ${instance.name}`);
-        if (!sectioned?.clipped.includes(instance)) style(instance, { opacity: look.faintOpacity });
-        style(instance.faces(faces), {
-          color: o.faceColor ?? options.accent ?? '#a86bd9',
-          opacity: 1,
-          side: 'double',
-        });
-      }
-      if (p.compare_version != null) {
-        const source = await options.model(p.compare_version);
+        if ((p as Presentation & { dimensions?: unknown[] }).dimensions?.length)
+          throw new Error(
+            'This saved dimension guide uses the old API. Ask the agent for measurement.surfaces with CAD face IDs.',
+          );
+        if (!o.skipCamera && selected.length) {
+          if (p.resolved_view && sectioned)
+            viewer.camera.copy(sectioned.camera(p.resolved_view as ViewName));
+          else if (p.view && sectioned && (p.frame_box || p.frame?.length))
+            viewer.camera.copy(sectioned.camera(p.view as ViewName));
+          else if (p.view) viewer.camera.setView(p.view as ViewName, { fit: boxOf(selected) });
+          else viewer.camera.fit(boxOf(selected));
+        }
+        if (p.measurement) await measure(p.measurement, number, current);
         if (!current()) return;
-        const ghost = await viewer.load(source);
-        if (!current()) {
-          await ghost.remove();
-          return;
+        if (p.annotation && selected.length) {
+          const instance = selected[0];
+          annotation?.dispose();
+          annotation = viewer.annotate({
+            point: (faces.length ? instance.centre(faces[0]) : instance.centre()) ?? [0, 0, 0],
+            content: p.annotation,
+            title: o.title ?? 'Agent note',
+            color: options.accent ?? '#a86bd9',
+          });
         }
-        comparison = ghost;
-        for (const instance of instances(ghost))
-          instance.style({ color: '#ba9cff', opacity: look.faintOpacity, pickable: false });
-      }
-      if (p.extras != null && options.extras) {
-        const source = await options.extras(p.extras);
-        if (!current()) return;
-        const drawn = await viewer.load(source);
-        if (!current()) {
-          await drawn.remove();
-          return;
+        reconcileSections(entries);
+        completed = true;
+      } finally {
+        // A failed or cancelled view must not leave its feature cut or agent sections behind.
+        // A newer present/reset owns the view already and must not be cleared by an older call.
+        if (started && !completed && ticket === revision) {
+          resetView();
+          clearSections();
         }
-        extras = drawn;
-        for (const instance of instances(drawn))
-          instance.style({ color: options.accent ?? '#a86bd9', pickable: false });
-      }
-      if ((p as Presentation & { dimensions?: unknown[] }).dimensions?.length)
-        throw new Error(
-          'This saved dimension guide uses the old API. Ask the agent for measurement.surfaces with CAD face IDs.',
-        );
-      if (!o.skipCamera && selected.length) {
-        if (p.resolved_view && sectioned)
-          viewer.camera.copy(sectioned.camera(p.resolved_view as ViewName));
-        else if (p.view && sectioned && (p.frame_box || p.frame?.length))
-          viewer.camera.copy(sectioned.camera(p.view as ViewName));
-        else if (p.view) viewer.camera.setView(p.view as ViewName, { fit: boxOf(selected) });
-        else viewer.camera.fit(boxOf(selected));
-      }
-      if (p.measurement) await measure(p.measurement, number);
-      if (!current()) return;
-      if (p.annotation && selected.length) {
-        const instance = selected[0];
-        annotation?.dispose();
-        annotation = viewer.annotate({
-          point: (faces.length ? instance.centre(faces[0]) : instance.centre()) ?? [0, 0, 0],
-          content: p.annotation,
-          title: o.title ?? 'Agent note',
-          color: options.accent ?? '#a86bd9',
-        });
       }
     },
   };

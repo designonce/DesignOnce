@@ -189,7 +189,7 @@ test('holds must be representable by modifier snapshots across release and blur'
       phase: 'key',
       key: 'x',
       context: 'reference',
-      command: { action: 'setMode', mode: 'axis', activation: 'hold' },
+      command: { action: 'setMode', mode: 'snap', activation: 'hold' },
     },
     {
       id: 'custom/button',
@@ -197,7 +197,7 @@ test('holds must be representable by modifier snapshots across release and blur'
       phase: 'press',
       buttons: 1,
       context: 'reference',
-      command: { action: 'setMode', mode: 'axis', activation: 'hold' },
+      command: { action: 'setMode', mode: 'snap', activation: 'hold' },
     },
   ] as InputBinding[]) {
     assert.throws(() => compileBindings([], { entries: { [entry.id]: entry } }), {
@@ -215,13 +215,13 @@ test('holds must be representable by modifier snapshots across release and blur'
         key: 'Alt',
         modifiers: { alt: true },
         context: 'reference',
-        command: { action: 'setMode', mode: 'axis', activation: 'hold' },
+        command: { action: 'setMode', mode: 'snap', activation: 'hold' },
       },
     },
   });
   assert.deepEqual(
     [...resolveHolds(alt, { ...none, altKey: true }, 'reference', 'other')],
-    ['axis'],
+    ['snap'],
   );
   assert.deepEqual([...resolveHolds(alt, none, 'reference', 'other')], []); // release
   assert.deepEqual([...resolveHolds(alt, none, 'reference', 'other')], []); // blur
@@ -235,7 +235,7 @@ test('holds use exact omitted modifiers and explicit ignores for resolution and 
     key: 'Alt',
     context: 'reference',
     modifiers: { alt: true },
-    command: { action: 'setMode', mode: 'axis', activation: 'hold' },
+    command: { action: 'setMode', mode: 'snap', activation: 'hold' },
   };
   const shift = { ...none, altKey: true, shiftKey: true };
   assert.deepEqual([...resolveHolds([alt], shift, 'reference', 'other')], []);
@@ -253,7 +253,7 @@ test('holds use exact omitted modifiers and explicit ignores for resolution and 
     null,
   );
   const ignored = { ...alt, modifiers: { alt: true, shift: 'ignore' as const } };
-  assert.deepEqual([...resolveHolds([ignored], shift, 'reference', 'other')], ['axis']);
+  assert.deepEqual([...resolveHolds([ignored], shift, 'reference', 'other')], ['snap']);
   assert.throws(() => compileBindings([alt, ignored], {}), { code: 'InvalidValue' });
 });
 
@@ -289,7 +289,7 @@ test('JSON invalid actions report the command path', () => {
 
 test('hold snapshots cannot be mutated at runtime', () => {
   const snapshot = resolveHolds([], none, 'reference', 'other');
-  assert.throws(() => (snapshot as Set<string>).add('plane'), TypeError);
+  assert.throws(() => (snapshot as Set<string>).add('snap'), TypeError);
   assert.deepEqual([...snapshot], []);
 });
 
@@ -302,7 +302,7 @@ test('invalid phases and repeat toggles have exact paths', () => {
             {
               phase: 'key',
               repeat: true,
-              command: { action: 'setMode', mode: 'axis', activation: 'toggle' },
+              command: { action: 'setMode', mode: 'snap', activation: 'toggle' },
             },
           ],
         },

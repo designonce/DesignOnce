@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 import type { CubeActions, Hit } from '../api/port.ts';
+import type { SectionUi } from '../api/section-ui.ts';
 import type { Camera } from '../core/camera.ts';
 import type { Shape } from '../core/shapes.ts';
 import type { InspectReport } from '../kernel/inspect.ts';
@@ -15,6 +16,7 @@ import {
   measurementShapes,
   preferredRow,
 } from './measurement-data.ts';
+import { SectionPanel } from './section-panel.ts';
 import { applyUiTheme, installUiStyles, uiToken } from './theme.ts';
 
 type Inspector = (
@@ -30,6 +32,15 @@ export class OverlayControls {
   readonly element = document.createElement('div');
   readonly measure = document.createElement('button');
   readonly reference = document.createElement('button');
+  readonly section = document.createElement('button');
+  readonly sectionPanel: SectionPanel;
+  private sectionUi?: SectionUi;
+  readonly referenceRing = document.createElement('div');
+  private readonly referenceChoices = new Map<
+    string,
+    { button: HTMLButtonElement; path: SVGPathElement }
+  >();
+  onReferenceChoice: (kind: 'point' | 'axis' | 'plane') => void = () => {};
   private readonly panel = document.createElement('section');
   private readonly content = document.createElement('div');
   private readonly status = document.createElement('div');
@@ -70,6 +81,13 @@ export class OverlayControls {
     holder.classList.add('golf-viewer-ui');
     installUiStyles(holder);
     applyUiTheme(holder, this.theme, false);
+    this.sectionPanel = new SectionPanel(holder);
+    this.sectionPanel.onOpen = () => {
+      this.onMeasureRequest?.(false);
+      if (!this.sectionPanel.element.dataset.dragged)
+        this.placeBelowCube(this.sectionPanel.element);
+    };
+    this.dragByHeader(this.sectionPanel.header, this.sectionPanel.element);
     this.element.className = 'golf-view-cube';
     this.element.style.cssText = `position:absolute;right:8px;top:8px;width:${CUBE_SIZE}px;height:${CUBE_SIZE}px;pointer-events:none;touch-action:none`;
     const home = document.createElement('button');
@@ -135,6 +153,23 @@ export class OverlayControls {
     this.reference.title = 'References';
     this.reference.innerHTML =
       '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M2 15 13 10l9 4-11 5Z M12 3v14"/><circle cx="12" cy="10.5" r="2" fill="currentColor" stroke="none"/></svg>';
+    this.section.type = 'button';
+    this.section.className = 'golf-ui-button golf-cube-tool';
+    this.section.setAttribute('aria-label', 'Section');
+    this.section.setAttribute('aria-pressed', 'false');
+    this.section.title = 'Section';
+    this.section.innerHTML =
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m3 8 9-5 9 5v9l-9 5-9-5Z M3 12l9 5 9-5 M12 17v5 M7 10v4 M12 8v7 M17 10v4"/></svg>';
+    this.section.addEventListener(
+      'click',
+      () => {
+        if (!this.sectionUi?.toggle()) {
+          this.status.style.display = '';
+          this.say('Show a model before adding a section.');
+        } else this.say('');
+      },
+      { signal: this.abort.signal },
+    );
     const toolbar = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     toolbar.classList.add('golf-cube-toolbar');
     toolbar.setAttribute('viewBox', '0 0 208 208');
@@ -142,7 +177,13 @@ export class OverlayControls {
       104 + r * Math.cos((angle * Math.PI) / 180),
       104 + r * Math.sin((angle * Math.PI) / 180),
     ];
-    for (const [i, tool] of ['theme', 'hidden-edges', 'measurement', 'references'].entries()) {
+    for (const [i, tool] of [
+      'theme',
+      'hidden-edges',
+      'measurement',
+      'references',
+      'section',
+    ].entries()) {
       const a = polar(98, 152 - i * 28),
         b = polar(98, 180 - i * 28),
         c = polar(70, 180 - i * 28),
@@ -159,7 +200,9 @@ export class OverlayControls {
               ? this.themeButton
               : tool === 'measurement'
                 ? this.measure
-                : this.reference
+                : tool === 'references'
+                  ? this.reference
+                  : this.section
             ).click(),
           { signal: this.abort.signal },
         );
@@ -173,6 +216,7 @@ export class OverlayControls {
     place(this.themeButton, 0);
     place(this.measure, 2);
     place(this.reference, 3);
+    place(this.section, 4);
     this.element.append(
       toolbar,
       home,
@@ -181,8 +225,42 @@ export class OverlayControls {
       this.themeButton,
       this.measure,
       this.reference,
+      this.section,
     );
     holder.append(this.element);
+    this.referenceRing.className = 'golf-reference-ring';
+    this.referenceRing.hidden = true;
+    const outer = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    outer.classList.add('golf-cube-toolbar');
+    outer.setAttribute('viewBox', '0 0 208 208');
+    outer.setAttribute('aria-hidden', 'true');
+    this.referenceRing.append(outer);
+    for (const [index, kind] of (['point', 'axis', 'plane'] as const).entries()) {
+      const lo = 96 - index * 28,
+        hi = lo + 28;
+      const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      path.dataset.reference = kind;
+      path.setAttribute(
+        'd',
+        `M${polar(130, lo)} A130 130 0 0 1 ${polar(130, hi)} L${polar(102, hi)} A102 102 0 0 0 ${polar(102, lo)} Z`,
+      );
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'golf-ui-button golf-reference-choice';
+      button.textContent = kind[0].toUpperCase() + kind.slice(1);
+      button.setAttribute('aria-label', button.textContent);
+      const [x, y] = polar(116, (lo + hi) / 2);
+      button.style.left = `${x - 18}px`;
+      button.style.top = `${y - 13}px`;
+      button.addEventListener('click', () => this.onReferenceChoice(kind), {
+        signal: this.abort.signal,
+      });
+      path.addEventListener('click', () => button.click(), { signal: this.abort.signal });
+      outer.append(path);
+      this.referenceRing.append(button);
+      this.referenceChoices.set(kind, { button, path });
+    }
+    holder.append(this.referenceRing);
     this.panel.className = 'golf-inspection';
     this.panel.setAttribute('role', 'dialog');
     this.panel.setAttribute('aria-label', 'Surface inspection');
@@ -215,6 +293,9 @@ export class OverlayControls {
       this.element.addEventListener(type, (event) => event.stopPropagation(), {
         signal: this.abort.signal,
       });
+      this.referenceRing.addEventListener(type, (event) => event.stopPropagation(), {
+        signal: this.abort.signal,
+      });
       this.panel.addEventListener(type, (event) => event.stopPropagation(), {
         signal: this.abort.signal,
       });
@@ -237,9 +318,52 @@ export class OverlayControls {
       },
       { signal: this.abort.signal },
     );
+    holder.addEventListener(
+      'keydown',
+      (event) => {
+        const target = event.target as HTMLElement;
+        if (
+          event.key !== 'Escape' ||
+          target === _canvas ||
+          target.isContentEditable ||
+          target.closest('input,textarea,select')
+        )
+          return;
+        if (this.sectionPanel.close()) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+      },
+      { signal: this.abort.signal },
+    );
     this.show(false);
     this.setMeasure(true);
     this.setTheme('light');
+  }
+
+  setReferenceChoices(on: boolean, kind: 'point' | 'axis' | 'plane'): void {
+    this.referenceRing.hidden = !on;
+    this.holder.classList.toggle('golf-reference-placing', on);
+    for (const [name, { button, path }] of this.referenceChoices) {
+      button.setAttribute('aria-pressed', String(name === kind));
+      path.dataset.active = String(name === kind);
+    }
+    this.layoutReferenceRing();
+  }
+  layoutReferenceRing(): void {
+    const scale = this.holder.clientWidth < 500 ? 0.72 : 1;
+    this.referenceRing.style.transform = scale === 1 ? '' : 'scale(.72)';
+    this.holder.style.setProperty('--golf-reference-bottom', `${16 + 234 * scale}px`);
+  }
+
+  setSectionUi(host: SectionUi): void {
+    this.sectionUi = host;
+    this.sectionPanel.connect(host);
+    this.refreshSectionUi();
+  }
+  refreshSectionUi(open = false): void {
+    this.section.setAttribute('aria-pressed', String(this.sectionUi?.state().userOn ?? false));
+    this.sectionPanel.refresh(open);
   }
 
   show(on: boolean, _camera?: Camera, actions?: CubeActions): void {
@@ -274,6 +398,7 @@ export class OverlayControls {
     const active = on && this.allowed && this.visible;
     if (this.active === active) return;
     this.active = active;
+    if (active) this.sectionPanel.close();
     this.holder.classList.toggle('golf-measuring', active);
     this.clear();
     this.measure.setAttribute('aria-pressed', String(this.active));
@@ -286,13 +411,23 @@ export class OverlayControls {
    * Just below the view cube that holds the ruler, where the user is looking when they press it;
    * the cube can be this overlay's or the renderer's, and scaled down in a small viewer.
    */
-  private placeBelowCube(): void {
+  private placeBelowCube(panel = this.panel): void {
     const cube = (this.measure.closest('.golf-view-cube') as HTMLElement | null) ?? this.element;
     const box = cube.getBoundingClientRect();
     const holder = this.holder.getBoundingClientRect();
-    const top = box.height ? box.bottom - holder.top + 8 : CUBE_SIZE + 16;
+    const top = Math.max(
+      box.height ? box.bottom - holder.top + 8 : CUBE_SIZE + 16,
+      this.reference.getAttribute('aria-pressed') === 'true'
+        ? 16 + 234 * (this.holder.clientWidth < 500 ? 0.72 : 1)
+        : 0,
+    );
     const right = box.width ? holder.right - box.right : 8;
-    Object.assign(this.panel.style, { left: 'auto', right: `${right}px`, top: `${top}px` });
+    Object.assign(panel.style, {
+      left: 'auto',
+      right: `${right}px`,
+      top: `${top}px`,
+      maxHeight: `max(80px, calc(100% - ${top + 8}px))`,
+    });
   }
   measureAt(at: readonly [number, number]): void {
     if (!this.active) return;
@@ -407,7 +542,7 @@ export class OverlayControls {
     this.status.hidden = !text;
   }
   /** Moves the panel with its header, inside the viewer; it stays where it is left. */
-  private dragByHeader(header: HTMLElement): void {
+  private dragByHeader(header: HTMLElement, panel = this.panel): void {
     let drag: { id: number; x: number; y: number; left: number; top: number } | undefined;
     const signal = this.abort.signal;
     header.addEventListener(
@@ -418,8 +553,8 @@ export class OverlayControls {
           id: event.pointerId,
           x: event.clientX,
           y: event.clientY,
-          left: this.panel.offsetLeft,
-          top: this.panel.offsetTop,
+          left: panel.offsetLeft,
+          top: panel.offsetTop,
         };
         try {
           header.setPointerCapture(event.pointerId);
@@ -434,10 +569,10 @@ export class OverlayControls {
       (event) => {
         if (drag?.id !== event.pointerId) return;
         const clamp = (v: number, most: number) => Math.min(Math.max(0, v), Math.max(0, most));
-        this.panel.style.left = `${clamp(drag.left + event.clientX - drag.x, this.holder.clientWidth - this.panel.offsetWidth)}px`;
-        this.panel.style.top = `${clamp(drag.top + event.clientY - drag.y, this.holder.clientHeight - 40)}px`;
-        this.panel.style.right = 'auto';
-        this.panel.dataset.dragged = 'true';
+        panel.style.left = `${clamp(drag.left + event.clientX - drag.x, this.holder.clientWidth - panel.offsetWidth)}px`;
+        panel.style.top = `${clamp(drag.top + event.clientY - drag.y, this.holder.clientHeight - 40)}px`;
+        panel.style.right = 'auto';
+        panel.dataset.dragged = 'true';
       },
       { signal },
     );
@@ -448,6 +583,8 @@ export class OverlayControls {
     this.enable(false);
     this.abort.abort();
     this.element.remove();
+    this.sectionPanel.dispose();
+    this.referenceRing.remove();
     this.panel.remove();
     this.status.remove();
   }

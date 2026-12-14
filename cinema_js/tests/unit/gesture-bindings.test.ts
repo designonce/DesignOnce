@@ -12,18 +12,18 @@ test('toggle actions report the state after each press', () => {
   const resolver = new GestureResolver({
     bindings: () => [
       {
-        id: 'axis',
+        id: 'snap',
         device: 'keyboard',
         phase: 'key',
         key: 'g',
         context: 'reference',
-        command: { action: 'setMode', mode: 'axis', activation: 'toggle' },
+        command: { action: 'setMode', mode: 'snap', activation: 'toggle' },
       },
     ],
     platform: 'other',
     group: () => 'orange',
     toggledMode: () => on,
-    referenceModes: () => ({ chain: false, snap: false, axis: on, plane: false }),
+    referenceModes: () => ({ chain: false, snap: on, kind: 'point' }),
     boxModes: () => ({ xray: false, inclusive: false }),
     contexts: () => ['reference'],
     cameraEnabled: () => false,
@@ -40,11 +40,11 @@ test('toggle actions report the state after each press', () => {
     metaKey: false,
   };
   assert.deepEqual(resolver.handle(key, 0), [
-    { type: 'setMode', payload: { mode: 'axis', on: true, source: 'toggle' } },
+    { type: 'setMode', payload: { mode: 'snap', on: true, source: 'toggle' } },
   ]);
   on = true;
   assert.deepEqual(resolver.handle(key, 1), [
-    { type: 'setMode', payload: { mode: 'axis', on: false, source: 'toggle' } },
+    { type: 'setMode', payload: { mode: 'snap', on: false, source: 'toggle' } },
   ]);
   resolver.dispose();
 });
@@ -55,7 +55,7 @@ test('resolver returns camera motion, wheel and key actions with press-time data
     bindings: () => bindings,
     platform: 'other',
     group: () => 'orange',
-    referenceModes: () => ({ chain: false, snap: false, axis: false, plane: false }),
+    referenceModes: () => ({ chain: false, snap: false, kind: 'point' }),
     boxModes: () => ({ xray: false, inclusive: false }),
     contexts: () => ['canvas'],
     cameraEnabled: () => true,

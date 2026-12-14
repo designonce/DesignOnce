@@ -48,7 +48,8 @@ export function hasPresentationView(p: Presentation): boolean {
     p.parts?.length ||
       p.faces?.length ||
       p.view ||
-      p.section?.length ||
+      p.sections?.some((section) => !('remove' in section)) ||
+      p.feature_section ||
       p.annotation ||
       p.compare_version != null ||
       p.measurement?.surfaces?.length,

@@ -92,9 +92,7 @@ function defaults(): readonly InputBinding[] {
   key('c', { action: 'copySelection' }, { ctrl: true, meta: false }, 'selection', false, 'other');
   key('c', { action: 'copySelection' }, { ctrl: false, meta: true }, 'selection', false, 'macos');
   for (const [name, mode, modifiers] of [
-    ['Shift', 'chain', { shift: true, alt: false }],
-    ['Alt', 'axis', { alt: true, shift: false }],
-    ['Alt', 'plane', { alt: true, shift: true }],
+    ['Shift', 'chain', { shift: true }],
     ['Control', 'snap', { ctrl: true }],
     ['Meta', 'snap', { meta: true, ctrl: false }],
   ] as const)

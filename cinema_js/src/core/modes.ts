@@ -32,11 +32,6 @@ export class ModeState {
     const on = this.toggles.has(mode);
     const held = this.holds.has(mode);
     if (mode === 'xraySelect' || mode === 'inclusiveSelect') return on !== held;
-    if (mode === 'chain' || mode === 'axis' || mode === 'plane') {
-      const active = (name: ModeName): boolean => this.toggles.has(name) || this.holds.has(name);
-      if (mode === 'chain') return active('chain') && !active('axis') && !active('plane');
-      if (mode === 'axis') return active('axis') && !active('plane');
-    }
     return on || held;
   }
 
@@ -44,12 +39,11 @@ export class ModeState {
     return { xray: this.effective('xraySelect'), inclusive: this.effective('inclusiveSelect') };
   }
 
-  referenceModes(): ReferenceModes {
+  referenceModes(kind: ReferenceModes['kind'] = 'point'): ReferenceModes {
     return {
-      chain: this.effective('chain'),
+      chain: kind === 'point' && this.effective('chain'),
       snap: this.effective('snap'),
-      axis: this.effective('axis'),
-      plane: this.effective('plane'),
+      kind,
     };
   }
 }

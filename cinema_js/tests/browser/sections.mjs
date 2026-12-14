@@ -5,7 +5,14 @@
 // 400×300 canvas: 2.5 px per mm, the origin at pixel (200, 150). The box is 10 × 20 × 30 mm about
 // the origin, so its middle is pixel (200, 150) and its top edge, z = 15 mm, pixel row 112.5.
 
-import { capture, loadGolf, meshByFace, Scene, sampleEdges } from '/dist/internals.js';
+import {
+  capture,
+  loadGolf,
+  meshByFace,
+  Scene,
+  sampleEdges,
+  TransformInput,
+} from '/dist/internals.js';
 
 const IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
 const at = (x) => IDENTITY.map((v, i) => (i === 12 ? x : v));
@@ -271,6 +278,8 @@ try {
   // plane x = 0 has its normal across the view, so its arrow shows (one along the view is hidden).
   const across0 = (options) => halve({ plane: [1, 0, 0, 0], ...options });
   const handled = sceneWith([0], [across0({ handle: true })]);
+  const sectionInput = new TransformInput();
+  handled.sections.handles.setInput(sectionInput);
   const withHandle = picture(handled);
   check(JSON.stringify(handled.sections.handles.indices) === '[0]', 'the section has a handle');
   const noHandle = picture(sceneWith([0], [across0({})]));
@@ -300,8 +309,20 @@ try {
 
   // The handle can be taken by either half of its arrow, from either side of the plane: the arrow
   // runs along x through pixel (200, 150), and the camera's own position is at the target there.
-  const controls = handled.sections.handles.handles[0].controls;
-  const ndc = (x, y) => ({ x: (x / W) * 2 - 1, y: -(y / H) * 2 + 1, button: 0 });
+  const controls = handled.sections.handles.handles[0].controls[0];
+  const pointer = (type, x, y) => ({
+    type,
+    id: 1,
+    device: 'mouse',
+    x,
+    y,
+    button: 0,
+    buttons: type === 'pointerup' ? 0 : 1,
+    shiftKey: false,
+    ctrlKey: false,
+    altKey: false,
+    metaKey: false,
+  });
   for (const direction of [
     [0, 1, 0],
     [0, -1, 0],
@@ -309,14 +330,35 @@ try {
     handled.setCamera({ direction, up: [0, 0, 1], target: [0, 0, 0], height: 120 });
     picture(handled);
     for (const dx of [-20, 20]) {
+      const before = handled.sections.sections[0].plane;
       const moves = [];
-      handled.sections.handles.onMove = (_index, plane) => moves.push(plane);
-      controls.pointerHover({ ...ndc(200 + dx, 150), button: -1 });
-      check(controls.axis === 'Z', `the arrow is under ${dx} px, ${direction}: ${controls.axis}`);
-      controls.pointerDown(ndc(200 + dx, 150));
-      controls.pointerMove({ ...ndc(200 + dx + 10, 150), button: -1 });
-      controls.pointerUp(ndc(200 + dx + 10, 150));
-      check(moves.length > 0, `a drag ${dx} px from the middle, ${direction}, moves the plane`);
+      // Apply handle updates as the viewer does: the next drag must start from the moved plane,
+      // not compare its proxy against a stale plane and suppress a genuine return to the origin.
+      handled.sections.handles.onMove = (index, plane, final, pivot) => {
+        moves.push({ plane, final });
+        handled.setSections([across0({ handle: true, plane })], { index, pivot });
+      };
+      const rect = handled.renderer.domElement.getBoundingClientRect();
+      const claim = sectionInput.probe([rect.left + 200 + dx, rect.top + 150])[0];
+      check(
+        claim && controls.axis === 'Z',
+        `the arrow is under ${dx} px, ${direction}: ${controls.axis}`,
+      );
+      sectionInput.begin(claim, pointer('pointerdown', 200 + dx, 150));
+      sectionInput.update(pointer('pointermove', 200 + dx + 10, 150));
+      sectionInput.end(pointer('pointerup', 200 + dx + 10, 150), false);
+      check(
+        moves.length === 2 && !moves[0].final && moves[1].final,
+        `a drag ${dx} px from the middle, ${direction}, emits a step and a final update`,
+      );
+      check(
+        moves.every(({ plane }) =>
+          plane.every(
+            (v, i) => Math.abs(v - (before[i] + (i === 3 ? 4 * direction[1] : 0))) < 1e-9,
+          ),
+        ),
+        `a drag ${dx} px from the middle, ${direction}, translates the plane by 4 mm`,
+      );
     }
   }
 
@@ -347,6 +389,56 @@ try {
   const unionScene = sceneWith([0], quarter({}));
   check(unionScene.sections.keeps('m', [4, middleY - 5, 0]), 'union: the front right is kept');
   check(!unionScene.sections.keeps('m', [-4, middleY - 5, 0]), 'union: the front left is not');
+  // An ordinary user plane must not turn the union group into an intersection.
+  const ordinary = halve({ plane: [0, 0, 1, 0] });
+  const combined = sceneWith([0], [...quarter({}), ordinary]);
+  const mixedCut = picture(combined);
+  check(red(mixedCut(190, 130)), 'ordinary plus union retains the left cap above Z');
+  check(part(mixedCut(210, 130)), 'ordinary plus union retains the front right above Z');
+  check(
+    white(mixedCut(190, 170)) && white(mixedCut(210, 170)),
+    'ordinary cuts both union halves below Z',
+  );
+  check(
+    ![186, 187, 188].some((x) => dark(mixedCut(x, 170))),
+    'ordinary removes union edges below Z',
+  );
+  for (const x of [-4, 4])
+    for (const y of [-5, 5])
+      for (const z of [-8, 8]) {
+        check(
+          combined.sections.keeps('m', [x, y, z]) === (z > 0 && (x > 0 || y >= middleY)),
+          'mixed CPU picks match the picture',
+        );
+      }
+  combined.setSections(quarter({}));
+  check(part(picture(combined)(210, 170)), 'removing ordinary restores union surface below Z');
+  combined.setSections([...quarter({ cap: null, ghost: true }), { ...ordinary, cap: null }]);
+  const mixedGhost = picture(combined);
+  check(
+    !white(mixedGhost(190, 170)) && !white(mixedGhost(210, 170)),
+    'ghost includes both halves removed by the ordinary plane',
+  );
+  check(part(mixedGhost(210, 130)), 'mixed ghost leaves retained surface opaque');
+  combined.setSections([halve({ plane: [0, Math.SQRT1_2, Math.SQRT1_2, 0], show: true })]);
+  const rotated = picture(combined);
+  // The tilted cap is more dimly lit than the front-facing caps above; test its colour, not
+  // their brightness threshold. The translucent blue plane still leaves the cap red-dominant.
+  const [rotatedR, rotatedG, rotatedB] = rotated(200, 150);
+  check(
+    rotatedR > 2 * rotatedG && rotatedR > 1.5 * rotatedB,
+    `rotated cap follows the plane through the box: ${rotated(200, 150)}`,
+  );
+  check(
+    !combined.sections.keeps('m', [0, -5, -5]) && combined.sections.keeps('m', [0, 5, 5]),
+    'rotated plane changes picks',
+  );
+  const quad = combined.three.getObjectByName('section plane');
+  check(
+    Math.abs(quad.getWorldDirection(new quad.position.constructor()).z - Math.SQRT1_2) < 1e-6,
+    'drawn quad follows rotation',
+  );
+
   // The ghost draws what is cut away faintly, with no cap of its own.
   const open2 = picture(sceneWith([0], quarter({ cap: null })));
   check(white(open2(190, 150)), `with no cap the quarter shows the background: ${open2(190, 150)}`);

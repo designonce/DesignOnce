@@ -31,9 +31,9 @@ type AllActionsAreDiscriminated = Assert<
 type EveryPayloadIsAccessible = Assert<
   Equal<{ [K in Action['type']]: Extract<Action, { type: K }>['payload'] }, ActionMap>
 >;
-type AxisIsAMode = Assert<'axis' extends ModeName ? true : false>;
-type SetModeAcceptsAxis = Assert<
-  { action: 'setMode'; mode: 'axis'; activation: 'hold' } extends BindingCommand ? true : false
+type AxisIsNotAMode = Assert<'axis' extends ModeName ? false : true>;
+type SetModeRejectsAxis = Assert<
+  { action: 'setMode'; mode: 'axis'; activation: 'hold' } extends BindingCommand ? false : true
 >;
 type ReferenceOwnerIsOpaque = Assert<Equal<ModelOwnerToken['session'], symbol>>;
 type GeometryCommitHasRevision = Assert<Equal<OwnerCommit['revision'], number>>;
@@ -50,15 +50,15 @@ const allMouseButtons: MouseButtons = bindings.mouseButtons;
 const override: BindingOverrides = { mouseButtons: middleOnly };
 void [allMouseButtons, override];
 
-const setAxis: Action = {
+const setSnap: Action = {
   type: 'setMode',
-  payload: { mode: 'axis', on: true, source: 'held' },
+  payload: { mode: 'snap', on: true, source: 'held' },
 };
-void setAxis;
+void setSnap;
 // @ts-expect-error an unknown command must not be accepted
 const unknownCommand: BindingCommand = { action: 'fly' };
 // @ts-expect-error setMode needs its activation
-const incompleteCommand: BindingCommand = { action: 'setMode', mode: 'axis' };
+const incompleteCommand: BindingCommand = { action: 'setMode', mode: 'snap' };
 // @ts-expect-error setView requires a view and a transition
 const incompleteAction: Action = { type: 'setView', payload: { view: 'front' } };
 // @ts-expect-error mode names cannot be used as action names
@@ -68,8 +68,8 @@ export type ContractAssertions = [
   KeydownIsDistinct,
   AllActionsAreDiscriminated,
   EveryPayloadIsAccessible,
-  AxisIsAMode,
-  SetModeAcceptsAxis,
+  AxisIsNotAMode,
+  SetModeRejectsAxis,
   ReferenceOwnerIsOpaque,
   GeometryCommitHasRevision,
   GestureHasPivot,

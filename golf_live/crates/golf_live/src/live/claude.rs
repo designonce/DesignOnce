@@ -646,10 +646,10 @@ pub(crate) fn prompt_hook(root: &Path, input: &str, env: Env) -> Option<Value> {
         .ok()?;
     let mut contexts = Vec::new();
     if selection["changed"] == true {
-        contexts.push(match selection.get("golf_selection")? {
-            Value::Null => "The user's selection on the golf page was cleared.".to_owned(),
-            record => format!("The user's selection on the golf page (format 4):\n{record}"),
-        });
+        contexts.push(
+            selection_context(selection.get("golf_selection")?)
+                .unwrap_or_else(|error| error.to_string()),
+        );
     }
     if selection["renderer_changed"] == true
         && let Some(reason) = selection["renderer_stage"]["error"].as_str()
@@ -664,6 +664,29 @@ pub(crate) fn prompt_hook(root: &Path, input: &str, env: Env) -> Option<Value> {
         "hookEventName":"UserPromptSubmit",
         "additionalContext": context
     }}))
+}
+
+fn selection_context(record: &Value) -> Result<String, super::SelectionError> {
+    super::validate_selection(record)?;
+    if record.is_null() {
+        return Ok("The user's selection on the golf page was cleared.".to_owned());
+    }
+    let mut text = format!("The user's selection on the golf page (format 5):\n{record}");
+    if let Some(sections) = record["sections"].as_array() {
+        sections.iter().for_each(|section| {
+            let by = if section["by"] == "user" {
+                "user"
+            } else {
+                "agent"
+            };
+            let on = if section["on"] == true { "on" } else { "off" };
+            text.push_str(&format!(
+                "\nSection {} ({by}, {on}): {}",
+                section["name"], section["plane"]
+            ));
+        });
+    }
+    Ok(text)
 }
 
 /// The hook itself: gives 2 with the page's events on standard error when there are any for the
@@ -818,6 +841,40 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     use super::*;
+
+    #[test]
+    fn selection_context_includes_sections_and_refuses_invalid_records() {
+        let mut record = json!({"format":5,"generation":"g","version":null,"at":1,
+            "groups":[],"tree":{"selected":null,"hidden":[]},"revisions":null,
+            "sections":[{"name":"user","plane":[0,0,1,2],"by":"user","on":false},
+                {"name":"cut","plane":[1,0,0,3],"by":"agent","on":true}],
+            "omitted":0,"unsupported":0});
+        assert_eq!(
+            selection_context(&record).expect("section-only prompt"),
+            format!(
+                "The user's selection on the golf page (format 5):\n{record}\nSection \"user\" (user, off): [0,0,1,2]\nSection \"cut\" (agent, on): [1,0,0,3]"
+            )
+        );
+        record["format"] = json!(4);
+        assert_eq!(
+            selection_context(&record)
+                .expect_err("old selection refused")
+                .to_string(),
+            "golf selection requires format 5; reload the page to replace an older selection"
+        );
+        record["format"] = json!(5);
+        record["sections"][1]["on"] = json!(false);
+        assert_eq!(
+            selection_context(&record)
+                .expect_err("invalid section refused")
+                .to_string(),
+            "selection requires a valid format 5 record or null"
+        );
+        assert_eq!(
+            selection_context(&Value::Null).expect("clear prompt"),
+            "The user's selection on the golf page was cleared."
+        );
+    }
 
     fn short_process() -> std::process::Child {
         Command::new(std::env::current_exe().expect("the test binary"))

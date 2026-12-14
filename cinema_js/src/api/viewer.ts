@@ -25,6 +25,7 @@ import {
 } from '../core/options.ts';
 import { project } from '../core/projection.ts';
 import type { CameraCommand } from '../core/resolve-camera.ts';
+import { boxCentre, projectToPlane } from '../core/section-controls.ts';
 import type { Shape } from '../core/shapes.ts';
 import { StyleTable } from '../core/style.ts';
 import { toVec3, Vec3, type Vec3Input } from '../core/vec3.ts';
@@ -349,6 +350,15 @@ export class Viewer implements ModelHost, SectionHost {
   private warnedThree = false;
   /** The sections `addSection` made, in order. */
   private readonly sectionList: Section[] = [];
+  private focusedSection: Section | null = null;
+  private rememberedUser: Section['options'] | null = null;
+
+  /** The toolbar plane, including its last position while off. */
+  get userSectionState(): { plane: number[]; on: boolean } | null {
+    const user = this.sectionList.find((s) => s.name === 'user');
+    const plane = user?.plane ?? this.rememberedUser?.plane;
+    return plane ? { plane: [...plane], on: !!user } : null;
+  }
   /** What is selected, in the order it was selected. */
   private selected: SelectionItem[] = [];
   private currentGroup: GroupColour = 'orange';
@@ -547,7 +557,60 @@ export class Viewer implements ModelHost, SectionHost {
     this.on('change', () => this.queueTreeRefresh());
     this.on('modelvisibilitychange', () => this.queueTreeRefresh());
     this.port.setAssemblyTree?.(this.options.assemblyTree, this.tree, this.previewTree);
-    this.port.onSectionMove?.((index, plane) => this.sectionMoved(index, plane));
+    this.port.onSectionMove?.((index, plane, final, pivot, key) =>
+      this.sectionMoved(index, plane, final, pivot, key),
+    );
+    this.port.onSectionPress?.((index) => {
+      const section = this.sectionList[index - (this.viewerPlane ? 1 : 0)];
+      if (!section?.options.handle) return;
+      this.focusedSection = section;
+      this.port.refreshSectionUi?.(true);
+    });
+    this.port.setSectionUi?.({
+      state: () => {
+        const user = this.sectionList.find((s) => s.name === 'user');
+        if (
+          this.focusedSection &&
+          (!this.sectionList.includes(this.focusedSection) || !this.focusedSection.options.handle)
+        )
+          this.focusedSection = null;
+        const section = this.focusedSection ?? (user?.options.handle ? user : null);
+        const bounds = this.bounds();
+        const index = section ? this.sectionList.indexOf(section) + (this.viewerPlane ? 1 : 0) : -1;
+        const pivot =
+          this.port.sectionPivot?.(index) ??
+          (section
+            ? projectToPlane(bounds ? boxCentre(bounds) : [0, 0, 0], section.plane)
+            : [0, 0, 0]);
+        return { section, userOn: !!user, bounds, pivot };
+      },
+      toggle: () => {
+        const user = this.sectionList.find((s) => s.name === 'user');
+        if (user) {
+          user.remove();
+          return true;
+        }
+        const bounds = this.bounds();
+        if (!this.rememberedUser && !bounds) return false;
+        const section = this.addSection({
+          name: 'user',
+          ...(this.rememberedUser ?? {
+            plane: [0, 0, 1, bounds ? boxCentre(bounds)[2] : 0],
+            show: true,
+            handle: 'both',
+            hatch: true,
+            ghost: false,
+          }),
+        });
+        if (!this.focusedSection) this.focusedSection = section;
+        this.port.refreshSectionUi?.(true);
+        return true;
+      },
+      edit: (patch, final) => {
+        const section = this.focusedSection ?? this.sectionList.find((s) => s.name === 'user');
+        if (section?.options.handle) section.update(patch, final);
+      },
+    });
     this.port.onDraw?.((error) => this.events.emit('draw', { error }));
     this.port.onContext?.((lost) => {
       this.events.emit('contextchange', { lost });
@@ -580,7 +643,7 @@ export class Viewer implements ModelHost, SectionHost {
       addChain: (options, previous) =>
         this.referenceStore.addChain(this.resolveOwner(options.model), options, previous),
       group: () => this.selectionGroup,
-      modes: () => this.modes.referenceModes(),
+      modes: () => this.modes.referenceModes(this.referenceTool?.kind),
       bounds: () => this.bounds(),
       beforePick: () => this.sendStyles(),
       onChanged: () => {
@@ -708,13 +771,14 @@ export class Viewer implements ModelHost, SectionHost {
       measureActive: () => this.measureTool.on,
       measureAt: (at) => this.port.measureAt?.(at),
       cancelMeasure: () => this.port.cancelMeasure?.() ?? false,
+      cancelSection: () => this.port.cancelSection?.() ?? false,
       referenceActive: () => this.referenceTool.on,
       selectionActive: () => this.options.selectOnClick,
       boxActive: () => this.boxDrag?.active ?? false,
       cameraActive: () => this.options.controls,
       bindings: () => this.bindings.effectiveBindings,
       group: () => this.selectionGroup,
-      referenceModes: () => this.modes.referenceModes(),
+      referenceModes: () => this.modes.referenceModes(this.referenceTool.kind),
       boxModes: () => this.modes.boxModes(),
       toggledMode: (mode) => this.modes.toggled(mode),
       platform: /Mac|iPhone|iPad|iPod/.test(globalThis.navigator?.platform ?? '')
@@ -1434,8 +1498,13 @@ export class Viewer implements ModelHost, SectionHost {
   addSection(options: SectionOptions): Section {
     this.check();
     const section = new Section(this, options);
+    if (section.name !== undefined && this.sectionList.some((s) => s.name === section.name)) {
+      throw invalid('section.name', 'must be unique in this viewer');
+    }
     this.sectionList.push(section);
     this.sectionsChanged();
+    this.port.refreshSectionUi?.();
+    this.events.emit('sectionchange', { section, change: 'add', final: true });
     return section;
   }
 
@@ -1628,9 +1697,10 @@ export class Viewer implements ModelHost, SectionHost {
   }
 
   /** See `SectionHost.sectionsChanged`. */
-  sectionsChanged(): void {
+  sectionsChanged(section?: Section, final = true, pivot?: readonly number[]): void {
     this.refreshSummary();
     if (this.disposed) return;
+    if (section?.name === 'user') this.rememberedUser = section.options;
     const draws = [
       ...(this.viewerPlane
         ? [
@@ -1647,7 +1717,13 @@ export class Viewer implements ModelHost, SectionHost {
       ...this.sectionList.map((s) => s.draw()),
     ];
     if (this.port.setSections) {
-      this.port.setSections(draws);
+      this.port.setSections(draws, {
+        keys: [...(this.viewerPlane ? [this] : []), ...this.sectionList],
+        index: section ? this.sectionList.indexOf(section) + (this.viewerPlane ? 1 : 0) : undefined,
+        pivot,
+      });
+      this.port.refreshSectionUi?.();
+      if (section) this.events.emit('sectionchange', { section, change: 'update', final });
       return;
     }
     // A drawing layer with one plane for every model: the first such plane, and a warning for the
@@ -1673,21 +1749,33 @@ export class Viewer implements ModelHost, SectionHost {
         message: 'this drawing layer draws one section plane for every model, with no cap',
       });
     }
+    this.port.refreshSectionUi?.();
+    if (section) this.events.emit('sectionchange', { section, change: 'update', final });
   }
 
   /** A section's handle moved its plane: `index` counts `setSection`'s plane first, if there is one. */
-  private sectionMoved(index: number, plane: number[]): void {
-    const section = this.sectionList[index - (this.viewerPlane ? 1 : 0)];
+  private sectionMoved(
+    index: number,
+    plane: number[],
+    final = true,
+    pivot?: readonly number[],
+    key?: object,
+  ): void {
+    const section = key
+      ? this.sectionList.find((s) => s === key)
+      : this.sectionList[index - (this.viewerPlane ? 1 : 0)];
     if (!section) return;
-    section.set({ plane });
-    this.events.emit('sectionchange', { section });
+    section.update({ plane }, final, pivot);
   }
 
   /** See `SectionHost.dropSection`. */
   dropSection(section: Section): void {
     const index = this.sectionList.indexOf(section);
-    if (index >= 0) this.sectionList.splice(index, 1);
+    if (index < 0) return;
+    if (section.name === 'user') this.rememberedUser = section.options;
+    this.sectionList.splice(index, 1);
     this.sectionsChanged();
+    this.events.emit('sectionchange', { section, change: 'remove', final: true });
   }
 
   /** A PNG of the view, without the view cube and other tools. */
@@ -2222,6 +2310,7 @@ export class Viewer implements ModelHost, SectionHost {
   restyle(model: string, duration = 0, paths?: string[], skipFit = false): void {
     if (this.refreshReferenceVisibility(model)) this.visibilityChanged(model, paths ?? ['']);
     this.boundsVersion += 1;
+    this.refreshSummary();
     if (!skipFit) this.fitWhileUntouched();
     this.queueTreeRefresh();
     let pending = this.pendingStyles.get(model);
@@ -2771,7 +2860,10 @@ export class Viewer implements ModelHost, SectionHost {
     this.summaryQueued = true;
     queueMicrotask(() => {
       this.summaryQueued = false;
-      if (!this.disposed) this.summaryRegion.write(summarise(this.summaryInput()));
+      if (!this.disposed) {
+        this.summaryRegion.write(summarise(this.summaryInput()));
+        this.port.refreshSectionUi?.();
+      }
     });
   }
 
@@ -3010,7 +3102,7 @@ export class Viewer implements ModelHost, SectionHost {
             type: 'placeReference',
             payload: {
               at: [input.clientX, input.clientY],
-              modes: this.modes.referenceModes(),
+              modes: this.modes.referenceModes(this.referenceTool.kind),
               group: this.selectionGroup,
             },
           }),
@@ -3478,7 +3570,7 @@ export class Viewer implements ModelHost, SectionHost {
   private clearModes(): void {
     this.modifiers = { shiftKey: false, ctrlKey: false, altKey: false, metaKey: false };
     this.modes.clearHeld();
-    this.referenceTool.setModes(this.modes.referenceModes(), 'cancel');
+    this.referenceTool.setModes(this.modes.referenceModes(this.referenceTool.kind), 'cancel');
     if (this.boxDrag?.active) this.previewBox();
   }
 
@@ -3516,7 +3608,7 @@ export class Viewer implements ModelHost, SectionHost {
       for (const mode of resolveHolds(bindings, this.modifiers, 'boxSelection', platform))
         held.add(mode);
     this.modes.held(held);
-    this.referenceTool.setModes(this.modes.referenceModes(), 'input');
+    this.referenceTool.setModes(this.modes.referenceModes(this.referenceTool.kind), 'input');
     if (this.boxDrag?.active) this.previewBox();
   }
 
@@ -3548,7 +3640,11 @@ export class Viewer implements ModelHost, SectionHost {
     }
     if (input.type === 'pointerleave') {
       if (this.referenceTool.on)
-        this.referenceTool.preview(null, this.modes.referenceModes(), this.selectionGroup);
+        this.referenceTool.preview(
+          null,
+          this.modes.referenceModes(this.referenceTool.kind),
+          this.selectionGroup,
+        );
       this.hoverPosition = null;
       this.showHover(null);
       return consumed(false);
@@ -3564,7 +3660,11 @@ export class Viewer implements ModelHost, SectionHost {
     if (this.measureTool.on) return consumed(false);
     if (this.referenceTool.on) {
       if (input.type === 'blur') {
-        this.referenceTool.preview(null, this.modes.referenceModes(), this.selectionGroup);
+        this.referenceTool.preview(
+          null,
+          this.modes.referenceModes(this.referenceTool.kind),
+          this.selectionGroup,
+        );
         return consumed(true);
       }
       if (input.type === 'keydown' && input.key === 'Escape') {
@@ -3576,7 +3676,7 @@ export class Viewer implements ModelHost, SectionHost {
         const rect = this.port.rect();
         this.referenceTool.preview(
           [rect.left + input.x, rect.top + input.y],
-          this.modes.referenceModes(),
+          this.modes.referenceModes(this.referenceTool.kind),
           this.selectionGroup,
         );
       }

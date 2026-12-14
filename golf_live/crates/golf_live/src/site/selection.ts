@@ -5,6 +5,11 @@ import { jsonResponse, readBoundedBytes, verifyWriteKey } from "../_golf/auth";
 
 const MAX_SELECTION_BYTES = 1_048_576;
 const MAX_SELECTION_ENTRIES = 4096;
+const MAX_SELECTION_SECTIONS = 8;
+const MAX_SECTION_NAME_BYTES = 64;
+// Rounding allowance for the squared length of a serialized unit normal.
+const SELECTION_NORMAL_ROUNDING = 1e-12;
+const encoder = new TextEncoder();
 const object = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
 const text = (value: unknown) => typeof value === 'string' && value.length > 0;
@@ -40,8 +45,26 @@ function revision(value: unknown): boolean {
     (value.from === value.to ? value.fraction === 0 : value.fraction > 0 && value.fraction < 1) &&
     (!('faceSharing' in value) || value.faceSharing === 'unsupported');
 }
+function sections(value: unknown): boolean {
+  if (!Array.isArray(value) || value.length > MAX_SELECTION_SECTIONS) return false;
+  const names = new Set<string>();
+  return value.every(section => {
+    if (!object(section) || Object.keys(section).sort().join(',') !== 'by,name,on,plane' ||
+        typeof section.name !== 'string' || !section.name || section.name.startsWith('__') ||
+        encoder.encode(section.name).length > MAX_SECTION_NAME_BYTES || names.has(section.name) ||
+        typeof section.on !== 'boolean' ||
+        (section.name === 'user' ? section.by !== 'user' : section.by !== 'agent' || !section.on) ||
+        !Array.isArray(section.plane) || section.plane.length !== 4 ||
+        !section.plane.every(n => typeof n === 'number' && Number.isFinite(n))) return false;
+    names.add(section.name);
+    const [x, y, z] = section.plane;
+    return Math.abs(x * x + y * y + z * z - 1) <= SELECTION_NORMAL_ROUNDING;
+  });
+}
 function valid(value: unknown): boolean {
-  if (!object(value) || value.format !== 4 || !text(value.generation) ||
+  if (!object(value) || Object.keys(value).sort().join(',') !==
+      'at,format,generation,groups,omitted,revisions,sections,tree,unsupported,version' ||
+      value.format !== 5 || !text(value.generation) || !sections(value.sections) ||
       !(value.version === null || uint(value.version)) || !uint(value.at) ||
       !uint(value.omitted) || !uint(value.unsupported) || !Array.isArray(value.groups) ||
       value.groups.length > 3 || !object(value.tree) ||
@@ -50,6 +73,7 @@ function valid(value: unknown): boolean {
       !Array.isArray(value.tree.hidden) || !value.tree.hidden.every(target) ||
       !(value.revisions === null || revision(value.revisions))) return false;
   const count = Number(value.tree.selected !== null) + Number(value.revisions !== null) + value.tree.hidden.length +
+    (value.sections as unknown[]).length +
     value.groups.reduce((sum: number, group: unknown) => sum + (object(group) &&
       Array.isArray(group.faces) && Array.isArray(group.references) ?
       group.faces.reduce((total: number, face: unknown) => total + (object(face) && Array.isArray(face.ids) ? face.ids.length : 0), 0) + group.references.length : 0), 0);
@@ -80,7 +104,9 @@ export async function GET(request: Request): Promise<Response> {
   const value: unknown = row ? JSON.parse(row.value) : null;
   if (value !== null && !valid(value)) {
     await env.DB.prepare('DELETE FROM golf_selection WHERE id = 1').bind().run();
-    return jsonResponse({ error: 'golf selection requires format 4; reload the page to replace an older selection' }, 409);
+    return jsonResponse({ error: object(value) && value.format === 5
+      ? 'selection requires a valid format 5 record or null'
+      : 'golf selection requires format 5; reload the page to replace an older selection' }, 409);
   }
   return jsonResponse({ golf_selection: value, at: row?.at ?? 0 });
 }
@@ -100,11 +126,11 @@ export async function POST(request: Request): Promise<Response> {
   } catch {
     return jsonResponse({ error: "selection body must be valid JSON" }, 400);
   }
-  if (object(value) && value.format !== 4) {
-    return jsonResponse({ error: 'golf selection requires format 4; reload the page to replace an older selection' }, 400);
+  if (value !== null && (!object(value) || value.format !== 5)) {
+    return jsonResponse({ error: 'golf selection requires format 5; reload the page to replace an older selection' }, 400);
   }
   if (value !== null && !valid(value)) {
-    return jsonResponse({ error: "selection requires a valid format 4 record or null" }, 400);
+    return jsonResponse({ error: "selection requires a valid format 5 record or null" }, 400);
   }
   const at = Date.now();
   await env.DB.prepare(

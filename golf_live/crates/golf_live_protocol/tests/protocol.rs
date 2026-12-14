@@ -7,6 +7,7 @@ use golf_live_protocol::Analyse;
 use golf_live_protocol::Bundle;
 use golf_live_protocol::BundleWasm;
 use golf_live_protocol::Configure;
+use golf_live_protocol::Display;
 use golf_live_protocol::ErrorKind;
 use golf_live_protocol::ErrorReply;
 use golf_live_protocol::Export;
@@ -168,6 +169,33 @@ fn render_feature_references_round_trip_and_follow_the_schema() {
         serde_json::to_value(&request).expect("render writes")["show_features"],
         value["show_features"]
     );
+}
+
+#[test]
+fn display_and_png_render_keep_their_plane_list_and_ghost_fields() {
+    let cut = json!({"section":[[1., 0., 0., 2.], [0., 1., 0., 3.], [0., 0., 1., 4.]],
+        "section_ghost":true});
+    let display: Display = serde_json::from_value(cut.clone()).expect("script display reads cuts");
+    let render: Render = serde_json::from_value(cut.clone()).expect("PNG render reads cuts");
+    for written in [
+        serde_json::to_value(&display).expect("display writes"),
+        serde_json::to_value(&render).expect("render writes"),
+    ] {
+        assert_eq!(written["section"], cut["section"]);
+        assert_eq!(written["section_ghost"], true);
+        assert!(written.get("sections").is_none());
+        assert!(written.get("feature_section").is_none());
+    }
+    round_trip(display);
+    round_trip(render);
+    let request: SessionMethod = serde_json::from_value(json!({"method":"render",
+        "params":{"folder":"images", "section":cut["section"], "section_ghost":true}}))
+    .expect("render message retains the image fields");
+    assert_eq!(
+        serde_json::to_value(&request).expect("render message writes")["params"]["section"],
+        cut["section"]
+    );
+    round_trip(request);
 }
 
 #[test]

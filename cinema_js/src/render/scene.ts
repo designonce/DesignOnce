@@ -48,8 +48,9 @@ import { EDGE_COLOR, EdgeLayer, edgeDepthOffset } from './edges.ts';
 import { FaceIdPass, type IdDraw } from './face-ids.ts';
 import { Grid } from './grid.ts';
 import { type OutlineDraw, type OutlineGroups, Outlines } from './outlines.ts';
+import { copySectionClip, sectionClip } from './section-clip.ts';
 import { SectionHandles } from './section-handles.ts';
-import { type SectionBody, type SectionDraw, Sections } from './sections.ts';
+import { type SectionBody, type SectionDraw, Sections, type SectionUpdate } from './sections.ts';
 import { type FaceStyle, StyleTexture } from './style-texture.ts';
 import { depthShader, depthSurface, ThicknessTargets } from './thickness.ts';
 import {
@@ -837,8 +838,7 @@ export class Scene {
       if (tube) tube.material.color.set(group.color);
       mesh.renderOrder = 3;
       const clip = this.sections.edgeClip(body.model);
-      mesh.material.clippingPlanes = clip.planes;
-      mesh.material.clipIntersection = clip.union;
+      sectionClip(mesh.material, clip);
       mesh.material.visible = !this.sections.hides(body.model);
       target.highlights.push({
         ids,
@@ -941,8 +941,7 @@ export class Scene {
         const hidden = layer.mesh(true);
         const clip = this.sections.edgeClip(body.model);
         for (const line of [mesh, hidden]) {
-          line.material.clippingPlanes = clip.planes;
-          line.material.clipIntersection = clip.union;
+          sectionClip(line.material, clip);
           this.three.add(line);
         }
         instance.contourDraws.push({
@@ -1260,11 +1259,11 @@ export class Scene {
   }
 
   /** Cuts the bodies at these sections, replacing those set before. */
-  setSections(list: readonly SectionDraw[]): void {
+  setSections(list: readonly SectionDraw[], update?: SectionUpdate): void {
     const shape = (sections: readonly SectionDraw[]) =>
       JSON.stringify(sections.map((s) => ({ ...s, plane: null })));
     if (shape(list) !== shape(this.sections.sections)) this.clearThicknessCaps();
-    this.sections.set(list);
+    this.sections.set(list, update);
     this.redraw();
   }
 
@@ -1413,6 +1412,7 @@ export class Scene {
         styles: body.styles,
         planes: body.base.clippingPlanes ?? [],
         clipIntersection: body.base.clipIntersection,
+        material: body.base,
         faceCount,
         base,
         model: body.model,
@@ -1824,8 +1824,7 @@ export class Scene {
           // Sections have already set each original material's clipping planes.
           const saved = kept.get(mesh)?.material;
           const original = Array.isArray(saved) ? saved[0] : saved;
-          material.clippingPlanes = original?.clippingPlanes ?? null;
-          material.clipIntersection = original?.clipIntersection ?? false;
+          if (original) copySectionClip(material, original);
           mesh.material = material;
         }
         for (const mesh of occluders) {
@@ -1845,6 +1844,7 @@ export class Scene {
               material.side = DoubleSide;
               material.onBeforeCompile = (shader) =>
                 depthShader(shader, perspective, isBack ? entry : undefined, identity, isBack);
+              copySectionClip(material, original);
               return material;
             };
             pair = { front: make(false), back: make(true), entry, perspective };

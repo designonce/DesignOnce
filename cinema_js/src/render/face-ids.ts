@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Admix Pty. Ltd.
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-import type { BufferGeometry, Mesh } from 'three';
+import type { BufferGeometry, Material, Mesh } from 'three';
 import {
   type Camera,
   Color,
@@ -22,6 +22,7 @@ import {
   WebGLRenderTarget,
 } from 'three';
 import type { Rect, ScreenBox } from './pick.ts';
+import { copySectionClip } from './section-clip.ts';
 import {
   STYLE_FACE_TEST,
   STYLE_FRAGMENT_PARS,
@@ -38,6 +39,7 @@ export type IdDraw = {
   styles: StyleTexture;
   planes: readonly Plane[];
   clipIntersection: boolean;
+  material?: Material;
   faceCount: number;
   base: number;
   model: string;
@@ -217,6 +219,7 @@ export class FaceIdPass {
         material.uniforms.idFaceCount.value = draw.faceCount;
         material.clippingPlanes = [...draw.planes];
         material.clipIntersection = draw.clipIntersection;
+        if (draw.material) copySectionClip(material, draw.material);
         mesh.count = draw.matrices.length;
         draw.matrices.forEach((matrix, i) => {
           mesh.setMatrixAt(i, matrix);
@@ -423,7 +426,7 @@ export class FaceIdPass {
     }
     const original = source.material as MeshBasicMaterial;
     material.side = original.side;
-    material.clippingPlanes = original.clippingPlanes;
+    copySectionClip(material, original);
     material.stencilWrite = original.stencilWrite;
     material.stencilRef = original.stencilRef;
     material.stencilFunc = original.stencilFunc;

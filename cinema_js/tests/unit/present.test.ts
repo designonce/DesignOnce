@@ -4,9 +4,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Instance } from '../../src/api/model.ts';
+import { Section, type SectionOptions } from '../../src/api/section.ts';
 import type { Viewer } from '../../src/api/viewer.ts';
 import type { InspectReport } from '../../src/kernel/inspect.ts';
-import { createPresenter } from '../../src/present/present.ts';
+import { createPresenter, type Presentation } from '../../src/present/present.ts';
 
 /** A load returns its model only once `loading`, if given, settles. */
 function fakeViewer(onLoad?: (source: unknown) => void, loading?: Promise<void>) {
@@ -47,7 +48,19 @@ function fakeViewer(onLoad?: (source: unknown) => void, loading?: Promise<void>)
     },
   ];
   let loads = 0;
+  const sections: Section[] = [];
   const viewer = {
+    get models() {
+      return models.slice(0, loads);
+    },
+    get sections() {
+      return [...sections];
+    },
+    sectionsChanged: (section: Section) => calls.push(['section', section.plane]),
+    dropSection: (section: Section) => {
+      sections.splice(sections.indexOf(section), 1);
+      calls.push(['section', null]);
+    },
     load: async (source: unknown) => {
       calls.push(['load', source]);
       onLoad?.(source);
@@ -56,9 +69,13 @@ function fakeViewer(onLoad?: (source: unknown) => void, loading?: Promise<void>)
     },
     applyStyles: (model: string, entries: unknown) => calls.push(['applyStyles', model, entries]),
     setHiddenEdges: (value: boolean) => calls.push(['hiddenEdges', value]),
-    addSection: (value: { plane: number[] }) => {
-      calls.push(['section', value.plane]);
-      return { remove: () => calls.push(['section', null]) };
+    addSection: (value: SectionOptions) => {
+      const section = new Section(viewer, value);
+      if (value.name && sections.some((s) => s.name === value.name))
+        throw new Error('duplicate name');
+      sections.push(section);
+      calls.push(['section', section.plane]);
+      return section;
     },
     annotate: (value: unknown) => {
       calls.push(['annotate', value]);
@@ -72,36 +89,85 @@ function fakeViewer(onLoad?: (source: unknown) => void, loading?: Promise<void>)
   return { viewer, calls, models };
 }
 
-test('present sets and clears the section', async () => {
-  const { viewer, calls } = fakeViewer();
+test('present reconciles named sections in place and resets omitted options', async () => {
+  const { viewer } = fakeViewer();
   const presenter = createPresenter(viewer, { model: (v) => `model-${v}` });
-  await presenter.present({ section: [0, 0, 1, 2] }, 1);
-  assert.deepEqual(calls.filter((c) => c[0] === 'section').at(-1), ['section', [0, 0, 1, 2]]);
-  assert.ok(calls.some((c) => c[0] === 'applyStyles' && c[1] === 'main'));
+  const plane: [number, number, number, number] = [0, 0, 2, 4];
+  await presenter.present(
+    {
+      sections: [
+        {
+          name: 'cut-a',
+          plane,
+          handle: 'both',
+          show: true,
+          hatch: true,
+          ghost: true,
+          union: true,
+          models: ['main'],
+        },
+        { name: 'cut-b', plane },
+      ],
+    },
+    1,
+  );
+  const [a, b] = presenter.sections;
+  assert.deepEqual(a.plane, [0, 0, 1, 2]);
+  assert.equal(a.options.handle, 'both');
+  assert.deepEqual(viewer.sections, [a, b]);
+  a.set({ plane: [1, 0, 0, 3] });
+  assert.deepEqual(presenter.sections[0].plane, [1, 0, 0, 3]);
+  await presenter.present(
+    {
+      sections: [
+        { name: 'cut-a', plane },
+        { name: 'cut-b', remove: true },
+      ],
+    },
+    1,
+  );
+  assert.deepEqual(presenter.sections, [a]);
+  assert.deepEqual(a.plane, [0, 0, 1, 2]);
+  assert.equal(a.options.handle, false);
+  assert.equal(a.options.show, false);
+  assert.equal(a.options.hatch, false);
+  assert.equal(a.options.ghost, false);
+  assert.equal(a.options.union, false);
+  assert.equal(a.options.models, null);
+  (presenter.sections as Section[]).length = 0;
+  assert.deepEqual(presenter.sections, [a]);
   await presenter.present({}, 1);
-  assert.deepEqual(calls.filter((c) => c[0] === 'section').at(-1), ['section', null]);
-  assert.equal(presenter.version, 1);
+  assert.deepEqual(viewer.sections, []);
+  assert.deepEqual(presenter.sections, []);
 });
 
-test('framing preserves absent, flat and nested sections', async () => {
+test('framing accepts named sections and separate feature cuts, not legacy sections', async () => {
   const { viewer, calls } = fakeViewer();
   const presenter = createPresenter(viewer, { model: (v) => `model-${v}` });
   const plane: [number, number, number, number] = [0, 0, 1, 2];
-  for (const section of [undefined, null, [], plane, [plane, plane]] as const) {
-    const before = calls.length;
-    await presenter.present(
-      {
-        frame: ['a'],
-        section: section == null ? section : ([...section] as typeof plane | (typeof plane)[]),
-      },
-      1,
-    );
-    assert.equal(
-      calls.slice(before).filter(([key, value]) => key === 'section' && value !== null).length,
-      section === plane ? 1 : (section?.length ?? 0),
-    );
+  for (const sections of [undefined, [], [{ name: 'cut', plane }]]) {
+    await presenter.present({ frame: ['a'], sections }, 1);
+    assert.equal(presenter.sections.length, sections?.length ?? 0);
+    assert.ok(calls.some((c) => c[0] === 'applyStyles' && c[1] === 'main'));
   }
-  await assert.rejects(presenter.present({ section: [0, 0, 0, 0] }, 1), /nonzero normal/);
+  await presenter.present(
+    { frame: ['a'], feature_section: { planes: [plane, plane], ghost: true } },
+    1,
+  );
+  assert.equal(viewer.sections.length, 2);
+  assert.deepEqual(presenter.sections, []);
+  assert.ok(
+    viewer.sections.every((s) => s.name === undefined && s.options.ghost && s.options.union),
+  );
+  for (const section of [plane, [plane]])
+    await assert.rejects(
+      presenter.present({ section } as unknown as Presentation, 1),
+      /replaced by named sections/,
+    );
+  await assert.rejects(
+    presenter.present({ sections: [{ name: 'cut', plane: [0, 0, 0, 0] }] }, 1),
+    /nonzero normal/,
+  );
 });
 
 test('versionless presentations keep the model without resolving a version', async () => {
@@ -118,7 +184,7 @@ test('versionless presentations keep the model without resolving a version', asy
   assert.deepEqual(resolved, []);
   assert.equal(presenter.model, undefined);
   assert.equal(presenter.version, undefined);
-  await presenter.present({ section: [0, 0, 1, 2] }, 1);
+  await presenter.present({ sections: [{ name: 'cut', plane: [0, 0, 1, 2] }] }, 1);
   await presenter.present({ parts: ['a'], faces: ['top'] }, null);
   await presenter.present({}, undefined);
   assert.deepEqual(resolved, [1]);
@@ -194,15 +260,21 @@ test('model follows the new version even when a comparison model was loaded', as
   assert.equal(presenter.model, models[2]);
 });
 
-test('failed version load keeps the previous model and version', async () => {
+test('failed version load keeps the previous model, version and sections', async () => {
   const { viewer, models } = fakeViewer((source) => {
     if (source === 'model-2') throw new Error('load failed');
   });
+  const user = viewer.addSection({ name: 'user', plane: [0, 0, 1, 0] });
   const presenter = createPresenter(viewer, { model: (v) => `model-${v}` });
-  await presenter.present({}, 1);
-  await assert.rejects(presenter.present({}, 2), { message: 'load failed' });
+  await presenter.present({ sections: [{ name: 'old', plane: [1, 0, 0, 0] }] }, 1);
+  const agent = presenter.sections[0];
+  await assert.rejects(presenter.present({ sections: [{ name: 'user', remove: true }] }, 2), {
+    message: 'load failed',
+  });
   assert.equal(presenter.model, models[0]);
   assert.equal(presenter.version, 1);
+  assert.deepEqual(viewer.sections, [user, agent]);
+  assert.deepEqual(presenter.sections, [agent]);
 });
 
 test('measurements show native units, precision and status', async (t) => {
@@ -275,7 +347,12 @@ test('reset disposes the annotation and clears styles', async () => {
   const { viewer, calls } = fakeViewer();
   const presenter = createPresenter(viewer, { model: (v) => `model-${v}` });
   await presenter.present(
-    { parts: ['a'], faces: ['top'], section: [0, 0, 1, 2], annotation: 'Note' },
+    {
+      parts: ['a'],
+      faces: ['top'],
+      sections: [{ name: 'cut', plane: [0, 0, 1, 2] }],
+      annotation: 'Note',
+    },
     1,
   );
   presenter.reset();
@@ -366,6 +443,197 @@ test('a model load finishing after dispose is removed, not cached', async () => 
   );
   assert.equal(presenter.model, undefined);
   assert.equal(presenter.version, undefined);
+});
+
+test('user and page sections survive omission, reset, model switch and disposal', async () => {
+  const { viewer } = fakeViewer();
+  const user = viewer.addSection({ name: 'user', plane: [0, 0, 1, 3], handle: 'both' });
+  const page = viewer.addSection({ name: 'page', plane: [1, 0, 0, 0] });
+  const presenter = createPresenter(viewer, { model: (v) => `model-${v}` });
+  const cut: Presentation = { sections: [{ name: 'cut', plane: [0, 1, 0, 1] }] };
+  await presenter.present(cut, 1);
+  await presenter.present({}, 1);
+  assert.deepEqual(viewer.sections, [user, page]);
+  await presenter.present(cut, 1);
+  presenter.reset();
+  assert.deepEqual(viewer.sections, [user, page]);
+  await presenter.present(cut, 1);
+  await presenter.present({}, 2);
+  assert.deepEqual(viewer.sections, [user, page]);
+  await presenter.present(cut, 2);
+  presenter.dispose();
+  assert.deepEqual(viewer.sections, [user, page]);
+  assert.deepEqual(presenter.sections, []);
+  assert.deepEqual(user.plane, [0, 0, 1, 3]);
+});
+
+test('explicit user entries update, remove and enable without agent ownership', async () => {
+  const { viewer } = fakeViewer();
+  const user = viewer.addSection({ name: 'user', plane: [0, 0, 1, 0] });
+  const presenter = createPresenter(viewer, { model: (v) => `model-${v}` });
+  await presenter.present(
+    { sections: [{ name: 'user', plane: [1, 0, 0, 2], handle: 'rotate' }] },
+    1,
+  );
+  assert.deepEqual(viewer.sections, [user]);
+  assert.deepEqual(user.plane, [1, 0, 0, 2]);
+  assert.equal(user.options.handle, 'rotate');
+  assert.deepEqual(presenter.sections, []);
+  await presenter.present({ sections: [{ name: 'user', remove: true }] }, 1);
+  assert.deepEqual(viewer.sections.slice(), []);
+  await presenter.present({ sections: [{ name: 'user', plane: [0, 1, 0, 4] }] }, 1);
+  presenter.dispose();
+  assert.equal(viewer.sections[0].name, 'user');
+});
+
+test('ownership follows section identity, not a reused name', async () => {
+  const { viewer } = fakeViewer();
+  const presenter = createPresenter(viewer, { model: (v) => `model-${v}` });
+  const cut: Presentation = { sections: [{ name: 'cut', plane: [0, 0, 1, 0] }] };
+  await presenter.present(cut, 1);
+  presenter.sections[0].remove();
+  assert.deepEqual(presenter.sections, []);
+  const page = viewer.addSection({ name: 'cut', plane: [1, 0, 0, 0] });
+  await assert.rejects(presenter.present(cut, 1), /belongs to page code/);
+  await presenter.present({ sections: [{ name: 'cut', remove: true }] }, 1);
+  presenter.dispose();
+  assert.deepEqual(viewer.sections, [page]);
+});
+
+test('models names shown viewer models, not parts or cached hidden models', async () => {
+  const { viewer } = fakeViewer();
+  const presenter = createPresenter(viewer, { model: (v) => `model-${v}` });
+  await presenter.present({}, 1);
+  for (const models of [['a'], ['missing']])
+    await assert.rejects(
+      presenter.present({ sections: [{ name: 'cut', plane: [0, 0, 1, 0], models }] }, 1),
+      /not shown/,
+    );
+  await presenter.present(
+    {
+      compare_version: 2,
+      sections: [{ name: 'cut', plane: [0, 0, 1, 0], models: ['main', 'ghost'] }],
+    },
+    1,
+  );
+  assert.deepEqual(presenter.sections[0].options.models, ['main', 'ghost']);
+  await presenter.present({}, 3);
+  await assert.rejects(
+    presenter.present({ sections: [{ name: 'cut', plane: [0, 0, 1, 0], models: ['main'] }] }, 3),
+    /not shown/,
+  );
+  assert.deepEqual(presenter.sections, []);
+});
+
+test('failed presentation clears its cuts but never applies its user removal', async () => {
+  const { viewer } = fakeViewer();
+  const user = viewer.addSection({ name: 'user', plane: [0, 0, 1, 0] });
+  const presenter = createPresenter(viewer, { model: (v) => `model-${v}` });
+  await presenter.present({ sections: [{ name: 'old', plane: [1, 0, 0, 0] }] }, 1);
+  await assert.rejects(
+    presenter.present(
+      {
+        feature_section: { planes: [[0, 1, 0, 0]], ghost: true },
+        sections: [
+          { name: 'user', remove: true },
+          { name: 'new', plane: [1, 0, 0, 2] },
+        ],
+        parts: ['missing'],
+      },
+      1,
+    ),
+    /unavailable/,
+  );
+  assert.deepEqual(viewer.sections, [user]);
+  assert.deepEqual(presenter.sections, []);
+});
+
+test('a superseded presentation cannot install or clear the newer sections', async () => {
+  const { viewer } = fakeViewer();
+  const user = viewer.addSection({ name: 'user', plane: [0, 0, 1, 0] });
+  const presenter = createPresenter(viewer, { model: (v) => `model-${v}` });
+  await presenter.present({}, 1);
+  const load = viewer.load.bind(viewer);
+  let finish!: () => void;
+  const loading = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  viewer.load = async (...args) => {
+    await loading;
+    return load(...args);
+  };
+  const stale = presenter.present(
+    {
+      compare_version: 2,
+      sections: [
+        { name: 'user', remove: true },
+        { name: 'stale', plane: [1, 0, 0, 0] },
+      ],
+    },
+    1,
+  );
+  await Promise.resolve();
+  await presenter.present({ sections: [{ name: 'latest', plane: [0, 1, 0, 0] }] }, 1);
+  const latest = presenter.sections[0];
+  finish();
+  await stale;
+  assert.deepEqual(viewer.sections, [user, latest]);
+  assert.deepEqual(presenter.sections, [latest]);
+});
+
+test('reset or cancellation while loading extras cannot leave partial cuts', async () => {
+  for (const reset of [false, true]) {
+    let current = true;
+    let finish!: (data: Uint8Array) => void;
+    const { viewer } = fakeViewer();
+    const user = viewer.addSection({ name: 'user', plane: [0, 0, 1, 0] });
+    const presenter = createPresenter(viewer, {
+      model: (v) => `model-${v}`,
+      extras: () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+      isCurrent: () => current,
+    });
+    await presenter.present({ sections: [{ name: 'old', plane: [1, 0, 0, 0] }] }, 1);
+    const pending = presenter.present(
+      {
+        extras: 'pending',
+        feature_section: { planes: [[0, 1, 0, 0]], ghost: true },
+        sections: [
+          { name: 'user', remove: true },
+          { name: 'stale', plane: [1, 0, 0, 2] },
+        ],
+      },
+      1,
+    );
+    assert.ok(viewer.sections.some((section) => section.name === undefined));
+    if (reset) presenter.reset();
+    else current = false;
+    finish(new Uint8Array());
+    await pending;
+    assert.deepEqual(viewer.sections, [user]);
+    assert.deepEqual(presenter.sections, []);
+  }
+});
+
+test('invalid entries are rejected before any user change', async () => {
+  const { viewer } = fakeViewer();
+  const user = viewer.addSection({ name: 'user', plane: [0, 0, 1, 0] });
+  const presenter = createPresenter(viewer, { model: (v) => `model-${v}` });
+  const cut = { name: 'cut', plane: [0, 0, 1, 0] };
+  for (const sections of [
+    [cut, cut],
+    [{ ...cut, name: '__private' }],
+    [{ ...cut, name: '' }],
+    [{ ...cut, name: 'é'.repeat(33) }],
+    [{ ...cut, handle: 'bad' }],
+    [{ ...cut, remove: true }],
+    [{ ...cut, extra: true }],
+    Array.from({ length: 9 }, (_, i) => ({ ...cut, name: String(i) })),
+  ])
+    await assert.rejects(presenter.present({ sections } as Presentation, 1));
+  assert.deepEqual(viewer.sections, [user]);
 });
 
 test('past keep, the version shown longest ago is removed', async () => {

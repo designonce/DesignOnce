@@ -27,7 +27,7 @@ try {
   section.setInput(input);
   const normal = new Vector3(1, 0, 0);
   const planes = [new Plane(normal, 0)];
-  section.set([0], () => planes);
+  section.set([{ index: 0, mode: 'both' }], () => planes, [{}]);
   section.place(0, new Vector3(), planes[0]);
   const reference = new ReferenceGizmos(
     () => scene.camera,
@@ -126,6 +126,15 @@ try {
   viewer.set({ controls: false, selectOnClick: true });
   check(viewerCanvas.style.touchAction === 'none', 'selection claims touch without navigation');
   viewer.set({ controls: true });
+  document.querySelector('#viewer button[aria-label="Section"]').click();
+  check(
+    viewer.userSectionState === null && viewer.sections.length === 0,
+    'section stays off without model bounds',
+  );
+  check(
+    document.querySelector('#viewer .golf-measurement-status').textContent.includes('Show a model'),
+    'empty section gives a status message',
+  );
   await viewer.show(golf.Part.cuboid(10, 10, 10), 'box');
   // Six real DOM right drags from different points must not walk an off-centre model away.
   viewer.set({ motionSmoothing: 'none' });
@@ -169,7 +178,7 @@ try {
     }
   }
   viewer.camera.setView('top');
-  const cut = viewer.addSection({ plane: [1, 0, 0, 0], handle: true });
+  const cut = viewer.addSection({ name: 'cut-a', plane: [1, 0, 0, 0], handle: true });
   const datum = viewer.addReference({
     model: 'shown',
     kind: 'plane',
@@ -309,6 +318,7 @@ try {
   check(movedHit, 'moved section remains pickable');
   send('pointerdown', movedHit[0], movedHit[1], 1);
   send('pointermove', movedHit[0] + 30, movedHit[1], 1);
+  check(JSON.stringify(cut.plane) !== before, 'translation changes the plane before capture loss');
   viewerCanvas.dispatchEvent(
     new PointerEvent('lostpointercapture', {
       pointerId: 71,
@@ -330,7 +340,149 @@ try {
     'capture loss did not select or pick',
   );
   check(JSON.stringify(viewer.camera.toJSON()) === camera, 'capture loss left camera unchanged');
+  // Mode changes keep section identity, with and without the legacy plane's index offset.
+  const frame = async () => {
+    viewer.redraw();
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+  };
+  const close = (a, b) => a.length === b.length && a.every((v, i) => Math.abs(v - b[i]) < 1e-7);
+  const findHandle = (mode) => {
+    for (let y = rect.top + 8; y < rect.bottom - 8; y += 2)
+      for (let x = rect.left + 8; x < rect.right - 8; x += 2) {
+        const claim = viewer.port.probeHandle([x, y])?.find((h) => h.id.endsWith(`:${mode}`));
+        if (claim) return [x, y];
+      }
+    return null;
+  };
+  const finish = (kind, p) => {
+    if (kind === 'Escape')
+      viewerCanvas.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+      );
+    else send(kind, ...p, 0);
+  };
+  viewer.camera.setView('iso');
+  viewer.camera.height = 40;
+  const sectionEvents = [];
+  const stopSection = viewer.on('sectionchange', (e) => {
+    if (e.section === cut) sectionEvents.push({ final: e.final, plane: cut.plane });
+  });
+  for (const legacy of [false, true]) {
+    viewer.setSection(legacy ? [0, 0, 1, -20] : null);
+    for (const mode of ['translate', 'both', 'rotate', 'both', 'translate']) {
+      cut.set({ plane: [1, 0, 0, 0], handle: mode });
+      await frame();
+      for (const kind of ['translate', 'rotate'])
+        check(
+          !!findHandle(kind) === (mode === 'both' || mode === kind),
+          `${mode} exposes ${kind}, legacy=${legacy}`,
+        );
+    }
+  }
+  for (const mode of ['translate', 'rotate'])
+    for (const cancellation of ['Escape', 'pointercancel', 'lostpointercapture']) {
+      cut.set({ plane: [1, 0, 0, 0], handle: mode });
+      await frame();
+      const start = cut.plane,
+        index = 1;
+      const pivot = viewer.port.sectionPivot(index);
+      const p = findHandle(mode);
+      check(p, `${mode} has a real hit target`);
+      const centre = viewer.screenPosition(pivot);
+      centre.x += rect.left;
+      centre.y += rect.top;
+      const dx = p[0] - centre.x,
+        dy = p[1] - centre.y;
+      const end =
+        mode === 'translate'
+          ? [p[0] + 25, p[1] - 15]
+          : [
+              centre.x + dx * Math.cos(0.4) - dy * Math.sin(0.4),
+              centre.y + dx * Math.sin(0.4) + dy * Math.cos(0.4),
+            ];
+      sectionEvents.length = 0;
+      send('pointerdown', ...p, 1);
+      check(
+        document.querySelector('#viewer .golf-section-panel').style.display !== 'none',
+        'press opens section focus before a move',
+      );
+      check(
+        document.querySelector('#viewer .golf-section-panel strong').textContent.includes('cut-a'),
+        'pressed agent section name is shown',
+      );
+      send('pointermove', ...end, 1);
+      check(!close(cut.plane, start), `${mode} really moves before ${cancellation}`);
+      check(
+        sectionEvents.length && sectionEvents.every((e) => !e.final),
+        'drag steps are non-final',
+      );
+      const tilt = Number(document.querySelector('#viewer [aria-label="Section tilt"]').value);
+      check(
+        Math.abs(Math.cos((tilt * Math.PI) / 180) - cut.plane[2]) < 1e-7,
+        'handle steps update panel angles',
+      );
+      finish(cancellation, end);
+      check(close(cut.plane, start), `${cancellation} restores ${mode} plane`);
+      check(close(viewer.port.sectionPivot(index), pivot), `${cancellation} restores pivot`);
+      check(sectionEvents.filter((e) => e.final).length === 1, 'cancel has one final restoration');
+      await frame();
+      sectionEvents.length = 0;
+      const untouched = findHandle(mode);
+      send('pointerdown', ...untouched, 1);
+      finish(cancellation, untouched);
+      check(sectionEvents.length === 0, 'unmoved cancel has no section event');
+    }
+  // Move away from the centre, then rotate twice without a new pivot between rotations.
+  cut.set({ plane: [1, 0, 0, 2], handle: 'rotate' });
+  await frame();
+  const pivot = viewer.port.sectionPivot(1);
+  check(Math.abs(pivot[0] - 2) < 1e-7, 'off-centre plane projects the retained pivot');
+  for (let turn = 0; turn < 2; turn++) {
+    const p = findHandle('rotate'),
+      centre = viewer.screenPosition(pivot);
+    centre.x += rect.left;
+    centre.y += rect.top;
+    const dx = p[0] - centre.x,
+      dy = p[1] - centre.y;
+    const end = [
+      centre.x + dx * Math.cos(0.3) - dy * Math.sin(0.3),
+      centre.y + dx * Math.sin(0.3) + dy * Math.cos(0.3),
+    ];
+    const beforeTurn = cut.plane;
+    sectionEvents.length = 0;
+    send('pointerdown', ...p, 1);
+    send('pointermove', ...end, 1);
+    send('pointerup', ...end, 0);
+    await frame();
+    check(!close(cut.plane, beforeTurn), `rotation ${turn + 1} changes the normal`);
+    check(
+      close(viewer.port.sectionPivot(1), pivot),
+      'successive rotations keep the off-centre pivot',
+    );
+    check(
+      Math.abs(cut.plane.slice(0, 3).reduce((sum, n, i) => sum + n * pivot[i], 0) - cut.plane[3]) <
+        1e-7,
+      'rotated plane passes through pivot',
+    );
+    check(
+      sectionEvents.at(-1)?.final && sectionEvents.filter((e) => e.final).length === 1,
+      'rotation commits once',
+    );
+  }
+  const part = viewer.shown.find('box');
+  part.style({ position: [30, 0, 0] });
+  await Promise.resolve();
+  await frame();
+  check(!close(viewer.port.sectionPivot(1), pivot), 'a changed box outside the pivot recentres it');
+  part.style(null);
+  await Promise.resolve();
+  stopSection();
+  viewer.setSection(null);
   cut.remove();
+  check(
+    document.querySelector('#viewer .golf-section-panel').style.display === 'none',
+    'removing focused agent closes panel without user',
+  );
   viewer.camera.fit();
   viewer.redraw();
   await new Promise((resolve) => requestAnimationFrame(resolve));

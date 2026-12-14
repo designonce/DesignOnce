@@ -292,23 +292,31 @@ can call `show` again: each call replaces the last one with that name, in the or
 | `Annotation` | A note over the view, joined by a line to a model point. | `viewer.annotate({ point, content, title?, color?, position?, closable? })`                                                             |
 | `Camera`     | A view: position, target, up and height.                 | `viewer.camera`, `new Camera(options)`, `camera.clone()`                                                                                |
 
-- Sections: `viewer.addSection({ plane, models?, color?, edges?, show?, outline? })` cuts at `plane`
-  (`[nx, ny, nz, d]`, keeping `n·p >= d`), only the `models` named (all by default). It fills the
-  cut of each closed body with `color` (`SECTION_CAP_COLOR` by default; `null` for no cap), cuts the
-  edges too unless `edges: 'keep'`, and draws its plane with `show: true`. `outline` draws a line
-  round each cut, of open bodies too: a colour, or `{ color, width }` in CSS pixels, or `null`
-  (`SECTION_OUTLINE`, the look's edge colour at 1.5 px, by default). The outline is found on the
-  CPU, where the plane cuts each body's triangles, and drawn by the CAD edge shader; it is found
+- Sections: `viewer.addSection({ plane, name?, models?, color?, edges?, show?, outline? })` cuts at
+  `plane` (`[nx, ny, nz, d]`, keeping `n·p >= d`), only the `models` named (all by default). It
+  fills the cut of each closed body with `color` (`SECTION_CAP_COLOR` by default; `null` for no
+  cap), cuts the edges too unless `edges: 'keep'`, and draws its plane with `show: true`. `outline`
+  draws a line round each cut, of open bodies too: a colour, or `{ color, width }` in CSS pixels, or
+  `null` (`SECTION_OUTLINE`, the look's edge colour at 1.5 px, by default). The outline is found on
+  the CPU, where the plane cuts each body's triangles, and drawn by the CAD edge shader; it is found
   again when the plane, a body or what is shown changes. It gives a `Section`, with `plane`,
-  `options`, `set(options)` and `remove()`; `viewer.sections` lists them. Every plane cuts: a point
-  is kept when each section that cuts its model keeps it. Picks skip what a section cut away.
-- `handle: true` draws an arrow along the plane's normal, in the middle of what the section cuts
-  (Three.js's `TransformControls`, as Cinema's `tool.section_move`). Dragging it moves the plane,
-  and the viewer gives a `sectionchange` event for each move. While the pointer is on the arrow, the
-  navigation does not get the press. Captures do not draw it. A touch or pen press tests the handle
-  directly, without requiring a prior hover. Only the chosen handle receives that pointer.
-  `capMetalness` and `capRoughness` (0 to 1; 0.16 and 0.7 by default) set how the cap reflects
-  light.
+  `options`, `set(options)` and `remove()`; `viewer.sections` lists them. A name is optional and
+  unique in the viewer; `section.name` cannot change. `sectionchange` reports
+  `{section, change: 'add' | 'update' | 'remove', final}` for each change. Handle and slider steps
+  have `final:false`; release, adds, removals and code changes have `final:true`. Names are accepted
+  only at creation; `SectionPatch` and the detached `options` exclude `name`. Picks skip removed
+  portions using the same ordinary/union rule as drawing.
+- `handle` accepts `false` (default), `true` or `'translate'` (local Z arrow), `'rotate'` (local X/Y
+  rings), or `'both'`. Two TransformControls share a proxy in both mode, with distinct pointer
+  claims; only one receives a pointer and reference gizmos have priority at overlaps. Controls are
+  remade when identity, index or mode changes. A press selects the section for the panel. A rotation
+  uses the proxy's local Z as the normal and its position as the pivot. The first pivot is the shown
+  box centre projected onto the plane; drag steps retain the proxy position. Code or panel plane
+  changes project the old pivot onto the new plane. A changed box leaves the pivot alone unless it
+  lies outside the new box, then recentres it. Escape, cancellation and capture loss restore proxy
+  and plane; a moved drag emits one final restoration, an unmoved drag emits nothing. Captures omit
+  handles. Touch and pen presses test them directly, without requiring hover. `capMetalness` and
+  `capRoughness` (0 to 1; 0.16 and 0.7 by default) set how the cap reflects light.
 - `sliceOnly: true` hides the surfaces and edges of the models the section cuts, so that only its
   caps and outline show: the slice alone. The stencil passes still count the hidden bodies, so the
   caps are drawn as before. Picks skip the hidden models, and instance outlines are not drawn round
@@ -317,13 +325,31 @@ can call `show` again: each call replaces the last one with that name, in the or
   removes it. While every section is of that kind, the planes cut overlays too, as they did before
   `addSection`: Three.js then clips everything once a frame, which is faster on many bodies.
 - `union: true` joins the other union sections that cut a model: together they remove only what is
-  below all of them, not what is below any (Three.js's `clipIntersection` on the model's materials).
-  The cap of each is clipped by the other union planes turned round, so it is drawn only where it
-  bounds what is kept. A model that both kinds cut keeps only what every section keeps.
+  below all of them, not what is below any. A point must satisfy every ordinary plane and at least
+  one union plane, if any apply to its model. Per-material shader tests combine the groups,
+  including edge, identity, outline and thickness passes. Each model's caps and cut outlines are
+  clipped by that model's sections. A union cap lies below its other union planes and above every
+  ordinary plane. An ordinary cap satisfies the other ordinary planes and the union group.
   `ghost: true` draws what the sections cut away from the model faintly, as golf_render does: a copy
   of each body in each instance's own colour at `look.faintOpacity`, and of its edges at
-  `look.faintEdges`, cut by the planes turned round, with no cap and no highlights (no face's
-  colour, opacity or sides).
+  `look.faintEdges`, using the complement of the same test, with no cap and no highlights (no face's
+  colour, opacity or sides). `hatch:true` adds diagonal cap marks (default false).
+- The fifth inner toolbar slot toggles the named `user` section. Initially it is Z through the shown
+  box centre, with `show:true`, `handle:'both'`, `hatch:true`, `ghost:false`. No usable box leaves
+  the button off with a status message. Off remembers the last options until reload, including when
+  code removes `user`. `viewer.userSectionState` is a detached `{plane, on}` or `null` before first
+  use. The Section dialog edits the last pressed handle, otherwise `user`; losing that handle
+  returns to `user` or closes the dialog. It shows the name, positive X/Y/Z, Flip, offset from the
+  box centre in mm, Tilt (0–180°), Turn (0–360°), Ghost, Hatch and Reset. Angles use a base axis,
+  perpendicular `u` and `v = base × u`; the normal is
+  `base cos(tilt) + (u cos(turn) + v sin(turn)) sin(tilt)`, negated by Flip. Axis and angle changes
+  keep the pivot; handle rotations recover angles, retaining Turn at a pole. Offset ranges project
+  all eight box corners and expand to include the current value. Offset and Reset are disabled
+  without bounds. Reset selects Z through the box centre with Ghost off and Hatch/Show on. Closing
+  or Escape outside an input leaves the section on. Opening the dialog closes measurement;
+  measurement closes the dialog, not the section. References remain independent. The dialog is
+  draggable and retains its position. Offline bundles have the toolbar and panel without selection
+  sharing or copying.
 - A render request's `section` (up to three planes) and `section_ghost`, in `applyRender` and in a
   transfer file's display record (`applyDisplay`, `applyModelDisplay`), are section views, as
   golf_render draws them: purely visual, one union section per plane on the request's model, capped
@@ -505,8 +531,8 @@ viewer.addEventListener('pick', event => console.log(event.hits));  // the same,
   all public listeners. Later public writes fail with `NotFound`.
 - The listener gets an event with `type`, `target` and the data: `hits` for `pick` and `hover`,
   `camera` for `camerachange`, `model` for `change` (after a `show` replaces a model), `section` for
-  `sectionchange` (after its drag handle moves it), `selection` for `selectionchange`, `message` for
-  `warning`.
+  `sectionchange` (with `change` and `final` after each add, update or removal), `selection` for
+  `selectionchange`, `message` for `warning`.
 - A hit is `{ model, instance, kind, id, point }`, nearest first, one for every surface and curve
   along the ray. `viewer.hovered` returns a face hit with a copied point. Subscribed `hover` events
   work when the reference tool is active. Hover draws the default face highlight. `pick` and `hover`
@@ -598,38 +624,40 @@ visibility changes after a style write. The revision increases for each event; `
 paths, with `''` for the model.
 
 The view-cube wheel has a reference tool. It places points, lines, axes and planes in the current
-orange, green or blue group. Click places a point. Shift-click adds a chain point. Ctrl snaps to an
-edge or vertex. Cmd also snaps on macOS. Alt-click places a surface-normal axis. Alt-Shift-click
-places a plane normal to the surface. The binding resolver supplies the tool's modes for both
-placement and preview. Plane takes priority over axis and chain; axis takes priority over chain. A
-remapped axis action does not need Alt. The cursor previews the point, axis or plane. Placed and
-previewed references draw in two depth passes: points, lines, axes with their arrowheads, and plane
-fills and outlines. The covered pass has 30% of the shape's own opacity. Neither pass writes depth.
-This keeps the model visible and the reference clickable where the model covers it. Points, lines
-and arrowheads move towards the camera by 1% of the view's height before the depth test, so those
-lying on a face are not half hidden by it. Escape ends a chain. Axis and plane gizmos edit their
-direction or position. Each has two full rotation rings; rotation around the datum's own direction
-does nothing, so that ring is absent. The rings have a 60 CSS pixel radius, 2.5 times the orbit
-rings' radius, and use their solid/front and faint/covered depth passes. The hovered ring turns
-yellow in both passes. The normal arrow uses the same depth passes. Hovering a ring or arrow, or
-dragging one, hides the placement preview and selection hover; they return after the pointer leaves
-the handle. A released or cancelled handle stops blocking hover, even when no click follows.
-Changing the active datum during a drag cancels the old drag without changing its stored position.
-The datum drawing follows the drag; the store and shared record change once on release, and Escape
-restores the original drawing. During a rotation drag, Ctrl (Cmd on macOS) shows ruler ticks on the
-active ring and snaps to 15° steps from the drag start. Release that key to rotate freely. Badges
-under the cube count points, axes and planes for each colour. The badge X removes that kind and
-colour; removing points also removes their lines. The controls hint lists the active bindings and
-reference keys. `viewer.referenceTool.on` is the checked tool switch used by the wheel. Turning it
-off clears pending placement and held modes without deleting references. Box input reads the same
-mode state: Alt inverts `xraySelect`, and Ctrl (or macOS Meta) inverts `inclusiveSelect` while the
-box is active. The two held modes combine, and a key change refreshes a stationary preview. Saved
-options remain unchanged after a hold ends.
+orange, green or blue group. The outer ring's Point, Axis and Plane buttons set
+`viewer.referenceTool.kind`, which starts at Point on every activation and stays until closing.
+Point uses Shift to chain; Axis and Plane ignore Shift. Ctrl/Meta snaps every kind. The binding
+resolver supplies chain and snap for placement and preview; axis and plane are not binding modes.
+The ring is mounted under the viewer, outside the cube's 208 px box, with SVG overflow visible so
+its lower paths receive hits. Accessible buttons have pressed states. Badges and a newly opened
+Section dialog sit below it; a dragged dialog stays in place. Escape clears a chain, not the choice.
+The cursor previews the point, axis or plane. Placed and previewed references draw in two depth
+passes: points, lines, axes with their arrowheads, and plane fills and outlines. The covered pass
+has 30% of the shape's own opacity. Neither pass writes depth. This keeps the model visible and the
+reference clickable where the model covers it. Points, lines and arrowheads move towards the camera
+by 1% of the view's height before the depth test, so those lying on a face are not half hidden by
+it. Escape ends a chain. Axis and plane gizmos edit their direction or position. Each has two full
+rotation rings; rotation around the datum's own direction does nothing, so that ring is absent. The
+rings have a 60 CSS pixel radius, 2.5 times the orbit rings' radius, and use their solid/front and
+faint/covered depth passes. The hovered ring turns yellow in both passes. The normal arrow uses the
+same depth passes. Hovering a ring or arrow, or dragging one, hides the placement preview and
+selection hover; they return after the pointer leaves the handle. A released or cancelled handle
+stops blocking hover, even when no click follows. Changing the active datum during a drag cancels
+the old drag without changing its stored position. The datum drawing follows the drag; the store and
+shared record change once on release, and Escape restores the original drawing. During a rotation
+drag, Ctrl (Cmd on macOS) shows ruler ticks on the active ring and snaps to 15° steps from the drag
+start. Release that key to rotate freely. Badges under the cube count points, axes and planes for
+each colour. The badge X removes that kind and colour; removing points also removes their lines. The
+controls hint lists the active bindings and reference keys. `viewer.referenceTool.on` is the checked
+tool switch used by the wheel. Turning it off clears pending placement and held modes without
+deleting references. Box input reads the same mode state: Alt inverts `xraySelect`, and Ctrl (or
+macOS Meta) inverts `inclusiveSelect` while the box is active. The two held modes combine, and a key
+change refreshes a stationary preview. Saved options remain unchanged after a hold ends.
 `viewer.addHint({ keys: 'Ctrl + C', text: 'copy selection', highlight: true })` returns a handle
 with `set({ text })` and `remove()`.
 
 Pages share
-`{ "golf_selection": { "format": 4, "generation": "…", "groups": [ … ], "tree": { "selected": null, "hidden": [] }, "revisions": null, "omitted": 0, "unsupported": 0 } }`.
+`{ "golf_selection": { "format": 5, "generation": "…", "version": null, "at": 1760000000000, "groups": [ … ], "tree": { "selected": null, "hidden": [] }, "revisions": null, "sections": [{ "name": "user", "plane": [0, 0, 1, 2], "by": "user", "on": false }], "omitted": 0, "unsupported": 0 } }`.
 Each group has a `colour`, a `faces` list and a `references` list. Each `faces` entry has `part` and
 `ids: [{ id, instance? }]`; project entries also have `artifact`, `fingerprint` and `occurrence`
 once per model, occurrence and part. Points have `at`; axes have `anchor` and `direction`; planes
@@ -638,10 +666,16 @@ only when its owning model is loaded. The `on` field identifies its face or edge
 known. A page uses `viewer.onAction('copySelection', handler)` to claim copy only when a record
 exists. A focused canvas routes its key through the viewer's bindings; page input outside the canvas
 chooses an active share. Editable fields and selected page text retain native copy. Ctrl+C (Cmd+C on
-macOS) copies readable lines and the full JSON record when there is a selection or reference. In an
-artifact open next to a conversation, it instead adds the selection to the chat box as one
-attachment, with the record if it fits in 4 KiB; if the lines do not fit either, it copies to the
-clipboard. Older formats, including format 3, are refused with an error requesting format 4.
+macOS) copies readable lines and the full JSON record when there is a selection, reference or
+section. In an artifact open next to a conversation, it instead adds the selection to the chat box
+as one attachment, with the record if it fits in 4 KiB; if the lines do not fit either, it copies to
+the clipboard. The required `sections` list is empty when there is no section state. It reports the
+remembered `user` plane even when off, then current presenter-owned agent sections; page-made and
+feature cuts are excluded. Final section changes publish even without a face selection. Sections
+reserve byte and entry space before other selection data. Copy includes readable section lines
+(name, owner, on/off and plane) before the full JSON. Offline bundles have the Section toolbar and
+dialog but do not share or copy selections. Older formats, including format 4, are refused with an
+error requesting format 5.
 
 - `inspect` takes one or two current selections or instances shown in this viewer. Boolean
   comparisons also require two current instances shown in this viewer. Neither operation uses a

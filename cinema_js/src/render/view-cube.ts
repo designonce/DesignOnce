@@ -99,6 +99,8 @@ export class ViewCube {
   private edgesButton = document.createElement('button');
   private measurementButton?: HTMLButtonElement;
   private referenceButton?: HTMLButtonElement;
+  private sectionButton?: HTMLButtonElement;
+  private sectionTool = document.createElementNS('http://www.w3.org/2000/svg', 'path');
   private toolbar = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   private hiddenEdgesTool = document.createElementNS('http://www.w3.org/2000/svg', 'path');
   private measurementTool = document.createElementNS('http://www.w3.org/2000/svg', 'path');
@@ -323,7 +325,7 @@ export class ViewCube {
       104 + radius * Math.cos((angle * Math.PI) / 180),
       104 + radius * Math.sin((angle * Math.PI) / 180),
     ];
-    ['theme', 'hidden-edges', 'measurement', 'references'].forEach((tool, i) => {
+    ['theme', 'hidden-edges', 'measurement', 'references', 'section'].forEach((tool, i) => {
       const high = 180 - i * 28,
         low = high - 28,
         a = polar(98, low),
@@ -337,15 +339,21 @@ export class ViewCube {
             ? this.measurementTool
             : tool === 'references'
               ? this.referenceTool
-              : document.createElementNS('http://www.w3.org/2000/svg', 'path');
+              : tool === 'section'
+                ? this.sectionTool
+                : document.createElementNS('http://www.w3.org/2000/svg', 'path');
       path.dataset.tool = tool;
       path.setAttribute('d', `M${a} A98 98 0 0 1 ${b} L${c} A70 70 0 0 0 ${d} Z`);
       path.addEventListener(
         'click',
         () =>
-          [this.themeButton, this.edgesButton, this.measurementButton, this.referenceButton][
-            i
-          ]?.click(),
+          [
+            this.themeButton,
+            this.edgesButton,
+            this.measurementButton,
+            this.referenceButton,
+            this.sectionButton,
+          ][i]?.click(),
         { signal: this.abort.signal },
       );
       this.toolbar.append(path);
@@ -497,7 +505,16 @@ export class ViewCube {
     this.element.append(button);
     this.referenceTool.style.display = '';
   }
+  mountSection(button: HTMLButtonElement): void {
+    this.sectionButton = button;
+    button.classList.add('golf-cube-tool');
+    this.placeTool(button, 4);
+    this.element.append(button);
+  }
   private refreshTools(): void {
+    this.sectionTool.dataset.active = this.sectionButton?.getAttribute('aria-pressed') ?? 'false';
+    this.sectionTool.style.display =
+      this.sectionButton?.parentElement === this.element ? '' : 'none';
     const mode = this.viewer.theme;
     if (this.themeButton.dataset.mode !== mode) {
       this.themeButton.dataset.mode = mode;

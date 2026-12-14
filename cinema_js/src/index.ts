@@ -86,6 +86,7 @@ export {
   type Section,
   type SectionOptions,
   type SectionOutline,
+  type SectionPatch,
 } from './api/section.ts';
 export {
   loadSimulation,

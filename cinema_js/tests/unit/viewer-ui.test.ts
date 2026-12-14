@@ -8,6 +8,8 @@ import { createBindings } from '../../src/api/bindings.ts';
 import type { GroupColour } from '../../src/api/groups.ts';
 import type { Model } from '../../src/api/model.ts';
 import { ReferenceStore } from '../../src/api/reference-store.ts';
+import { Section } from '../../src/api/section.ts';
+import type { Box } from '../../src/core/views.ts';
 import { AssemblyTreePanel } from '../../src/ui/assembly-tree.ts';
 import { OverlayControls } from '../../src/ui/controls.ts';
 import { ControlsHint, describeBindings } from '../../src/ui/controls-hint.ts';
@@ -162,6 +164,106 @@ function dom(run: (holder: HTMLElement, root: Element) => void | Promise<void>) 
   }
 }
 
+test('section panel synchronizes without writes and sliders distinguish input from release', () =>
+  dom((holder, root) => {
+    const controls = new OverlayControls(
+      holder,
+      {} as HTMLCanvasElement,
+      () => undefined,
+      () => {},
+      () => {},
+    );
+    const finals: boolean[] = [];
+    const section = new Section(
+      {
+        sectionsChanged: (_s, final) => {
+          finals.push(final);
+          controls.refreshSectionUi();
+        },
+        dropSection: () => {},
+      },
+      { name: 'agent', plane: [0, 0, 1, 0], handle: 'both', hatch: true },
+    );
+    let bounds: Box | null = {
+      min: [-10, -20, -30],
+      max: [10, 20, 30],
+    };
+    let present = true;
+    controls.setSectionUi({
+      state: () => ({ section: present ? section : null, userOn: false, bounds, pivot: [3, 4, 0] }),
+      toggle: () => true,
+      edit: (patch, final) => section.update(patch, final),
+    });
+    controls.show(true);
+    controls.onMeasureRequest = (on) => controls.setActive(on);
+    controls.setActive(true);
+    controls.refreshSectionUi(true);
+    assert.equal(controls.measuring, false);
+    const panel = root.find('golf-section-panel')[0];
+    assert.equal(panel.style.display, 'flex');
+    assert.equal(panel.children[0].children[0].textContent, 'Section · agent');
+    const sliders = root.find('golf-section-slider');
+    const offset = sliders[0].children[2] as unknown as HTMLInputElement;
+    assert.equal(offset.min, '-30');
+    assert.equal(offset.max, '30');
+    offset.value = '12';
+    for (const listener of (offset as unknown as Element).listeners.get('input') ?? []) listener();
+    for (const listener of (offset as unknown as Element).listeners.get('change') ?? []) listener();
+    assert.deepEqual(finals, [false, true]);
+    assert.equal(section.plane[3], 12);
+    section.set({ plane: [1, 0, 0, 50] });
+    assert.equal(offset.max, '50');
+    assert.equal(offset.value, '50');
+    controls.refreshSectionUi();
+    assert.deepEqual(finals, [false, true, true]);
+    bounds = null;
+    controls.refreshSectionUi();
+    assert.equal(offset.disabled, true);
+    assert.equal(controls.sectionPanel.close(), true);
+    assert.equal(section.plane[3], 50);
+    controls.refreshSectionUi(true);
+    controls.setActive(true);
+    assert.equal(panel.style.display, 'none');
+    present = false;
+    controls.refreshSectionUi(true);
+    assert.equal(panel.style.display, 'none');
+    controls.dispose();
+  }));
+
+test('reference choices use outer SVG hits below the cube, pressed buttons and tool lifetime', () =>
+  dom((holder, root) => {
+    const controls = new OverlayControls(
+      holder,
+      {} as HTMLCanvasElement,
+      () => undefined,
+      () => {},
+      () => {},
+    );
+    let kind: 'point' | 'axis' | 'plane' = 'point';
+    controls.onReferenceChoice = (choice) => {
+      kind = choice;
+      controls.setReferenceChoices(true, kind);
+    };
+    controls.setReferenceChoices(true, kind);
+    const ring = root.find('golf-reference-ring')[0];
+    assert.equal(ring.parent, root);
+    const buttons = root.find('golf-reference-choice');
+    assert.equal(buttons[0].getAttribute('aria-pressed'), 'true');
+    assert.ok(Number.parseFloat(buttons[1].style.top) + 13 > 208);
+    assert.match(ring.children[0].children[1].getAttribute('d') ?? '', /A130 130/);
+    ring.children[0].children[1].click();
+    assert.equal(kind, 'axis');
+    assert.equal(buttons[1].getAttribute('aria-pressed'), 'true');
+    buttons[2].focus();
+    buttons[2].click();
+    assert.equal(kind, 'plane');
+    controls.setReferenceChoices(false, 'point');
+    assert.equal(ring.hidden, true);
+    controls.setReferenceChoices(true, 'point');
+    assert.equal(buttons[0].getAttribute('aria-pressed'), 'true');
+    controls.dispose();
+  }));
+
 test('the tree eye updates after a queued refresh, and later reads external visibility', () =>
   dom(async (holder, root) => {
     let hidden = false;
@@ -304,8 +406,11 @@ test('Escape in the measurement panel closes it without taking button or editabl
     );
     controls.show(true);
     controls.setActive(true);
-    const panel = root.find('golf-inspection')[0];
-    const button = root.find('golf-inspection-header')[0].children[1];
+    const panel = root
+      .find('golf-inspection')
+      .find((p) => p.getAttribute('aria-label') === 'Surface inspection');
+    assert.ok(panel);
+    const button = panel.children[0].children[1];
     const send = (key: string, target: Element) => {
       let prevented = false;
       let stopped = false;
@@ -424,7 +529,7 @@ test('the fallback wheel has a references path next to measurement', () =>
     );
     const toolbar = root.find('golf-cube-toolbar')[0];
     const paths = toolbar.children.map((child) => child.dataset.tool);
-    assert.deepEqual(paths, ['theme', 'hidden-edges', 'measurement', 'references']);
+    assert.deepEqual(paths, ['theme', 'hidden-edges', 'measurement', 'references', 'section']);
     const reference = root
       .find('golf-cube-tool')
       .find((child) => child.getAttribute('aria-label') === 'References');
@@ -490,7 +595,8 @@ test('effective hints describe remapped modes and remove stale labels', () =>
     const rows = () => root.find('golf-controls-hint')[0].children.map((row) => row.textContent);
     bindings.mouseButtons.LEFT_MIDDLE = 'orbit';
     hint.update(true, true, false, true, 'other', bindings.effectiveBindings);
-    assert.ok(rows().some((row) => row.includes('Surface plane')));
+    assert.ok(rows().some((row) => row.includes('Point / Axis / Plane')));
+    assert.ok(!rows().some((row) => row.includes('Alt')));
     assert.ok(rows().some((row) => row.includes('Left + Middle drag')));
     bindings.keys = {
       Alt: null,
@@ -499,12 +605,12 @@ test('effective hints describe remapped modes and remove stale labels', () =>
           phase: 'key',
           modifiers: { alt: true },
           context: 'reference',
-          command: { action: 'setMode', mode: 'axis', activation: 'toggle' },
+          command: { action: 'setMode', mode: 'snap', activation: 'toggle' },
         },
       ],
     };
     hint.update(true, true, false, true, 'other', bindings.effectiveBindings);
-    assert.ok(rows().some((row) => row.includes('z + Alt: Surface-normal axis')));
+    assert.ok(rows().some((row) => row.includes('z + Alt: Snap to edges')));
     assert.ok(!rows().some((row) => row.includes('Surface plane')));
     const copy = hint.add({ keys: 'Ctrl + C', text: 'Copy selection', highlight: true });
     copy.set({ keys: 'Cmd + C' });
@@ -588,7 +694,7 @@ test('the hint follows the current tool and effective bindings', () =>
     assert.ok(rows().some((row) => row.includes('Select face')));
     hint.update(true);
     assert.ok(rows().some((row) => row.includes('Place reference')));
-    assert.ok(rows().some((row) => row.includes('Surface plane')));
+    assert.ok(rows().some((row) => row.includes('Point / Axis / Plane')));
     hint.update(false, true, true);
     assert.ok(rows().some((row) => row.includes('Measure face')));
     hint.setBoxDrag(true);

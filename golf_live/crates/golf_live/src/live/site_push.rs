@@ -289,9 +289,8 @@ impl SitePush {
             .as_u64()
             .ok_or_else(|| invalid("Site selection has no at"))?;
         let value = response["golf_selection"].clone();
-        if !value.is_null() && !super::valid_selection(&value) {
-            return Err(invalid("Site selection is not a valid format 4 record"));
-        }
+        super::validate_selection(&value)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         Ok(Some((value, at)))
     }
 
@@ -378,17 +377,23 @@ impl SitePush {
             .trim()
             .parse::<u16>()
             .map_err(|_| invalid("Site selection response has no HTTP status"))?;
+        let body = lines.next().unwrap_or_default();
         if code == 409 {
-            return Err(invalid(
-                "golf selection requires format 4; reload the page to replace an older selection",
-            ));
+            let error = if serde_json::from_str::<Value>(body)
+                .is_ok_and(|value| value["error"] == super::SelectionError::Invalid.to_string())
+            {
+                super::SelectionError::Invalid
+            } else {
+                super::SelectionError::Format
+            };
+            return Err(io::Error::new(io::ErrorKind::InvalidData, error));
         }
         if code != 200 || !content_type.contains("json") {
             return Err(io::Error::other(format!(
                 "Site selection returned HTTP {code}"
             )));
         }
-        let response: Value = serde_json::from_str(lines.next().unwrap_or_default())?;
+        let response: Value = serde_json::from_str(body)?;
         Ok(Some(response))
     }
 
@@ -1036,25 +1041,44 @@ mod tests {
         let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind Site");
         let address = listener.local_addr().expect("Site address");
         let worker = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().expect("accept Site read");
-            let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
-            let mut request = String::new();
-            reader.read_line(&mut request).expect("request line");
-            assert_eq!(request.trim(), "GET /api/selection HTTP/1.1");
-            let mut headers = BTreeMap::new();
-            loop {
-                let mut line = String::new();
-                reader.read_line(&mut line).expect("header line");
-                if line == "\r\n" {
-                    break;
+            for (code, body) in [
+                (
+                    200,
+                    r#"{"golf_selection":{"format":5,"generation":"current","version":null,"at":123,"groups":[],"tree":{"selected":null,"hidden":[]},"revisions":null,"sections":[{"name":"user","plane":[0,0,1,2],"by":"user","on":false}],"omitted":0,"unsupported":0},"at":123}"#,
+                ),
+                (200, r#"{"golf_selection":{"format":4},"at":124}"#),
+                (
+                    200,
+                    r#"{"golf_selection":{"format":5,"generation":"current","version":null,"at":123,"groups":[],"tree":{"selected":null,"hidden":[]},"revisions":null,"sections":[{"name":"user","plane":[0,0,2,2],"by":"user","on":false}],"omitted":0,"unsupported":0},"at":125}"#,
+                ),
+                (
+                    409,
+                    r#"{"error":"golf selection requires format 5; reload the page to replace an older selection"}"#,
+                ),
+                (
+                    409,
+                    r#"{"error":"selection requires a valid format 5 record or null"}"#,
+                ),
+            ] {
+                let (mut stream, _) = listener.accept().expect("accept Site read");
+                let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
+                let mut request = String::new();
+                reader.read_line(&mut request).expect("request line");
+                assert_eq!(request.trim(), "GET /api/selection HTTP/1.1");
+                let mut headers = BTreeMap::new();
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).expect("header line");
+                    if line == "\r\n" {
+                        break;
+                    }
+                    let (key, value) = line.trim().split_once(':').expect("header");
+                    headers.insert(key.to_ascii_lowercase(), value.trim().to_owned());
                 }
-                let (key, value) = line.trim().split_once(':').expect("header");
-                headers.insert(key.to_ascii_lowercase(), value.trim().to_owned());
+                assert_eq!(headers["x-golf-write-key"], "test-key");
+                assert_eq!(headers["oai-sites-authorization"], "Bearer test-token");
+                write!(stream, "HTTP/1.1 {code} response\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).expect("reply");
             }
-            assert_eq!(headers["x-golf-write-key"], "test-key");
-            assert_eq!(headers["oai-sites-authorization"], "Bearer test-token");
-            let body = r#"{"golf_selection":{"format":4,"generation":"current","version":null,"at":123,"groups":[],"tree":{"selected":null,"hidden":[]},"revisions":null,"omitted":0,"unsupported":0},"at":123}"#;
-            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).expect("reply");
         });
         let site = SitePush::default();
         let mut creds = Credentials::updated(
@@ -1074,9 +1098,33 @@ mod tests {
         assert_eq!(
             site.get_selection().expect("read Site selection"),
             Some((
-                json!({"format":4,"generation":"current","version":null,"at":123,"groups":[],"tree":{"selected":null,"hidden":[]},"revisions":null,"omitted":0,"unsupported":0}),
+                json!({"format":5,"generation":"current","version":null,"at":123,"groups":[],"tree":{"selected":null,"hidden":[]},"revisions":null,"sections":[{"name":"user","plane":[0,0,1,2],"by":"user","on":false}],"omitted":0,"unsupported":0}),
                 123
             ))
+        );
+        assert_eq!(
+            site.get_selection()
+                .expect_err("old Site format refused")
+                .to_string(),
+            "golf selection requires format 5; reload the page to replace an older selection"
+        );
+        assert_eq!(
+            site.get_selection()
+                .expect_err("invalid Site section refused")
+                .to_string(),
+            "selection requires a valid format 5 record or null"
+        );
+        assert_eq!(
+            site.get_selection()
+                .expect_err("old stored Site format refused")
+                .to_string(),
+            "golf selection requires format 5; reload the page to replace an older selection"
+        );
+        assert_eq!(
+            site.get_selection()
+                .expect_err("invalid stored Site section refused")
+                .to_string(),
+            "selection requires a valid format 5 record or null"
         );
         worker.join().expect("Site reply");
     }

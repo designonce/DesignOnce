@@ -20,6 +20,8 @@ export const SECTION_OUTLINE = { color: look.edge, width: 1.5 } as const;
 export type SectionOutline = ColorInput | { color?: ColorInput; width?: number };
 
 export type SectionOptions = {
+  /** Optional unique name within the viewer. A name cannot change after creation. */
+  name?: string;
   /** `[nx, ny, nz, d]`: it keeps the points where `n·p >= d`, the side the normal points to. */
   plane: readonly number[];
   /** The models it cuts, by name; every model when left out or `null`. */
@@ -35,8 +37,8 @@ export type SectionOptions = {
    * `null` for none. `SECTION_OUTLINE` by default.
    */
   outline?: SectionOutline | null;
-  /** A drag handle on the plane, along its normal. */
-  handle?: boolean;
+  /** Translation along the normal, rotation about local X/Y, or both. `true` means translate. */
+  handle?: boolean | 'translate' | 'rotate' | 'both';
   /**
    * Hides the surfaces and edges of the models it cuts, so that only its caps and outline show:
    * the slice through the model, alone.
@@ -50,7 +52,7 @@ export type SectionOptions = {
   /**
    * Whether it joins the other `union` sections that cut a model: together they remove only what is
    * below all of them, as golf-live's `render` does, not what is below any. A
-   * model that both kinds cut keeps only what every section keeps.
+   * model that both kinds cut must also satisfy every ordinary section.
    */
   union?: boolean;
   /**
@@ -60,10 +62,13 @@ export type SectionOptions = {
   ghost?: boolean;
 };
 
+/** Changes to a section's options cannot rename it. */
+export type SectionPatch = Partial<Omit<SectionOptions, 'name'>>;
+
 /** What a section needs of its viewer. */
 export type SectionHost = {
   /** Sends every section to the drawing layer again. */
-  sectionsChanged(): void;
+  sectionsChanged(section: Section, final: boolean, pivot?: readonly number[]): void;
   /** Takes the section out of the viewer. */
   dropSection(section: Section): void;
 };
@@ -71,11 +76,20 @@ export type SectionHost = {
 /** One section of a viewer. Change it with `set` or `plane`; `remove` takes it away. */
 export class Section {
   private readonly host: SectionHost;
+  private readonly sectionName: string | undefined;
+
+  get name(): string | undefined {
+    return this.sectionName;
+  }
   private value: SectionDraw;
   private removed = false;
 
   constructor(host: SectionHost, options: SectionOptions) {
     this.host = host;
+    if (options.name !== undefined && (typeof options.name !== 'string' || !options.name.trim())) {
+      throw invalid('section.name', 'needs a nonempty name');
+    }
+    this.sectionName = options.name;
     this.value = read(options, {
       plane: [0, 0, 1, 0],
       models: null,
@@ -103,7 +117,7 @@ export class Section {
   }
 
   /** The section's options as they are now. */
-  get options(): Required<Omit<SectionOptions, 'outline'>> & {
+  get options(): Required<Omit<SectionOptions, 'outline' | 'name'>> & {
     outline: { color: string; width: number } | null;
   } {
     return {
@@ -124,12 +138,20 @@ export class Section {
   }
 
   /** Changes the options named; the others stay as they are. */
-  set(options: Partial<SectionOptions>): this {
+  set(options: SectionPatch): this {
+    return this.update(options, true);
+  }
+
+  /** Internal updates from sliders and handles carry their completion state and pivot. */
+  update(options: SectionPatch, final: boolean, pivot?: readonly number[]): this {
     if (this.removed) {
       throw invalid('section', 'is removed');
     }
+    if (options !== null && typeof options === 'object' && 'name' in options) {
+      throw invalid('section.name', 'cannot change a section name');
+    }
     this.value = read(options, this.value);
-    this.host.sectionsChanged();
+    this.host.sectionsChanged(this, final, pivot);
     return this;
   }
 
@@ -152,7 +174,7 @@ export class Section {
 }
 
 /** Checks `options` and gives `before` with them applied. */
-function read(options: Partial<SectionOptions>, before: SectionDraw): SectionDraw {
+function read(options: SectionPatch, before: SectionDraw): SectionDraw {
   if (options === null || typeof options !== 'object') {
     throw invalid('section', 'needs an options object');
   }
@@ -190,7 +212,13 @@ function read(options: Partial<SectionOptions>, before: SectionDraw): SectionDra
     }
     out.keepEdges = options.edges === 'keep';
   }
-  for (const key of ['handle', 'sliceOnly', 'union', 'ghost', 'hatch'] as const) {
+  if (options.handle !== undefined) {
+    if (![false, true, 'translate', 'rotate', 'both'].includes(options.handle)) {
+      throw invalid('section.handle', "needs false, true, 'translate', 'rotate' or 'both'");
+    }
+    out.handle = options.handle;
+  }
+  for (const key of ['sliceOnly', 'union', 'ghost', 'hatch'] as const) {
     const value = options[key];
     if (value !== undefined) {
       if (typeof value !== 'boolean') {

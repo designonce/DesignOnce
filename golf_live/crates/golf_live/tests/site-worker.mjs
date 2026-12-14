@@ -79,10 +79,10 @@ test('post then get returns the value, including a clear', async () => {
     method: 'POST', body, headers: {Origin: 'https://test.site', 'Sec-Fetch-Site': 'same-origin'},
   }));
   const get = () => selection.GET(write('/api/selection', 'GET'));
-  const value = {format: 4, generation: 'abc', version: null, at: Date.now() + 300_000,
+  const value = {format: 5, generation: 'abc', version: null, at: Date.now() + 300_000,
     groups: [], tree: {selected: {report: 'analysis', overlay: 'result', fingerprint: 'abc', model: 'overlay'},
       hidden: [{artifact: 'bracket', fingerprint: 'abc', model: 'bracket', occurrence: '/0', part: 'base'}]},
-    revisions: null, omitted: 0, unsupported: 0};
+    revisions: null, sections: [], omitted: 0, unsupported: 0};
   const before = Date.now();
   assert.equal((await post(JSON.stringify(value))).status, 200);
   const received = await (await get()).json();
@@ -134,11 +134,11 @@ test('post then get returns the value, including a clear', async () => {
     method: 'POST', body: JSON.stringify(value),
     headers: {Origin: 'https://test.site', 'Sec-Fetch-Site': 'cross-site'},
   }))).status, 403);
-  const old = await post('{"format":1}');
-  assert.equal(old.status, 400);
-  assert.deepEqual(await old.json(), {error: 'golf selection requires format 4; reload the page to replace an older selection'});
-  assert.equal((await post('{"format":2}')).status, 400);
-  assert.equal((await post('{"format":3}')).status, 400);
+  for (const format of [1, 2, 3, 4, 6]) {
+    const old = await post(JSON.stringify({format}));
+    assert.equal(old.status, 400);
+    assert.deepEqual(await old.json(), {error: 'golf selection requires format 5; reload the page to replace an older selection'});
+  }
   const revision = {report: 'history', from: 'before', to: 'after', fraction: 0.5};
   const hidden = Array.from({length: 4095}, (_, i) => ({artifact: 'bracket',
     fingerprint: 'abc', model: 'bracket', occurrence: `/${i}`}));
@@ -149,9 +149,53 @@ test('post then get returns the value, including a clear', async () => {
     tree: {selected: null, hidden}}))).status, 400, 'a revision counts as an entry');
   assert.equal((await post(JSON.stringify({...value, tree: {selected: {artifact: 'bracket', report: 'analysis',
     fingerprint: 'abc', model: 'bracket'}, hidden: []}}))).status, 400);
-  db.prepare('UPDATE golf_selection SET value = ? WHERE id = 1').run('{"format":3}');
-  assert.equal((await get()).status, 409, 'stored old format needs a reload');
+  db.prepare('UPDATE golf_selection SET value = ? WHERE id = 1').run('{"format":4}');
+  const obsolete = await get();
+  assert.equal(obsolete.status, 409, 'stored old format needs a reload');
+  assert.deepEqual(await obsolete.json(), {error: 'golf selection requires format 5; reload the page to replace an older selection'});
   assert.equal((await (await get()).json()).golf_selection, null, 'obsolete selection cleared');
+  const user = {name: 'user', plane: [0, 0, 1, 2], by: 'user', on: false};
+  const agent = {name: 'cut', plane: [1, 0, 0, 3], by: 'agent', on: true};
+  const sectionOnly = {...value, groups: [], tree: {selected: null, hidden: []}, sections: [user, agent]};
+  assert.equal((await post(JSON.stringify(sectionOnly))).status, 200);
+  assert.deepEqual((await (await get()).json()).golf_selection, sectionOnly);
+  const invalidSections = [null, {}, [null], [user, user],
+    ...['', '__private', 'é'.repeat(33), 7].map(name => [{...agent, name}]),
+    ...[[0, 0, 0, 1], [0, 0, 2, 1], [0, 0, 1], [0, 0, 1, 0, 0], [0, 0, '1', 0],
+      [0, 0, 1, NaN], [0, 0, 1, Infinity], [1e308, 1e308, 0, 0], [0, 0, 1 + 1e-12, 0]]
+      .map(plane => [{...agent, plane}]),
+    [{...user, by: 'agent'}], [{...agent, by: 'user'}], [{...agent, by: 'page'}],
+    [{...agent, on: false}], [{...user, on: 0}], [{...user, on: 'false'}], [{...user, extra: true}],
+  ];
+  for (const key of ['name', 'plane', 'by', 'on']) {
+    const missing = {...user};
+    delete missing[key];
+    invalidSections.push([missing]);
+  }
+  for (const sections of invalidSections) {
+    const rejected = await post(JSON.stringify({...sectionOnly, sections}));
+    assert.equal(rejected.status, 400, JSON.stringify(sections));
+    assert.deepEqual(await rejected.json(), {error: 'selection requires a valid format 5 record or null'});
+  }
+  assert.deepEqual((await (await get()).json()).golf_selection, sectionOnly, 'invalid writes preserve prior value');
+  const {sections: _sections, ...missingSections} = sectionOnly;
+  assert.equal((await post(JSON.stringify(missingSections))).status, 400);
+  assert.equal((await post(JSON.stringify({...sectionOnly, extra: true}))).status, 400);
+  assert.equal((await post(JSON.stringify({...sectionOnly,
+    sections: [{...agent, name: 'é'.repeat(32), plane: [0, 0, 1 + 1e-12 / 4, 0]}]}))).status, 200);
+  const eight = Array.from({length: 8}, (_, i) => ({...agent, name: `cut-${i}`}));
+  const bounded = {...sectionOnly, sections: eight, groups: [{colour: 'orange', references: [], faces: [{
+    part: 'plate', ids: Array.from({length: 4088}, (_, i) => ({id: `Face(${i}v1)`})),
+  }]}]};
+  assert.equal((await post(JSON.stringify(bounded))).status, 200, 'eight sections and 4088 faces fit');
+  assert.equal((await post(JSON.stringify({...sectionOnly, sections: [...eight, agent]}))).status, 400, 'ninth section refused');
+  bounded.groups[0].faces[0].ids.push({id: 'Face(extra)'});
+  assert.equal((await post(JSON.stringify(bounded))).status, 400, 'sections count against shared entry limit');
+  db.prepare('UPDATE golf_selection SET value = ? WHERE id = 1').run(JSON.stringify({...sectionOnly, sections: [{...agent, on: false}]}));
+  const invalidStored = await get();
+  assert.equal(invalidStored.status, 409);
+  assert.deepEqual(await invalidStored.json(), {error: 'selection requires a valid format 5 record or null'});
+  assert.equal((await (await get()).json()).golf_selection, null, 'invalid sections cleared');
   assert.equal((await post('x'.repeat(1_048_577))).status, 400);
   db.close();
 });

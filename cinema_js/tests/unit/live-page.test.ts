@@ -69,10 +69,10 @@ test('live capture uses resolved planes, part highlights and views', async () =>
   const element = { classList: { remove() {}, add() {} } };
   const context = {
     createViewer: () => ({ camera: { copy: (camera: unknown) => cameras.push(camera) } }),
-    createPresenter: () => ({ reset() {} }),
+    createPresenter: () => ({ reset() {}, async present() {} }),
     applyRender: (_viewer: unknown, _model: unknown, request: unknown, highlights: unknown) => {
       requests.push({ request, highlights });
-      return { camera: (view: unknown) => view };
+      return { camera: (view: unknown) => view, clear() {} };
     },
     document: {
       querySelector: (selector: string) => (selector === '#view-caption' ? null : element),
@@ -156,7 +156,7 @@ test('live presentation passes the resolved section, face and view to the presen
     version: 1,
     parts: ['plate'],
     show_features: [{ part: 'plate', id: 'Wall(1v1)' }],
-    section: [[0, 0, -1, 3]],
+    feature_section: { planes: [[0, 0, -1, 3]], ghost: false },
     frame_box: [-2, -2, -4, 2, 2, 0],
     highlights: { plate: ['Face(2v1)'] },
     resolved_view: [0, 0, -1],
@@ -175,10 +175,12 @@ test('live presentation passes the resolved section, face and view to the presen
   assert.deepEqual(events, [{ action: 'ack', key: 'note:0', status: 'applied' }]);
 });
 
-test('an older named presentation uses its frame box and capture replaces its section', async () => {
+test('capture restores the named presentation without changing the PNG section request', async () => {
   const requests: unknown[] = [];
-  const presentations: unknown[] = [];
+  const presentations: Array<{ p: unknown; options: unknown }> = [];
   const cameras: unknown[] = [];
+  const captures: unknown[] = [];
+  const events: unknown[] = [];
   let cleared = 0;
   const element = { dataset: {} as Record<string, string>, classList: { remove() {}, add() {} } };
   const part = {
@@ -206,12 +208,19 @@ test('an older named presentation uses its frame box and capture replaces its se
         reset: () => {
           cleared += 1;
         },
-        async present(p: unknown, number: number) {
-          presentations.push(p);
+        async present(p: unknown, number: number, options: unknown) {
+          presentations.push({ p, options });
           version = number;
         },
       };
     },
+    captureRender: async (_viewer: unknown, _rendered: unknown, request: unknown) => {
+      captures.push(request);
+      return ['png'];
+    },
+    dataUrl: async (image: string) => image,
+    page: 'live',
+    headless: false,
     applyRender: (_viewer: unknown, _model: unknown, request: unknown) => {
       requests.push(request);
       return {
@@ -228,26 +237,44 @@ test('an older named presentation uses its frame box and capture replaces its se
     },
     location: { pathname: '/local/' },
     getComputedStyle: () => ({ getPropertyValue: () => '#ffffff' }),
-    fetch: async () => ({ ok: true }),
+    fetch: async (_url: string, options: { body: string }) => {
+      events.push(JSON.parse(options.body));
+      return { ok: true };
+    },
   };
   await runInNewContext(
     source.split('function renderTitle(')[0] +
-      `\nsyncGeometryButtons = () => {}; (async () => { await present(1, { version: 1, view: 'top', frame_box: [-1,-1,-1,1,1,1], section: [[1,0,0,0]] }, undefined, generation, false);\n` +
-      `await capture('activity:0:0', { arguments: { section: [[0,1,0,0]], views: ['top'] } }, generation, true); })();`,
+      `\nsyncGeometryButtons = () => {}; (async () => { const presentation = { version: 1, view: 'top', frame_box: [-1,-1,-1,1,1,1], sections: [{ name: 'cut', plane: [1,0,0,0] }] }; await present(1, presentation, undefined, generation, false);\n` +
+      `const activity = { id: 0, arguments: { section: [[0,1,0,0]], views: ['top'] } }; await capture('activity:0:0', activity, generation, true, presentation); await capture('activity:0:0', activity, generation, false, presentation); })();`,
     context,
   );
   assert.deepEqual(cameras, ['top']);
-  assert.equal(cleared, 1);
-  assert.deepEqual(JSON.parse(JSON.stringify(presentations[0])), {
+  assert.equal(cleared, 4);
+  assert.deepEqual(JSON.parse(JSON.stringify(presentations[0].p)), {
     version: 1,
     view: 'top',
     frame_box: [-1, -1, -1, 1, 1, 1],
-    section: [[1, 0, 0, 0]],
+    sections: [{ name: 'cut', plane: [1, 0, 0, 0] }],
   });
-  assert.deepEqual(JSON.parse(JSON.stringify(requests[0])), {
-    section: [[0, 1, 0, 0]],
-    views: ['top'],
-  });
+  for (const restored of presentations.slice(1)) {
+    assert.deepEqual(
+      JSON.parse(JSON.stringify(restored.p)),
+      JSON.parse(JSON.stringify(presentations[0].p)),
+    );
+    assert.deepEqual(JSON.parse(JSON.stringify(restored.options)), {
+      skipCamera: true,
+      skipFaces: true,
+    });
+  }
+  for (const request of [...requests, ...captures])
+    assert.deepEqual(JSON.parse(JSON.stringify(request)), {
+      section: [[0, 1, 0, 0]],
+      views: ['top'],
+    });
+  assert.deepEqual(
+    events.map((event: any) => event.images),
+    [['png']],
+  );
 });
 
 for (const display of [null, { view: 'top' }]) {
@@ -314,6 +341,57 @@ for (const display of [null, { view: 'top' }]) {
     assert.equal(fits.length, display ? 0 : 1);
   });
 }
+
+test('run views and cut-stock captions use active named or feature cuts, not removals', async () => {
+  for (const [presentation, cut] of [
+    [{ sections: [{ name: 'cut', plane: [0, 0, 1, 0] }] }, true],
+    [{ feature_section: { planes: [[0, 0, 1, 0]], ghost: false } }, true],
+    [{ sections: [{ name: 'cut', remove: true }] }, false],
+  ] as const) {
+    let displays = 0;
+    const children: any[] = [];
+    const element = { dataset: {}, classList: { remove() {}, add() {} } };
+    const caption = {
+      hidden: true,
+      replaceChildren() {
+        children.length = 0;
+      },
+      append(child: any) {
+        children.push(child);
+      },
+      get childElementCount() {
+        return children.length;
+      },
+    };
+    const model = { children: [{ name: 'part', faces() {} }] };
+    await runInNewContext(
+      source.split("/** The render tool's views, captured here")[0] +
+        `\n(async () => { await present(1, ${JSON.stringify(presentation)}, { tool: 'run' }, generation, false); })();`,
+      {
+        createViewer: () => ({ camera: { fit() {} } }),
+        createPresenter: () => ({ version: 1, model, async present() {}, reset() {} }),
+        hasPresentationView,
+        applyModelDisplay: () => {
+          displays++;
+          return null;
+        },
+        document: {
+          documentElement: element,
+          querySelector: (selector: string) => (selector === '#view-caption' ? caption : element),
+          createElement: () => ({}),
+        },
+        location: { pathname: '/local/' },
+        getComputedStyle: () => ({ getPropertyValue: () => '#ffffff' }),
+      },
+    );
+    assert.equal(displays, cut ? 0 : 1);
+    assert.deepEqual(
+      children.map((child) => child.textContent),
+      cut ? ['Hatched faces · cut stock'] : [],
+    );
+    assert.equal(caption.hidden, !cut);
+  }
+});
 
 test('hosted views retry their missing assets while selected, even without new events', async () => {
   const digest = 'a'.repeat(64);
@@ -496,6 +574,36 @@ test('on golf live, an answer says whether its event reached the agent or the us
     replied,
   );
   assert.equal(replied.result, undefined);
+});
+
+test('project selection reads sections from the current page presenter', async () => {
+  const start = source.indexOf('async function displayProject()');
+  const end = source.indexOf('// Readiness and capture stay on the page', start);
+  assert.ok(start > 0 && end > start);
+  const page = runInNewContext(
+    `let projectMode = false, viewer = {}, viewport = {}, feed = {};
+     let presenter = { sections: [{ name: 'first' }], dispose() {} };
+     let sharedSelection, selectionIdentity, stopProject, suspendProjectRevision, setProjectHidden, projectPresentation;
+     let model, simulationVisible = false, closed = false;
+     const document = { querySelector: () => ({ hidden: false }) };
+     function runtimeAcknowledgement() {}
+     function shareSelection({ presenter: identity }) { selectionIdentity = identity; return identity; }
+     function projectViewerStub(_viewport, _feed, { selection }) {
+       selection(viewer, { version: null, model: null });
+       return () => {};
+     }
+     ${source.slice(start, end).replace("await import('./components/viewer.js')", 'await Promise.resolve({ openProjectViewer: projectViewerStub })')}
+     ({ displayProject, get sections() { return selectionIdentity.sections; },
+       replace(next) { presenter = next; } });`,
+  ) as {
+    displayProject(): Promise<void>;
+    sections: { name: string }[];
+    replace(next: { sections: { name: string }[] }): void;
+  };
+  await page.displayProject();
+  assert.equal(page.sections[0]?.name, 'first');
+  page.replace({ sections: [{ name: 'second' }] });
+  assert.equal(page.sections[0]?.name, 'second');
 });
 
 test('changing feed generations disposes the previous presenter', () => {

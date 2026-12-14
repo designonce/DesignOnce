@@ -211,14 +211,26 @@ export class FakeRenderer implements RenderPort {
   setOverlay(...args: Parameters<RenderPort['setOverlay']>): void {
     this.record('setOverlay', ...args);
   }
+  sectionUi?: import('./section-ui.ts').SectionUi;
+  setSectionUi(host: import('./section-ui.ts').SectionUi): void {
+    this.sectionUi = host;
+  }
+  refreshSectionUi(open = false): void {
+    this.record('refreshSectionUi', open);
+  }
+  pressSection?: (index: number) => void;
+  onSectionPress(handler: (index: number) => void): void {
+    this.pressSection = handler;
+  }
+
   /** What a section handle's move would call, for tests. */
-  moveSection: ((index: number, plane: number[]) => void) | undefined;
-  onSectionMove(handler: (index: number, plane: number[]) => void): void {
+  moveSection: Parameters<NonNullable<RenderPort['onSectionMove']>>[0] | undefined;
+  onSectionMove(handler: NonNullable<typeof this.moveSection>): void {
     this.moveSection = handler;
   }
   setSections(...args: Parameters<NonNullable<RenderPort['setSections']>>): void {
     this.sections = args[0];
-    this.record('setSections', ...args);
+    this.record('setSections', args[0]);
   }
   setSection(plane: readonly number[] | null): void {
     this.sections = plane
@@ -229,13 +241,12 @@ export class FakeRenderer implements RenderPort {
   private keeps(model: string, point: readonly number[]): boolean {
     const sections = this.sections.filter((s) => s.models === null || s.models.includes(model));
     if (sections.some((s) => s.sliceOnly)) return false;
-    const kept = sections.map(
-      (s) =>
-        s.plane[0] * point[0] + s.plane[1] * point[1] + s.plane[2] * point[2] >= s.plane[3] - 1e-6,
+    const keeps = (s: SectionDraw) =>
+      s.plane[0] * point[0] + s.plane[1] * point[1] + s.plane[2] * point[2] >= s.plane[3] - 1e-6;
+    const union = sections.filter((s) => s.union);
+    return (
+      sections.filter((s) => !s.union).every(keeps) && (union.length === 0 || union.some(keeps))
     );
-    return sections.length > 0 && sections.every((s) => s.union)
-      ? kept.some(Boolean)
-      : kept.every(Boolean);
   }
   setOrbitRings(point: [number, number, number] | null): void {
     this.record('setOrbitRings', point);

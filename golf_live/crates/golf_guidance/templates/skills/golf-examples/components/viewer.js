@@ -380,7 +380,8 @@ function showProject(stage, readCatalog, loadGeometry, { feed, viewer: existing,
           return;
         }
         if (drawn) {
-          if (revisionOverlays.has(name)) drawn.hidden = true;
+          // The slider's display layers control helpers; a stored hide would hide active regions too.
+          if (!revisions && revisionOverlays.has(name)) drawn.hidden = true;
           loaded.set(name, { geometry: model.geometry, drawn });
         }
         else loaded.delete(name);

@@ -132,7 +132,7 @@ const state = {
           },
           error: false,
           // Keeps z <= 0: the cap at z = 0 crosses the pin at the middle of the view.
-          presentation: { section: [[0, 0, -1, 0]] },
+          presentation: { sections: [{ name: 'render-1', plane: [0, 0, -1, 0], union: true }] },
         },
         {
           id: 1,
@@ -904,6 +904,90 @@ try {
     'live updates advance the selected replay item',
   );
   await window.live.pending;
+
+  // New run/note presentations reconcile named cuts without replacing the user's plane.
+  const sectionButton = document.querySelector('#viewport button[aria-label="Section"]');
+  sectionButton.click();
+  const userSection = window.live.viewer.sections.find((section) => section.name === 'user');
+  check(userSection, 'the full-page toolbar enables user');
+  const userPlane = JSON.stringify(userSection.plane);
+  const cutRun = {
+    ...inspection(2, 'Run with named cut'),
+    tool: 'run',
+    presentation: {
+      sections: [
+        { name: 'inspection', plane: [1, 0, 0, 0], handle: 'both', hatch: true, union: true },
+      ],
+    },
+  };
+  nextThread.activity.push(cutRun);
+  publish('activity_finished', { thread: 1, activity: cutRun });
+  await until(
+    () => activeReplay()?.textContent.includes('Run with named cut'),
+    'run with named cut is selected',
+  );
+  await window.live.pending;
+  const agentSection = window.live.viewer.sections.find((section) => section.name === 'inspection');
+  check(agentSection?.options.handle === 'both', 'run view keeps the named section and handles');
+  check(
+    document.querySelector('#view-caption .view-key')?.textContent === 'Hatched faces · cut stock',
+    'named run cut has the cut-stock caption',
+  );
+  const nextCut = {
+    ...inspection(3, 'Move named cut'),
+    presentation: { sections: [{ name: 'inspection', plane: [0, 1, 0, 1], handle: 'rotate' }] },
+  };
+  nextThread.activity.push(nextCut);
+  publish('activity_finished', { thread: 1, activity: nextCut });
+  await until(
+    () => activeReplay()?.textContent.includes('Move named cut'),
+    'new message replaces the cut',
+  );
+  await window.live.pending;
+  check(
+    window.live.viewer.sections.includes(agentSection) && agentSection.options.handle === 'rotate',
+    'new message updates the same named section',
+  );
+  const featureView = {
+    ...inspection(4, 'Show feature cut'),
+    presentation: { feature_section: { planes: [[0, 0, -1, 0]], ghost: true } },
+  };
+  nextThread.activity.push(featureView);
+  publish('activity_finished', { thread: 1, activity: featureView });
+  await until(
+    () => activeReplay()?.textContent.includes('Show feature cut'),
+    'feature view is selected',
+  );
+  await window.live.pending;
+  check(!window.live.viewer.sections.includes(agentSection), 'omitted agent section is removed');
+  check(
+    window.live.viewer.sections.some(
+      (section) => section.name === undefined && section.options.ghost,
+    ),
+    'feature cut uses an unnamed section',
+  );
+  check(
+    document.querySelector('#view-caption .view-key')?.textContent === 'Hatched faces · cut stock',
+    'feature cut has the cut-stock caption',
+  );
+  const wholeView = inspection(5, 'Show whole model');
+  nextThread.activity.push(wholeView);
+  publish('activity_finished', { thread: 1, activity: wholeView });
+  await until(
+    () => activeReplay()?.textContent.includes('Show whole model'),
+    'whole view is selected',
+  );
+  await window.live.pending;
+  check(
+    window.live.viewer.sections.length === 1 && window.live.viewer.sections[0] === userSection,
+    'next message removes the feature cut, not user',
+  );
+  check(
+    JSON.stringify(userSection.plane) === userPlane,
+    'presentations leave the user plane unchanged',
+  );
+  check(!document.querySelector('#view-caption .view-key'), 'whole view has no cut-stock caption');
+  sectionButton.click();
 
   // Two independent page shares: document copy belongs to the focused viewer, not both.
   const { createViewer } = await import('/dist/cinema.js');

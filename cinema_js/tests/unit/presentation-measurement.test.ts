@@ -88,7 +88,8 @@ test('presentation view ignores version and empty fields', () => {
   assert.equal(
     hasPresentationView({
       parts: null,
-      section: null,
+      sections: null,
+      feature_section: null,
       measurement: null,
     } as unknown as Presentation),
     false,
@@ -99,5 +100,11 @@ test('presentation view ignores version and empty fields', () => {
     hasPresentationView({ measurement: { surfaces: [{ part: 'a', face: 'Face1' }] } }),
     true,
   );
-  assert.equal(hasPresentationView({ section: [0, 0, 1, 0] }), true);
+  assert.equal(hasPresentationView({ sections: [] }), false);
+  assert.equal(hasPresentationView({ sections: [{ name: 'user', remove: true }] }), false);
+  assert.equal(hasPresentationView({ sections: [{ name: 'cut', plane: [0, 0, 1, 0] }] }), true);
+  assert.equal(
+    hasPresentationView({ feature_section: { planes: [[0, 0, 1, 0]], ghost: false } }),
+    true,
+  );
 });

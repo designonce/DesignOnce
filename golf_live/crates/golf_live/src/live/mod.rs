@@ -96,6 +96,113 @@ pub struct Measurement {
     pub field: Option<String>,
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(untagged)]
+pub enum PresentationSection {
+    Active(ActiveSection),
+    Remove(RemoveSection),
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ActiveSection {
+    pub name: String,
+    pub plane: [f64; 4],
+    #[serde(default)]
+    pub handle: SectionHandle,
+    #[serde(default)]
+    pub show: bool,
+    #[serde(default)]
+    pub ghost: bool,
+    #[serde(default)]
+    pub hatch: bool,
+    #[serde(default)]
+    pub union: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub models: Option<Vec<String>>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(untagged)]
+pub enum SectionHandle {
+    Enabled(bool),
+    Mode(SectionHandleMode),
+}
+
+impl Default for SectionHandle {
+    fn default() -> Self {
+        Self::Enabled(false)
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SectionHandleMode {
+    Translate,
+    Rotate,
+    Both,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RemoveSection {
+    pub name: String,
+    #[serde(deserialize_with = "RemoveSection::read_remove")]
+    pub remove: bool,
+}
+
+impl RemoveSection {
+    fn read_remove<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+        if bool::deserialize(deserializer)? {
+            Ok(true)
+        } else {
+            Err(serde::de::Error::custom(SectionError::Remove))
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct FeatureSection {
+    pub planes: Vec<[f64; 4]>,
+    pub ghost: bool,
+}
+
+#[derive(Debug, thiserror::Error)]
+enum SectionError {
+    #[error("sections takes at most eight named entries")]
+    TooMany,
+    #[error("section names must contain 1–64 UTF-8 bytes and must not start with __")]
+    Name,
+    #[error("duplicate section name: {0}")]
+    Duplicate(String),
+    #[error("section {0} needs a finite plane with a nonzero normal")]
+    Plane(String),
+    #[error("section removal requires remove: true")]
+    Remove,
+    #[error("section models must be nonempty viewer model names, not CAD part names")]
+    Models,
+    #[error("show_features takes at most three planes")]
+    FeatureLimit,
+    #[error("feature_section is internal; use show_features or named sections")]
+    Internal,
+}
+
+impl From<SectionError> for io::Error {
+    fn from(error: SectionError) -> Self {
+        Self::new(io::ErrorKind::InvalidInput, error)
+    }
+}
+
+impl PresentationSection {
+    fn name(&self) -> &str {
+        match self {
+            Self::Active(section) => &section.name,
+            Self::Remove(section) => &section.name,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Presentation {
@@ -104,15 +211,10 @@ pub struct Presentation {
     #[serde(default)]
     pub faces: Vec<String>,
     pub view: Option<String>,
-    /// Up to three planes `[nx, ny, nz, d]` of a section view; read from one plane or a list.
-    #[serde(
-        default,
-        deserialize_with = "one_or_more_planes",
-        skip_serializing_if = "Vec::is_empty"
-    )]
-    pub section: Vec<[f64; 4]>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub section_ghost: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sections: Vec<PresentationSection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feature_section: Option<FeatureSection>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub show_features: Vec<FeatureSelection>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -162,36 +264,139 @@ impl Presentation {
         if !self.faces.is_empty() && self.parts.len() != 1 {
             return Err(invalid("face IDs require exactly one named part"));
         }
-        let unresolved_features = if self.resolved_view.is_some() {
-            0
-        } else {
-            self.show_features.len()
-        };
         if !self.frame.is_empty() && self.frame_box.is_some() {
             return Err(invalid("give frame or frame_box, not both"));
         }
-        if self.section.len() + unresolved_features > MAX_SECTION_PLANES {
-            return Err(invalid("section takes at most three planes"));
+        if self.show_features.len() > MAX_SECTION_PLANES
+            || self
+                .feature_section
+                .as_ref()
+                .is_some_and(|section| section.planes.len() > MAX_SECTION_PLANES)
+        {
+            return Err(SectionError::FeatureLimit.into());
         }
-        if self.section.iter().any(|&[x, y, z, d]| {
-            ![x, y, z, d].iter().all(|v| v.is_finite()) || x.hypot(y).hypot(z) == 0.0
-        }) {
-            return Err(invalid(
-                "section needs a finite nonzero normal and constant",
-            ));
+        let valid_plane = |plane: &[f64; 4]| {
+            plane.iter().all(|value| value.is_finite())
+                && plane[..3].iter().any(|&value| value != 0.0)
+        };
+        if self
+            .feature_section
+            .as_ref()
+            .is_some_and(|section| section.planes.iter().any(|plane| !valid_plane(plane)))
+        {
+            return Err(SectionError::Plane("feature_section".into()).into());
         }
-        if self.section_ghost && self.section.is_empty() && self.show_features.is_empty() {
-            return Err(invalid("section_ghost needs a section"));
+        if self.sections.len() > MAX_PRESENTATION_SECTIONS {
+            return Err(SectionError::TooMany.into());
         }
-        Ok(())
+        let mut names = std::collections::HashSet::new();
+        self.sections.iter().try_for_each(|section| {
+            let name = section.name();
+            if name.is_empty() || name.len() > MAX_SECTION_NAME || name.starts_with("__") {
+                return Err(SectionError::Name.into());
+            }
+            if !names.insert(name) {
+                return Err(SectionError::Duplicate(name.into()).into());
+            }
+            match section {
+                PresentationSection::Active(section) => {
+                    if !valid_plane(&section.plane) {
+                        return Err(SectionError::Plane(name.into()).into());
+                    }
+                    // Membership is checked against the viewer's shown models by the presenter.
+                    if section
+                        .models
+                        .as_ref()
+                        .is_some_and(|models| models.iter().any(String::is_empty))
+                    {
+                        return Err(SectionError::Models.into());
+                    }
+                }
+                PresentationSection::Remove(section) if !section.remove => {
+                    return Err(SectionError::Remove.into());
+                }
+                PresentationSection::Remove(_) => {}
+            }
+            Ok(())
+        })
     }
 }
 
 const MAX_SECTION_PLANES: usize = 3;
+const MAX_PRESENTATION_SECTIONS: usize = 8;
+const MAX_SECTION_NAME: usize = 64;
 /// Maximum size of one live selection record, in bytes.
 const MAX_SELECTION_BYTES: usize = 1_048_576;
-/// Maximum total selected targets, hidden targets, revision states, faces and references.
+/// Maximum total selected targets, hidden targets, revision states, faces, references and sections.
 const MAX_SELECTION_ENTRIES: usize = 4096;
+const MAX_SELECTION_SECTIONS: usize = 8;
+/// Rounding allowance for the squared length of a serialized unit normal.
+const SELECTION_NORMAL_ROUNDING: f64 = 1e-12;
+
+#[derive(Debug, thiserror::Error)]
+enum SelectionError {
+    #[error("golf selection requires format 5; reload the page to replace an older selection")]
+    Format,
+    #[error("selection requires a valid format 5 record or null")]
+    Invalid,
+    #[error("selection exceeds 1 MiB")]
+    TooLarge,
+}
+
+fn validate_selection(selection: &Value) -> Result<(), SelectionError> {
+    if selection.is_null() {
+        return Ok(());
+    }
+    if selection["format"] != 5 {
+        return Err(SelectionError::Format);
+    }
+    if !valid_selection(selection) {
+        return Err(SelectionError::Invalid);
+    }
+    if selection.to_string().len() > MAX_SELECTION_BYTES {
+        return Err(SelectionError::TooLarge);
+    }
+    Ok(())
+}
+
+fn valid_selection_sections(value: &Value) -> bool {
+    let Some(sections) = value.as_array() else {
+        return false;
+    };
+    let mut names = std::collections::HashSet::new();
+    sections.len() <= MAX_SELECTION_SECTIONS
+        && sections.iter().all(|section| {
+            let Some(fields) = section.as_object() else {
+                return false;
+            };
+            let Some(name) = section["name"].as_str() else {
+                return false;
+            };
+            let Some(plane) = section["plane"].as_array() else {
+                return false;
+            };
+            fields.len() == 4
+                && !name.is_empty()
+                && name.len() <= MAX_SECTION_NAME
+                && !name.starts_with("__")
+                && names.insert(name)
+                && section["on"].is_boolean()
+                && if name == "user" {
+                    section["by"] == "user"
+                } else {
+                    section["by"] == "agent" && section["on"] == true
+                }
+                && plane.len() == 4
+                && plane.iter().all(|n| n.as_f64().is_some_and(f64::is_finite))
+                && (plane[..3]
+                    .iter()
+                    .map(|n| n.as_f64().unwrap_or_default().powi(2))
+                    .sum::<f64>()
+                    - 1.0)
+                    .abs()
+                    <= SELECTION_NORMAL_ROUNDING
+        })
+}
 
 fn valid_tree_target(target: &Value) -> bool {
     let Some(fields) = target.as_object() else {
@@ -272,12 +477,15 @@ fn valid_selection(selection: &Value) -> bool {
         "groups",
         "tree",
         "revisions",
+        "sections",
         "omitted",
         "unsupported",
     ]
     .iter()
     .any(|key| !fields.contains_key(*key))
-        || selection["format"] != 4
+        || fields.len() != 10
+        || selection["format"] != 5
+        || !valid_selection_sections(&selection["sections"])
         || selection["at"].as_u64().is_none_or(|n| n > MAX_SAFE)
         || !selection["version"].is_null()
             && selection["version"].as_u64().is_none_or(|n| n > MAX_SAFE)
@@ -331,6 +539,7 @@ fn valid_selection(selection: &Value) -> bool {
     let entry_count = usize::from(!tree["selected"].is_null())
         + usize::from(!selection["revisions"].is_null())
         + tree["hidden"].as_array().map_or(0, Vec::len)
+        + selection["sections"].as_array().map_or(0, Vec::len)
         + selection["groups"].as_array().map_or(0, |groups| {
             groups
                 .iter()
@@ -389,23 +598,6 @@ fn valid_selection(selection: &Value) -> bool {
                         .is_some_and(|references| references.iter().all(valid_reference))
             })
         }
-    })
-}
-
-/// Reads a presentation's section as one plane, as older logs have it, or a list of planes.
-fn one_or_more_planes<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Vec<[f64; 4]>, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Planes {
-        One([f64; 4]),
-        Many(Vec<[f64; 4]>),
-    }
-    Ok(match Option::<Planes>::deserialize(deserializer)? {
-        None => Vec::new(),
-        Some(Planes::One(plane)) => vec![plane],
-        Some(Planes::Many(planes)) => planes,
     })
 }
 
@@ -1122,9 +1314,9 @@ impl Live {
             if !self.state().enabled {
                 return Err(invalid("start golf live open first"));
             }
-            // The arguments are valid now; their features are resolved, then read again.
+            // The CLI may already have resolved feature cuts before sending these arguments.
             let mut value = value;
-            resolve_features(&mut value, resolve)?;
+            resolve_presentations(&mut value, resolve)?;
             args = serde_json::from_value(value)?;
             let mut state = self.state();
             if !state.enabled {
@@ -1739,25 +1931,14 @@ impl Live {
                 let selection = value
                     .get("value")
                     .ok_or_else(|| invalid("selection value required"))?;
-                if !selection.is_null() && selection["format"] != 4 {
-                    return Err(invalid(
-                        "golf selection requires format 4; reload the page to replace an older selection",
-                    ));
-                }
-                if !selection.is_null() && !valid_selection(selection) {
-                    return Err(invalid(
-                        "selection requires a valid format 4 record or null",
-                    ));
-                }
+                validate_selection(selection)
+                    .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
                 if !selection.is_null()
                     && selection["generation"].as_str() != Some(self.generation.as_str())
                 {
                     return Err(invalid(
                         "selection generation does not match the current page",
                     ));
-                }
-                if serde_json::to_vec(selection)?.len() > MAX_SELECTION_BYTES {
-                    return Err(invalid("selection exceeds 1 MiB"));
                 }
                 state.selection = (!selection.is_null()).then(|| selection.clone());
                 state.selection_at = SystemTime::now()
@@ -2101,23 +2282,25 @@ fn resolve_presentation(
     let request = json!({
         "parts": if presentation.parts.is_empty() { Value::Null } else { json!(presentation.parts) },
         "artifact":presentation.artifact, "fingerprint":presentation.fingerprint,
-        "section": if presentation.resolved_view.is_some() { vec![] } else { presentation.section.clone() },
+        "section": [],
         "show_features": presentation.show_features,
         "frame": presentation.frame,
         "frame_box": presentation.frame_box,
         "views": presentation.view.as_ref().map(|view| vec![view]),
-        "section_ghost": presentation.section_ghost,
+        "section_ghost": false,
     });
     let resolved = resolve(request)?;
     presentation.artifact = serde_json::from_value(resolved["artifact"].clone())?;
     presentation.fingerprint = serde_json::from_value(resolved["fingerprint"].clone())?;
-    presentation.section = serde_json::from_value(resolved["section"].clone())?;
+    presentation.feature_section = Some(FeatureSection {
+        planes: serde_json::from_value(resolved["section"].clone())?,
+        ghost: resolved["section_ghost"] == true,
+    });
     presentation.highlights = serde_json::from_value(resolved["highlight"].clone())?;
     presentation.frame_box = serde_json::from_value(resolved["frame_box"].clone())?;
     presentation.frame = serde_json::from_value(resolved["frame"].clone()).unwrap_or_default();
     presentation.resolved_view = serde_json::from_value(resolved["views"][0].clone())?;
-    presentation.section_ghost = resolved["section_ghost"] == true;
-    Ok(())
+    presentation.validate()
 }
 
 /// Resolves the features each presentation of `live_message` or `live_close` arguments shows,
@@ -2126,27 +2309,44 @@ pub(crate) fn resolve_features(
     arguments: &mut Value,
     resolve: &mut dyn FnMut(Value) -> io::Result<Value>,
 ) -> io::Result<()> {
-    fn each(value: &mut Value, f: &mut dyn FnMut(&mut Value) -> io::Result<()>) -> io::Result<()> {
-        if let Some(presentation) = value.get_mut("presentation") {
-            f(presentation)?;
+    each_presentation(arguments, &mut |value| {
+        if value.get("feature_section").is_some() {
+            return Err(SectionError::Internal.into());
         }
-        if let Some(links) = value.get_mut("links").and_then(Value::as_object_mut) {
-            links.values_mut().try_for_each(&mut *f)?;
-        }
-        if let Some(options) = value.get_mut("options").and_then(Value::as_array_mut) {
-            options
-                .iter_mut()
-                .filter_map(|option| option.get_mut("presentation"))
-                .try_for_each(&mut *f)?;
-        }
-        value
-            .get_mut("questions")
-            .and_then(Value::as_array_mut)
-            .into_iter()
-            .flatten()
-            .try_for_each(|question| each(question, f))
+        Ok(())
+    })?;
+    resolve_presentations(arguments, resolve)
+}
+
+fn each_presentation(
+    value: &mut Value,
+    f: &mut dyn FnMut(&mut Value) -> io::Result<()>,
+) -> io::Result<()> {
+    if let Some(presentation) = value.get_mut("presentation") {
+        f(presentation)?;
     }
-    each(arguments, &mut |value| {
+    if let Some(links) = value.get_mut("links").and_then(Value::as_object_mut) {
+        links.values_mut().try_for_each(&mut *f)?;
+    }
+    if let Some(options) = value.get_mut("options").and_then(Value::as_array_mut) {
+        options
+            .iter_mut()
+            .filter_map(|option| option.get_mut("presentation"))
+            .try_for_each(&mut *f)?;
+    }
+    value
+        .get_mut("questions")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+        .try_for_each(|question| each_presentation(question, f))
+}
+
+fn resolve_presentations(
+    arguments: &mut Value,
+    resolve: &mut dyn FnMut(Value) -> io::Result<Value>,
+) -> io::Result<()> {
+    each_presentation(arguments, &mut |value| {
         if ["version", "compare_version", "extras"]
             .iter()
             .any(|key| value.get(key).is_some())
@@ -2155,10 +2355,11 @@ pub(crate) fn resolve_features(
                 "Use a named artifact and fingerprint for geometry. Publish analysis overlays with golf analyse.",
             ));
         }
-        if value["show_features"].as_array().is_none_or(Vec::is_empty) {
+        if value.is_null() {
             return Ok(());
         }
         let mut presentation: Presentation = serde_json::from_value(value.clone())?;
+        presentation.validate()?;
         resolve_presentation(&mut presentation, resolve)?;
         *value = serde_json::to_value(presentation)?;
         Ok(())
@@ -2206,13 +2407,26 @@ fn automatic(tool: &str, args: &Value, result: &Value) -> Presentation {
     if tool == "render" {
         if let Some(resolved) = result.get("resolved_render") {
             p.parts = serde_json::from_value(resolved["parts"].clone()).unwrap_or_default();
-            p.section = serde_json::from_value(resolved["section"].clone()).unwrap_or_default();
+            let planes: Vec<[f64; 4]> =
+                serde_json::from_value(resolved["section"].clone()).unwrap_or_default();
+            p.sections = planes
+                .into_iter()
+                .enumerate()
+                .map(|(index, plane)| {
+                    PresentationSection::Active(ActiveSection {
+                        name: format!("render-{}", index + 1),
+                        plane,
+                        union: true,
+                        ghost: resolved["section_ghost"] == true,
+                        ..ActiveSection::default()
+                    })
+                })
+                .collect();
             p.highlights =
                 serde_json::from_value(resolved["highlight"].clone()).unwrap_or_default();
             p.frame_box = serde_json::from_value(resolved["frame_box"].clone()).unwrap_or_default();
             p.frame = serde_json::from_value(resolved["frame"].clone()).unwrap_or_default();
             p.resolved_view = serde_json::from_value(resolved["views"][0].clone()).ok();
-            p.section_ghost = resolved["section_ghost"] == true;
             p.show_features =
                 serde_json::from_value(args["show_features"].clone()).unwrap_or_default();
         }
@@ -2278,8 +2492,128 @@ mod tests {
     }
 
     #[test]
+    fn selection_sections_require_unique_names_unit_planes_and_exact_fields() {
+        let section = json!({"name":"user","plane":[0,0,1,12],"by":"user","on":false});
+        let mut record = json!({"format":5,"generation":"g","version":null,"at":1,
+            "groups":[],"tree":{"selected":null,"hidden":[]},"revisions":null,
+            "sections":[section],"omitted":0,"unsupported":0});
+        assert!(
+            valid_selection(&record),
+            "remembered off user is a complete record"
+        );
+        record["sections"][0]["on"] = json!(true);
+        assert!(valid_selection(&record));
+        for (key, values) in [
+            (
+                "name",
+                vec![
+                    json!(""),
+                    json!("__internal"),
+                    json!("é".repeat(33)),
+                    json!(7),
+                ],
+            ),
+            (
+                "plane",
+                vec![
+                    json!([0, 0, 0, 1]),
+                    json!([0, 0, 2, 1]),
+                    json!([0, 0, 1]),
+                    json!([0, 0, 1, 0, 0]),
+                    json!([0, 0, 1, null]),
+                    json!([0, 0, "1", 0]),
+                    json!([1e308, 1e308, 0, 0]),
+                    json!([0, 0, 1.0 + SELECTION_NORMAL_ROUNDING, 0]),
+                ],
+            ),
+            ("by", vec![json!("agent"), json!("page"), json!(null)]),
+            ("on", vec![json!(0), json!("false"), json!(null)]),
+            ("extra", vec![json!(true)]),
+        ] {
+            for value in values {
+                record["sections"] = json!([section]);
+                record["sections"][0][key] = value;
+                assert!(
+                    !valid_selection(&record),
+                    "invalid {key}: {}",
+                    record["sections"]
+                );
+            }
+        }
+        for key in ["name", "plane", "by", "on"] {
+            record["sections"] = json!([section]);
+            record["sections"][0]
+                .as_object_mut()
+                .expect("section object")
+                .remove(key);
+            assert!(!valid_selection(&record), "missing {key}");
+        }
+        record["sections"] = json!([section, section]);
+        assert!(!valid_selection(&record), "duplicate names");
+        record["sections"] =
+            json!([{"name":"é".repeat(32),"plane":[0,0,1,0],"by":"agent","on":true}]);
+        assert!(valid_selection(&record), "64 UTF-8 bytes fit");
+        record["sections"][0]["plane"] = json!([0, 0, 1.0 + SELECTION_NORMAL_ROUNDING / 4.0, 0]);
+        assert!(
+            valid_selection(&record),
+            "unit normalization rounding is allowed"
+        );
+        record["sections"][0]["on"] = json!(false);
+        assert!(!valid_selection(&record), "only user has an off state");
+        record["sections"] = json!([]);
+        assert!(valid_selection(&record), "sections can be empty");
+        record["extra"] = json!(true);
+        assert!(
+            !valid_selection(&record),
+            "unknown top-level fields refused"
+        );
+        record
+            .as_object_mut()
+            .expect("record object")
+            .remove("extra");
+        record
+            .as_object_mut()
+            .expect("record object")
+            .remove("sections");
+        assert!(!valid_selection(&record), "sections is required");
+    }
+
+    #[test]
+    fn selection_sections_count_against_both_limits() {
+        let sections = (0..8)
+            .map(|i| {
+                json!({"name":format!("cut-{i}"),
+            "plane":[0,0,1,i],"by":"agent","on":true})
+            })
+            .collect::<Vec<_>>();
+        let mut record = json!({"format":5,"generation":"g","version":null,"at":1,
+            "groups":[],"tree":{"selected":null,"hidden":[]},"revisions":null,
+            "sections":sections,"omitted":0,"unsupported":0});
+        assert!(valid_selection(&record), "eight sections fit");
+        record["sections"]
+            .as_array_mut()
+            .expect("sections array")
+            .push(json!({"name":"ninth","plane":[0,0,1,9],"by":"agent","on":true}));
+        assert!(!valid_selection(&record), "at most eight sections");
+        record["sections"] = json!(sections);
+        record["groups"] = json!([{"colour":"orange","references":[],"faces":[{
+            "part":"plate","ids":(0..MAX_SELECTION_ENTRIES - 8)
+                .map(|i| json!({"id":format!("Face({i}v1)")})).collect::<Vec<_>>()
+        }]}]);
+        assert!(
+            valid_selection(&record),
+            "4088 faces and eight sections fit"
+        );
+        record["groups"][0]["references"] = json!([{"kind":"point","name":"datum","at":[0,0,0]}]);
+        assert!(
+            !valid_selection(&record),
+            "sections share the total entry limit"
+        );
+    }
+
+    #[test]
     fn revision_state_counts_against_shared_selection_entry_limit() {
-        let mut record = json!({"format":4,"generation":"g","version":null,"at":1,
+        let mut record = json!({"format":5,"generation":"g","version":null,"at":1,"sections":[],
             "groups":[],"tree":{"selected":null,"hidden":[]},
             "revisions":{"report":"history","from":"before","to":"after","fraction":0.5},
             "omitted":0,"unsupported":0});
@@ -2304,7 +2638,7 @@ mod tests {
 
     #[test]
     fn tree_targets_accept_paths_but_refuse_transfer_group_keys() {
-        let mut record = json!({"format":4,"generation":"g","version":null,"at":1,
+        let mut record = json!({"format":5,"generation":"g","version":null,"at":1,"sections":[],
             "groups":[],"tree":{"selected":{"artifact":"bracket","fingerprint":"abc",
                 "model":"assembly","occurrence":"/frame/bolt"},"hidden":[]},
             "revisions":null,"omitted":0,"unsupported":0});
@@ -2314,19 +2648,19 @@ mod tests {
     }
 
     #[test]
-    fn grouped_selection_counts_faces_not_sets_and_refuses_format_three() {
+    fn grouped_selection_counts_faces_not_sets_and_refuses_format_four() {
         let ids = (0..MAX_SELECTION_ENTRIES)
             .map(|i| json!({"id": format!("Face({i}v1)")}))
             .collect::<Vec<_>>();
-        let mut record = json!({"format":4,"generation":"g","version":null,"at":1,
+        let mut record = json!({"format":5,"generation":"g","version":null,"at":1,"sections":[],
             "groups":[{"colour":"orange","faces":[{"artifact":"stand",
                 "fingerprint":"a".repeat(64),"occurrence":"/plate","part":"plate",
                 "ids":ids}],"references":[]}],
             "tree":{"selected":null,"hidden":[]},"revisions":null,"omitted":0,"unsupported":0});
         assert!(valid_selection(&record), "4096 faces in one set fit");
-        record["format"] = json!(3);
-        assert!(!valid_selection(&record), "older format refused");
         record["format"] = json!(4);
+        assert!(!valid_selection(&record), "older format refused");
+        record["format"] = json!(5);
         record["groups"][0]["faces"][0]["ids"]
             .as_array_mut()
             .expect("face ids")
@@ -2339,7 +2673,7 @@ mod tests {
 
     #[test]
     fn attached_selection_references_require_a_complete_on_target() {
-        let mut record = json!({"format":4,"generation":"g","version":null,"at":1,
+        let mut record = json!({"format":5,"generation":"g","version":null,"at":1,"sections":[],
             "groups":[{"colour":"orange","faces":[],"references":[
                 {"kind":"point","name":"datum","at":[0,0,0],
                  "on":{"part":"plate","id":"Face(1v1)","instance":"/plate"}}
@@ -2682,7 +3016,14 @@ mod tests {
             &snapshot["threads"][0]["questions"][0]["links"]["wall"],
             &snapshot["threads"][0]["questions"][0]["options"][0]["presentation"],
         ] {
-            assert_eq!(presentation["section"], json!([[0., 0., -1., 3.]]));
+            assert_eq!(
+                presentation["feature_section"],
+                json!({
+                    "planes": [[0., 0., -1., 3.]], "ghost": false
+                })
+            );
+            assert!(presentation.get("section").is_none());
+            assert!(presentation.get("section_ghost").is_none());
             assert_eq!(presentation["highlights"], json!({"plate":["Face(2v1)"]}));
             assert_eq!(
                 presentation["frame_box"],
@@ -2690,11 +3031,6 @@ mod tests {
             );
             assert_eq!(presentation["resolved_view"], json!([0., 0., -1.]));
         }
-        let old: Presentation = serde_json::from_value(json!({"section":[0,0,1,0],
-            "view":"top"}))
-        .expect("older presentation without features");
-        assert!(old.show_features.is_empty());
-        assert_eq!(old.section, [[0., 0., 1., 0.]]);
         let mut current: Presentation = serde_json::from_value(json!({
             "show_features":[{"part":"plate","id":"Wall(1v1)"}]
         }))
@@ -2740,15 +3076,12 @@ mod tests {
                 "live_message",
                 json!({"message":"Reuse","links":{"saved":saved}}),
                 &AtomicBool::new(false),
-                &mut |request| {
-                    assert_eq!(request["section"], json!([]));
-                    assert_eq!(request["frame_box"], json!([-5., -5., -5., 5., 5., 5.]));
-                    Ok(resolved.clone())
-                },
+                &mut |_| panic!("a saved feature view must not resolve again"),
             )
             .expect("reuse resolved feature view");
         assert_eq!(
-            f.live.snapshot()["threads"][0]["activity"][0]["arguments"]["links"]["saved"]["section"],
+            f.live.snapshot()["threads"][0]["activity"][0]["arguments"]["links"]["saved"]["feature_section"]
+                ["planes"],
             json!([[0., 0., 1., 0.], [1., 0., 0., 0.]])
         );
     }
@@ -2814,8 +3147,9 @@ mod tests {
         assert_eq!(activity["presentation"]["fingerprint"], "b".repeat(64));
         assert_eq!(activity["presentation"]["frame"], json!(["plate"]));
         assert_eq!(
-            activity["presentation"]["section"],
-            json!([[0., 0., -1., 3.]])
+            activity["presentation"]["sections"],
+            json!([{"name":"render-1", "plane":[0., 0., -1., 3.],
+                "handle":false, "show":false, "ghost":false, "hatch":false, "union":true}])
         );
         assert_eq!(
             activity["presentation"]["highlights"],
@@ -3572,31 +3906,261 @@ mod tests {
     }
 
     #[test]
-    fn a_presentation_reads_one_section_plane_or_up_to_three_and_a_ghost() {
-        let read = |value: Value| {
-            serde_json::from_value::<Presentation>(value).expect("the presentation parses")
+    fn named_sections_round_trip_with_defaults_and_explicit_user_removal() {
+        let sections = json!([
+            {"name":"cut-a", "plane":[1., 0., 0., 2.], "handle":"both", "show":true,
+                "ghost":true, "hatch":true, "union":true, "models":["viewer-model"]},
+            {"name":"cut-b", "plane":[0., 1., 0., 3.]},
+            {"name":"user", "remove":true}
+        ]);
+        let presentation: Presentation = serde_json::from_value(json!({"sections": sections}))
+            .expect("active and removal entries parse");
+        presentation
+            .validate()
+            .expect("two cuts and user removal are valid");
+        let written = serde_json::to_value(presentation).expect("presentation writes");
+        assert_eq!(written["sections"][0], sections[0]);
+        assert_eq!(
+            written["sections"][1],
+            json!({
+                "name":"cut-b", "plane":[0., 1., 0., 3.], "handle":false,
+                "show":false, "ghost":false, "hatch":false, "union":false
+            })
+        );
+        assert_eq!(written["sections"][2], sections[2]);
+        let restored: Presentation =
+            serde_json::from_value(written.clone()).expect("saved sections read back");
+        restored.validate().expect("saved sections stay valid");
+        assert_eq!(
+            serde_json::to_value(restored).expect("restored sections write"),
+            written
+        );
+        assert!(written.get("section").is_none());
+        assert!(written.get("section_ghost").is_none());
+    }
+
+    #[test]
+    fn section_schema_rejects_unknown_fields_and_legacy_presentations() {
+        for value in [
+            json!({"section":[0, 0, 1, 0]}),
+            json!({"section":[[0, 0, 1, 0]]}),
+            json!({"section_ghost":false}),
+            json!({"unknown":true}),
+            json!({"sections":[null]}),
+            json!({"sections":[{"name":"a", "plane":[0, 0, 1, 0], "unknown":true}]}),
+            json!({"sections":[{"name":"a", "remove":true, "ghost":false}]}),
+            json!({"sections":[{"name":"a", "remove":true, "plane":[0, 0, 1, 0]}]}),
+            json!({"sections":[{"name":"a", "remove":false}]}),
+            json!({"sections":[{"name":"a", "plane":[0, 0, 1]}]}),
+            json!({"sections":[{"name":"a", "plane":[0, 0, 1, 0], "handle":"spin"}]}),
+            json!({"sections":[{"name":"a", "plane":[0, 0, 1, 0], "handle":1}]}),
+        ] {
+            assert!(
+                serde_json::from_value::<Presentation>(value.clone()).is_err(),
+                "{value}"
+            );
+        }
+        for handle in [
+            json!(false),
+            json!(true),
+            json!("translate"),
+            json!("rotate"),
+            json!("both"),
+        ] {
+            let p: Presentation = serde_json::from_value(json!({"sections":[
+                {"name":"user", "plane":[0, 0, 1, 0], "handle":handle}
+            ]}))
+            .expect("documented handle value parses");
+            p.validate().expect("user is a valid active name");
+            assert_eq!(
+                serde_json::to_value(p).expect("handle writes")["sections"][0]["handle"],
+                handle
+            );
+        }
+    }
+
+    #[test]
+    fn sections_validate_names_planes_and_the_eight_entry_limit() {
+        let read = |sections: Value| {
+            serde_json::from_value::<Presentation>(json!({"sections":sections}))
+                .expect("section values have the right types")
         };
-        let old = read(json!({"section":[0, 0, 1, 2]}));
-        assert_eq!(old.section, vec![[0.0, 0.0, 1.0, 2.0]]);
-        assert!(!old.section_ghost);
-        let new = read(json!({"section":[[1, 0, 0, 0], [0, 1, 0, 0]], "section_ghost": true}));
-        assert_eq!(
-            new.section,
-            vec![[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0]]
+        for name in [
+            String::new(),
+            "__internal".into(),
+            "x".repeat(65),
+            "é".repeat(33),
+        ] {
+            for section in [
+                json!({"name":name, "plane":[0, 0, 1, 0]}),
+                json!({"name":name, "remove":true}),
+            ] {
+                assert!(read(json!([section])).validate().is_err(), "{name}");
+            }
+        }
+        read(json!([{"name":"é".repeat(32), "plane":[0, 0, 1, 0]}]))
+            .validate()
+            .expect("the name limit counts UTF-8 bytes");
+        for second in [
+            json!({"name":"a", "plane":[1, 0, 0, 0]}),
+            json!({"name":"a", "remove":true}),
+        ] {
+            assert!(
+                read(json!([{"name":"a", "plane":[0, 0, 1, 0]}, second]))
+                    .validate()
+                    .is_err()
+            );
+        }
+        let sections: Vec<_> = (0..8)
+            .map(|index| json!({"name":format!("cut-{index}"), "remove":true}))
+            .collect();
+        let mut p = read(json!(sections));
+        p.validate().expect("eight entries are valid");
+        p.sections.push(PresentationSection::Remove(RemoveSection {
+            name: "user".into(),
+            remove: true,
+        }));
+        assert!(
+            p.validate().is_err(),
+            "removals count against the entry limit"
         );
-        new.validate().expect("two planes and a ghost are valid");
+        for plane in [
+            [0., 0., 0., 1.],
+            [f64::NAN, 0., 1., 0.],
+            [0., f64::INFINITY, 1., 0.],
+            [0., 0., 1., f64::NEG_INFINITY],
+        ] {
+            let p = Presentation {
+                sections: vec![PresentationSection::Active(ActiveSection {
+                    name: "cut".into(),
+                    plane,
+                    ..ActiveSection::default()
+                })],
+                ..Presentation::default()
+            };
+            assert!(p.validate().is_err(), "{plane:?}");
+        }
+        read(json!([{"name":"cut", "plane":[0, 0, 2, 4]}]))
+            .validate()
+            .expect("Cinema normalizes non-unit normals");
+        assert!(
+            read(json!([{"name":"cut", "plane":[0, 0, 1, 0], "models":[""]}]))
+                .validate()
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn public_presentations_validate_every_message_link_and_question() {
+        for presentation in [
+            json!({"section":[0, 0, 1, 0]}),
+            json!({"section_ghost":false}),
+            json!({"feature_section":null}),
+            json!({"feature_section":{"planes":[[0, 0, 1, 0]], "ghost":false}, "resolved_view":"top"}),
+            json!({"sections":[{"name":"bad", "plane":[0, 0, 0, 1]}]}),
+            json!({"sections":[{"name":"__private", "remove":true}]}),
+            json!({"unknown":true}),
+        ] {
+            for mut arguments in [
+                json!({"presentation":presentation}),
+                json!({"links":{"cut":presentation}}),
+                json!({"questions":[{"text":"Keep?", "presentation":presentation}]}),
+                json!({"questions":[{"text":"Keep?", "links":{"cut":presentation}}]}),
+                json!({"questions":[{"text":"Keep?", "options":[{"label":"Cut", "presentation":presentation}]}]}),
+            ] {
+                assert!(
+                    resolve_features(&mut arguments, &mut |_| panic!(
+                        "invalid input must not resolve"
+                    ))
+                    .is_err(),
+                    "{arguments}"
+                );
+            }
+        }
+        let f = Fixture::new();
+        f.command("live_message", json!({"message":"Start"}))
+            .expect("open thread");
+        for arguments in [
+            json!({"summary":"Done", "presentation":{"sections":[{"name":"bad", "plane":[0, 0, 0, 1]}]}}),
+            json!({"summary":"Done", "links":{"cut":{"sections":[{"name":"__bad", "remove":true}]}}}),
+            json!({"summary":"Done", "questions":[{"text":"Keep?", "presentation":{"sections":[{"name":"__bad", "remove":true}]}}]}),
+            json!({"summary":"Done", "questions":[{"text":"Keep?", "links":{"cut":{"sections":[{"name":"__bad", "remove":true}]}}}]}),
+            json!({"summary":"Done", "questions":[{"text":"Keep?", "options":[{"label":"Cut", "presentation":{"sections":[{"name":"__bad", "remove":true}]}}]}]}),
+        ] {
+            assert!(f.command("live_close", arguments).is_err());
+            assert_eq!(f.live.snapshot()["active_thread"], 0);
+        }
+    }
+
+    #[test]
+    fn feature_cuts_are_separate_from_named_sections_and_survive_transport() {
+        let sections: Vec<_> = (0..8)
+            .map(|index| json!({"name":format!("cut-{index}"), "plane":[1, 0, 0, 2]}))
+            .collect();
+        let features = vec![json!({"part":"plate", "id":"Hole(1v1)"}); 3];
+        let mut arguments = json!({"message":"Look", "presentation":{
+            "sections":sections, "show_features":features
+        }});
+        resolve_features(&mut arguments, &mut |request| {
+            assert_eq!(request["section"], json!([]));
+            assert_eq!(request["section_ghost"], false);
+            Ok(json!({"section":[[0, 0, 1, 3]], "section_ghost":true,
+                "highlight":{}, "frame_box":null, "views":["top"]}))
+        })
+        .expect("eight named sections do not consume the feature plane limit");
+        let feature_section = json!({"planes":[[0., 0., 1., 3.]], "ghost":true});
         assert_eq!(
-            serde_json::to_value(&new).expect("the presentation writes")["section"],
-            json!([[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0]])
+            arguments["presentation"]["feature_section"],
+            feature_section
         );
         assert_eq!(
-            serde_json::to_value(read(json!({}))).expect("the presentation writes")["section"],
-            Value::Null
+            arguments["presentation"]["sections"]
+                .as_array()
+                .expect("sections")
+                .len(),
+            8
         );
-        let four =
-            read(json!({"section":[[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [1, 1, 0, 0]]}));
-        assert!(four.validate().is_err());
-        assert!(read(json!({"section_ghost": true})).validate().is_err());
-        assert!(read(json!({"section":[[0, 0, 0, 1]]})).validate().is_err());
+        let f = Fixture::new();
+        f.command("live_message", arguments)
+            .expect("CLI-resolved presentation reaches the server");
+        assert_eq!(
+            f.live.snapshot()["threads"][0]["presentation"]["feature_section"],
+            feature_section
+        );
+        let mut too_many = json!({"presentation":{"show_features":[
+            {"part":"plate", "id":"Hole(1v1)"}, {"part":"plate", "id":"Hole(2v1)"},
+            {"part":"plate", "id":"Hole(3v1)"}, {"part":"plate", "id":"Hole(4v1)"}
+        ]}});
+        assert!(
+            resolve_features(&mut too_many, &mut |_| panic!(
+                "feature limit checked first"
+            ))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn automatic_render_sections_keep_union_and_ghost_without_changing_png_requests() {
+        for ghost in [false, true] {
+            let render = json!({"parts":["plate"], "section":[[1., 0., 0., 2.], [0., 1., 0., 3.], [0., 0., 1., 4.]],
+                "section_ghost":ghost, "views":["top"]});
+            let result = json!({"artifact":"plate", "resolved_render":render});
+            let p = automatic("render", &json!({}), &result);
+            p.validate()
+                .expect("three automatic render planes are valid");
+            let value = serde_json::to_value(p).expect("stage presentation writes");
+            assert_eq!(
+                value["sections"],
+                json!([
+                    {"name":"render-1", "plane":[1., 0., 0., 2.], "handle":false, "show":false, "ghost":ghost, "hatch":false, "union":true},
+                    {"name":"render-2", "plane":[0., 1., 0., 3.], "handle":false, "show":false, "ghost":ghost, "hatch":false, "union":true},
+                    {"name":"render-3", "plane":[0., 0., 1., 4.], "handle":false, "show":false, "ghost":ghost, "hatch":false, "union":true}
+                ])
+            );
+            assert!(value.get("feature_section").is_none());
+            assert!(value.get("section").is_none());
+            assert!(value.get("section_ghost").is_none());
+            assert_eq!(result["resolved_render"], render);
+        }
     }
 }

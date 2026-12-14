@@ -1107,7 +1107,7 @@ fn renderer_message(reply: &mut Value) {
 /// The newest selection of the shown generation, from the local page or the Site. A cleared
 /// selection (null) counts as a value. A value from an older generation is never printed: it gives
 /// `stale` only when it is newer than every current value.
-fn chosen_selection(reply: &Value, generation: &str) -> Value {
+fn chosen_selection(reply: &Value, generation: &str) -> Result<Value, super::SelectionError> {
     let local = (
         &reply["golf_selection"],
         reply["local_at"].as_u64().unwrap_or(0),
@@ -1130,13 +1130,15 @@ fn chosen_selection(reply: &Value, generation: &str) -> Value {
         .filter(|(value, _)| !current(value))
         .map(|(_, at)| at)
         .max();
-    match (chosen, newest_stale) {
+    let result = match (chosen, newest_stale) {
         (Some((value, at)), stale) if !value.is_null() || stale.is_none_or(|stale| stale <= at) => {
             json!({"golf_selection": value})
         }
         (_, Some(_)) => json!({"golf_selection": null, "stale": true}),
         _ => json!({"golf_selection": null}),
-    }
+    };
+    super::validate_selection(&result["golf_selection"])?;
+    Ok(result)
 }
 
 /// The `golf live` commands.
@@ -1231,15 +1233,8 @@ pub(crate) fn run(
                         SHORT,
                     )
                     .and_then(|reply| {
-                        let chosen = chosen_selection(&reply, &page.generation);
-                        let value = &chosen["golf_selection"];
-                        if !value.is_null() && value["format"] != 4 {
-                            Err(io::Error::new(io::ErrorKind::InvalidData,
-                                "golf selection requires format 4; reload the page to replace an older selection"))
-                        } else if !value.is_null() && !super::valid_selection(value) {
-                            Err(io::Error::new(io::ErrorKind::InvalidData,
-                                "golf selection requires a valid format 4 record"))
-                        } else { Ok(chosen) }
+                        chosen_selection(&reply, &page.generation)
+                            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
                     }),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
                     Ok(json!({"golf_selection": null}))
@@ -1748,33 +1743,57 @@ fn begin_finish(
 mod tests {
     use super::*;
 
+    fn selection(generation: &str, at: u64) -> Value {
+        json!({"format":5,"generation":generation,"version":null,"at":at,"groups":[],
+            "tree":{"selected":null,"hidden":[]},"revisions":null,
+            "sections":[{"name":"user","plane":[0,0,1,2],"by":"user","on":false}],
+            "omitted":0,"unsupported":0})
+    }
+
     #[test]
     fn golf_live_selection_reads_the_newer_site_value() {
-        let live = json!({"format":4,"generation":"current","version":null,"at":100,"groups":[],"tree":{"selected":null,"hidden":[]},"revisions":null,"omitted":0,"unsupported":0});
-        let site = json!({"format":4,"generation":"current","version":null,"at":200,"groups":[],"tree":{"selected":null,"hidden":[]},"revisions":null,"omitted":0,"unsupported":0});
-        assert_eq!(
-            chosen_selection(
-                &json!({"golf_selection":live,"local_at":100,
-            "site_selection":site,"site_at":200}),
-                "current"
-            ),
-            json!({"golf_selection":site})
-        );
-        assert_eq!(
-            chosen_selection(
-                &json!({"golf_selection":live,"local_at":100,
-            "site_selection":site,"site_at":50}),
-                "current"
-            ),
-            json!({"golf_selection":live})
-        );
+        let live = selection("current", 100);
+        let mut site = selection("current", 200);
+        site["sections"] = json!([{"name":"cut","plane":[1,0,0,3],"by":"agent","on":true}]);
+        for (site_at, expected) in [(200, &site), (50, &live)] {
+            assert_eq!(
+                chosen_selection(
+                    &json!({"golf_selection":live,"local_at":100,
+                "site_selection":site,"site_at":site_at}),
+                    "current"
+                )
+                .expect("current selection"),
+                json!({"golf_selection":expected})
+            );
+        }
         assert_eq!(
             chosen_selection(
                 &json!({"golf_selection":live,"local_at":100,
             "site_selection":null,"site_at":300}),
                 "current"
-            ),
+            )
+            .expect("Site clear"),
             json!({"golf_selection":null})
+        );
+    }
+
+    #[test]
+    fn selection_reader_refuses_old_format_and_invalid_sections() {
+        let mut value = selection("current", 1);
+        value["format"] = json!(4);
+        assert_eq!(
+            chosen_selection(&json!({"golf_selection":value}), "current")
+                .expect_err("format four refused")
+                .to_string(),
+            "golf selection requires format 5; reload the page to replace an older selection"
+        );
+        value["format"] = json!(5);
+        value["sections"][0]["plane"] = json!([0, 0, 2, 0]);
+        assert_eq!(
+            chosen_selection(&json!({"site_selection":value,"site_at":2}), "current")
+                .expect_err("non-unit plane refused")
+                .to_string(),
+            "selection requires a valid format 5 record or null"
         );
     }
 
@@ -1783,23 +1802,24 @@ mod tests {
         assert_eq!(
             chosen_selection(
                 &json!({"golf_selection":null,"local_at":2,
-                "site_selection":{"format":4,"generation":"current","version":null,"at":1,"groups":[],"tree":{"selected":null,"hidden":[]},"revisions":null,"omitted":0,"unsupported":0},"site_at":1}),
+            "site_selection":selection("current", 1),"site_at":1}),
                 "current"
-            ),
+            )
+            .expect("local clear"),
             json!({"golf_selection":null})
         );
     }
 
     #[test]
     fn a_newer_stale_site_does_not_hide_the_current_local_selection() {
-        let local = json!({"format":4,"generation":"current","version":null,"at":100,"groups":[],"tree":{"selected":null,"hidden":[]},"revisions":null,"omitted":0,"unsupported":0});
-        let site = json!({"format":4,"generation":"old","version":null,"at":200,"groups":[],"tree":{"selected":null,"hidden":[]},"revisions":null,"omitted":0,"unsupported":0});
+        let local = selection("current", 100);
         assert_eq!(
             chosen_selection(
                 &json!({"golf_selection":local,"local_at":100,
-                    "site_selection":site,"site_at":200}),
+            "site_selection":selection("old", 200),"site_at":200}),
                 "current"
-            ),
+            )
+            .expect("current local selection"),
             json!({"golf_selection":local})
         );
     }
@@ -1809,9 +1829,10 @@ mod tests {
         assert_eq!(
             chosen_selection(
                 &json!({"golf_selection":null,
-            "site_selection":{"format":4,"generation":"old","version":null,"at":200,"groups":[],"tree":{"selected":null,"hidden":[]},"revisions":null,"omitted":0,"unsupported":0},"site_at":200}),
+            "site_selection":selection("old", 200),"site_at":200}),
                 "current"
-            ),
+            )
+            .expect("stale selection"),
             json!({"golf_selection":null,"stale":true})
         );
     }

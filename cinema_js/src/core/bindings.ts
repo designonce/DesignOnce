@@ -35,7 +35,7 @@ const phases = ['press', 'drag', 'tap', 'release', 'wheel', 'key', 'hover'];
 const devices = ['mouse', 'pen', 'touch', 'keyboard', 'wheel'];
 const mouseSlots = { LEFT: 1, MIDDLE: 4, RIGHT: 2, LEFT_MIDDLE: 5, RIGHT_MIDDLE: 6 } as const;
 const dragActions = ['orbit', 'orbitConstrained', 'pan', 'roll', 'zoomDrag'];
-const modes = ['chain', 'snap', 'axis', 'plane', 'xraySelect', 'inclusiveSelect'];
+const modes = ['chain', 'snap', 'xraySelect', 'inclusiveSelect'];
 const noArgs = [
   'pick',
   'hoverFace',

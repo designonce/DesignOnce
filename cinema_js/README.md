@@ -35,7 +35,8 @@ and [THREE-COMPARISON.md](THREE-COMPARISON.md) compares its API with Three.js.
 - pick faces, edges, marks and vertices with golf ids, measure with golf's inspection
   (`viewer.inspect`), capture PNGs, show one model in two viewers and link their cameras;
 - cut models with section planes (`viewer.addSection`), with caps on closed bodies, outlines round
-  the cut, a drawn plane and a drag handle;
+  the cut, a drawn plane and a drag handle. An optional name is unique in its viewer and cannot be
+  changed with `section.set`; `sectionchange` reports additions, updates and removals;
 - draw with a blend mode, depth mode (x-ray, overlay) and side, outline instances, and colour by
   normals, depth or wall thickness (`computedMaterial`); ease colour and opacity changes
   (`duration`) and run keyframes (`viewer.animate`);
@@ -99,29 +100,51 @@ attached references even when the face ID stays the same. Rebuilds also remove u
 references. Removing a point removes its dependent lines. Replacing a model name does not restore
 handles from the old model.
 
-The reference tool on the view-cube wheel uses Shift for chains, Ctrl or Cmd to snap, Alt-click for
-an axis, and Alt-Shift-click for a plane. The plane takes priority over the axis and chain modes;
-the axis takes priority over a chain. The tool reads modes from bindings, so a configured axis
-action can place an axis without Alt. Held modes require a modifier key (Shift, Ctrl, Alt or Meta)
-and a binding that requires that modifier. A hold on an ordinary key is rejected because the viewer
-resolves holds from modifier snapshots, not the state of ordinary keys. Use a toggle binding for an
-ordinary key. Escape ends a chain. The tool previews the point or datum under the cursor.
-`viewer.referenceTool.on` uses the same tool state as the wheel; turning it off clears temporary
-holds but keeps placed references. References and their previews show at full strength in front of
-the model and faded where the model covers them. They do not hide the model, and covered references
-stay clickable. Gizmos edit axes and planes. Each has two rotation rings, 60 CSS pixels in radius
-(2.5 times the orbit rings). A ring turns yellow on hover. The rings and the plane's normal arrow
-are solid in front of the model and faint behind it. While a handle is hovered or dragged, the
-placement preview and the selection hover are hidden. The datum follows a drag, but its stored value
-changes only on release. Escape cancels the drag. Hold Ctrl (Cmd on macOS) during a ring drag to
-show 15° ruler ticks and snap to them. Badges under the cube count points, axes and planes for each
-colour. A badge's X removes that kind and colour; removing points also removes their lines. Badges
-use a coloured edge and hide while the inspection panel is open. Hiding an attached occurrence (or
-an ancestor) keeps its reference handles but removes their drawings and gizmos. Restoring visibility
-redraws them. `modelvisibilitychange` reports `{ model, paths, revision }` when a model or node's
-stored `hidden` or `shown` value changes, or an attached reference changes effective visibility
-through styles. The revision increases with each event; `paths` contains the changed node paths
-(`''` for the whole model).
+The reference tool on the view-cube wheel opens Point, Axis and Plane buttons in an outer ring.
+`viewer.referenceTool.kind` is the same choice: Point on activation, retained until the tool closes.
+Shift chains points; Axis and Plane ignore Shift. Ctrl or Cmd snaps any kind. Alt is only a default
+box-selection modifier, not a reference mode. The badges sit below the ring and scroll in short
+viewers. A newly opened Section dialog also sits below it; dragging the dialog keeps its position.
+Held modes require a modifier key (Shift, Ctrl, Alt or Meta) and a binding that requires that
+modifier. A hold on an ordinary key is rejected because the viewer resolves holds from modifier
+snapshots, not the state of ordinary keys. Use a toggle binding for an ordinary key. Escape ends a
+chain. The tool previews the point or datum under the cursor. `viewer.referenceTool.on` uses the
+same tool state as the wheel; turning it off clears temporary holds but keeps placed references.
+References and their previews show at full strength in front of the model and faded where the model
+covers them. They do not hide the model, and covered references stay clickable. Gizmos edit axes and
+planes. Each has two rotation rings, 60 CSS pixels in radius (2.5 times the orbit rings). A ring
+turns yellow on hover. The rings and the plane's normal arrow are solid in front of the model and
+faint behind it. While a handle is hovered or dragged, the placement preview and the selection hover
+are hidden. The datum follows a drag, but its stored value changes only on release. Escape cancels
+the drag. Hold Ctrl (Cmd on macOS) during a ring drag to show 15° ruler ticks and snap to them.
+Badges under the cube count points, axes and planes for each colour. A badge's X removes that kind
+and colour; removing points also removes their lines. Badges use a coloured edge and hide while the
+inspection panel is open. Hiding an attached occurrence (or an ancestor) keeps its reference handles
+but removes their drawings and gizmos. Restoring visibility redraws them. `modelvisibilitychange`
+reports `{ model, paths, revision }` when a model or node's stored `hidden` or `shown` value
+changes, or an attached reference changes effective visibility through styles. The revision
+increases with each event; `paths` contains the changed node paths (`''` for the whole model).
+
+Sections: the Section button toggles one named `user` plane, initially Z through the shown bounds
+centre with a plane drawing, translation arrow, X/Y rotation rings and hatching. With no usable
+model bounds it stays off. Turning it off remembers its plane and options until reload.
+`viewer.userSectionState` returns a detached `{plane, on}` snapshot, or `null` before first use. The
+draggable Section dialog edits the last pressed handle, or `user`. Its name, X/Y/Z, Flip, offset
+(mm), Tilt/Turn (degrees), Ghost, Hatch and Reset follow section changes. Offset ranges cover the
+shown box and the current plane; offset and Reset are disabled without bounds. Closing the dialog
+does not remove a section. Opening it closes measurement; starting measurement closes the dialog but
+keeps the plane. Reference placement remains independent. Offline bundles have these controls too,
+without selection sharing or copying.
+
+`viewer.addSection({name?, plane, handle: 'both'})` creates the same kind of section from code.
+Names are unique and read-only. `section.set(patch)` and `section.plane = plane` update it;
+`section.options` and `viewer.sections` return snapshots. `handle` accepts `false`, `true`
+(translation), `'translate'`, `'rotate'`, or `'both'`. A point must satisfy every ordinary section
+and at least one union section when any apply to its model. Drawing, caps, edges, ghosts and picks
+use that rule. `sectionchange` carries `{section, change: 'add' | 'update' | 'remove', final}`.
+Handle and slider steps are non-final; release, code changes, adds and removals are final. Cancel
+restores the plane and emits a final update only if it moved. See DESIGN.md for every drawing
+option.
 
 Tools: the measure and reference tools turn each other off. During measurement, the viewer keeps the
 selection for sharing but hides its model colours, and clicks and box drags do not select. A measure
@@ -165,18 +188,22 @@ tool changes. During a box drag it lists the box keys. Add a page hint with
 `hint.set({ text: 'Copy faces' })` to change it, or `hint.remove()` to remove it.
 
 Sharing: a page shares
-`{ "golf_selection": { "format": 4, "generation": "…", "version": 1, "groups": [ … ], "tree": { "selected": null, "hidden": [] }, "revisions": null, "omitted": 0, "unsupported": 0 } }`.
+`{ "golf_selection": { "format": 5, "generation": "…", "version": 1, "at": 1760000000000, "groups": [ … ], "tree": { "selected": null, "hidden": [] }, "revisions": null, "sections": [{ "name": "user", "plane": [0, 0, 1, 2], "by": "user", "on": false }], "omitted": 0, "unsupported": 0 } }`.
 Each group has a `colour`, `faces` and `references`. Each `faces` entry identifies a model,
 occurrence and part once, with `ids: [{ id, instance? }]` for the selected faces. Project entries
 include `artifact`, `fingerprint` and `occurrence`. References keep their model-space coordinates.
-When there is a selection or reference, Ctrl+C (Cmd+C on macOS) copies readable group lines and the
-complete JSON record. In an artifact open next to a conversation, Ctrl+C instead adds the selection
-to the chat box as one attachment, with the JSON record if it fits in 4 KiB. If even the lines do
-not fit, it copies to the clipboard. The highlighted hint shows the shortcut. Older formats,
-including format 3, are refused; reload the page for format 4. The sharing component converts
-reference handles to plain data and checks the current model owner and attached face. Hidden or
-invalid references count as unsupported. `modelvisibilitychange` refreshes the record when model or
-node visibility changes; reusing a model name does not restore an old owner. A page claims copy with
+The required `sections` list is empty when no sections are shared. It includes the remembered `user`
+plane (even when off), followed by active presenter-owned agent planes, but not page-made sections
+or feature cuts. Only final section changes publish; sections use the same byte and entry limits as
+other selection data. When there is a selection, reference or section, Ctrl+C (Cmd+C on macOS)
+copies readable group and section lines (name, owner, on/off and plane) and the complete format 5
+JSON record. In an artifact open next to a conversation, Ctrl+C instead adds the selection to the
+chat box as one attachment, with the JSON record if it fits in 4 KiB. If even the lines do not fit,
+it copies to the clipboard. The highlighted hint shows the shortcut. Older formats, including format
+4, are refused; reload the page for format 5. The sharing component converts reference handles to
+plain data and checks the current model owner and attached face. Hidden or invalid references count
+as unsupported. `modelvisibilitychange` refreshes the record when model or node visibility changes;
+reusing a model name does not restore an old owner. A page claims copy with
 `viewer.onAction('copySelection', () => boolean)`: only a handler with content returns `true`. A
 focused canvas routes the key through its bindings; outside the canvas one page listener routes copy
 to the active share. Editable fields and selected text keep native copy. Removing the share
@@ -189,8 +216,8 @@ Reports. Click a name to target it without changing face selection; the eye sets
 `effectiveHidden` also reflects its parent and authored visibility. `viewer.tree.select`, `hide` and
 `setModelInfo` change this viewer's tree. `viewer.on('treechange', callback)` reports `tree.select`
 and `tree.hide` changes; direct `node.hidden` writes instead report `modelvisibilitychange`. When a
-model is removed its tree targets are cleared. Tree-only changes can be shared in the format-4
-record. Captures do not include the panel or its target outline.
+model is removed its tree targets are cleared. Tree-only and section-only changes can be shared in
+the format 5 record. Captures do not include the panel or its target outline.
 
 Temporary appearance: `viewer.setDisplayLayer(name, entries)` replaces a named layer, where each
 entry is

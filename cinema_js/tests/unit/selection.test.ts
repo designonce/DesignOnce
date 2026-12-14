@@ -166,11 +166,13 @@ import { groupHex } from '../../src/api/groups.ts';
 import { InputRouter } from '../../src/api/input-router.ts';
 import type { Instance } from '../../src/api/model.ts';
 import type { CubeActions } from '../../src/api/port.ts';
+import { applyRender } from '../../src/api/render-request.ts';
 import { Session } from '../../src/api/session.ts';
 import { createViewer } from '../../src/api/viewer.ts';
 import { directTransport } from '../../src/kernel/client.ts';
 import { createKernel } from '../../src/kernel/kernel.ts';
 import { dataModuleLoader } from '../../src/kernel/module-loader.ts';
+import { createPresenter } from '../../src/present/present.ts';
 import { golf } from './golf.ts';
 import { keyboard, keyInput } from './input.ts';
 
@@ -1563,7 +1565,7 @@ async function scope(fn: (s: ReturnType<typeof setup>) => Promise<void>) {
   }
 }
 
-test('a live reference handle records and copies plain format 4', async () => {
+test('a live reference handle records and copies plain format 5', async () => {
   const { viewer } = boxViewer();
   try {
     const model = await viewer.show(golf.Part.cuboid(10, 10, 10), 'plate');
@@ -1591,14 +1593,14 @@ test('a live reference handle records and copies plain format 4', async () => {
       },
     ]);
     assert.equal(value.groups[0].colour, 'green');
-    assert.equal(readSelection(value).format, 4);
+    assert.equal(readSelection(value).format, 5);
     assert.match(copyLine(value), /green: point \(1,2,3\)/);
   } finally {
     viewer.dispose();
   }
 });
 
-test('reference handles use current owners, faces and plain format-4 vectors', () => {
+test('reference handles use current owners, faces and plain format-5 vectors', () => {
   const s = setup();
   const owner = { ...s.model, tokenValue: {} };
   const other = { name: owner.name, tokenValue: {} };
@@ -1644,7 +1646,7 @@ test('reference handles use current owners, faces and plain format-4 vectors', (
       on: { part: 'plate', id: 'Face(12v4)', instance: '/plate' },
     },
   ]);
-  assert.equal(readSelection(value).format, 4);
+  assert.equal(readSelection(value).format, 5);
   assert.match(copyLine(value), /orange: point \(1,2,3\)/);
   part.visible = false;
   assert.equal(record(s.viewer, s.feed, s.presenter)?.unsupported, 3);
@@ -1764,7 +1766,7 @@ test('record groups faces and references by colour; references carry model-space
     },
   ].map((options) => ({ options: { ...options, group: options.colour } }));
   const value = record(s.viewer, s.feed, s.presenter, ARTIFACT_LIMITS);
-  assert.equal(value?.format, 4);
+  assert.equal(value?.format, 5);
   assert.deepEqual(
     value?.groups.map((group: any) => group.colour),
     ['orange', 'blue'],
@@ -1776,6 +1778,227 @@ test('record groups faces and references by colour; references carry model-space
     snap: 'edge',
   });
   assert.deepEqual(value?.groups[1].references[0].origin, [0, 0, 12]);
+});
+
+test('sections alone report user first, including off, and only presenter-owned current planes', async () => {
+  const { viewer } = boxViewer();
+  const presenter = createPresenter(viewer, { model: async () => assert.fail('unexpected load') });
+  try {
+    viewer.addSection({ name: 'page', plane: [0, 0, 1, 0] });
+    const model = await viewer.show(golf.Part.cuboid(10, 10, 10), 'plate');
+    const rendered = applyRender(viewer, model, { section: [[0, 1, 0, 0]] });
+    const user = viewer.addSection({ name: 'user', plane: [0, 0, 1, 2] });
+    await presenter.present({ sections: [{ name: 'cut', plane: [1, 0, 0, 3] }] }, null);
+    presenter.sections[0].set({ plane: [0, 1, 0, 4] });
+    user.remove();
+    const value = record(viewer, { host: 'artifact', state: { generation: 'g7' } }, presenter);
+    assert.ok(value);
+    assert.deepEqual(value.groups, []);
+    assert.deepEqual(value.sections, [
+      { name: 'user', plane: [0, 0, 1, 2], by: 'user', on: false },
+      { name: 'cut', plane: [0, 1, 0, 4], by: 'agent', on: true },
+    ]);
+    assert.equal(readSelection(value), value);
+    assert.match(copyLine(value), /Section "user" \(user, off\): \[0,0,1,2\]/);
+    const attachment = selectionAttachment(value, 'sections');
+    assert.ok(attachment);
+    assert.match(attachment.selection, /Section "cut" \(agent, on\): \[0,1,0,4\]/);
+    rendered.clear();
+  } finally {
+    presenter.dispose();
+    viewer.dispose();
+  }
+});
+
+test('section names, ownership, exact fields and serialized unit normals are checked', () => {
+  const s = setup();
+  const section = { name: 'user', plane: [0, 0, 1, 2], by: 'user', on: false };
+  (s.viewer as any).userSectionState = { plane: section.plane, on: false };
+  const value = record(s.viewer, s.feed, s.presenter);
+  assert.ok(value);
+  for (const entry of [
+    { ...section, extra: true },
+    { ...section, name: '' },
+    { ...section, name: '__reserved' },
+    { ...section, name: 'é'.repeat(33) },
+    { ...section, by: 'agent' },
+    { ...section, name: 'cut', by: 'agent' },
+    { ...section, on: 0 },
+    { ...section, plane: [0, 0, 2, 0] },
+    { ...section, plane: [0, 0, 1, Infinity] },
+    { ...section, plane: [0, 0, Math.sqrt(1 + 2e-12), 0] },
+  ])
+    assert.throws(
+      () => readSelection({ ...value, sections: [entry] }),
+      /selection requires a valid format 5 record or null/,
+    );
+  for (const patch of [
+    { extra: true },
+    { generation: '' },
+    { version: -1 },
+    { groups: [{ colour: 'orange', faces: {}, references: [] }] },
+  ])
+    assert.throws(
+      () => readSelection({ ...value, ...patch }),
+      /selection requires a valid format 5 record or null/,
+    );
+  for (const sections of [undefined, [section, section], Array(9).fill(section)])
+    assert.throws(
+      () => readSelection({ ...value, sections }),
+      /selection requires a valid format 5 record or null/,
+    );
+  assert.equal(
+    readSelection({ ...value, sections: [{ ...section, plane: [0, 0, Math.sqrt(1 + 5e-13), 0] }] })
+      .format,
+    5,
+  );
+  (s.presenter as any).sections = [
+    { name: 'é'.repeat(32), plane: [1, 0, 0, 1] },
+    { name: 'é'.repeat(33), plane: [1, 0, 0, 1] },
+    { name: 'é'.repeat(32), plane: [1, 0, 0, 2] },
+    { name: 'user', plane: [1, 0, 0, 1] },
+    { name: '__internal', plane: [1, 0, 0, 1] },
+  ];
+  assert.equal(record(s.viewer, s.feed, s.presenter)?.sections.length, 2);
+  assert.equal(record(s.viewer, s.feed, s.presenter)?.unsupported, 4);
+});
+
+test('sections reserve byte and entry space before faces, references, tree and revisions', () => {
+  const s = setup();
+  (s.viewer as any).userSectionState = { plane: [0, 0, 1, 2], on: false };
+  (s.presenter as any).sections = Array.from({ length: 9 }, (_, i) => ({
+    name: `cut-${i}`,
+    plane: [1, 0, 0, i],
+  }));
+  s.viewer.select({
+    instance: s.instance('plate'),
+    ids: Array.from({ length: 4096 }, (_, i) => `Face(${i}v1)`),
+  });
+  s.viewer.references = [
+    { options: { kind: 'point', name: 'point', group: 'orange', at: [0, 0, 0] } },
+  ];
+  (s.viewer as any).tree = {
+    state: { selected: { model: 'version-7' }, hidden: [{ model: 'version-7' }] },
+  };
+  (s.presenter as any).identifyTree = () => ({ artifact: 'plate', fingerprint: 'sha' });
+  (s.presenter as any).currentTree = () => true;
+  (s.presenter as any).revisions = { report: 'history', from: 'a', to: 'a', fraction: 0 };
+  for (const limits of [ARTIFACT_LIMITS, OPEN_LIMITS, { entries: 8, bytes: 3072 }]) {
+    const value = record(s.viewer, s.feed, s.presenter, limits);
+    assert.ok(value);
+    assert.equal(value.sections.length, 8);
+    assert.equal(value.sections[0].name, 'user');
+    assert.ok(new TextEncoder().encode(JSON.stringify(value)).length <= limits.bytes);
+    const count =
+      value.sections.length +
+      Number(value.tree.selected !== null) +
+      value.tree.hidden.length +
+      Number(value.revisions !== null) +
+      value.groups.reduce(
+        (n: number, g: any) =>
+          n + g.references.length + g.faces.reduce((m: number, f: any) => m + f.ids.length, 0),
+        0,
+      );
+    assert.ok(count <= limits.entries);
+    assert.equal(value.omitted, 4110 - count);
+    assert.equal(readSelection(value), value);
+  }
+  assert.equal(record(s.viewer, s.feed, s.presenter, { entries: 0, bytes: 3072 }), null);
+  assert.equal(record(s.viewer, s.feed, s.presenter, { entries: 8, bytes: 200 }), null);
+});
+
+test('section sharing publishes final changes only, copies off state and clears', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 1000 });
+  const flush = async () => {
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+  };
+  const requests: any[] = [];
+  t.mock.method(globalThis, 'fetch', async (_url: any, init: any) => {
+    requests.push(JSON.parse(init.body));
+    return { ok: true };
+  });
+  await scope(async (s) => {
+    (s.feed as any).host = 'local';
+    (s.feed as any).url = () => 'http://localhost/section-final-event';
+    const storage = artifact(true, 'available');
+    const ui = shareSelection(s);
+    await flush();
+    (s.viewer as any).userSectionState = { plane: [0, 0, 1, 2], on: true };
+    s.viewer.emit('sectionchange', { final: false });
+    t.mock.timers.tick(1000);
+    await flush();
+    assert.equal(requests.length, 0);
+    s.viewer.emit('sectionchange', { final: true });
+    await flush();
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].value.sections[0].on, true);
+    (s.viewer as any).userSectionState.on = false;
+    s.viewer.emit('sectionchange', { final: true });
+    await flush();
+    t.mock.timers.tick(250);
+    await flush();
+    assert.equal(requests.length, 2);
+    assert.equal(requests[1].value.sections[0].on, false);
+    assert.equal(s.viewer.dispatchCopy({ key: 'c', ctrlKey: true }), true);
+    await flush();
+    assert.match(storage.sends.at(-1).selection, /Section "user" \(user, off\)/);
+    ui.clear();
+    t.mock.timers.tick(250);
+    await flush();
+    assert.equal(requests.at(-1).value, null);
+    assert.equal(storage.presence.at(-1).golf_selection, null);
+    ui.dispose();
+    s.viewer.emit('sectionchange', { final: true });
+    await flush();
+    assert.equal(requests.at(-1).value, null);
+  });
+});
+
+test('sharing observes presenter ownership after add and the moved agent plane before removal', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 1000 });
+  const flush = async () => {
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+  };
+  const { viewer } = boxViewer();
+  const presenter = createPresenter(viewer, { model: async () => assert.fail('unexpected load') });
+  try {
+    await scope(async (s) => {
+      const storage = artifact();
+      const ui = shareSelection({ feed: s.feed, viewer, presenter });
+      await flush();
+      viewer.addSection({ name: 'page', plane: [0, 0, 1, 0] });
+      await flush();
+      assert.equal(storage.presence.at(-1).golf_selection, null);
+      await presenter.present({ sections: [{ name: 'cut', plane: [1, 0, 0, 3] }] }, null);
+      await flush();
+      assert.deepEqual(storage.presence.at(-1).golf_selection.sections, [
+        { name: 'cut', plane: [1, 0, 0, 3], by: 'agent', on: true },
+      ]);
+      presenter.sections[0].set({ plane: [0, 1, 0, 4] });
+      await flush();
+      assert.deepEqual(storage.presence.at(-1).golf_selection.sections[0].plane, [0, 1, 0, 4]);
+      await presenter.present({}, null);
+      await flush();
+      assert.equal(storage.presence.at(-1).golf_selection, null);
+      ui.dispose();
+    });
+  } finally {
+    presenter.dispose();
+    viewer.dispose();
+  }
+});
+
+test('an existing remembered user section is shared when the component starts', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 1000 });
+  await scope(async (s) => {
+    const storage = artifact();
+    (s.viewer as any).userSectionState = { plane: [0, 0, 1, 2], on: false };
+    const ui = shareSelection(s);
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+    assert.equal(storage.presence.at(-1).golf_selection.sections[0].on, false);
+    assert.equal(storage.writes.at(-1)[1].golf_selection.sections[0].on, false);
+    ui.dispose();
+  });
 });
 
 test('tree-only target and explicit hide share without face picks or inherited hides', () => {
@@ -2088,15 +2311,15 @@ test('a 64-character fingerprint is stored once and 134 faces fit in an artifact
 });
 
 test('older formats are refused; copyLine writes a line per group', () => {
-  for (const format of [1, 2, 3, 5])
-    assert.throws(() => readSelection({ format }), /requires format 4; reload the page/);
+  for (const format of [1, 2, 3, 4, 6])
+    assert.throws(() => readSelection({ format }), /requires format 5; reload the page/);
   for (const value of [
-    { format: 4 },
-    { format: 4, groups: {}, tree: {} },
-    { format: 4, groups: [], tree: [] },
-    { format: 4, groups: [], tree: null },
+    { format: 5 },
+    { format: 5, groups: {}, tree: {} },
+    { format: 5, groups: [], tree: [] },
+    { format: 5, groups: [], tree: null },
   ])
-    assert.throws(() => readSelection(value), /requires format 4; reload the page/);
+    assert.throws(() => readSelection(value), /selection requires a valid format 5 record or null/);
   const s = setup();
   s.viewer.selectionGroups = [
     { colour: 'orange', selection: [{ instance: s.instance('plate'), ids: ['Face(1v1)'] }] },
@@ -2607,7 +2830,7 @@ test('entity ids, definition names, groups, models, occurrences and unsupported 
     );
     await wait();
     const record = presence.at(-1).golf_selection;
-    assert.equal(record.format, 4);
+    assert.equal(record.format, 5);
     assert.equal(record.generation, 'g7');
     assert.equal(record.version, 7);
     assert.equal(typeof record.at, 'number');
@@ -2757,26 +2980,26 @@ test('no send button beside a chat; failed presence reports not shared', async (
     ui.dispose();
   }));
 
-test('unsupported edges, vertices, nodes and models make a nonempty format 4 record', () => {
+test('unsupported edges, vertices, nodes and models make a nonempty format 5 record', () => {
   const s = setup();
   const part = s.instance('plate');
   s.viewer.select({ instance: part, ids: ['Edge(1v1)', 'Vertex(2v1)'] }, part, s.model);
   const value = record(s.viewer, s.feed, s.presenter);
-  assert.equal(value?.format, 4);
+  assert.equal(value?.format, 5);
   assert.deepEqual(value?.groups, []);
   assert.equal(value?.unsupported, 4);
   s.viewer.select();
   assert.equal(record(s.viewer, s.feed, s.presenter), null);
 });
 
-test('unsupported-only picks produce a format 4 record; failed loads clear the saved selection', async () =>
+test('unsupported-only picks produce a format 5 record; failed loads clear the saved selection', async () =>
   scope(async (s) => {
     const { presence, writes } = artifact();
     const ui = shareSelection(s);
     await wait();
     s.viewer.select(s.instance('simulation', 'simulation', { name: 'playback' } as any));
     const unsupported = record(s.viewer, s.feed, s.presenter);
-    assert.equal(unsupported?.format, 4);
+    assert.equal(unsupported?.format, 5);
     assert.deepEqual(unsupported?.groups, []);
     assert.equal(unsupported?.unsupported, 1);
     await wait();
@@ -3094,7 +3317,8 @@ test('off-artifact copies readable lines and the full record, never posts to a s
 
 test('chat attachments omit oversized records and fall back to clipboard for oversized summaries', () => {
   const base = {
-    format: 4,
+    format: 5,
+    sections: [],
     generation: 'g7',
     version: 7,
     at: 1,
@@ -3108,7 +3332,15 @@ test('chat attachments omit oversized records and fall back to clipboard for ove
     groups: [
       {
         colour: 'orange',
-        faces: [{ part: 'plate', fingerprint: 'x'.repeat(4100), ids: [{ id: 'Face(1v1)' }] }],
+        faces: [
+          {
+            part: 'plate',
+            artifact: 'plate',
+            occurrence: '/plate',
+            fingerprint: 'x'.repeat(4100),
+            ids: [{ id: 'Face(1v1)' }],
+          },
+        ],
         references: [],
       },
     ],

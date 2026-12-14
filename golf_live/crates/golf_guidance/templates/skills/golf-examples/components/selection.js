@@ -6,10 +6,88 @@ const PATH = 'golf_context/selection';
 export const ARTIFACT_LIMITS = { entries: 256, bytes: 3072 };
 export const OPEN_LIMITS = { entries: 4096, bytes: 1048576 };
 
+function validSection(section) {
+  if (!section || Object.keys(section).sort().join(',') !== 'by,name,on,plane' ||
+      typeof section.name !== 'string' || !section.name || section.name.startsWith('__') ||
+      new TextEncoder().encode(section.name).length > 64 || typeof section.on !== 'boolean' ||
+      (section.name === 'user' ? section.by !== 'user' : section.by !== 'agent' || !section.on) ||
+      !Array.isArray(section.plane) || section.plane.length !== 4 ||
+      !section.plane.every((n) => typeof n === 'number' && Number.isFinite(n))) return false;
+  const [x, y, z] = section.plane;
+  return Math.abs(x * x + y * y + z * z - 1) <= 1e-12;
+}
+
+const object = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+const text = (value) => typeof value === 'string' && value.length > 0;
+const uint = (value) => Number.isSafeInteger(value) && value >= 0;
+function validTarget(value) {
+  if (!object(value) || Object.keys(value).some((key) =>
+    !['artifact', 'report', 'overlay', 'fingerprint', 'model', 'occurrence', 'part', 'instance'].includes(key))) return false;
+  const artifact = text(value.artifact);
+  const overlay = text(value.report) && text(value.overlay);
+  return text(value.fingerprint) && text(value.model) && artifact !== overlay &&
+    (artifact ? !('report' in value) && !('overlay' in value) : !('artifact' in value)) &&
+    ['occurrence', 'part', 'instance'].every((key) => !(key in value) || text(value[key]));
+}
+function validReference(value) {
+  if (!object(value) || !text(value.name) || ('on' in value && (!object(value.on) ||
+      !['part', 'id', 'instance'].every((key) => text(value.on[key]))))) return false;
+  const vector = (key) => Array.isArray(value[key]) && value[key].length === 3 &&
+    value[key].every((n) => typeof n === 'number' && Number.isFinite(n));
+  switch (value.kind) {
+    case 'point': return vector('at');
+    case 'line': return text(value.from) && text(value.to);
+    case 'axis': return vector('anchor') && vector('direction');
+    case 'plane': return vector('origin') && vector('normal');
+    default: return false;
+  }
+}
+function validRevision(value) {
+  return object(value) && Object.keys(value).every((key) =>
+    ['report', 'from', 'to', 'fraction', 'faceSharing'].includes(key)) &&
+    text(value.report) && text(value.from) && text(value.to) &&
+    Number.isFinite(value.fraction) && value.fraction >= 0 && value.fraction <= 1 &&
+    (value.from === value.to ? value.fraction === 0 : value.fraction > 0 && value.fraction < 1) &&
+    (!('faceSharing' in value) || value.faceSharing === 'unsupported');
+}
+function validRecord(value) {
+  if (!object(value) || Object.keys(value).sort().join(',') !==
+      'at,format,generation,groups,omitted,revisions,sections,tree,unsupported,version' ||
+      !text(value.generation) || !(value.version === null || uint(value.version)) ||
+      !uint(value.at) || !uint(value.omitted) || !uint(value.unsupported) ||
+      !Array.isArray(value.groups) || value.groups.length > 3 || !object(value.tree) ||
+      Object.keys(value.tree).sort().join(',') !== 'hidden,selected' ||
+      !(value.tree.selected === null || validTarget(value.tree.selected)) ||
+      !Array.isArray(value.tree.hidden) || !value.tree.hidden.every(validTarget) ||
+      !(value.revisions === null || validRevision(value.revisions)) ||
+      !Array.isArray(value.sections) || value.sections.length > 8 || !value.sections.every(validSection) ||
+      new Set(value.sections.map((s) => s.name)).size !== value.sections.length) return false;
+  const colours = new Set();
+  let count = value.sections.length + Number(value.tree.selected !== null) +
+    value.tree.hidden.length + Number(value.revisions !== null);
+  for (const group of value.groups) {
+    if (!object(group) || !['orange', 'green', 'blue'].includes(group.colour) || colours.has(group.colour) ||
+        !Array.isArray(group.faces) || !Array.isArray(group.references) || !group.references.every(validReference)) return false;
+    colours.add(group.colour);
+    count += group.references.length;
+    for (const face of group.faces) {
+      if (!object(face) || Object.keys(face).some((key) =>
+          !['artifact', 'fingerprint', 'occurrence', 'part', 'ids'].includes(key)) || !text(face.part) ||
+          ['fingerprint', 'occurrence'].some((key) => (key in face) !== ('artifact' in face)) ||
+          ('artifact' in face && !['artifact', 'fingerprint', 'occurrence'].every((key) => text(face[key]))) ||
+          !Array.isArray(face.ids) || !face.ids.length || !face.ids.every((pick) => object(pick) &&
+            Object.keys(pick).every((key) => ['id', 'instance'].includes(key)) && text(pick.id) &&
+            (!('instance' in pick) || text(pick.instance)))) return false;
+      count += face.ids.length;
+    }
+  }
+  return count <= OPEN_LIMITS.entries && bytes(value) <= OPEN_LIMITS.bytes;
+}
+
 export function readSelection(value) {
-  if (value?.format !== 4 || !Array.isArray(value.groups) || !value.tree ||
-      typeof value.tree !== 'object' || Array.isArray(value.tree))
-    throw new Error('golf selection requires format 4; reload the page to replace an older selection');
+  if (value?.format !== 5)
+    throw new Error('golf selection requires format 5; reload the page to replace an older selection');
+  if (!validRecord(value)) throw new Error('selection requires a valid format 5 record or null');
   return value;
 }
 
@@ -106,14 +184,13 @@ export function record(viewer, feed, presenter, limits = feed.host === 'artifact
   let unsupported = 0;
   let omitted = 0;
   const tree = { selected: null, hidden: [] };
-  const base = { format: 4, generation: feed.state.generation ?? null, version: presenter.version ?? null,
+  const sections = [];
+  const base = { format: 5, generation: feed.state.generation ?? null, version: presenter.version ?? null,
     at: Date.now(), groups: output, tree,
     revisions: /** @type {{ report: string, from: string, to: string, fraction: number } | null} */ (null),
-    omitted: 0, unsupported: 0 };
-  if (base.generation != null && bytes(base.generation) > 1023) return null;
-  if (['local', 'site'].includes(feed.host) && typeof base.generation !== 'string') return null;
-  if (!presenter.identify && (typeof base.generation !== 'string' ||
-      !Number.isSafeInteger(base.version))) return null;
+    sections, omitted: 0, unsupported: 0 };
+  if (!text(base.generation) || bytes(base.generation) > 1023 ||
+      !(base.version === null || uint(base.version))) return null;
   const colours = ['orange', 'green', 'blue'];
   const candidates = [];
   const treeState = viewer.tree?.state;
@@ -149,10 +226,32 @@ export function record(viewer, feed, presenter, limits = feed.host === 'artifact
   const resolvedTree = treeCandidates.map((candidate) =>
     candidate.kind === 'revisions' ? candidate : { ...candidate, entry: treeTarget(candidate.target, presenter) });
   unsupported += resolvedTree.filter(({ kind, entry }) => kind !== 'revisions' && !entry).length;
-  if (!candidates.length && !resolvedTree.length && !unsupported) return null;
+  const sectionCandidates = [];
+  const names = new Set();
+  const user = viewer.userSectionState;
+  const addSection = (entry) => {
+    if (!validSection(entry) || names.has(entry.name)) { unsupported++; return; }
+    names.add(entry.name);
+    sectionCandidates.push(entry);
+  };
+  if (user) addSection({ name: 'user', plane: Array.from(user.plane), by: 'user', on: user.on });
+  for (const section of presenter.sections ?? [])
+    addSection({ name: section.name, plane: Array.from(section.plane), by: 'agent', on: true });
+  if (!candidates.length && !resolvedTree.length && !sectionCandidates.length && !unsupported) return null;
   let accepted = 0;
-  const fits = (next, nextUnsupported = unsupported) => accepted < limits.entries && bytes({ ...base, ...next,
-    omitted: candidates.length + treeCandidates.length, unsupported: nextUnsupported }) <= limits.bytes;
+  const reservedOmitted = candidates.length + treeCandidates.length + sectionCandidates.length;
+  const fitsBytes = (next, nextUnsupported = unsupported) => bytes({ ...base, ...next,
+    omitted: reservedOmitted, unsupported: nextUnsupported }) <= limits.bytes;
+  const fits = (next, nextUnsupported = unsupported) => accepted < limits.entries && fitsBytes(next, nextUnsupported);
+  if (!fitsBytes({})) return null;
+  // Sections have first claim on both limits; never publish a partial remembered user plane.
+  for (const entry of sectionCandidates) {
+    if (sections.length < 8 && fits({ sections: [...sections, entry] })) {
+      sections.push(entry);
+      accepted++;
+    } else if (entry.name === 'user') return null;
+    else omitted++;
+  }
   for (const { kind, entry, entry: revisionEntry } of resolvedTree) {
     if (kind === 'revisions') {
       const extra = revisionEntry.faceSharing === 'unsupported' ? 1 : 0;
@@ -191,7 +290,7 @@ export function record(viewer, feed, presenter, limits = feed.host === 'artifact
       else { if (newGroup) output.push(group); group.references.push(entry); accepted++; }
     }
   }
-  return output.length || tree.selected || tree.hidden.length || base.revisions || unsupported || omitted
+  return sections.length || output.length || tree.selected || tree.hidden.length || base.revisions || unsupported || omitted
     ? { ...base, omitted, unsupported } : null;
 }
 
@@ -219,6 +318,8 @@ export function copyLine(value) {
       `Revision: ${report} / ${from} → ${to} · ${Math.round(fraction * 100)}%`);
     if (faceSharing === 'unsupported') lines.push('Revision stop face sharing unsupported (source absent from catalog)');
   }
+  for (const section of value.sections)
+    lines.push(`Section ${JSON.stringify(section.name)} (${section.by}, ${section.on ? 'on' : 'off'}): [${section.plane.join(',')}]`);
   const summary = `${lines.join('\n')}${value.omitted ? `; ${value.omitted} omitted` : ''}${
     value.unsupported ? `; ${value.unsupported} unsupported` : ''}`;
   return `${summary}\n${JSON.stringify({ golf_selection: value })}`;
@@ -385,6 +486,7 @@ export function shareSelection({ feed, viewer, presenter, status }) {
       if (!count && value?.tree?.selected) return 'Tree selection';
       if (!count && value?.tree?.hidden?.length) return `${value.tree.hidden.length} hidden in the tree`;
       if (!count && value?.revisions) return 'Revision position';
+      if (!count && value?.sections.length) return `${value.sections.length} ${value.sections.length === 1 ? 'section' : 'sections'}`;
       return `${count} ${count === 1 ? 'reference' : 'references'} on the model`;
     }
     return faces && faces === list.length && list.every((item) => item.part === list[0].part)
@@ -532,6 +634,16 @@ export function shareSelection({ feed, viewer, presenter, status }) {
   });
   const stopSelection = viewer.on('selectionchange', () => { check(); refresh(); });
   const stopTree = viewer.on('treechange', () => { check(); refresh(); });
+  let sectionQueued = false;
+  const stopSections = viewer.on('sectionchange', ({ final }) => {
+    if (final !== true || sectionQueued) return;
+    sectionQueued = true;
+    // An add event precedes the presenter's ownership registration. Read after it completes.
+    queueMicrotask(() => {
+      sectionQueued = false;
+      if (!disposed) { check(); refresh(); }
+    });
+  });
   const stopPick = viewer.on('pick', ({ hits }) => {
     check();
     for (const hit of hits) {
@@ -631,7 +743,7 @@ export function shareSelection({ feed, viewer, presenter, status }) {
     dispose() {
       if (disposed) return;
       if (shares.get(viewer)?.handle === handle) shares.delete(viewer);
-      stop(); stopSelection(); stopTree(); stopPick(); stopReferences?.(); stopVisibility(); stopChange(); stopError();
+      stop(); stopSelection(); stopTree(); stopSections(); stopPick(); stopReferences?.(); stopVisibility(); stopChange(); stopError();
       clearInterval(watch);
       clearTimeout(postTimer);
       postPending = undefined;
@@ -653,6 +765,7 @@ export function shareSelection({ feed, viewer, presenter, status }) {
     },
   };
   shares.set(viewer, { handle, show: (elements) => { show(elements); shareOwner.status = elements.status ?? shareOwner.status; } });
+  if (viewer.userSectionState || presenter.sections?.length) refresh(true);
   return handle;
 }
 

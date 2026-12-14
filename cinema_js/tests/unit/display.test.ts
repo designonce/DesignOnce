@@ -3,6 +3,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { Scene, type WebGLRenderer } from 'three';
 import { FakeRenderer } from '../../src/api/fake-renderer.ts';
 import { type Instance, Model } from '../../src/api/model.ts';
 import type { SectionDraw } from '../../src/api/port.ts';
@@ -22,6 +23,8 @@ import { look } from '../../src/core/look.ts';
 import { directTransport } from '../../src/kernel/client.ts';
 import { createKernel } from '../../src/kernel/kernel.ts';
 import { dataModuleLoader } from '../../src/kernel/module-loader.ts';
+import { createPresenter } from '../../src/present/present.ts';
+import { Sections } from '../../src/render/sections.ts';
 import { golf } from './golf.ts';
 
 const make = () => {
@@ -254,6 +257,78 @@ test('applyDisplay draws every plane as one capped, outlined section view, with 
   );
   scene.clear();
   assert.deepEqual(sectionPlanes(renderer), []);
+});
+
+test('feature cuts last one presentation and leave user and page sections alone', async () => {
+  const { viewer, renderer } = make();
+  await viewer.show(golf.Part.cuboid(10, 10, 10), 'part');
+  const user = viewer.addSection({ name: 'user', plane: [0, 0, 1, 0] });
+  const page = viewer.addSection({ name: 'page', plane: [1, 0, 0, 0] });
+  const presenter = createPresenter(
+    viewer,
+    {
+      model: () => {
+        throw new Error('unexpected load');
+      },
+      hatchSections: true,
+    },
+    viewer.shown,
+  );
+  await presenter.present({ feature_section: { planes: [[0, 1, 0, 0]], ghost: true } }, null);
+  assert.deepEqual(presenter.sections, []);
+  const feature = viewer.sections[2];
+  assert.equal(feature.name, undefined);
+  assert.equal(feature.options.hatch, true);
+  assert.equal(feature.options.ghost, true);
+  assert.equal(feature.options.union, true);
+  assert.deepEqual(feature.options.models, [viewer.shown.name]);
+  assert.deepEqual(sectionPlanes(renderer), [user.plane, page.plane, feature.plane]);
+  await presenter.present({}, null);
+  assert.deepEqual(viewer.sections, [user, page]);
+  assert.deepEqual(sectionPlanes(renderer), [user.plane, page.plane]);
+  await presenter.present({ sections: [{ name: 'user', remove: true }] }, null);
+  assert.deepEqual(viewer.userSectionState, { plane: [0, 0, 1, 0], on: false });
+  presenter.dispose();
+});
+
+test('named presentation unions keep the ordinary user cut in drawing and picks', async () => {
+  const { viewer, renderer } = make();
+  await viewer.show(golf.Part.cuboid(10, 10, 10), 'part');
+  viewer.addSection({ name: 'user', plane: [0, 0, 1, 0] });
+  const presenter = createPresenter(
+    viewer,
+    {
+      model: () => {
+        throw new Error('unexpected load');
+      },
+    },
+    viewer.shown,
+  );
+  await presenter.present(
+    {
+      sections: [
+        { name: 'render-1', plane: [1, 0, 0, 0], union: true, ghost: true },
+        { name: 'render-2', plane: [0, 1, 0, 0], union: true, ghost: true },
+      ],
+    },
+    null,
+  );
+  assert.deepEqual(
+    presenter.sections.map((s) => s.name),
+    ['render-1', 'render-2'],
+  );
+  const draws = renderer.of('setSections').at(-1)?.[0] as SectionDraw[];
+  assert.deepEqual(
+    draws.map((d) => d.union),
+    [false, true, true],
+  );
+  const sections = new Sections(new Scene(), {} as WebGLRenderer, () => '#fff');
+  sections.set(draws);
+  assert.equal(sections.keeps(viewer.shown.name, [1, -1, 1]), true);
+  assert.equal(sections.keeps(viewer.shown.name, [-1, 1, 1]), true);
+  assert.equal(sections.keeps(viewer.shown.name, [-1, -1, 1]), false);
+  assert.equal(sections.keeps(viewer.shown.name, [1, 1, -1]), false);
+  presenter.dispose();
 });
 
 const OUTLINE = { color: look.sectionEdge, width: look.sectionEdgeWidth };

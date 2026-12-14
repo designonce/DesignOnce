@@ -12,7 +12,7 @@ import type { Shape } from '../core/shapes.ts';
 import type { Vec3 } from '../core/vec3.ts';
 import type { BodyChanges } from '../kernel/mesh.ts';
 import type { BoxFace, Hit, PickInstance, ScreenBox } from '../render/pick.ts';
-import type { SectionDraw } from '../render/sections.ts';
+import type { SectionDraw, SectionUpdate } from '../render/sections.ts';
 import type { FaceStyle } from '../render/style-texture.ts';
 import type { HandleClaim } from '../render/transform-input.ts';
 import type { RenderStyle } from '../render/variants.ts';
@@ -21,6 +21,7 @@ import type { DisplayRow } from './display-layer.ts';
 import type { GroupColour } from './groups.ts';
 import type { ReferenceStore } from './reference-store.ts';
 import type { ReferenceTool } from './reference-tool.ts';
+import type { SectionUi } from './section-ui.ts';
 
 export type { Hit } from '../render/pick.ts';
 export type { SectionDraw } from '../render/sections.ts';
@@ -150,6 +151,9 @@ export interface RenderPort {
     hasSelection(): boolean;
   }): void;
   refreshReferenceUi?(): void;
+  setSectionUi?(host: SectionUi): void;
+  refreshSectionUi?(open?: boolean): void;
+  cancelSection?(): boolean;
   addHint?(options: HintOptions): Hint;
   /** Shows or hides the view cube, which turns `camera` through `actions`. */
   setViewCube(on: boolean, camera: Camera, actions: CubeActions): void;
@@ -176,9 +180,19 @@ export interface RenderPort {
    * Cuts the models at these sections, each with its own plane, models, cap and drawn plane,
    * replacing those set before. A drawing layer without it takes `setSection` alone.
    */
-  setSections?(sections: readonly SectionDraw[]): void;
+  setSections?(sections: readonly SectionDraw[], update?: SectionUpdate): void;
+  sectionPivot?(index: number): number[] | undefined;
+  onSectionPress?(handler: (index: number) => void): void;
   /** Receives the moves of section drag handles: the section's index in `setSections`, its plane. */
-  onSectionMove?(handler: (index: number, plane: number[]) => void): void;
+  onSectionMove?(
+    handler: (
+      index: number,
+      plane: number[],
+      final?: boolean,
+      pivot?: readonly number[],
+      key?: object,
+    ) => void,
+  ): void;
   /** Whether a reference handle is hovered or being dragged. */
   referenceGizmoBusy?(): boolean;
   /** Called when a reference handle's hover or drag state changes. */

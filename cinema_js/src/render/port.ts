@@ -137,6 +137,10 @@ export function createRenderPort(element: HTMLElement): RenderPort {
     toolRequest('reference', !(tool?.on ?? false)),
   );
   controls.onMeasureRequest = (on) => toolRequest('measure', on);
+  controls.onReferenceChoice = (kind) => {
+    if (tool) tool.kind = kind;
+  };
+  scene.beforeDraw.push(() => controls.layoutReferenceRing());
   let selectOnClick = true;
   let measureActiveHandler: (on: boolean) => void = () => {};
   controls.onActiveChange = (on) => {
@@ -345,6 +349,7 @@ export function createRenderPort(element: HTMLElement): RenderPort {
       dots?.update();
       updateTouchAction();
       controls.reference.setAttribute('aria-pressed', String(tool?.on ?? false));
+      controls.setReferenceChoices(tool?.on ?? false, tool?.kind ?? 'point');
       hint.update(
         tool?.on ?? false,
         selectOnClick,
@@ -433,11 +438,11 @@ export function createRenderPort(element: HTMLElement): RenderPort {
           : [],
       );
     },
-    setSections(list) {
+    setSections(list, update) {
       faceIds.invalidate();
       sectionHandle = list.some((section) => section.handle);
       updateTouchAction();
-      scene.setSections(list);
+      scene.setSections(list, update);
     },
     onContext(handler) {
       scene.onContext = (lost) => {
@@ -448,11 +453,28 @@ export function createRenderPort(element: HTMLElement): RenderPort {
     onDraw(handler) {
       scene.onDraw = handler;
     },
+    setSectionUi(host) {
+      controls.setSectionUi(host);
+    },
+    refreshSectionUi(open) {
+      controls.refreshSectionUi(open);
+      scene.redraw();
+    },
+    cancelSection() {
+      return controls.sectionPanel.close();
+    },
+    sectionPivot(index) {
+      scene.prepareSections();
+      return scene.sections.pivot(index);
+    },
+    onSectionPress(handler) {
+      if (scene.sections.handles) scene.sections.handles.onPress = handler;
+    },
     onSectionMove(move) {
       if (scene.sections.handles)
-        scene.sections.handles.onMove = (index, plane) => {
+        scene.sections.handles.onMove = (index, plane, final, pivot, key) => {
           faceIds.invalidate();
-          move(index, plane);
+          move(index, plane, final, pivot, key);
         };
     },
     referenceGizmoBusy: () => references.busy(),
@@ -532,13 +554,14 @@ export function createRenderPort(element: HTMLElement): RenderPort {
         cube = new ViewCube(host);
         cube.mountMeasurement(controls.measure);
         cube.mountReferences(controls.reference);
+        cube.mountSection(controls.section);
         controls.show(true, camera, actions);
         controls.element.style.display = 'none';
         controls.setMeasure(measuring);
       } else if (!on && cube) {
         controls.show(false);
         cube.dispose();
-        controls.element.append(controls.measure, controls.reference);
+        controls.element.append(controls.measure, controls.reference, controls.section);
         controls.element.style.display = '';
         cube = undefined;
       }

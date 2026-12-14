@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Admix Pty. Ltd.
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+import { copySectionClip } from './section-clip.ts';
 // Outlines round instances (the `outline` style, Cinema's `outline`). The scene is drawn as usual;
 // then a mask of it is drawn into a target of its own, the same size: each body's surface in the
 // colour of its outline, or in no colour when it has none, with the same section planes, sides,
@@ -155,8 +156,7 @@ function facesOf(material: Material): StyleFaces | undefined {
 function standIn(m: ShaderMaterial, like: Material, color: Vector4): void {
   m.uniforms.maskColor.value.copy(color);
   m.visible = like.visible;
-  m.clippingPlanes = like.clippingPlanes;
-  m.clipIntersection = like.clipIntersection;
+  copySectionClip(m, like);
   m.side = like.side;
   m.depthTest = like.depthTest;
   m.depthWrite = like.depthWrite;

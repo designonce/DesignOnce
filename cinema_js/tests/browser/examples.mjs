@@ -1236,7 +1236,7 @@ try {
   example.viewer.tree.select(null);
   // The ruler's window opens just below the view cube, and its header drags it.
   spinStage().querySelector('[aria-label="Measure surfaces"]').click();
-  const ruler = spinStage().querySelector('.golf-inspection');
+  const ruler = spinStage().querySelector('[aria-label="Surface inspection"]');
   const cube = spinStage()
     .querySelector('[aria-label="Measure surfaces"]')
     .closest('.golf-view-cube')
@@ -2258,6 +2258,30 @@ try {
   const sheet = frame.contentDocument;
   check(!sheet.querySelector('#modes'), 'the offline example has no legacy mode buttons');
   check(page.viewer && page.model, 'the offline example loads its packed model');
+  const sectionButton = sheet.querySelector('button[aria-label="Section"]');
+  sectionButton.click();
+  const user = page.viewer.sections.find((s) => s.name === 'user');
+  check(
+    user && user.options.handle === 'both' && page.viewer.userSectionState.on,
+    'offline bundle toolbar enables user with both handles',
+  );
+  const sectionPanel = sheet.querySelector('.golf-section-panel');
+  check(sectionPanel.style.display !== 'none', 'offline section dialog opens without a feed');
+  const sectionOffset = sectionPanel.querySelector('[aria-label="Section offset"]');
+  sectionOffset.value = String((Number(sectionOffset.min) + Number(sectionOffset.max)) / 4);
+  sectionOffset.dispatchEvent(new frame.contentWindow.Event('input', { bubbles: true }));
+  sectionOffset.dispatchEvent(new frame.contentWindow.Event('change', { bubbles: true }));
+  const savedPlane = JSON.stringify(user.plane);
+  sectionButton.click();
+  check(
+    !page.viewer.userSectionState.on &&
+      JSON.stringify(page.viewer.userSectionState.plane) === savedPlane,
+    'offline off state remembers the edited plane',
+  );
+  check(
+    !sheet.querySelector('.golf-controls-hint').textContent.includes('Copy selection'),
+    'offline section does not offer feed selection copying',
+  );
   if (page.bundle?.revisions) {
     check(page.slider, 'explicit packed objects and measured pair totals enable the slider');
     page.slider.setPosition(0, { commit: true });
@@ -2353,12 +2377,16 @@ try {
   posts.set('review.questions', { value: ['Should this face move?'] });
   for (const listener of listeners) listener(fakeFeed, { type: 'content_posted' });
   check(
+    postedRoot.querySelector('.stage .golf-section-panel').getClientRects().length === 0,
+    'the Section dialog stays closed while hosted findings appear',
+  );
+  check(
     postedRoot.textContent.includes('<img src=x onerror=alert(1)>') &&
       !postedRoot.querySelector('img') &&
       postedRoot.textContent.includes('Check the edge.') &&
       postedRoot.textContent.includes('New findings appear here') &&
       !postedRoot.textContent.includes('Should this face move?') &&
-      !postedRoot.querySelector('textarea, section input, #send-again'),
+      !postedRoot.querySelector(':scope > section :is(textarea, input), #send-again'),
     'a hosted review shows findings as text without questions or answer inputs',
   );
   posts.set('review.findings', { value: ['New finding'] });
@@ -2379,19 +2407,46 @@ try {
     () => review.viewer?.models.length && review.selection,
     'the posted review selection component',
   );
+  const reviewSection = postedRoot.querySelector('button[aria-label="Section"]');
+  reviewSection.click();
+  await until(
+    () => savedSelection.get('golf_context/selection')?.golf_selection?.sections[0]?.on === true,
+    'posted review shares a section without face picks',
+  );
+  check(
+    savedSelection.get('golf_context/selection').golf_selection.groups.length === 0,
+    'section-only artifact record has no face groups',
+  );
+  const reviewOffset = postedRoot.querySelector('[aria-label="Section offset"]');
+  reviewOffset.value = String((Number(reviewOffset.min) + Number(reviewOffset.max)) / 3);
+  reviewOffset.dispatchEvent(new Event('input', { bubbles: true }));
+  reviewOffset.dispatchEvent(new Event('change', { bubbles: true }));
+  const reviewPlane = review.viewer.userSectionState.plane;
+  reviewSection.click();
+  await until(
+    () => savedSelection.get('golf_context/selection')?.golf_selection?.sections[0]?.on === false,
+    'posted review shares the remembered off section',
+  );
+  check(
+    JSON.stringify(
+      savedSelection.get('golf_context/selection').golf_selection.sections[0].plane,
+    ) === JSON.stringify(reviewPlane),
+    'posted review retains the edited section plane',
+  );
   const reviewPin = review.viewer.models[0].find('pin');
   review.viewer.select(reviewPin.faces([reviewPin.faceIds[0]]));
   await until(
     () =>
       presence.some((item) => item.golf_selection?.groups.some((group) => group.faces.length)) &&
-      savedSelection.has('golf_context/selection'),
+      savedSelection.get('golf_context/selection')?.golf_selection?.groups[0]?.faces[0]
+        ?.fingerprint === 'pin-built',
     'the posted review selection',
   );
   check(
     postedRoot
       .querySelector('.selection-controls [role=status]')
       .textContent.includes('included with your next chat message') &&
-      savedSelection.get('golf_context/selection').golf_selection.format === 4 &&
+      savedSelection.get('golf_context/selection').golf_selection.format === 5 &&
       savedSelection.get('golf_context/selection').golf_selection.groups[0].faces[0].fingerprint ===
         'pin-built' &&
       savedSelection.get('golf_context/selection').golf_selection.groups[0].faces[0].ids[0].id ===
@@ -2427,7 +2482,7 @@ try {
   check(
     postedRoot.textContent.includes('Does the bracket fit?') &&
       postedRoot.querySelector('.golf-controls-hint')?.textContent.includes('Copy selection') &&
-      !postedRoot.querySelector('textarea, section input, #send-again') &&
+      !postedRoot.querySelector(':scope > section :is(textarea, input), #send-again') &&
       paths.every((path) => ['golf_context/selection', 'golf_context/runtime'].includes(path)),
     'the Site spin shows posted items and a copyable selection, without answer inputs or writes',
   );

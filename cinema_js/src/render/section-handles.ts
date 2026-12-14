@@ -1,16 +1,6 @@
 // Copyright (C) 2026 Admix Pty. Ltd.
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// Drag handles for sections (Cinema's `tool.section_move`), with Three.js's TransformControls: an
-// arrow along the section's normal, in the middle of what it cuts. Dragging it moves the plane; the
-// viewer hears of each move through `onMove`. While the pointer is on a handle, the page's
-// navigation does not get the press (render/port.ts asks `busy`).
-//
-// The handles are a scene of their own, drawn over the picture after it (`draw`) with no section
-// planes, so the arrow is whole on both sides of its plane. They see the view through a camera of
-// their own: orthographic controls move their camera behind the scene for picking. A perspective
-// camera already casts its rays from the eye, so it uses the exact scene projection and pose.
-
 import {
   Object3D,
   OrthographicCamera,
@@ -23,24 +13,28 @@ import {
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { type TransformInput, threeControl } from './transform-input.ts';
 
-type Handle = { index: number; proxy: Object3D; controls: TransformControls };
+type Mode = 'translate' | 'rotate' | 'both';
+type Handle = {
+  index: number;
+  mode: Mode;
+  key: object;
+  proxy: Object3D;
+  controls: TransformControls[];
+};
 
+/** Independent translation and rotation controls share a section's proxy and one pointer owner. */
 export class SectionHandles {
-  /** The handles and what they move: drawn by `draw`, after the picture. */
   private readonly layer = new Scene();
-  private readonly camera: () => OrthographicCamera | PerspectiveCamera;
-  /** The handles' camera: see the comment above. */
   private eye: OrthographicCamera | PerspectiveCamera = new OrthographicCamera();
-  private readonly element: HTMLElement;
-  private readonly redraw: () => void;
   private handles: Handle[] = [];
   private input: TransformInput | undefined;
+  onMove: (index: number, plane: number[], final: boolean, pivot: number[], key: object) => void =
+    () => {};
+  onPress: (index: number) => void = () => {};
 
-  setInput(input: TransformInput): void {
-    this.input = input;
-  }
-  /** Called as a handle moves its section: the section's index and its new plane. */
-  onMove: (index: number, plane: number[]) => void = () => {};
+  private readonly camera: () => OrthographicCamera | PerspectiveCamera;
+  private readonly element: HTMLElement;
+  private readonly redraw: () => void;
 
   constructor(
     camera: () => OrthographicCamera | PerspectiveCamera,
@@ -52,70 +46,132 @@ export class SectionHandles {
     this.redraw = redraw;
   }
 
-  /** Makes a handle for each section index in `wanted`, removing the others. */
-  set(wanted: number[], planes: () => Plane[]): void {
-    for (const h of this.handles) this.remove(h);
-    this.handles = wanted.map((index) => {
+  setInput(input: TransformInput): void {
+    this.input = input;
+  }
+
+  set(
+    wanted: Array<{ index: number; mode: Mode }>,
+    planes: () => Plane[],
+    keys: readonly object[],
+  ): void {
+    if (
+      wanted.length === this.handles.length &&
+      wanted.every((w, i) => {
+        const h = this.handles[i];
+        return h.index === w.index && h.mode === w.mode && h.key === keys[w.index];
+      })
+    )
+      return;
+    this.dispose();
+    this.handles = wanted.map(({ index, mode }) => {
       const proxy = new Object3D();
       this.layer.add(proxy);
       this.sync();
-      const controls = new TransformControls(this.eye, this.element);
-      controls.setMode('translate');
-      controls.setSpace('local');
-      controls.showX = false;
-      controls.showY = false;
-      controls.attach(proxy);
-      controls.disconnect();
-      this.input?.add(
-        { id: `section:${index}`, kind: 'section', index },
-        threeControl(
-          controls,
-          proxy,
-          () => this.element.getBoundingClientRect(),
-          () => this.sync(),
-          () => {
-            const plane = planes()[index];
-            if (plane)
-              this.onMove(index, [
-                plane.normal.x,
-                plane.normal.y,
-                plane.normal.z,
-                plane.normal.dot(proxy.position),
-              ]);
-          },
-        ),
+      const key = keys[index];
+      const controls = (mode === 'both' ? (['translate', 'rotate'] as const) : [mode]).map(
+        (kind) => {
+          const control = new TransformControls(this.eye, this.element);
+          control.setMode(kind);
+          control.setSpace('local');
+          control.showX = kind === 'rotate';
+          control.showY = kind === 'rotate';
+          control.showZ = kind === 'translate';
+          control.attach(proxy);
+          control.disconnect();
+          // Rotate exposes a screen-space ring and free rotation by default; only X/Y are wanted.
+          const helper = control.getHelper();
+          helper.traverse((object) => {
+            if (object.name === 'E' || object.name === 'XYZE') {
+              object.visible = false;
+              object.layers.disableAll();
+              object.raycast = () => {};
+            }
+          });
+          let original: number[] | undefined;
+          let moved = false;
+          const planeNow = () => {
+            const normal =
+              kind === 'translate' && original
+                ? new Vector3(...original.slice(0, 3))
+                : new Vector3(0, 0, 1).applyQuaternion(proxy.quaternion).normalize();
+            return [normal.x, normal.y, normal.z, normal.dot(proxy.position)];
+          };
+          const input = threeControl(
+            control,
+            proxy,
+            () => this.element.getBoundingClientRect(),
+            () => this.sync(),
+          );
+          this.input?.add(
+            { id: `section:${index}:${kind}`, kind: 'section', index },
+            {
+              hit: (at) => input.hit(at),
+              begin: (event) => {
+                const plane = planes()[index];
+                original = [...plane.normal.toArray(), -plane.constant];
+                moved = false;
+                this.onPress(index);
+                input.begin(event);
+              },
+              update: (event) => input.update(event),
+              end: (event, cancel) => {
+                input.end(event, cancel);
+                if (moved && original)
+                  this.onMove(
+                    index,
+                    cancel ? original : planeNow(),
+                    true,
+                    proxy.position.toArray(),
+                    key,
+                  );
+                original = undefined;
+                moved = false;
+                this.redraw();
+              },
+            },
+          );
+          control.addEventListener('change', () => this.redraw());
+          control.addEventListener('objectChange', () => {
+            if (!original) return;
+            const next = planeNow();
+            const current = planes()[index];
+            if (
+              current &&
+              [...current.normal.toArray(), -current.constant].every(
+                (v, i) => Math.abs(v - next[i]) < 1e-12,
+              )
+            )
+              return;
+            moved = true;
+            this.onMove(index, next, false, proxy.position.toArray(), key);
+          });
+          this.layer.add(helper);
+          return control;
+        },
       );
-      controls.addEventListener('change', () => this.redraw());
-      controls.addEventListener('objectChange', () => {
-        const normal = planes()[index].normal;
-        this.onMove(index, [normal.x, normal.y, normal.z, normal.dot(proxy.position)]);
-      });
-      this.layer.add(controls.getHelper());
-      return { index, proxy, controls };
+      return { index, mode, key, proxy, controls };
     });
   }
 
-  /** Puts each handle in the middle of what its section cuts, along its normal (local z). */
-  place(index: number, centre: Vector3, plane: Plane): void {
+  place(index: number, pivot: Vector3, plane: Plane): void {
     const h = this.handles.find((x) => x.index === index);
-    if (!h || h.controls.dragging) return;
-    h.proxy.position.copy(centre);
+    if (!h || h.controls.some((c) => c.dragging)) return;
+    h.proxy.position.copy(pivot);
     h.proxy.quaternion.setFromUnitVectors(new Vector3(0, 0, 1), plane.normal);
     h.proxy.updateMatrixWorld();
   }
 
   clearHover(): void {
-    for (const h of this.handles) if (!h.controls.dragging) h.controls.axis = null;
+    for (const h of this.handles) for (const c of h.controls) if (!c.dragging) c.axis = null;
   }
 
-  /** Whether the pointer is on a handle, or a handle is being dragged. */
   busy(): boolean {
-    return this.handles.some((h) => h.controls.dragging || h.controls.axis !== null);
+    return this.handles.some((h) => h.controls.some((c) => c.dragging || c.axis !== null));
   }
 
-  /** Draws the handles over what `renderer` drew last, with no section planes. */
   draw(renderer: WebGLRenderer): void {
-    if (this.handles.length === 0) return;
+    if (!this.handles.length) return;
     this.sync();
     const planes = renderer.clippingPlanes;
     const autoClear = renderer.autoClear;
@@ -129,10 +185,6 @@ export class SectionHandles {
     }
   }
 
-  /**
-   * Makes the handles' camera the viewer's view, moved back behind everything: at each draw, and
-   * when the view or the canvas changes, so a press before the next draw finds the arrow.
-   */
   sync(): void {
     const camera = this.camera();
     camera.updateMatrixWorld();
@@ -153,12 +205,11 @@ export class SectionHandles {
 
   private replaceEye(eye: OrthographicCamera | PerspectiveCamera): void {
     this.eye = eye;
-    for (const h of this.handles) h.controls.camera = eye;
+    for (const h of this.handles) for (const c of h.controls) c.camera = eye;
   }
 
-  /** Shows or hides every handle: hidden in captures. */
   setVisible(on: boolean): void {
-    for (const h of this.handles) h.controls.getHelper().visible = on;
+    for (const h of this.handles) for (const c of h.controls) c.getHelper().visible = on;
   }
 
   get indices(): number[] {
@@ -166,15 +217,15 @@ export class SectionHandles {
   }
 
   dispose(): void {
-    for (const h of this.handles) this.remove(h);
+    for (const h of this.handles) {
+      for (const c of h.controls) {
+        this.input?.remove(`section:${h.index}:${c.getMode()}`);
+        c.detach();
+        c.getHelper().removeFromParent();
+        c.dispose();
+      }
+      h.proxy.removeFromParent();
+    }
     this.handles = [];
-  }
-
-  private remove(h: Handle): void {
-    this.input?.remove(`section:${h.index}`);
-    h.controls.detach();
-    this.layer.remove(h.controls.getHelper());
-    this.layer.remove(h.proxy);
-    h.controls.dispose();
   }
 }

@@ -26,7 +26,7 @@ answers in chat. See [golf-pages](../../golf-pages/SKILL.md) for page compositio
   `renderer_stage: null` is unknown, not failure; `failed` includes the reason in `error`. A changed
   failure is delivered once by the prompt hook, separately from selection; follow its failure output
   to repair the stage. `null` models means the user has not opened a page yet.
-- `golf live selection` prints the latest format 4 selection as `{ "golf_selection": ... }`. Run it
+- `golf live selection` prints the latest format 5 selection as `{ "golf_selection": ... }`. Run it
   when the user refers to the live page or its geometry. It reads a connected Site through
   `golf live site-connect`. The record includes `tree.selected` and explicit `tree.hidden` targets
   (model name and optional node path, or report and overlay), alongside face groups. Transfer-group
@@ -36,11 +36,22 @@ answers in chat. See [golf-pages](../../golf-pages/SKILL.md) for page compositio
   inputs. The last commit remains while dragging. An absent catalog source at a fallback stop adds
   `faceSharing: "unsupported"`; do not use its faces as source identities. For each face set, check
   `artifact`, `fingerprint` and `occurrence` against the catalog, then read its `ids` for individual
-  faces. Older formats, including format 3, require a page reload. It prints null when there is no
-  selection. A stale generation prints null with `stale: true`.
+  faces. The required `sections` array reports up to eight unique named planes as
+  `{name, plane: [nx, ny, nz, d], by: "user" | "agent", on: boolean}`. Names contain 1–64 UTF-8
+  bytes and cannot start with `__`; planes are finite with unit normals. `user` has `by: "user"`
+  even when an agent moved it, and can be off with its last plane remembered. Other names have
+  `by: "agent"` and are on. These are the current presenter's agent planes, not page-made or feature
+  cuts. The record includes `sections: []` when none exist. Sections count toward the shared
+  4096-entry/1 MiB limit. Extra fields and older formats, including format 4, are refused; reload
+  the page rather than convert a record. Copy selection includes readable section lines with name,
+  owner, on/off and plane followed by the full format 5 JSON record; an artifact can attach it to
+  chat instead. Offline bundles have the Section toolbar but do not share or copy a selection. It
+  prints null when there is no selection or section state. A stale generation prints null with
+  `stale: true`.
 - `golf live hook --prompt` is the Claude Code `UserPromptSubmit` hook command. It reads hook JSON
-  from standard input. It adds a changed page selection to the prompt context. Do not run it in
-  normal agent work. `golf live hook --install` and `--remove` manage both this hook and Stop.
+  from standard input. It adds a changed format-5 record and readable section lines (name, on/off
+  state and plane) to the prompt context. Do not run it in normal agent work.
+  `golf live hook --install` and `--remove` manage both this hook and Stop.
 - `golf live open` starts command routes, then the page. Its reply includes `stage_url` (default
   `url`), `full_page_url` (`--full` selects this as `url`), `browser_reachable`, `profile`,
   `hook_setup` when applicable, `command_routes`, `page_access`, `wake` and `next`. The local
@@ -108,14 +119,26 @@ answers in chat. See [golf-pages](../../golf-pages/SKILL.md) for page compositio
   - `show_features: [{"part":"plate","id":"Hole(1v3)"}]` shows a hole or thin wall from
     `golf features` in a section view. Copy the feature ID from the result for that saved model.
     Golf sets the section plane, view and highlight.
-  - `section`, a section view for other cases: one plane as `[nx, ny, nz, d]` or a list of up to
-    three, and `section_ghost` to draw what it clips away faintly. It changes the picture only;
+  - `sections`, named cuts such as
+    `[{"name":"cut-a","plane":[0,0,1,2],"handle":"both","show":true,"hatch":true,"ghost":true}]`.
+    The plane keeps points where `n·p >= d` (CAD mm). Use `{"name":"cut-a","remove":true}` to remove
+    one; omitted agent cuts go away on the next presentation. `user` names the toolbar plane:
+    omitting it leaves the user's cut alone, naming it updates it, and
+    `{"name":"user","remove":true}` turns it off. For a cutaway made from several planes, set
+    `union:true` on each plane. An ordinary `user` plane still applies. `models` lists shown viewer
+    model names, not CAD part names. At most eight entries are allowed, with distinct nonempty names
+    of at most 64 UTF-8 bytes that do not begin `__`. `handle` is `false`, `true` (translation),
+    `'translate'`, `'rotate'` or `'both'`; `show`, `ghost`, `hatch` and `union` default to false, as
+    does the handle. Omit `models` to cut all shown models. Cuts change only the picture;
   - `annotation`, a note at the faces;
   - `artifact` and `fingerprint` identify the saved model. Copy both values from the build result
     into each geometry link. If the fingerprint changes, inspect the new model and create a new
     link.
   - `measurement`, one or two `{part, face}` surfaces and an optional `field` (`Diameter`,
     `PlaneSeparation`, `MinimumDistance`); the page shows golf's value at the faces.
+- PNG `golf render` and script display still take `section` (up to three planes) and
+  `section_ghost`; those are not stage presentation fields. Automatic stage views for PNG renders
+  use named `render-1` through `render-3` cuts with `union:true`.
 - Messages are short Markdown: the action or finding first, no private reasoning. Presentation
   errors show in `golf live status`.
 

@@ -861,6 +861,60 @@ fn committed_render_keeps_the_display_record() {
 }
 
 #[test]
+fn display_cuts_reach_stage_render_results_and_keep_the_same_png() {
+    for ghost in [false, true] {
+        let mut run = run_of(&[("box", &cuboid())]);
+        let section = json!([[1., 0., 0., 0.], [0., 0., 1., 0.]]);
+        run.set_display(
+            serde_json::from_value(json!({
+                "view":"front", "section":section, "section_ghost":ghost
+            }))
+            .expect("script display with two cuts"),
+        )
+        .expect("valid display");
+        let params = Render {
+            size: [100, 100],
+            ..Render::default()
+        };
+        let displayed = golf_session::render_parts(
+            run.shown(),
+            run.display(),
+            &params,
+            &Renderer::cpu(),
+            &mut NoEvents,
+        )
+        .expect("display cuts render a PNG");
+        let explicit: Render = serde_json::from_value(json!({
+            "views":["front"], "section":section, "section_ghost":ghost, "size":[100, 100]
+        }))
+        .expect("equivalent explicit PNG request");
+        let requested = golf_session::render_parts(
+            run.shown(),
+            &Display::default(),
+            &explicit,
+            &Renderer::cpu(),
+            &mut NoEvents,
+        )
+        .expect("explicit cuts render a PNG");
+        assert_eq!(displayed.views[0].png, requested.views[0].png);
+        let mut session = Session::new();
+        session.commit(&mut run).expect("commit the script display");
+        let reply = session.render(&params, &Renderer::unavailable(), &mut NoEvents);
+        let resolved = &ok(&reply)["resolved_render"];
+        assert_eq!(resolved["section"], section);
+        assert_eq!(resolved["section_ghost"], ghost);
+        assert_eq!(resolved["parts"], json!(["box"]));
+        assert_eq!(resolved["views"], json!(["front"]));
+        assert!(resolved.get("sections").is_none());
+        assert!(resolved.get("feature_section").is_none());
+        assert!(
+            reply.outputs.is_empty(),
+            "the stage result needs no PNG renderer"
+        );
+    }
+}
+
+#[test]
 fn display_replaces_earlier_display_and_rejects_bad_planes() {
     let mut run = Run::new();
     run.set_display(serde_json::from_value(json!({"view": "top"})).expect("display"))

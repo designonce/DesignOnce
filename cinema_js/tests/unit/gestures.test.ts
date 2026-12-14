@@ -57,7 +57,7 @@ function record(events: string[], withIds = false) {
     ],
     platform: 'other',
     group: () => 'orange',
-    referenceModes: () => ({ chain: false, snap: false, axis: false, plane: false }),
+    referenceModes: () => ({ chain: false, snap: false, kind: 'point' }),
     boxModes: () => ({ xray: false, inclusive: false }),
     contexts: () => ['selection', 'canvas'],
     cameraEnabled: () => true,

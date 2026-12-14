@@ -258,13 +258,41 @@ try {
   ).golf_selection;
   check(shared.version === 2 && shared.generation === 'test', 'selection names the shown version');
   check(
-    shared.format === 4 &&
+    shared.format === 5 &&
+      Array.isArray(shared.sections) &&
       shared.tree?.selected === null &&
       shared.revisions === null &&
       shared.groups.some((group) =>
         group.faces.some((item) => item.part === selectedPart.part.name),
       ),
     'selection names the definition',
+  );
+  const sectionButton = document.querySelector('button[aria-label="Section"]');
+  sectionButton.click();
+  await until(
+    () => presence.at(-1)?.golf_selection?.sections[0]?.on === true,
+    'toolbar section reaches artifact presence',
+  );
+  const offset = document.querySelector('[aria-label="Section offset"]');
+  offset.value = String((Number(offset.min) + Number(offset.max)) / 3);
+  offset.dispatchEvent(new Event('input', { bubbles: true }));
+  offset.dispatchEvent(new Event('change', { bubbles: true }));
+  const movedPlane = window.live.viewer.userSectionState.plane;
+  await until(
+    () =>
+      JSON.stringify(contextWrites.at(-1)?.golf_selection?.sections[0]?.plane) ===
+      JSON.stringify(movedPlane),
+    'moved section reaches the owner document',
+  );
+  sectionButton.click();
+  await until(
+    () => contextWrites.at(-1)?.golf_selection?.sections[0]?.on === false,
+    'off user remains in the owner document',
+  );
+  check(
+    JSON.stringify(contextWrites.at(-1).golf_selection.sections[0].plane) ===
+      JSON.stringify(movedPlane),
+    'turning off preserves the shared plane',
   );
   const treeRow = [...document.querySelectorAll('.golf-assembly-row[data-model]')].find(
     (row) => row.dataset.model === window.live.model.name,
@@ -429,7 +457,13 @@ try {
     'closed findings appear',
   );
   check(
-    !document.querySelector('.question, .choices, textarea, input, #questions-label'),
+    document.querySelector('#viewport .golf-section-panel').getClientRects().length === 0,
+    'the Section dialog stays closed while hosted findings appear',
+  );
+  check(
+    !document
+      .querySelector('#live-cards')
+      .querySelector('.question, .choices, textarea, input, #questions-label'),
     'unanswered questions have no card, choices or inputs',
   );
   check(
@@ -447,7 +481,7 @@ try {
         artifact: 'stand',
         fingerprint: 'first',
         annotation: 'Saved hole location',
-        section: [[0, 0, 1, 0]],
+        feature_section: { planes: [[0, 0, 1, 0]], ghost: false },
         resolved_view: [0, 0, -1],
       },
     },
@@ -505,7 +539,7 @@ try {
         ?.golf_selection?.groups[0]?.faces.reduce((n, set) => n + set.ids.length, 0) === 2,
     'two occurrences shared',
   );
-  check(presence.at(-1).golf_selection.format === 4, 'the selection uses format 4');
+  check(presence.at(-1).golf_selection.format === 5, 'the selection uses format 5');
   const picks = presence.at(-1).golf_selection.groups[0].faces;
   for (const [artifact, fingerprint] of Object.entries(window.projectAck.models)) {
     const pick = picks.find((item) => item.artifact === artifact);

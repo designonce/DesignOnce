@@ -11,7 +11,7 @@ function internals(viewer: ReturnType<typeof createViewer>) {
   return viewer as unknown as {
     modes: {
       referenceModes(): { chain: boolean };
-      toggled(mode: 'axis'): boolean;
+      toggled(mode: 'snap'): boolean;
     };
     navigation: { stop(): void };
   };
@@ -324,7 +324,7 @@ test('pointer toggle uses the resulting mode state, and key toggles agree', () =
         context: 'selection',
         command: {
           action: 'setMode',
-          mode: 'axis',
+          mode: 'snap',
           activation: 'toggle',
         },
       },
@@ -336,17 +336,17 @@ test('pointer toggle uses the resulting mode state, and key toggles agree', () =
           context: 'selection',
           command: {
             action: 'setMode',
-            mode: 'axis',
+            mode: 'snap',
             activation: 'toggle',
           },
         },
       ],
     };
     assert.equal(renderer.send(pointer('pointerdown')).consumed, true);
-    assert.equal(internals(viewer).modes.toggled('axis'), true);
+    assert.equal(internals(viewer).modes.toggled('snap'), true);
     renderer.send(pointer('pointerup'));
     assert.equal(renderer.send({ ...pointer('pointerdown'), id: 72 }).consumed, true);
-    assert.equal(internals(viewer).modes.toggled('axis'), false);
+    assert.equal(internals(viewer).modes.toggled('snap'), false);
     assert.equal(
       renderer.send({
         type: 'keydown',
@@ -360,7 +360,7 @@ test('pointer toggle uses the resulting mode state, and key toggles agree', () =
       }).consumed,
       true,
     );
-    assert.equal(internals(viewer).modes.toggled('axis'), true);
+    assert.equal(internals(viewer).modes.toggled('snap'), true);
   } finally {
     viewer.dispose();
   }

@@ -349,7 +349,7 @@ export async function run(page) {
             from: 'before',
             to: 'after',
             common: 'pair-0/common',
-            removed: null,
+            removed: 'pair-0/removed',
             added: 'pair-0/added',
             method: 'exact',
             fallback: null,
@@ -367,10 +367,11 @@ export async function run(page) {
       },
       'revision-1/original': { model: 'after', geometry: '/assembly.golf-transfer?standby-after' },
       'pair-0/common': { model: 'after', geometry: '/assembly.golf-transfer?common' },
+      'pair-0/removed': { model: 'before', geometry: '/assembly.golf-transfer?removed' },
       'pair-0/added': { model: 'after', geometry: '/assembly.golf-transfer?added' },
     },
   };
-  await page.waitForFunction(() => document.querySelector('#stage')?.dataset.overlays === '5');
+  await page.waitForFunction(() => document.querySelector('#stage')?.dataset.overlays === '6');
   await page.waitForFunction(() => document.querySelector('.golf-revisions input'));
   check(
     await page.locator('.golf-revisions input').isVisible(),
@@ -416,9 +417,23 @@ export async function run(page) {
   const stopB = await drawn();
   await moveSlider(0.5);
   const middle = await drawn();
+  const badges = page.locator('.golf-revisions-badge');
+  for (const name of ['Added', 'Removed', 'Shared']) await badges.filter({ hasText: name }).click();
+  const edgesOnly = await drawn();
+  for (const name of ['Added', 'Removed', 'Shared']) {
+    const badge = badges.filter({ hasText: name });
+    await badge.click();
+    const surfaces = await drawn();
+    check(
+      surfaces > edgesOnly * 1.5,
+      `${name} draws region surfaces, not just source edges: ${surfaces} versus ${edgesOnly}`,
+    );
+    await badge.click();
+    check((await drawn()) === edgesOnly, `${name} hides its surfaces again`);
+  }
+  for (const name of ['Added', 'Removed', 'Shared']) await badges.filter({ hasText: name }).click();
   await moveSlider(0);
   const stopA = await drawn();
-  // A helper whose own visibility is off is not forced on by the temporary revision layer.
   for (const [name, count] of [
     ['stop B', stopB],
     ['the middle', middle],
@@ -500,6 +515,66 @@ export async function run(page) {
   check(
     (await page.locator('.golf-reports pre').textContent()).includes(reports.clearance.command),
     'stale report shows its exact command',
+  );
+  // Share a toolbar-only section, move it with the slider, then retain its off plane.
+  const sharedSectionButton = page
+    .locator('#stage .golf-view-cube')
+    .last()
+    .getByRole('button', { name: 'Section', exact: true });
+  await sharedSectionButton.click();
+  await page.waitForFunction(() =>
+    window.__stageRequests.some(
+      (event) =>
+        event.action === 'selection' &&
+        event.value?.format === 5 &&
+        event.value.groups.length === 0 &&
+        event.value.sections[0]?.on === true,
+    ),
+  );
+  const initialSection = await page.evaluate(
+    () =>
+      window.__stageRequests.findLast((event) => event.action === 'selection').value.sections[0],
+  );
+  const sharedOffset = page.locator('#stage [aria-label="Section offset"]');
+  const sharedOffsetBox = await sharedOffset.boundingBox();
+  check(sharedOffsetBox, 'section offset slider is visible');
+  await page.mouse.move(
+    sharedOffsetBox.x + sharedOffsetBox.width * 0.5,
+    sharedOffsetBox.y + sharedOffsetBox.height / 2,
+  );
+  await page.mouse.down();
+  await page.mouse.move(
+    sharedOffsetBox.x + sharedOffsetBox.width * 0.7,
+    sharedOffsetBox.y + sharedOffsetBox.height / 2,
+    { steps: 6 },
+  );
+  await page.mouse.up();
+  await page.waitForFunction((plane) => {
+    const record = window.__stageRequests.findLast((event) => event.action === 'selection')?.value;
+    return (
+      record?.sections[0]?.on && JSON.stringify(record.sections[0].plane) !== JSON.stringify(plane)
+    );
+  }, initialSection.plane);
+  const movedSection = await page.evaluate(
+    () =>
+      window.__stageRequests.findLast((event) => event.action === 'selection').value.sections[0],
+  );
+  await sharedSectionButton.click();
+  await page.waitForFunction(
+    () =>
+      window.__stageRequests.findLast((event) => event.action === 'selection')?.value?.sections[0]
+        ?.on === false,
+  );
+  check(
+    await page.evaluate(
+      (plane) =>
+        JSON.stringify(
+          window.__stageRequests.findLast((event) => event.action === 'selection').value.sections[0]
+            .plane,
+        ) === JSON.stringify(plane),
+      movedSection.plane,
+    ),
+    'off section shares the last dragged plane',
   );
   const artifactPage = new URL(projectUrl);
   artifactPage.searchParams.set('projectArtifact', '1');
@@ -630,7 +705,7 @@ export async function run(page) {
     await page.evaluate(() => {
       const pick = window.projectSelection?.groups?.[0]?.faces[0];
       return (
-        window.projectSelection?.format === 4 &&
+        window.projectSelection?.format === 5 &&
         pick?.artifact === 'stand' &&
         pick.ids[0].id.startsWith('Face') &&
         pick.fingerprint === 'stand-before' &&
@@ -650,9 +725,11 @@ export async function run(page) {
   );
   await page.mouse.click(...selectedAt);
   await page.keyboard.press('Escape');
-  await page.keyboard.down('Alt');
+  await page
+    .locator('#stage .golf-reference-ring')
+    .getByRole('button', { name: 'Axis', exact: true })
+    .click();
   await page.mouse.click(...selectedAt);
-  await page.keyboard.up('Alt');
   try {
     await page.waitForFunction(
       () => {
@@ -1087,8 +1164,10 @@ export async function run(page) {
   check((await hints.getByText('K: updated').count()) === 0, 'removed page hint disappears');
   check(
     (await hints.getByText('Left click: Place reference', { exact: true }).isVisible()) &&
-      (await hints.getByText('Alt + Shift: Surface plane', { exact: true }).isVisible()),
-    'effective reference placement and plane hints appear',
+      (await hints
+        .getByText('Point / Axis / Plane: Choose reference', { exact: true })
+        .isVisible()),
+    'reference choice and placement hints appear',
   );
   check(
     (await page.locator('#box-fixture .golf-reference-panel').count()) === 0,
@@ -1113,36 +1192,248 @@ export async function run(page) {
     await page.evaluate(() => window.__boxFixture.viewer.references.some((r) => r.kind === 'line')),
     'Shift click chains points',
   );
-  await page.keyboard.down('Alt');
+  const choiceRing = page.locator('#box-fixture .golf-reference-ring');
+  const axisButton = choiceRing.getByRole('button', { name: 'Axis', exact: true });
+  check(
+    (await choiceRing
+      .getByRole('button', { name: 'Point', exact: true })
+      .getAttribute('aria-pressed')) === 'true',
+    'Point is the default choice',
+  );
+  const axisBox = await axisButton.boundingBox();
+  const cubeBox = await cube.boundingBox();
+  check(
+    axisBox.y + axisBox.height / 2 > cubeBox.y + cubeBox.height,
+    'Axis receives real hits below the cube',
+  );
+  await axisButton.click();
+  check((await axisButton.getAttribute('aria-pressed')) === 'true', 'Axis is pressed');
   await page.mouse.click(...at(32));
-  await page.keyboard.up('Alt');
   check(
     await page.evaluate(
       () => window.__boxFixture.viewer.references.filter((r) => r.kind === 'axis').length === 1,
     ),
-    'Alt click places one axis',
+    'the Axis button places one axis without Alt',
   );
   await page.keyboard.press('Escape'); // Dismiss its larger ring before placing another datum.
-  await page.keyboard.down('Alt');
+  const planeButton = choiceRing.getByRole('button', { name: 'Plane', exact: true });
+  await planeButton.focus();
+  await page.keyboard.press('Enter');
+  check(
+    (await planeButton.getAttribute('aria-pressed')) === 'true',
+    'keyboard activation chooses Plane',
+  );
   await page.keyboard.down('Shift');
   await page.mouse.click(...at(-32));
   await page.keyboard.up('Shift');
-  await page.keyboard.up('Alt');
   check(
     await page.evaluate(
       () => window.__boxFixture.viewer.references.filter((r) => r.kind === 'plane').length === 1,
     ),
-    'Alt Shift click places one plane',
+    'the Plane button places one plane, ignoring Shift',
+  );
+  check(
+    await page.evaluate(() => {
+      const stage = document.querySelector('#box-fixture');
+      const badges = stage.querySelector('.golf-reference-badges').getBoundingClientRect();
+      const bottom = Math.max(
+        ...[...stage.querySelectorAll('.golf-reference-ring path')].map(
+          (p) => p.getBoundingClientRect().bottom,
+        ),
+      );
+      return badges.top >= bottom;
+    }),
+    'badges are below outer ring hit areas',
   );
   await referencePath.dispatchEvent('click');
+  check(await choiceRing.isHidden(), 'closing references hides paths and buttons');
   check(
     await page.evaluate(() => !window.__boxFixture.viewer.referenceTool.on),
     'ViewCube disables references',
   );
   check(
-    (await hints.getByText('Alt + Shift: Surface plane', { exact: true }).count()) === 0,
+    (await hints.getByText('Point / Axis / Plane: Choose reference', { exact: true }).count()) ===
+      0,
     'reference hints close',
   );
+  // The section toolbar, panel and reference choices are independent of page-authored controls.
+  await referencePath.dispatchEvent('click');
+  const sectionButton = cube.getByRole('button', { name: 'Section', exact: true });
+  await sectionButton.click();
+  const sectionPanel = page.locator('#box-fixture .golf-section-panel');
+  check(await sectionPanel.isVisible(), 'Section opens its panel');
+  check(
+    await page.evaluate(() => {
+      const { viewer } = window.__boxFixture;
+      const user = viewer.sections.find((s) => s.name === 'user');
+      const panel = document
+        .querySelector('#box-fixture .golf-section-panel')
+        .getBoundingClientRect();
+      const bottom = Math.max(
+        ...[...document.querySelectorAll('#box-fixture .golf-reference-ring path')].map(
+          (p) => p.getBoundingClientRect().bottom,
+        ),
+      );
+      window.__sectionFinals = [];
+      window.__stopSectionEvents = viewer.on('sectionchange', (event) =>
+        window.__sectionFinals.push(event.final),
+      );
+      return (
+        user?.options.handle === 'both' &&
+        user.options.hatch &&
+        user.options.show &&
+        !user.options.ghost &&
+        panel.top > bottom &&
+        viewer.referenceTool.on
+      );
+    }),
+    'user defaults and panel below the active ring',
+  );
+  await sectionPanel.getByRole('button', { name: 'Section X axis', exact: true }).click();
+  await sectionPanel.getByRole('checkbox', { name: 'Section flip', exact: true }).check();
+  check(
+    await page.evaluate(
+      () => window.__boxFixture.viewer.sections.find((s) => s.name === 'user').plane[0] === -1,
+    ),
+    'axis and Flip change the retained half',
+  );
+  await page.evaluate(() => {
+    const tilt = document.querySelector('#box-fixture [aria-label="Section tilt"]');
+    window.__sectionFinals.length = 0;
+    tilt.value = '40';
+    tilt.dispatchEvent(new Event('input', { bubbles: true }));
+    tilt.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  check(
+    await page.evaluate(() => JSON.stringify(window.__sectionFinals) === '[false,true]'),
+    'slider input and change emit non-final then final',
+  );
+  // A real user slider drag survives named presentations; the same agent Section is updated.
+  const offsetSlider = sectionPanel.getByRole('slider', { name: 'Section offset', exact: true });
+  await offsetSlider.scrollIntoViewIfNeeded();
+  const offsetBox = await offsetSlider.boundingBox();
+  const beforeDrag = await page.evaluate(() => window.__boxFixture.viewer.userSectionState.plane);
+  await page.mouse.move(offsetBox.x + offsetBox.width * 0.5, offsetBox.y + offsetBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(offsetBox.x + offsetBox.width * 0.7, offsetBox.y + offsetBox.height / 2, {
+    steps: 4,
+  });
+  await page.mouse.up();
+  check(
+    await page.evaluate(
+      (before) =>
+        JSON.stringify(window.__boxFixture.viewer.userSectionState.plane) !==
+        JSON.stringify(before),
+      beforeDrag,
+    ),
+    'user drag changes the section plane',
+  );
+  check(
+    await page.evaluate(async () => {
+      const { createPresenter } = await import('/dist/cinema.js');
+      const { viewer } = window.__boxFixture;
+      const user = viewer.sections.find((s) => s.name === 'user');
+      const plane = JSON.stringify(user.plane);
+      const presenter = createPresenter(
+        viewer,
+        {
+          model: () => {
+            throw Error('unexpected load');
+          },
+        },
+        viewer.models[0],
+      );
+      await presenter.present(
+        { sections: [{ name: 'inspection', plane: [1, 0, 0, 0], handle: 'both', union: true }] },
+        null,
+        { skipCamera: true },
+      );
+      const agent = presenter.sections[0];
+      await presenter.present(
+        { sections: [{ name: 'inspection', plane: [0, 1, 0, 0], handle: 'rotate', union: true }] },
+        null,
+        { skipCamera: true },
+      );
+      const updated = presenter.sections[0] === agent && agent.options.handle === 'rotate';
+      await presenter.present({}, null, { skipCamera: true });
+      const removed = presenter.sections.length === 0 && !viewer.sections.includes(agent);
+      presenter.dispose();
+      return (
+        updated && removed && viewer.sections.includes(user) && JSON.stringify(user.plane) === plane
+      );
+    }),
+    'named presentation update and removal preserve the dragged user plane',
+  );
+  await sectionPanel.getByRole('button', { name: 'Reset', exact: true }).click();
+  await sectionPanel.getByRole('button', { name: 'Close section', exact: true }).click();
+  check(
+    (await sectionButton.getAttribute('aria-pressed')) === 'true',
+    'closing the dialog keeps user on',
+  );
+  await sectionButton.click();
+  check(
+    await page.evaluate(() => window.__boxFixture.viewer.userSectionState?.on === false),
+    'off state remembers user',
+  );
+  await sectionButton.click();
+  check(await sectionPanel.isVisible(), 'restoring user opens the dialog');
+  await sectionPanel.getByRole('button', { name: 'Section Z axis', exact: true }).focus();
+  await page.keyboard.press('Escape');
+  check(await sectionPanel.isHidden(), 'Escape with a focused panel button closes only the dialog');
+  await sectionButton.click();
+  await page.evaluate(() => {
+    const stage = document.querySelector('#box-fixture');
+    window.__sectionSize = [stage.style.width, stage.style.height];
+    stage.style.width = '340px';
+    stage.style.height = '340px';
+    window.__boxFixture.viewer.redraw();
+  });
+  await sectionButton.click();
+  check(
+    await page.evaluate(() => {
+      const stage = document.querySelector('#box-fixture');
+      const box = stage.getBoundingClientRect(),
+        panel = stage.querySelector('.golf-section-panel').getBoundingClientRect();
+      const ring = Math.max(
+        ...[...stage.querySelectorAll('.golf-reference-ring path')].map(
+          (p) => p.getBoundingClientRect().bottom,
+        ),
+      );
+      return (
+        panel.top >= ring &&
+        panel.left >= box.left &&
+        panel.right <= box.right &&
+        panel.bottom <= box.bottom
+      );
+    }),
+    'a newly opened dialog fits the small viewer below the scaled ring',
+  );
+  const header = sectionPanel.locator('.golf-inspection-header');
+  const grip = await header.boundingBox();
+  await page.mouse.move(grip.x + 25, grip.y + 8);
+  await page.mouse.down();
+  await page.mouse.move(grip.x + 15, grip.y + 18);
+  await page.mouse.up();
+  const dragged = await sectionPanel.boundingBox();
+  await page.evaluate(() =>
+    window.__boxFixture.viewer.sections.find((s) => s.name === 'user').set({ hatch: false }),
+  );
+  const afterUpdate = await sectionPanel.boundingBox();
+  check(
+    Math.abs(dragged.x - afterUpdate.x) < 1 && Math.abs(dragged.y - afterUpdate.y) < 1,
+    'section events retain dragged dialog position',
+  );
+  await sectionButton.click();
+  await page.evaluate(() => {
+    const stage = document.querySelector('#box-fixture');
+    [stage.style.width, stage.style.height] = window.__sectionSize;
+    window.__stopSectionEvents();
+    window.__boxFixture.viewer.references.forEach((r) => {
+      r.remove();
+    });
+  });
+  await referencePath.dispatchEvent('click');
+
   // Inspection keeps the stored selection but hides its model highlight and does not select on click.
   await page.evaluate(() => {
     const { viewer } = window.__boxFixture;
@@ -1174,13 +1465,18 @@ export async function run(page) {
     'measure click does not select',
   );
   await page.waitForFunction(
-    () => document.querySelector('#box-fixture .golf-inspection-content').children.length > 0,
+    () =>
+      document.querySelector(
+        '#box-fixture [aria-label="Surface inspection"] .golf-inspection-content',
+      ).children.length > 0,
   );
   check(
     await page.evaluate(() => {
       const stage = document.querySelector('#box-fixture');
       const hint = stage.querySelector('.golf-controls-hint').getBoundingClientRect();
-      const panel = stage.querySelector('.golf-inspection').getBoundingClientRect();
+      const panel = stage
+        .querySelector('[aria-label="Surface inspection"]')
+        .getBoundingClientRect();
       return hint.right <= panel.left || hint.bottom <= panel.top;
     }),
     'inspection panel does not cover the controls hint',
@@ -1224,7 +1520,9 @@ export async function run(page) {
     await page.evaluate(() => {
       const stage = document.querySelector('#box-fixture');
       const badges = stage.querySelector('.golf-reference-badges').getBoundingClientRect();
-      const panel = stage.querySelector('.golf-inspection').getBoundingClientRect();
+      const panel = stage
+        .querySelector('[aria-label="Surface inspection"]')
+        .getBoundingClientRect();
       return (
         panel.width > 0 &&
         (badges.width === 0 ||

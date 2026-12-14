@@ -21,6 +21,7 @@ export class InputRouter {
     measureActive(): boolean;
     measureAt(at: Point2): void;
     cancelMeasure(): boolean;
+    cancelSection?(): boolean;
     canvas(input: PortInput): InputResult;
     cameraAction?(action: Action, now: number): boolean;
     preparePress?(press: CameraPress): CameraGesture;
@@ -51,7 +52,7 @@ export class InputRouter {
       platform: this.owners.platform ?? 'other',
       group: () => this.owners.group?.() ?? 'orange',
       referenceModes: () =>
-        this.owners.referenceModes?.() ?? { chain: false, snap: false, axis: false, plane: false },
+        this.owners.referenceModes?.() ?? { chain: false, snap: false, kind: 'point' },
       boxModes: () => this.owners.boxModes?.() ?? { xray: false, inclusive: false },
       toggledMode: (mode) => this.owners.toggledMode?.(mode) ?? false,
       contexts: (phase, copyOnly) => this.contexts(phase, copyOnly),
@@ -152,6 +153,8 @@ export class InputRouter {
       this.handleId = undefined;
       return { consumed: true };
     }
+    if (input.type === 'keydown' && input.key === 'Escape' && this.owners.cancelSection?.())
+      return { consumed: true };
     if (input.type === 'blur' && this.handleId !== undefined) {
       this.owners.handles?.cancel();
       this.handleId = undefined;

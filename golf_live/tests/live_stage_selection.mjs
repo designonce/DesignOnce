@@ -35,6 +35,37 @@ try {
   await page.waitForFunction(() => document.querySelector('#stage')?.dataset.models === '1', null, {
     timeout: 30000,
   });
+  const sectionButton = page.locator('#stage .golf-view-cube').last()
+    .getByRole('button', { name: 'Section', exact: true });
+  const sectionResponse = (matches) => page.waitForResponse((response) => {
+    if (new URL(response.url()).pathname !== '/event' || response.request().method() !== 'POST') return false;
+    const event = response.request().postDataJSON();
+    return event?.action === 'selection' && event.value?.format === 5 && matches(event.value.sections[0]);
+  });
+  const adding = sectionResponse((section) => section?.on === true);
+  await sectionButton.click();
+  const added = await adding;
+  if (!added.ok()) throw new Error(`server refused section-only record: ${await added.text()}`);
+  const initial = added.request().postDataJSON().value;
+  if (initial.groups.length || initial.tree.selected || initial.tree.hidden.length || initial.revisions)
+    throw new Error(`expected section-only record: ${JSON.stringify(initial)}`);
+  const slider = page.locator('#stage [aria-label="Section offset"]');
+  const sliderBox = await slider.boundingBox();
+  if (!sliderBox) throw new Error('section has no offset slider');
+  const moving = sectionResponse((section) => section?.on &&
+    JSON.stringify(section.plane) !== JSON.stringify(initial.sections[0].plane));
+  await page.mouse.move(sliderBox.x + sliderBox.width * 0.5, sliderBox.y + sliderBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(sliderBox.x + sliderBox.width * 0.7, sliderBox.y + sliderBox.height / 2, { steps: 6 });
+  await page.mouse.up();
+  const moved = await moving;
+  if (!moved.ok()) throw new Error('server refused moved section');
+  const plane = moved.request().postDataJSON().value.sections[0].plane;
+  const turningOff = sectionResponse((section) => section?.on === false);
+  await sectionButton.click();
+  const off = await turningOff;
+  if (!off.ok() || JSON.stringify(off.request().postDataJSON().value.sections[0].plane) !== JSON.stringify(plane))
+    throw new Error('off section did not retain its plane');
   const canvas = await page.locator('#stage canvas').boundingBox();
   if (!canvas) throw new Error('built model has no canvas');
   const x = canvas.x + canvas.width / 2;
@@ -58,6 +89,9 @@ try {
   for (let attempt = 0; attempt < 50 && replies.length < posts.length; attempt++)
     await page.waitForTimeout(100);
   if (!replies.includes(200)) throw new Error(`server refused selection: ${JSON.stringify(replies)}`);
+  if (selected.format !== 5 || selected.sections[0]?.name !== 'user' || selected.sections[0]?.on !== false ||
+      JSON.stringify(selected.sections[0].plane) !== JSON.stringify(plane))
+    throw new Error(`picked selection lost the off section: ${JSON.stringify(selected)}`);
   console.log(JSON.stringify(selected));
 } finally {
   await browser.close();

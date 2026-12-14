@@ -456,6 +456,107 @@ test('addSection cuts the models it names, caps and outlines in its colours, and
   }
 });
 
+test('named sections keep their names, reject duplicates and cannot be renamed', () => {
+  const { viewer } = make();
+  const first = viewer.addSection({ name: 'first', plane: [0, 0, 2, 4], handle: true });
+  assert.equal(first.name, 'first');
+  assert.deepEqual(first.plane, [0, 0, 1, 2]);
+  assert.equal(first.options.handle, true);
+  assert.throws(() => viewer.addSection({ name: 'first', plane: [0, 0, 1, 0] }), ViewerError);
+  assert.equal(viewer.sections.length, 1);
+  assert.throws(() => first.set({ name: 'other' } as never), ViewerError);
+  assert.equal(first.name, 'first');
+  assert.throws(() => {
+    (first as { name: string }).name = 'other';
+  }, TypeError);
+  for (const handle of [false, true, 'translate', 'rotate', 'both'] as const) {
+    first.set({ handle });
+    assert.equal(first.options.handle, handle);
+  }
+  first.remove();
+  assert.equal(viewer.addSection({ name: 'first', plane: [0, 0, 1, 0] }).name, 'first');
+  for (const name of ['', ' ', 3]) {
+    assert.throws(() => viewer.addSection({ name, plane: [0, 0, 1, 0] } as never), ViewerError);
+  }
+  for (const handle of ['move', 1, null]) {
+    assert.throws(() => viewer.addSection({ plane: [0, 0, 1, 0], handle } as never), ViewerError);
+  }
+});
+
+test('section events report each add, update and remove once, with the final state', () => {
+  const { viewer, renderer } = make();
+  viewer.setSection([0, 0, 1, 0]);
+  const changes: Array<{ change: string; final: boolean; plane: number[] }> = [];
+  viewer.on('sectionchange', ({ section, change, final }) => {
+    changes.push({ change, final, plane: section.plane });
+  });
+  const section = viewer.addSection({ plane: [1, 0, 0, 2] });
+  section.set({ plane: [0, 2, 0, 6] });
+  renderer.moveSection?.(1, [0, 1, 0, 5], false);
+  renderer.moveSection?.(1, [0, 1, 0, 7], false);
+  renderer.moveSection?.(1, [0, 1, 0, 7], true);
+  section.remove();
+  section.remove();
+  assert.deepEqual(changes, [
+    { change: 'add', final: true, plane: [1, 0, 0, 2] },
+    { change: 'update', final: true, plane: [0, 1, 0, 3] },
+    { change: 'update', final: false, plane: [0, 1, 0, 5] },
+    { change: 'update', final: false, plane: [0, 1, 0, 7] },
+    { change: 'update', final: true, plane: [0, 1, 0, 7] },
+    { change: 'remove', final: true, plane: [0, 1, 0, 7] },
+  ]);
+});
+
+test('toolbar sections wait for bounds, remember off options and focus editable handles', async () => {
+  const { viewer, renderer } = make();
+  const ui = renderer.sectionUi;
+  assert.ok(ui);
+  const initialState = viewer.userSectionState;
+  assert.equal(initialState, null);
+  assert.equal(ui.toggle(), false);
+  assert.equal(viewer.sections.length, 0);
+  await viewer.show(golf.Part.cuboid(20, 40, 60), 'block');
+  assert.equal(ui.toggle(), true);
+  const user = viewer.sections[0];
+  assert.equal(user.name, 'user');
+  assert.deepEqual(user.plane, [0, 0, 1, 0]);
+  assert.equal(user.options.handle, 'both');
+  assert.ok(user.options.show && user.options.hatch && !user.options.ghost);
+  const events: boolean[] = [];
+  viewer.on('sectionchange', (event) => events.push(event.final));
+  ui.edit({ plane: [0, 1, 0, 4], ghost: true }, false);
+  ui.edit({ plane: [0, 1, 0, 4] }, true);
+  assert.deepEqual(events, [false, true]);
+  ui.toggle();
+  assert.deepEqual(viewer.userSectionState, { plane: [0, 1, 0, 4], on: false });
+  const snapshot = viewer.userSectionState;
+  assert.ok(snapshot);
+  snapshot.plane[3] = 99;
+  assert.equal(viewer.userSectionState?.plane[3], 4);
+  ui.toggle();
+  assert.equal(viewer.sections[0].options.ghost, true);
+  const agent = viewer.addSection({ name: 'agent', plane: [1, 0, 0, 2], handle: 'rotate' });
+  viewer.setSection([0, 0, 1, -10]);
+  renderer.pressSection?.(2);
+  assert.equal(ui.state().section, agent);
+  agent.set({ plane: [1, 0, 0, 3] });
+  assert.equal(ui.state().section, agent);
+  ui.toggle(); // The button always turns off user, even when editing agent.
+  assert.equal(ui.state().section, agent);
+  assert.equal(viewer.userSectionState?.on, false);
+  agent.set({ handle: false });
+  assert.equal(ui.state().section, null);
+  ui.toggle();
+  agent.set({ handle: 'both' });
+  renderer.pressSection?.(2);
+  agent.remove();
+  assert.equal(ui.state().section?.name, 'user');
+  viewer.sections.find((s) => s.name === 'user')?.remove();
+  assert.equal(viewer.userSectionState?.on, false);
+  assert.equal(ui.state().section, null);
+  viewer.dispose();
+});
+
 test('a drawing layer without setSections takes the first plane for every model, and warns', () => {
   const session = new Session(async (s) => {
     s.host = createKernel(golf, 'page', dataModuleLoader);
