@@ -2584,6 +2584,108 @@ fn planes_through_a_cone_s_apex_meet_it_in_the_lines_along_its_side() {
     assert_eq!(apart.branches.len(), 0, "{apart:?}");
 }
 
+/// Checks that `found` is two hyperbola branches, one either side of the apex, whose points on
+/// both sides of their vertices are on `plane` (through `at` with unit `normal`) and on the cone
+/// about the z axis with its apex at z = -1, widening by one a unit up.
+fn is_hyperbola_on_the_cone(
+    found: &golf_core::intersect::SurfaceIntersection,
+    at: Point3,
+    normal: Vector3,
+) {
+    assert!(!found.coincident && !found.touching, "{found:?}");
+    assert_eq!(found.branches.len(), 2, "{found:?}");
+    let mut below = 0;
+    for branch in &found.branches {
+        assert!(
+            matches!(branch, Branch::Hyperbola { .. }),
+            "{branch:?} is not a hyperbola"
+        );
+        for s in [-1.5, -0.4, 0., 0.3, 1.2] {
+            let p = branch.point(s);
+            assert!(
+                (p - at).dot(normal).abs() <= CLOSED_FORM,
+                "{p:?} off the plane"
+            );
+            let off = p.x.hypot(p.y) - (p.z + 1.).abs();
+            assert!(off.abs() <= CLOSED_FORM, "{p:?} is {off} off the cone");
+        }
+        below += usize::from(branch.point(0.).z < -1.);
+    }
+    assert_eq!(below, 1, "{found:?}");
+}
+
+#[test]
+fn planes_steeper_than_a_cone_s_side_and_off_its_apex_meet_it_in_hyperbolas() {
+    // A cone of radius 1 at z = 0 widening by one a unit up: its apex is at z = -1.
+    let cone = placed(
+        Surface::Cone(
+            golf_core::geometry::Cone::new(1., core::f64::consts::FRAC_PI_4)
+                .expect("the cone is valid"),
+        ),
+        Isometry3::IDENTITY,
+    );
+    // Along the axis, half a unit from it: `y² = (z + 1)² - 0.25` in x = 0.5, both branches with
+    // their vertices half a unit from the apex.
+    let at = Point3::new(0.5, 0., 0.);
+    let found = surfaces(&plane_through(at, Vector3::X), &cone, &around(), TOLERANCE);
+    is_hyperbola_on_the_cone(&found, at, Vector3::X);
+    for branch in &found.branches {
+        let Branch::Hyperbola {
+            centre,
+            major,
+            radii,
+            ..
+        } = *branch
+        else {
+            unreachable!("checked above");
+        };
+        assert!(
+            (centre - Point3::new(0.5, 0., -1.)).length() <= CLOSED_FORM,
+            "{branch:?}"
+        );
+        assert!(
+            major.cross(Vector3::Z).length() <= CLOSED_FORM,
+            "{branch:?}"
+        );
+        assert!((radii.0 - 0.5).abs() <= CLOSED_FORM, "{branch:?}");
+        assert!((radii.1 - 0.5).abs() <= CLOSED_FORM, "{branch:?}");
+    }
+    // Leaning, but more steeply than its side.
+    let (at, normal) = (
+        Point3::new(0.2, 0., 0.3),
+        Vector3::new(1., 0., -0.5).normalize(),
+    );
+    let found = surfaces(&plane_through(at, normal), &cone, &around(), TOLERANCE);
+    is_hyperbola_on_the_cone(&found, at, normal);
+}
+
+#[test]
+fn cones_with_parallel_axes_and_one_slope_meet_where_the_plane_halving_their_apexes_does() {
+    let cone = |x: f64, turned: bool| {
+        // Turned over about x, with its origin moved so that its apex stays at z = -1.
+        let isometry = match turned {
+            false => Isometry3::translation(x, 0., 0.),
+            true => Isometry3::from_parts(
+                Point3::new(x, 0., -2.),
+                golf_spaces::Rotation3::from_axis_angle(Vector3::X, PI),
+            ),
+        };
+        placed(
+            Surface::Cone(
+                golf_core::geometry::Cone::new(1., core::f64::consts::FRAC_PI_4)
+                    .expect("the cone is valid"),
+            ),
+            isometry,
+        )
+    };
+    // Apexes 0.01 apart across the axis: x = 0.005, near the apex, where the cones are within a
+    // thousandth of a radian of tangent at the rim.
+    for turned in [false, true] {
+        let found = surfaces(&cone(0., false), &cone(0.01, turned), &around(), TOLERANCE);
+        is_hyperbola_on_the_cone(&found, Point3::new(0.005, 0., 0.), Vector3::X);
+    }
+}
+
 #[test]
 fn spheres_and_cylinders_meet_in_their_closed_forms() {
     let sphere = |radius: f64, x: f64| {
@@ -3714,6 +3816,42 @@ fn near_each(found: &[(f64, bool)], expected: &[(f64, bool)], within: f64) -> bo
             .iter()
             .zip(expected)
             .all(|(f, e)| (f.0 - e.0).abs() <= within && f.1 == e.1)
+}
+
+#[test]
+fn a_whole_circle_crossing_a_cylinder_slowly_beside_its_start_meets_it_at_the_crossing() {
+    // A circle of radius 5 about the z axis and a cylinder of radius 5 about a line beside it,
+    // `off` along -y: they cross at y = -off / 2, at off / 5 rad. The circle's start, at
+    // (5, 0, 0), is off² / 10 from the cylinder, within the tolerance, and its end there is
+    // past the crossing beside it, which is where it meets it at that end.
+    let (r, off) = (5., 5e-4);
+    let circle = golf_core::geometry::Circle::new(r, TAU * r).expect("a whole circle");
+    let length = circle.span();
+    let circle = SpaceCurve::free(
+        golf_core::geometry::Curve::Circle(circle),
+        golf_spaces::Rigid::IDENTITY,
+    );
+    let cylinder = placed(
+        Surface::Cylinder(Cylinder::new(r).expect("the radius is positive")),
+        Isometry3::translation(0., -off, 0.),
+    );
+    let past = r * (off / (2. * r)).asin();
+    // A root is placed to the rounding of the distance, along the curve that times the angle's
+    // inverse.
+    let within = ROUNDING * r / off;
+    let found = meetings(&circle, (0., length), &cylinder);
+    assert!(
+        near_each(
+            &found,
+            &[
+                (0., false),
+                (length / 2. + past, false),
+                (length - past, false)
+            ],
+            within
+        ),
+        "{found:?}"
+    );
 }
 
 /// A circle of radius 1 about the origin in the plane y = 0, from (1, 0, 0) towards +z, its

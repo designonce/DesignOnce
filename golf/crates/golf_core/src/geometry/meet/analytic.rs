@@ -345,8 +345,13 @@ fn meets<V: Coords>(
         (AnalyticShape::Straight { .. }, AnalyticShape::Conic { .. }) => {
             swapped(conic_and(sb, sa, ra, epsilon))
         }
+        // Conics in two planes meet on the line where the planes meet, where each crosses the
+        // other's plane; where one only touches the other's plane, the other may pass within
+        // `epsilon` of it only away from where it touches, where the other crosses its plane.
         (AnalyticShape::Conic { .. }, AnalyticShape::Conic { .. }) => {
-            conic_and(sa, sb, rb, epsilon)
+            let mut found = conic_and(sa, sb, rb, epsilon)?;
+            found.extend(swapped(conic_and(sb, sa, ra, epsilon))?);
+            Some(found)
         }
     }
 }

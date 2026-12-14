@@ -555,7 +555,7 @@ impl<'a> FaceQuery<'a> {
         };
         let made = match domain.as_ref() {
             FaceDomain::Parametric(domain) => self.values.measure_to(agree, || {
-                let mut measure = crate::geometry::measure(
+                let (mut measure, turned) = crate::geometry::domain::measure_turned(
                     surface.geometry.as_ref(),
                     &surface.isometry,
                     self.record.same_sense(),
@@ -563,6 +563,19 @@ impl<'a> FaceQuery<'a> {
                     agree,
                 );
                 measure.strips = strips();
+                let coedges = domain
+                    .domain
+                    .loops()
+                    .iter()
+                    .flat_map(|l| &l.coedges)
+                    .filter_map(|c| Some((c, self.edge_curve_local(c.edge()?)?)));
+                crate::geometry::domain::close_to_edges(
+                    &mut measure,
+                    surface.geometry.as_ref(),
+                    &surface.isometry,
+                    (self.record.same_sense(), turned),
+                    coedges,
+                );
                 measure
             }),
             FaceDomain::Facets(_) => {

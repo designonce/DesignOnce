@@ -931,7 +931,9 @@ fn split_chord(state: &mut State<'_>, e: TriEdge, curves: &mut FaceCurves<'_>, r
         state.rule.blocked.insert(key);
         return;
     };
+    let extras = curves.extras.len();
     let corner = curves.corner_at(edge, t);
+    let mut taken = false;
     for (te, uv) in targets {
         let Chord::Edge { from: a, to: b, .. } = *state.mesh.edge(te) else {
             continue;
@@ -944,6 +946,7 @@ fn split_chord(state: &mut State<'_>, e: TriEdge, curves: &mut FaceCurves<'_>, r
             state.refused.push(te);
             continue;
         };
+        taken = true;
         let [first, second] = split.halves;
         *state.mesh.edge_mut(first) = Chord::Edge {
             edge,
@@ -971,6 +974,11 @@ fn split_chord(state: &mut State<'_>, e: TriEdge, curves: &mut FaceCurves<'_>, r
         state
             .refiner
             .after_split(&mut state.mesh, &mut state.rule, &split);
+    }
+    // A point no chord took is no point of the face: were it kept as one, stitching would give it
+    // to the faces beside it and not to this one, which leaves a gap along the edge.
+    if !taken {
+        curves.forget_extras_from(extras);
     }
 }
 

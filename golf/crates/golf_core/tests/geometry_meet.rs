@@ -633,6 +633,46 @@ fn in_space_a_line_through_a_circle_and_two_circles_at_right_angles_meet_where_e
 }
 
 #[test]
+fn a_circle_passing_near_where_another_touches_its_plane_meets_it_where_it_crosses_the_others_plane()
+ {
+    // A circle of radius 5 in the plane y = 0 touches the plane z = 0 at (18, 0, 0), and a circle
+    // of radius r = 18 - gap about the origin in z = 0 crosses y = 0 at (r, 0, 0), gap from where
+    // the first touches: there it is √(gap² + 25) - 5, about gap² / 10, from the first, within
+    // epsilon, at a right angle. The first meets z = 0 only where it touches it, gap away.
+    let gap = 7e-4;
+    // Each starts away from where they meet, which the ends would find.
+    let (a, ia) = circle3([0., 0., 0.], 18. - gap, [0., 1., 0.], [-1., 0., 0.]);
+    let (b, ib) = circle3([18., 0., -5.], 5., [0., 0., -1.], [1., 0., 0.]);
+    let near = (gap * gap + 25.).sqrt() - 5.;
+    let epsilon = 1e-6;
+    assert!(near < epsilon);
+    let met = intersections(
+        &placed(&a, ia),
+        whole(&a),
+        &placed(&b, ib),
+        whole(&b),
+        epsilon,
+    );
+    let [
+        Meet::Point {
+            point,
+            distance,
+            touching,
+            ..
+        },
+    ] = met[..]
+    else {
+        panic!("{met:?}");
+    };
+    assert!(
+        (point - Vector3::new(18. - gap, 0., 0.)).length() <= ROUNDING,
+        "{met:?}"
+    );
+    assert!((distance - near).abs() <= ROUNDING, "{met:?}");
+    assert!(!touching);
+}
+
+#[test]
 fn a_meeting_outside_either_range_is_not_one() {
     let (c, ic) = circle2([0., 0.], 2., 0., PI);
     let (l, il) = line2([-3., -1.], [3., -1.]);

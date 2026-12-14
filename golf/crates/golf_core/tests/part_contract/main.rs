@@ -1588,19 +1588,23 @@ fn a_part_moved_a_hundred_times_shares_each_curve_s_hierarchy_and_boxes_its_edge
 }
 
 #[test]
-fn opposite_trim_strips_contribute_to_the_volume_error() {
+fn opposite_trim_strips_leave_the_volume_and_contribute_to_its_error() {
     let strip = BASE_TOLERANCE / 2.;
     let (cube, _) = common::cubes(&[(Point3::ZERO, 0.)], strip);
     let m = cube.mass_properties().expect("six trimmed faces");
-    // The area missing from each cap is the integral of strip * sin(pi*x).
-    let off = 1. - m.volume;
-    let expected = 2. * strip / (3. * std::f64::consts::PI);
+    // Each cap's pcurves lie strip * sin(pi*x) inside its edges; the cap is measured out to the
+    // edges, as the sides that share them are, so the cube is whole.
     assert!(
-        (off - expected).abs() <= golf_spaces::rounding::of(1.),
+        (m.volume - 1.).abs() <= golf_spaces::rounding::of(1.),
         "{m:?}"
     );
-    // Four times the analytic discrepancy is the accuracy requirement for these strips.
-    assert!(off <= m.volume_error && m.volume_error <= 4. * off, "{m:?}");
+    // The strips' share of the volume, which the cube would lack without them, is in its error,
+    // to within four times.
+    let strips = 2. * strip / (3. * std::f64::consts::PI);
+    assert!(
+        strips <= m.volume_error && m.volume_error <= 4. * strips,
+        "{m:?}"
+    );
 }
 
 #[test]

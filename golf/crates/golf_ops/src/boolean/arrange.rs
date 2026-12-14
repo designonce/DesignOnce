@@ -77,6 +77,9 @@ const ONE_PLACE: f64 = 1e-3;
 const SPREAD_SLACK: f64 = 1.01;
 /// The difference in how fast two curves turn within which they turn alike.
 const EQUAL_TURN: f64 = 1e-12;
+/// How many points along each of two ways between the same nodes give which side of the other it
+/// lies on.
+const WAY_SAMPLES: usize = 16;
 /// The share of a piece's range stepped along it to find how fast its direction turns, where its
 /// pcurve gives no second derivative.
 const TURN_STEP: f64 = 1e-4;
@@ -175,13 +178,18 @@ impl Item {
 
     /// Its curve's leaves over its range, in order along it, as chords in the window.
     fn chords(&self) -> Vec<Chord> {
-        let pcurve = self.pcurve();
         let (a, b) = self.chart_ends();
-        let range = (a.min(b), a.max(b));
-        pcurve
+        self.chords_over((a.min(b), a.max(b)))
+    }
+
+    /// Its curve's leaves over `range` of its pcurve's parameter, in order along it, as chords in
+    /// the window.
+    fn chords_over(&self, range: (f64, f64)) -> Vec<Chord> {
+        self.pcurve()
             .chord_leaves(range)
             .into_iter()
             .map(|leaf| Chord {
+                domain: leaf.domain,
                 ends: leaf.ends.map(|p| p + self.shift),
                 sag: leaf.bounds.sag,
                 spread: leaf.bounds.spread,
@@ -223,6 +231,8 @@ fn chart_param(pcurve: &Pcurve, t: f64) -> f64 {
 /// A chord of a leaf of a piece's curve, in the window.
 #[derive(Clone, Copy, Debug)]
 struct Chord {
+    /// The leaf's range of its pcurve's parameter.
+    domain: (f64, f64),
     ends: [Point2; 2],
     /// The furthest the leaf is from the chord.
     sag: f64,
@@ -250,6 +260,19 @@ fn distance_bounds(chords: &[Chord], uv: Point2) -> (f64, f64) {
             (least.min(d - c.sag), most.min(d + c.sag))
         })
 }
+
+/// The leaves of `item`'s curve over each half of `chord`'s range, in order along it.
+fn halves(item: &Item, chord: &Chord) -> Vec<Chord> {
+    let (lo, hi) = chord.domain;
+    let middle = (lo + hi) / 2.;
+    [(lo, middle), (middle, hi)]
+        .into_iter()
+        .flat_map(|range| item.chords_over(range))
+        .collect()
+}
+
+/// Ways out of a node in their new order, and the heading of the way back.
+type Reordered = (Vec<(usize, bool, Heading)>, Heading);
 
 /// How a curve leaves a point on it: the direction it runs in, as an angle, and how fast that
 /// direction turns anticlockwise per unit of length in the parameters.
@@ -492,41 +515,67 @@ impl<'f> Graph<'f> {
             .sum()
     }
 
-    /// Whether every point of the piece whose leaves are `s` is within `reach` on the surface of
-    /// the piece whose leaves are `e`, or within the nodes' nearness of it in the parameters. A
-    /// step in the parameters is taken at its greatest stretch at the ends of the part of a chord
-    /// looked at. `false` where that is not shown within [`WITHIN_PARTS`] parts.
-    fn runs_within(&self, s: &[Chord], e: &[Chord], reach: f64) -> bool {
-        // A part of a chord with both ends within a distance of one chord of `e` is all within it,
-        // as the distance from a segment is convex. A leaf crosses each line across its chord, so
-        // it is within its sag of each point of the chord.
-        if s.is_empty() || e.is_empty() {
+    /// Whether every point of item `s`, whose leaves are `s_chords`, is within `reach` on the
+    /// surface of item `e`, whose leaves are `e_chords`, or within the nodes' nearness of it in the
+    /// parameters. A step in the parameters is taken at its greatest stretch at the ends of the
+    /// leaf looked at. `false` where that is not shown within [`WITHIN_PARTS`] leaves.
+    fn runs_within(
+        &self,
+        (s, s_chords): (&Item, &[Chord]),
+        (e, e_chords): (&Item, &[Chord]),
+        reach: f64,
+    ) -> bool {
+        // A leaf with both ends within a distance of one chord of `e`, less its sag, is all within
+        // it, as the distance from a segment is convex and a leaf crosses each line across its
+        // chord, so it is within its sag of each point of the chord. Where that is not shown, the
+        // leaf is split in two; or the leaf of `e` nearest it, where only that one's sag, larger
+        // than the leaf's, keeps it from being shown.
+        if s_chords.is_empty() || e_chords.is_empty() {
             return false;
         }
-        let mut parts = s.iter().map(|c| (c.ends, c.sag)).collect::<Vec<_>>();
+        let mut along = e_chords.to_vec();
+        let mut parts = s_chords.to_vec();
+        parts.reverse();
         let mut looked = 0;
-        while let Some(([a, b], sag)) = parts.pop() {
+        while let Some(part) = parts.pop() {
             looked += 1;
+            let [a, b] = part.ends;
             let limit = self
                 .reach_in_window(a, reach)
                 .min(self.reach_in_window(b, reach));
-            let within = |c: &Chord| {
+            let off = |c: &Chord| {
                 [a, b]
                     .into_iter()
-                    .all(|p| segment_distance(&c.ends, p) + c.sag + sag <= limit)
+                    .map(|p| segment_distance(&c.ends, p))
+                    .fold(0., f64::max)
             };
-            if e.iter().any(within) {
+            if along.iter().any(|c| off(c) + c.sag + part.sag <= limit) {
                 continue;
             }
             let least = [a, b]
-                .map(|p| distance_bounds(e, p).0)
+                .map(|p| distance_bounds(&along, p).0)
                 .into_iter()
                 .fold(f64::NEG_INFINITY, f64::max);
-            if least - sag > limit || looked >= WITHIN_PARTS {
+            if least - part.sag > limit || looked >= WITHIN_PARTS {
                 return false;
             }
-            let m = (a + b) / 2.;
-            parts.extend([([m, b], sag), ([a, m], sag)]);
+            let nearest = (0..along.len())
+                .min_by(|&i, &j| off(&along[i]).total_cmp(&off(&along[j])))
+                .filter(|&k| along[k].sag > part.sag && off(&along[k]) + part.sag <= limit);
+            let finer = match nearest {
+                Some(k) => halves(e, &along[k]),
+                None => halves(s, &part),
+            };
+            if finer.is_empty() {
+                return false;
+            }
+            match nearest {
+                Some(k) => {
+                    along.splice(k..=k, finer);
+                    parts.push(part);
+                }
+                None => parts.extend(finer.into_iter().rev()),
+            }
         }
         true
     }
@@ -823,7 +872,8 @@ fn pick_window_split(
 
 /// The regions of `face`: the whole face where no section cuts it. Ends of curves within `epsilon`
 /// of each other in the face's parameters are one node. Adds to `loose` the parts of sections that
-/// bound no region of it because an end of each is reached by nothing else.
+/// bound no region of it because an end of each is reached by nothing else, and to `narrow` the
+/// regions between two of its edges within their reach of each other, which are left out.
 pub(crate) fn regions(
     operands: [&Part; 2],
     face: FaceId,
@@ -831,6 +881,7 @@ pub(crate) fn regions(
     epsilon: f64,
     tolerances: Tolerances,
     loose: &mut Vec<LoosePart>,
+    narrow: &mut Vec<Narrow>,
 ) -> Result<Vec<Region>, OpError> {
     let operand = operands[face.0];
     let Some(mut g) = geometry(operand.view(), face.1) else {
@@ -1150,17 +1201,21 @@ pub(crate) fn regions(
         trace(&graph).ok_or_else(|| OpError::OpenRegion(face.0, face.1).in_part(operand.key()))?;
     loose.extend(dropped);
     // Between two sections that run along each other there is no region, only the width of their
-    // tolerance.
-    cycles.retain(|c| !is_sliver(&graph, c));
-    // Outer boundaries of regions, which run anticlockwise round a point inside them, and holes in
-    // the innermost around them.
-    let anticlockwise = cycles
+    // tolerance; unless the window cuts it off a wider region it carries on into across a side.
+    let slivers = cycles
         .iter()
-        .map(|c| {
-            let d = domain(&graph, &[c])?;
-            Ok::<_, OpError>(d.interior_point().is_some_and(|p| d.winding(p) > 0))
+        .map(|c| is_sliver(&graph, c))
+        .collect::<Vec<_>>();
+    let kept = (0..cycles.len())
+        .map(|k| {
+            !slivers[k]
+                || (0..cycles.len()).any(|m| {
+                    !slivers[m] && crosses_into(&graph, operands, found, &cycles[k], &cycles[m])
+                })
         })
-        .collect::<Result<Vec<_>, _>>()?;
+        .collect::<Vec<_>>();
+    let mut keep = kept.iter();
+    cycles.retain(|_| keep.next().is_some_and(|&k| k));
     // Each item's reach: its edge's or section's, or the face's for a side of the window.
     let item_reaches = graph
         .items
@@ -1173,6 +1228,50 @@ pub(crate) fn regions(
             })
         })
         .collect::<Vec<_>>();
+    // Nor is there one between two of the face's own edges within their reach of each other, as
+    // near a point where its sides meet tangent.
+    let (narrowed, cycles) = cycles
+        .into_iter()
+        .partition::<Vec<_>, _>(|c| is_narrow(&graph, c, &item_reaches));
+    narrow.extend(narrowed.iter().filter_map(|c| {
+        let side = |&(i, _): &(usize, bool)| {
+            let item = &graph.items[i];
+            match item.kind {
+                ItemKind::Edge(e, _) => Some((e, item.from.min(item.to), item.from.max(item.to))),
+                _ => None,
+            }
+        };
+        let [a, b] = c.as_slice() else {
+            return None;
+        };
+        let uv = graph.nodes[graph.items[a.0].nodes[0]].uv;
+        Some(Narrow {
+            sides: [side(a)?, side(b)?],
+            at: surface.isometry * surface.geometry.point(UVmm(uv)),
+        })
+    }));
+    // Outer boundaries of regions, which run anticlockwise round a point inside them, and holes in
+    // the innermost around them.
+    let mut anticlockwise = cycles
+        .iter()
+        .map(|c| {
+            let d = domain(&graph, &[c])?;
+            Ok::<_, OpError>(d.interior_point().is_some_and(|p| d.winding(p) > 0))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    // A sliver kept for the region it carries on into across the window runs as that region does:
+    // it has no point inside it of its own.
+    for k in 0..cycles.len() {
+        if !is_sliver(&graph, &cycles[k]) {
+            continue;
+        }
+        if let Some(m) = (0..cycles.len()).find(|&m| {
+            !is_sliver(&graph, &cycles[m])
+                && crosses_into(&graph, operands, found, &cycles[k], &cycles[m])
+        }) {
+            anticlockwise[k] = anticlockwise[m];
+        }
+    }
     // How many times longer than in the parameters lengths on the surface are, at least, at a
     // point: 1 on planes and cylinders, whose parameters are lengths.
     let stretch = |p: Point2| super::tolerances::stretch(surface.geometry, UVmm(p));
@@ -1235,7 +1334,19 @@ pub(crate) fn regions(
                             && (h - hi).abs() <= graph.epsilon
                     })
             });
-            if a != b && meets {
+            // Or where one touches a side at one place, where a curve that bounds it crosses the
+            // side at no point of the result and carries on bounding the other: the region left
+            // of a curve is the same either side of the window.
+            let touches = || {
+                crosses_into(
+                    &graph,
+                    operands,
+                    found,
+                    &cycles[outers[a]],
+                    &cycles[outers[b]],
+                )
+            };
+            if a != b && (meets || touches()) {
                 join(&mut group, a, b);
             }
         }
@@ -1946,6 +2057,16 @@ type Cycle = Vec<(usize, bool)>;
 /// upper ends of the part's range in its curve's `u`.
 pub(crate) type LoosePart = (usize, f64, f64);
 
+/// A region of a face between two of its edges within their reach of each other, which is left out.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Narrow {
+    /// The parts of the two edges: each edge, and the lower and upper ends of the part's range in
+    /// its curve's `u`.
+    pub sides: [(OperandEdge, f64, f64); 2],
+    /// A point where the two parts meet.
+    pub at: Point3,
+}
+
 /// Every cycle of the graph with its region on the left: each item and whether it is crossed
 /// forwards, and the parts of sections left out of them because an end of each is reached by
 /// nothing else. `None` where a walk does not come back to where it started.
@@ -1979,8 +2100,8 @@ fn trace(graph: &Graph) -> Option<(Vec<Cycle>, Vec<LoosePart>)> {
                 matches!(e.kind, ItemKind::Edge(..))
                     && (e.nodes == s.nodes || e.nodes == [s.nodes[1], s.nodes[0]])
                     && graph.runs_within(
-                        &chords[i],
-                        along,
+                        (s, &chords[i]),
+                        (e, along),
                         s.nodes
                             .iter()
                             .map(|&n| graph.nodes[n].reach.max(spread(n)))
@@ -2013,8 +2134,27 @@ fn trace(graph: &Graph) -> Option<(Vec<Cycle>, Vec<LoosePart>)> {
         let in_window = chords[k].iter().map(Chord::most_length).sum::<f64>();
         in_window <= graph.epsilon || graph.most_length_on(&chords[k]) <= slack * spread
     };
+    let over = (0..graph.items.len()).map(over_edge).collect::<Vec<_>>();
+    // But not a piece the window cuts off a section that leaves the edge elsewhere: where it ends at
+    // a side of the window, at no point of the result, the region beyond it there is bounded by
+    // the section, which the result cannot change to the edge.
+    let section = |i: usize| match graph.items[i].kind {
+        ItemKind::Section(s, _) => Some(s),
+        _ => None,
+    };
+    let leaves = (0..graph.items.len())
+        .filter(|&i| !over[i])
+        .filter_map(section)
+        .collect::<HashSet<_>>();
     let mut kept = (0..graph.items.len())
-        .map(|i| !over_edge(i) && !point(i))
+        .map(|i| {
+            let cut_off = section(i).is_some_and(|s| leaves.contains(&s))
+                && graph.items[i]
+                    .nodes
+                    .iter()
+                    .any(|&n| graph.nodes[n].vertex.is_none());
+            (!over[i] || cut_off) && !point(i)
+        })
         .collect::<Vec<_>>();
     // So does each piece of a section split along an edge where the edge is not: its ends are the
     // edge's or on it, reached by nothing but the section's pieces, and its middle is on it.
@@ -2058,7 +2198,7 @@ fn trace(graph: &Graph) -> Option<(Vec<Cycle>, Vec<LoosePart>)> {
             .any(|((e, b), along)| {
                 b.is_some_and(|(lo, hi)| {
                     middle.cmpge(lo - near).all() && middle.cmple(hi + near).all()
-                }) && graph.runs_within(&chords[i], along, reach)
+                }) && graph.runs_within((s, &chords[i]), (e, along), reach)
                     && s.nodes.iter().all(|&n| {
                         let uv = graph.nodes[n].uv;
                         e.nodes.contains(&n)
@@ -2168,7 +2308,8 @@ fn trace(graph: &Graph) -> Option<(Vec<Cycle>, Vec<LoosePart>)> {
                 && j != i
                 && matches!(graph.items[j].kind, ItemKind::Edge(..))
                 && graph.items[j].nodes[1] == n
-                && (ends[m] == 2 || graph.runs_within(&chords[i], &chords[j], reach))
+                && (ends[m] == 2
+                    || graph.runs_within((item, &chords[i]), (&graph.items[j], &chords[j]), reach))
         });
         if let Some(&(j, ..)) = back
             && !used.contains(&(i, true))
@@ -2198,10 +2339,16 @@ fn trace(graph: &Graph) -> Option<(Vec<Cycle>, Vec<LoosePart>)> {
             }
             cycle.push(current);
             let (node, back) = arrives(current.0, current.1);
-            // The first way out clockwise from the way back.
-            let next = out[node]
+            let ways = out[node]
                 .iter()
                 .filter(|&&(i, f, _)| (i, f) != (current.0, !current.1) || out[node].len() == 1)
+                .copied()
+                .collect::<Vec<_>>();
+            let (ways, back) =
+                untied(graph, node, &ways, (current.0, !current.1, back)).unwrap_or((ways, back));
+            // The first way out clockwise from the way back.
+            let next = ways
+                .iter()
                 .min_by(|a, b| a.2.clockwise_order(b.2, back, graph.nodes[node].reach))
                 .map(|&(i, f, _)| (i, f));
             match next? {
@@ -2212,6 +2359,245 @@ fn trace(graph: &Graph) -> Option<(Vec<Cycle>, Vec<LoosePart>)> {
         cycles.push(cycle);
     }
     Some((cycles, loose))
+}
+
+/// Where two of the ways out of `node`, and the way `back`, leave within a tie of each other,
+/// widened by how far each way's start was moved onto the node over the way's length, all
+/// of them headed to where each is at one distance from its start, moved to start at the node:
+/// curves that meet only at their ends cross a circle about it in the order they leave it. The
+/// distance doubles from the node's reach until each two tied ways are further apart than that
+/// there. `None` where none are tied, or no distance up to half the shortest tied way parts them.
+fn untied(
+    graph: &Graph,
+    node: usize,
+    ways: &[(usize, bool, Heading)],
+    back: (usize, bool, Heading),
+) -> Option<Reordered> {
+    let reach = graph.nodes[node].reach;
+    let all = ways
+        .iter()
+        .copied()
+        .chain(std::iter::once(back))
+        .collect::<Vec<_>>();
+    let at = graph.nodes[node].uv;
+    // Each way's start and far end in its curve's `u`, its start's point, and how far its far end
+    // is from that.
+    let ends = all
+        .iter()
+        .map(|&(i, forward, _)| {
+            let item = &graph.items[i];
+            let (from, to) = match forward {
+                true => (item.from, item.to),
+                false => (item.to, item.from),
+            };
+            let start = item.point(from);
+            (from, to, start, (item.point(to) - start).length())
+        })
+        .collect::<Vec<_>>();
+    // A way whose start was moved onto the node heads, from the node, as much as that move over
+    // its length away from where its tangent heads.
+    let moved = ends
+        .iter()
+        .map(|&(_, _, start, far)| match far > 0. {
+            true => (start - at).length() / far,
+            false => 0.,
+        })
+        .collect::<Vec<_>>();
+    let tied = |a: usize, b: usize| {
+        let (ha, hb) = (all[a].2, all[b].2);
+        let angle = (ha.angle - hb.angle + PI).rem_euclid(TAU) - PI;
+        angle.abs() <= ha.tie.max(hb.tie) + moved[a] + moved[b] || ha.cross_within(hb, reach)
+    };
+    let pairs = (0..all.len())
+        .flat_map(|a| (a + 1..all.len()).map(move |b| (a, b)))
+        .filter(|&(a, b)| tied(a, b))
+        .collect::<Vec<_>>();
+    if pairs.is_empty() {
+        return None;
+    }
+    let most = pairs
+        .iter()
+        .flat_map(|&(a, b)| [ends[a].3, ends[b].3])
+        .fold(f64::INFINITY, f64::min)
+        / 2.;
+    let apart = graph.reach_in_window(at, reach);
+    // Where way `k` first comes to `distance` from its start, by bisection from there, moved as its
+    // start is to the node.
+    let along = |k: usize, distance: f64| {
+        let item = &graph.items[all[k].0];
+        let (from, to, start, far) = ends[k];
+        let point = match far <= distance {
+            true => item.point(to),
+            false => {
+                let (mut lo, mut hi) = (0., 1.);
+                for _ in 0..BISECTIONS {
+                    let middle = (lo + hi) / 2.;
+                    match (item.point(from + (to - from) * middle) - start).length() < distance {
+                        true => lo = middle,
+                        false => hi = middle,
+                    }
+                }
+                item.point(from + (to - from) * (lo + hi) / 2.)
+            }
+        };
+        point - start + at
+    };
+    let Some(points) = std::iter::successors(Some(2. * apart), |d| Some(2. * d))
+        .take_while(|&d| d <= most)
+        .map(|d| (0..all.len()).map(|k| along(k, d)).collect::<Vec<_>>())
+        .find(|points| {
+            pairs
+                .iter()
+                .all(|&(a, b)| (points[a] - points[b]).length() > apart)
+        })
+    else {
+        if let Some(beside) = beside_to_one_node(graph, node, &all, &pairs) {
+            return Some(beside);
+        }
+        // Ways that end where they start, or within reach of it, show nothing of where they run.
+        return (2. * most > apart)
+            .then(|| bent_apart(&all, &pairs, 2. * most))
+            .flatten();
+    };
+    let mut untied = all
+        .iter()
+        .zip(&points)
+        .map(|(&(i, forward, heading), &p)| {
+            let heading = Heading {
+                angle: angle(p - at),
+                turn: 0.,
+                tie: 0.,
+                lateral: 0.,
+                rank: heading.rank,
+            };
+            (i, forward, heading)
+        })
+        .collect::<Vec<_>>();
+    let back = untied.pop()?.2;
+    Some((untied, back))
+}
+
+/// [`untied`]'s ways, where each two tied ways run from `node` to one other node, within its reach
+/// of each other all the way: each tied way headed by which side of the chord between the nodes it
+/// lies on, on average over [`WAY_SAMPLES`] points along it as they are, not moved to start at the
+/// node. Their ends are merged into the nodes up to the reach, so a way's start may lie to one
+/// side of the node though its tangent heads it to the other: across a window side, an edge and a
+/// section a fraction of the reach apart there, which converge to one node a little further on.
+/// The mean offset is the area between two of them over the chord, and the same however the
+/// window cuts them. `None` where two tied ways end at different nodes, a chord is shorter than the
+/// reach, or two tied ways lie alike.
+fn beside_to_one_node(
+    graph: &Graph,
+    node: usize,
+    all: &[(usize, bool, Heading)],
+    pairs: &[(usize, usize)],
+) -> Option<Reordered> {
+    let far = |k: usize| {
+        let (i, forward, _) = all[k];
+        graph.items[i].nodes[usize::from(forward)]
+    };
+    if pairs
+        .iter()
+        .any(|&(a, b)| far(a) != far(b) || far(a) == node)
+    {
+        return None;
+    }
+    let at = graph.nodes[node].uv;
+    let tied = pairs
+        .iter()
+        .flat_map(|&(a, b)| [a, b])
+        .collect::<HashSet<_>>();
+    // Each tied way's mean offset to the left of the chord from the node to its far node.
+    let mut offsets = HashMap::new();
+    for &k in &tied {
+        let chord = graph.nodes[far(k)].uv - at;
+        let length = chord.length();
+        if length <= graph.nodes[node].reach {
+            return None;
+        }
+        let direction = chord / length;
+        let (i, forward, _) = all[k];
+        let item = &graph.items[i];
+        let (from, to) = match forward {
+            true => (item.from, item.to),
+            false => (item.to, item.from),
+        };
+        let mean = (0..WAY_SAMPLES)
+            .map(|j| {
+                let t = from + (to - from) * (j as f64 + 0.5) / WAY_SAMPLES as f64;
+                direction.perp_dot(item.point(t) - at)
+            })
+            .sum::<f64>()
+            / WAY_SAMPLES as f64;
+        offsets.insert(k, (angle(chord), mean / length));
+    }
+    if pairs.iter().any(|&(a, b)| offsets[&a].1 == offsets[&b].1) {
+        return None;
+    }
+    let mut beside = all
+        .iter()
+        .enumerate()
+        .map(|(k, &(i, forward, heading))| match offsets.get(&k) {
+            Some(&(chord, offset)) => (
+                i,
+                forward,
+                Heading {
+                    angle: chord + offset,
+                    turn: 0.,
+                    tie: 0.,
+                    lateral: 0.,
+                    ..heading
+                },
+            ),
+            None => (i, forward, heading),
+        })
+        .collect::<Vec<_>>();
+    let back = beside.pop()?.2;
+    Some((beside, back))
+}
+
+/// [`untied`]'s ways, where tied ways stay within the node's reach of each other along the
+/// shortest of them, whose far end is `length` from its start, further than that reach, and each
+/// two turn at different rates: each tied way headed along its chord over `length`, from its angle
+/// and turn, `angle + turn * length / 2`. How far apart two ways are at the end of the shorter is
+/// then `Δangle * length + Δturn * length² / 2`, so their angles order them where they leave at a
+/// small angle, though they turn the other way a little (a fitted section beside an edge it leaves
+/// at a small real angle), and their turns where they leave at one angle. `None` where two tied
+/// ways turn alike: their laterals and ranks order them.
+fn bent_apart(
+    all: &[(usize, bool, Heading)],
+    pairs: &[(usize, usize)],
+    length: f64,
+) -> Option<Reordered> {
+    if pairs
+        .iter()
+        .any(|&(a, b)| (all[a].2.turn - all[b].2.turn).abs() <= EQUAL_TURN)
+    {
+        return None;
+    }
+    let tied = pairs
+        .iter()
+        .flat_map(|&(a, b)| [a, b])
+        .collect::<HashSet<_>>();
+    let mut bent = all
+        .iter()
+        .enumerate()
+        .map(|(k, &(i, forward, heading))| match tied.contains(&k) {
+            true => (
+                i,
+                forward,
+                Heading {
+                    angle: heading.angle + heading.turn * length / 2.,
+                    turn: 0.,
+                    tie: 0.,
+                    ..heading
+                },
+            ),
+            false => (i, forward, heading),
+        })
+        .collect::<Vec<_>>();
+    let back = bent.pop()?.2;
+    Some((bent, back))
 }
 
 /// Whether the cycle is two sections along the same curve, one each way, or a section and an edge
@@ -2235,8 +2621,26 @@ fn is_sliver(graph: &Graph, cycle: &[(usize, bool)]) -> bool {
         _ => return false,
     };
     ends && {
-        let [a, b] = [a, b].map(Item::chords);
-        graph.runs_within(&a, &b, reach) && graph.runs_within(&b, &a, reach)
+        let [ca, cb] = [a, b].map(Item::chords);
+        graph.runs_within((a, &ca), (b, &cb), reach) && graph.runs_within((b, &cb), (a, &ca), reach)
+    }
+}
+
+/// Whether the cycle is two edges between the same nodes within their own `reaches` of each other:
+/// a region of the face narrower than reach.
+fn is_narrow(graph: &Graph, cycle: &[(usize, bool)], reaches: &[f64]) -> bool {
+    let &[(i, _), (j, _)] = cycle else {
+        return false;
+    };
+    let (a, b) = (&graph.items[i], &graph.items[j]);
+    let edges = [a, b]
+        .iter()
+        .all(|item| matches!(item.kind, ItemKind::Edge(..)));
+    let ends = a.nodes == b.nodes || a.nodes == [b.nodes[1], b.nodes[0]];
+    let reach = reaches[i].max(reaches[j]);
+    edges && ends && {
+        let [ca, cb] = [a, b].map(Item::chords);
+        graph.runs_within((a, &ca), (b, &cb), reach) && graph.runs_within((b, &cb), (a, &ca), reach)
     }
 }
 
@@ -2526,6 +2930,25 @@ fn body_loops(
         }
     }
     body_loops_of(pieces, &next, operands, found, flip)
+}
+
+/// Whether a curve bounding cycle `a` crosses a side of the window at no point of the result,
+/// turning there to the next item of `a` rather than running along the side, and carries on in `b`
+/// after it, where `b` turns to it there too.
+fn crosses_into(
+    graph: &Graph,
+    operands: [&Part; 2],
+    found: &Found,
+    a: &[(usize, bool)],
+    b: &[(usize, bool)],
+) -> bool {
+    let (from, to) = (cycle_pieces(graph, a), cycle_pieces(graph, b));
+    from.iter()
+        .filter(|(p, _, after)| !after && piece_vertex(operands, found, &p.kind, p.to).is_none())
+        .any(|(p, ..)| {
+            to.iter()
+                .any(|(q, before, _)| !before && carries_on(operands, found, p, q).is_some())
+        })
 }
 
 /// The cycle's items other than the window's sides, as pieces in the cycle's direction, each with

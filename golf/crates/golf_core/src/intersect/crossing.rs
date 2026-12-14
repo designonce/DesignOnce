@@ -1657,9 +1657,36 @@ fn extract_meetings(
                         j += 1;
                     }
                 } else if whole {
-                    found.extend(meeting(samples[first].t, false).map(CurveSurfaceMeeting::Point));
-                    if k > first {
-                        found.extend(meeting(samples[k].t, false).map(CurveSurfaceMeeting::Point));
+                    // One sample within the tolerance at an end of the range, on the other side
+                    // of the surface from the sample next to it, past the tolerance: the curve
+                    // crosses the surface between them, inside the range, which is where it meets
+                    // it, rather than at the end, which a grazing crossing leaves far from it.
+                    let inside = match (k == first, before, after) {
+                        (true, None, Some(next)) => Some((samples[first], next)),
+                        (true, Some(previous), None) => Some((previous, samples[first])),
+                        _ => None,
+                    };
+                    let crossed = inside.and_then(|(a, b)| {
+                        let end = match before.is_none() {
+                            true => a,
+                            false => b,
+                        };
+                        let resolved = end.off()?.abs() > separation_error(&end)?;
+                        let opposite = a.off()?.signum() != b.off()?.signum();
+                        (resolved && opposite).then(|| crossing(a, b)).flatten()
+                    });
+                    match crossed {
+                        Some(m) => found.push(CurveSurfaceMeeting::Point(m)),
+                        None => {
+                            found.extend(
+                                meeting(samples[first].t, false).map(CurveSurfaceMeeting::Point),
+                            );
+                            if k > first {
+                                found.extend(
+                                    meeting(samples[k].t, false).map(CurveSurfaceMeeting::Point),
+                                );
+                            }
+                        }
                     }
                 }
             }

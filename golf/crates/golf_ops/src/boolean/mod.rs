@@ -38,6 +38,7 @@ mod split;
 pub(crate) mod tolerances;
 
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::sync::Arc;
 
 pub use cookie::apply_cookie_cut;
@@ -865,6 +866,7 @@ fn all_regions(
     let tolerance = tolerances.base();
     let mut regions = Vec::new();
     let mut loose = Vec::new();
+    let mut narrow = Vec::new();
     for &operand in of {
         let part = operands[operand];
         for (f, _) in part.faces() {
@@ -879,11 +881,67 @@ fn all_regions(
                 .map_or(f64::INFINITY, |i| i.shortest_coedge.min(2. * i.clearance));
             let epsilon = tolerances.face_epsilon(local, size);
             regions.extend(arrange::regions(
-                operands, face, found, epsilon, tolerances, &mut loose,
+                operands,
+                face,
+                found,
+                epsilon,
+                tolerances,
+                &mut loose,
+                &mut narrow,
             )?);
         }
     }
+    drop_across_narrow(operands, &mut regions, &narrow)?;
     Ok((regions, loose))
+}
+
+/// Leaves out the two regions across from each region in `narrow` whose faces fold back on each
+/// other there, as either side of the edge along a cusp of a solid: with the narrow region, they
+/// bound a part of it narrower than reach. Regions across from one whose faces carry on from each
+/// other are kept.
+fn drop_across_narrow(
+    operands: [&Part; 2],
+    regions: &mut Vec<arrange::Region>,
+    narrow: &[arrange::Narrow],
+) -> Result<(), OpError> {
+    let across = |&(edge, from, to): &(OperandEdge, f64, f64)| {
+        regions.iter().position(|region| {
+            region.loops.iter().flatten().any(|p| {
+                let (lo, hi) = (p.from.min(p.to), p.from.max(p.to));
+                let near = Tolerances::same_parameter(hi - lo);
+                matches!(p.kind, arrange::PieceKind::Edge(e) if e == edge)
+                    && lo.max(from) + near < hi.min(to)
+            })
+        })
+    };
+    // `None` where the surface has no normal there.
+    let normal = |i: usize, at| {
+        let face = regions[i].face;
+        Ok::<_, OpError>(
+            operands[face.0]
+                .face(face.1)?
+                .surface_normal_at_local(at)
+                .ok(),
+        )
+    };
+    let mut dropped = HashSet::new();
+    for n in narrow {
+        let [Some(a), Some(b)] = n.sides.map(|side| across(&side)) else {
+            continue;
+        };
+        if let (Some(p), Some(q)) = (normal(a, n.at)?, normal(b, n.at)?)
+            && p.dot(q) < 0.
+        {
+            dropped.extend([a, b]);
+        }
+    }
+    *regions = std::mem::take(regions)
+        .into_iter()
+        .enumerate()
+        .filter(|(i, _)| !dropped.contains(i))
+        .map(|(_, region)| region)
+        .collect();
+    Ok(())
 }
 
 /// Whether a part of a section where the faces cross, left loose on one face it cuts, bounds

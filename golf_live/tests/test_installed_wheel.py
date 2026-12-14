@@ -653,7 +653,7 @@ with _locked(folder, shared=True):
     catalog = context["catalog"]
     assert catalog["models"][catalog["default"]]["fingerprint"] == built["fingerprint"]
     measured = json.loads(run([binary, "analyse", "visibility"], cwd=project / "src", env=env))
-    assert measured["result"] == {"volume": 400}
+    assert set(measured["result"]) == {"volume"} and math.isclose(measured["result"]["volume"], 400), measured
     assert not list(project.glob("build/**/*.step"))
     run(
         [python, "-I", "-c", "from fresh_stand.model import build; assert build().material == 'aluminium'"],

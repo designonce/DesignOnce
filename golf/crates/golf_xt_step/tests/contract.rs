@@ -2164,8 +2164,9 @@ fn the_solidworks_block_is_a_solid_with_its_volume() {
 }
 
 /// golf's volume of `Spine_A_H_PLOS.x_b` as converted, in cubic millimetres. It has no closed
-/// form: this is the value measured when its tolerant edges were first fitted.
-const SPINE_VOLUME: f64 = 0.151_666_486_276_395;
+/// form: this is the value measured with each face closed to its edges' curves, which its
+/// tolerant edges let lie up to 6e-4 from the faces' trims.
+const SPINE_VOLUME: f64 = 0.151_642_477_434_598;
 
 #[test]
 fn the_inventor_spine_is_written_whole_on_tolerant_edges() {

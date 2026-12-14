@@ -49,6 +49,22 @@ pub enum Branch {
         /// The angle from `major`, in radians, where the parameter is zero.
         start: f64,
     },
+    /// One branch of a hyperbola about `centre`, its vertex `radii.0` along unit `major`, with
+    /// `radii.1` across it in the plane with unit `normal`: the points `centre + major radii.0
+    /// cosh t + (normal × major) radii.1 sinh t`, for the parameter `t - start`.
+    Hyperbola {
+        /// The centre, where the asymptotes cross.
+        centre: Point3,
+        /// The unit direction from the centre to the branch's vertex.
+        major: Vector3,
+        /// The unit normal of the hyperbola's plane.
+        normal: Vector3,
+        /// The distance from the centre to the vertex, and the conjugate radius across it, in
+        /// millimetres.
+        radii: (f64, f64),
+        /// The hyperbolic angle from the vertex where the parameter is zero.
+        start: f64,
+    },
     /// Points traced along the curve; the parameter is the distance along them. `stopped` says
     /// why tracing ended short of leaving the box or closing, at either end. Made by
     /// [`Branch::points`].
@@ -129,6 +145,16 @@ impl Branch {
                 let (at, out, along) = ellipse_frame(centre, major, normal, *radii, *start);
                 conic(at, out, along, s)
             }
+            Branch::Hyperbola {
+                centre,
+                major,
+                normal,
+                radii,
+                start,
+            } => {
+                let (at, out, along) = hyperbola_frame(centre, major, normal, *radii, *start);
+                hyperbolic(at, out, along, s)
+            }
             Branch::Points {
                 points,
                 closed,
@@ -149,7 +175,7 @@ impl Branch {
     /// The length of the parameter round once, for a closed branch.
     pub fn period(&self) -> Option<f64> {
         match self {
-            Branch::Line { .. } => None,
+            Branch::Line { .. } | Branch::Hyperbola { .. } => None,
             Branch::Circle { radius, .. } => Some(TAU * radius),
             Branch::Ellipse { .. } => Some(TAU),
             Branch::Points {
@@ -158,11 +184,11 @@ impl Branch {
         }
     }
 
-    /// How long the branch is from `s0` to `s1`; for an ellipse, the length of `CHORDS` chords
-    /// along it, a little short of the arc's.
+    /// How long the branch is from `s0` to `s1`; for an ellipse or hyperbola, the length of
+    /// `CHORDS` chords along it, a little short of the arc's.
     pub fn length(&self, s0: f64, s1: f64) -> f64 {
         match self {
-            Branch::Ellipse { .. } => (0..CHORDS)
+            Branch::Ellipse { .. } | Branch::Hyperbola { .. } => (0..CHORDS)
                 .map(|k| {
                     let at = |k: usize| s0 + (s1 - s0) * k as f64 / CHORDS as f64;
                     (self.point(at(k + 1)) - self.point(at(k))).length()
@@ -175,7 +201,7 @@ impl Branch {
     /// Whether the branch closes on itself.
     pub fn closed(&self) -> bool {
         match self {
-            Branch::Line { .. } => false,
+            Branch::Line { .. } | Branch::Hyperbola { .. } => false,
             Branch::Circle { .. } | Branch::Ellipse { .. } => true,
             Branch::Points { closed, .. } => *closed,
         }
@@ -183,9 +209,10 @@ impl Branch {
 
     /// The parts of the branch to look along near `bounds`, each with its range of the parameter:
     /// the part of a line inside `bounds`, all of a marched branch, and each arc of a circle or
-    /// ellipse inside `bounds`, or once round all of it where no part is outside. Ranges reach a
-    /// little past the box each way, but not past a whole turn. An ellipse's arc has its parameter
-    /// measured from the arc's middle.
+    /// ellipse inside `bounds`, or once round all of it where no part is outside, and each arc of a
+    /// hyperbola inside `bounds`. Ranges reach a little past the box each way, but not past a
+    /// whole turn. An ellipse's or hyperbola's arc has its parameter measured from the arc's
+    /// middle.
     pub fn ranges(&self, bounds: &Aabb<Vector3>) -> Vec<(Cow<'_, Branch>, (f64, f64))> {
         match self {
             Branch::Line { origin, direction } => {
@@ -252,6 +279,34 @@ impl Branch {
                     })
                     .collect()
             }
+            Branch::Hyperbola {
+                centre,
+                major,
+                normal,
+                radii,
+                start,
+            } => {
+                let (at, out, along) = hyperbola_frame(centre, major, normal, *radii, *start);
+                hyperbolic_arcs_inside(at, out, along, bounds)
+                    .into_iter()
+                    .filter_map(|(lo, hi)| {
+                        let start = start + (lo + hi) / 2.;
+                        let (at, out, along) =
+                            hyperbola_frame(centre, major, normal, *radii, start);
+                        let range = hyperbolic_arcs_inside(at, out, along, bounds)
+                            .into_iter()
+                            .min_by(|x, y| from_zero(*x).total_cmp(&from_zero(*y)))?;
+                        let arc = Branch::Hyperbola {
+                            centre: *centre,
+                            major: *major,
+                            normal: *normal,
+                            radii: *radii,
+                            start,
+                        };
+                        Some((Cow::Owned(arc), range))
+                    })
+                    .collect()
+            }
             Branch::Points { lengths, .. } => {
                 vec![(Cow::Borrowed(self), (0., lengths[lengths.len() - 1]))]
             }
@@ -281,6 +336,16 @@ impl Track<Vector3> for Branch {
             } => {
                 let (_, out, along) = ellipse_frame(centre, major, normal, *radii, *start);
                 along * real::cos(s) - out * real::sin(s)
+            }
+            Branch::Hyperbola {
+                centre,
+                major,
+                normal,
+                radii,
+                start,
+            } => {
+                let (_, out, along) = hyperbola_frame(centre, major, normal, *radii, *start);
+                along * real::cosh(s) + out * real::sinh(s)
             }
             Branch::Points {
                 points,
@@ -333,7 +398,7 @@ impl Track<Vector3> for Branch {
                     from(at - out)?,
                 ))
             }
-            Branch::Points { .. } => None,
+            Branch::Hyperbola { .. } | Branch::Points { .. } => None,
         }
     }
 
@@ -375,6 +440,109 @@ fn ellipse_frame(
     let (sin, cos) = real::sin_cos(start);
     let out = u * cos + v * sin;
     (centre + out, out, v * cos - u * sin)
+}
+
+/// A hyperbola's point at `start`, the vector from its centre to it, and the derivative there by
+/// the hyperbolic angle; as [`ellipse_frame`] does for an ellipse.
+fn hyperbola_frame(
+    centre: &Point3,
+    major: &Vector3,
+    normal: &Vector3,
+    radii: (f64, f64),
+    start: f64,
+) -> (Point3, Vector3, Vector3) {
+    let (u, v) = (major * radii.0, normal.cross(*major) * radii.1);
+    let (sinh, cosh) = (real::sinh(start), real::cosh(start));
+    let out = u * cosh + v * sinh;
+    (centre + out, out, u * sinh + v * cosh)
+}
+
+/// The point at hyperbolic angle `t` of the hyperbola through `at` with `out` from its centre to
+/// `at` and derivative `along` there.
+fn hyperbolic(at: Point3, out: Vector3, along: Vector3, t: f64) -> Point3 {
+    let half = real::sinh(t / 2.);
+    at + out * (2. * half * half) + along * real::sinh(t)
+}
+
+/// The arc of the hyperbola branch about `centre` (as for [`Branch::Hyperbola`]) from parameter
+/// `s0` to `s1`, exactly, as rational quadratic spans of at most [`HYPERBOLIC_SPAN`] each.
+pub(in crate::intersect) fn hyperbola_arc(
+    (centre, major, normal): (&Point3, &Vector3, &Vector3),
+    radii: (f64, f64),
+    start: f64,
+    (s0, s1): (f64, f64),
+) -> Result<crate::nurbs::Spline<Vector3>, crate::error::GeometryError> {
+    let (at, out, along) = hyperbola_frame(centre, major, normal, radii, start);
+    let spans = ((s1 - s0) / HYPERBOLIC_SPAN).ceil().max(1.) as usize;
+    let half = (s1 - s0) / (2 * spans) as f64;
+    let weight = real::cosh(half);
+    // Each span's middle control point is where the tangents at its ends cross: the point at its
+    // middle angle pushed out from the centre by the inverse of the weight.
+    let (points, weights): (Vec<_>, Vec<_>) = (0..=2 * spans)
+        .map(|k| {
+            let t = s0 + half * k as f64;
+            match k % 2 {
+                0 => (hyperbolic(at, out, along, t), 1.),
+                _ => {
+                    let cosh = real::cosh(t) / weight - 1.;
+                    (at + out * cosh + along * (real::sinh(t) / weight), weight)
+                }
+            }
+        })
+        .unzip();
+    let knots = [0.; 3]
+        .into_iter()
+        .chain((1..spans).flat_map(|i| [i as f64; 2]))
+        .chain([spans as f64; 3])
+        .collect();
+    crate::nurbs::Spline::new(
+        crate::nurbs::KnotVector::new(knots, 2, false)?,
+        points,
+        Some(weights),
+    )
+}
+
+/// The longest hyperbolic angle one rational span of [`hyperbola_arc`] covers.
+const HYPERBOLIC_SPAN: f64 = 1.;
+
+/// The arcs of the hyperbola through `at` (as for [`hyperbolic`]) inside `bounds`, as hyperbolic
+/// angles from `at`, a little past them each way.
+fn hyperbolic_arcs_inside(
+    at: Point3,
+    out: Vector3,
+    along: Vector3,
+    bounds: &Aabb<Vector3>,
+) -> Vec<(f64, f64)> {
+    let inside = |p: Point3| (0..3).all(|i| bounds.min[i] <= p[i] && p[i] <= bounds.max[i]);
+    // Where the hyperbola crosses each plane of the box's sides,
+    // `out (cosh t - 1) + along sinh t = c` with `c` from `at` to the plane: with `w = e^t`,
+    // `(out + along) w² - 2 (out + c) w + out - along = 0`.
+    let mut cuts = (0..3)
+        .flat_map(|i| [bounds.min[i], bounds.max[i]].map(|side| (i, side - at[i])))
+        .flat_map(|(i, c)| roots(out[i] + along[i], -2. * (out[i] + c), out[i] - along[i]))
+        .filter(|&w| w > 0.)
+        .map(real::ln)
+        .collect::<Vec<_>>();
+    cuts.sort_by(f64::total_cmp);
+    // The branch runs out of any box both ways, so each arc inside lies between two cuts.
+    let mut runs: Vec<(f64, f64)> = Vec::new();
+    let mut previous = false;
+    for pair in cuts.windows(2) {
+        let (lo, hi) = (pair[0], pair[1]);
+        let now = inside(hyperbolic(at, out, along, (lo + hi) / 2.));
+        match (now, previous, runs.last_mut()) {
+            (true, true, Some(run)) => run.1 = hi,
+            (true, _, _) => runs.push((lo, hi)),
+            (false, _, _) => {}
+        }
+        previous = now;
+    }
+    runs.into_iter()
+        .map(|(lo, hi)| {
+            let past = (hi - lo) * PAST;
+            (lo - past, hi + past)
+        })
+        .collect()
 }
 
 /// How many times longer than it is wide an ellipse may be for its meetings to be found in closed

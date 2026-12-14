@@ -266,6 +266,13 @@ impl<'p> FaceCurves<'p> {
         Corner::Extra(k)
     }
 
+    /// Forgets the extra points added since the face had `count`, as one no chord took.
+    pub fn forget_extras_from(&mut self, count: usize) {
+        for (edge, t) in self.extras.drain(count.min(self.extras.len())..) {
+            self.index.remove(&(edge, t.to_bits()));
+        }
+    }
+
     /// Adds the point at parameter `t` to the edge's points, where it is inside its range and not
     /// one of them already. Whether it was added.
     pub fn include(&mut self, edge: EdgeKey, t: f64) -> bool {

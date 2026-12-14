@@ -663,8 +663,9 @@ const START_SHARE: f64 = 0.25;
 
 /// The branches inside both faces through `starts`, points on an edge of either face within the
 /// tolerance of the other face's surface, inside it: each traced both ways from a start until it
-/// leaves either face or reaches one of the `known` stretches, at a start or else its last point
-/// inside or the point it reached the stretch at, or stops. A branch from a start on a known
+/// leaves either face or reaches one of the `known` stretches, at a start or else where it leaves
+/// a face over a known stretch, its last point inside or the point it reached the stretch at, or
+/// stops. A branch from a start on a known
 /// stretch along it is none. `None` where a branch runs within [`HUGS`] tolerances of a face's
 /// boundary away from its ends, along an edge rather than across the faces, or closes from a start,
 /// which it only touches the faces' boundary at.
@@ -752,6 +753,10 @@ pub(in crate::intersect) fn between(
     }
     Some(branches)
 }
+
+/// How many times a point of a known stretch and of a chord are each projected onto the other in
+/// turn, to find where they come nearest.
+const NEAREST_ROUNDS: usize = 3;
 
 /// Points along each side of a grid over a face's parameters looked at for seeds of closed
 /// branches.
@@ -1068,6 +1073,55 @@ impl Walk<'_, '_> {
         })
     }
 
+    /// Where the step of `h` from `p`, with parameters `uv`, along `tangent` to `next`, which is
+    /// out of a face, crosses a known stretch: the step is halved until the points of both
+    /// surfaces inside and outside the faces are within the tolerance of each other, or no point
+    /// is found between them, as near where the surfaces touch; the point of a stretch nearest
+    /// the chord between those two is the crossing where it is within the stretch's reach of it.
+    fn crossing_out(
+        &self,
+        p: Point3,
+        next: Point3,
+        tangent: Vector3,
+        uv: [UVmm; 2],
+        h: f64,
+    ) -> Option<Point3> {
+        let [a, b] = self.faces.each_ref().map(|f| f.surface);
+        let (mut inside, mut outside) = ((0., p), (h, next));
+        while outside.0 - inside.0 > self.tolerance {
+            let m = (inside.0 + outside.0) / 2.;
+            let Ok(c) = corrected_within(
+                a,
+                b,
+                p + tangent * m,
+                Some(tangent),
+                None,
+                Some(uv),
+                self.tolerance,
+            ) else {
+                break;
+            };
+            match self.holds(c.uv) {
+                true => inside = (m, c.point),
+                false => outside = (m, c.point),
+            }
+        }
+        let (q, r) = (inside.1, outside.1);
+        let chord = r - q;
+        let on_chord = |c: Point3| {
+            let t = (c - q).dot(chord) / chord.length_squared().max(f64::MIN_POSITIVE);
+            q + chord * t.clamp(0., 1.)
+        };
+        self.known.iter().find_map(|known| {
+            // The stretch's point nearest the chord, by projecting each onto the other in turn.
+            let mut c = known.nearest(&q)?;
+            for _ in 0..NEAREST_ROUNDS {
+                c = known.nearest(&on_chord(c))?;
+            }
+            ((on_chord(c) - c).length() <= known.reach).then_some(c)
+        })
+    }
+
     /// The start, other than `from` while the branch has no other point, within reach of the chord
     /// from `p` to `q` and nearest `p` along it.
     fn start_on(&self, from: usize, first: bool, p: &Point3, q: &Point3) -> Option<usize> {
@@ -1233,6 +1287,11 @@ impl Walk<'_, '_> {
                     }
                     if first {
                         return None;
+                    }
+                    // A step out of a face over a known stretch, which gives no start there, as
+                    // where the face's edge lies on the other surface, ends where it crosses it.
+                    if !reached && let Some(q) = self.crossing_out(p, next, tangent, uv, h) {
+                        points.push(q);
                     }
                     return Some(Half {
                         points,

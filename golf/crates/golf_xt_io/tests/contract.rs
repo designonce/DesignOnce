@@ -82,7 +82,9 @@ fn the_binary_block_reads_as_a_solid_with_its_volume() {
 
 #[test]
 fn the_binary_spine_reads_as_a_solid_with_a_void_and_its_volume() {
-    const VOLUME: f64 = 0.151_666_486_276_395;
+    // golf's volume, with each face closed to its edges' curves; the tolerant edges let them lie
+    // up to 6e-4 from the faces' trims, so it has no closed form.
+    const VOLUME: f64 = 0.151_642_477_434_598;
     // Relative allowance for the integrated volume on fitted edges.
     const FITTED_VOLUME: f64 = 1e-6;
     assert_volume(

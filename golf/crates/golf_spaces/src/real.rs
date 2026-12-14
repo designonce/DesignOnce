@@ -100,6 +100,16 @@ pub fn cbrt(x: f64) -> f64 {
     libm::cbrt(x)
 }
 
+/// The hyperbolic sine of `x`.
+pub fn sinh(x: f64) -> f64 {
+    libm::sinh(x)
+}
+
+/// The hyperbolic cosine of `x`.
+pub fn cosh(x: f64) -> f64 {
+    libm::cosh(x)
+}
+
 /// The inverse hyperbolic sine of `x`.
 pub fn asinh(x: f64) -> f64 {
     libm::asinh(x)

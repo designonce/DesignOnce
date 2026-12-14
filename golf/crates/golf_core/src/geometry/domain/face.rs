@@ -510,6 +510,18 @@ pub fn measure(
     domain: &Domain,
     agree: f64,
 ) -> FaceMeasure {
+    measure_turned(surface, isometry, same_sense, domain, agree).0
+}
+
+/// [`measure`], and whether the domain's loops run clockwise in the parameters, against the way
+/// the measure takes them.
+pub(in crate::geometry) fn measure_turned(
+    surface: &Surface,
+    isometry: &golf_spaces::Rigid<Isometry<3>>,
+    same_sense: bool,
+    domain: &Domain,
+    agree: f64,
+) -> (FaceMeasure, bool) {
     let local = domain
         .loops()
         .iter()
@@ -561,7 +573,7 @@ pub fn measure(
         volume_error: integral.error[7..10].iter().sum::<f64>() / 3.,
     };
     let (volume, moment, volume_error) = flux.about(Point3::ZERO);
-    FaceMeasure {
+    let measure = FaceMeasure {
         strips: Default::default(),
         flux,
         area,
@@ -572,7 +584,89 @@ pub fn measure(
         volume_error,
         agreement: agree,
         converged: integral.converged,
+    };
+    (measure, integral.turned)
+}
+
+/// How many even spans each coedge's strip is cut into in [`close_to_edges`], before its pcurve's and
+/// its edge's breaks cut it further.
+const STRIP_SPANS: usize = 32;
+/// How many pieces, an even number, each span of a strip is summed over in [`close_to_edges`]: a
+/// fitted curve's error, and so the strip's width, can wave once or twice over a span.
+const SPAN_PIECES: usize = 8;
+
+/// Adds to what `measure` says the face adds to a closed part's volume, and to its first moment,
+/// the strip between each coedge's pcurve, raised onto the surface `isometry` places, and the
+/// curve of its edge, which `coedges` give with each: the faces either side of an edge then both
+/// run to its curve, where the edge's tolerance lets their pcurves lie a little off it and each
+/// other, so that the faces of a closed part enclose a volume, which their origin does not change.
+/// The strip leaves the face's area as it is. `turned` says the domain's loops run clockwise in
+/// the parameters, as [`measure_turned`] finds.
+pub(in crate::geometry) fn close_to_edges<'a>(
+    measure: &mut FaceMeasure,
+    surface: &Surface,
+    isometry: &golf_spaces::Rigid<Isometry<3>>,
+    (same_sense, turned): (bool, bool),
+    coedges: impl IntoIterator<Item = (&'a super::DomainCoedge, crate::geometry::SpaceCurveRef<'a>)>,
+) {
+    let origin = measure.flux.origin;
+    let (mut normal, mut linear, mut moment) = (Vector3::ZERO, Vector3::ZERO, Vector3::ZERO);
+    for (coedge, curve) in coedges {
+        let (from, to) = coedge.ends();
+        let (lo, hi) = (from.0.min(to.0), from.0.max(to.0));
+        // Spans over which both the pcurve and the curve are smooth, so that the gap between
+        // them, which a fitted curve's error makes wave once a span, is smooth over each.
+        let mut cuts = (0..=STRIP_SPANS)
+            .map(|k| from.0 + (to.0 - from.0) * k as f64 / STRIP_SPANS as f64)
+            .chain(coedge.pcurve.breaks(lo, hi))
+            .chain(curve.breaks(lo, hi))
+            .collect::<Vec<_>>();
+        cuts.sort_by(f64::total_cmp);
+        cuts.dedup();
+        if to.0 < from.0 {
+            cuts.reverse();
+        }
+        // From the face's origin to the pcurve's point, and on from there to the curve's, at the
+        // ends of each span's pieces the way the loop runs.
+        let points = cuts
+            .iter()
+            .tuple_windows()
+            .flat_map(|(&a, &b)| {
+                (0..SPAN_PIECES).map(move |k| a + (b - a) * k as f64 / SPAN_PIECES as f64)
+            })
+            .chain(cuts.last().copied())
+            .map(|u| {
+                let p = isometry * surface.point(coedge.pcurve.point(Umm(u)));
+                (p - origin, curve.point(Umm(u)) - p)
+            })
+            .collect::<Vec<_>>();
+        // The strip p + s g, s from 0 to 1, oriented by g × p' so that it carries the face's
+        // boundary from the pcurve onto the curve: over a piece, its normal times its area is
+        // a + s b, with p and g at the piece's middle. Summed over the pieces and over pairs of
+        // them, and the two sums' errors, as the square of the pieces' length, cancelled.
+        let sum = |step: usize| {
+            let (mut n_sum, mut l_sum, mut m_sum) = (Vector3::ZERO, Vector3::ZERO, Vector3::ZERO);
+            for (start, end) in points.iter().step_by(step).tuple_windows() {
+                let (p, g) = ((start.0 + end.0) / 2., (start.1 + end.1) / 2.);
+                let (a, b) = (g.cross(end.0 - start.0), g.cross(end.1 - start.1));
+                let n = a + b / 2.;
+                n_sum += n;
+                l_sum += p * n + g * (a / 2. + b / 3.);
+                m_sum += p * p * n / 2.;
+            }
+            [n_sum, l_sum, m_sum]
+        };
+        let ([n1, l1, m1], [n2, l2, m2]) = (sum(1), sum(2));
+        normal += (4. * n1 - n2) / 3.;
+        linear += (4. * l1 - l2) / 3.;
+        moment += (4. * m1 - m2) / 3.;
     }
+    // The loops run round the face's normal one way or the other, as the measure found.
+    let sign = if same_sense != turned { 1. } else { -1. };
+    measure.flux.normal += normal * sign;
+    measure.flux.linear += linear * sign;
+    measure.flux.moment += moment * sign;
+    (measure.volume, measure.moment, measure.volume_error) = measure.flux.about(Point3::ZERO);
 }
 
 /// The face's area, integrated round its boundary to [`MEASURE_AGREEMENT`].

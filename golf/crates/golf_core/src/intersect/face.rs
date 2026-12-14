@@ -45,6 +45,7 @@ use crate::intersect::Branch;
 use crate::intersect::IntersectError;
 use crate::intersect::UnresolvedSection;
 use crate::intersect::band;
+use crate::intersect::branch::hyperbola_arc;
 use crate::intersect::closed::MOST_SAME_TURN;
 use crate::intersect::closed::SAME_GRID;
 use crate::intersect::closed::SAME_TURN;
@@ -967,9 +968,14 @@ impl Known<'_> {
         {
             return false;
         }
-        let Ok(t) = self.curve.project(p, None) else {
-            return false;
-        };
+        self.nearest(p)
+            .is_some_and(|q| (q - p).length() <= self.reach)
+    }
+
+    /// The point of the stretch nearest `p`: its curve's, or else the stretch's nearer end.
+    /// `None` where `p` does not project onto the curve.
+    pub(in crate::intersect) fn nearest(&self, p: &Point3) -> Option<Point3> {
+        let t = self.curve.project(p, None).ok()?;
         let (from, to) = self.range;
         // Round a period, the parameter in the range, or else the end of it nearer round.
         let t = match self.curve.period() {
@@ -982,7 +988,7 @@ impl Known<'_> {
             }
             None => t.0,
         };
-        (self.curve.point(Umm(t.clamp(from, to))) - p).length() <= self.reach
+        Some(self.curve.point(Umm(t.clamp(from, to))))
     }
 
     fn ends(&self) -> [Point3; 2] {
@@ -1908,6 +1914,17 @@ fn segment(
                 (Curve::Ellipse(ellipse), isometry)
             }
         },
+        Branch::Hyperbola {
+            centre,
+            major,
+            normal,
+            radii,
+            start,
+        } => {
+            let arc = hyperbola_arc((centre, major, normal), *radii, *start, (s0, s1))?;
+            let (nurbs, isometry) = NurbsCurve::standardised(arc)?;
+            (Curve::Nurbs(nurbs), isometry)
+        }
         Branch::Points {
             points,
             lengths,

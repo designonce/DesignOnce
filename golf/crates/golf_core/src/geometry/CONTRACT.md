@@ -523,7 +523,9 @@ parameter-space values and refreshes their boundary bindings.
   inside its range, so one that runs past where a closed second curve starts is two stretches.
 - Lines, circles, ellipses and helices are sinusoids placed by an isometry. A point's nearest point
   on a line or conic, whether a line or conic comes within a distance of a point (`near`), and where
-  two lines or conics meet, are solved in closed form.
+  two lines or conics meet, are solved in closed form. Two conics in two planes are looked at where
+  each crosses the other's plane, so that one passing within the distance of the other where that
+  other only touches its plane, away from the touch, is met there.
 - Every other case is searched by the curve's leaves over the range: its hierarchy's
   (`Curve::hierarchy`), read in the curve's own frame, into which a query moves the point or the
   other curve's boxes, with the leaves the range cuts made parts. A line, conic or sinusoid builds
@@ -1105,16 +1107,11 @@ parameter-space values and refreshes their boundary bindings.
   another surface, needs a known pcurve. Each edge supplies its curve uncertainty; the fit options
   supply the surface uncertainty. Loop-closing tolerance does not relax fitting targets.
 
-- Where an edge gives where its vertices are (`DomainEdge::points`), each corner of two edge coedges
-  at a vertex has one covertex: the vertex projected onto the surface beside the coedge's start, and
-  onto a side of a NURBS surface that does not wrap round where a coedge there runs along that side.
-  Elsewhere, as beside a coedge along a cut or a pole, and at a corner either of whose pcurves
-  cannot be moved, it is where the loop has the coedges meet. Each edge's pcurve whose ends are more
-  than operand-scaled UV rounding from their covertices is moved by the similarity that takes its
-  ends there, where that moves no point of the coedge more than the tolerance; so the coedges at
-  each corner meet at its covertex. The pcurve keeps its shape, as `Curve::scaled` keeps it, or is
-  left unscaled where both its ends land within the rounding so. A polyline, and a loop of one edge
-  whose ends are together, is left as it is.
+- Closing the loops keeps each edge's pcurve as it is given or fitted: it is not moved onto the
+  edge's vertices. Where one coedge's pcurve ends apart from where the next one's starts, as where
+  vertices are off the pcurves within the tolerance, the gap stays: the measures close it with a
+  straight line in the parameters, and the queries end the coedge's last leaf where the next coedge
+  starts, widened by the gap.
 
 - `Domain`'s methods `locate`, `placement`, `winding`, `interior_point`, `interior`, `widest_along`,
   `coedges_near`, `loops_cross`, `loop_crossings`, `period_window`, `parameter_box` and `ends_box`
@@ -1186,9 +1183,12 @@ parameter-space values and refreshes their boundary bindings.
   origin. Obtain its measure from `FaceQuery::measure_to` or `measure`. `FaceMeasure::enclosed`
   shifts all supplied faces to the given box centre before summing. It returns signed volume, centre
   of mass and estimated volume error. For a nonempty group without a finite box the error is
-  infinite. Face queries include measured trim gaps in the estimate. The samples can miss gaps
-  between them and changes made during trim closure. A bare parametric domain has no topological
-  edges to measure against.
+  infinite. A face query's volume share and volume moment also hold the strip from each coedge's
+  pcurve, raised onto the surface, to its edge's curve, summed over even pieces between both curves'
+  breaks: the faces either side of an edge both run to its curve, so a closed part's volume does not
+  depend on the origin it is summed about. The area stays the domain's. Face queries include
+  measured trim gaps in the estimate. The samples can miss gaps between them and changes made during
+  trim closure. A bare parametric domain has no topological edges to measure against.
 
 - A `Domain`'s loops do not change once it is made: `loops()` reads them, and the leaves `locate`
   uses, and the box of their ends, are kept on it. The period window has the loops in the middle by

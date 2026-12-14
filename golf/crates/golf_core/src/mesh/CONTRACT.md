@@ -29,16 +29,17 @@ through `MeshScope`.
   `from_plans(part, members, plans)` takes the plans it is given as they are.
 - `mesh_face(scope, face, plans, ...)` meshes one face from its loops and its edges' points alone
   (level 3b). It reads no other face. Where it needs a point on one of its edges beyond the edge's
-  own, it adds an extra point `(edge, t)`, placed on the edge's curve, and lists it in `extras()`. A
-  face meshed alone can have gaps against its neighbours where they added extra points. Where its
-  loops cross in its parameters, each crossing chord takes extra points at the feet on its edge of
-  the other loop's points beside it. A point within `1e-9` of its chord's length of its foot, and
-  within the larger of `least` and the edges' tolerances, is one point of the mesh with the foot; a
-  foot that near an end of the chord, or a point that near an end with no foot inside the chord, is
-  one point with that end, as where two loops touch at a point of both that is no vertex. Two chords
-  from one point that leave it the same way, the sine of the angle between them in the face's
-  parameters under `1e-9`, as the chords of two circles touching inside each other and sampled at
-  the same angles do, cross.
+  own, it adds an extra point `(edge, t)`, placed on the edge's curve, and lists it in `extras()`; a
+  point it asked for that none of its chords along the edge could take is not listed. A face meshed
+  alone can have gaps against its neighbours where they added extra points. Where its loops cross in
+  its parameters, each crossing chord takes extra points at the feet on its edge of the other loop's
+  points beside it. A point within `1e-9` of its chord's length of its foot, and within the larger
+  of `least` and the edges' tolerances, is one point of the mesh with the foot; a foot that near an
+  end of the chord, or a point that near an end with no foot inside the chord, is one point with
+  that end, as where two loops touch at a point of both that is no vertex. Two chords from one point
+  that leave it the same way, the sine of the angle between them in the face's parameters under
+  `1e-9`, as the chords of two circles touching inside each other and sampled at the same angles do,
+  cross.
 - `stitch_partial(scope, plans, faces, least, tolerance, track)` joins the face meshes (level 3c).
   Each edge's extra points from all its faces are sorted by `t` and merged where they are within the
   edge's own tolerance, or `least` where that is larger, in space with no planned point between,

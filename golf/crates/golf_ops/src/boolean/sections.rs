@@ -37,6 +37,7 @@ use super::FaceId;
 use super::OperandEdge;
 use super::mapping::EdgeAlong;
 use super::mapping::Mapping;
+use super::mapping::VertexMatch;
 use super::tolerances::Own;
 use super::tolerances::Owns;
 use super::tolerances::Tolerances;
@@ -44,6 +45,7 @@ use crate::OpError;
 use crate::assemble::adjacent_cells;
 use crate::curves::Uncertainty;
 use crate::curves::pcurve_on;
+use crate::curves::pcurve_over;
 
 /// The result's points: the operands' vertices, then the ends of the sections, each point once.
 pub(crate) struct Points {
@@ -448,7 +450,26 @@ fn stays_within(
     let rate = normal.dot(tangent).abs();
     let drift = turn + tilt + rounding::of(UNIT_TERMS);
     let off = (surface.point(uv) - start).length();
-    off + (rate + drift) * length <= reach
+    if off + (rate + drift) * length <= reach {
+        return true;
+    }
+    // Or by the leaves' chords, where a leaf's tangents spread too far to show it over a stretch
+    // much shorter than the leaf: each leaf lies within its sag of its chord, and a straight line
+    // whose ends are within `o` of a surface bent by at most `bend` is within
+    // `o + bend c^2 / 8 / (1 - bend reach)` of it over its length `c`, the most the surface can
+    // bow away between them.
+    let bow = bend / (1. - bend * reach) / 8.;
+    leaves.iter().all(|l| {
+        let ends = [l.domain.0, l.domain.1].map(|u| curve.point(Umm(u)));
+        let off = ends.iter().try_fold(0., |most: f64, p| {
+            let w = surface.project(p, Some(uv)).ok()?;
+            Some(most.max((surface.point(w) - *p).length()))
+        });
+        let chord = (ends[1] - ends[0]).length();
+        off.is_some_and(|off| {
+            off + l.bounds.sag + bow * chord * chord + rounding::of(UNIT_TERMS) <= reach
+        })
+    })
 }
 
 /// The most reaches of an edge a section's end is moved along it to the edge's vertex or split
@@ -493,6 +514,35 @@ fn meetings(a: &golf_core::part::Edge, b: &golf_core::part::Edge, reach: f64) ->
     )
     .into_iter()
     .flat_map(|m| m.on_a())
+    .collect()
+}
+
+/// Where an edge is carried on onto a face from the face across one of its edges: at the edge's
+/// parameter `at`, and whether its end past there may end it there (see
+/// `Builder::carry_across`).
+#[derive(Clone, Copy, Debug)]
+struct Carried {
+    at: f64,
+    end_ends: bool,
+}
+
+/// The parameters of `a` where it crosses `b` within `reach`, at a point, not touching it.
+fn crossings_within(a: &golf_core::part::Edge, b: &golf_core::part::Edge, reach: f64) -> Vec<f64> {
+    let range = |e: &golf_core::part::Edge| (e.range().0.0, e.range().1.0);
+    intersections(
+        &a.curve_local(),
+        range(a),
+        &b.curve_local(),
+        range(b),
+        reach,
+    )
+    .into_iter()
+    .filter_map(|m| match m {
+        Meet::Point {
+            a, touching: false, ..
+        } => Some(a),
+        _ => None,
+    })
     .collect()
 }
 
@@ -900,9 +950,9 @@ impl<'b> Builder<'b> {
     }
 
     /// The point already on one of `edges` that passes through `p`, its vertex or where it is
-    /// split, nearest `p` along the edge: within the edge's reach of it there, or where the edge
-    /// stays within its reach of the surface of the other of `faces` from there to `p`
-    /// ([`stays_within`]).
+    /// split, nearest `p` along the edge: within the edge's reach of it there, or, for a split at no
+    /// vertex of either part, where the edge stays within its reach of the surface of the other of
+    /// `faces` from there to `p` ([`stays_within`]).
     fn on_edges_near(
         &self,
         edges: &[OperandEdge],
@@ -939,9 +989,13 @@ impl<'b> Builder<'b> {
                     .zip(rec.ends())
                     .filter_map(move |(s, v)| Some((s, *self.found.vertices.get(&(e.0, v))?)));
                 let splits = self.found.splits.get(&e).into_iter().flatten().copied();
+                // Only another section's end is where this one ends, though further along the edge
+                // than its reach: both are where the edge meets the other face, found to within
+                // how slowly it leaves it. A vertex of either part is a point of its own.
+                let vertex = |id: usize| self.found.vertices.values().any(|&v| v == id);
                 ends.chain(splits)
                     .map(move |(s, id)| (id, (s - t).abs(), s))
-                    .filter(move |&(_, d, s)| d <= reach || crossing(s))
+                    .filter(move |&(id, d, s)| d <= reach || (!vertex(id) && crossing(s)))
                     .map(|(id, d, _)| (id, d))
             })
             .min_by(|a, b| a.1.total_cmp(&b.1))
@@ -2303,7 +2357,8 @@ impl<'b> Builder<'b> {
 
     /// The parts of `edge` that lie on the surface of `onto`, within the edge's reach or `least`,
     /// and inside it, as sections of it, for the edge's parameters in `within` where given; `from`
-    /// is the face the edge bounds.
+    /// is the face the edge bounds. Where the edge leaves `onto` over one of its edges, the parts
+    /// of it past there on the face across that edge are sections of that face too.
     fn parts_on_within(
         &mut self,
         edge: OperandEdge,
@@ -2311,6 +2366,21 @@ impl<'b> Builder<'b> {
         from: FaceId,
         within: Option<(f64, f64)>,
         least: f64,
+    ) -> Result<(), OpError> {
+        self.parts_on(edge, onto, from, within, least, None)
+    }
+
+    /// [`Self::parts_on_within`]; where `carried` on from a face across one of `onto`'s edges,
+    /// only a part from where it came on that runs to the edge's end, where that end may end it,
+    /// or to where it crosses one of `onto`'s edges, and carried on no further.
+    fn parts_on(
+        &mut self,
+        edge: OperandEdge,
+        onto: FaceId,
+        from: FaceId,
+        within: Option<(f64, f64)>,
+        least: f64,
+        carried: Option<Carried>,
     ) -> Result<(), OpError> {
         let Some(g) = geometry(self.operands[onto.0], onto.1) else {
             return Ok(());
@@ -2338,8 +2408,19 @@ impl<'b> Builder<'b> {
                 return Ok(());
             }
         }
-        // Where the edge may enter or leave the face: where it meets the face's boundary edges.
+        // On the face's boundary counts as on it: a part along one of its edges is one. A part off
+        // the face's surface is not on it, though a segment taken for the edge, as a short one by
+        // the edge's end, can bring an edge only part of which lies on it.
+        let reach = self
+            .tolerances
+            .reach(self.found.owns.edge(edge.0, edge.1))
+            .max(least);
+        // Where the edge may enter or leave the face: where it meets the face's boundary edges,
+        // and where it crosses one within both their reaches, as an edge within its reach of the
+        // surface passes the face's edges no nearer than that, but for a crossing within that of
+        // a meeting or an end, which is that one.
         let mut breaks = vec![t0, t1];
+        let mut crossed = Vec::new();
         let onto_part = self.operands[onto.0];
         let merge = self.tolerances.merge();
         let edge_box = self.edge_box(edge).map(|bounds| bounds.grown(merge));
@@ -2357,18 +2438,34 @@ impl<'b> Builder<'b> {
                     continue;
                 }
                 breaks.extend(meetings(rec, other, merge));
+                let both = reach
+                    + self
+                        .tolerances
+                        .reach(self.found.owns.edge(onto.0, c.edge_key()));
+                let e = OperandEdge(onto.0, c.edge_key());
+                crossed.extend(
+                    crossings_within(rec, other, both)
+                        .into_iter()
+                        .map(|t| (t, e, both)),
+                );
             }
         }
+        let met_at = breaks
+            .iter()
+            .map(|&t| rec.curve_local().point(Umm(t)))
+            .collect::<Vec<_>>();
+        crossed.retain(|&(t, _, both)| {
+            let p = rec.curve_local().point(Umm(t));
+            met_at.iter().all(|m| (m - p).length() > both)
+        });
+        let crossings = crossed
+            .into_iter()
+            .filter(|&(t, ..)| (t0..=t1).contains(&t))
+            .collect::<Vec<_>>();
+        breaks.extend(crossings.iter().map(|c| c.0));
         breaks.retain(|t| (t0..=t1).contains(t));
         breaks.sort_by(f64::total_cmp);
         breaks.dedup_by(|a, b| (*a - *b).abs() <= f64::EPSILON * (t1 - t0).abs());
-        // On the face's boundary counts as on it: a part along one of its edges is one. A part off
-        // the face's surface is not on it, though a segment taken for the edge, as a short one by
-        // the edge's end, can bring an edge only part of which lies on it.
-        let reach = self
-            .tolerances
-            .reach(self.found.owns.edge(edge.0, edge.1))
-            .max(least);
         let inside = |a: f64, b: f64| {
             let p = rec.curve_local().point(Umm((a + b) / 2.));
             g.contains(&p, self.tolerances.base())
@@ -2454,8 +2551,26 @@ impl<'b> Builder<'b> {
             })
         };
         let mut parts: Vec<(f64, f64, bool)> = Vec::new();
-        for w in breaks.windows(2) {
-            if !inside(w[0], w[1]) {
+        let within_face = breaks
+            .windows(2)
+            .map(|w| inside(w[0], w[1]))
+            .collect::<Vec<_>>();
+        // Each stretch off the face beside one on it, with the break between them.
+        let past = (0..within_face.len())
+            .filter(|&k| !within_face[k])
+            .flat_map(|k| {
+                let before = (k > 0 && within_face[k - 1]).then_some(breaks[k]);
+                let after = within_face.get(k + 1).copied().unwrap_or(false);
+                let after = after.then_some(breaks[k + 1]);
+                let (a, b) = (breaks[k], breaks[k + 1]);
+                [before, after]
+                    .into_iter()
+                    .flatten()
+                    .map(move |at| (a, b, at))
+            })
+            .collect::<Vec<_>>();
+        for (k, w) in breaks.windows(2).enumerate() {
+            if !within_face[k] {
                 continue;
             }
             let along = along_boundary(w[0], w[1]);
@@ -2472,21 +2587,243 @@ impl<'b> Builder<'b> {
                 (s0, s1, beside_all)
             })
             .collect::<Vec<_>>();
+        // Carried on from another face, the edge runs on over this one only from where it came
+        // on to where it crosses one of the face's edges into a face the mapping puts it on, or to
+        // its own end where that may end it: a part that leaves the surface, or runs along the
+        // face's edge, or crosses into a face it is not on, would be left loose.
+        let (from_t, to_t) = (rec.range().0.0, rec.range().1.0);
+        let at = |s: f64, t: f64| (s - t).abs() <= self.tolerances.base();
+        let on_faces = self
+            .found
+            .mapping
+            .edge(edge.0, edge.1)
+            .map(|m| m.on_faces.clone())
+            .unwrap_or_default();
+        let crosses = |t: f64| {
+            let p = rec.curve_local().point(Umm(t));
+            let h = DIFFERENCE_STEP * (to_t - from_t).abs();
+            let along = rec.curve_local().point(Umm(t + h)) - rec.curve_local().point(Umm(t - h));
+            boundary.iter().any(|&e| {
+                let both = reach + self.tolerances.reach(self.found.owns.edge(e.0, e.1));
+                let (Some(u), Ok(other), Ok(faces)) = (
+                    self.within_edge(e, &p, both),
+                    self.operands[e.0].edge_record(e.1),
+                    self.operands[e.0].edge_faces(e.1),
+                ) else {
+                    return false;
+                };
+                if !faces.iter().any(|f| *f != onto.1 && on_faces.contains(f)) {
+                    return false;
+                }
+                let (a, b) = other.range();
+                let k = DIFFERENCE_STEP * (b.0 - a.0).abs();
+                let theirs =
+                    other.curve_local().point(Umm(u + k)) - other.curve_local().point(Umm(u - k));
+                along
+                    .normalize_or_zero()
+                    .cross(theirs.normalize_or_zero())
+                    .length()
+                    > BESIDE_TURN
+            })
+        };
+        let ends_it =
+            |c: Carried, o: f64| ((at(o, from_t) || at(o, to_t)) && c.end_ends) || crosses(o);
+        let parts = match carried {
+            Some(c) => parts
+                .into_iter()
+                .filter(|&(s0, s1, _)| {
+                    (at(s0, c.at) && ends_it(c, s1)) || (at(s1, c.at) && ends_it(c, s0))
+                })
+                .collect(),
+            None => parts,
+        };
+        let ends = parts
+            .iter()
+            .flat_map(|&(s0, s1, _)| [s0, s1])
+            .collect::<Vec<_>>();
         for (s0, s1, beside_all) in parts {
-            self.edge_part(edge, (s0, s1), onto, from, beside_all)?;
+            self.edge_part(edge, (s0, s1), (onto, from), beside_all, &crossings)?;
+        }
+        if carried.is_none() {
+            self.carry_across(edge, onto, from, (&past, &boundary), least)?;
+            self.turn_at_crossings(edge, onto, &ends, &crossings, least)?;
         }
         Ok(())
     }
 
+    /// Where a part of `edge` on `onto`, whose surface the mapping puts the edge on all along,
+    /// ends at one of the `crossings` with an edge of onto's boundary, the stretch of that
+    /// boundary edge from the crossing to its own end is a section of each face `edge` bounds
+    /// whose surface it lies on all the way, where the mapping puts that end on the face's
+    /// boundary or another edge from it on its surface. The region of `onto` the part bounds
+    /// lies on that face up to the boundary edge, as a fillet's strip beside its tangent line
+    /// lies on a floor a little wider than its own: the face then has a region the same shape.
+    fn turn_at_crossings(
+        &mut self,
+        edge: OperandEdge,
+        onto: FaceId,
+        ends: &[f64],
+        crossings: &[(f64, OperandEdge, f64)],
+        least: f64,
+    ) -> Result<(), OpError> {
+        if !self
+            .found
+            .mapping
+            .edge(edge.0, edge.1)
+            .is_some_and(|m| m.on_faces.contains(&onto.1))
+        {
+            return Ok(());
+        }
+        let base = self.tolerances.base();
+        let p = {
+            let rec = self.operands[edge.0].edge_record(edge.1)?;
+            let curve = rec.curve_local();
+            crossings
+                .iter()
+                .filter(|&&(t, ..)| ends.iter().any(|&s| (s - t).abs() <= base))
+                .map(|&(t, e, both)| (curve.point(Umm(t)), e, both))
+                .collect::<Vec<_>>()
+        };
+        let faces = self.operands[edge.0]
+            .edge_faces(edge.1)?
+            .iter()
+            .map(|&f| FaceId(edge.0, f))
+            .collect::<Vec<_>>();
+        for (p, e, both) in p {
+            let Some(u) = self.within_edge(e, &p, both) else {
+                continue;
+            };
+            let (a, b) = {
+                let rec = self.operands[e.0].edge_record(e.1)?;
+                (rec.range().0.0, rec.range().1.0)
+            };
+            for &face in &faces {
+                for (within, end) in [((a, u), a), ((u, b), b)] {
+                    if within.1 - within.0 <= base || !self.end_on(e, end, face)? {
+                        continue;
+                    }
+                    let carried = Carried {
+                        at: u,
+                        end_ends: true,
+                    };
+                    self.parts_on(e, face, onto, Some(within), least, Some(carried))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The part of `edge` over each stretch of it `past` the face `onto`, from a part on it, on
+    /// the face across an edge of `boundary`, onto's, that the stretch leaves onto from within
+    /// reach: an edge the mapping puts on onto's surface all along can run down the face and over
+    /// its edge onto the next one, as a line beside a cylinder's tangent edge runs onto a fillet
+    /// below it. The part runs on to where it crosses an edge of the face across, or to the
+    /// edge's own end where the mapping puts that on the face's boundary or another edge from it
+    /// on the face's surface all along. Not onto a face the mapping puts the edge on, whose parts
+    /// are found from that face. Each stretch is given as its range and the break at the part on
+    /// the face.
+    fn carry_across(
+        &mut self,
+        edge: OperandEdge,
+        onto: FaceId,
+        from: FaceId,
+        (past, boundary): (&[(f64, f64, f64)], &[OperandEdge]),
+        least: f64,
+    ) -> Result<(), OpError> {
+        let Ok(rec) = self.operands[edge.0].edge_record(edge.1) else {
+            return Ok(());
+        };
+        let Some(found) = self.found.mapping.edge(edge.0, edge.1) else {
+            return Ok(());
+        };
+        if !found.on_faces.contains(&onto.1) {
+            return Ok(());
+        }
+        let on_faces = found.on_faces.clone();
+        let reach = self
+            .tolerances
+            .reach(self.found.owns.edge(edge.0, edge.1))
+            .max(least);
+        let point = |t: f64| rec.curve_local().point(Umm(t));
+        let mut onward: Vec<(golf_core::part::FaceKey, (f64, f64), Carried)> = Vec::new();
+        for &(a, b, t) in past {
+            let p = point(t);
+            let end = if t == a { b } else { a };
+            for &e in boundary {
+                // A stretch within reach of one point is at that point, which runs onto nothing.
+                let both = reach + self.tolerances.reach(self.found.owns.edge(e.0, e.1));
+                if self.within_edge(e, &p, both).is_none() || (point(a) - point(b)).length() <= both
+                {
+                    continue;
+                }
+                for &f in self.operands[e.0].edge_faces(e.1)? {
+                    if f != onto.1
+                        && !on_faces.contains(&f)
+                        && !onward.iter().any(|o| o.0 == f && o.1 == (a, b))
+                    {
+                        let end_ends = self.end_on(edge, end, FaceId(onto.0, f))?;
+                        onward.push((f, (a, b), Carried { at: t, end_ends }));
+                    }
+                }
+            }
+        }
+        for (f, within, carried) in onward {
+            self.parts_on(
+                edge,
+                FaceId(onto.0, f),
+                from,
+                Some(within),
+                least,
+                Some(carried),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Whether `edge` has an end at `t` that the mapping puts on an edge of `face`, or another
+    /// edge from which it puts on the surface of `face` all along, which a stretch of the edge
+    /// on that face then runs on into.
+    fn end_on(&self, edge: OperandEdge, t: f64, face: FaceId) -> Result<bool, OpError> {
+        let own = self.operands[edge.0];
+        let other = self.operands[face.0];
+        let rec = own.edge_record(edge.1)?;
+        let Some((_, v)) = [rec.range().0.0, rec.range().1.0]
+            .into_iter()
+            .zip(rec.ends())
+            .find(|&(end, _)| (t - end).abs() <= self.tolerances.base())
+        else {
+            return Ok(false);
+        };
+        let onward = own.vertex_edges(v)?.iter().any(|&g| {
+            g != edge.1
+                && self
+                    .found
+                    .mapping
+                    .edge(edge.0, g)
+                    .is_some_and(|m| m.on_faces.contains(&face.1))
+        });
+        let edges = other.face(face.1)?.edges()?;
+        Ok(onward
+            || match self.found.mapping.vertex(edge.0, v) {
+                Some(VertexMatch::OnEdge { edge: g, .. }) => edges.contains(&g),
+                Some(VertexMatch::Vertex(w)) => edges
+                    .iter()
+                    .filter_map(|&g| other.edge_record(g).ok())
+                    .any(|g| g.ends().contains(&w)),
+                _ => false,
+            })
+    }
+
     /// Part of `edge` as a section of `face`, which `other`, the face the edge bounds, lies on or
-    /// crosses; only a split of the boundary where the part runs `beside` it.
+    /// crosses; only a split of the boundary where the part runs `beside` it. `crossings` are
+    /// where the edge crosses edges of the face's boundary within the reach given with each.
     fn edge_part(
         &mut self,
         edge: OperandEdge,
         (s0, s1): (f64, f64),
-        face: FaceId,
-        other: FaceId,
+        (face, other): (FaceId, FaceId),
         beside: bool,
+        crossings: &[(f64, OperandEdge, f64)],
     ) -> Result<(), OpError> {
         let key = (
             face,
@@ -2567,10 +2904,22 @@ impl<'b> Builder<'b> {
         if !closed {
             self.split(&own, &p, start);
             self.split(&own, &q, end);
-            // An end where the edge leaves the boundary beside it is within the edge's reach of it.
+            // An end where the edge leaves the boundary beside it is within the edge's reach of
+            // it; one where it crosses a boundary edge within both their reaches is on that edge.
             let reach = self.tolerances.reach(self.found.owns.edge(edge.0, edge.1));
-            self.split_within(&boundary, &p, start, reach);
-            self.split_within(&boundary, &q, end, reach);
+            for (x, id, s) in [(p, start, s0), (q, end, s1)] {
+                match crossings
+                    .iter()
+                    .find(|c| (c.0 - s).abs() <= self.tolerances.base())
+                {
+                    Some(&(_, e, both)) => {
+                        if let Some(t) = self.within_edge(e, &x, both) {
+                            self.split_at(e, t, id);
+                        }
+                    }
+                    None => self.split_within(&boundary, &x, id, reach),
+                }
+            }
         }
         let on = self.operands[face.0].face_record(face.1)?;
         let surface = on.owned_surface_local();
@@ -2578,12 +2927,24 @@ impl<'b> Builder<'b> {
             curve: rec.tolerance(),
             surface: on.tolerance(),
         };
-        let (pcurve, whole) = pcurve_on(&surface, curve, self.tolerances.base(), uncertainty)?;
+        let whole_edge = (s0 - from.0).abs() <= self.tolerances.base()
+            && (s1 - to.0).abs() <= self.tolerances.base();
+        // A part short of an edge that leaves the surface past it, so far that no pcurve of the
+        // whole edge fits, has one of its own stretch.
+        let (pcurve, whole) = match pcurve_on(&surface, curve, self.tolerances.base(), uncertainty)
+        {
+            Err(_) if !whole_edge => pcurve_over(
+                &surface,
+                curve,
+                (Umm(s0), Umm(s1)),
+                self.tolerances.base(),
+                uncertainty,
+            )?,
+            fitted => fitted?,
+        };
         // The fit's error is over the whole edge, which may leave the surface past the part: a
         // part short of the edge takes its own, measured at samples along it.
-        let error = match (s0 - from.0).abs() <= self.tolerances.base()
-            && (s1 - to.0).abs() <= self.tolerances.base()
-        {
+        let error = match whole_edge {
             true => whole,
             false => (0..=ALONG_SAMPLES)
                 .map(|k| s0 + (s1 - s0) * k as f64 / ALONG_SAMPLES as f64)
@@ -3059,12 +3420,13 @@ mod tests {
     }
 
     #[test]
-    fn an_end_on_an_edge_leaving_a_surface_at_a_small_angle_is_at_its_vertex_while_beside_it() {
+    fn an_end_on_an_edge_leaving_a_surface_at_a_small_angle_is_at_another_end_while_beside_it() {
         // A triangle on the plane through (5, 5, 10) tilted about y so that its side along x rises
         // 1 in 50 from that corner, and the top z = 10 of a box of side 10. A point on that side
         // 1e-5 from the corner is five times the side's reach from it, but the side is within a
-        // fifth of its reach of the top all the way there: it is at the corner. One 1e-3 along it
-        // is not.
+        // fifth of its reach of the top all the way there: where it meets the top cannot be told
+        // from there to the corner. It is not at the corner, a vertex of the triangle's own, but at
+        // another section's end on the side 2e-5 from the corner. One 1e-3 along it is not.
         let tilt = Isometry3::from_parts(
             golf_spaces::Vector3::new(5., 5., 10.),
             Rotation3::from_axis_angle(golf_spaces::Vector3::Y, -golf_spaces::real::atan(1. / 50.)),
@@ -3098,7 +3460,7 @@ mod tests {
         let along = tilt * Point3::new(1., 0., 0.);
         let (edge, from) = edge_between(&triangle, corner, along);
         let top = face_where(&cube, |p| (p.z - 10.).abs() <= 1e-9);
-        let b = Builder::new(
+        let mut b = Builder::new(
             [triangle.view(), cube.view()],
             Tolerances::new(tolerance),
             Mapping::new(),
@@ -3120,7 +3482,16 @@ mod tests {
         assert!(at_corner.is_some());
         assert_eq!(
             b.on_edges_near(&[OperandEdge(0, edge)], faces, &point(1e-5)),
-            at_corner
+            None
+        );
+        let end = b.found.points.id(point(2e-5));
+        let t = b
+            .on_edge(OperandEdge(0, edge), &point(2e-5))
+            .expect("the point is on the side");
+        b.split_at(OperandEdge(0, edge), t, end);
+        assert_eq!(
+            b.on_edges_near(&[OperandEdge(0, edge)], faces, &point(1e-5)),
+            Some(end)
         );
         assert_eq!(
             b.on_edges_near(&[OperandEdge(0, edge)], faces, &point(1e-3)),

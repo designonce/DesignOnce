@@ -26,6 +26,10 @@ use golf_spaces::Isometry3;
 /// How near a result's volume, integrated over its faces, must be to the true volume, relative to
 /// it.
 const VOLUME: f64 = 1e-9;
+/// How near the volumes of a cut and the common part of the same parts must add up to the target's,
+/// relative to it: both are measured over pieces of the same faces, out to the same edges, so they
+/// differ by the rounding of the many pieces' sums.
+const CLOSED_PARTS: f64 = 1e-12;
 
 fn moved(b: Part, x: f64, y: f64, z: f64) -> Part {
     common::placed(&b, &Isometry3::translation(x, y, z))
@@ -199,10 +203,19 @@ fn raised_box_top_reports_the_volume_error_at_its_edges() {
     let m = box_with_a_raised_top()
         .mass_properties()
         .expect("six faces");
-    let off = (m.volume - 1000.).abs();
-    assert!((off - 100. * RAISE / 3.).abs() <= golf_spaces::rounding::of(m.volume));
-    // Five times the analytic discrepancy is the accuracy requirement for this estimate.
-    assert!(off <= m.volume_error && m.volume_error <= 5. * off, "{m:?}");
+    // The top is measured down to its edges, as the sides are measured up to them, so the box
+    // holds the slab between the top and its edges.
+    assert!(
+        (m.volume - (1000. + 100. * RAISE)).abs() <= golf_spaces::rounding::of(m.volume),
+        "{m:?}"
+    );
+    // The strips' share of the volume, about the box's centre, is in its error, to within five
+    // times.
+    let strips = 100. * RAISE / 3.;
+    assert!(
+        strips <= m.volume_error && m.volume_error <= 5. * strips,
+        "{m:?}"
+    );
 }
 
 #[test]
@@ -214,10 +227,9 @@ fn sections_ending_apart_on_a_loose_edge_meet_there() {
         boolean(target, &tool, BooleanOp::Cut)
     })
     .expect("the tool cuts a slot across the edge");
-    // Raising the top adds 90 * RAISE / 3. The back slot wall is at the box centre in x.
-    // Each side wall gains a triangle of area 5 * RAISE / 2. Their signed distances from
-    // the box centre in y are both -1.
-    check(&cut, 950. + 30. * RAISE - 5. * RAISE / 3., 10, 24);
+    // Each face is measured out to its edges' curves, so the cut holds the slab between the
+    // raised top, 90 in area, and its edges.
+    check(&cut, 950. + 90. * RAISE, 10, 24);
 }
 
 #[test]
@@ -911,6 +923,59 @@ fn a_cylinder_cut_through_by_a_slightly_smaller_one_leaves_a_thin_tube() {
         let (tube, _) = edit_fork(&part, |target| boolean(target, &tool, BooleanOp::Cut))
             .expect("the tube is cut");
         check(&tube, PI * (100. - r * r) * 10., 4, 4);
+    }
+}
+
+/// The volume of the part of a pointed cone of rim radius `r`, widening by `slope` a unit from
+/// its apex, beyond a plane along its axis `c` from it.
+fn cone_beyond(r: f64, slope: f64, c: f64) -> f64 {
+    let root = (r * r - c * c).sqrt();
+    (r.powi(3) / 3. * (c / r).acos() - 2. * c / 3. * r * root
+        + c.powi(3) / 3. * ((r + root) / c).ln())
+        / slope
+}
+
+#[test]
+fn a_pointed_cone_cut_by_its_copy_moved_a_little_across_its_axis_leaves_a_sliver() {
+    // A drill's point: the cones meet in a hyperbola in the plane halving their apexes, which
+    // turns within 0.01 of each apex, and are within a thousandth of a radian of tangent at the
+    // rim.
+    let (r, height) = (10., 6.);
+    let part = golf_ops::cone(0., r, height).expect("the cone is valid").0;
+    let whole = PI * r * r * height / 3.;
+    for d in [0.01, 0.001] {
+        let tool = common::placed(&part, &Isometry3::translation(d, 0., 0.));
+        let common = 2. * cone_beyond(r, r / height, d / 2.);
+        let (cut, _) = edit_fork(&part, |target| boolean(target, &tool, BooleanOp::Cut))
+            .expect("the sliver is cut");
+        check(&cut, whole - common, 3, 3);
+        let (shared, _) = edit_fork(&part, |target| boolean(target, &tool, BooleanOp::Common))
+            .expect("the cones share");
+        check(&shared, common, 3, 3);
+    }
+}
+
+#[test]
+fn a_cylinder_cut_by_its_copy_moved_a_little_across_its_seam_leaves_a_crescent() {
+    // The cylinders cross along two lines in the plane halving their axes, one of them d / 2 from
+    // the seam, where the surfaces are d / r radians from tangent. Each seam's vertex is d² / 2r,
+    // just within reach, off the other cylinder, and is taken to be on it: the faces' boundaries
+    // move that far.
+    let (r, height) = (25., 1.);
+    let part = golf_ops::cylinder(r, height)
+        .expect("the cylinder is valid")
+        .0;
+    for d in [0.01, -0.01] {
+        let tool = common::placed(&part, &Isometry3::translation(0., d, 0.));
+        let crescent =
+            2. * r * r * (d.abs() / (2. * r)).asin() + d.abs() / 2. * (4. * r * r - d * d).sqrt();
+        let (cut, _) = edit_fork(&part, |target| boolean(target, &tool, BooleanOp::Cut))
+            .expect("the crescent is cut");
+        let moved = d * d / (2. * r);
+        check_within(&cut, crescent * height, moved, 4, 8);
+        let (shared, _) = edit_fork(&part, |target| boolean(target, &tool, BooleanOp::Common))
+            .expect("the cylinders share");
+        check_within(&shared, (PI * r * r - crescent) * height, moved, 4, 6);
     }
 }
 
@@ -6022,5 +6087,1080 @@ fn crescent_fused_back_onto_its_cylinder_round_the_rim() {
         // large one; a cap's two arcs and the two lines where the sides meet.
         assert_eq!(fused.faces().count(), 4, "faces at {angle}");
         assert_eq!(fused.edges().count(), 6, "edges at {angle}");
+    }
+}
+
+/// A prism `height` tall on a D: a rectangle from `x = -length` to 0 and from `y = -r` to `r`, with
+/// a half circle of radius `r` about the origin on its right side.
+fn rounded_end(r: f64, length: f64, height: f64) -> Part {
+    let p = golf_spaces::Point2::new;
+    let mut sketch = golf_sketch::Sketch::new(golf_sketch::SketchSurface::XY);
+    sketch.segment(p(-length, -r), p(0., -r));
+    sketch.arc(p(0., 0.), p(0., -r), PI).expect("a half turn");
+    sketch.segment(p(0., r), p(-length, r));
+    sketch.segment(p(-length, r), p(-length, -r));
+    let region = golf_sketch::regions(&golf_sketch::wires(&sketch, 1e-9).expect("valid"))
+        .pop()
+        .expect("the outline bounds a region");
+    golf_ops::extrude(&region, &Isometry3::IDENTITY, height)
+        .expect("the outline extrudes")
+        .0
+}
+
+#[test]
+fn a_rounded_end_and_its_copy_moved_a_little_along_it_cut_each_other_to_a_slab_and_a_crescent() {
+    // The half circle of one leaves the other's straight sides tangent and runs within d² / 2r,
+    // just within reach, of them until the other's half circle begins. Either side of that sliver
+    // lies on the other, so the crescent ends where the other's half circle begins.
+    let (r, d) = (25., 0.01);
+    let part = rounded_end(r, 10., 1.);
+    let tool = common::placed(&part, &Isometry3::translation(d, 0., 0.));
+    let moved = d * d / (2. * r);
+    let (cut, _) =
+        edit_fork(&part, |target| boolean(target, &tool, BooleanOp::Cut)).expect("the slab is cut");
+    check_within(&cut, 2. * r * d, moved, 6, 12);
+    let (shared, _) = edit_fork(&part, |target| boolean(target, &tool, BooleanOp::Common))
+        .expect("the copies share");
+    let whole = 10. * 2. * r + PI * r * r / 2.;
+    check_within(&shared, whole - 2. * r * d, moved, 6, 12);
+    let (back, _) = edit_fork(&tool, |target| boolean(target, &part, BooleanOp::Cut))
+        .expect("the crescent is cut");
+    check_within(&back, 2. * r * d, moved, 4, 6);
+    let (shared, _) = edit_fork(&tool, |target| boolean(target, &part, BooleanOp::Common))
+        .expect("the copies share");
+    check_within(&shared, whole - 2. * r * d, moved, 6, 12);
+}
+
+/// [`rounded_end`] of radius 30, its straight sides 120 long, cut to a wedge as ctc_04's lugs are:
+/// under a slope at 22° that runs from the round end's tip at the bottom to the far end at the top.
+fn sloped_rounded_end() -> Part {
+    let (r, length) = (30., 120.);
+    let slope = 22f64.to_radians();
+    let part = rounded_end(r, length, (r + length) * slope.tan());
+    // Under the plane z = (r - x) tan(slope), through the tip's bottom and the far end's top.
+    let under = common::placed(
+        &placed_box(800., 200., 400., [-400., -100., -400.]),
+        &Isometry3::from_parts(
+            golf_spaces::Vector3::new(r, 0., 0.),
+            golf_spaces::Rotation3::from_rotation_y(slope),
+        ),
+    );
+    edit_fork(&part, |target| boolean(target, &under, BooleanOp::Cut))
+        .expect("the slope cuts the end")
+        .0
+}
+
+#[test]
+fn a_sloped_rounded_end_and_its_copy_moved_a_little_along_it_cut_and_share() {
+    // Moved d away from its tip, the copy's half circle runs within d² / 2r (1.7e-6 at d = 0.01) of
+    // the straight sides from where they leave the end's, as for the upright end above; but the
+    // slope crosses the copy's half circle there, which a section marks, and that section says the
+    // sliver of the copy's side is inside the end, as it is within reach. It lies on the end's
+    // side, as the sliver's other side lies on the copy's. The cut is the crescent at the tip,
+    // over the slope.
+    let (r, length) = (30., 120.);
+    let tan = 22f64.to_radians().tan();
+    let height = (r + length) * tan;
+    let part = sloped_rounded_end();
+    let whole = part
+        .mass_properties()
+        .expect("every face has a domain")
+        .volume;
+    // The faces and edges of the cut and the common part, each way round: the other way, the cut
+    // is the copy's far end and the strip under its slope.
+    let counts = [[(4, 6), (5, 9)], [(6, 14), (5, 9)]];
+    for d in [0.01, 0.001] {
+        let crescent =
+            2. * r * d * (height - r * tan) + tan * d * PI * r * r / 2. - tan * d * d * r;
+        let tool = common::placed(&part, &Isometry3::translation(-d, 0., 0.));
+        for (way, (target, tool)) in [(&part, &tool), (&tool, &part)].into_iter().enumerate() {
+            let wanted = [
+                (BooleanOp::Cut, crescent),
+                (BooleanOp::Common, whole - crescent),
+            ];
+            let [cut, shared] = [0, 1].map(|k| {
+                let ((op, volume), (faces, edges)) = (wanted[k], counts[way][k]);
+                let (result, _) = edit_fork(target, |target| boolean(target, tool, op))
+                    .unwrap_or_else(|e| panic!("{op:?} at {d}, way {way}, fails: {e}"));
+                check_within(&result, volume, d * d / (2. * r), faces, edges);
+                result
+                    .mass_properties()
+                    .expect("every face has a domain")
+                    .volume
+            });
+            // Each face is measured out to its edges' curves, so the strips between the faces
+            // either side of an edge within reach of the other part, d² / 2r wide, are not lost.
+            assert!(
+                (cut + shared - whole).abs() <= CLOSED_PARTS * whole,
+                "at {d}, way {way}, the cut {cut} and common part {shared} are not the end"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_rounded_end_and_its_copy_moved_past_reach_along_it_cut_each_other_to_a_slab_and_a_wedge() {
+    // As above, but d² / 2r is past reach, so the sliver between the half circle of one and the
+    // straight sides of the other is a thin wedge of the result.
+    let (r, d) = (25., 0.012);
+    let part = rounded_end(r, 10., 1.);
+    let tool = common::placed(&part, &Isometry3::translation(d, 0., 0.));
+    let whole = 10. * 2. * r + PI * r * r / 2.;
+    for (target, tool) in [(&part, &tool), (&tool, &part)] {
+        let (cut, _) = edit_fork(target, |target| boolean(target, tool, BooleanOp::Cut))
+            .expect("the copies cut");
+        let (shared, _) = edit_fork(target, |target| boolean(target, tool, BooleanOp::Common))
+            .expect("the copies share");
+        check(&cut, 2. * r * d, 6, 12);
+        check(&shared, whole - 2. * r * d, 6, 12);
+    }
+}
+
+/// A prism `height` tall on the cusp between the lines `y = 0` and `x = r` and the arc of radius `r`
+/// about `(0, r)`, which leaves `y = 0` tangent at the origin and meets `x = r` tangent at `(r, r)`.
+fn cusp(r: f64, height: f64) -> Part {
+    let p = golf_spaces::Point2::new;
+    let mut sketch = golf_sketch::Sketch::new(golf_sketch::SketchSurface::XY);
+    sketch.segment(p(0., 0.), p(r, 0.));
+    sketch.segment(p(r, 0.), p(r, r));
+    sketch
+        .arc(p(0., r), p(r, r), -FRAC_PI_2)
+        .expect("a quarter turn");
+    let region = golf_sketch::regions(&golf_sketch::wires(&sketch, 1e-9).expect("valid"))
+        .pop()
+        .expect("the outline bounds a region");
+    golf_ops::extrude(&region, &Isometry3::IDENTITY, height)
+        .expect("the outline extrudes")
+        .0
+}
+
+#[test]
+fn a_cusp_and_its_copy_moved_a_little_cut_each_other_to_a_crescent_without_its_tip() {
+    // Moved d along x, the copy's tip lies within d² / 2r, within reach, of the arc, so the arc and
+    // the line it leaves are split at one point there, which pinches off the cusp's tip: a part d
+    // long and at most d² / 2r wide. It is left out with the faces either side of the cusp's edge
+    // up to there, so the crescent between the two arcs ends in one edge at the copy's tip, a
+    // little off the arc. Moved d along y, the same happens at the cusp at (r, r).
+    let (r, h) = (25., 10.);
+    // The area under a circle of radius r about the origin, from 0 to x.
+    let under = |x: f64| (x * (r * r - x * x).sqrt() + r * r * (x / r).asin()) / 2.;
+    let part = cusp(r, h);
+    for d in [0.01, 0.001] {
+        let moved = d * d / (2. * r);
+        let tip = r * d - under(d);
+        let crescent = h * (under(r - d) - under(r) + under(d));
+        let slab = h * (r * d - under(r) + under(r - d));
+        let shared = h * (r * r * (1. - PI / 4.) - tip) - crescent;
+        // Each as a volume, how far its faces may have moved, and its faces and edges.
+        let crescent = (crescent, moved, 5, 9);
+        let slab = (slab, 0., 6, 12);
+        for (along, [cut, back]) in [([d, 0.], [crescent, slab]), ([0., d], [slab, crescent])] {
+            let tool = common::placed(&part, &Isometry3::translation(along[0], along[1], 0.));
+            for (target, tool, (volume, off, faces, edges)) in
+                [(&part, &tool, cut), (&tool, &part, back)]
+            {
+                let (result, _) = edit_fork(target, |target| boolean(target, tool, BooleanOp::Cut))
+                    .unwrap_or_else(|e| panic!("the cut at {along:?} fails: {e}"));
+                check_within(&result, volume, off, faces, edges);
+                let (result, _) =
+                    edit_fork(target, |target| boolean(target, tool, BooleanOp::Common))
+                        .unwrap_or_else(|e| panic!("the common at {along:?} fails: {e}"));
+                check(&result, shared, 5, 9);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_cusp_against_a_taller_slab_and_its_copy_moved_a_little_cut_each_other_without_its_tip() {
+    // The cusp stands against a slab's side, which carries on tangent into its arc below its top
+    // and rises above it. Moved d along x, the tip of its top is pinched off as above: it is left
+    // out, and its two sides are one edge, between the slab's side and the arc.
+    let (r, h) = (25., 10.);
+    let (back, depth, height) = (10., 5., 20.);
+    let under = |x: f64| (x * (r * r - x * x).sqrt() + r * r * (x / r).asin()) / 2.;
+    let slab = placed_box(back + r, depth, height, [-back, -depth, 0.]);
+    let (part, _) = edit_fork(&cusp(r, h), |target| {
+        boolean(target, &slab, BooleanOp::Fuse)
+    })
+    .expect("the cusp stands against the slab");
+    let whole = (back + r) * depth * height + h * r * r * (1. - PI / 4.);
+    for d in [0.01, 0.001] {
+        let moved = d * d / (2. * r);
+        let tip = h * (r * d - under(d));
+        let crescent = h * (under(r - d) - under(r) + under(d));
+        let slab = h * (r * d - under(r) + under(r - d));
+        // For each way the copy is moved, with the part and then the copy as the target: the
+        // volume of the cut and the common part, each with how far its faces may have moved, and
+        // its faces and edges. With the part as the target, the common part keeps the strip of
+        // its arc beside the copy's side, within d² / 2r of it, as a face of its own.
+        let end = d * depth * height;
+        let side = d * (back + r) * height;
+        let shared = whole - end - crescent - tip;
+        let cases = [
+            (
+                [d, 0.],
+                [
+                    [(end + crescent, moved, 11, 21), (shared, moved, 9, 21)],
+                    [(end + slab, 0., 8, 18), (shared, 0., 8, 18)],
+                ],
+            ),
+            (
+                [0., d],
+                [
+                    [(side, 0., 6, 12), (whole - side, 0., 8, 18)],
+                    [
+                        (side - slab + crescent, moved, 10, 23),
+                        (whole - side, 0., 8, 18),
+                    ],
+                ],
+            ),
+        ];
+        for (along, expected) in cases {
+            let tool = common::placed(&part, &Isometry3::translation(along[0], along[1], 0.));
+            for ((target, tool), ops) in [(&part, &tool), (&tool, &part)].into_iter().zip(expected)
+            {
+                for (op, (volume, off, faces, edges)) in
+                    [BooleanOp::Cut, BooleanOp::Common].into_iter().zip(ops)
+                {
+                    let (result, _) = edit_fork(target, |target| boolean(target, tool, op))
+                        .unwrap_or_else(|e| panic!("{op:?} at {along:?} fails: {e}"));
+                    check_within(&result, volume, off, faces, edges);
+                }
+            }
+        }
+    }
+}
+
+/// A disc 80 across and 10 thick, from z = 0, with a recess 60 across under it: 3 deep at its wall,
+/// its roof a shallow cone up to a flat 2 deep at the middle.
+fn disc_with_a_coned_recess() -> Part {
+    let p = golf_spaces::Point2::new;
+    let flat = 30. - 1. / 10f64.to_radians().tan();
+    let mut outline = golf_sketch::Sketch::new(golf_sketch::SketchSurface::XY);
+    outline.polygon(&[p(0., -1.), p(30., -1.), p(30., 3.), p(flat, 2.), p(0., 2.)]);
+    let region = golf_sketch::regions(&golf_sketch::wires(&outline, 1e-9).expect("valid"))
+        .pop()
+        .expect("the outline bounds a region");
+    // Sketch x along the world's x, sketch y up the world's z.
+    let upright = golf_core::geometry::isometry_from_axes(
+        golf_spaces::Point3::ZERO,
+        -golf_spaces::Vector3::Y,
+        golf_spaces::Vector3::X,
+    )
+    .expect("the axes are square");
+    let up = golf_ops::Axis {
+        origin: golf_spaces::Point2::ZERO,
+        direction: golf_spaces::Vector2::Y,
+    };
+    let recess = golf_ops::revolve(&region, &upright, up, core::f64::consts::TAU)
+        .expect("the outline revolves")
+        .0;
+    let disc = golf_ops::cylinder(40., 10.)
+        .expect("the cylinder is valid")
+        .0;
+    edit_fork(&disc, |target| boolean(target, &recess, BooleanOp::Cut))
+        .expect("the recess is cut")
+        .0
+}
+
+#[test]
+fn a_disc_with_a_coned_recess_and_its_copy_moved_a_little_across_it_cut_and_share() {
+    // Where the walls cross, the copy's cone leaves the edge between the wall and the cone at
+    // d tan 10° / 30 rad, 5.9e-5 at d = 0.01, less than a fitted pcurve's tangent is known to, and
+    // turns back towards it. The cut and the common part add up to the disc, and the cut is the
+    // same either way round.
+    let part = disc_with_a_coned_recess();
+    let whole = part
+        .mass_properties()
+        .expect("every face has a domain")
+        .volume;
+    for d in [0.01, 0.001] {
+        let tool = common::placed(&part, &Isometry3::translation(d, 0., 0.));
+        let [cut, back] = [(&part, &tool), (&tool, &part)].map(|(target, tool)| {
+            let [cut, shared] = [BooleanOp::Cut, BooleanOp::Common].map(|op| {
+                edit_fork(target, |target| boolean(target, tool, op))
+                    .unwrap_or_else(|e| panic!("{op:?} at {d} fails: {e}"))
+                    .0
+            });
+            let volume = |result: &Part| {
+                result
+                    .mass_properties()
+                    .expect("every face has a domain")
+                    .volume
+            };
+            check(&shared, whole - volume(&cut), 13, 20);
+            check(&cut, volume(&cut), 12, 18);
+            volume(&cut)
+        });
+        // Each cut is measured over faces as large as the disc's, so to within its share of the
+        // disc.
+        assert!(
+            (cut - back).abs() <= VOLUME * whole,
+            "the cuts are {cut} and {back}"
+        );
+    }
+}
+
+#[test]
+fn a_disc_with_a_coned_recess_and_its_copy_moved_a_little_along_its_seam_cut_and_share() {
+    // Moved 0.01 along y, the crescent between the edge atop the cone and the copy's cone ends
+    // 0.005 past the cone's seam: there the copy's cone leaves the edge at 5.9e-5 rad and is 2.9e-7
+    // below it at the seam, within reach of it all the way, and turns towards it by 4e-10 per unit
+    // more. The angle, not the turn, says which side of the edge it runs. The copy's rim passes
+    // 1.25e-6 from the rim's seam vertex, where the cut ends the copy's rim and the common part
+    // does not: the pcurves stay where they are, so the cut and the common part add up to the
+    // disc, and the disc is round, so the cut is the one along x.
+    //
+    // Moved 0.001, the rims cross 0.0005 from either part's seam vertex at 2.5e-5 rad, within
+    // reach of each other for 0.08 either side: the walls' crossing ends there, not at a seam
+    // vertex. On the cone, the crescent under its top edge runs from the seam to 0.0005 short of
+    // the crossing opposite, past the window's side, and is 2.9e-9 wide there: the piece beyond
+    // the side is part of it, and the copy's cone, not the edge, bounds the region below it.
+    let part = disc_with_a_coned_recess();
+    let whole = part
+        .mass_properties()
+        .expect("every face has a domain")
+        .volume;
+    let volume = |result: &Part| {
+        result
+            .mass_properties()
+            .expect("every face has a domain")
+            .volume
+    };
+    // The shift, and the numbers of edges of the common part and of the cut.
+    for (d, [shared_edges, cut_edges]) in [(0.01, [23, 23]), (0.001, [22, 24])] {
+        let cut_by = |target: &Part, tool: &Part, op| {
+            edit_fork(target, |target| boolean(target, tool, op))
+                .unwrap_or_else(|e| panic!("{op:?} at {d} fails: {e}"))
+                .0
+        };
+        let tool = common::placed(&part, &Isometry3::translation(0., d, 0.));
+        let [cut, back] = [(&part, &tool), (&tool, &part)].map(|(target, tool)| {
+            let [cut, shared] =
+                [BooleanOp::Cut, BooleanOp::Common].map(|op| cut_by(target, tool, op));
+            check(&shared, whole - volume(&cut), 13, shared_edges);
+            check(&cut, volume(&cut), 12, cut_edges);
+            volume(&cut)
+        });
+        let along_x = volume(&cut_by(
+            &part,
+            &common::placed(&part, &Isometry3::translation(d, 0., 0.)),
+            BooleanOp::Cut,
+        ));
+        // Each cut is measured over faces as large as the disc's, so to within its share of the
+        // disc.
+        assert!(
+            (cut - back).abs() <= VOLUME * whole,
+            "the cuts at {d} are {cut} and {back}"
+        );
+        assert!(
+            (cut - along_x).abs() <= VOLUME * whole,
+            "the cut at {d} is {cut} and along x {along_x}"
+        );
+    }
+}
+/// A plate 400 by 225 and 50 thick, under z = 0, with a notch out of one corner whose inside
+/// corner is rounded to 25, on a block 150 by 100 under the notch's wall; the two edges where the
+/// block's sides meet the plate's underside are rounded to 10. The wall, the block's side below it
+/// and the R25 corner's end are tangent along x = 250, y = 150, from z = 0 down to the R10
+/// rounding's tangent line at z = -60.
+fn plate_on_a_rounded_foot() -> Part {
+    let p = golf_spaces::Point2::new;
+    let mut plan = golf_sketch::Sketch::new(golf_sketch::SketchSurface::XY);
+    plan.segment(p(0., 0.), p(400., 0.));
+    plan.segment(p(400., 0.), p(400., 225.));
+    plan.segment(p(400., 225.), p(250., 225.));
+    plan.segment(p(250., 225.), p(250., 150.));
+    plan.arc(p(225., 150.), p(250., 150.), -FRAC_PI_2)
+        .expect("a quarter turn");
+    plan.segment(p(225., 125.), p(0., 125.));
+    plan.segment(p(0., 125.), p(0., 0.));
+    let region = golf_sketch::regions(&golf_sketch::wires(&plan, 1e-9).expect("valid"))
+        .pop()
+        .expect("the outline bounds a region");
+    let plate = golf_ops::extrude(&region, &Isometry3::translation(0., 0., -50.), 50.)
+        .expect("the plate extrudes")
+        .0;
+    let foot = placed_box(150., 100., 50., [250., 125., -100.]);
+    let (mut part, _) = edit_fork(&plate, |target| boolean(target, &foot, BooleanOp::Fuse))
+        .expect("the foot joins the plate");
+    let at = |q: golf_spaces::Point3, x: f64, y: f64| {
+        (q.x - x).abs() < 1e-9 && (q.y - y).abs() < 1e-9 && (q.z + 50.).abs() < 1e-9
+    };
+    let inside = part
+        .edges()
+        .filter(|(_, rec)| {
+            let ends = rec
+                .ends()
+                .map(|v| part.vertex(v).expect("the vertex exists").point_local());
+            ends.iter().any(|&q| at(q, 250., 125.))
+                && ends.iter().any(|&q| at(q, 400., 125.) || at(q, 250., 150.))
+        })
+        .map(|(e, _)| e)
+        .collect::<Vec<_>>();
+    assert_eq!(inside.len(), 2);
+    golf_ops::fillet(&mut part, &inside, 10.).expect("the foot's inside edges round");
+    part
+}
+
+#[test]
+fn a_plate_on_a_rounded_foot_and_its_copy_moved_a_little_cut_and_share() {
+    // Moved along y, the wall's tangent edge lies within d^2 / 50 of the copy's R25 corner (2e-6
+    // at d = 0.01) all the way down, and runs sqrt(20 * d^2 / 50) = 0.0063 at d = 0.01 past the
+    // bottom of the corner's face, onto the copy's R10 rounding, which it also lies within reach
+    // of there: it crosses the edge between them 2e-6 from it, where it leaves the one face for
+    // the other. Each line along x or y crosses the plate once, so a cut takes d times the
+    // plate's area seen along the move; the faces beside the tangent edges are within d^2 / 50 of
+    // the other part's, which the volumes may be off by over the result's area.
+    let part = plate_on_a_rounded_foot();
+    let whole = part
+        .mass_properties()
+        .expect("every face has a domain")
+        .volume;
+    let rounding = 100. - 25. * PI;
+    // The move, the area seen along it, and the faces and edges of: the cut, the common part,
+    // the cut the other way round and its common part.
+    let cases = [
+        (
+            [0., 0.01],
+            27500. + rounding,
+            [(15, 31), (13, 32), (14, 31), (15, 37)],
+        ),
+        (
+            [0., 0.001],
+            27500. + rounding,
+            [(14, 29), (15, 37), (14, 31), (15, 37)],
+        ),
+        (
+            [0.01, 0.],
+            16250. + rounding,
+            [(19, 42), (14, 35), (9, 21), (13, 32)],
+        ),
+        (
+            [0.001, 0.],
+            16250. + rounding,
+            [(18, 41), (16, 40), (9, 21), (13, 32)],
+        ),
+    ];
+    for (along, seen, counts) in cases {
+        let d = along[0] + along[1];
+        let off = d * d / 50.;
+        let tool = common::placed(&part, &Isometry3::translation(along[0], along[1], 0.));
+        let ways = [(&part, &tool), (&tool, &part)];
+        for (way, (target, tool)) in ways.into_iter().enumerate() {
+            for (k, (op, volume)) in [
+                (BooleanOp::Cut, d * seen),
+                (BooleanOp::Common, whole - d * seen),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let (result, _) = edit_fork(target, |target| boolean(target, tool, op))
+                    .unwrap_or_else(|e| panic!("{op:?} at {along:?}, way {way}, fails: {e}"));
+                let (faces, edges) = counts[2 * way + k];
+                check_within(&result, volume, off, faces, edges);
+            }
+        }
+    }
+}
+
+/// A plate 200 square and 50 thick, under z = 0, with a hexagonal boss 100 across its flats and 50
+/// high on it, flats at x = ±50, rounded to 5 where it meets the plate: the roundings of each two
+/// sides meet in a mitre, which reaches the plate at a corner 5.77 out from the boss's.
+fn plate_with_a_rounded_hexagonal_boss() -> Part {
+    let p = golf_spaces::Point2::new;
+    let region = |sketch: &golf_sketch::Sketch| {
+        golf_sketch::regions(&golf_sketch::wires(sketch, 1e-9).expect("valid"))
+            .pop()
+            .expect("the outline bounds a region")
+    };
+    let r = 100. / 3f64.sqrt();
+    let mut hexagon = golf_sketch::Sketch::new(golf_sketch::SketchSurface::XY);
+    hexagon.polygon(
+        &(0..6)
+            .map(|k| {
+                let a = (30. + 60. * f64::from(k)).to_radians();
+                p(r * a.cos(), r * a.sin())
+            })
+            .collect::<Vec<_>>(),
+    );
+    let mut square = golf_sketch::Sketch::new(golf_sketch::SketchSurface::XY);
+    square.polygon(&[
+        p(-100., -100.),
+        p(100., -100.),
+        p(100., 100.),
+        p(-100., 100.),
+    ]);
+    let boss = golf_ops::extrude(&region(&hexagon), &Isometry3::IDENTITY, 50.)
+        .expect("the boss extrudes")
+        .0;
+    let plate = golf_ops::extrude(&region(&square), &Isometry3::translation(0., 0., -50.), 50.)
+        .expect("the plate extrudes")
+        .0;
+    let (mut part, _) = edit_fork(&plate, |target| boolean(target, &boss, BooleanOp::Fuse))
+        .expect("the boss joins the plate");
+    let root = part
+        .edges()
+        .filter(|(_, rec)| {
+            rec.ends().iter().all(|&v| {
+                let q = part.vertex(v).expect("the vertex exists").point_local();
+                q.z.abs() < 1e-9 && q.x.hypot(q.y) < 100.
+            })
+        })
+        .map(|(e, _)| e)
+        .collect::<Vec<_>>();
+    assert_eq!(root.len(), 6);
+    golf_ops::fillet(&mut part, &root, 5.).expect("the boss's root rounds");
+    part
+}
+
+#[test]
+fn a_rounded_hexagonal_boss_and_its_copy_moved_a_little_cut_and_share() {
+    // Moved 0.001 along x, the copy's rounding on the flat at x = -50 meets the plate 0.001 inside
+    // the boss's, within 1e-7 of the boss's rounding, and so do those on the slanted sides, 0.0005
+    // inside. At the mitre's corner where the slanted sides meet, the copy's line along the plate
+    // crosses the boss's line at 60°, runs 0.0006 over the boss's rounding on that side, crosses
+    // the mitre 2.5e-8 above the plate and runs on over the rounding beside it, within reach of
+    // it. The stretch over the first rounding is a section of it, as the rest is of the second.
+    // Moved 0.01, the copy's line lies 2.5e-6 above the rounding past the mitre, out of reach:
+    // the stretch is no section, and the roundings' crossing bounds the regions instead. The strip
+    // of the rounding between the mitre and that crossing is 0.005 wide, and its mesh cannot split
+    // the chords along the mitre: the rounding across the mitre must not split them either.
+    let part = plate_with_a_rounded_hexagonal_boss();
+    let whole = part
+        .mass_properties()
+        .expect("every face has a domain")
+        .volume;
+    let volume = |result: &Part| {
+        result
+            .mass_properties()
+            .expect("every face has a domain")
+            .volume
+    };
+    // The move, and the faces and edges of the cut and of the common part.
+    let cases = [
+        ([0.01, 0.], [(24, 52), (19, 42)]),
+        ([0., 0.01], [(20, 42), (19, 42)]),
+        ([0.001, 0.], [(23, 51), (24, 55)]),
+        ([0., 0.001], [(19, 40), (23, 51)]),
+    ];
+    for (along, [(cut_faces, cut_edges), (shared_faces, shared_edges)]) in cases {
+        let tool = common::placed(&part, &Isometry3::translation(along[0], along[1], 0.));
+        let [cut, back] = [(&part, &tool), (&tool, &part)].map(|(target, tool)| {
+            let [cut, shared] = [BooleanOp::Cut, BooleanOp::Common].map(|op| {
+                edit_fork(target, |target| boolean(target, tool, op))
+                    .unwrap_or_else(|e| panic!("{op:?} at {along:?} fails: {e}"))
+                    .0
+            });
+            check(&shared, whole - volume(&cut), shared_faces, shared_edges);
+            check(&cut, volume(&cut), cut_faces, cut_edges);
+            volume(&cut)
+        });
+        assert!(
+            (cut - back).abs() <= VOLUME * cut,
+            "the cuts at {along:?} are {cut} and {back}"
+        );
+    }
+}
+
+/// A disc 113.5 across and 17.3 thick, under z = 0, with a port 6.35 across bored into its rim
+/// along -y, from the rim's tangent plane at y = 56.74 to a flat bottom at y = 44.04, its axis at
+/// x = 10.31, z = -10.97: the spectrometer flange's larger port.
+fn disc_with_a_port() -> Part {
+    let p = golf_spaces::Point2::new;
+    let inch = 25.4;
+    let (r_out, t) = (4.468 * inch / 2., 0.68 * inch);
+    let (x, drop, radius, h) = (0.406 * inch, 0.432 * inch, inch / 8., inch / 2.);
+    let disc = moved(
+        golf_ops::cylinder(r_out, t)
+            .expect("the cylinder is valid")
+            .0,
+        0.,
+        0.,
+        -t,
+    );
+    let mut outline = golf_sketch::Sketch::new(golf_sketch::SketchSurface::XY);
+    outline.polygon(&[p(0., -h), p(radius, -h), p(radius, h), p(0., h)]);
+    let region = golf_sketch::regions(&golf_sketch::wires(&outline, 1e-9).expect("valid"))
+        .pop()
+        .expect("the outline bounds a region");
+    // Sketch x along the world's x, sketch y along the world's y.
+    let placed = golf_core::geometry::isometry_from_axes(
+        golf_spaces::Point3::new(x, r_out, -drop),
+        golf_spaces::Vector3::Z,
+        golf_spaces::Vector3::X,
+    )
+    .expect("the axes are square");
+    let along = golf_ops::Axis {
+        origin: golf_spaces::Point2::ZERO,
+        direction: golf_spaces::Vector2::Y,
+    };
+    let port = golf_ops::revolve(&region, &placed, along, core::f64::consts::TAU)
+        .expect("the outline revolves")
+        .0;
+    edit_fork(&disc, |target| boolean(target, &port, BooleanOp::Cut))
+        .expect("the port is cut")
+        .0
+}
+
+#[test]
+fn a_disc_with_a_port_and_its_copy_moved_a_little_across_it_cut_and_share() {
+    // Moved 0.001 along x, the port's wall and the copy's meet along two lines at 3e-4 rad, at
+    // its top and bottom, and where the copy's wall meets the rim, it leaves the port's wall at
+    // that angle too: the line along the bottom and that curve end on the rim's edge round the
+    // port 6.7e-5 apart, the one crossing found twice. The edge stays within 1.8e-7 of the copy's
+    // wall between them, as the chord between their points shows, though its tangents spread
+    // too far over the edge's leaf there to show it: the two ends are one point.
+    let part = disc_with_a_port();
+    let whole = part
+        .mass_properties()
+        .expect("every face has a domain")
+        .volume;
+    let volume = |result: &Part| {
+        result
+            .mass_properties()
+            .expect("every face has a domain")
+            .volume
+    };
+    // The move, and the faces and edges of the cut and the common part, each way round.
+    let cases = [
+        ([0.001, 0.], [[(8, 12), (7, 13)], [(7, 14), (7, 13)]]),
+        ([0., 0.001], [[(4, 8), (6, 8)], [(8, 12), (6, 8)]]),
+        ([0.01, 0.], [[(8, 12), (7, 13)], [(7, 14), (7, 13)]]),
+        ([0., 0.01], [[(4, 8), (6, 10)], [(8, 12), (6, 8)]]),
+    ];
+    for (along, counts) in cases {
+        let tool = common::placed(&part, &Isometry3::translation(along[0], along[1], 0.));
+        let ways = [(&part, &tool), (&tool, &part)];
+        let [cut, back] = [0, 1].map(|way| {
+            let (target, tool) = ways[way];
+            let [cut, shared] = [BooleanOp::Cut, BooleanOp::Common].map(|op| {
+                edit_fork(target, |target| boolean(target, tool, op))
+                    .unwrap_or_else(|e| panic!("{op:?} at {along:?}, way {way}, fails: {e}"))
+                    .0
+            });
+            let [(cut_faces, cut_edges), (shared_faces, shared_edges)] = counts[way];
+            check(&shared, whole - volume(&cut), shared_faces, shared_edges);
+            check(&cut, volume(&cut), cut_faces, cut_edges);
+            volume(&cut)
+        });
+        // Each cut is measured over faces as large as the disc's, so to within its share of the
+        // disc.
+        assert!(
+            (cut - back).abs() <= VOLUME * whole,
+            "the cuts at {along:?} are {cut} and {back}"
+        );
+    }
+}
+
+/// A block 200 by 300 and 60 thick, under z = 0, with a pocket 26.25 deep: 75 wide for 65 along y,
+/// then narrowing to 31 over 65 more, as ctc_04's tapered pockets are; its upright corners and
+/// floor rounded to 5 in one go.
+fn block_with_a_tapered_pocket() -> Part {
+    let p = golf_spaces::Point2::new;
+    let region = |sketch: &golf_sketch::Sketch| {
+        golf_sketch::regions(&golf_sketch::wires(sketch, 1e-9).expect("valid"))
+            .pop()
+            .expect("the outline bounds a region")
+    };
+    let mut plan = golf_sketch::Sketch::new(golf_sketch::SketchSurface::XY);
+    plan.polygon(&[p(-100., 0.), p(100., 0.), p(100., 300.), p(-100., 300.)]);
+    let block = golf_ops::extrude(&region(&plan), &Isometry3::translation(0., 0., -60.), 60.)
+        .expect("the block extrudes")
+        .0;
+    let mut outline = golf_sketch::Sketch::new(golf_sketch::SketchSurface::XY);
+    outline.polygon(&[
+        p(-37.5, 100.),
+        p(37.5, 100.),
+        p(37.5, 165.),
+        p(15.5, 230.),
+        p(-15.5, 230.),
+        p(-37.5, 165.),
+    ]);
+    let pocket = golf_ops::extrude(
+        &region(&outline),
+        &Isometry3::translation(0., 0., -26.25),
+        26.25,
+    )
+    .expect("the pocket extrudes")
+    .0;
+    let (mut part, _) = edit_fork(&block, |target| boolean(target, &pocket, BooleanOp::Cut))
+        .expect("the pocket is cut");
+    let inside = part
+        .edges()
+        .filter(|(_, rec)| {
+            let ends = rec
+                .ends()
+                .map(|v| part.vertex(v).expect("the vertex exists").point_local());
+            ends.iter()
+                .all(|q| q.x.abs() < 38. && q.y > 99. && q.y < 231.)
+                && ends.iter().any(|q| q.z < -1.)
+        })
+        .map(|(e, _)| e)
+        .collect::<Vec<_>>();
+    assert_eq!(inside.len(), 12);
+    golf_ops::fillet(&mut part, &inside, 5.).expect("the pocket's corners and floor round");
+    part
+}
+
+#[test]
+fn a_block_with_a_rounded_tapered_pocket_and_its_copy_moved_a_little_cut_and_share() {
+    // Moved 0.001 along y, the last 0.00095 of the copy's line where the floor's rounding meets
+    // the floor along a tapered side lies on the pocket's rounding at the corner, past the floor's
+    // edge: the line runs on onto it there, but leaves its surface far from it elsewhere, so no
+    // pcurve of all the line fits that surface. The stretch has one of its own.
+    // Moved 0.01 along y, the strip of the floor's rounding along a tapered side between its
+    // tangent line and the copy's, 0.0032 wide, lies within 1.03e-6 of the copy's floor; the
+    // strip of that floor across from it carries on round the corner, under the end's rounding,
+    // where it is 1e-5 below it. The edge where the rounding meets the corner's lies on the floor
+    // from the corner to the copy's line, and parts the floor's strip there.
+    let part = block_with_a_tapered_pocket();
+    let whole = part
+        .mass_properties()
+        .expect("every face has a domain")
+        .volume;
+    let volume = |result: &Part| {
+        result
+            .mass_properties()
+            .expect("every face has a domain")
+            .volume
+    };
+    // The move, and the faces and edges of the cut and the common part, each way round.
+    let cases = [
+        ([0.001, 0.], [[(27, 56), (38, 82)], [(27, 56), (38, 82)]]),
+        ([0., 0.001], [[(35, 75), (40, 87)], [(19, 37), (36, 77)]]),
+        ([0.01, 0.], [[(32, 66), (31, 66)], [(32, 66), (31, 66)]]),
+        ([0., 0.01], [[(40, 86), (33, 74)], [(24, 48), (31, 66)]]),
+    ];
+    for (along, counts) in cases {
+        let tool = common::placed(&part, &Isometry3::translation(along[0], along[1], 0.));
+        let ways = [(&part, &tool), (&tool, &part)];
+        let [cut, back] = [0, 1].map(|way| {
+            let (target, tool) = ways[way];
+            let [cut, shared] = [BooleanOp::Cut, BooleanOp::Common].map(|op| {
+                edit_fork(target, |target| boolean(target, tool, op))
+                    .unwrap_or_else(|e| panic!("{op:?} at {along:?}, way {way}, fails: {e}"))
+                    .0
+            });
+            let [(cut_faces, cut_edges), (shared_faces, shared_edges)] = counts[way];
+            check(&shared, whole - volume(&cut), shared_faces, shared_edges);
+            check(&cut, volume(&cut), cut_faces, cut_edges);
+            volume(&cut)
+        });
+        // Each cut is measured over faces as large as the block's, so to within its share of
+        // the block.
+        assert!(
+            (cut - back).abs() <= VOLUME * whole,
+            "the cuts at {along:?} are {cut} and {back}"
+        );
+    }
+}
+
+/// A plate 600 by 900 and 30 thick, over z = 0, with a boss 40 deep under it: 100 wide for 100
+/// along y, then narrowing at 30° to 25 wide over 130, then 25 wide for 100 more, as ctc_04's boss
+/// narrows to its neck; rounded to 5 where it meets the plate.
+fn plate_on_a_narrowing_boss() -> Part {
+    let p = golf_spaces::Point2::new;
+    let region = |sketch: &golf_sketch::Sketch| {
+        golf_sketch::regions(&golf_sketch::wires(sketch, 1e-9).expect("valid"))
+            .pop()
+            .expect("the outline bounds a region")
+    };
+    let mut boss = golf_sketch::Sketch::new(golf_sketch::SketchSurface::XY);
+    boss.polygon(&[
+        p(0., 0.),
+        p(100., 0.),
+        p(100., 100.),
+        p(25., 230.),
+        p(25., 330.),
+        p(0., 330.),
+    ]);
+    let boss = golf_ops::extrude(&region(&boss), &Isometry3::translation(0., 0., -40.), 40.)
+        .expect("the boss extrudes")
+        .0;
+    let mut plate = golf_sketch::Sketch::new(golf_sketch::SketchSurface::XY);
+    plate.polygon(&[p(-300., -50.), p(300., -50.), p(300., 850.), p(-300., 850.)]);
+    let plate = golf_ops::extrude(&region(&plate), &Isometry3::IDENTITY, 30.)
+        .expect("the plate extrudes")
+        .0;
+    let (mut part, _) = edit_fork(&plate, |target| boolean(target, &boss, BooleanOp::Fuse))
+        .expect("the boss joins the plate");
+    let root = part
+        .edges()
+        .filter(|(_, rec)| {
+            rec.ends().iter().all(|&v| {
+                let q = part.vertex(v).expect("the vertex exists").point_local();
+                q.z.abs() < 1e-9 && (-1.0..101.).contains(&q.x) && (-1.0..331.).contains(&q.y)
+            })
+        })
+        .map(|(e, _)| e)
+        .collect::<Vec<_>>();
+    assert_eq!(root.len(), 6);
+    golf_ops::fillet(&mut part, &root, 5.).expect("the boss's root rounds");
+    part
+}
+
+#[test]
+fn a_plate_on_a_narrowing_boss_and_its_copy_moved_a_little_along_it_cut_and_share() {
+    // Moved d = 0.01 towards -y, the copy's boss is narrower along the 30° side by d / 2, so the
+    // copy's line where its rounding meets the plate there runs d / 2 inside the boss's, where
+    // the boss's rounding is d² / 40 = 2.5e-6 under the plate, past reach. The strip of the
+    // copy's plate between the two lines is the top of the wedge between the plate and the boss's
+    // rounding, though a point inside it lies within reach of that rounding. Each line along y
+    // crosses the part once, so the cut is d times the part's area seen along y.
+    let part = plate_on_a_narrowing_boss();
+    let whole = part
+        .mass_properties()
+        .expect("every face has a domain")
+        .volume;
+    let d = 0.01;
+    // The plate's and the boss's ends, and the roundings at the boss's sides beyond them.
+    let seen = 600. * 30. + 100. * 40. + 2. * (25. - 25. * PI / 4.);
+    let tool = common::placed(&part, &Isometry3::translation(0., -d, 0.));
+    // The faces and edges of the cut and the common part, each way round.
+    let counts = [[(26, 52), (19, 42)], [(16, 32), (19, 42)]];
+    for (way, (target, tool)) in [(&part, &tool), (&tool, &part)].into_iter().enumerate() {
+        let wanted = [
+            (BooleanOp::Cut, d * seen),
+            (BooleanOp::Common, whole - d * seen),
+        ];
+        for ((op, volume), (faces, edges)) in wanted.into_iter().zip(counts[way]) {
+            let (result, _) = edit_fork(target, |target| boolean(target, tool, op))
+                .unwrap_or_else(|e| panic!("{op:?}, way {way}, fails: {e}"));
+            check(&result, volume, faces, edges);
+        }
+    }
+}
+
+/// A drill's cut: a cylinder 10.106 across and 30 long down from z = 0, with a 118° point below it,
+/// turned 22° about x past upside down, as a hole square to ctc_04's lug slope is.
+fn tilted_drill() -> Part {
+    let (r, depth) = (10.106 / 2., 30.);
+    let tip = r / 59f64.to_radians().tan();
+    let wall = moved(
+        golf_ops::cylinder(r, depth)
+            .expect("the cylinder is valid")
+            .0,
+        0.,
+        0.,
+        -depth,
+    );
+    let point = moved(
+        golf_ops::cone(0., r, tip).expect("the cone is valid").0,
+        0.,
+        0.,
+        -depth - tip,
+    );
+    let (drill, _) = edit_fork(&wall, |target| boolean(target, &point, BooleanOp::Fuse))
+        .expect("the point joins the wall");
+    common::placed(
+        &drill,
+        &Isometry3::from_parts(
+            golf_spaces::Vector3::ZERO,
+            golf_spaces::Rotation3::from_rotation_x(202f64.to_radians()),
+        ),
+    )
+}
+
+#[test]
+fn a_tilted_drill_and_its_copy_moved_a_little_cut_and_share() {
+    // Moved d along z, the copy moves d sin 22° across its axis: the walls cross along two lines
+    // d sin 22° / 2 from the seam's side, and the circle where the wall meets the point crosses
+    // the copy's wall at d sin 22° / r rad there, within reach of it from that crossing round to
+    // its seam vertex, 0.0019 away at d = 0.01. It meets the copy's wall at the crossing, where
+    // the line along the walls starts, not at the vertex.
+    // Moved 0.001 along y, the copy's wall crosses the point's cone 5e-8 below the shoulder for
+    // 0.00046 from the line along the walls to the side of the cone's window, where the crossing
+    // is merged onto the shoulder: from there it heads 1.1e-4 rad above the shoulder, though it
+    // lies below it all the way.
+    let part = tilted_drill();
+    let whole = part
+        .mass_properties()
+        .expect("every face has a domain")
+        .volume;
+    let volume = |result: &Part| {
+        result
+            .mass_properties()
+            .expect("every face has a domain")
+            .volume
+    };
+    // The move, and the faces and edges of the cut and the common part, each way round.
+    let cases = [
+        ([0., 0.01], [[(5, 8), (4, 7)], [(5, 8), (4, 6)]]),
+        ([0., 0.001], [[(5, 8), (4, 7)], [(5, 8), (4, 6)]]),
+        ([0.001, 0.], [[(5, 10), (5, 9)], [(6, 11), (5, 10)]]),
+    ];
+    for (d, counts) in cases {
+        let tool = common::placed(&part, &Isometry3::translation(0., d[0], d[1]));
+        let ways = [(&part, &tool), (&tool, &part)];
+        let [cut, back] = [0, 1].map(|way| {
+            let (target, tool) = ways[way];
+            let [cut, shared] = [BooleanOp::Cut, BooleanOp::Common].map(|op| {
+                edit_fork(target, |target| boolean(target, tool, op))
+                    .unwrap_or_else(|e| panic!("{op:?} at {d:?}, way {way}, fails: {e}"))
+                    .0
+            });
+            let [(cut_faces, cut_edges), (shared_faces, shared_edges)] = counts[way];
+            check(&shared, whole - volume(&cut), shared_faces, shared_edges);
+            check(&cut, volume(&cut), cut_faces, cut_edges);
+            assert!(
+                (volume(&cut) + volume(&shared) - whole).abs() <= CLOSED_PARTS * whole,
+                "at {d:?}, way {way}, the cut and common part are not the drill"
+            );
+            volume(&cut)
+        });
+        // A part and its copy each hold as much of the other as the other of it.
+        assert!(
+            (cut - back).abs() <= VOLUME * whole,
+            "the cuts at {d:?} are {cut} and {back}"
+        );
+    }
+}
+
+/// A round post 13 in radius and 40 long under a 100 × 100 × 30 plate, rounded 5 where it meets
+/// the plate: a torus whose seam is at +x.
+fn post_under_a_plate() -> Part {
+    let plate = placed_box(100., 100., 30., [-50., -50., 0.]);
+    let post = moved(
+        golf_ops::cylinder(13., 40.)
+            .expect("the cylinder is valid")
+            .0,
+        0.,
+        0.,
+        -40.,
+    );
+    let (mut part, _) = edit_fork(&plate, |target| boolean(target, &post, BooleanOp::Fuse))
+        .expect("the post joins the plate");
+    let root = part
+        .edges()
+        .filter(|(_, rec)| {
+            let [p, q] = rec.ends();
+            p == q
+                && part
+                    .vertex(p)
+                    .expect("the vertex exists")
+                    .point_local()
+                    .z
+                    .abs()
+                    < 1e-9
+        })
+        .map(|(e, _)| e)
+        .collect::<Vec<_>>();
+    assert_eq!(root.len(), 1);
+    golf_ops::fillet(&mut part, &root, 5.).expect("the post's root rounds");
+    part
+}
+
+#[test]
+fn a_post_rounded_at_its_root_and_its_copy_moved_a_little_cut_and_share() {
+    // Moved d = 0.001 along x, the roundings cross along the plane x = d / 2 from the post's wall up
+    // to the plate, which both meet tangent there, at an angle that falls to nothing at the plate:
+    // within 0.09 of it the march's next step leaves the face over its edge on the plate, which
+    // lies within reach of the copy's rounding all along, so gives no start. The crossing ends on
+    // that edge. Each line along x crosses the part once, so the cut is d times the part's area
+    // seen along x: the plate's end, the post's side and the roundings beside it.
+    let part = post_under_a_plate();
+    let whole = part
+        .mass_properties()
+        .expect("every face has a domain")
+        .volume;
+    let d = 0.001;
+    let seen = 100. * 30. + 26. * 40. + 50. - 12.5 * PI;
+    let tool = common::placed(&part, &Isometry3::translation(d, 0., 0.));
+    // The faces and edges of the cut and the common part, each way round.
+    let counts = [[(11, 21), (12, 23)], [(11, 21), (12, 23)]];
+    for (way, (target, tool)) in [(&part, &tool), (&tool, &part)].into_iter().enumerate() {
+        let wanted = [
+            (BooleanOp::Cut, d * seen),
+            (BooleanOp::Common, whole - d * seen),
+        ];
+        for ((op, volume), (faces, edges)) in wanted.into_iter().zip(counts[way]) {
+            let (result, _) = edit_fork(target, |target| boolean(target, tool, op))
+                .unwrap_or_else(|e| panic!("{op:?}, way {way}, fails: {e}"));
+            check(&result, volume, faces, edges);
+        }
+    }
+}
+
+/// A boss under a 200 × 150 × 30 plate, 40 deep, on the outline (0, 0), (100, 0), (50, 50),
+/// (0, 50), rounded 13 at its 45° corner at (100, 0) and 5 where it meets the plate.
+fn plate_on_a_boss_with_a_rounded_sharp_corner() -> Part {
+    let p = golf_spaces::Point2::new;
+    let region = |sketch: &golf_sketch::Sketch| {
+        golf_sketch::regions(&golf_sketch::wires(sketch, 1e-9).expect("valid"))
+            .pop()
+            .expect("the outline bounds a region")
+    };
+    let mut outline = golf_sketch::Sketch::new(golf_sketch::SketchSurface::XY);
+    outline.polygon(&[p(0., 0.), p(100., 0.), p(50., 50.), p(0., 50.)]);
+    let (mut boss, _) = golf_ops::extrude(
+        &region(&outline),
+        &Isometry3::translation(0., 0., -40.),
+        40.,
+    )
+    .expect("the boss extrudes");
+    let corner = boss
+        .edges()
+        .filter(|(_, rec)| {
+            rec.ends().iter().all(|&v| {
+                let q = boss.vertex(v).expect("the vertex exists").point_local();
+                (q.x - 100.).abs() < 1e-9 && q.y.abs() < 1e-9
+            })
+        })
+        .map(|(e, _)| e)
+        .collect::<Vec<_>>();
+    assert_eq!(corner.len(), 1);
+    golf_ops::fillet(&mut boss, &corner, 13.).expect("the corner rounds");
+    let mut plate = golf_sketch::Sketch::new(golf_sketch::SketchSurface::XY);
+    plate.polygon(&[p(-50., -50.), p(150., -50.), p(150., 100.), p(-50., 100.)]);
+    let plate = golf_ops::extrude(&region(&plate), &Isometry3::IDENTITY, 30.)
+        .expect("the plate extrudes")
+        .0;
+    let (mut part, _) = edit_fork(&plate, |target| boolean(target, &boss, BooleanOp::Fuse))
+        .expect("the boss joins the plate");
+    let root = part
+        .edges()
+        .filter(|(_, rec)| {
+            rec.ends().iter().all(|&v| {
+                let q = part.vertex(v).expect("the vertex exists").point_local();
+                q.z.abs() < 1e-9 && (-1.0..101.).contains(&q.x) && (-1.0..51.).contains(&q.y)
+            })
+        })
+        .map(|(e, _)| e)
+        .collect::<Vec<_>>();
+    golf_ops::fillet(&mut part, &root, 5.).expect("the boss's root rounds");
+    part
+}
+
+#[test]
+fn a_boss_rounded_at_a_sharp_corner_and_its_copy_moved_a_little_along_a_side_cut_and_share() {
+    // Moved d = 0.001 along x, along the boss's side y = 0, the line where the copy's corner
+    // rounding meets the plate runs d cos θ inside the part's at θ round the corner, on the part's
+    // rounding, to where the copy's 45° side starts, d cos 45° inside the part's. It passes the
+    // part's edge between its corner rounding and its side's, 4.9e-8 under the plate, d cos 45°
+    // short of that edge's end on the plate, at a right angle: there it leaves the corner rounding
+    // for the side's. Each line along x crosses the part once, so the cut is d times the part's
+    // area seen along x: the plate's end, the boss's and the roundings beside it.
+    let part = plate_on_a_boss_with_a_rounded_sharp_corner();
+    let whole = part
+        .mass_properties()
+        .expect("every face has a domain")
+        .volume;
+    let d = 0.001;
+    let seen = 150. * 30. + 50. * 40. + 50. - 12.5 * PI;
+    let tool = common::placed(&part, &Isometry3::translation(d, 0., 0.));
+    // The faces and edges of the cut and the common part, each way round.
+    let counts = [[(15, 31), (20, 44)], [(17, 36), (20, 44)]];
+    for (way, (target, tool)) in [(&part, &tool), (&tool, &part)].into_iter().enumerate() {
+        let wanted = [
+            (BooleanOp::Cut, d * seen),
+            (BooleanOp::Common, whole - d * seen),
+        ];
+        for ((op, volume), (faces, edges)) in wanted.into_iter().zip(counts[way]) {
+            let (result, _) = edit_fork(target, |target| boolean(target, tool, op))
+                .unwrap_or_else(|e| panic!("{op:?}, way {way}, fails: {e}"));
+            check(&result, volume, faces, edges);
+        }
     }
 }

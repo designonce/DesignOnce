@@ -102,6 +102,7 @@ pub(crate) fn classify(
         }
     }
     // Beside a section.
+    let mut voted = vec![false; regions.len()];
     for (i, r) in regions.iter().enumerate() {
         if sides[i].is_some() {
             continue;
@@ -147,6 +148,7 @@ pub(crate) fn classify(
                 false => votes.1 += 1,
             }
         }
+        voted[i] = votes != (0, 0);
         sides[i] = match votes {
             (0, 0) => None,
             (_, 0) => Some(Side::Inside),
@@ -199,12 +201,15 @@ pub(crate) fn classify(
     // no section cuts: a region in it of a face that touches the other part is decided by its
     // own ray, and says nothing of the rest.
     let mut walls: [Option<FaceWalls<'_>>; 4] = [None, None, None, None];
-    // A region beside an imprinted edge of a face of the other part that its own face lies on,
-    // all of whose points are within that edge's reach of a face of the other part parallel to
-    // it, lies on that face: as a sliver between two near copies of one edge, along a surface
-    // that runs on from the other face tangent to it.
+    // A region beside an imprinted edge of a face of the other part that its own face, or a face
+    // of its own part beside it across an edge, lies on, all of whose points are within that
+    // edge's reach of a face of the other part parallel to it, lies on that face: as either side
+    // of a sliver between two near copies of one edge, along a surface that runs on from the other
+    // face tangent to it. So does such a region beside a section, which the section's side of the
+    // other part says nothing about: it lies within reach of the other part's boundary, as a
+    // sliver whose end a face of the other part crosses.
     for i in 0..regions.len() {
-        if sides[i].is_some() {
+        if sides[i].is_some() && !voted[i] {
             continue;
         }
         let r = &regions[i];
@@ -217,6 +222,39 @@ pub(crate) fn classify(
                 _ => None,
             })
             .collect::<Vec<_>>();
+        // The other part's faces that lie on a face of this one beside the region, across an edge
+        // of its boundary: so that a region lies on the other's face where that face's region lies
+        // on its own, as the sliver's two sides do.
+        let beside = r
+            .loops
+            .iter()
+            .flatten()
+            .filter_map(|piece| match piece.kind {
+                PieceKind::Edge(e) => Some(e),
+                PieceKind::Section(_) => None,
+            })
+            .map(|e| {
+                Ok(operands[e.0]
+                    .edge_faces(e.1)?
+                    .iter()
+                    .copied()
+                    .collect::<Vec<_>>())
+            })
+            .collect::<Result<Vec<_>, OpError>>()?
+            .into_iter()
+            .flatten()
+            .filter(|&f| f != r.face.1)
+            .flat_map(|f| {
+                let own = FaceId(r.face.0, f);
+                found.coincident.iter().filter_map(move |&(fa, fb, _)| {
+                    match (fa == own, fb == own) {
+                        (true, _) => Some(fb.1),
+                        (_, true) => Some(fa.1),
+                        _ => None,
+                    }
+                })
+            })
+            .collect::<Vec<_>>();
         let mut reach = 0.0_f64;
         for &(index, ..) in &r.across {
             let section = &found.sections[index];
@@ -225,7 +263,7 @@ pub(crate) fn classify(
                 && operands[e.0]
                     .edge_faces(e.1)?
                     .iter()
-                    .any(|f| partners.contains(f))
+                    .any(|f| partners.contains(f) || beside.contains(f))
             {
                 reach = reach.max(tolerances.reach(Own::of(section.tolerance)));
             }
@@ -237,7 +275,9 @@ pub(crate) fn classify(
             let face_reach = |f| tolerances.reach(found.owns.face(1 - r.face.0, f));
             let other = 1 - r.face.0;
             let wall = walls_of(&mut walls[2 + other], operands[other], NEAR)?;
-            sides[i] = lies_on(operands, r, (reach, face_reach), &partners, wall);
+            if let Some(on) = lies_on(operands, r, (reach, face_reach), &partners, wall) {
+                sides[i] = Some(on);
+            }
         }
     }
     let mut class_side: HashMap<usize, Side> = HashMap::new();
@@ -255,7 +295,12 @@ pub(crate) fn classify(
             && found.touching.contains(&regions[i].face)
             && mixed.contains(&root(&mut classes, i))
         {
-            sides[i] = Some(by_ray(operands, &regions[i], &mut walls, tolerance)?);
+            sides[i] = Some(by_ray(
+                operands,
+                &regions[i],
+                &mut walls,
+                (found, tolerances),
+            )?);
         }
     }
     // The rest of a class whose regions disagree each take the side of the decided region
@@ -290,7 +335,7 @@ pub(crate) fn classify(
             sides[i] = Some(s);
             continue;
         }
-        let s = by_ray(operands, &regions[i], &mut walls, tolerance)?;
+        let s = by_ray(operands, &regions[i], &mut walls, (found, tolerances))?;
         if matches!(s, Side::Inside | Side::Outside) {
             class_side.insert(c, s);
         }
@@ -386,26 +431,34 @@ fn walls_of<'a, 'b>(
 
 /// The side of the other part `region` is on, by a ray from a point inside it on no face of the
 /// other part; where every point tried lies on one, it is on that face, the same way round where
-/// their normals agree.
+/// their normals agree, unless the region [`runs_off`] the other part.
 fn by_ray<'b>(
     operands: [&'b Part; 2],
     region: &Region,
     walls: &mut [Option<FaceWalls<'b>>; 4],
-    tolerance: f64,
+    (found, tolerances): (&Found, Tolerances),
 ) -> Result<Side, OpError> {
+    let tolerance = tolerances.base();
     let other = 1 - region.face.0;
     let (close, wide) = walls.split_at_mut(2);
     let wall = walls_of(&mut close[other], operands[other], tolerance)?;
+    let near = walls_of(&mut wide[other], operands[other], NEAR)?;
     let p = point_off(operands[region.face.0], region, wall);
+    // A region whose point touches a face of the other part, tangent to it there, but which runs
+    // on past reach of it, as a strip of a floor beside a rounding that leaves it tangent, is on
+    // the side of the other part its point is.
+    let reach =
+        tolerances.reach(Own::of(tolerance).looser(found.owns.face(region.face.0, region.face.1)));
+    let face_reach = |f| tolerances.reach(found.owns.face(other, f));
     if let Ok(own) = operands[region.face.0].face(region.face.1)
         && let Some(side) = on_touched(own.record(), operands[other], &wall.touching(&p), &p)
+        && !runs_off(operands, region, (reach, face_reach), near)
     {
         return Ok(side);
     }
     // A point clear of the other part is judged by its ray alone. Near it, more than one point,
     // where the region has them clear of the other part, so that a ray grazing the other part's
     // faces near their edges is outvoted.
-    let near = walls_of(&mut wide[other], operands[other], NEAR)?;
     if near.touching(&p).is_empty() {
         return Ok(match super::rays::encloses(wall, &p)? {
             true => Side::Inside,
@@ -565,9 +618,55 @@ const ESTIMATED_SHARE: f64 = 0.05;
 /// How many points of a region a ray is cast from, at most, to find its side.
 const VOTES: usize = 5;
 
-/// Whether every point of `region` tried lies within `reach` of a face of the other part, inside
-/// it, parallel to its own there, other than its `partners`, and which way round: `None` where one
-/// does not.
+/// Whether a point of `region` tried, inside it or along its boundary, as [`lies_on`] tries them,
+/// lies further than `reach`, or a face's own where looser, from every face of the other part
+/// that `walls` find near it, inside the face or within that of it.
+fn runs_off<'b>(
+    operands: [&'b Part; 2],
+    region: &Region,
+    (reach, face_reach): (f64, impl Fn(golf_core::part::FaceKey) -> f64),
+    walls: &FaceWalls<'b>,
+) -> bool {
+    let other = 1 - region.face.0;
+    tried_points(operands[region.face.0], region)
+        .iter()
+        .any(|p| {
+            !walls
+                .touching(p)
+                .into_iter()
+                .any(|f| distance_inside(operands[other], f, p, reach.max(face_reach(f))).is_some())
+        })
+}
+
+/// The points of `region`, of a face of `part`, that [`lies_on`] and [`runs_off`] try: its point
+/// inside, points inside it, and the ends and middle of each piece of its boundary, where a
+/// surface that leaves the other face's tangent is furthest from it.
+fn tried_points(part: &Part, region: &Region) -> Vec<Point3> {
+    let Some(g) = geometry(part.view(), region.face.1) else {
+        return vec![region.inside];
+    };
+    let domains = match region.domains.is_empty() {
+        true => vec![&*g.domain],
+        false => region.domains.iter().collect(),
+    };
+    let bounds = region.loops.iter().flatten().flat_map(|piece| {
+        [piece.from, (piece.from + piece.to) / 2., piece.to].map(|t| piece.pcurve.point(Umm(t)).0)
+    });
+    std::iter::once(region.inside)
+        .chain(
+            domains
+                .into_iter()
+                .flat_map(points_inside)
+                .take(TRIES)
+                .chain(bounds)
+                .map(|uv| g.surface.isometry * g.surface.geometry.point(UVmm(uv))),
+        )
+        .collect()
+}
+
+/// Whether every point of `region` tried, inside it and along its boundary, lies within `reach` of
+/// a face of the other part, inside it, parallel to its own there, other than its `partners`, and
+/// which way round: `None` where one does not.
 fn lies_on<'b>(
     operands: [&'b Part; 2],
     region: &Region,
@@ -576,21 +675,9 @@ fn lies_on<'b>(
     walls: &FaceWalls<'b>,
 ) -> Option<Side> {
     let other = 1 - region.face.0;
-    let g = geometry(operands[region.face.0].view(), region.face.1)?;
-    let domains = match region.domains.is_empty() {
-        true => vec![&*g.domain],
-        false => region.domains.iter().collect(),
-    };
+    geometry(operands[region.face.0].view(), region.face.1)?;
     let own = operands[region.face.0].face(region.face.1).ok()?;
-    let points = std::iter::once(region.inside)
-        .chain(
-            domains
-                .into_iter()
-                .flat_map(points_inside)
-                .take(TRIES)
-                .map(|uv| g.surface.isometry * g.surface.geometry.point(UVmm(uv))),
-        )
-        .collect::<Vec<_>>();
+    let points = tried_points(operands[region.face.0], region);
     let mut agree = None;
     for p in &points {
         let a = own.surface_normal_at_local(*p).ok()?;
@@ -751,16 +838,25 @@ mod tests {
     fn regions_of(operands: [&Part; 2], o: usize, found: &Found) -> Vec<Region> {
         let tolerances = Tolerances::new(golf_core::part::BASE_TOLERANCE);
         let mut loose = Vec::new();
+        let mut narrow = Vec::new();
         let regions = operands[o]
             .faces()
             .flat_map(|(f, _)| {
                 let id = FaceId(o, f);
                 let epsilon = face_epsilon(operands[o], id, found, tolerances);
-                arrange::regions(operands, id, found, epsilon, tolerances, &mut loose)
-                    .expect("the face is cut into regions")
+                arrange::regions(
+                    operands,
+                    id,
+                    found,
+                    epsilon,
+                    tolerances,
+                    &mut loose,
+                    &mut narrow,
+                )
+                .expect("the face is cut into regions")
             })
             .collect();
-        assert!(loose.is_empty());
+        assert!(loose.is_empty() && narrow.is_empty());
         regions
     }
 

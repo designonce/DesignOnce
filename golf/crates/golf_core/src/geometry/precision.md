@@ -34,8 +34,8 @@ tried.
   edge's range, both ends included, each nearest point found to `1e-9 mm`
   (`precision::measure_coedge`).
 - `pcurve_to_curve` is the largest distance at the same 33 parameters, between the pcurve the domain
-  fitted or was given and the edge's curve. It describes the pcurve before closing the domain moves
-  it onto its covertices, splits it at period cuts or leaves out a seam.
+  fitted or was given and the edge's curve. It describes the pcurve before closing the domain splits
+  it at period cuts or leaves out a seam.
 - Where both come from `measure_coedge`'s samples, `pcurve_to_curve` is at least `curve_to_surface`,
   since a pcurve lies on the surface. A fit's gap and the 33 samples are different samples, so the
   two are not made consistent.

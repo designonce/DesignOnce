@@ -10,12 +10,9 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 //! coedges along them. Walking the sides with the face on the left, the next piece is the first
 //! one met.
 
-use std::collections::HashMap;
-
 use golf_spaces::Coords;
 use golf_spaces::Isometry2;
 use golf_spaces::Point2;
-use golf_spaces::Point3;
 use golf_spaces::Rotate;
 use golf_spaces::Vector2;
 use golf_spaces::real;
@@ -71,8 +68,6 @@ pub struct Open {
     pub start: VertexId,
     /// Where the loop leaves the coedge.
     pub end: VertexId,
-    /// Where the vertex the loop arrives at is, in the surface's standard position, where known.
-    pub start_at: Option<Point3>,
 }
 
 impl Open {
@@ -426,12 +421,7 @@ pub fn close(
         .iter()
         .map(|l| l.iter().map(|o| o.edge).collect::<Vec<_>>())
         .collect::<Vec<_>>();
-    let vertices = loops
-        .iter()
-        .flatten()
-        .filter_map(|o| Some((o.start, o.start_at?)))
-        .collect::<HashMap<_, _>>();
-    close_pieces(&cell, &loops_given, piece_loops, &vertices)
+    close_pieces(&cell, &loops_given, piece_loops)
 }
 
 /// Chooses the periodic cell and open-axis singularities for `uv_samples`.
@@ -469,16 +459,14 @@ pub(super) fn close_pieces(
     cell: &Cell<'_>,
     loops_given: &[Vec<EdgeId>],
     piece_loops: Vec<Vec<CutPiece>>,
-    vertices: &HashMap<VertexId, Point3>,
 ) -> Result<super::Domain, DomainError> {
-    Ok(close_pieces_with_map(cell, loops_given, piece_loops, vertices)?.0)
+    Ok(close_pieces_with_map(cell, loops_given, piece_loops)?.0)
 }
 
 pub(super) fn close_pieces_with_map(
     cell: &Cell<'_>,
     loops_given: &[Vec<EdgeId>],
     piece_loops: Vec<Vec<CutPiece>>,
-    vertices: &HashMap<VertexId, Point3>,
 ) -> Result<(super::Domain, OccMap), DomainError> {
     let sense = if cell.anticlockwise { 1. } else { -1. };
     let mut closed = Vec::new();
@@ -541,11 +529,6 @@ pub(super) fn close_pieces_with_map(
         .into_iter()
         .map(|(l, occs)| {
             occ_map.push(occs);
-            Loop {
-                coedges: on_covertices(l.coedges, cell, vertices),
-            }
-        })
-        .map(|l| {
             // The face is on the left of an outer loop, so it runs anticlockwise in the surface's
             // own sense.
             let kind = match runs_anticlockwise(&l.coedges, sense) {
@@ -587,124 +570,8 @@ pub(super) fn close_pieces_with_map(
     Ok((super::Domain::new(loops), occ_map))
 }
 
-/// Parameter displacement below which moving a pcurve endpoint is unnecessary.
-const ON_COVERTEX: f64 = 1e-9;
-
 pub(super) fn uv_rounding(points: impl IntoIterator<Item = Point2>) -> f64 {
     rounding::of(rounding::size_of(points))
-}
-
-/// The loop of `coedges` with each edge's pcurve moved by the similarity taking its ends to the
-/// covertices there, where that moves no point of it more than `tolerance`. A corner's covertex is
-/// its vertex in `vertices` on the surface beside the coedge's start, on a limit of the surface a
-/// coedge there runs along; where there is none, or a coedge there could not be moved, it is where
-/// the loop has the coedges meet.
-fn on_covertices(
-    mut coedges: Vec<Coedge>,
-    cell: &Cell<'_>,
-    vertices: &HashMap<VertexId, Point3>,
-) -> Vec<Coedge> {
-    let (surface, tolerance) = (cell.surface, cell.tolerance);
-    let n = coedges.len();
-    let periods = surface.periods();
-    let limits = coedges
-        .iter()
-        .map(|c| on_limit(surface, c))
-        .collect::<Vec<_>>();
-    let edge = |k: usize| matches!(coedges[k].kind, CoedgeKind::Edge { .. });
-    // A covertex beside a coedge along a cut or a pole stays where that coedge meets its neighbour.
-    let mut covertices = (0..n)
-        .map(|k| {
-            if !edge((k + n - 1) % n) || !edge(k) {
-                return None;
-            }
-            let near = coedges[k].start.uv;
-            let at = vertices.get(&coedges[k].start.vertex?)?;
-            let uv = surface
-                .project_for(
-                    at,
-                    Some(UVmm(near)),
-                    crate::geometry::ProjectionRequest::Parameter(ON_COVERTEX.min(tolerance)),
-                )
-                .ok()?;
-            let mut uv = uv.nearest_period(UVmm(near), periods).0;
-            for (axis, limit) in [limits[(k + n - 1) % n], limits[k]].into_iter().flatten() {
-                uv[axis] = limit;
-            }
-            ((uv - near).length() <= tolerance && super::build::cell_overshoot(cell, uv) == 0.)
-                .then_some(uv)
-        })
-        .collect::<Vec<_>>();
-    // Each coedge's pcurve and start, moved where it needs moving; `None` where it cannot be. A
-    // corner with a coedge that cannot be moved keeps the loop's, and the coedges beside it are
-    // tried again; only covertices are given up, so this ends.
-    let planned = loop {
-        let planned = (0..n)
-            .map(|k| {
-                let c = &coedges[k];
-                if !edge(k) {
-                    return Some(None);
-                }
-                let (from, to) = c.ends();
-                let ends = [from, to].map(|u| c.pcurve.point(u).0);
-                let next = (k + 1) % n;
-                let at = [
-                    covertices[k].unwrap_or(c.start.uv),
-                    UVmm(covertices[next].unwrap_or(coedges[next].start.uv))
-                        .nearest_period(UVmm(ends[1]), periods)
-                        .0,
-                ];
-                let bound = uv_rounding([ends[0], ends[1], at[0], at[1]]);
-                if (at[0] - ends[0]).length().max((at[1] - ends[1]).length()) <= bound {
-                    return Some(None);
-                }
-                if super::build::cell_overshoot(cell, at[0]) > 0.
-                    || super::build::cell_overshoot(cell, at[1]) > 0.
-                {
-                    return None;
-                }
-                let moved = snapped(&c.pcurve, (from.0, to.0), ends, at, tolerance)?;
-                let certified =
-                    super::build::certify_or_refine_in_cell(cell, &moved, from.0, to.0)?;
-                Some(Some((certified, at[0])))
-            })
-            .collect::<Vec<_>>();
-        let mut given_up = false;
-        for k in (0..n).filter(|&k| planned[k].is_none()) {
-            for corner in [k, (k + 1) % n] {
-                given_up |= covertices[corner].take().is_some();
-            }
-        }
-        if !given_up {
-            break planned;
-        }
-    };
-    for (c, moved) in coedges.iter_mut().zip(planned) {
-        if let Some(Some((pcurve, start))) = moved {
-            c.pcurve = pcurve;
-            c.start.uv = start;
-        }
-    }
-    coedges
-}
-
-/// The limit of `surface`'s parameters that `c` runs along, as its axis and value: a side of a
-/// NURBS surface that does not wrap round, which both its ends are on.
-fn on_limit(surface: &Surface, c: &Coedge) -> Option<(usize, f64)> {
-    let (Surface::Nurbs(nurbs), CoedgeKind::Edge { .. }) = (surface, c.kind) else {
-        return None;
-    };
-    let (low, high) = nurbs.spline().domain();
-    let (from, to) = c.ends();
-    let ends = [from, to].map(|u| c.pcurve.point(u).0);
-    let periods = surface.periods();
-    (0..2)
-        .filter(|&axis| periods[axis].is_none())
-        .flat_map(|axis| [(axis, low[axis]), (axis, high[axis])])
-        .find(|&(axis, limit)| {
-            let bound = rounding::of(rounding::size_of(ends).max(limit.abs()));
-            ends.iter().all(|p| (p[axis] - limit).abs() <= bound)
-        })
 }
 
 /// `pcurve` moved by the similarity that takes its points `from`, at the ends of `range`, to `to`,
@@ -1687,7 +1554,6 @@ mod tests {
             range: (0., span),
             start: VertexId(0),
             end: VertexId(1),
-            start_at: None,
         };
         let pieces = split_known(&cell, &open, &[(0., a), (span, b)]).expect("split line");
         let ends = pieces
@@ -1703,99 +1569,15 @@ mod tests {
     }
 
     #[test]
-    fn covertex_rounding_scales_with_uv_operands_and_trims_supported_known_pieces() {
+    fn uv_rounding_scales_with_uv_operands_and_split_known_trims_supported_pieces() {
         // Operand-scaled uv_rounding scales linearly at 1e6 UV translation and checks both sides.
         let near_zero = uv_rounding([Point2::new(0., 0.), Point2::new(1., 0.)]);
         let shifted = uv_rounding([Point2::new(1e6, 0.), Point2::new(1e6 + 1., 0.)]);
         assert_eq!(near_zero, rounding::of(1.));
         assert_eq!(shifted, rounding::of(1e6 + 1.));
 
-        // Snapping skips a displacement under `uv_rounding` at `1e6` and snaps one above it.
-        let far_a = Point2::new(1e6, 0.);
-        let far_b = Point2::new(1e6 + 2., 0.);
-        let (line, iso) = Line::between(&far_a, &far_b).expect("distinct");
-        let pcurve = Pcurve::new(
-            Curve::Line(line),
-            golf_spaces::Rigid::new(iso).expect("finite placement"),
-        );
-        let under = [far_a, far_b + Vector2::new(0., 0.5 * shifted)];
-        let over = [far_a, far_b + Vector2::new(0., 2. * shifted)];
-        let plane = Surface::Plane(crate::geometry::Plane);
-        let coedge = |target: Point2| Coedge {
-            kind: CoedgeKind::Edge {
-                edge: EdgeId(0),
-                reversed: false,
-                range: None,
-            },
-            pcurve: pcurve.clone(),
-            start: DomainCovertex {
-                uv: target,
-                vertex: None,
-            },
-        };
-        // A 2-coedge loop whose second coedge starts at `under[1]` leaves the pcurve unmoved,
-        // whereas `over[1]` moves it onto the covertex.
-        let (back, back_iso) = Line::between(&far_b, &far_a).expect("back");
-        let back_pc = Pcurve::new(
-            Curve::Line(back),
-            golf_spaces::Rigid::new(back_iso).expect("finite placement"),
-        );
-        let loop_under = vec![
-            coedge(far_a),
-            Coedge {
-                kind: CoedgeKind::Edge {
-                    edge: EdgeId(1),
-                    reversed: false,
-                    range: None,
-                },
-                pcurve: back_pc.clone(),
-                start: DomainCovertex {
-                    uv: under[1],
-                    vertex: None,
-                },
-            },
-        ];
-        let plane_cell = Cell {
-            surface: &plane,
-            axes: [
-                ParameterLimits::Open {
-                    low: None,
-                    high: None,
-                },
-                ParameterLimits::Open {
-                    low: None,
-                    high: None,
-                },
-            ],
-            anticlockwise: true,
-            tolerance: 1e-3,
-        };
-        let kept = on_covertices(loop_under, &plane_cell, &HashMap::new());
-        assert_eq!(kept[0].pcurve, pcurve);
-
-        let loop_over = vec![
-            coedge(far_a),
-            Coedge {
-                kind: CoedgeKind::Edge {
-                    edge: EdgeId(1),
-                    reversed: false,
-                    range: None,
-                },
-                pcurve: back_pc,
-                start: DomainCovertex {
-                    uv: over[1],
-                    vertex: None,
-                },
-            },
-        ];
-        let moved = on_covertices(loop_over, &plane_cell, &HashMap::new());
-        assert_ne!(moved[0].pcurve, pcurve);
-        assert!(
-            moved[0].pcurve.point(Umm(2.)).0.distance(over[1]) <= shifted,
-            "moved end missed covertex"
-        );
-
         // split_known trims supported curves via `Pcurve::piece` and falls back for Sinusoid.
+        let plane = Surface::Plane(crate::geometry::Plane);
         let cell = Cell {
             surface: &plane,
             axes: [
@@ -1823,7 +1605,6 @@ mod tests {
             range: (0., 1.),
             start: VertexId(0),
             end: VertexId(1),
-            start_at: None,
         };
         let line_pieces = split_known(&cell, &open_line, &[(0., la), (1., lb)]).expect("split");
         assert_eq!(line_pieces.len(), 2);
@@ -1850,7 +1631,6 @@ mod tests {
             range: (0., 1.),
             start: VertexId(0),
             end: VertexId(1),
-            start_at: None,
         };
         let sin_samples = sin_open.samples([Some(1.), None]);
         let sin_pieces = split_known(&cell, &sin_open, &sin_samples).expect("split sin");
@@ -2272,72 +2052,6 @@ mod tests {
         )
         .expect("bowed interior excursion keeps distinct-t roots separate");
         assert_eq!(split_bowed.len(), 2);
-
-        // 5c. `on_covertices` refuses to move a covertex or pcurve outside a periodic cell wall
-        // even when the projected vertex lies within `cell.tolerance`.
-        let cyl = Surface::Cylinder(crate::geometry::Cylinder::new(1.).expect("valid cylinder"));
-        let cyl_period = cyl.periods()[0].expect("cylinder u is periodic");
-        let cyl_cell = Cell {
-            surface: &cyl,
-            axes: [
-                ParameterLimits::Periodic {
-                    start: 0.,
-                    period: cyl_period,
-                },
-                ParameterLimits::Open {
-                    low: None,
-                    high: None,
-                },
-            ],
-            anticlockwise: true,
-            tolerance: 1e-2,
-        };
-        let (p_a, p_b) = (Point2::new(1e-4, 0.), Point2::new(1., 1.));
-        let (l_ab, iso_ab) = Line::between(&p_a, &p_b).expect("ab");
-        let (l_ba, iso_ba) = Line::between(&p_b, &p_a).expect("ba");
-        let pc_ab = Pcurve::new(
-            Curve::Line(l_ab),
-            golf_spaces::Rigid::new(iso_ab).expect("finite placement"),
-        );
-        let pc_ba = Pcurve::new(
-            Curve::Line(l_ba),
-            golf_spaces::Rigid::new(iso_ba).expect("finite placement"),
-        );
-        let outside_vertex = cyl.point(UVmm::new(-1e-3, 0.));
-        let mut verts = HashMap::new();
-        verts.insert(VertexId(0), outside_vertex);
-        let kept_inside = on_covertices(
-            vec![
-                Coedge {
-                    kind: CoedgeKind::Edge {
-                        edge: EdgeId(0),
-                        reversed: false,
-                        range: None,
-                    },
-                    pcurve: pc_ab.clone(),
-                    start: DomainCovertex {
-                        uv: p_a,
-                        vertex: Some(VertexId(0)),
-                    },
-                },
-                Coedge {
-                    kind: CoedgeKind::Edge {
-                        edge: EdgeId(1),
-                        reversed: false,
-                        range: None,
-                    },
-                    pcurve: pc_ba,
-                    start: DomainCovertex {
-                        uv: p_b,
-                        vertex: None,
-                    },
-                },
-            ],
-            &cyl_cell,
-            &verts,
-        );
-        assert_eq!(kept_inside[0].start.uv, p_a);
-        assert_eq!(kept_inside[0].pcurve, pc_ab);
 
         // 6. Grazing from below (`u = 1 - (t - 0.5)^2` touching cut at t = 0.5) picks cell 0,
         // not cell 1 (where the arithmetic midpoint lies on the boundary).

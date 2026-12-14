@@ -1382,7 +1382,7 @@ def sketches_chains_and_what_they_make_save_with_their_part():
     (made,) = loaded["feature"]
     assert made.body().resolve(part) == part.bodies() and len(made.walls()) == 4
     assert all(face.resolve(part)[0] in part.faces() for face in made.start_faces() + made.end_faces() + made.walls())
-    assert part.volume() == 3200
+    assert abs(part.volume() - 3200) <= 1e-9 * 3200, part.volume()
     below = loaded["outline"].extrude(part, -4)
     assert len(below) == 1 and len(part.bodies()) == 2
     assert len(loaded["path"].extrude_open(part, 4)) == 1

@@ -42,6 +42,9 @@ const JOIN_MARGIN: f64 = 4.;
 /// How far, as a share of the tolerance, the pcurves of a planar side's edges along the path may be
 /// from those edges.
 const PLANAR: f64 = 0.1;
+/// How close, as a share of the tolerance, those pcurves are fitted to the sweep's sides with the
+/// fewest of [`ALONG_SPANS`] that comes that close; the closest fit within [`PLANAR`] otherwise.
+const ALONG_AIM: f64 = 1e-4;
 /// Spans of the maps fitted for a pcurve along the path on a planar side, tried in turn.
 const ALONG_SPANS: [usize; 4] = [64, 256, 1024, 4096];
 /// Points fitted in each span, its ends included.
@@ -399,7 +402,7 @@ fn planar_side(
     let normal = ruling
         .cross(moving)
         .try_normalize_over(rounding::of(ruling.length() * moving.length()))?;
-    let off = PLANAR * BASE_TOLERANCE;
+    let off = [ALONG_AIM, PLANAR].map(|share| share * BASE_TOLERANCE);
     frame
         .constant_axis()
         .filter(|&axis| along[axis].abs() <= rounding::of(along.length()))?;
@@ -445,17 +448,17 @@ fn planar_side(
 }
 
 /// The pcurve of the path's points `at(v)` over `range`, with `u` the distance along the range from
-/// its start, each coordinate a cubic map free to bend at each of `breaks`; `None` where no fit
-/// comes within `off` of the points.
+/// its start, each coordinate a cubic map free to bend at each of `breaks`: the fit with the fewest
+/// spans within `aim` of the points, else the closest within `off`; `None` where none is.
 fn along_path(
     range: [Umm; 2],
     breaks: &[f64],
-    off: f64,
+    [aim, off]: [f64; 2],
     at: impl Fn(f64) -> Option<Point2>,
 ) -> Option<Pcurve> {
     let [from, to] = range.map(|u| u.0);
     let width = to - from;
-    ALONG_SPANS.into_iter().find_map(|spans| {
+    let fit = |spans: usize| {
         let mut ends = (1..spans)
             .map(|i| width * i as f64 / spans as f64)
             .filter(|u| rounding::splits(from + u, from, to))
@@ -486,12 +489,23 @@ fn along_path(
         };
         let curve: golf_core::geometry::Coordinates<golf_spaces::Vector2> =
             golf_core::geometry::Coordinates::new(vec![coordinate(0)?, coordinate(1)?]).ok()?;
-        let fits = fitted.windows(2).all(|w| {
+        let miss = fitted.windows(2).try_fold(0f64, |most, w| {
             let u = (w[0].0 + w[1].0) / 2.;
-            at(from + u).is_some_and(|p| (curve.point(Umm(u)) - p).length() <= off)
-        });
-        fits.then(|| Pcurve::new(Curve::Coordinates(curve), golf_spaces::Rigid::IDENTITY))
-    })
+            Some(most.max((curve.point(Umm(u)) - at(from + u)?).length()))
+        })?;
+        Some((curve, miss))
+    };
+    let mut closest: Option<(golf_core::geometry::Coordinates<golf_spaces::Vector2>, f64)> = None;
+    for (curve, miss) in ALONG_SPANS.into_iter().filter_map(fit) {
+        if miss <= aim {
+            closest = Some((curve, miss));
+            break;
+        }
+        if miss <= off && closest.as_ref().is_none_or(|(_, m)| miss < *m) {
+            closest = Some((curve, miss));
+        }
+    }
+    closest.map(|(curve, _)| Pcurve::new(Curve::Coordinates(curve), golf_spaces::Rigid::IDENTITY))
 }
 
 fn profile(region: &Region) -> Result<(Wire, f64), OpError> {
@@ -614,8 +628,10 @@ mod tests {
         let from = 1e9;
         let range = [Umm(from), Umm(from + 64.)];
         let breaks = [0.0005, 0.002, 1.0005, 1.002, 63.9995].map(|v| from + v);
-        let curve = along_path(range, &breaks, 1e-6, |v| Some(Point2::new(v - from, 0.)))
-            .expect("a straight path fits");
+        let curve = along_path(range, &breaks, [1e-6; 2], |v| {
+            Some(Point2::new(v - from, 0.))
+        })
+        .expect("a straight path fits");
         let Curve::Coordinates(curve) = curve.curve() else {
             panic!("expected fitted coordinates")
         };

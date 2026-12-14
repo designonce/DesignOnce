@@ -78,7 +78,6 @@ impl Band {
             ends: [VertexId(i as u64); 2],
             known: None,
             tolerance: 0.,
-            points: None,
         }
     }
 }
@@ -175,7 +174,6 @@ fn edges_covering_parts_of_one_curve_bound_the_face_by_their_ranges() {
         ends: ends.map(VertexId),
         known: None,
         tolerance: 0.,
-        points: None,
     };
     let loops = vec![
         vec![piece((0., half), [0, 2]), piece((half, 2. * half), [2, 0])],
@@ -211,7 +209,6 @@ fn a_disc_s_area_and_centre_come_from_its_boundary() {
         ends: [VertexId(0); 2],
         known: None,
         tolerance: 0.,
-        points: None,
     }]];
     let plane = Surface::Plane(Plane);
     let (domain, _) = face_domain(
@@ -299,7 +296,6 @@ impl Side {
             ends: [VertexId(0), VertexId(1)],
             known: None,
             tolerance: 0.,
-            points: None,
         }
     }
 
@@ -534,7 +530,6 @@ fn domain_on(
                     ],
                     known: Some(p),
                     tolerance: 0.,
-                    points: None,
                 })
                 .collect::<Vec<_>>();
             first += n;
@@ -1288,7 +1283,6 @@ fn the_domain_report_distinguishes_uncertainty_from_an_unconverged_fit() {
         ends: [VertexId(0); 2],
         known: None,
         tolerance: 0.,
-        points: None,
     }]];
     for (tolerance, uncertainty, loosened, missed) in [
         (0.1, 0., false, 0),
@@ -1491,55 +1485,25 @@ fn a_curved_face_s_leaves_and_their_quarters_hold_every_point_of_it() {
 /// How far apart, by rounding, two points the domain puts at one covertex may be.
 const COVERTEX_ROUNDING: f64 = 1e-12;
 
+/// How near, relative to it, a half disc's area must be to its closed form.
+const AREA_ROUNDING: f64 = 1e-12;
+
 /// The domain of a half disc of radius 2 on a plane, an arc from (2, 0) to (-2, 0) and the line
-/// back, whose vertices are at `at`, each edge giving them where `given`; and the arc and the line
-/// as given.
-fn half_disc(
-    at: [Point3; 2],
-    given: [bool; 2],
-    tolerance: f64,
-) -> (golf_core::geometry::Domain, [Pcurve; 2]) {
-    let arc = Pcurve::new(
-        Curve::Circle(Circle::new(2., 2. * PI).expect("a positive radius")),
-        golf_spaces::Rigid::IDENTITY,
-    );
-    let (line, isometry) = golf_core::geometry::Line::between(
-        &golf_spaces::Point2::new(-2., 0.),
-        &golf_spaces::Point2::new(2., 0.),
+/// back; and the arc and the line as given.
+fn half_disc(tolerance: f64) -> (golf_core::geometry::Domain, [Pcurve; 2]) {
+    let (arc, line) = (upper_arc(), line_from((-2., 0.), (2., 0.)));
+    let loops = vec![vec![
+        known_edge(0, &arc, [0, 1], tolerance),
+        known_edge(1, &line, [1, 0], tolerance),
+    ]];
+    (
+        closed_on(&Surface::Plane(Plane), &loops, tolerance),
+        [arc, line],
     )
-    .expect("the ends are apart");
-    let line = Pcurve::new(
-        Curve::Line(line),
-        golf_spaces::Rigid::new(isometry).expect("finite pcurve placement"),
-    );
-    let edge = |i: u64, pcurve, ends: [usize; 2]| DomainEdge {
-        points: given[i as usize].then(|| ends.map(|v| at[v])),
-        ..known_edge(i, pcurve, ends, at, tolerance)
-    };
-    let loops = vec![vec![edge(0, &arc, [0, 1]), edge(1, &line, [1, 0])]];
-    let options = DomainOptions {
-        fit: FitOptions::default(),
-        tolerance,
-    };
-    let (domain, _) = face_domain(
-        &Surface::Plane(Plane),
-        &golf_spaces::Rigid::IDENTITY,
-        true,
-        &loops,
-        &options,
-    )
-    .expect("the half disc closes");
-    (domain, [arc, line])
 }
 
-/// An edge `i` of a known pcurve between the vertices `ends` of those at `at`.
-fn known_edge(
-    i: u64,
-    pcurve: &Pcurve,
-    ends: [usize; 2],
-    at: [Point3; 2],
-    tolerance: f64,
-) -> DomainEdge<'_> {
+/// An edge `i` of a known pcurve between the vertices `ends`.
+fn known_edge(i: u64, pcurve: &Pcurve, ends: [usize; 2], tolerance: f64) -> DomainEdge<'_> {
     DomainEdge {
         edge: EdgeId(i),
         view: None,
@@ -1548,168 +1512,59 @@ fn known_edge(
         ends: ends.map(|v| VertexId(v as u64)),
         known: Some(pcurve),
         tolerance,
-        points: Some(ends.map(|v| at[v])),
     }
 }
 
-#[test]
-fn pcurves_missing_their_vertices_within_the_tolerance_meet_on_them_as_the_same_shapes() {
-    const TOLERANCE: f64 = 1e-3;
-    // Off the pcurves' ends by less than the tolerance, and off the plane.
-    let at = [
-        Point3::new(2., 1e-4, 1e-5),
-        Point3::new(-2. + 2e-4, -1e-4, -1e-5),
-    ];
-    let (domain, [arc, line]) = half_disc(at, [true; 2], TOLERANCE);
-    let coedges = &domain.loops()[0].coedges;
-    assert_eq!(coedges.len(), 2);
-    for (i, c) in coedges.iter().enumerate() {
-        let next = &coedges[(i + 1) % coedges.len()];
-        let (from, to) = c.ends();
-        let vertex = c.start.vertex.expect("each coedge starts at a vertex").0 as usize;
-        let covertex = golf_spaces::Point2::new(at[vertex].x, at[vertex].y);
-        assert!(c.pcurve.point(from).0.distance(covertex) <= COVERTEX_ROUNDING);
-        assert!(c.start.uv.distance(covertex) <= COVERTEX_ROUNDING);
-        assert!(c.pcurve.point(to).0.distance(next.start.uv) <= COVERTEX_ROUNDING);
-        // No point moves more than the tolerance.
-        let given = match c.edge() {
-            Some(EdgeId(0)) => &arc,
-            _ => &line,
-        };
-        let moved = (0..=64)
-            .map(|k| Umm(given.span() * k as f64 / 64.))
-            .map(|u| (c.pcurve.point(u).0 - given.point(u).0).length())
-            .fold(0., f64::max);
-        assert!(moved <= TOLERANCE, "{moved}");
-    }
-    // The arc and the line are each a sinusoid, the form that keeps their shape at a rate of
-    // their own: a circle's waves, and a line's with none.
-    let of = |e: u64| {
-        coedges
-            .iter()
-            .find(|c| c.edge() == Some(EdgeId(e)))
-            .expect("each edge is in the loop")
-            .pcurve
-            .curve()
-    };
-    let wave = |e: u64| match of(e) {
-        Curve::Sinusoid(s) => s.omega(),
-        other => panic!("{other:?}"),
-    };
-    assert!((wave(0) - 0.5).abs() <= COVERTEX_ROUNDING);
-    assert_eq!(wave(1), 0.);
+/// The pcurve of edge `edge`'s coedge in `domain`.
+fn pcurve_of(domain: &golf_core::geometry::Domain, edge: u64) -> &Pcurve {
+    &domain
+        .loops()
+        .iter()
+        .flat_map(|l| &l.coedges)
+        .find(|c| c.edge() == Some(EdgeId(edge)))
+        .expect("the edge is in the domain")
+        .pcurve
 }
 
 #[test]
-fn pcurves_missing_a_vertex_by_more_than_the_tolerance_are_left_as_given() {
-    const TOLERANCE: f64 = 1e-3;
-    let at = [Point3::new(2., 2e-3, 0.), Point3::new(-2., 0., 0.)];
-    let (domain, [arc, line]) = half_disc(at, [true; 2], TOLERANCE);
-    for c in &domain.loops()[0].coedges {
-        let given = match c.edge() {
-            Some(EdgeId(0)) => &arc,
-            _ => &line,
-        };
-        assert_eq!(c.pcurve, *given);
-    }
+fn a_face_keeps_its_known_pcurves_as_given() {
+    let (domain, [arc, line]) = half_disc(1e-3);
+    assert_eq!(domain.loops()[0].coedges.len(), 2);
+    assert_meets(&domain);
+    assert_eq!(*pcurve_of(&domain, 0), arc);
+    assert_eq!(*pcurve_of(&domain, 1), line);
+    let plane = Surface::Plane(Plane);
+    assert!(close_to(area(&plane, &domain), 2. * PI, AREA_ROUNDING));
 }
 
 #[test]
-fn a_corner_with_no_vertex_given_keeps_its_coedges_meeting_where_the_loop_has_them() {
+fn pcurves_apart_within_the_tolerance_are_left_apart_and_the_gap_closed_straight() {
+    // The diameter starts `GAP` above the arc's end at (-2, 0): the loop leaves the gap, and the
+    // face is the half disc less the triangle between the gap and the diameter, of area 2 GAP.
+    const GAP: f64 = 1e-4;
     const TOLERANCE: f64 = 1e-3;
-    let at = [
-        Point3::new(2., 1e-4, 0.),
-        Point3::new(-2. + 2e-4, -1e-4, 0.),
-    ];
-    // The arc gives no vertices, so the loop has nothing at the vertex it starts from.
-    let (domain, _) = half_disc(at, [false, true], TOLERANCE);
+    let (arc, line) = (upper_arc(), line_from((-2., GAP), (2., 0.)));
+    let loops = vec![vec![
+        known_edge(0, &arc, [0, 1], TOLERANCE),
+        known_edge(1, &line, [1, 0], TOLERANCE),
+    ]];
+    let plane = Surface::Plane(Plane);
+    let domain = closed_on(&plane, &loops, TOLERANCE);
+    assert_eq!(*pcurve_of(&domain, 0), arc);
+    assert_eq!(*pcurve_of(&domain, 1), line);
     let coedges = &domain.loops()[0].coedges;
     for (i, c) in coedges.iter().enumerate() {
         let next = &coedges[(i + 1) % coedges.len()];
         let (from, to) = c.ends();
         assert!(c.pcurve.point(from).0.distance(c.start.uv) <= COVERTEX_ROUNDING);
-        assert!(c.pcurve.point(to).0.distance(next.start.uv) <= COVERTEX_ROUNDING);
-        let expected = match c.start.vertex.expect("each coedge starts at a vertex").0 {
-            0 => golf_spaces::Point2::new(2., 0.),
-            _ => golf_spaces::Point2::new(at[1].x, at[1].y),
-        };
-        assert!(c.start.uv.distance(expected) <= COVERTEX_ROUNDING);
+        let gap = c.pcurve.point(to).0.distance(next.start.uv);
+        assert!(gap <= TOLERANCE, "coedge {i} ends {gap} from the next one");
     }
-}
-
-#[test]
-fn a_covertex_beside_a_pcurve_along_a_limit_of_the_surface_is_on_that_limit() {
-    const TOLERANCE: f64 = 1e-3;
-    // A flat NURBS patch over the unit square in its parameters, and a triangle on it: along the
-    // limit v = 0, then up to (0.5, 0.5) and back. The vertex at (1, 0) is inside the patch.
-    let knots =
-        || golf_core::nurbs::KnotVector::new(vec![0., 0., 1., 1.], 1, false).expect("valid knots");
-    let net = [(0., 0.), (0., 1.), (1., 0.), (1., 1.)]
-        .map(|(x, y)| Point3::new(x, y, 0.))
-        .to_vec();
-    let patch =
-        golf_core::nurbs::SplineSurface::new(knots(), knots(), net, None).expect("a valid net");
-    let surface = Surface::Nurbs(golf_core::geometry::NurbsSurface::new(patch));
-    let corner = |x: f64, y: f64| golf_spaces::Point2::new(x, y);
-    let line = |a, b| {
-        let (line, isometry) =
-            golf_core::geometry::Line::between(&a, &b).expect("the ends are apart");
-        Pcurve::new(
-            Curve::Line(line),
-            golf_spaces::Rigid::new(isometry).expect("finite pcurve placement"),
-        )
-    };
-    let pcurves = [
-        line(corner(0., 0.), corner(1., 0.)),
-        line(corner(1., 0.), corner(0.5, 0.5)),
-        line(corner(0.5, 0.5), corner(0., 0.)),
-    ];
-    let at = [
-        Point3::new(0., 0., 0.),
-        Point3::new(1. - 2e-4, 1e-4, 0.),
-        Point3::new(0.5, 0.5, 0.),
-    ];
-    let edge = |i: usize| DomainEdge {
-        edge: EdgeId(i as u64),
-        view: None,
-        reversed: false,
-        range: (Umm(0.), Umm(pcurves[i].span())),
-        ends: [i, (i + 1) % 3].map(|v| VertexId(v as u64)),
-        known: Some(&pcurves[i]),
-        tolerance: TOLERANCE,
-        points: Some([at[i], at[(i + 1) % 3]]),
-    };
-    let options = DomainOptions {
-        fit: FitOptions::default(),
-        tolerance: TOLERANCE,
-    };
-    let (domain, _) = face_domain(
-        &surface,
-        &golf_spaces::Rigid::IDENTITY,
-        true,
-        &[(0..3).map(edge).collect()],
-        &options,
-    )
-    .expect("the triangle closes");
-    let coedges = &domain.loops()[0].coedges;
-    let along = coedges
-        .iter()
-        .find(|c| c.edge() == Some(EdgeId(0)))
-        .expect("the edge along the limit is in the loop");
-    let (from, to) = along.ends();
-    // Still along the limit, to the vertex's place along it.
-    for k in 0..=16 {
-        let u = Umm(from.0 + (to.0 - from.0) * k as f64 / 16.);
-        assert!(
-            along.pcurve.point(u).0.y.abs() <= COVERTEX_ROUNDING,
-            "{u:?}"
-        );
-    }
-    assert!(along.pcurve.point(to).0.distance(corner(1. - 2e-4, 0.)) <= COVERTEX_ROUNDING);
-    for (i, c) in coedges.iter().enumerate() {
-        let next = &coedges[(i + 1) % coedges.len()];
-        assert!(c.pcurve.point(c.ends().1).0.distance(next.start.uv) <= COVERTEX_ROUNDING);
-    }
+    assert!(close_to(
+        area(&plane, &domain),
+        2. * PI - 2. * GAP,
+        AREA_ROUNDING
+    ));
 }
 
 /// Each coedge of `domain` starts where its pcurve does, and ends where the next one starts.
@@ -1770,63 +1625,47 @@ fn upper_arc() -> Pcurve {
     )
 }
 
-/// The half disc's vertices each moved a ten-thousandth along the diameter, towards the other.
-const INWARD: [Point3; 2] = [
-    Point3::new(2. - 1e-4, 0., 0.),
-    Point3::new(-2. + 1e-4, 0., 0.),
-];
-
 #[test]
-fn a_reversed_pcurve_moved_onto_its_covertices_meets_them_at_both_ends() {
+fn a_reversed_pcurve_starts_its_coedge_at_its_end() {
     const TOLERANCE: f64 = 1e-3;
     let arc = upper_arc();
     // The line runs from (2, 0) to (-2, 0), and the loop runs it the other way.
     let line = line_from((2., 0.), (-2., 0.));
     let loops = vec![vec![
-        known_edge(0, &arc, [0, 1], INWARD, TOLERANCE),
+        known_edge(0, &arc, [0, 1], TOLERANCE),
         DomainEdge {
             reversed: true,
-            ..known_edge(1, &line, [0, 1], INWARD, TOLERANCE)
+            ..known_edge(1, &line, [0, 1], TOLERANCE)
         },
     ]];
-    let domain = closed_on(&Surface::Plane(Plane), &loops, TOLERANCE);
+    let plane = Surface::Plane(Plane);
+    let domain = closed_on(&plane, &loops, TOLERANCE);
     assert_meets(&domain);
     for c in &domain.loops()[0].coedges {
-        let v = INWARD[c.start.vertex.expect("each coedge starts at a vertex").0 as usize];
-        let covertex = golf_spaces::Point2::new(v.x, v.y);
+        let covertex = match c.start.vertex.expect("each coedge starts at a vertex") {
+            VertexId(0) => golf_spaces::Point2::new(2., 0.),
+            _ => golf_spaces::Point2::new(-2., 0.),
+        };
         assert!(c.start.uv.distance(covertex) <= COVERTEX_ROUNDING);
     }
+    assert!(close_to(area(&plane, &domain), 2. * PI, AREA_ROUNDING));
 }
 
 #[test]
-fn a_corner_one_of_whose_pcurves_cannot_move_keeps_where_they_met() {
-    const TOLERANCE: f64 = 1e-3;
-    // Moving the arc onto the vertex at (-2, 0.000999) would move points of it more than the
-    // tolerance; moving the line would not.
-    let at = [Point3::new(2., 0., 0.), Point3::new(-2., 9.99e-4, 0.)];
-    let (domain, _) = half_disc(at, [true; 2], TOLERANCE);
-    assert_meets(&domain);
-    for c in &domain.loops()[0].coedges {
-        if c.start.vertex == Some(VertexId(1)) {
-            assert!(c.start.uv.distance(golf_spaces::Point2::new(-2., 0.)) <= COVERTEX_ROUNDING);
-        }
-    }
-}
-
-#[test]
-fn a_pcurve_over_part_of_its_curve_meets_its_covertices_over_that_part() {
+fn a_pcurve_over_part_of_its_curve_bounds_the_face_over_that_part() {
     const TOLERANCE: f64 = 1e-3;
     let arc = upper_arc();
     // The diameter as the part from 1 to 5 of the line from (-3, 0) to (3, 0).
     let line = line_from((-3., 0.), (3., 0.));
     let loops = vec![vec![
-        known_edge(0, &arc, [0, 1], INWARD, TOLERANCE),
+        known_edge(0, &arc, [0, 1], TOLERANCE),
         DomainEdge {
             range: (Umm(1.), Umm(5.)),
-            ..known_edge(1, &line, [1, 0], INWARD, TOLERANCE)
+            ..known_edge(1, &line, [1, 0], TOLERANCE)
         },
     ]];
-    let domain = closed_on(&Surface::Plane(Plane), &loops, TOLERANCE);
+    let plane = Surface::Plane(Plane);
+    let domain = closed_on(&plane, &loops, TOLERANCE);
     assert_meets(&domain);
     let piece = domain.loops()[0]
         .coedges
@@ -1834,10 +1673,11 @@ fn a_pcurve_over_part_of_its_curve_meets_its_covertices_over_that_part() {
         .find(|c| c.edge() == Some(EdgeId(1)))
         .expect("the line is in the loop");
     assert_eq!(piece.ends(), (Umm(1.), Umm(5.)));
+    assert!(close_to(area(&plane, &domain), 2. * PI, AREA_ROUNDING));
 }
 
 #[test]
-fn a_mapped_pcurve_moved_onto_its_covertices_keeps_its_shape_and_map() {
+fn a_mapped_pcurve_keeps_its_shape_and_map() {
     const TOLERANCE: f64 = 1e-3;
     // The upper arc at a rate of its own.
     let map = golf_core::nurbs::Spline::new(
@@ -1858,25 +1698,14 @@ fn a_mapped_pcurve_moved_onto_its_covertices_keeps_its_shape_and_map() {
     );
     let line = line_from((-2., 0.), (2., 0.));
     let loops = vec![vec![
-        known_edge(0, &arc, [0, 1], INWARD, TOLERANCE),
-        known_edge(1, &line, [1, 0], INWARD, TOLERANCE),
+        known_edge(0, &arc, [0, 1], TOLERANCE),
+        known_edge(1, &line, [1, 0], TOLERANCE),
     ]];
-    let domain = closed_on(&Surface::Plane(Plane), &loops, TOLERANCE);
+    let plane = Surface::Plane(Plane);
+    let domain = closed_on(&plane, &loops, TOLERANCE);
     assert_meets(&domain);
-    let snapped = &domain.loops()[0]
-        .coedges
-        .iter()
-        .find(|c| c.edge() == Some(EdgeId(0)))
-        .expect("the arc is in the loop")
-        .pcurve;
-    assert!(matches!(snapped.curve(), Curve::Mapped(m) if matches!(m.shape(), Curve::Circle(_))));
-    assert!(
-        snapped
-            .point(Umm(0.))
-            .0
-            .distance(golf_spaces::Point2::new(INWARD[0].x, 0.))
-            <= COVERTEX_ROUNDING
-    );
+    assert_eq!(*pcurve_of(&domain, 0), arc);
+    assert!(close_to(area(&plane, &domain), 2. * PI, AREA_ROUNDING));
 }
 
 #[test]
@@ -1928,12 +1757,6 @@ fn shifted_pcurve_domain_enclosure_integration_and_snap_match_unshifted() {
         )
         .expect("origin"),
     ];
-    let at = [
-        Point3::new(0., 0., 0.),
-        Point3::new(2., 0., 0.),
-        Point3::new(2., 2., 0.),
-        Point3::new(0., 2., 0.),
-    ];
     let edges: Vec<_> = (0..4)
         .map(|i| {
             let (lo, hi) = pcurves[i].domain();
@@ -1945,7 +1768,6 @@ fn shifted_pcurve_domain_enclosure_integration_and_snap_match_unshifted() {
                 ends: [VertexId(i as u64), VertexId(((i + 1) % 4) as u64)],
                 known: Some(&pcurves[i]),
                 tolerance: 1e-4,
-                points: Some([at[i], at[(i + 1) % 4]]),
             }
         })
         .collect();
@@ -2013,23 +1835,17 @@ fn zero_origin_enforced_on_supported_curves_and_profiles() {
 }
 
 #[test]
-fn edges_meeting_at_a_pole_stay_on_it_whatever_their_vertices() {
+fn edges_meeting_at_a_pole_stay_on_it() {
     const TOLERANCE: f64 = 1e-4;
     let sphere = Surface::Sphere(Sphere::new(RADIUS).expect("the radius is positive"));
     let pole = PI / 2. * RADIUS;
     let side = PI / 2. * RADIUS;
-    // A quarter of the sphere between two meridians. Its vertices are a millionth off the poles,
-    // across the meridian each starts, where the sphere's nearest points are along the meridians
-    // from the poles.
-    let at = [
-        Point3::new(1e-6, 0., RADIUS),
-        Point3::new(0., 1e-6, -RADIUS),
-    ];
+    // A quarter of the sphere between two meridians.
     let up = line_from((side, -pole), (side, pole));
     let down = line_from((0., pole), (0., -pole));
     let loops = vec![vec![
-        known_edge(0, &up, [1, 0], at, TOLERANCE),
-        known_edge(1, &down, [0, 1], at, TOLERANCE),
+        known_edge(0, &up, [1, 0], TOLERANCE),
+        known_edge(1, &down, [0, 1], TOLERANCE),
     ]];
     let domain = closed_on(&sphere, &loops, TOLERANCE);
     assert_meets(&domain);
@@ -2094,11 +1910,7 @@ fn face_leaves_separate_holes_and_disconnected_interiors() {
 
 #[test]
 fn a_face_that_does_not_go_round_or_reach_a_pole_runs_along_no_limits() {
-    let (half, _) = half_disc(
-        [Point3::new(2., 0., 0.), Point3::new(-2., 0., 0.)],
-        [false; 2],
-        1e-9,
-    );
+    let (half, _) = half_disc(1e-9);
     assert_eq!(half.limits().count(), 0);
     assert!(!half.wraps(0) && !half.wraps(1));
 }
@@ -2127,11 +1939,7 @@ fn a_face_turns_round_its_axis_as_far_as_its_parameters_and_all_the_way_where_it
     let quarter = rectangle_on(&band.surface, (0., 0.), (RADIUS * PI / 2., HEIGHT));
     let cone = Surface::Cone(golf_core::geometry::Cone::new(2., 0.3).expect("a cone"));
     let radian = rectangle_on(&cone, (0., 0.), (2., 1.));
-    let (half, _) = half_disc(
-        [Point3::new(2., 0., 0.), Point3::new(-2., 0., 0.)],
-        [false; 2],
-        1e-9,
-    );
+    let (half, _) = half_disc(1e-9);
     let sphere = Surface::Sphere(Sphere::new(2.).expect("the radius is positive"));
     let (ball, _) = face_domain(
         &sphere,
@@ -2230,11 +2038,7 @@ fn a_face_bends_against_its_outward_normal_as_its_surface_does_there() {
     let (lo, hi) = patch.spline().domain();
     let saddle = Surface::Nurbs(patch);
     let saddle_part = rectangle_on(&saddle, (lo.x, lo.y), (hi.x, hi.y));
-    let (half, _) = half_disc(
-        [Point3::new(2., 0., 0.), Point3::new(-2., 0., 0.)],
-        [false; 2],
-        1e-9,
-    );
+    let (half, _) = half_disc(1e-9);
     for (surface, domain, same_sense, expected) in [
         (&band.surface, &whole_band, true, Convex),
         (&band.surface, &whole_band, false, Concave),
@@ -2330,11 +2134,7 @@ fn a_face_s_extent_along_a_direction_is_that_of_its_furthest_points() {
         &options(),
     )
     .expect("a whole sphere closes");
-    let (half, _) = half_disc(
-        [Point3::new(2., 0., 0.), Point3::new(-2., 0., 0.)],
-        [false; 2],
-        1e-9,
-    );
+    let (half, _) = half_disc(1e-9);
     let plane = Surface::Plane(Plane);
     let (sin, cos) = 0.4f64.sin_cos();
     let slanted = Vector3::new(sin, 0., cos);

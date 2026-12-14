@@ -147,6 +147,7 @@ pub(super) fn cut_all(
     let model = operands[0];
     let mut regions = Vec::new();
     let mut placed = Vec::new();
+    let mut narrow = Vec::new();
     for (f, face) in model.faces() {
         let id = FaceId(0, f);
         let cut = found.on(id).next().is_some()
@@ -172,7 +173,13 @@ pub(super) fn cut_all(
         let epsilon = face_epsilon(model, id, found, tolerances);
         let mut loose = Vec::new();
         regions.extend(arrange::regions(
-            operands, id, found, epsilon, tolerances, &mut loose,
+            operands,
+            id,
+            found,
+            epsilon,
+            tolerances,
+            &mut loose,
+            &mut narrow,
         )?);
         super::marks::check_loose(found, operands, f, &loose, marks, epsilon, tolerances)?;
         placed.extend(loose_marks(found, f, &loose, marks, true)?);
@@ -188,6 +195,7 @@ pub(super) fn cut_all(
             found.kept_points.extend(ends);
         }
     }
+    super::drop_across_narrow(operands, &mut regions, &narrow)?;
     let found = &*found;
     let kept = regions
         .iter()

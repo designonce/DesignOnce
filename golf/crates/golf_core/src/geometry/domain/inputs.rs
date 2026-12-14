@@ -81,7 +81,6 @@ pub(in crate::geometry) fn compute_domain_and_fits(
                 ends: edge.ends().map(vertex_id),
                 known,
                 tolerance: edge.tolerance,
-                points: Some(edge.vertex_positions_local()),
             });
         }
         loops.push(row);

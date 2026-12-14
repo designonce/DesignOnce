@@ -491,6 +491,54 @@ fn closed_form(x: &Analytic, y: &Analytic, tolerance: f64) -> Option<SurfaceInte
             let slope = real::tan(half_angle);
             rulings(o - a * (radius / slope), a, slope, n)
         }
+        (
+            Analytic::Plane {
+                origin: p,
+                normal: n,
+            },
+            Analytic::Cone {
+                origin: o,
+                axis: a,
+                radius,
+                half_angle,
+            },
+        ) if a.cross(n).length() > PARALLEL => {
+            let v = apex(o, a, radius, half_angle)?;
+            (hyperbolas(v, a, real::tan(half_angle), p, n)?, false)
+        }
+        (
+            Analytic::Cone {
+                origin: o1,
+                axis: a1,
+                radius: r1,
+                half_angle: h1,
+            },
+            Analytic::Cone {
+                origin: o2,
+                axis: a2,
+                radius: r2,
+                half_angle: h2,
+            },
+        ) if a1.cross(a2).length() <= PARALLEL
+            && (real::tan(h1).abs() - real::tan(h2).abs()).abs() <= PARALLEL =>
+        {
+            // Parallel axes and equal slopes: the cones' equations differ by a linear term, so
+            // they meet where the plane it gives meets either cone. That plane halves the line
+            // between the apexes.
+            let (v1, v2) = (apex(o1, a1, r1, h1)?, apex(o2, a2, r2, h2)?);
+            let d = v2 - v1;
+            let along = d.dot(a1);
+            if (d - a1 * along).length() <= tolerance {
+                return coaxial(x, y, tolerance);
+            }
+            let slope = real::tan(h1);
+            let normal = (d - a1 * (along * (1. + slope * slope))).normalize();
+            let plane = Analytic::Plane {
+                origin: v1 + d * 0.5,
+                normal,
+            };
+            return closed_form(&plane, x, tolerance);
+        }
         _ => return coaxial(x, y, tolerance),
     };
     Some(SurfaceIntersection::new(branches, touching))
@@ -529,6 +577,51 @@ fn rulings(apex: Point3, axis: Vector3, slope: f64, normal: Vector3) -> (Vec<Bra
         (vec![line(side), line(-side)], false)
     }
 }
+
+/// The branches of the hyperbola where the plane through `origin` with unit `normal` meets the
+/// cone with apex `apex`, unit `axis` and `slope` its radius's growth along it, one on each side
+/// of the apex: where the plane is steeper than the cone's side and misses the apex. `None` for
+/// any other plane, or where the hyperbola is too near a parabola ([`LONGEST_HYPERBOLA`]).
+fn hyperbolas(
+    apex: Point3,
+    axis: Vector3,
+    slope: f64,
+    origin: Point3,
+    normal: Vector3,
+) -> Option<Vec<Branch>> {
+    // In the plane, `q` along `m`, which is square to the normal in the plane of the normal and
+    // the axis, and `y` along `axis × e1`, the cone is `A (q - q0)² + y² = h² k² / A`.
+    let c = axis.dot(normal);
+    let across = normal - axis * c;
+    let s = across.length();
+    let e1 = across / s;
+    let m = axis * s - e1 * c;
+    let k2 = slope * slope;
+    let h = (origin - apex).dot(normal);
+    let a = c * c - k2 * s * s;
+    if a >= 0. || 1. / -a > LONGEST_HYPERBOLA * LONGEST_HYPERBOLA {
+        return None;
+    }
+    let centre = apex + normal * h + m * (h * s * c * (1. + k2) / a);
+    let reach = h.abs() * slope.abs();
+    let radii = (reach / -a, reach / (-a).sqrt());
+    Some(
+        [m, -m]
+            .into_iter()
+            .map(|major| Branch::Hyperbola {
+                centre,
+                major,
+                normal,
+                radii,
+                start: 0.,
+            })
+            .collect(),
+    )
+}
+
+/// How many times its conjugate radius a hyperbola's distance from its centre to its vertex may
+/// be for it to be found in closed form.
+const LONGEST_HYPERBOLA: f64 = 1e3;
 
 /// How near to one, as one less its square, the cosine of the angle between a plane through a
 /// cone's apex and the cone's side must be for the plane to touch the cone along a line.

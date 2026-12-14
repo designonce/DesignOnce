@@ -4909,11 +4909,7 @@ fn prove_cut(
     need: f64,
 ) -> Result<f64, OpError> {
     let size = rounding::size_of(segment.ends());
-    let closed_form = matches!(
-        segment.curve,
-        Curve::Line(_) | Curve::Circle(_) | Curve::Ellipse(_)
-    ) && segment.curve_error.bound() == 0.;
-    if closed_form {
+    if segment.curve_error == golf_spaces::Error::ZERO {
         return Ok(rounding::of(size));
     }
     let Curve::Nurbs(curve) = &segment.curve else {

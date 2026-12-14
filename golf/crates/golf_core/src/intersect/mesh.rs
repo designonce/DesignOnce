@@ -242,6 +242,32 @@ fn crossings_of(branch: &Branch, p: &Point3, q: &Point3, normal: &Vector3) -> Ve
             .map(|w| (real::atan2(dy + ey * w, dx + ex * w) - start).rem_euclid(TAU))
             .collect()
         }
+        Branch::Hyperbola {
+            centre,
+            major,
+            normal: n,
+            radii,
+            start,
+        } => {
+            let y = n.cross(*major);
+            let d = p - centre;
+            let (dx, dy, ex, ey) = (
+                d.dot(*major) / radii.0,
+                d.dot(y) / radii.1,
+                e.dot(*major) / radii.0,
+                e.dot(y) / radii.1,
+            );
+            // The branch is where `x² - y² = 1` with `x` positive.
+            roots(
+                ex * ex - ey * ey,
+                2. * (dx * ex - dy * ey),
+                dx * dx - dy * dy - 1.,
+            )
+            .into_iter()
+            .filter(|&w| on_edge(w) && dx + ex * w > 0.)
+            .map(|w| real::asinh(dy + ey * w) - start)
+            .collect()
+        }
         Branch::Points {
             points, lengths, ..
         } => {
@@ -286,6 +312,11 @@ fn samples(
         Branch::Ellipse { radii, .. } => {
             let big = radii.0.max(radii.1);
             2. * real::acos(1. - (tolerance / big).min(1.)).max(1e-9)
+        }
+        // A step of the hyperbolic angle sags by at most `radii.0` times its square over 8, as an
+        // arc of that radius does.
+        Branch::Hyperbola { radii, .. } => {
+            2. * real::acos(1. - (tolerance / radii.0).min(1.)).max(1e-9)
         }
         Branch::Points {
             points,

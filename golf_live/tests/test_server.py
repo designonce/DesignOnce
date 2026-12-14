@@ -2042,7 +2042,7 @@ class ProjectPytest(InitializedProject):
         )
         (root / "tests/test_isolation.py").write_text(
             "def test_mutate(model):\n    model.base.set_colour((1, 0, 0))\n    model.base = None\n"
-            "def test_read(model):\n    assert model.base.volume() == 400\n"
+            "def test_read(model):\n    assert abs(model.base.volume() - 400) < 1e-9\n"
         )
         runner = [python, "-m", "pytest", "-q", "tests/test_isolation.py"]
         missing = subprocess.run(runner, cwd=root, env=env, capture_output=True, text=True)

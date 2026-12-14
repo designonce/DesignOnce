@@ -320,22 +320,22 @@ first needed. The code names the levels by number.
   `record.uncached()` creates an independent query.
 - `part.face(f)?.domain()` gives the face's domain, made from known pcurves, pcurves of edges built
   on the face's own surface, and fitting otherwise. A face fits each edge once, over its whole
-  curve; a seam's two uses share the fit. It gives each edge's vertices' points, so its pcurves meet
-  at their covertices where moving them there is within the tolerance (the `geometry` module's
-  contract). Each fit targets 10% of the larger edge or face tolerance, at least `1e-9 mm`, raised
-  along the edge to its measured gap from the face up to that tolerance, and may stop within that
-  input uncertainty when refinement is unproductive. Closing loops uses the face, edge and vertex
-  tolerances together. `leaves()` (`geometry::face_leaves`), `bounds()`, `measure()`, `area()`,
-  `centre()` and `tight_bounds()` come from it, each made the first time it is asked for and kept in
-  the cache owner, also through a replacement that carries the face's domain without moving it; a
-  move drops all but the leaves, which are in the domain's parameters, and a replacement that makes
-  the domain again drops them all. `measure_to(agree)` integrates to the agreement given, and
-  `measure()`, `area()` and `centre()` to `geometry::MEASURE_AGREEMENT`. The tightest measure made
-  is kept, and given for any agreement it meets. `Part::bounds()` caches the box round its faces'
-  `bounds()`, or `None` where none has one. It returns `AccessError::Context(Aborted)` for an
-  aborted context, and the read's `AccessError` where a face or shell cannot be read. `holds_bounds`
-  only inspects the selected cache; `release_bounds` clears it for all users of that owner. A face's
-  distinct edges are kept until its loops change.
+  curve; a seam's two uses share the fit. Its pcurves are not moved onto the edges' vertices: where
+  they end apart, the gaps stay (the `geometry` module's contract). Each fit targets 10% of the
+  larger edge or face tolerance, at least `1e-9 mm`, raised along the edge to its measured gap from
+  the face up to that tolerance, and may stop within that input uncertainty when refinement is
+  unproductive. Closing loops uses the face, edge and vertex tolerances together. `leaves()`
+  (`geometry::face_leaves`), `bounds()`, `measure()`, `area()`, `centre()` and `tight_bounds()` come
+  from it, each made the first time it is asked for and kept in the cache owner, also through a
+  replacement that carries the face's domain without moving it; a move drops all but the leaves,
+  which are in the domain's parameters, and a replacement that makes the domain again drops them
+  all. `measure_to(agree)` integrates to the agreement given, and `measure()`, `area()` and
+  `centre()` to `geometry::MEASURE_AGREEMENT`. The tightest measure made is kept, and given for any
+  agreement it meets. `Part::bounds()` caches the box round its faces' `bounds()`, or `None` where
+  none has one. It returns `AccessError::Context(Aborted)` for an aborted context, and the read's
+  `AccessError` where a face or shell cannot be read. `holds_bounds` only inspects the selected
+  cache; `release_bounds` clears it for all users of that owner. A face's distinct edges are kept
+  until its loops change.
 - A face also gives, from its domain each time it is asked: `extent_along(direction)`
   (`geometry::extent_along`, or a mesh face's triangles' corners), `angular_range()`
   (`geometry::angular_range`) and `curvature()` against the face's outward normal at its tolerance
@@ -344,12 +344,13 @@ first needed. The code names the levels by number.
   `records()` the approximations and repairs behind each face's domain.
 - `mass_properties_to(agree)` measures every face to `agree`, and `mass_properties()` to
   `geometry::MEASURE_AGREEMENT`. They sum each body's faces about its own box centre, including
-  cavity shells. Faces outside every body add no volume. The volume error includes quadrature,
-  placement rounding, and the larger of two closure estimates. One uses residual oriented area. The
-  other sums absolute flux estimates for trim-to-edge strips. Each strip uses sampled offsets or,
-  for unmeasured coedges including mesh coedges, the edge tolerance. Sampling can miss gaps between
-  samples and changes made during trim closure. The convergence flag describes the face integrals.
-  They give no centre where the volume is zero, as for a part with no faces.
+  cavity shells. Each face is measured out to its edges' curves, as `FaceQuery::measure_to` says.
+  Faces outside every body add no volume. The volume error includes quadrature, placement rounding,
+  and the larger of two closure estimates. One uses residual oriented area. The other sums absolute
+  flux estimates for trim-to-edge strips. Each strip uses sampled offsets or, for unmeasured coedges
+  including mesh coedges, the edge tolerance. Sampling can miss gaps between samples and changes
+  made during trim closure. The convergence flag describes the face integrals. They give no centre
+  where the volume is zero, as for a part with no faces.
 - `face_meshes` and `edge_plans` give a face's or an edge's `MeshEntry` in the part's cache, which
   keeps two completed results of the mesher (`mesh::KeptFaceMesh`, `mesh::EdgePlan`) as a `Kept<T>`:
   `base`, made at the owner's base tolerance, and `refined`, made at any other tolerance, which a

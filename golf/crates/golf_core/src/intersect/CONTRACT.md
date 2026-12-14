@@ -14,8 +14,11 @@ The tests in `golf_core/tests/` whose names start with `intersect_` check this c
 - `surfaces(a, b, bounds, tolerance)` gives the curves where two placed surfaces meet near a box, or
   that they are one surface. In closed form: plane with plane, cylinder (circle, lines or ellipse),
   sphere, cone across its axis or through its apex (two lines crossing there, one where the plane
-  touches the cone along it, or none), and torus across its axis; sphere with sphere; cylinders with
-  parallel axes, and cylinders of one radius whose axes meet (two ellipses); a sphere on a
+  touches the cone along it, or none), cone where the plane is steeper than its side (a hyperbola, a
+  branch either side of the apex, unless its distance from centre to vertex is over 1000 times its
+  conjugate radius), and torus across its axis; sphere with sphere; cylinders with parallel axes,
+  and cylinders of one radius whose axes meet (two ellipses); cones with parallel axes and one
+  slope, where the plane halving the line between their apexes meets either; a sphere on a
   cylinder's axis; and any two of planes across, cylinders, cones, spheres and tori about one axis,
   in circles where their profiles in a half-plane through the axis meet, touching where the profiles
   touch, and one surface where the profiles are one. A surface of revolution whose profile is a line
@@ -74,7 +77,10 @@ The tests in `golf_core/tests/` whose names start with `intersect_` check this c
     onto both surfaces, it is walked both ways while the corrector's parameters are inside both
     faces' domains and off the known stretches. A walk ends at the point nearest the step that
     leaves a face or reaches a known stretch, which then starts nothing, or else at the point it
-    reached the known stretch at; or, where the corrector stops, as at the end of a surface's
+    reached the known stretch at, or else, for a step out of a face, at the point of a known stretch
+    within the stretch's reach of where the walk leaves the face (that step halved until the
+    corrected points either side are within the tolerance, or the corrector finds no point between
+    them, as where the surfaces touch); or, where the corrector stops, as at the end of a surface's
     clamped rectangle, at the nearest point within the reach a cut end is put on the boundary from,
     or else on a known stretch within the longest step: at its point where the surfaces' normals are
     parallel, as where two curves on both surfaces cross, if the chord to it turns from the walk's
@@ -270,38 +276,41 @@ The tests in `golf_core/tests/` whose names start with `intersect_` check this c
   surface's parameters at its points nearest them), ordered by its start; `ends` gives the point, or
   each end of the stretch as a `CurveMeeting` that does not touch. A point is where the curve passes
   from further than the tolerance on one side to further than it on the other, where it comes within
-  tolerance and goes back, and at an end within tolerance. On sampled curves a change in the signed
-  distance slope locates a stationary point. A resolved penetration beyond normal-separation
-  rounding gives a crossing on each side when both roots have consistent projections. A stationary
-  point on the surface within rounding gives one touch. Other same-side approaches use a distance
-  search. Each is within the tolerance of the surface's nearest point, not only along the normal
-  there, which past a bounded surface's edge is not the distance from it. A line meets a plane,
-  cylinder, sphere or cone in closed form: a root past an end of the range is at that end, and a
-  line that passes a cylinder, sphere or cone within the tolerance, or goes no further than the
-  tolerance past it between two meetings, touches it once where it comes nearest or goes furthest.
-  Otherwise it crosses at each meeting, unless the sine of the angle there is under `1e-6`. A line
-  within the tolerance of a plane at both ends and its middle lies on it. A line within the
-  tolerance of a cylinder, sphere or cone there lies on it where it stays within the tolerance
-  between them too: its distance from the surface is convex along it, so it is sampled where that
-  allows a dip past the tolerance, down to steps of the rounding of its size. A line that lies on
-  the surface, as a line in a plane or along a cylinder's or cone's straight direction does, meets
-  it in one stretch over the whole range (one point where the range has no length). Other curves are
-  sampled, each sample projected from the one before; a step between two samples on one side is
-  halved only where their distances add up to less than the step and the distance turns back between
-  them, as it must for the curve to come back to the surface. In a run of more than one sample
-  within the tolerance along the normal that reaches an end of the range, or a sample that cannot be
-  placed, each sample or run of samples within the tolerance of the surface's nearest point is a
-  stretch, even a single sample next to ones past a bounded surface's edge, as a circle lying in a
-  plane is over its whole range; each end not at an end of the range is where the curve leaves the
-  tolerance, to the bisection's last step. A run with samples on one side of the surface at both
-  ends is a touch or a crossing, as above, however long it is. `curve_surface_near` and
-  `section_seeds_near` give only points: a line that lies on the surface gives them no meeting, and
-  a sampled stretch gives them the samples at its ends. This keeps the Boolean's seeds as they were.
-  `curve_surface_near` looks only along the curve's leaves that the parts of a face's leaves come
-  within the tolerance of, in the surface's frame, by their boxes and along the plane of each part's
-  corners; it samples them on the steps of a grid of 64 over the whole range that they reach into,
-  each step halved until a stretch has at least 8, so that where the leaves end does not move the
-  samples, only which are looked at and how often the grid is halved.
+  tolerance and goes back, and at an end within tolerance. Where the one sample at an end is within
+  the tolerance on the other side of the surface from the sample next to it, the curve crosses the
+  surface between them: that crossing is the meeting, not the end, as where a closed curve crosses a
+  surface at a small angle beside its start. On sampled curves a change in the signed distance slope
+  locates a stationary point. A resolved penetration beyond normal-separation rounding gives a
+  crossing on each side when both roots have consistent projections. A stationary point on the
+  surface within rounding gives one touch. Other same-side approaches use a distance search. Each is
+  within the tolerance of the surface's nearest point, not only along the normal there, which past a
+  bounded surface's edge is not the distance from it. A line meets a plane, cylinder, sphere or cone
+  in closed form: a root past an end of the range is at that end, and a line that passes a cylinder,
+  sphere or cone within the tolerance, or goes no further than the tolerance past it between two
+  meetings, touches it once where it comes nearest or goes furthest. Otherwise it crosses at each
+  meeting, unless the sine of the angle there is under `1e-6`. A line within the tolerance of a
+  plane at both ends and its middle lies on it. A line within the tolerance of a cylinder, sphere or
+  cone there lies on it where it stays within the tolerance between them too: its distance from the
+  surface is convex along it, so it is sampled where that allows a dip past the tolerance, down to
+  steps of the rounding of its size. A line that lies on the surface, as a line in a plane or along
+  a cylinder's or cone's straight direction does, meets it in one stretch over the whole range (one
+  point where the range has no length). Other curves are sampled, each sample projected from the one
+  before; a step between two samples on one side is halved only where their distances add up to less
+  than the step and the distance turns back between them, as it must for the curve to come back to
+  the surface. In a run of more than one sample within the tolerance along the normal that reaches
+  an end of the range, or a sample that cannot be placed, each sample or run of samples within the
+  tolerance of the surface's nearest point is a stretch, even a single sample next to ones past a
+  bounded surface's edge, as a circle lying in a plane is over its whole range; each end not at an
+  end of the range is where the curve leaves the tolerance, to the bisection's last step. A run with
+  samples on one side of the surface at both ends is a touch or a crossing, as above, however long
+  it is. `curve_surface_near` and `section_seeds_near` give only points: a line that lies on the
+  surface gives them no meeting, and a sampled stretch gives them the samples at its ends. This
+  keeps the Boolean's seeds as they were. `curve_surface_near` looks only along the curve's leaves
+  that the parts of a face's leaves come within the tolerance of, in the surface's frame, by their
+  boxes and along the plane of each part's corners; it samples them on the steps of a grid of 64
+  over the whole range that they reach into, each step halved until a stretch has at least 8, so
+  that where the leaves end does not move the samples, only which are looked at and how often the
+  grid is halved.
 
 - `line_surface_nearest(origin, direction, reach, surface, tolerance)` gives the meeting nearest
   `origin` of the line through it along a unit direction with a surface, within `reach` either way,

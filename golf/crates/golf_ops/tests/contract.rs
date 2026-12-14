@@ -282,6 +282,9 @@ fn curves_on_one_line_or_one_circle_extrude_to_one_side() {
 const PCURVE_ON_EDGE: f64 = 1e-12;
 /// How far a fitted pcurve may be from its edge, in millimetres: a tenth of the base tolerance.
 const FITTED_PCURVE: f64 = 0.1 * golf_core::part::BASE_TOLERANCE;
+/// How far an edge along a framed sweep's planar side, fitted on the plane, may be from where the
+/// sweep's sides meet, in millimetres: a ten-thousandth of the base tolerance.
+const PLANAR_SIDE_EDGE: f64 = 1e-4 * golf_core::part::BASE_TOLERANCE;
 
 /// Checks that every coedge has a pcurve, and that each placed on its face's surface runs along its
 /// edge with the edge's parameter, within `PCURVE_ON_EDGE` of `size`.
@@ -1166,6 +1169,31 @@ fn a_framed_sweeps_sides_that_stay_in_one_plane_are_planes() {
         .map(|(_, f)| matches!(*f.surface_local().as_geometry(), Surface::Plane(_)))
         .collect::<Vec<_>>();
     assert_eq!(kinds, [false, true, false, true, true, true]);
+    // The edges along the arc, fitted on the planes, lie on the circles of radius 8 and 12 at
+    // z = ±1 where the sweep's sides meet.
+    let along = part
+        .edges()
+        .map(|(key, _)| part.edge(key).expect("the edge exists"))
+        .filter(|edge| {
+            matches!(
+                edge.curve_local(),
+                golf_core::geometry::SpaceCurveRef::OnSurface { pcurve, .. }
+                    if matches!(pcurve.curve(), golf_core::geometry::Curve::Coordinates(_))
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(along.len(), 4);
+    for edge in along {
+        let (lo, hi) = edge.range();
+        for k in 0..=64 {
+            let at = edge
+                .curve_local()
+                .point(Umm(lo.0 + (hi.0 - lo.0) * k as f64 / 64.));
+            let radial = at.x.hypot(at.y) - 10.;
+            let off = (radial.abs() - 2.).hypot(at.z.abs() - 1.);
+            assert!(off <= PLANAR_SIDE_EDGE, "an edge is {off} off its side");
+        }
+    }
     let mesh = whole_mesh(&part, &TOLERANCE).expect("the bar meshes");
     assert_eq!(mesh.mesh.open_edges(), Vec::<[u32; 2]>::new());
     let mass = part.mass_properties().expect("finite domains");

@@ -100,6 +100,8 @@ pub(super) struct Integral<const K: usize> {
     /// Whether every component's boundary rule error came within the agreement before halving ran
     /// out or stopped lowering it, and every value and error is finite.
     pub(super) converged: bool,
+    /// Whether the loops run clockwise in the parameters, so that every component was turned.
+    pub(super) turned: bool,
 }
 
 /// The integral of `f` over the face's parameters, each component's estimated error within `agree`
@@ -123,6 +125,7 @@ pub(super) fn integrate<const K: usize>(
             value: [0.; K],
             error: [0.; K],
             converged: true,
+            turned: false,
         };
     };
     let coarse = agree >= COARSE_AGREEMENT;
@@ -234,7 +237,8 @@ pub(super) fn integrate<const K: usize>(
         }
     }
     let (value, _, error) = total(&pieces);
-    let value = match value[0] < 0. {
+    let turned = value[0] < 0.;
+    let value = match turned {
         true => value.map(|x| -x),
         false => value,
     };
@@ -245,6 +249,7 @@ pub(super) fn integrate<const K: usize>(
         value,
         error,
         converged: converged && finite,
+        turned,
     }
 }
 

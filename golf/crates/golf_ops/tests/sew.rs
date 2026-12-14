@@ -601,10 +601,12 @@ fn into_solid_leaves_out_a_free_side_shorter_than_the_tolerance_and_closes_the_b
     assert_eq!(part.validate(), Vec::<Issue>::new());
     assert_eq!(counts(&part), [1, 0, 6, 12, 8]);
     assert!(part.body(body).is_ok());
-    // The top keeps its own pcurves, so it lacks the cut-off corner, of area `short² / 2`, at the
-    // height 2 above the bottom.
+    // Every face keeps its own pcurves, and the gaps the left-out side leaves at the corner stay
+    // open: the top lacks the cut-off corner, of area `short² / 2`, and the sides are whole. The
+    // volume, measured over the faces about the box's centre, lacks a third of the top's missing
+    // area times its height 1 above the centre.
     let mass = part.mass_properties()?;
-    let expected = 8. - short * short;
+    let expected = 8. - short * short / 6.;
     let bound = mass.volume_error + golf_spaces::rounding::of(8.);
     assert!(
         (mass.volume - expected).abs() <= bound,

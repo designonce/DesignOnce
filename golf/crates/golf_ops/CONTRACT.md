@@ -610,12 +610,13 @@ torus |
   polygon, which may run either way. Each curve of the profile sweeps a side face on a `Sweep`, or
   on a plane where the line is square to a frame axis that stays the same all along
   (`SweepFrame::constant_axis`; its edges along the path are then built on that plane, with pcurves
-  fitted to within a tenth of the tolerance), and planes across the path at the range's ends cap it;
-  the faces are keyed in that order, the sides in the wire's order. It makes an outer shell. Where a
-  sketch's join left a gap at a corner of the profile, the corner's vertices, the edge along it, the
-  sides either side and the caps hold the gap as their tolerance. A profile with holes or of other
-  curves is `Unsupported`; one whose discs across the path, of the profile's reach (across a frame
-  axis that stays put, only its reach across that axis), cannot be proven apart by
+  fitted to within a ten-thousandth of the tolerance of where the sides meet where 4096 spans reach
+  that, else within a tenth), and planes across the path at the range's ends cap it; the faces are
+  keyed in that order, the sides in the wire's order. It makes an outer shell. Where a sketch's join
+  left a gap at a corner of the profile, the corner's vertices, the edge along it, the sides either
+  side and the caps hold the gap as their tolerance. A profile with holes or of other curves is
+  `Unsupported`; one whose discs across the path, of the profile's reach (across a frame axis that
+  stays put, only its reach across that axis), cannot be proven apart by
   `golf_surfacing::validate_sweep_separation` is `Surfacing(SeparationUnsettled)`.
 - `sweep_translated(region, plane, path)` moves a region along a path of lines, arcs of circles and
   ellipses, and NURBS, joined end to end, without turning it: each point of the region follows the
@@ -1157,7 +1158,10 @@ torus |
   several tools, in one pass for each set of tools whose boxes do not meet when fusing or cutting,
   in turn when sharing. The result is a new part that validates with no issues, meshes closed, and
   shares the operands' surfaces and curves. Its volume, from its faces, is the true volume to 1e-9
-  relative.
+  relative, less any part of it narrower than its edges' reach. The tip of a face whose sides meet
+  tangent, pinched off where both sides pass within reach of one point, is left out, and its two
+  sides are one edge. Where the faces beyond its sides fold back on each other along a cusp of the
+  solid, they are left out too, up to that point.
 - `exclusive_or(target, tool)` makes `target` its solids less `tool` and, gathered beside them and
   not combined, those of `tool` less `target`, so its volume is that of the two bodies less twice
   what they share. `apply_exclusive_or(operation, tool, tool_less_target, cut_report)` takes the
@@ -1237,8 +1241,13 @@ torus |
   surface. A face of the second part on a face of the first is made on the first's surface, so that
   faces on it can merge, where the part kept lies on that surface; elsewhere it keeps its own.
 - When an edge is proven within reach and leaves the other face slowly, a section's end can move
-  along that edge. The move is at most `SNAP_REACHES` (256) reaches. That vertex's tolerance widens
-  to cover the move.
+  along that edge to another section's end there, where the edge meets the same face: both are found
+  only to within how slowly it leaves the face. The move is at most `SNAP_REACHES` (256) reaches.
+  The edge is proven within reach over the move by its tangents' spread, or else by its leaves'
+  chords: each within its sag of the chord, and the chord within its ends' distances from the
+  surface plus the most the surface's curvature lets it bow away. That point's tolerance widens to
+  cover the move. An end is not moved to a vertex of either part beyond its reach: the vertex is a
+  point of its own, and moving the section's end there would move the faces it bounds as far.
 - Where the parts' tolerances differ, as two files' do, they are held to the looser: a section
   within half the faces' reach of an edge, or one traced short of the tolerance within the tolerance
   of an edge (its distance times the sine between the faces' normals, no further than the section is
@@ -1291,13 +1300,23 @@ torus |
   is on the face, inside it or along its boundary, cut where it meets the face's edges and where it
   leaves or joins the surface for more than one of 65 points along it; a part is on the surface at a
   quarter, half and three quarters of the way along. A part short of the edge has the tolerance of
-  its own distance from the face, at those 65 points, not the whole edge's. A part along the
-  boundary, over one of the face's edges or several, at 65 points along it, only splits those edges
-  at its own vertices. Where the mapping puts such an edge of one face of a pair on the other's
-  surface, or along the other's edges, it is made that section directly, and the two faces' meeting
-  is found with the edge as a `golf_core::intersect::Known` stretch, so no piece is traced along it.
-  Of two edges along one curve all of their lengths, only the first operand's is a section of the
-  other's face.
+  its own distance from the face, at those 65 points, not the whole edge's, and where no pcurve of
+  the whole edge fits the face's surface, a pcurve of its own stretch. A part along the boundary,
+  over one of the face's edges or several, at 65 points along it, only splits those edges at its own
+  vertices. Where the mapping puts such an edge of one face of a pair on the other's surface, or
+  along the other's edges, it is made that section directly, and the two faces' meeting is found
+  with the edge as a `golf_core::intersect::Known` stretch, so no piece is traced along it. Of two
+  edges along one curve all of their lengths, only the first operand's is a section of the other's
+  face. It is also cut where it crosses one of the face's edges within both their reaches (the
+  edge's at least the pair's), but for such a crossing within that of another cut, and that end of
+  the part splits the edge it crosses. Where the mapping puts the edge on the face's surface all
+  along and it leaves the face so, the stretch past there, longer than both reaches, is a section of
+  the face across that edge too, from there to where it crosses that face's edge (within both
+  reaches, at more than about 3°) into a face the mapping puts the edge on, or to the edge's own end
+  where the mapping puts that end on that face's boundary, or another edge from it on that face's
+  surface all along; not where it leaves the surface or runs along an edge first. So a line beside a
+  cylinder's tangent edge runs on over the cylinder's lower edge onto a fillet's tangent edge, and a
+  fillet's line along a plate runs over the mitre of another part's fillets from one to the next.
 - Where two faces meet along a curve that runs along edges of theirs for part of its length, the
   stretches along an edge are that edge, and the rest are new sections, ending at the edge's vertex
   where they are within twice the reach of it. A stretch within the edge's reach for no more than

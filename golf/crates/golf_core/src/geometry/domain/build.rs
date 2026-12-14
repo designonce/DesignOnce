@@ -8,7 +8,6 @@ use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 
 use golf_spaces::Point2;
-use golf_spaces::Point3;
 use golf_spaces::Vector2;
 use golf_spaces::Vector3;
 use golf_spaces::rounding;
@@ -78,9 +77,6 @@ pub struct DomainEdge<'a> {
     pub known: Option<&'a Pcurve>,
     /// The curve's uncertainty, in millimetres, used when deciding whether to refine its pcurve.
     pub tolerance: f64,
-    /// Where the vertices at the edge's start and end are, in the frame `isometry` places the
-    /// surface in, where they are known.
-    pub points: Option<[Point3; 2]>,
 }
 
 /// Choices and limits for [`face_domain`].
@@ -219,10 +215,6 @@ fn non_periodic_face_domain(
                 false => (a, b),
                 true => (b, a),
             };
-            let at = use_
-                .points
-                .map(|ps| ps.map(|p| isometry.inverse_transform_point(p)));
-            let start_at = at.map(|[a, b]| if use_.reversed { b } else { a });
             open.push(Open {
                 edge: use_.edge,
                 reversed: use_.reversed,
@@ -230,7 +222,6 @@ fn non_periodic_face_domain(
                 range: (low.0, high.0),
                 start: start_vertex,
                 end: end_vertex,
-                start_at,
             });
         }
         opens.push(open);
@@ -358,7 +349,6 @@ struct PreUse<'a> {
     base_sampled: Option<SampledRange>,
     start: VertexId,
     end: VertexId,
-    start_at: Option<Point3>,
 }
 
 impl PreUse<'_> {
@@ -484,10 +474,6 @@ fn periodic_face_domain(
                 false => (a, b),
                 true => (b, a),
             };
-            let start_at = use_
-                .points
-                .map(|ps| ps.map(|p| isometry.inverse_transform_point(p)))
-                .map(|[a, b]| if use_.reversed { b } else { a });
             row.push(PreUse {
                 loop_idx,
                 use_idx,
@@ -499,18 +485,12 @@ fn periodic_face_domain(
                 base_sampled,
                 start,
                 end,
-                start_at,
             });
         }
         pre_loops.push(row);
     }
 
     // Stage B: seam detection and removal before cutting.
-    let vertices = pre_loops
-        .iter()
-        .flatten()
-        .filter_map(|p| Some((p.start, p.start_at?)))
-        .collect::<HashMap<_, _>>();
     let SeamSplit {
         rejoined,
         seams,
@@ -586,7 +566,6 @@ fn periodic_face_domain(
                     range: (pre.use_.range.0.0, pre.use_.range.1.0),
                     start: pre.start,
                     end: pre.end,
-                    start_at: pre.start_at,
                 };
                 loop_pieces.extend(close::split_known(&cell, &open, &pre.samples)?);
                 continue;
@@ -614,7 +593,6 @@ fn periodic_face_domain(
                     range: (pre.use_.range.0.0, pre.use_.range.1.0),
                     start: pre.start,
                     end: pre.end,
-                    start_at: pre.start_at,
                 };
                 let fitted_samples = close::sample_pcurve(&open.pcurve, from, to, periods);
                 if let Ok(mut pieces) = close::split_known(&cell, &open, &fitted_samples) {
@@ -669,8 +647,7 @@ fn periodic_face_domain(
     }
     report.seams = seams;
 
-    let (domain, coedge_occs) =
-        close::close_pieces_with_map(&cell, &loops_given, piece_loops, &vertices)?;
+    let (domain, coedge_occs) = close::close_pieces_with_map(&cell, &loops_given, piece_loops)?;
     if let Some(rows) = fits_out {
         let by_occ = domain
             .loops()
@@ -2063,19 +2040,6 @@ fn find_cell_escape(cell: &Cell<'_>, pcurve: &Pcurve, t0: f64, t1: f64) -> Optio
     cert
 }
 
-pub(super) fn certify_or_refine_in_cell(
-    cell: &Cell<'_>,
-    pcurve: &Pcurve,
-    t0: f64,
-    t1: f64,
-) -> Option<Pcurve> {
-    match find_cell_escape(cell, pcurve, t0, t1) {
-        None => Some(pcurve.clone()),
-        Some(CellEscape::UnverifiedHull(_)) => refine_nurbs_hull_in_cell(cell, pcurve, t0, t1),
-        Some(CellEscape::Point(_) | CellEscape::Uncertified(_)) => None,
-    }
-}
-
 fn fit_single_piece(
     ctx: &PeriodicContext<'_>,
     bounds: PieceBounds,
@@ -2473,6 +2437,7 @@ mod tests {
 
     use golf_spaces::Isometry2;
     use golf_spaces::Isometry3;
+    use golf_spaces::Point3;
     use golf_spaces::real;
 
     use super::*;
@@ -2588,10 +2553,6 @@ mod tests {
                 ends: [VertexId(0), VertexId(1)],
                 known: None,
                 tolerance: FIT_TOL,
-                points: Some([
-                    Point3::new(RADIUS, 0., 0.),
-                    Point3::new(RADIUS, 0., TURNS * PITCH),
-                ]),
             },
             DomainEdge {
                 edge: EdgeId(2),
@@ -2601,10 +2562,6 @@ mod tests {
                 ends: [VertexId(1), VertexId(2)],
                 known: None,
                 tolerance: FIT_TOL,
-                points: Some([
-                    Point3::new(RADIUS, 0., TURNS * PITCH),
-                    Point3::new(RADIUS, 0., TURNS * PITCH + 0.5),
-                ]),
             },
             DomainEdge {
                 edge: EdgeId(3),
@@ -2617,10 +2574,6 @@ mod tests {
                 ends: [VertexId(3), VertexId(2)],
                 known: None,
                 tolerance: FIT_TOL,
-                points: Some([
-                    Point3::new(RADIUS, 0., 0.5),
-                    Point3::new(RADIUS, 0., TURNS * PITCH + 0.5),
-                ]),
             },
             DomainEdge {
                 edge: EdgeId(4),
@@ -2630,7 +2583,6 @@ mod tests {
                 ends: [VertexId(3), VertexId(0)],
                 known: None,
                 tolerance: FIT_TOL,
-                points: Some([Point3::new(RADIUS, 0., 0.5), Point3::new(RADIUS, 0., 0.)]),
             },
         ]];
         let mut fits = Vec::new();
@@ -2784,15 +2736,6 @@ mod tests {
             let b_up = torus_nurbs(Box::new(|t| (u_period, v_period - 0.5 + 0.25 * t)));
             let b_down = torus_nurbs(Box::new(|t| (0., -0.25 - 0.25 * t)));
 
-            let p0 = torus.point(UVmm::new(0., 0.));
-            let p1 = torus.point(UVmm::new(u_period, v_period));
-            let p2 = torus.point(UVmm::new(u_period, v_period + 0.5));
-            let p3 = torus.point(UVmm::new(0., 0.5));
-            let q0 = torus.point(UVmm::new(0., -0.5));
-            let q1 = torus.point(UVmm::new(u_period, v_period - 0.5));
-            let q2 = torus.point(UVmm::new(u_period, v_period - 0.25));
-            let q3 = torus.point(UVmm::new(0., -0.25));
-
             let band_loop = if !reversed {
                 vec![
                     DomainEdge {
@@ -2803,7 +2746,6 @@ mod tests {
                         ends: [VertexId(4), VertexId(5)],
                         known: None,
                         tolerance: FIT_TOL,
-                        points: Some([q0, q1]),
                     },
                     DomainEdge {
                         edge: EdgeId(6),
@@ -2813,7 +2755,6 @@ mod tests {
                         ends: [VertexId(5), VertexId(6)],
                         known: None,
                         tolerance: FIT_TOL,
-                        points: Some([q1, q2]),
                     },
                     DomainEdge {
                         edge: EdgeId(7),
@@ -2823,7 +2764,6 @@ mod tests {
                         ends: [VertexId(7), VertexId(6)],
                         known: None,
                         tolerance: FIT_TOL,
-                        points: Some([q3, q2]),
                     },
                     DomainEdge {
                         edge: EdgeId(8),
@@ -2833,7 +2773,6 @@ mod tests {
                         ends: [VertexId(7), VertexId(4)],
                         known: None,
                         tolerance: FIT_TOL,
-                        points: Some([q3, q0]),
                     },
                 ]
             } else {
@@ -2846,7 +2785,6 @@ mod tests {
                         ends: [VertexId(7), VertexId(4)],
                         known: None,
                         tolerance: FIT_TOL,
-                        points: Some([q3, q0]),
                     },
                     DomainEdge {
                         edge: EdgeId(7),
@@ -2856,7 +2794,6 @@ mod tests {
                         ends: [VertexId(7), VertexId(6)],
                         known: None,
                         tolerance: FIT_TOL,
-                        points: Some([q3, q2]),
                     },
                     DomainEdge {
                         edge: EdgeId(6),
@@ -2866,7 +2803,6 @@ mod tests {
                         ends: [VertexId(5), VertexId(6)],
                         known: None,
                         tolerance: FIT_TOL,
-                        points: Some([q1, q2]),
                     },
                     DomainEdge {
                         edge: EdgeId(5),
@@ -2876,7 +2812,6 @@ mod tests {
                         ends: [VertexId(4), VertexId(5)],
                         known: None,
                         tolerance: FIT_TOL,
-                        points: Some([q0, q1]),
                     },
                 ]
             };
@@ -2891,7 +2826,6 @@ mod tests {
                         ends: [VertexId(0), VertexId(1)],
                         known: None,
                         tolerance: FIT_TOL,
-                        points: Some([p0, p1]),
                     },
                     DomainEdge {
                         edge: EdgeId(2),
@@ -2901,7 +2835,6 @@ mod tests {
                         ends: [VertexId(1), VertexId(2)],
                         known: None,
                         tolerance: FIT_TOL,
-                        points: Some([p1, p2]),
                     },
                     DomainEdge {
                         edge: EdgeId(3),
@@ -2911,7 +2844,6 @@ mod tests {
                         ends: [VertexId(3), VertexId(2)],
                         known: None,
                         tolerance: FIT_TOL,
-                        points: Some([p3, p2]),
                     },
                     DomainEdge {
                         edge: EdgeId(4),
@@ -2921,7 +2853,6 @@ mod tests {
                         ends: [VertexId(3), VertexId(0)],
                         known: None,
                         tolerance: FIT_TOL,
-                        points: Some([p3, p0]),
                     },
                 ]]
             } else {
@@ -2935,7 +2866,6 @@ mod tests {
                         ends: [VertexId(3), VertexId(0)],
                         known: None,
                         tolerance: FIT_TOL,
-                        points: Some([p3, p0]),
                     },
                     DomainEdge {
                         edge: EdgeId(3),
@@ -2945,7 +2875,6 @@ mod tests {
                         ends: [VertexId(3), VertexId(2)],
                         known: None,
                         tolerance: FIT_TOL,
-                        points: Some([p3, p2]),
                     },
                     DomainEdge {
                         edge: EdgeId(2),
@@ -2955,7 +2884,6 @@ mod tests {
                         ends: [VertexId(1), VertexId(2)],
                         known: None,
                         tolerance: FIT_TOL,
-                        points: Some([p1, p2]),
                     },
                     DomainEdge {
                         edge: EdgeId(1),
@@ -2965,7 +2893,6 @@ mod tests {
                         ends: [VertexId(0), VertexId(1)],
                         known: None,
                         tolerance: FIT_TOL,
-                        points: Some([p0, p1]),
                     },
                 ]]
             };
@@ -3089,7 +3016,6 @@ mod tests {
                 ends: [VertexId(0), VertexId(1)],
                 known: None,
                 tolerance: FIT_TOL,
-                points: None,
             },
             view: Some(view),
             fit,
@@ -3102,7 +3028,6 @@ mod tests {
             base_sampled: Some(sampled),
             start: VertexId(0),
             end: VertexId(1),
-            start_at: None,
         };
         let (pieces, _) = split_and_fit_unknown(&cell, &cyl, &golf_spaces::Rigid::IDENTITY, &pre)
             .expect("excursion splits cleanly");
@@ -3585,7 +3510,6 @@ mod tests {
                 ends: [VertexId(0), VertexId(1)],
                 known: None,
                 tolerance: 1e-9,
-                points: None,
             },
             view: Some(steep_view),
             fit: tight_fit,
@@ -3594,7 +3518,6 @@ mod tests {
             base_sampled: None,
             start: VertexId(0),
             end: VertexId(1),
-            start_at: None,
         };
         let ctx_steep = PeriodicContext {
             cell: &cell,
@@ -3817,26 +3740,14 @@ mod tests {
                 ])
         );
 
-        // 4. Post-`close_pieces` `UseFit` measurement reflects `on_covertices` snapping: a vertex
-        // displaced by 5e-4 inside a 1e-2 closing tolerance moves the published coedge, and
-        // `fits_out` reports that post-close error rather than the pre-close exact line's ~0.
-        const VERTEX_SHIFT: f64 = 5e-4;
+        // 4. `fits_out` measures the coedge the domain publishes: closing the loop leaves its
+        // pcurve as fitted, so its error is the fit's, within the fit's tolerance.
         const LOOSE_CLOSE_TOL: f64 = 1e-2;
-        let rect_edges = [
-            (Point3::new(1., 0., 0.), Point3::new(1., 0., 1.)),
-            (Point3::new(1., 0., 1.), Point3::new(0., 1., 1.)),
-            (Point3::new(0., 1., 1.), Point3::new(0., 1., 0.)),
-            (Point3::new(0., 1., 0.), Point3::new(1., 0., 0.)),
-        ];
         let e0 = cylinder_nurbs_curve(1., 1., 4, |t| (0., t));
         let e1 = cylinder_nurbs_curve(1., 1., 4, |t| (core::f64::consts::FRAC_PI_2 * t, 1.));
         let e2 = cylinder_nurbs_curve(1., 1., 4, |t| (core::f64::consts::FRAC_PI_2, 1. - t));
         let e3 = cylinder_nurbs_curve(1., 1., 4, |t| (core::f64::consts::FRAC_PI_2 * (1. - t), 0.));
-        let moved_v0 = cyl.point(UVmm::new(VERTEX_SHIFT, 0.));
-        let p1 = rect_edges[0].1;
-        let p2 = rect_edges[1].1;
-        let p3 = rect_edges[2].1;
-        let snapped_loop = vec![vec![
+        let closed_loop = vec![vec![
             DomainEdge {
                 edge: EdgeId(10),
                 view: Some(Placed::borrowing(&e0, golf_spaces::Rigid::IDENTITY)),
@@ -3845,7 +3756,6 @@ mod tests {
                 ends: [VertexId(0), VertexId(1)],
                 known: None,
                 tolerance: FIT_TOL,
-                points: Some([moved_v0, p1]),
             },
             DomainEdge {
                 edge: EdgeId(11),
@@ -3855,7 +3765,6 @@ mod tests {
                 ends: [VertexId(1), VertexId(2)],
                 known: None,
                 tolerance: FIT_TOL,
-                points: Some([p1, p2]),
             },
             DomainEdge {
                 edge: EdgeId(12),
@@ -3865,7 +3774,6 @@ mod tests {
                 ends: [VertexId(2), VertexId(3)],
                 known: None,
                 tolerance: FIT_TOL,
-                points: Some([p2, p3]),
             },
             DomainEdge {
                 edge: EdgeId(13),
@@ -3875,15 +3783,14 @@ mod tests {
                 ends: [VertexId(3), VertexId(0)],
                 known: None,
                 tolerance: FIT_TOL,
-                points: Some([p3, moved_v0]),
             },
         ]];
         let mut post_fits = Vec::new();
-        let (snapped_dom, _) = face_domain_and_fits(
+        let (closed_dom, _) = face_domain_and_fits(
             &cyl,
             &golf_spaces::Rigid::IDENTITY,
             true,
-            &snapped_loop,
+            &closed_loop,
             &DomainOptions {
                 tolerance: LOOSE_CLOSE_TOL,
                 fit: FitOptions {
@@ -3893,12 +3800,12 @@ mod tests {
             },
             Some(&mut post_fits),
         )
-        .expect("vertex-snapped cylinder patch closes");
+        .expect("the cylinder patch closes");
         let (measured, _) = post_fits[0][0]
             .expect("first edge UseFit")
             .strip
             .expect("strip measured");
-        let emitted_e0 = snapped_dom
+        let emitted_e0 = closed_dom
             .loops()
             .iter()
             .flat_map(|l| &l.coedges)
@@ -3913,8 +3820,8 @@ mod tests {
         .expect("direct measurement of emitted coedge");
         assert_eq!(measured, expected_err);
         assert!(
-            measured > FIT_TOL,
-            "UseFit must reflect post-close snapped pcurve error, got {measured}"
+            measured <= FIT_TOL,
+            "the published coedge is the fit, within its tolerance, not {measured}"
         );
     }
 
@@ -3963,7 +3870,6 @@ mod tests {
                 ends: [VertexId(0), VertexId(1)],
                 known: None,
                 tolerance: 0.,
-                points: None,
             },
             view: Some(view),
             fit,
@@ -3972,7 +3878,6 @@ mod tests {
             base_sampled: None,
             start: VertexId(0),
             end: VertexId(1),
-            start_at: None,
         };
         let ctx = PeriodicContext {
             cell: &cell,
@@ -4170,7 +4075,6 @@ mod tests {
                 ends: [VertexId(0), VertexId(1)],
                 known: None,
                 tolerance: FIT_TOL,
-                points: None,
             },
             view: Some(tilt_view),
             fit,
@@ -4183,7 +4087,6 @@ mod tests {
             base_sampled: Some(tilt_sampled),
             start: VertexId(0),
             end: VertexId(1),
-            start_at: None,
         };
         let (sin_pieces, _) =
             split_and_fit_unknown(&cell, &cyl, &golf_spaces::Rigid::IDENTITY, &tilt_pre)
@@ -4229,7 +4132,6 @@ mod tests {
                     ends: [VertexId(0), VertexId(0)],
                     known: None,
                     tolerance: FIT_TOL,
-                    points: Some([Point3::new(RADIUS, 0., 0.), Point3::new(RADIUS, 0., 0.)]),
                 }],
                 vec![DomainEdge {
                     edge: EdgeId(11),
@@ -4239,7 +4141,6 @@ mod tests {
                     ends: [VertexId(1), VertexId(1)],
                     known: None,
                     tolerance: FIT_TOL,
-                    points: Some([Point3::new(RADIUS, 0., 2.), Point3::new(RADIUS, 0., 2.)]),
                 }],
             ],
             &default_domain_options(),
@@ -4400,8 +4301,6 @@ mod tests {
             rigid2(Isometry2::new(Vector2::ZERO, core::f64::consts::FRAC_PI_2)),
         );
 
-        let p0 = Point3::new(RADIUS, 0., 0.);
-        let p1 = Point3::new(RADIUS, 0., 2.);
         let seam_loop = |first_seam_known: Option<&'static ()>| -> Vec<Vec<DomainEdge<'_>>> {
             vec![vec![
                 DomainEdge {
@@ -4412,7 +4311,6 @@ mod tests {
                     ends: [VertexId(0), VertexId(0)],
                     known: None,
                     tolerance: FIT_TOL,
-                    points: Some([p0, p0]),
                 },
                 DomainEdge {
                     edge: EdgeId(2),
@@ -4422,7 +4320,6 @@ mod tests {
                     ends: [VertexId(0), VertexId(1)],
                     known: first_seam_known.map(|()| &seam_known),
                     tolerance: FIT_TOL,
-                    points: Some([p0, p1]),
                 },
                 DomainEdge {
                     edge: EdgeId(3),
@@ -4435,7 +4332,6 @@ mod tests {
                     ends: [VertexId(1), VertexId(1)],
                     known: None,
                     tolerance: FIT_TOL,
-                    points: Some([p1, p1]),
                 },
                 DomainEdge {
                     edge: EdgeId(2),
@@ -4445,7 +4341,6 @@ mod tests {
                     ends: [VertexId(0), VertexId(1)],
                     known: None,
                     tolerance: FIT_TOL,
-                    points: Some([p0, p1]),
                 },
             ]]
         };
@@ -4489,8 +4384,6 @@ mod tests {
         let meridian_iso = rigid3(Isometry3::from_rotation(
             golf_spaces::Rotation3::from_rotation_y(core::f64::consts::FRAC_PI_2),
         ));
-        let pole_s = Point3::new(0., 0., -1.);
-        let pole_n = Point3::new(0., 0., 1.);
         let all_seam_loop = vec![vec![
             DomainEdge {
                 edge: EdgeId(7),
@@ -4500,7 +4393,6 @@ mod tests {
                 ends: [VertexId(0), VertexId(1)],
                 known: None,
                 tolerance: FIT_TOL,
-                points: Some([pole_s, pole_n]),
             },
             DomainEdge {
                 edge: EdgeId(7),
@@ -4510,7 +4402,6 @@ mod tests {
                 ends: [VertexId(0), VertexId(1)],
                 known: None,
                 tolerance: FIT_TOL,
-                points: Some([pole_s, pole_n]),
             },
         ]];
         let (sphere_dom, sphere_rep) = face_domain(
@@ -4548,7 +4439,6 @@ mod tests {
             ends: [VertexId(0), VertexId(0)],
             known: Some(&hole_pcurve),
             tolerance: FIT_TOL,
-            points: None,
         }]];
         let (torus_dom, _) = face_domain(
             &torus,
@@ -4581,20 +4471,17 @@ mod tests {
             (0..4)
                 .map(|i| {
                     let (line, iso) = Line::between(&pts[i], &pts[(i + 1) % 4]).expect("side");
-                    (Curve::Line(line), iso, pts[i], pts[(i + 1) % 4])
+                    (Curve::Line(line), iso)
                 })
                 .collect_vec()
         };
         let outer_sq = sq(0., true);
         let loose_sq = sq(5., false);
-        fn mk_loop(
-            sides: &[(Curve<Vector3>, Isometry3, Point3, Point3)],
-            base: u64,
-        ) -> Vec<DomainEdge<'_>> {
+        fn mk_loop(sides: &[(Curve<Vector3>, Isometry3)], base: u64) -> Vec<DomainEdge<'_>> {
             sides
                 .iter()
                 .enumerate()
-                .map(|(i, (c, iso, a, b))| DomainEdge {
+                .map(|(i, (c, iso))| DomainEdge {
                     edge: EdgeId(base + i as u64),
                     view: Some(Placed::borrowing(c, rigid3(*iso))),
                     reversed: false,
@@ -4605,7 +4492,6 @@ mod tests {
                     ],
                     known: None,
                     tolerance: FIT_TOL,
-                    points: Some([*a, *b]),
                 })
                 .collect_vec()
         }
@@ -4790,7 +4676,6 @@ mod tests {
                 ends: [VertexId(0), VertexId(1)],
                 known: None,
                 tolerance: FIT_TOL,
-                points: Some([view.point(Umm(t_start)), view.point(Umm(t_end))]),
             },
             view: Some(view),
             fit,
@@ -4799,7 +4684,6 @@ mod tests {
             base_sampled: None,
             start: VertexId(0),
             end: VertexId(1),
-            start_at: Some(view.point(Umm(t_start))),
         };
         let ctx = PeriodicContext {
             cell: &cell,
