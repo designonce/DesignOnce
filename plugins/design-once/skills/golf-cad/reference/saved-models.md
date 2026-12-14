@@ -5,7 +5,9 @@ SPDX-License-Identifier: MIT OR Apache-2.0 -->
 
 - [Build a project](#build-a-project)
 - [Keep alternatives and accepted designs](#keep-alternatives-and-accepted-designs)
+- [Mirror the assembly tree](#mirror-the-assembly-tree)
 - [Run the machine example](#run-the-machine-example)
+  - [Amend an imported assembly](#amend-an-imported-assembly)
 - [Upgrade a schema-1 project](#upgrade-a-schema-1-project)
 - [Use the same project in a web sandbox](#use-the-same-project-in-a-web-sandbox)
 - [Read saved data](#read-saved-data)
@@ -60,12 +62,13 @@ consumers run again.
 ## Keep alternatives and accepted designs
 
 Use different source files and entries for supplied revisions. Check the identity and common
-coordinate frame before running a Boolean. Use sibling builder functions for different design
-approaches. For recurring size variants, give two targets the same entry and different `params`.
+coordinate frame before running a Boolean. Use separate builders for independent designs and sibling
+modifiers for alternatives from the same baseline. For recurring size variants, give two targets the
+same entry and different `params`.
 
 - One-off size variant: `golf build bracket --param thickness=8 --out build/bracket-8mm`.
 - One-off builder: `golf build src/rib.py:build --model build/bracket --out build/rib-trial`.
-- One-off analysis: `golf analyse checks/clearance.py:analyse --model build/machine`.
+- One-off analysis: `golf analyse src/analysis/clearance.py:analyse --model build/machine`.
 
 A one-off entry runs on every call against the saved inputs, not their current source. If its
 destination overlaps a named output or a snapshot, choose a separate `--out`. A parameter override
@@ -84,6 +87,248 @@ source edit. Capture does not run the builder. Bind the fixed value with
 named analysis again. Use version control to track source changes. A snapshot freezes the model
 payload, not its Python class definitions or its Golf runtime. Keep a compatible runtime to open it.
 See [comparison guidance](../../golf-review/reference/compare.md).
+
+## Mirror the assembly tree
+
+Give each part or small subassembly a builder file and a named model target. Build in local
+coordinates. Each parent places its children. Keep ordinary helpers in the same module as their
+caller. In a larger project the layout might be:
+
+```text
+src/
+  machine.py
+  frame.py
+  carriage/
+    assembly.py
+    mounting_plate.py
+    roller/
+      assembly.py
+      roller.py
+      axle.py
+  modify/
+    long_axle.py
+  analysis/
+    axle_area.py
+    axle_comparison.py
+    clearance.py
+```
+
+### Four rollers, one shared definition
+
+This example builds just the rollers and axles of the carriage. The roller and axle share a local Z
+axis. The carriage places their module four times. The assembly owns the placements. Keep references
+to the placements returned by `place` so later scripts can reach a component by role. The feature
+records contain handles only.
+
+In a fresh `golf init` project, add these tables to `pyproject.toml`. Keep the generated project
+settings. Each `inputs` key is a function argument. Golf loads the saved value for that target.
+Import the result types from the builder modules and let Golf call the builders.
+
+```toml
+[tool.golf.models.axle]
+entry = "carriage.roller.axle:build"
+
+[tool.golf.models.roller]
+entry = "carriage.roller.roller:build"
+
+[tool.golf.models.roller-module]
+entry = "carriage.roller.assembly:build"
+inputs = { roller = "roller", axle = "axle" }
+
+[tool.golf.models.carriage]
+entry = "carriage.assembly:build"
+inputs = { module = "roller-module" }
+
+[tool.golf.analyses.axle-area]
+entry = "analysis.axle_area:analyse"
+inputs = { carriage = "carriage" }
+```
+
+**`src/carriage/roller/axle.py`**
+
+```python
+from dataclasses import dataclass
+
+import golf_py as g
+
+
+@dataclass
+class AxleFeatures:
+    end: g.Face
+
+
+@dataclass
+class Axle:
+    part: g.Part
+    features: AxleFeatures
+
+
+def build() -> Axle:
+    part = g.Part.empty()
+    part.set_name("axle")
+    (shaft,) = g.Sketch.circle(part, 4).extrude(part, 16)
+    (end,) = shaft.end_faces()
+    return Axle(part, AxleFeatures(end))
+```
+
+**`src/carriage/roller/roller.py`**
+
+```python
+from dataclasses import dataclass
+
+import golf_py as g
+
+
+@dataclass
+class RollerFeatures:
+    rim: g.Face
+
+
+@dataclass
+class Roller:
+    part: g.Part
+    features: RollerFeatures
+
+
+def build() -> Roller:
+    part = g.Part.empty()
+    part.set_name("roller")
+    ring = g.Sketch.circle(part, 12).cut(part, g.Sketch.circle(part, 4.2))
+    (wheel,) = ring.extrude(part, 12)
+    (rim,) = wheel.end_faces()
+    return Roller(part, RollerFeatures(rim))
+```
+
+**`src/carriage/roller/assembly.py`**
+
+```python
+from dataclasses import dataclass
+
+import golf_py as g
+from carriage.roller.axle import Axle, AxleFeatures
+from carriage.roller.roller import Roller, RollerFeatures
+
+
+@dataclass
+class ModuleFeatures:
+    roller: RollerFeatures
+    axle: AxleFeatures
+
+
+@dataclass
+class RollerModule:
+    assembly: g.Assembly
+    features: ModuleFeatures
+    roller: g.Placement
+    axle: g.Placement
+
+
+def build(roller: Roller, axle: Axle) -> RollerModule:
+    assembly = g.Assembly("roller module")
+    wheel = assembly.place(roller.part, "roller", g.Location.translation(0, 0, 2))
+    shaft = assembly.place(axle.part, "axle")
+    features = ModuleFeatures(roller.features, axle.features)
+    return RollerModule(assembly, features, wheel, shaft)
+```
+
+**`src/carriage/assembly.py`**
+
+```python
+from dataclasses import dataclass
+
+import golf_py as g
+from carriage.roller.assembly import ModuleFeatures, RollerModule
+
+
+@dataclass
+class CarriageFeatures:
+    module: ModuleFeatures
+
+
+@dataclass
+class Carriage:
+    assembly: g.Assembly
+    features: CarriageFeatures
+    modules: list[g.Placement]
+    roller: g.Placement
+    axle: g.Placement
+
+
+def build(module: RollerModule) -> Carriage:
+    assembly = g.Assembly("carriage")
+    modules = [
+        assembly.place(module.assembly, f"module_{i}", g.Location.translation(x, y, 0))
+        for i, (x, y) in enumerate([(-30, -20), (30, -20), (-30, 20), (30, 20)])
+    ]
+    return Carriage(assembly, CarriageFeatures(module.features), modules, module.roller, module.axle)
+```
+
+**`src/analysis/axle_area.py`**
+
+```python
+from carriage.assembly import Carriage
+
+
+def analyse(carriage: Carriage):
+    end = carriage.features.module.axle.end
+    return {"axle_end_mm2": end.area(carriage.axle.target)}
+```
+
+Run `golf build carriage` and `golf analyse axle-area`. The report measures one axle end (about
+50.27 mm²). Use `carriage.assembly.iter_unique_parts()` to check the two definitions. Use
+`iter_placed_parts()` and each occurrence's location to check all eight parts in position.
+
+Both `carriage.roller.location` and `carriage.axle.location` are local to the shared module. Use the
+feature record and placement from the same input. Direct use of an axle handle on a separately
+loaded copy raises `WrongPartError`. To use a related handle on that part, call
+`handle.resolve(part)` and check how many matches remain. Changes to `axle.py` rebuild the axle and
+its consumers on demand. The roller can stay cached.
+
+### Try a longer axle
+
+For an assembly built in Golf, feed the modifier into another target for the same module builder.
+The original module stays available. Place the alternative by binding a carriage target to
+`long-module`. Imported assemblies use placement replacement instead.
+
+**`src/modify/long_axle.py`**
+
+```python
+import golf_py as g
+from carriage.roller.axle import Axle
+
+
+def build(axle: Axle) -> Axle:
+    part = axle.part
+    (body,) = part.bodies()
+    plane = axle.features.end.plane(part)
+    profile = g.Sketch.circle(part, 4).place_on(part, plane)
+    (extension,) = profile.extrude_add(part, body, 4)
+    (axle.features.end,) = extension.end_faces()
+    return axle
+```
+
+```toml
+[tool.golf.models.long-axle]
+entry = "modify.long_axle:build"
+inputs = { axle = "axle" }
+
+[tool.golf.models.long-module]
+entry = "carriage.roller.assembly:build"
+inputs = { roller = "roller", axle = "long-axle" }
+
+[tool.golf.models.long-carriage]
+entry = "carriage.assembly:build"
+inputs = { module = "long-module" }
+
+[tool.golf.analyses.axle-change]
+entry = "golf_live_worker.revisions:compare"
+inputs = { before = "axle", after = "long-axle" }
+params = { order = ["before", "after"], part = "part" }
+```
+
+Run `golf build long-carriage` to place the longer axle in all four modules. For a dataclass that
+wraps an assembly, compare the component targets directly. Here `golf analyse axle-change` compares
+the two local axles once.
 
 ## Run the machine example
 
@@ -117,19 +362,28 @@ entry = "machine:build"
 inputs = { frame = "frame", bracket = "bracket" }
 
 [tool.golf.models.original]
-entry = "modify:original"
+entry = "original:build"
 files = ["assets/original.step"]
 
-[tool.golf.models.edited-local]
-entry = "modify:edit_local"
+[tool.golf.models.local-bracket]
+entry = "extract.bracket:build"
 inputs = { original = "original" }
 
+[tool.golf.models.edited-local]
+entry = "modify.bracket:build"
+inputs = { bracket = "local-bracket" }
+
+[tool.golf.analyses.local-change]
+entry = "golf_live_worker.revisions:compare"
+inputs = { before = "local-bracket", after = "edited-local" }
+params = { order = ["before", "after"] }
+
 [tool.golf.models.modified-all]
-entry = "modify:replace_all"
+entry = "reassemble:replace_all"
 inputs = { original = "original", edited = "edited-local" }
 
 [tool.golf.models.modified-one]
-entry = "modify:replace_one"
+entry = "reassemble:replace_one"
 inputs = { original = "original", edited = "edited-local" }
 
 [tool.golf.models.supplied-before]
@@ -242,28 +496,48 @@ def build(frame, bracket):
 
 ### Amend an imported assembly
 
-Check placement paths against the original STEP file before selecting a part. Here two root
-placements share one carrier definition. Return the edited local Part from the modifier. Do not
-apply either carrier's location to the Part. For an edit to a whole module, return an edited local
-subassembly instead.
+Start with the intact import. Extract each part or small subassembly as work reaches it. Give each
+extraction a file and a cached target. If work spreads across the machine, expand those files to
+mirror the assembly tree. Share one extraction across uses of the same definition.
 
-```python src/modify.py
-from golf_py import Part
+```text
+original → local-bracket → edited-local
+local-bracket + edited-local → local-change
+original + edited-local → modified-all or modified-one → fit checks
+```
 
+Check the path and sharing in the import first. Here both carriers share one bracket. Keep the
+bracket in local coordinates so either carrier can place it. This example needs only geometry. When
+tracking features, return the component and its feature dataclass together, then update the matching
+feature records and named placements during reassembly. Take the replacement features from the
+edited result. After forking an assembly, read the new placements from the fork.
+
+```python src/original.py
 from frame import read_frame
 
 
-def original():
+def build():
     return read_frame("assets/original.step")
+```
+
+```python src/extract/bracket.py
+def build(original):
+    return original.placements[0].target.placements[0].target
+```
+
+Each modifier receives its own load of the saved bracket. Edit it in place. A change to the modifier
+leaves the cached extraction available for comparisons and other alternatives.
+
+```python src/modify/bracket.py
+from golf_py import Part
 
 
-def edit_local(original):
-    bracket = original.placements[0].target.placements[0].target
-    edited = bracket.fork()
-    edited.fuse(Part.cuboid(10, 6, 6))
-    return edited
+def build(bracket):
+    bracket.fuse(Part.cuboid(10, 6, 6))
+    return bracket
+```
 
-
+```python src/reassemble.py
 def replace_all(original, edited):
     # Both original placements refer to this carrier definition.
     carrier = original.placements[0].target
@@ -281,9 +555,17 @@ def replace_one(original, edited):
 ```
 
 Assignment to `target` preserves the placement's name, location and colour. If a path crosses more
-shared subassemblies, fork each shared ancestor that must differ before replacing its child.
+shared subassemblies, fork each shared ancestor that must differ before replacing its child. If a
+placement selects bodies and the replacement is unrelated, clear its `bodies` with `None` before
+retargeting and select the intended bodies on the new part.
+
+SolidWorks, Solid Edge and NX imports can read companion files and rerun with their consumers. For a
+fixed baseline, run `golf build original`, verify the import, then run
+`golf snapshot original --as base`. Set the `original` input to `"snapshot:base"` for both
+extraction and reassembly.
 
 ```sh
+golf analyse local-change
 golf build modified-all
 golf build modified-one
 golf context
@@ -349,12 +631,14 @@ golf analyse bracket-change
 golf analyse bracket-revisions
 ```
 
-The slider compares adjacent inputs in the order listed, not a whole assembly automatically. For an
-assembly, select one uniquely named placed part with `part` in `params`; establish its common frame
-first. The page resolves each stop from its catalog source, retaining original colours and face
-identity; only if that source is absent does it use a standby report overlay (whose faces cannot be
-shared). Mesh-region volumes are estimates; check `fallback`, `deviation`, and `ignored` before
-treating a small difference as meaningful. No stage JavaScript is needed.
+The slider compares adjacent inputs in the order listed. A bare Part needs no selector. For a
+dataclass like `Plate`, set `part = "part"` in `params` to select its field, even if the part is
+named `plate`. For an assembly, select one uniquely named placed part with `part` in `params`;
+establish its common frame first. The page resolves each stop from its catalog source, retaining
+original colours and face identity; only if that source is absent does it use a standby report
+overlay (whose faces cannot be shared). Mesh-region volumes are estimates; check `fallback`,
+`deviation`, and `ignored` before treating a small difference as meaningful. No stage JavaScript is
+needed.
 
 Change `Part.cuboid(10, 6, thickness)` to `Part.cuboid(8, 6, thickness)` in `src/bracket.py`. Change
 the `bracket` target's thickness from 4 to 6. Run `golf analyse bracket-change` again. The unrounded
@@ -428,7 +712,8 @@ result. Geometry queries read native geometry. Python analyses load the complete
 loading an assembly preserves shared references within that value. Separate consumers get
 independent mutable copies.
 
-Use `pickle.load` only with a trusted model. Make the matching Golf runtime and the model's Python
+Plain Python pickle restores detached handles. Call `handle.resolve(part)` before using them. Use
+`pickle.load` only with a trusted model. Make the matching Golf runtime and the model's Python
 modules importable. If the runtime loaded classes from a file under a private module name, use
 `golf analyse` or the pytest `model` fixture.
 

@@ -1,17 +1,17 @@
 {
-  "version": "0.3.4",
+  "version": "0.3.5",
   "build_id": {
-    "linux": "96315f119d6ca503179dba19ad970270",
-    "windows": "8abc4eb3f96a2fb3005137e59680a098"
+    "linux": "f95be246be58123a81d5c4cbed34ce7a",
+    "windows": "71219ce7550baabf27a2d7c20c3e5de5"
   },
   "channel": "full",
   "protocol": "6",
-  "install": "uv tool install --force 'design-once==0.3.4'",
-  "commit": "db5cd2eeac761f47daf610282a9689cef6a3ba8f",
+  "install": "uv tool install --force 'design-once==0.3.5'",
+  "commit": "9ce2675320124dddca203d791b96b66d45a1799d",
   "source_repository": "designonce/DesignOnce",
   "npm": {
-    "version": "0.3.4",
-    "cinema": "@design-once/cinema-js@0.3.4",
-    "kernel": "@design-once/golf-js@0.3.4"
+    "version": "0.3.5",
+    "cinema": "@design-once/cinema-js@0.3.5",
+    "kernel": "@design-once/golf-js@0.3.5"
   }
 }
