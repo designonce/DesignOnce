@@ -419,7 +419,7 @@ test('a wireframe row of an arc is bounded by its drawn line, with no kernel mes
   const only = new golf.VertexList();
   only.push(corner);
   // A vertex turned about an axis 3 mm from it sweeps a quarter circle.
-  const axis = new golf.Axis([cx - 3, cy, cz], [0, 0, 1]);
+  const axis = new golf.Axis(Float64Array.of(cx - 3, cy, cz), Float64Array.of(0, 0, 1));
   const part = box
     .revolve_entities(new golf.FaceList(), new golf.EdgeList(), only, axis, 90)
     .part();
@@ -456,7 +456,7 @@ test('a product of a cube, a wire and a point meshes the cube alone', async () =
   const part = wireAndPoint(0, [1, 0, 0]);
   const [shown, calls] = await meshCalls(() => shownChanges(part));
   assert.deepEqual(calls, ['Body']);
-  const drawn = shown.changes.map((c) => [c.faces.length, c.edges.length, c.points.length]);
+  const drawn = shown.changes.map((c) => [c.faces.length, c.edges.length, c.points?.length]);
   assert.deepEqual(drawn, [
     [6, 12, 0],
     [0, 0, 1],
@@ -465,7 +465,10 @@ test('a product of a cube, a wire and a point meshes the cube alone', async () =
   for (const change of shown.changes.slice(1)) {
     assert.deepEqual(
       change.bounds,
-      boundsOf([...change.edges.map((e) => e.points), ...change.points.map((p) => p.position)]),
+      boundsOf([
+        ...change.edges.map((e) => e.points),
+        ...(change.points ?? []).map((p) => p.position),
+      ]),
     );
   }
   shown.host.close();
