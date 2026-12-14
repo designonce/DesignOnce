@@ -126,9 +126,14 @@ Rules:
 
 ## Versioning
 
-`golf` and the crates it depends on share one version number. While it is 0.x, a new minor version
-(0.2 to 0.3) can break the API; a new patch version (0.2.0 to 0.2.1) does not. The `design-once`
-package and `golf_simulation` have their own version numbers.
+`golf` and the crates it depends on share one version number, `[workspace.package]`'s in
+`Cargo.toml`. The `golf_simulation` crates share one of their own, and the `design-once` package has
+its own. While a version is 0.x, a new minor version (0.2 to 0.3) can break the API; a new patch
+version (0.2.0 to 0.2.1) does not. A version never goes down.
+
+To release crates, raise the family's version in a pull request. CI checks the new version against
+crates.io with `cargo semver-checks`, and publishes the crates after the pull request is merged. A
+change without a new version is allowed; it is published with the next version.
 
 ## Working with an AI agent
 

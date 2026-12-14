@@ -26,15 +26,16 @@ class WorkspaceVersions(unittest.TestCase):
             return problems(workspace(Path(directory), deps, crates))
 
     def test_published_crates_have_the_workspace_version(self):
-        crates = {"a": "version.workspace = true"}
-        self.assertEqual(self.check('a = { path = "a", version = "0.2.0" }', crates), [])
-        self.assertEqual(len(self.check('a = { path = "a", version = "0.1.0" }', crates)), 1)
-        self.assertEqual(len(self.check('a = { path = "a" }', crates)), 1)
+        crates = {"golf": "version.workspace = true"}
+        self.assertEqual(self.check('golf = { path = "golf", version = "0.2.0" }', crates), [])
+        self.assertEqual(len(self.check('golf = { path = "golf", version = "0.1.0" }', crates)), 1)
+        self.assertEqual(len(self.check('golf = { path = "golf" }', crates)), 1)
 
     def test_a_crate_with_its_own_version_has_that_version(self):
-        crates = {"sim": 'version = "0.1.0"'}
-        self.assertEqual(self.check('sim = { path = "sim", version = "0.1.0" }', crates), [])
-        self.assertEqual(len(self.check('sim = { path = "sim", version = "0.2.0" }', crates)), 1)
+        crates = {"golf_simulation": 'version = "0.1.0"'}
+        entry = 'golf_simulation = {{ path = "golf_simulation", version = "{}" }}'
+        self.assertEqual(self.check(entry.format("0.1.0"), crates), [])
+        self.assertEqual(len(self.check(entry.format("0.2.0"), crates)), 1)
 
     def test_unpublished_crates_have_no_version(self):
         crates = {"t": "version.workspace = true\npublish = false"}
@@ -47,6 +48,57 @@ class WorkspaceVersions(unittest.TestCase):
             (root / "v").mkdir()
             (root / "v" / "Cargo.toml").write_text('[package]\nname = "v"\nversion = "1.0.0"\n')
             self.assertEqual(problems(root), [])
+
+    def families(self, crates: dict[str, str]) -> list[str]:
+        """The problems of a workspace whose crates' entries have the versions their crates have."""
+        versions = {
+            name: "0.2.0" if "version.workspace" in package else package.split('"')[1]
+            for name, package in crates.items()
+        }
+        deps = "\n".join(f'{name} = {{ path = "{name}", version = "{version}" }}' for name, version in versions.items())
+        return self.check(deps, crates)
+
+    def test_golf_and_the_crates_it_uses_have_the_workspace_version(self):
+        uses = "[dependencies]\ngolf_core = { workspace = true }\nserde = { workspace = true }"
+        crates = {"golf": f"version.workspace = true\n{uses}", "golf_core": "version.workspace = true"}
+        self.assertEqual(self.families(crates), [])
+        crates["golf_core"] = 'version = "0.1.0"'
+        self.assertEqual(
+            self.families(crates),
+            ["golf_core is in golf's family, so it needs [workspace.package]'s version 0.2.0, not 0.1.0"],
+        )
+
+    def test_the_simulation_crates_share_their_own_version(self):
+        uses = (
+            'version = "0.1.0"\n[dependencies]\n'
+            "golf = { workspace = true }\ngolf_simulation_physics = { workspace = true }"
+        )
+        crates = {
+            "golf": "version.workspace = true",
+            "golf_simulation": uses,
+            "golf_simulation_physics": 'version = "0.1.0"',
+        }
+        self.assertEqual(self.families(crates), [])
+        crates["golf_simulation_physics"] = 'version = "0.1.1"'
+        self.assertEqual(
+            self.families(crates),
+            [
+                "golf_simulation_physics is in golf_simulation's family, so it needs golf_simulation's "
+                "version 0.1.0, not 0.1.1"
+            ],
+        )
+
+    def test_a_published_crate_is_in_a_family(self):
+        # A dev-dependency does not put a crate in a family.
+        crates = {
+            "golf": 'version.workspace = true\n[dev-dependencies]\nextra = { path = "../extra" }',
+            "extra": "version.workspace = true",
+        }
+        self.assertEqual(len(self.families(crates)), 1)
+        self.assertIn("extra is published but is in no family", self.families(crates)[0])
+        crates["extra"] += "\npublish = false"
+        deps = 'golf = { path = "golf", version = "0.2.0" }\nextra = { path = "extra" }'
+        self.assertEqual(self.check(deps, crates), [])
 
 
 if __name__ == "__main__":

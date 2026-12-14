@@ -137,6 +137,8 @@
 
       # licences and security advisories of third-party crates (deny.toml)
       pkgs.cargo-deny
+      # a published crate's API changes against crates.io (CONTRIBUTING.md, "Versioning")
+      pkgs.cargo-semver-checks
 
       # runs golf_js's tests (oss/bindings/wasm/golf_js)
       pkgs.nodejs
