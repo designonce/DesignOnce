@@ -27,8 +27,9 @@ For two **STEP assembly files**, first establish identity and placement with
 `golf compare-assemblies OLD NEW` using project-local copies of the originals; report movement
 separately. For saved golf versions, establish identity and shared coordinates from their saved
 scripts/parts instead; `compare-assemblies` does not accept version numbers. Only after a shared
-frame is established, show a diff and order changed regions by size. Read import warnings and report
-incomplete evidence. Then scale to the request:
+frame is established, publish a revision report using the built-in entry
+`golf_live_worker.revisions:compare` and show the diff on the renderer stage's slider. Order changed
+regions by size. Read import warnings and report incomplete evidence. Then scale to the request:
 
 | Request                                     | Next checks                                                                                                                                               |
 | ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |

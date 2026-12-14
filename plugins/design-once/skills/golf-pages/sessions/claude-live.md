@@ -4,7 +4,8 @@ The renderer-only stage is at `http://127.0.0.1:PORT/`; the full page is at
 `http://127.0.0.1:PORT/live.html`. Neither URL contains a token. Local page assets reload
 automatically when HTML, JS or CSS changes; temporary viewer state resets, while the server and
 model worker continue. For reachability, the background server and Stop hook, follow
-[golf-cad's Claude Code live instructions](../../golf-cad/sessions/claude-live.md).
+[golf-cad's Claude Code live instructions](../../golf-cad/sessions/claude-live.md). If the stage
+fails, run `golf live status`, repair or restart the stage, and follow the failure output.
 
 For a composed page, build an entry around golf's live feed using
 [feed and components](../reference/feed-and-components.md), rather than preparing an offline
@@ -20,7 +21,7 @@ if requested, not a purported live link.
 Ask and answer in chat by default. Only use the local page's question/wake route after
 `golf live status` confirms `agent.confirmed == true`; if it cannot wake this session, ask in chat.
 A local page is not a hosted artifact: do not assume a message in a custom page starts a turn. For
-geometry selections, the page posts format 2 records. The installed `UserPromptSubmit` hook adds
+geometry selections, the page posts format 4 records. The installed `UserPromptSubmit` hook adds
 each changed record to the next Claude Code prompt. If the hook is unavailable, run
 `golf live selection` when the user refers to the page or its geometry. Check the current version
 and IDs before editing. For optional static review/spin pages, see

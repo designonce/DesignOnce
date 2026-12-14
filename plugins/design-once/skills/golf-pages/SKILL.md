@@ -14,17 +14,19 @@ model. With no host session id, use a new page unless the user supplies a URL. A
 requested team page before sharing. The full UI is available with `golf live open --full` or
 `golf page prepare --full-ui`.
 
-Build the named model and run the named analysis before updating a page. Select the model and report
-in the project catalog. Publish only the selected geometry and public report data. Keep private
-model pickles and cached prerequisites out of page assets.
+Build the named model and run the named analysis before updating a page. To show a diff, publish a
+revision report with `golf_live_worker.revisions:compare`; the renderer stage shows its slider. See
+[feed and components](reference/feed-and-components.md). Select the model and report in the project
+catalog. Publish only the selected geometry and public report data. Keep private model pickles and
+cached prerequisites out of page assets.
 
 ## Add what the task needs
 
 1. Use the existing session feed for models, versions and posts. When the user needs more than the
-   stage (findings, a diff, revision navigation or playback), compose an entry for **this task** on
-   that feed rather than filling in a review template. See
-   [feed and components](reference/feed-and-components.md) for `openFeed`, the viewer, diff, version
-   list, file posts, selection and cleanup.
+   stage (findings or custom playback), compose an entry for **this task** on that feed rather than
+   filling in a review template. A named revision analysis needs no custom page: the existing stage
+   shows the slider. See [feed and components](reference/feed-and-components.md) for `openFeed`, the
+   viewer, revision slider, version list, file posts, selection and cleanup.
 
 2. After checking the saved model, post findings as JSON data, for example:
 
@@ -42,10 +44,11 @@ model pickles and cached prerequisites out of page assets.
    requires a requested republish. Do not put secrets in posts: everyone with page access can read
    them. Handle artifact sends as directed by its session file.
 
-3. Check the page in its actual host before giving the link: model, evidence, diff modes, posted
-   content, empty/error states and selection if present. If the browser is unavailable, say the
-   rendered page was not checked; do not offer images in its place. A static HTTP server alone does
-   not supply a live feed.
+3. Check the page in its actual host before giving the link: model, evidence, slider stops and
+   segments, posted content, empty/error states and selection if present. If the stage fails, run
+   `golf live status`, repair or restart the stage, and follow the failure output. If the browser is
+   unavailable, say the rendered page was not checked; do not offer images in its place. A static
+   HTTP server alone does not supply a live feed.
 
 Keep the homepage in `pages/index.html`. Put additional pages in `pages/<name>/index.html`. Run
 `golf page prepare` after an edit. Publish exactly the files it returns; do not add runtime files by

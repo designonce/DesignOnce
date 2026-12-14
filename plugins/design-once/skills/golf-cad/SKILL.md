@@ -23,14 +23,17 @@ assembly, read [project targets and saved models](reference/saved-models.md).
    ```
 
 2. Run `golf build` for the default model or `golf build <name>` for a named model. To keep a
-   one-off variant, add `--param thickness=8 --out build/thick`. Keep source history in Git.
+   one-off variant, add `--param thickness=8 --out build/thick`. Keep source history in Git. Before
+   changing a published model the user may want to compare, run
+   `golf snapshot NAME --as <baseline>`. After editing, bind `snapshot:<baseline>` and the working
+   model to a named `golf_live_worker.revisions:compare` analysis, run `golf analyse NAME`, and show
+   its slider on the renderer stage.
 
 3. Use `golf inspect plate --summary`, `golf features plate`, or `golf validate plate`. For a
    variant, add `--model build/thick`. Inspect IDs again after a rebuild. Show a face to the user in
    the viewer, with a `presentation` or geometry link (see
-   [live commands](reference/live-commands.md)); `golf render --part plate --highlight '<face ID>'`
-   draws it only for your own check or a static file the user asked for. For assemblies, use
-   `golf contacts --within 0.5`. See [the modelling API](reference/api.md).
+   [live commands](reference/live-commands.md)). For assemblies, use `golf contacts --within 0.5`.
+   See [the modelling API](reference/api.md).
 
 4. Export STEP only when the user requests it. Use `golf export step` for the entire assembly. Add
    `--part plate` for a single part or `--model build/thick` for a variant.
@@ -50,6 +53,7 @@ def analyse(model):
 - For two inputs, use named arguments such as `--model before=build/base --model after=build/thick`.
 - To illustrate a change, write a separate modifier function that returns the edited model. Run
   `golf build modify.py:build --model build/base --out build/example`.
+- For “make the hole N mm bigger,” confirm whether N changes the diameter or radius if unclear.
 - Use the `model` pytest fixture for assertions. Each test gets an independent value from the saved
   build. Run pytest with the project interpreter.
 - For STEP inputs, use `golf init model.step`. The builder returns a `golf_py.Assembly` with the

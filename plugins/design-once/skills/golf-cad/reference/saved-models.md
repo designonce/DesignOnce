@@ -53,6 +53,10 @@ read live environment or network values, use `cache = "volatile"`. Use `golf cac
 disk use and retention. Use `golf cache prune` to remove rebuildable intermediate payloads. Pruning
 protects snapshots, explicitly requested results and reports.
 
+A reused result keeps its saved bytes and fingerprint. Each run of a builder gives its parts new
+part keys, so a model built again has a new fingerprint even where its shapes are the same, and its
+consumers run again.
+
 ## Keep alternatives and accepted designs
 
 Use different source files and entries for supplied revisions. Check the identity and common
@@ -143,6 +147,12 @@ inputs = { before = "supplied-before", after = "supplied-after" }
 [tool.golf.analyses.bracket-change]
 entry = "checks:analyse"
 inputs = { before = "snapshot:accepted-bracket", after = "bracket", context = "machine" }
+
+# The built-in comparison publishes a revision slider without page JavaScript.
+[tool.golf.analyses.bracket-revisions]
+entry = "golf_live_worker.revisions:compare"
+inputs = { accepted = "snapshot:accepted-bracket", working = "bracket", thick = "bracket-thick" }
+params = { order = ["accepted", "working", "thick"], labels = ["Accepted", "Working", "Thick"] }
 ```
 
 ### Source assets and machine
@@ -336,7 +346,15 @@ golf build machine
 golf build bracket
 golf snapshot bracket --as accepted-bracket
 golf analyse bracket-change
+golf analyse bracket-revisions
 ```
+
+The slider compares adjacent inputs in the order listed, not a whole assembly automatically. For an
+assembly, select one uniquely named placed part with `part` in `params`; establish its common frame
+first. The page resolves each stop from its catalog source, retaining original colours and face
+identity; only if that source is absent does it use a standby report overlay (whose faces cannot be
+shared). Mesh-region volumes are estimates; check `fallback`, `deviation`, and `ignored` before
+treating a small difference as meaningful. No stage JavaScript is needed.
 
 Change `Part.cuboid(10, 6, thickness)` to `Part.cuboid(8, 6, thickness)` in `src/bracket.py`. Change
 the `bracket` target's thickness from 4 to 6. Run `golf analyse bracket-change` again. The unrounded

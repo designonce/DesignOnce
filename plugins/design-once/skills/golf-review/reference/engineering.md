@@ -8,7 +8,8 @@ Use [golf-cad](../../golf-cad/SKILL.md) for commands and measurements, and
 
 - After the first frame, run the summary pass in [golf-review](../SKILL.md). Start further checks at
   the requested interface and affected parts. Do not turn a narrow question into an exhaustive
-  review. Show a checked diff early if two revisions are involved; do not wait for all findings.
+  review. Publish a checked revision report early if two revisions are involved; the stage adds its
+  slider without page JavaScript. Do not wait for all findings.
 - Read STEP import warnings. Check the identity of parts in both revisions rather than inferring it
   from names or boxes. Account for parts missing from a later partial export: carry their last known
   geometry into relevant fit checks, mark their status uncertain, and ask whether they are still
@@ -38,8 +39,9 @@ Use [golf-cad](../../golf-cad/SKILL.md) for commands and measurements, and
   limit can determine pass/fail; guessed limits support comparisons, not verdicts.
 - Check each finding against measurements, assumptions and relevant interfaces before posting. Do
   not call an unverified finding confirmed.
-- For a requested page, show the checked diff early and post verified findings to the existing
-  session page. Rerun geometry only if the model or measurement changes. See
+- For a requested page, publish the checked revision report early and post verified findings to the
+  existing session page. Label mesh-region estimates, ignored regions and missing catalog sources.
+  Rerun geometry only if the model or measurement changes. See
   [golf-pages](../../golf-pages/SKILL.md) for publishing and selection handling.
 
 ## Fixes and coverage

@@ -56,7 +56,12 @@ sending images. Send images only if the user asks for them.
    use the configured entry instead of a name. Keep the imported placements. For other CAD formats,
    return geometry from a Python builder, for example
    `golf_py.import_cad_file("assets/model.x_t").assembly`. Check the build result before showing
-   geometry. `golf context` lists existing models and reports; for STEP revisions see
+   geometry. To add a STEP file to an initialized project, copy it into `assets/`, add a
+   `[tool.golf.models."NAME"]` entry with `entry = "PACKAGE.NAME:build"` in `pyproject.toml`, and
+   write `src/PACKAGE/NAME.py` like the builders `golf init` writes: read the asset with
+   `read_step_asset` and return its `.assembly`. Run `golf build NAME` and show it. There is no
+   separate add command; `golf init` accepts at most two STEP files. `golf context` lists existing
+   models and reports; for STEP revisions see
    [comparison guidance](../golf-review/reference/compare.md).
 
 4. Show the model through this session's host. Read only the session file for this host:
@@ -70,8 +75,15 @@ sending images. Send images only if the user asks for them.
 
    If golf cannot download the viewer files, tell the user the URL and folder it names; do not look
    for the files elsewhere. If display cannot be confirmed, say so and offer `golf setup diagnose`
-   or another working page route; do not send images in place of the viewer. For a new model, return
+   or another working page route; do not send images in place of the viewer. If the stage fails, run
+   `golf live status`, repair or restart it, and follow the failure output. For a new model, return
    geometry from the configured build function, build it and show it through the same route.
+
+   Show every visual result on the renderer stage. Never show screenshots or images. If the user
+   explicitly asks for an image file, `golf render --out DIR` can make one. To show any difference
+   between models or revisions, publish a revision report with the built-in entry
+   `golf_live_worker.revisions:compare` and show its slider on the stage; see
+   [comparison guidance](../golf-review/reference/compare.md).
 
 5. Continue with only the skill needed for the task:
 
