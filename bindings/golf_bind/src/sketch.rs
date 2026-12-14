@@ -98,7 +98,7 @@ fn tool_geometry(part: &api::Part, tools: &[api::Sketch]) -> api::Result<Vec<api
 /// that names the sketch in its part. Its edits change it in place and keep its id, so every handle
 /// to it sees them; `copy` makes another with an id of its own. Two sketches are equal when they
 /// are the same entity of the same part.
-#[class(wraps = api::Sketch, eq, hash, list, owned)]
+#[class(wraps = api::Sketch, identity_copy, eq, hash, list)]
 impl Sketch {
     /// The regions the curves bound, added to `part`.
     fn from_curves(
@@ -530,7 +530,7 @@ impl Sketch {
 }
 
 /// One body an extrusion made or changed, with its faces the extrusion made.
-#[class(wraps = api::Extruded, list, owned)]
+#[class(wraps = api::Extruded, identity_copy, list)]
 impl Extruded {
     fn body(&self) -> api::Body {
         self.body
@@ -566,7 +566,7 @@ impl Extruded {
 /// Curves in a plane joined end to end into one open chain, which bounds no area, kept by a part
 /// as construction geometry: a handle that names the chain in its part, edited and copied as a
 /// `Sketch` is. The open builders sweep it into sheets.
-#[class(wraps = api::Chain, eq, hash, list, owned)]
+#[class(wraps = api::Chain, identity_copy, eq, hash, list)]
 impl Chain {
     /// The chain the curves make, joined end to end, added to `part`. Curves that close a loop or
     /// make more than one chain are refused.
@@ -716,7 +716,7 @@ impl Chain {
 
 /// What a chain's offset added to its part: the parts that join into open chains, and those that
 /// join into loops.
-#[class(wraps = api::ChainOffset, owned)]
+#[class(wraps = api::ChainOffset, identity_copy)]
 impl ChainOffset {
     /// The open chains, each running the way the chain offset does.
     fn chains(&self) -> Vec<api::Chain> {

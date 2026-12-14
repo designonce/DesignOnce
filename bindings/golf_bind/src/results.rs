@@ -458,7 +458,7 @@ impl Pieces {
 }
 
 /// What `imprint` made, as entities of the imprinted part.
-#[class(wraps = api::Imprinted, owned)]
+#[class(wraps = api::Imprinted, identity_copy)]
 impl Imprinted {
     /// The edges along the other part's faces and edges.
     fn edges(&self) -> ShapeList<api::Edge> {

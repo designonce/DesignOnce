@@ -157,6 +157,11 @@ where
         crate::topology::home(self.read_at, self.loaded)
     }
 
+    pub(crate) fn saved_history(&self) -> golf_core::part::PartStreamKey {
+        self.loaded
+            .map_or(self.read_at.stream(), |loaded| loaded.stream)
+    }
+
     pub(crate) fn stable_entity_id(&self) -> crate::StableEntityId {
         crate::StableEntityId {
             history: self.read_at.stream(),
@@ -179,12 +184,13 @@ where
             key,
             tracked,
             origin,
+            binding,
         } = crate::topology::read_handle(bytes)?;
         Ok(Self {
             read_at,
             key: K::from_record_key(key),
             tracked,
-            loaded: crate::topology::unbound(origin),
+            loaded: crate::topology::unbound(origin, binding),
         })
     }
 

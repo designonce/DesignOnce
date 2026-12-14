@@ -35,6 +35,8 @@ pub struct ClassArgs {
     pub eq: bool,
     /// Python `hash`, by the API type's `Hash`.
     pub hash: bool,
+    /// Python copies can share this immutable handle or group of handles.
+    pub identity_copy: bool,
     /// The items, for a selection class: Python `len` and `[]`, and in JavaScript a constructor,
     /// `push`, `length`, `get` and `to_array`.
     pub sequence: Option<Sequence>,
@@ -49,9 +51,6 @@ pub struct ClassArgs {
     pub snapshot: bool,
     /// Whether only Python has the class. Its methods are all Python-only.
     pub python_only: bool,
-    /// Whether the Python class holds the Python parts its value came from, found by
-    /// `crate::__py::Owned`, and keeps them alive: what its handles pickle with.
-    pub owned: bool,
 }
 
 pub struct Sequence {
@@ -71,6 +70,8 @@ impl ClassArgs {
                 out.eq = true;
             } else if meta.path.is_ident("hash") {
                 out.hash = true;
+            } else if meta.path.is_ident("identity_copy") {
+                out.identity_copy = true;
             } else if meta.path.is_ident("list") {
                 out.list = true;
             } else if meta.path.is_ident("snapshot") {
@@ -79,8 +80,6 @@ impl ClassArgs {
                 out.mutable = true;
             } else if meta.path.is_ident("python_only") {
                 out.python_only = true;
-            } else if meta.path.is_ident("owned") {
-                out.owned = true;
             } else if meta.path.is_ident("selection") {
                 out.selection = Some(meta.value()?.parse()?);
             } else if meta.path.is_ident("sequence") {
@@ -557,18 +556,16 @@ fn conversions(m: &Method, lang: &Language, edit_receiver: bool) -> Vec<TokenStr
                     let #n = #n.part();
                 };
             }
-            if lang.records && noted_argument(&a.ty) {
+            if lang.records && part_argument(&a.ty) {
                 let held = format_ident!("__{}_held", n);
                 return match a.ty {
                     Ty::ClassMut(_) => quote! {
-                        crate::__py::note_owner(#n);
                         let mut #held = #n
                             .try_borrow_mut()
                             .map_err(|_| crate::__py::part_in_use(#operation))?;
                         let #n: #desc = &mut #held.0;
                     },
                     _ => quote! {
-                        crate::__py::note_owner(#n);
                         let #held = #n
                             .try_borrow()
                             .map_err(|_| crate::__py::part_in_use(#operation))?;
@@ -663,8 +660,8 @@ fn wrapper(m: &Method, bodies: &Ident, lang: &Language, snapshot: bool) -> syn::
                 ty if edit_receiver && ty.is_part_ref() => {
                     quote!(::pyo3::Bound<'_, crate::py::Part>)
                 }
-                // A part given to a method notes itself as its history's part.
-                ty if lang.records && noted_argument(ty) => {
+                // Borrow in the wrapper so aliasing produces a modelling error.
+                ty if lang.records && part_argument(ty) => {
                     quote!(&::pyo3::Bound<'_, crate::py::Part>)
                 }
                 _ => (lang.arg)(&a.ty).map_err(|e| syn::Error::new(a.desc.span(), e))?,
@@ -695,11 +692,10 @@ fn wrapper(m: &Method, bodies: &Ident, lang: &Language, snapshot: bool) -> syn::
     let convs = conversions(m, lang, edit_receiver);
     let names = m.args.iter().map(|a| &a.name);
     let name = m.body_name();
-    // A Python part notes itself as its history's part, for the handles of it pickled later.
-    let noted = lang.records && snapshot && m.receiver != Receiver::None;
+    let part_receiver = lang.records && snapshot && m.receiver != Receiver::None;
     let instance = if edit_receiver {
         quote!(receiver.0)
-    } else if noted {
+    } else if part_receiver {
         quote!(__slf.0)
     } else {
         quote!(self.0)
@@ -717,8 +713,10 @@ fn wrapper(m: &Method, bodies: &Ident, lang: &Language, snapshot: bool) -> syn::
         Receiver::Mut if !lang.records && snapshot => {
             (quote!(self.0.get_mut(),), quote!(&mut self,))
         }
-        Receiver::Ref if noted => (quote!(&__slf.0,), quote!(slf: &::pyo3::Bound<'_, Self>,)),
-        Receiver::Mut if noted => (
+        Receiver::Ref if part_receiver => {
+            (quote!(&__slf.0,), quote!(slf: &::pyo3::Bound<'_, Self>,))
+        }
+        Receiver::Mut if part_receiver => (
             quote!(&mut __slf.0,),
             quote!(slf: &::pyo3::Bound<'_, Self>,),
         ),
@@ -740,7 +738,6 @@ fn wrapper(m: &Method, bodies: &Ident, lang: &Language, snapshot: bool) -> syn::
             args,
             ret_ty: (lang.result)(&ret),
             body: quote! {
-                crate::__py::note_owner(&slf);
                 #(#convs)*
                 let mut receiver = slf.try_borrow_mut().map_err(|_| crate::__py::error(
                     crate::api::ModelError::new(crate::api::ErrorKind::InvalidArgument,
@@ -753,7 +750,7 @@ fn wrapper(m: &Method, bodies: &Ident, lang: &Language, snapshot: bool) -> syn::
     }
     let error = &lang.error;
     // Borrowing a Python part fails where the same part is also borrowed to edit.
-    let borrows = noted || (lang.records && m.args.iter().any(|a| noted_argument(&a.ty)));
+    let borrows = part_receiver || (lang.records && m.args.iter().any(|a| part_argument(&a.ty)));
     let (ret_ty, result) = match (m.fallible || args_fallible(&m.args) || borrows, m.fallible) {
         (true, true) => (
             (lang.result)(&ret),
@@ -766,13 +763,11 @@ fn wrapper(m: &Method, bodies: &Ident, lang: &Language, snapshot: bool) -> syn::
         _ => (ret, quote!(let __out = #call; #into)),
     };
     let operation = m.name.to_string();
-    let note = match m.receiver {
-        Receiver::Ref if noted => quote! {
-            crate::__py::note_owner(slf);
+    let receiver_borrow = match m.receiver {
+        Receiver::Ref if part_receiver => quote! {
             let __slf = slf.try_borrow().map_err(|_| crate::__py::part_in_use(#operation))?;
         },
-        Receiver::Mut if noted => quote! {
-            crate::__py::note_owner(slf);
+        Receiver::Mut if part_receiver => quote! {
             let mut __slf = slf.try_borrow_mut().map_err(|_| crate::__py::part_in_use(#operation))?;
         },
         _ => quote!(),
@@ -781,7 +776,7 @@ fn wrapper(m: &Method, bodies: &Ident, lang: &Language, snapshot: bool) -> syn::
         receiver,
         args,
         ret_ty,
-        body: quote!(#note #(#convs)* #result),
+        body: quote!(#receiver_borrow #(#convs)* #result),
     })
 }
 
@@ -804,8 +799,8 @@ fn holds_part(ty: &Ty) -> bool {
     }
 }
 
-/// Whether an argument is one part, borrowed or edited: a Python part noted as its history's part.
-fn noted_argument(ty: &Ty) -> bool {
+/// Whether PyO3 must borrow a part for this argument.
+fn part_argument(ty: &Ty) -> bool {
     ty.is_part_ref() || matches!(ty, Ty::ClassMut(name) if name == "Part")
 }
 
@@ -1336,8 +1331,19 @@ fn python(
             }
         }
     });
+    // copy.copy and copy.deepcopy otherwise invoke the pickle reducer, which
+    // intentionally detaches handles for use outside the current process.
+    let identity_copy = options.identity_copy.then(|| quote! {
+        fn __copy__(slf: ::pyo3::Py<Self>) -> ::pyo3::Py<Self> {
+            slf
+        }
+
+        fn __deepcopy__(slf: ::pyo3::Py<Self>, _memo: &::pyo3::Bound<'_, ::pyo3::PyAny>) -> ::pyo3::Py<Self> {
+            slf
+        }
+    });
     let (class_attrs, copies) = match options.mutable || options.snapshot {
-        // A part is held weakly by the handles it gives, which pickle it with them.
+        // Unique assembly traversal remembers visited parts without keeping them alive.
         true if options.snapshot => (quote!(weakref,), quote!()),
         true => (quote!(), quote!()),
         false => {
@@ -1388,27 +1394,17 @@ fn python(
         }
     };
     let derive_clone = (!options.mutable && !options.snapshot).then(|| quote!(#[derive(Clone)]));
-    let (owner_field, from_value) = match options.owned {
-        true => (
-            quote!(, pub(crate) crate::__py::Owner),
-            quote! {
-                let owner = crate::__py::Owner::find(crate::__py::Owned::histories(&v));
-                #py_name(v, owner)
-            },
-        ),
-        false => (quote!(), quote!(#py_name(v))),
-    };
     Ok(quote! {
         #(#docs)*
         #[cfg(feature = "python")]
         #[::pyo3::pyclass(#class_attrs #sequence_flag name = #python_name, module = "golf_py")]
         #derive_clone
-        pub struct #py_name(pub(crate) #api #owner_field);
+        pub struct #py_name(pub(crate) #api);
 
         #[cfg(feature = "python")]
         impl ::core::convert::From<#api> for #py_name {
             fn from(v: #api) -> Self {
-                #from_value
+                #py_name(v)
             }
         }
 
@@ -1421,6 +1417,7 @@ fn python(
         #[allow(non_snake_case, clippy::all)]
         impl #py_name {
             #(#py_methods)*
+            #identity_copy
             #eq
             #hash
             #sequence

@@ -136,6 +136,8 @@ pub struct DiffTotals {
 }
 
 /// One solid of a [`Diff`]: a closed mesh in the parts' coordinates, with its measurements.
+/// An exact region owns the generated solid returned through [`Self::part`]. It keeps
+/// neither input part.
 #[derive(Clone, Debug)]
 pub struct DiffRegion {
     /// Anticlockwise about the outside.

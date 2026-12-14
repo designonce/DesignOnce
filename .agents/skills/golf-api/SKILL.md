@@ -1,0 +1,281 @@
+---
+name: golf-api
+description: Guides Golf modelling API design and explicit part ownership. Load before designing builder examples, project scaffolds or changing entity handles, editing or analysis results, bindings, assembly traversal or model serialization.
+---
+
+# Golf API design
+
+## Explicit part ownership
+
+**Never hide a reference to a part.** A caller can tell from the public data model which values
+own geometry. Check Rust, generated bindings, Python wrappers and both pickle paths.
+
+- Handles carry typed tracking identity, including the issuing history and revision needed to
+  resolve it. No part, geometry snapshot, owner registry, weak back-pointer or lookup by address.
+  This applies transitively to lists, selections, marks, sketches, operation results and reports.
+- A handle method that reads or edits geometry takes the part first. Resolve against that argument.
+  Keep split, merge, deletion and unknown provenance distinct. A fork requires explicit resolution.
+- A Python assembly owns placements through `placements`. Each placement publicly owns its
+  `target`. A placed occurrence exposes `part`. Reuse shared definitions. Body selectors carry IDs
+  only. Replacing or removing a target must release it once its explicit owners are gone.
+- Return a part explicitly when a later step needs it. Serialize geometry only through explicit
+  owners. Bind handles through the current load's definition table where available. Never add a
+  definition because a handle mentioned its history. Preserve independent edits across loads.
+
+## Public identity
+
+Prefer typed handles backed by tracking IDs for public arguments, results and saved selections.
+Keep volatile record keys inside the kernel by default. A record key identifies a particular
+record and can change when an edit preserves the feature. Expose one when callers have a concrete
+use for that exact record, such as inspecting a transfer or debugging a single revision. Document
+its scope and lifetime. Never ask users to hard-code a record key to find a feature after an edit.
+
+## Builder return values
+
+Use two module-level dataclasses in generated projects and examples. Return the part alongside a
+separate features dataclass, even for a single useful handle. That gives the next edit an obvious
+place to add selections without changing how callers find them. Define shared dataclasses in
+importable modules under `src/` with valid Python names. Keep their import paths available while
+snapshots depend on them. Snapshots save values and rely on the current class definitions.
+
+```python
+from dataclasses import dataclass
+
+import golf_py as g
+
+
+@dataclass
+class BracketFeatures:
+    mounting_face: g.Face
+    top_face: g.Face
+    walls: list[g.Face]
+
+
+@dataclass
+class Bracket:
+    part: g.Part
+    features: BracketFeatures
+
+
+def build() -> Bracket:
+    part = g.Part.empty()
+    profile = g.Sketch.rectangle(part, 40, 20)
+    (blank,) = profile.extrude(part, 4)
+    (mounting_face,) = blank.start_faces()
+    (top_face,) = blank.end_faces()
+    return Bracket(part, BracketFeatures(mounting_face, top_face, blank.walls()))
+```
+
+Capture handles when the operation returns them. Name them for their engineering role so a later
+analysis can call `bracket.features.mounting_face.area(bracket.part)`. Nest related selections,
+such as the faces of each mounting hole, when that makes the next edit easier to express.
+
+Choose handles useful for editing, analysis or presentation. Compute measurements from the
+supplied part when needed. The builder already knows which faces form each feature. Use recognition
+for imported geometry where that construction knowledge is missing.
+
+## Builders, modifiers and analyses
+
+Give each stage its own file. Declare reusable builders and modifiers as named models in
+`pyproject.toml`. Connect them with `inputs` so Golf passes saved results as function arguments.
+Keep local helpers in ordinary Python.
+
+- A builder constructs or imports geometry. Change the owning builder for routine edits such as a
+  new fillet radius. To compare revisions, snapshot the accepted target before rebuilding.
+- A modifier takes a model and returns a model. Use one for imported geometry, optional features
+  or a design alternative. Avoid a chain of modifiers that records successive user requests.
+- An analysis takes one or more models and returns a report. A comparison takes both revisions.
+  Keep intersections and differences used only for presentation in the analysis.
+
+### Modifier results
+
+A modifier normally edits the loaded `model.part` in place. Golf gives it an independent editable
+copy. This keeps inherited handles bound through the next save. Fork when both versions need to
+coexist in memory. Resolve each inherited handle on the fork and store the resulting handles in
+its features. A split can give several matches and a deletion gives none. Update the feature
+record once so each consumer knows what remains.
+
+Keep the input type while its feature names still describe the result. For an addition, group the
+new handles in a small dataclass alongside the existing features. For example, a modifier can
+return this extension of `Bracket` after adding a rib:
+
+```python
+@dataclass
+class ReinforcementFeatures:
+    outer_face: g.Face
+    walls: list[g.Face]
+
+
+@dataclass
+class ReinforcedBracket(Bracket):
+    reinforcement: ReinforcementFeatures
+```
+
+The result has one edited `part`, the original `features` and the new `reinforcement`.
+If major cuts or a redesign remove the
+features that defined the original type, define a fresh result and feature dataclass around the
+surviving geometry.
+
+## Mirror the assembly tree
+
+Give each part or very small subassembly its own builder file. Combine components in stages.
+For a carriage with four identical roller assemblies, use one roller assembly definition.
+
+```text
+src/
+  machine.py
+  frame.py
+  motor.py
+  carriage/
+    carriage.py
+    mounting_plate.py
+    roller/
+      roller_assembly.py
+      roller.py
+      axle.py
+```
+
+Declare independently buildable components as named model targets. Let Golf supply their results
+through `inputs`. Editing `axle.py` then rebuilds the axle and its consumers on demand. Build each
+component in local coordinates. Its parent supplies the placement transforms.
+
+Declare the dependencies in `pyproject.toml`.
+
+```toml
+[tool.golf.models.roller]
+entry = "carriage.roller.roller:build"
+
+[tool.golf.models.axle]
+entry = "carriage.roller.axle:build"
+
+[tool.golf.models.roller_module]
+entry = "carriage.roller.roller_assembly:build"
+inputs = { roller = "roller", axle = "axle" }
+
+[tool.golf.models.carriage]
+entry = "carriage.carriage:build"
+inputs = { module = "roller_module" }
+```
+
+Return the assembly, a matching tree of feature dataclasses and named references to the actual
+placements returned by `place`. In `carriage/roller/roller_assembly.py` the roller and axle
+share an axis.
+
+```python
+from dataclasses import dataclass
+
+import golf_py as g
+from carriage.roller.axle import Axle, AxleFeatures
+from carriage.roller.roller import Roller, RollerFeatures
+
+
+@dataclass
+class RollerAssemblyFeatures:
+    roller: RollerFeatures
+    axle: AxleFeatures
+
+
+@dataclass
+class RollerAssembly:
+    assembly: g.Assembly
+    features: RollerAssemblyFeatures
+    roller: g.Placement
+    axle: g.Placement
+
+
+def build(roller: Roller, axle: Axle) -> RollerAssembly:
+    assembly = g.Assembly("roller")
+    wheel = assembly.place(roller.part, "roller")
+    shaft = assembly.place(axle.part, "axle")
+    features = RollerAssemblyFeatures(roller.features, axle.features)
+    return RollerAssembly(assembly, features, roller=wheel, axle=shaft)
+```
+
+In `carriage/carriage.py`, keep the module's features and named placements once.
+This example shows just the rollers.
+
+```python
+from dataclasses import dataclass
+
+import golf_py as g
+from carriage.roller.roller_assembly import RollerAssembly, RollerAssemblyFeatures
+
+
+@dataclass
+class CarriageFeatures:
+    module: RollerAssemblyFeatures
+
+
+@dataclass
+class Carriage:
+    assembly: g.Assembly
+    features: CarriageFeatures
+    rollers: list[g.Placement]
+    axle: g.Placement
+
+
+def build(module: RollerAssembly) -> Carriage:
+    assembly = g.Assembly("carriage")
+    rollers = [
+        assembly.place(module.assembly, f"roller_{i}", g.Location.translation(60 * i, 0, 0))
+        for i in range(4)
+    ]
+    return Carriage(assembly, CarriageFeatures(module.features), rollers, module.axle)
+```
+
+Use `carriage.axle.target` with `carriage.features.module.axle` for the shared axle. Keep
+geometry out of feature records. The module is already reachable from each roller placement.
+Use `iter_unique_parts()` for checks on each definition and `iter_placed_parts()` for checks
+in position.
+
+Keep the features and the part they describe together through the same model input. A separately
+loaded axle and the axle inside a loaded carriage have different histories, even if they share a
+builder. If a stage combines them, resolve the handles on the intended target and store those
+results. A features-only input cannot automatically bind to a separate load.
+
+## Editing components in assemblies (provisional)
+
+These are starting points for project layout. Refine them as real projects reveal the cost of
+loading assemblies, storing intermediate results and maintaining extraction files. Avoid building
+a mandatory sequence of stages into the API.
+
+- For a lasting design change, usually edit the component's builder. To try options or tune a
+  subassembly, give the alternative its own modifier target even when the original has a builder.
+  Feed it the existing component target and compare both versions before adopting the change.
+- For a large imported or monolithic assembly, give each component under active development a
+  separate extraction file and cached model target. Return only the local part or subassembly and
+  its features. Repeated modifier runs can then load just that component. Keep the extraction as
+  the baseline for a component comparison. SolidWorks, Solid Edge and NX imports can read companion
+  files and rerun with their consumers. For a fixed baseline run `golf snapshot original --as base`
+  and bind the extraction input to `"snapshot:base"`.
+- If work spreads across an import, consider adding extraction files in stages until the project
+  mirrors the assembly tree. Share one extraction across repeated uses of a definition.
+
+For example, declare these dependencies in `pyproject.toml`:
+
+```text
+original → extract/axle.py → modify/axle.py
+original + modified axle → reassemble.py
+extracted axle + modified axle → analysis/axle.py
+reassembled machine → analysis/clearance.py
+```
+
+Reassemble by replacing the intended placement targets and updating their feature records.
+Preserve placement transforms. For an unrelated replacement, clear `placement.bodies` before
+assigning the new target, then select bodies from the replacement if needed.
+For a change to one occurrence, fork each shared ancestor on its
+path and update named placement references to the new children. For a change to every use, check
+that all intended placements share the replacement definition.
+
+## Checks
+
+- Keep a handle and a result group, drop the part, and assert a Python weak reference expires.
+- Save a selection alone, then with an edited fork. Count stored definitions.
+  Expect zero for the selection alone and one for the returned fork. Check the original handle
+  still resolves on the fork.
+- Place one definition twice. Retarget one placement, then remove the other. Check sharing,
+  collection of the former target and the selectors after a round trip.
+
+See [the modelling contract](../../../golf/crates/golf_modelling_api/CONTRACT.md).
+Run the affected checks in `oss//bindings/python/golf_py:test-smoke` and
+`oss//golf_live/worker:test-worker`.

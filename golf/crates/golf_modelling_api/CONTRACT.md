@@ -163,12 +163,16 @@
   another part restored from the same save, `resolve` falls back to the saved identity. A saved
   handle keeps the identity it was first given out as, so a handle saved, loaded and saved again
   still resolves in a fork of the first part. `from_saved(bytes)` binds to no part: only `resolve`
-  uses it, with the same first identity, and its `history` is `None`. A Python handle, and a group
-  of handles such as an extrusion result or a list of faces, keeps the Python part of each handle
-  alive and pickles each handle with its own part, so that loading binds the handle to the part
-  loaded with it, also when the handle is pickled without its part, saved again after a load, or
-  held with handles of other parts. Use this cache with the build that wrote it; a part or group
-  pickled by an earlier format is refused.
+  uses it, with the same first identity, and its `history` is `None`.
+- Python handles and groups of handles store identity only. Plain Python pickle restores detached
+  handles. Use `handle.resolve(part)` to get current handles. A Golf build binds saved handles to
+  matching definitions explicitly returned in the model, including placement targets. A handle with
+  no matching definition stays detached. The Rust handle's `saved_history()` identifies the last
+  binding (initially the issuer), while `history()` returns `None` for a detached handle. Returning
+  that exact part with the handle in the same process allows the next load to bind them together. A
+  fork or a separate input load has a different history and requires explicit resolution. Python
+  copies of immutable handles preserve their binding. Use this cache with the build that wrote it.
+  Older formats are refused.
 - `Part::from_part` wraps an already accepted kernel part without another publication or rekey. It
   takes ownership of the supplied part and its cache.
 - A part owns its kernel part. Named edits update the part in place and return nothing. A failed

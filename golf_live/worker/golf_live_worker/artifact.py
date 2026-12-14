@@ -86,7 +86,7 @@ def _geometry_names(value):
     return names
 
 
-# The classes whose pickle names the part they belong to, which loads them bound to that part.
+# Handle pickles contain identity only. Bind them if their part is present independently.
 _HANDLES = (
     golf_py.Face,
     golf_py.Edge,
@@ -100,12 +100,17 @@ _HANDLES = (
 )
 
 
+class _HandleStream:
+    def __init__(self, stream):
+        self.stream = stream
+
+
 class _ModelPickler(pickle.Pickler):
     """Pickles a return value in one pass, with its parts, assemblies and placements as references.
 
     References number each kind in the order the pickle finds them. The value's own parts and
-    assemblies are shown; a part only its handles name, and what only placements reach, is kept
-    without being shown. `metadata` records where `geometry` stores each part it numbered.
+    assemblies are shown. Detached placements can also reach private definitions.
+    `metadata` records where `geometry` stores each part it numbered.
     """
 
     def __init__(self, stream, value):
@@ -117,20 +122,22 @@ class _ModelPickler(pickle.Pickler):
         self.placements = []
         self.references = {}
         self.shown_assemblies = None
-        self.owner = None
+        self.handle_streams = {}
 
     def reducer_override(self, obj):
         if not isinstance(obj, _HANDLES):
             return NotImplemented
-        reduced = copyreg.dispatch_table[type(obj)](obj)
-        # The handle's part follows in its arguments: kept, but not shown for the handle.
-        self.owner = reduced[1][1]
-        return reduced
+        restore, (identity,) = copyreg.dispatch_table[type(obj)](obj)
+        stream = golf_py._handle_stream(obj)
+        if stream not in self.handle_streams:
+            self.handle_streams[stream] = _HandleStream(stream)
+        return restore, (identity, self.handle_streams[stream])
 
     def persistent_id(self, obj):
+        if isinstance(obj, _HandleStream):
+            return "history", obj.stream
         if isinstance(obj, golf_py.Part):
-            shown = obj is not self.owner and self.shown_assemblies is None
-            self.owner = None
+            shown = self.shown_assemblies is None
             kind, collection = "part", self.parts
         elif isinstance(obj, golf_py.Assembly):
             kind, collection = "assembly", self.assemblies
@@ -154,8 +161,19 @@ class _ModelPickler(pickle.Pickler):
         self.shown_assemblies = len(self.assemblies)
         rows = io.BytesIO()
         _RowPickler(rows, self).dump(self._placement_rows())
+        # All explicit roots and placement targets are now known, including parts
+        # encountered after their handles. Only reference existing definitions.
+        bindings = {}
+        if self.handle_streams:
+            bindings = {
+                part.part_stream(): index
+                for index, part in enumerate(self.parts)
+                if part.part_stream() in self.handle_streams
+            }
         positions = {index: position for position, index in enumerate(self._stored())}
-        header = pickle.dumps([positions[index] for index in range(len(self.parts))], protocol=PICKLE_PROTOCOL)
+        header = pickle.dumps(
+            ([positions[index] for index in range(len(self.parts))], bindings), protocol=PICKLE_PROTOCOL
+        )
         return header + rows.getvalue() + value_bytes
 
     def _placement_rows(self):
@@ -178,6 +196,8 @@ class _ModelPickler(pickle.Pickler):
                     attached.setdefault(id(placement), (assembly, index))
                 if isinstance(placement.target, golf_py.Assembly):
                     pending.append(placement.target)
+                elif self.handle_streams and placement.target.part_stream() in self.handle_streams:
+                    self.persistent_id(placement.target)
         rows = []
         for placement in self.placements:
             if id(placement) in attached:
@@ -266,7 +286,12 @@ class _RowPickler(pickle.Pickler):
 class _ModelReader(pickle.Unpickler):
     def __init__(self, serialized, geometry, file_modules=None, load_file_module=None):
         stream = io.BytesIO(serialized)
-        positions = pickle.load(stream)
+        header = pickle.load(stream)
+        if type(header) is not tuple or len(header) != 2:
+            raise pickle.UnpicklingError("invalid Golf model header")
+        positions, bindings = header
+        if type(bindings) is not dict or any(type(key) is not str for key in bindings):
+            raise pickle.UnpicklingError("invalid Golf handle bindings")
         parts, assemblies, _ = geometry.restore()
         # Parts only assemblies reach are stored after those the pickle numbered.
         if (
@@ -276,6 +301,7 @@ class _ModelReader(pickle.Unpickler):
         ):
             raise pickle.UnpicklingError("invalid Golf part positions")
         self.geometry = {"part": [parts[position] for position in positions], "assembly": assemblies}
+        self.bindings = {stream: self.persistent_load(("part", index)) for stream, index in bindings.items()}
         self.file_modules = file_modules
         self.load_file_module = load_file_module
         rows = _RowReader(stream, self).load()
@@ -294,6 +320,8 @@ class _ModelReader(pickle.Unpickler):
 
     def persistent_load(self, reference):
         kind, index = reference
+        if kind == "history":
+            return self.bindings.get(index)
         if type(index) is not int or index < 0 or kind not in self.geometry:
             raise pickle.UnpicklingError(f"invalid Golf geometry reference {reference!r}")
         try:

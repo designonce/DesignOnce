@@ -109,6 +109,11 @@ macro_rules! owner_handle {
                 self.0.history()
             }
 
+            /// The exact history to match when saving this handle, even while detached.
+            pub fn saved_history(&self) -> golf_core::part::PartStreamKey {
+                self.0.saved_history()
+            }
+
             /// Its identity in its part's history, which edits that continue it keep.
             pub fn stable_entity_id(&self) -> crate::StableEntityId {
                 self.0.stable_entity_id()

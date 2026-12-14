@@ -12,7 +12,7 @@ use golf_bind_macro::enumeration;
 
 use crate::api;
 
-#[class(wraps = api::Body, eq, hash, list, owned)]
+#[class(wraps = api::Body, identity_copy, eq, hash, list)]
 impl Body {
     fn id(&self) -> EntityId {
         self.id()
@@ -63,7 +63,7 @@ impl Body {
 
 /// A sheet of a part: one connected face shell, open or closed, with no inside. Two sheets are
 /// equal when they are the same entity of the same part.
-#[class(wraps = api::Sheet, eq, hash, list, owned)]
+#[class(wraps = api::Sheet, identity_copy, eq, hash, list)]
 impl Sheet {
     fn id(&self) -> EntityId {
         self.id()
@@ -177,7 +177,7 @@ impl Sheet {
 
 /// A wireframe of a part: one wire of edges, or one lone point. Two wireframes are equal when they
 /// are the same entity of the same part.
-#[class(wraps = api::Wireframe, eq, hash, list, owned)]
+#[class(wraps = api::Wireframe, identity_copy, eq, hash, list)]
 impl Wireframe {
     fn id(&self) -> EntityId {
         self.id()
@@ -259,7 +259,7 @@ macro_rules! host_owner {
 host_owner!(JsBody => Body, JsSheet => Sheet, JsWireframe => Wireframe);
 
 /// A face of a part. Two faces are equal when they are the same entity of the same part.
-#[class(wraps = api::Face, eq, hash, selection = FaceList, owned)]
+#[class(wraps = api::Face, identity_copy, eq, hash, selection = FaceList)]
 impl Face {
     fn id(&self) -> EntityId {
         self.id()
@@ -397,7 +397,7 @@ impl Face {
 /// mass, mesh and edges do not include it. An edit that keeps the mark keeps the handle's mark;
 /// one that cuts it leads to its pieces. Two marks are equal when they are the same entity of the
 /// same part.
-#[class(wraps = api::Mark, eq, hash, owned)]
+#[class(wraps = api::Mark, identity_copy, eq, hash)]
 impl Mark {
     /// Its id, such as `Mark(2v1)`.
     fn id(&self) -> EntityId {
@@ -444,7 +444,7 @@ impl Mark {
 }
 
 /// An edge of a part. Two edges are equal when they are the same entity of the same part.
-#[class(wraps = api::Edge, eq, hash, selection = EdgeList, owned)]
+#[class(wraps = api::Edge, identity_copy, eq, hash, selection = EdgeList)]
 impl Edge {
     fn id(&self) -> EntityId {
         self.id()
@@ -548,7 +548,7 @@ impl Edge {
 }
 
 /// A vertex of a part. Two vertices are equal when they are the same entity of the same part.
-#[class(wraps = api::Vertex, eq, hash, selection = VertexList, owned)]
+#[class(wraps = api::Vertex, identity_copy, eq, hash, selection = VertexList)]
 impl Vertex {
     fn id(&self) -> EntityId {
         self.id()
@@ -709,7 +709,7 @@ pub enum CurveKind {
 macro_rules! selection {
     ($(#[$doc:meta])* $list:ident, $item:ident { $($extra:tt)* }) => {
         $(#[$doc])*
-        #[class(wraps = ShapeList<api::$item>, sequence(item = api::$item), eq, owned)]
+        #[class(wraps = ShapeList<api::$item>, sequence(item = api::$item), eq, identity_copy)]
         impl $list {
             fn ids(&self) -> Vec<EntityId> {
                 self.ids()

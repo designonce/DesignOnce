@@ -13,6 +13,8 @@ use pyo3::prelude::*;
 use pyo3::pyclass::PyTraverseError;
 use pyo3::pyclass::PyVisit;
 use pyo3::types::PyTuple;
+use pyo3::types::PyWeakrefMethods;
+use pyo3::types::PyWeakrefReference;
 
 use super::ColourTuple;
 use super::colour;
@@ -21,14 +23,14 @@ use super::error;
 use crate::api;
 use crate::py;
 
-#[pyclass(module = "golf_py")]
+#[pyclass(module = "golf_py", weakref)]
 pub struct Assembly {
     #[pyo3(get, set)]
     name: String,
     children: Vec<Py<Placement>>,
 }
 
-#[pyclass(module = "golf_py")]
+#[pyclass(module = "golf_py", weakref)]
 pub struct Placement {
     target: Option<Py<PyAny>>,
     location: api::Location,
@@ -57,8 +59,10 @@ impl PlacedPart {
     }
 
     #[getter]
-    fn bodies(&self, py: Python<'_>) -> Option<Vec<py::Body>> {
-        handles(self.bodies.as_deref(), self.part.bind(py).as_any())
+    fn bodies(&self) -> Option<Vec<py::Body>> {
+        self.bodies
+            .as_deref()
+            .map(|bodies| super::py_handles(bodies, py::Body))
     }
 
     /// The part as this occurrence places it, to measure: the part itself where it places the
@@ -87,7 +91,7 @@ impl PlacedPart {
             self.path.bind(py),
             self.location.position().to_array(),
             self.location.pose().rotation().to_array(),
-            self.bodies(py),
+            self.bodies(),
         )
             .into_pyobject(py)?;
         Ok((restore, args))
@@ -109,17 +113,23 @@ fn location_from_arrays(position: [f64; 3], rotation: [f64; 4]) -> PyResult<api:
 
 #[pyfunction]
 fn _restore_placed_part(
+    py: Python<'_>,
     part: Py<py::Part>,
     path: Py<PyTuple>,
     position: [f64; 3],
     rotation: [f64; 4],
     bodies: Option<Vec<PyRef<'_, py::Body>>>,
 ) -> PyResult<PlacedPart> {
+    // An occurrence explicitly owns its part, so detached IDs from ordinary pickle
+    // can be resolved here, just as when iterating the original placement.
+    let bodies = api_bodies(bodies)
+        .map(|chosen| current_bodies(&chosen, &part.bind(py).try_borrow()?.0))
+        .transpose()?;
     Ok(PlacedPart {
         part,
         path,
         location: location_from_arrays(position, rotation)?,
-        bodies: bodies.map(|bodies| bodies.iter().map(|body| body.0).collect()),
+        bodies,
     })
 }
 
@@ -134,26 +144,6 @@ fn current_bodies(chosen: &[api::Body], part: &api::Part) -> PyResult<Vec<api::B
         }
     }
     Ok(found)
-}
-
-/// `bodies` as Python bodies: those of the history of `target`, the part that places them, held
-/// by it, and others by the part they came from.
-fn handles(bodies: Option<&[api::Body]>, target: &Bound<'_, PyAny>) -> Option<Vec<py::Body>> {
-    let owner = target
-        .cast::<py::Part>()
-        .map_or_else(|_| super::Owner::default(), super::Owner::of);
-    bodies.map(|bodies| {
-        bodies
-            .iter()
-            .map(|&body| {
-                let found = owner.only(body.history());
-                match found.is_empty() {
-                    true => py::Body::from(body),
-                    false => py::Body(body, found),
-                }
-            })
-            .collect()
-    })
 }
 
 /// The bodies `target` places: `None` for its product, otherwise `bodies`, which must each be a
@@ -264,15 +254,10 @@ impl Placement {
 
     /// The bodies of the target part it places, or `None` for the part's product.
     #[getter]
-    fn bodies<'py>(&self, py: Python<'py>) -> PyResult<Option<Vec<PyRef<'py, py::Body>>>> {
-        handles(self.bodies.as_deref(), self.target_ref()?.bind(py))
-            .map(|bodies| {
-                bodies
-                    .into_iter()
-                    .map(|body| Ok(Bound::new(py, body)?.borrow()))
-                    .collect()
-            })
-            .transpose()
+    fn bodies(&self) -> Option<Vec<py::Body>> {
+        self.bodies
+            .as_deref()
+            .map(|bodies| super::py_handles(bodies, py::Body))
     }
 
     #[setter]
@@ -497,19 +482,39 @@ impl Assembly {
     }
 }
 
+/// Read each placement when reached. Queuing targets here would keep replaced parts alive.
+enum Frame {
+    Root(Py<Assembly>),
+    Nested(Py<PyWeakrefReference>),
+}
+
+impl Frame {
+    fn assembly<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, Assembly>> {
+        match self {
+            Self::Root(root) => Ok(root.bind(py).clone()),
+            Self::Nested(weak) => Ok(weak
+                .bind(py)
+                .upgrade()
+                .ok_or_else(|| PyValueError::new_err("assembly removed during traversal"))?
+                .cast_into::<Assembly>()?),
+        }
+    }
+}
+
 struct Pending {
-    target: Py<PyAny>,
-    path: Vec<usize>,
+    assembly: Frame,
+    last: Option<Py<PyWeakrefReference>>,
+    next: usize,
+    end: usize,
     location: api::Location,
-    bodies: Option<Vec<api::Body>>,
 }
 
 #[pyclass(module = "golf_py")]
 struct PartIterator {
     scheduled: usize,
     pending: Vec<Pending>,
-    // Hold each visited object alive even if a caller removes it during iteration.
-    visited: Option<std::collections::HashMap<usize, Py<PyAny>>>,
+    // A removed target can die and its address can be reused during traversal.
+    visited: Option<std::collections::HashMap<usize, Py<PyWeakrefReference>>>,
 }
 
 impl PartIterator {
@@ -517,12 +522,77 @@ impl PartIterator {
         Self {
             scheduled: 1,
             pending: vec![Pending {
-                target: root.clone().into_any().unbind(),
-                path: Vec::new(),
+                assembly: Frame::Root(root.clone().unbind()),
+                last: None,
+                next: 0,
+                end: usize::MAX,
                 location: api::Location::IDENTITY,
-                bodies: None,
             }],
             visited: unique.then(Default::default),
+        }
+    }
+
+    // A placement can be removed, moved or retargeted between calls. Only resume
+    // a nested frame if the same definition is still reachable at that path.
+    fn resume(&mut self, py: Python<'_>) -> PyResult<()> {
+        for depth in 0..self.pending.len() {
+            let (parents, descendants) = self.pending.split_at_mut(depth + 1);
+            let parent = &mut parents[depth];
+            let Some(last) = &parent.last else { continue };
+            let assembly = parent.assembly.assembly(py)?;
+            let assembly = assembly.try_borrow()?;
+            let index = parent.next - 1;
+            let previous = last.bind(py).upgrade();
+            let current = previous.as_ref().and_then(|old| {
+                let same = |p: &Py<Placement>| old.is(p.bind(py));
+                if assembly.children.get(index).is_some_and(same) {
+                    Some(index)
+                } else {
+                    assembly.children.iter().position(same)
+                }
+            });
+            if let Some(position) = current {
+                if position > index {
+                    // Reordering moved this placement beyond the current cursor.
+                    self.pending.truncate(depth + 1);
+                    break;
+                }
+                // Removing an earlier sibling shifts this path, but its module
+                // still has children to visit.
+                parent.end -= index - position;
+                parent.next = position + 1;
+                let placement = &assembly.children[position];
+                let Some(child) = descendants.first_mut() else {
+                    break;
+                };
+                let Frame::Nested(weak) = &child.assembly else {
+                    unreachable!("only the first iterator frame can be the root")
+                };
+                let placement = placement.bind(py).try_borrow()?;
+                let target = placement.target_ref()?.bind(py);
+                if weak.bind(py).upgrade().is_some_and(|old| old.is(target)) {
+                    if self.visited.is_none() {
+                        child.location = (parent.location * placement.location).map_err(error)?;
+                    }
+                    continue;
+                }
+            } else {
+                // A simultaneous append can hide a removal. Only finish the
+                // original siblings, even when they share the removed target.
+                parent.end = (parent.end - 1).min(assembly.children.len());
+                parent.next = index;
+                parent.last = None;
+            }
+            self.pending.truncate(depth + 1);
+            break;
+        }
+        Ok(())
+    }
+
+    fn finish_leaf(&mut self) {
+        if self.pending.iter().all(|node| node.next == node.end) {
+            self.pending.clear();
+            self.visited = None;
         }
     }
 }
@@ -534,74 +604,107 @@ impl PartIterator {
     }
 
     fn __next__(&mut self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
-        while let Some(node) = self.pending.pop() {
-            if let Some(visited) = &mut self.visited {
-                match visited.entry(node.target.as_ptr() as usize) {
-                    std::collections::hash_map::Entry::Occupied(_) => continue,
-                    std::collections::hash_map::Entry::Vacant(entry) => {
-                        entry.insert(node.target.clone_ref(py));
+        self.resume(py)?;
+        while let Some(mut node) = self.pending.pop() {
+            let child = {
+                let current = node.assembly.assembly(py)?;
+                let assembly = current.try_borrow()?;
+                let fresh = node.end == usize::MAX;
+                if fresh {
+                    // Appends during traversal belong to the next iteration.
+                    node.end = assembly.children.len();
+                }
+                if fresh && self.visited.is_none() {
+                    self.scheduled = self.scheduled.saturating_add(assembly.children.len());
+                    let message = if self.pending.len() >= AssemblyLayout::MAX_DEPTH {
+                        Some("assembly nesting limit exceeded")
+                    } else if self.scheduled > AssemblyLayout::MAX_OCCURRENCES {
+                        Some("assembly occurrence limit exceeded")
+                    } else {
+                        None
+                    };
+                    if let Some(message) = message {
+                        self.pending.clear();
+                        return Err(PyValueError::new_err(message));
                     }
                 }
-            }
-            if let Ok(part) = node.target.bind(py).cast::<py::Part>() {
-                return Ok(Some(if self.visited.is_some() {
-                    node.target
-                } else {
-                    let bodies = node
-                        .bodies
-                        .map(|chosen| current_bodies(&chosen, &part.try_borrow()?.0))
-                        .transpose()?;
-                    Py::new(
-                        py,
-                        PlacedPart {
-                            part: part.clone().unbind(),
-                            path: PyTuple::new(py, node.path)?.unbind(),
-                            location: node.location,
-                            bodies,
-                        },
-                    )?
-                    .into_any()
-                }));
-            }
-            let assembly = node.target.bind(py).cast::<Assembly>()?.try_borrow()?;
-            if self.visited.is_none() {
-                self.scheduled = self.scheduled.saturating_add(assembly.children.len());
-                let message = if node.path.len() >= AssemblyLayout::MAX_DEPTH {
-                    Some("assembly nesting limit exceeded")
-                } else if self.scheduled > AssemblyLayout::MAX_OCCURRENCES {
-                    Some("assembly occurrence limit exceeded")
-                } else {
-                    None
-                };
-                if let Some(message) = message {
-                    self.pending.clear();
-                    return Err(PyValueError::new_err(message));
+                if node.next >= node.end {
+                    // An interrupted module may still have unseen parts at another placement.
+                    if let (Some(visited), Frame::Nested(weak)) = (&mut self.visited, node.assembly)
+                    {
+                        visited.insert(current.as_ptr() as usize, weak);
+                    }
+                    continue;
                 }
-            }
-            for (index, child) in assembly.children.iter().enumerate().rev() {
-                let child = child.bind(py).try_borrow()?;
-                let (path, location) = if self.visited.is_some() {
-                    (Vec::new(), api::Location::IDENTITY)
-                } else {
-                    let mut path = node.path.clone();
-                    path.push(index);
-                    (path, (node.location * child.location).map_err(error)?)
+                let Some(child) = assembly.children.get(node.next) else {
+                    continue;
                 };
+                child.clone_ref(py)
+            };
+            node.last = Some(PyWeakrefReference::new(child.bind(py))?.unbind());
+            node.next += 1;
+            let parent_location = node.location;
+            self.pending.push(node);
+            let placement = child.bind(py).try_borrow()?;
+            let target = placement.target_ref()?.bind(py);
+            let location = if let Some(visited) = &mut self.visited {
+                let address = target.as_ptr() as usize;
+                if visited
+                    .get(&address)
+                    .is_some_and(|seen| seen.bind(py).upgrade().is_some())
+                {
+                    continue;
+                }
+                if target.is_instance_of::<py::Part>() {
+                    visited.insert(address, PyWeakrefReference::new(target)?.unbind());
+                }
+                api::Location::IDENTITY
+            } else {
+                (parent_location * placement.location).map_err(error)?
+            };
+            if let Ok(assembly) = target.cast::<Assembly>() {
                 self.pending.push(Pending {
-                    target: child.target_ref()?.clone_ref(py),
-                    path,
+                    assembly: Frame::Nested(PyWeakrefReference::new(assembly)?.unbind()),
+                    last: None,
+                    next: 0,
+                    end: usize::MAX,
                     location,
-                    bodies: child.bodies.clone(),
                 });
+                continue;
             }
+            if self.visited.is_some() {
+                self.finish_leaf();
+                return Ok(Some(target.clone().unbind()));
+            }
+            let part = target.cast::<py::Part>()?;
+            let bodies = placement
+                .bodies
+                .as_deref()
+                .map(|chosen| current_bodies(chosen, &part.try_borrow()?.0))
+                .transpose()?;
+            let placed = PlacedPart {
+                part: part.clone().unbind(),
+                path: PyTuple::new(py, self.pending.iter().map(|node| node.next - 1))?.unbind(),
+                location,
+                bodies,
+            };
+            self.finish_leaf();
+            return Ok(Some(Py::new(py, placed)?.into_any()));
         }
+        self.visited = None;
         Ok(None)
     }
 
     fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
-        self.pending
-            .iter()
-            .try_for_each(|node| visit.call(&node.target))?;
+        for node in &self.pending {
+            if let Some(last) = &node.last {
+                visit.call(last)?;
+            }
+            match &node.assembly {
+                Frame::Root(root) => visit.call(root)?,
+                Frame::Nested(weak) => visit.call(weak)?,
+            }
+        }
         if let Some(visited) = &self.visited {
             visited.values().try_for_each(|target| visit.call(target))?;
         }
@@ -1126,14 +1229,14 @@ fn sole_assembly(layout: &AssemblyLayout) -> Option<usize> {
     .then_some(index)
 }
 
-type ImportedPartIds = (Py<py::Part>, Vec<(String, api::EntityId)>);
+type ImportedPartIds = Vec<(String, api::EntityId)>;
 
 #[pyclass(module = "golf_py")]
 struct TransferImport {
     #[pyo3(get)]
     assembly: Py<Assembly>,
-    // Keep imported wrappers alive so their addresses cannot be reused after removal.
-    imported_parts: std::collections::HashMap<usize, ImportedPartIds>,
+    // Edits preserve a stream. A fork or replacement has its own file identity.
+    imported_parts: std::collections::HashMap<golf::part::PartStreamKey, ImportedPartIds>,
     warnings: Vec<String>,
     display: Option<String>,
 }
@@ -1154,8 +1257,11 @@ impl TransferImport {
             drop(assembly);
             target = next;
         }
-        if let Some((_, ids)) = self.imported_parts.get(&(target.as_ptr() as usize)) {
-            return Ok(ids);
+        if let Ok(part) = target.bind(py).cast::<py::Part>() {
+            let stream = part.try_borrow()?.0.part().key().stream();
+            if let Some(ids) = self.imported_parts.get(&stream) {
+                return Ok(ids);
+            }
         }
         Err(PyIndexError::new_err(
             "path does not select an imported part occurrence",
@@ -1200,8 +1306,11 @@ fn import_transfer(py: Python<'_>, data: &[u8]) -> PyResult<TransferImport> {
     let imported_parts = parts
         .into_iter()
         .zip(result.ids)
-        .map(|(part, ids)| (part.as_ptr() as usize, (part, ids)))
-        .collect();
+        .map(|(part, ids)| {
+            let stream = part.bind(py).try_borrow()?.0.part().key().stream();
+            Ok((stream, ids))
+        })
+        .collect::<PyResult<_>>()?;
     Ok(TransferImport {
         assembly: top.map_or(root, |i| assemblies[i].clone_ref(py)),
         imported_parts,

@@ -262,35 +262,6 @@ fn _part_build() -> PyResult<String> {
         .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))
 }
 
-/// The Python part last used for each part history, by the history's text: what a pickled
-/// handle saves as its part, so that loading binds the handle to the part loaded with it.
-fn owners(py: Python<'_>) -> PyResult<&Bound<'_, PyAny>> {
-    static OWNERS: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
-    OWNERS
-        .get_or_try_init(py, || {
-            Ok::<_, PyErr>(
-                py.import("weakref")?
-                    .getattr("WeakValueDictionary")?
-                    .call0()?
-                    .unbind(),
-            )
-        })
-        .map(|owners| owners.bind(py))
-}
-
-/// Notes that `part` is the Python part of its history: handles made from it now hold it. A
-/// part whose history cannot be noted is left out: its handles then hold no part.
-pub fn note_owner(part: &Bound<'_, crate::py::Part>) {
-    let Ok(read) = part.try_borrow() else {
-        return;
-    };
-    let stream = read.0.part().key().stream().to_string();
-    drop(read);
-    if let Ok(owners) = owners(part.py()) {
-        let _ = owners.set_item(stream, part);
-    }
-}
-
 /// The error for a part that a call takes twice where one of them edits it, such as the same
 /// part as source and destination: an `InvalidArgument` error.
 pub fn part_in_use(operation: &'static str) -> PyErr {
@@ -301,156 +272,8 @@ pub fn part_in_use(operation: &'static str) -> PyErr {
     ))
 }
 
-/// The value of a class whose Python object holds the parts it came from.
-pub trait Owned {
-    /// The history of the part of each handle it holds; none for a handle read without a part.
-    fn histories(&self) -> Vec<golf::part::PartStreamKey>;
-}
-
-macro_rules! owned_handles {
-    ($($api:ty),*) => {
-        $(impl Owned for $api {
-            fn histories(&self) -> Vec<golf::part::PartStreamKey> {
-                <$api>::history(self).into_iter().collect()
-            }
-        })*
-    };
-}
-
-owned_handles!(
-    api::Face,
-    api::Edge,
-    api::Vertex,
-    api::Body,
-    api::Sheet,
-    api::Wireframe,
-    api::Mark,
-    api::Sketch,
-    api::Chain
-);
-
-impl<T: Owned> Owned for [T] {
-    fn histories(&self) -> Vec<golf::part::PartStreamKey> {
-        self.iter().flat_map(Owned::histories).collect()
-    }
-}
-
-impl<T: Owned> Owned for golf::modelling_api::ShapeList<T> {
-    fn histories(&self) -> Vec<golf::part::PartStreamKey> {
-        self[..].histories()
-    }
-}
-
-impl Owned for api::Extruded {
-    fn histories(&self) -> Vec<golf::part::PartStreamKey> {
-        [
-            self.body.histories(),
-            self.start_faces.histories(),
-            self.end_faces.histories(),
-            self.walls.histories(),
-        ]
-        .concat()
-    }
-}
-
-impl Owned for api::ChainOffset {
-    fn histories(&self) -> Vec<golf::part::PartStreamKey> {
-        [self.chains.histories(), self.loops.histories()].concat()
-    }
-}
-
-impl Owned for api::Imprinted {
-    fn histories(&self) -> Vec<golf::part::PartStreamKey> {
-        [
-            self.edges.histories(),
-            self.faces.histories(),
-            self.marks.histories(),
-        ]
-        .concat()
-    }
-}
-
-/// The Python parts a handle, or a value holding handles, came from, one for each history its
-/// handles are used on, which it keeps alive and pickles each handle with, so that loading binds
-/// the handle to the part loaded with it.
-#[derive(Clone, Default)]
-pub struct Owner(std::sync::Arc<[(golf::part::PartStreamKey, Py<crate::py::Part>)]>);
-
-impl Owner {
-    /// The Python part last noted for each of `histories`, where it is alive.
-    pub fn find(histories: Vec<golf::part::PartStreamKey>) -> Self {
-        let mut wanted = Vec::new();
-        for history in histories {
-            if !wanted.contains(&history) {
-                wanted.push(history);
-            }
-        }
-        if wanted.is_empty() {
-            return Self::default();
-        }
-        Python::attach(|py| {
-            let Ok(owners) = owners(py) else {
-                return Self::default();
-            };
-            Self(
-                wanted
-                    .into_iter()
-                    .filter_map(|history| {
-                        let found = owners.call_method1("get", (history.to_string(),)).ok()?;
-                        let part = found.cast_into::<crate::py::Part>().ok()?;
-                        Some((history, part.unbind()))
-                    })
-                    .collect(),
-            )
-        })
-    }
-
-    /// The part `part`, noted as the Python part of its history.
-    pub(crate) fn of(part: &Bound<'_, crate::py::Part>) -> Self {
-        note_owner(part);
-        let Ok(read) = part.try_borrow() else {
-            return Self::default();
-        };
-        let history = read.0.part().key().stream();
-        Self(std::sync::Arc::new([(history, part.clone().unbind())]))
-    }
-
-    /// Of these parts, the one of `history` alone.
-    pub(crate) fn only(&self, history: Option<golf::part::PartStreamKey>) -> Self {
-        Self(
-            self.0
-                .iter()
-                .filter(|(stream, _)| Some(*stream) == history)
-                .map(|(stream, part)| (*stream, Python::attach(|py| part.clone_ref(py))))
-                .collect(),
-        )
-    }
-
-    /// Whether it holds no part.
-    pub(crate) fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    /// The part of `history`, or `None`.
-    fn bound<'py>(
-        &self,
-        py: Python<'py>,
-        history: Option<golf::part::PartStreamKey>,
-    ) -> Bound<'py, PyAny> {
-        self.0
-            .iter()
-            .find(|(stream, _)| Some(*stream) == history)
-            .map_or_else(
-                || py.None().into_bound(py),
-                |(_, part)| part.bind(py).clone().into_any(),
-            )
-    }
-}
-
-/// Pickling for a handle class: it saves the handle's part version, key and identity with the
-/// Python part of its history, where one is alive. Loading binds the handle to the part loaded
-/// with it from the same pickle; a handle saved without a part names its entity in a loaded part
-/// only through `resolve`.
+/// Save only the handle identity. A model reader can supply the matching explicitly
+/// returned part on restore. Ordinary pickle loads a detached handle for resolve(part).
 macro_rules! pickled_handles {
     ($($class:ident, $reduce:ident, $restore:ident;)*) => {
         $(
@@ -464,7 +287,7 @@ macro_rules! pickled_handles {
                     Some(part) => {
                         let handle = api::$class::from_saved_in(saved, &part.try_borrow()?.0)
                             .map_err(error)?;
-                        Ok(crate::py::$class(handle, Owner::of(&part)))
+                        Ok(crate::py::$class(handle))
                     }
                     None => api::$class::from_saved(saved)
                         .map(crate::py::$class::from)
@@ -479,13 +302,26 @@ macro_rules! pickled_handles {
             ) -> PyResult<Bound<'py, PyTuple>> {
                 let restore = py.import("golf_py")?.getattr(stringify!($restore))?;
                 let saved = pyo3::types::PyBytes::new(py, &handle.0.saved().map_err(error)?);
-                let part = handle.1.bound(py, handle.0.history());
-                let args = PyTuple::new(py, [saved.into_any(), part])?;
+                let args = PyTuple::new(py, [saved])?;
                 PyTuple::new(py, [restore, args.into_any()])
             }
         )*
 
+        #[pyfunction]
+        fn _handle_stream(handle: &Bound<'_, PyAny>) -> PyResult<String> {
+            $(
+                if let Ok(value) = handle.cast::<crate::py::$class>() {
+                    // A detached handle can rejoin its last definition on a later
+                    // save. Never search ancestors or choose among forks.
+                    let handle = &value.try_borrow()?.0;
+                    return Ok(handle.saved_history().to_string());
+                }
+            )*
+            Err(pyo3::exceptions::PyTypeError::new_err("expected a Golf handle"))
+        }
+
         fn register_handles(m: &Bound<'_, PyModule>) -> PyResult<()> {
+            m.add_function(pyo3::wrap_pyfunction!(_handle_stream, m)?)?;
             let register = m.py().import("copyreg")?.getattr("pickle")?;
             $(
                 m.add_function(pyo3::wrap_pyfunction!($restore, m)?)?;
@@ -515,7 +351,7 @@ pickled_handles! {
 /// each pickled as a handle is, and loads them back into the class.
 macro_rules! pickled_groups {
     ($($class:ident, $reduce:ident, $restore:ident,
-        |$value:ident, $owner:ident| ($($field:expr),* $(,)?), |$($arg:ident: $ty:ty),*| $build:expr;)*) => {
+        |$value:ident| ($($field:expr),* $(,)?), |$($arg:ident: $ty:ty),*| $build:expr;)*) => {
         $(
             #[pyfunction]
             fn $restore($($arg: $ty),*) -> crate::py::$class {
@@ -528,7 +364,6 @@ macro_rules! pickled_groups {
                 $value: &crate::py::$class,
             ) -> PyResult<Bound<'py, PyTuple>> {
                 let restore = py.import("golf_py")?.getattr(stringify!($restore))?;
-                let $owner = &$value.1;
                 let $value = &$value.0;
                 let args = PyTuple::new(py, [$($field.into_pyobject(py)?.into_any()),*])?;
                 PyTuple::new(py, [restore, args.into_any()])
@@ -549,49 +384,17 @@ macro_rules! pickled_groups {
     };
 }
 
-/// Each handle of `handles` as its Python class, holding `owner`.
-fn py_handles<A: Copy + HasHistory, P>(
-    handles: &[A],
-    owner: &Owner,
-    class: fn(A, Owner) -> P,
-) -> Vec<P> {
-    handles
-        .iter()
-        .map(|&h| class(h, owner.only(h.history())))
-        .collect()
+fn py_handles<A: Copy, P>(handles: &[A], class: fn(A) -> P) -> Vec<P> {
+    handles.iter().copied().map(class).collect()
 }
-
-/// A handle's history, as [`Owner::only`] picks its part by.
-trait HasHistory {
-    fn history(&self) -> Option<golf::part::PartStreamKey>;
-}
-
-macro_rules! has_history {
-    ($($api:ty),*) => {
-        $(impl HasHistory for $api {
-            fn history(&self) -> Option<golf::part::PartStreamKey> {
-                <$api>::history(self)
-            }
-        })*
-    };
-}
-
-has_history!(
-    api::Face,
-    api::Edge,
-    api::Vertex,
-    api::Mark,
-    api::Sketch,
-    api::Chain
-);
 
 pickled_groups! {
     Extruded, _reduce_extruded, _restore_extruded,
-        |e, owner| (
-            crate::py::Body(e.body, owner.only(e.body.history())),
-            py_handles(&e.start_faces, owner, crate::py::Face),
-            py_handles(&e.end_faces, owner, crate::py::Face),
-            py_handles(&e.walls, owner, crate::py::Face)
+        |e| (
+            crate::py::Body(e.body),
+            py_handles(&e.start_faces, crate::py::Face),
+            py_handles(&e.end_faces, crate::py::Face),
+            py_handles(&e.walls, crate::py::Face)
         ),
         |body: crate::py::Body,
          start: Vec<PyRef<'_, crate::py::Face>>,
@@ -603,9 +406,9 @@ pickled_groups! {
             walls: walls.iter().map(|f| f.0).collect(),
         };
     ChainOffset, _reduce_chain_offset, _restore_chain_offset,
-        |o, owner| (
-            py_handles(&o.chains, owner, crate::py::Chain),
-            py_handles(&o.loops, owner, crate::py::Sketch)
+        |o| (
+            py_handles(&o.chains, crate::py::Chain),
+            py_handles(&o.loops, crate::py::Sketch)
         ),
         |chains: Vec<PyRef<'_, crate::py::Chain>>, loops: Vec<PyRef<'_, crate::py::Sketch>>|
             api::ChainOffset {
@@ -613,10 +416,10 @@ pickled_groups! {
                 loops: loops.iter().map(|s| s.0).collect(),
             };
     Imprinted, _reduce_imprinted, _restore_imprinted,
-        |i, owner| (
-            py_handles(&i.edges, owner, crate::py::Edge),
-            py_handles(&i.faces, owner, crate::py::Face),
-            py_handles(&i.marks, owner, crate::py::Mark)
+        |i| (
+            py_handles(&i.edges, crate::py::Edge),
+            py_handles(&i.faces, crate::py::Face),
+            py_handles(&i.marks, crate::py::Mark)
         ),
         |edges: Vec<PyRef<'_, crate::py::Edge>>,
          faces: Vec<PyRef<'_, crate::py::Face>>,
@@ -626,15 +429,15 @@ pickled_groups! {
             marks: marks.iter().map(|m| m.0).collect(),
         };
     FaceList, _reduce_face_list, _restore_face_list,
-        |l, owner| (py_handles(l, owner, crate::py::Face),),
+        |l| (py_handles(l, crate::py::Face),),
         |faces: Vec<PyRef<'_, crate::py::Face>>|
             golf::modelling_api::ShapeList::from(faces.iter().map(|f| f.0).collect::<Vec<_>>());
     EdgeList, _reduce_edge_list, _restore_edge_list,
-        |l, owner| (py_handles(l, owner, crate::py::Edge),),
+        |l| (py_handles(l, crate::py::Edge),),
         |edges: Vec<PyRef<'_, crate::py::Edge>>|
             golf::modelling_api::ShapeList::from(edges.iter().map(|e| e.0).collect::<Vec<_>>());
     VertexList, _reduce_vertex_list, _restore_vertex_list,
-        |l, owner| (py_handles(l, owner, crate::py::Vertex),),
+        |l| (py_handles(l, crate::py::Vertex),),
         |vertices: Vec<PyRef<'_, crate::py::Vertex>>|
             golf::modelling_api::ShapeList::from(vertices.iter().map(|v| v.0).collect::<Vec<_>>());
 }

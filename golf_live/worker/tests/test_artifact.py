@@ -1,7 +1,6 @@
 # Copyright (C) 2026 Admix Pty. Ltd.
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-import copyreg
 import hashlib
 import io
 import json
@@ -12,12 +11,14 @@ import pickle
 import sys
 import tempfile
 import unittest
+import weakref
 from contextlib import redirect_stderr
 from dataclasses import dataclass
 from pathlib import Path
 from unittest.mock import patch
 
 import golf_py as g
+from golf_live_worker import artifact as model_artifact
 from golf_live_worker.artifact import ModelArtifact, file_module_name, read_geometry, save_model
 
 
@@ -30,7 +31,60 @@ class Stand:
     material: dict
 
 
+@dataclass
+class PlateFeatures:
+    top: g.Face
+
+
+@dataclass
+class Plate:
+    part: g.Part
+    features: PlateFeatures
+
+
+@dataclass
+class Carriage:
+    assembly: g.Assembly
+    features: PlateFeatures
+    modules: list[g.Placement]
+    plate: g.Placement
+
+
 class ArtifactTest(unittest.TestCase):
+    def test_invalid_binding_headers_are_refused_before_geometry_restore(self):
+        for header in ([0], ([0], []), ([0], {1: 0})):
+            with self.subTest(header=header), self.assertRaises(pickle.UnpicklingError):
+                model_artifact._ModelReader(pickle.dumps(header), None)
+
+    def test_nested_placement_aliases_survive_retargeting_and_saves(self):
+        root = g.Assembly()
+        module = g.Assembly()
+        old = g.Part.cuboid(1, 2, 3)
+        ref = weakref.ref(old)
+        link = module.place(old, bodies=old.bodies())
+        modules = [root.place(module), root.place(module)]
+        link.bodies = None
+        link.target = g.Part.cuboid(3, 4, 5)
+        del old
+        self.assertIsNone(ref())
+        face = link.target.faces()[0]
+        carriage = self._saved_twice(Carriage(root, PlateFeatures(face), modules, link))
+        for i, occurrence in enumerate(carriage.modules):
+            self.assertIs(occurrence, carriage.assembly.placements[i])
+            self.assertIs(occurrence.target.placements[0], carriage.plate)
+        self.assertEqual(carriage.features.top.area(carriage.plate.target), face.area(link.target))
+
+    def test_compat_selection_that_split_keeps_its_explicit_part(self):
+        from golf_py.compat import Box
+
+        box = Box(4, 4, 4)
+        face = max(box.faces(), key=lambda f: f.center().Z)
+        box.inner.cut(g.Part.cuboid(1, 8, 8))
+        for copy in (pickle.loads(pickle.dumps(face)), self._saved_twice(face)):
+            with self.assertRaises(g.AmbiguousError):
+                _ = copy.area
+            self.assertEqual(len(copy.inner.resolve(copy.part.inner)), 2)
+
     def test_model_snapshot_and_independent_reads(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "stand"
@@ -376,7 +430,7 @@ class ArtifactTest(unittest.TestCase):
         self.assertEqual(len(loaded["path"].extrude_open(part, 4)), 1)
         self.assertEqual(len(part.bodies()), 2)
 
-    def test_a_part_only_a_handle_names_is_kept_without_being_shown(self):
+    def test_a_sketch_does_not_save_its_part(self):
         plate = g.Part.empty()
         outline = g.Sketch.rectangle(plate, 40, 20)
         outline.extrude(plate, 4)
@@ -385,7 +439,9 @@ class ArtifactTest(unittest.TestCase):
             folder = Path(temp) / "model"
             save_model(folder, {"outline": outline, "shown": shown}, {})
             display, _ = read_geometry(folder)
-            loaded = ModelArtifact(folder).load()
+            artifact = ModelArtifact(folder)
+            self.assertEqual(len(artifact.geometry.restore()[0]), 1)
+            loaded = artifact.load()
         self.assertEqual([placement.name for placement in display.placements], ["shown"])
         self.assertEqual(loaded["outline"].id(), outline.id())
         with self.assertRaises(g.WrongPartError):
@@ -411,7 +467,7 @@ class ArtifactTest(unittest.TestCase):
         self.assertEqual([part.bounding_box().max()[0] for part in definitions], [0.5])
         self.assertEqual(loaded.bounding_box().max()[0], 0.5)
 
-    def test_a_handle_of_a_local_part_keeps_its_part_through_a_second_save(self):
+    def test_a_handle_saved_twice_carries_no_geometry(self):
         def make():
             return g.Part.cuboid(2, 3, 4).bodies()[0]
 
@@ -425,10 +481,102 @@ class ArtifactTest(unittest.TestCase):
                 definitions, _, _ = artifact.geometry.restore()
                 body = artifact.load()
                 self.assertEqual(len(display.placements), 0)
-                self.assertEqual([part.bounding_box().max() for part in definitions], [(1, 1.5, 2)])
-        _, (_, part) = copyreg.dispatch_table[g.Body](body)
-        self.assertEqual(part.bodies(), [body])
-        self.assertEqual(body.colour(part), None)
+                self.assertEqual(len(definitions), 0)
+
+    def test_detached_features_rejoin_only_an_explicit_matching_definition(self):
+        part = g.Part.cuboid(2, 3, 4)
+        face = part.faces()[0]
+        features = self._saved_twice(PlateFeatures(face))
+        with self.assertRaises(g.WrongPartError):
+            features.top.area(part)
+        module = g.Assembly()
+        link = module.place(part)
+        root = g.Assembly()
+        root.place(module)
+        root.place(module)
+        for target in (root, link):
+            restored, owner = self._saved_twice((features, target))
+            if isinstance(owner, g.Assembly):
+                a, b = owner.placements
+                self.assertIs(a.target, b.target)
+                owner = a.target.placements[0]
+            self.assertEqual(restored.top.area(owner.target), face.area(part))
+            with self.assertRaises(g.WrongPartError):
+                restored.top.area(part)
+        fork = self._saved_twice(Plate(part.fork(), features))
+        with self.assertRaises(g.WrongPartError):
+            fork.features.top.area(fork.part)
+        self.assertEqual(fork.features.top.resolve(fork.part), [fork.part.faces()[0]])
+
+    def test_detached_split_handle_rejoins_its_last_load_only(self):
+        original = g.Part.cuboid(4, 4, 4)
+        (body,) = original.bodies()
+        original.cut(g.Part.cuboid(1, 8, 8))
+        body, loaded = self._saved_twice((body, original))
+        detached = self._saved_twice(pickle.loads(pickle.dumps(body)))
+        with self.assertRaises(g.WrongPartError):
+            detached.colour(loaded)
+        handle, old, current = self._saved_twice((detached, original, loaded))
+        with self.assertRaises(g.WrongPartError):
+            handle.colour(old)
+        with self.assertRaises(g.AmbiguousError):
+            handle.colour(current)
+        self.assertEqual(len(handle.resolve(current)), 2)
+
+    def test_feature_dataclass_survives_edits_and_repeated_saves(self):
+        part = g.Part.empty()
+        (blank,) = g.Sketch.rectangle(part, 4, 4).extrude(part, 4)
+        plate = self._saved_twice(Plate(part, PlateFeatures(blank.end_faces()[0])))
+        self.assertAlmostEqual(plate.features.top.area(plate.part), 16)
+        plate.part.cut(g.Part.cuboid(1, 8, 16))
+        plate = self._saved_twice(plate)
+        pieces = plate.features.top.resolve(plate.part)
+        self.assertEqual(len(pieces), 2)
+        self.assertAlmostEqual(sum(face.area(plate.part) for face in pieces), 12)
+        for body in plate.part.bodies():
+            plate.part.remove_body(body)
+        plate = self._saved_twice(plate)
+        self.assertEqual(plate.features.top.resolve(plate.part), [])
+
+    def test_retargeted_selectors_and_feature_handles_do_not_keep_the_source(self):
+        part = g.Part.cuboid(4, 4, 4)
+        reference = weakref.ref(part)
+        assembly = g.Assembly()
+        link = assembly.place(part, bodies=part.bodies())
+        assembly.place(part)
+        link.target = part.fork()
+        assembly.remove(1)
+        del part
+        self.assertIsNone(reference())
+        assembly = self._saved_twice(assembly)
+        (placed,) = assembly.iter_placed_parts()
+        self.assertEqual(placed.bodies, placed.part.bodies())
+
+    def test_only_the_returned_fork_is_saved_with_an_inherited_selection(self):
+        source = g.Part.cuboid(4, 4, 4)
+        face = source.faces()[0]
+        assembly = g.Assembly("frame")
+        fork = source.fork()
+        fork.move_by(g.Location.translation(1, 0, 0))
+        reference = weakref.ref(source)
+        assembly.place(fork)
+        assembly.place(fork)
+        own = fork.faces()[0]
+        area = own.area(fork)
+        del source
+        self.assertIsNone(reference())
+        with tempfile.TemporaryDirectory() as temp:
+            for name in ("first", "second"):
+                folder = Path(temp) / name
+                save_model(folder, (face, own, assembly), {})
+                artifact = ModelArtifact(folder)
+                self.assertEqual(len(artifact.geometry.restore()[0]), 1)
+                face, own, assembly = artifact.load()
+                (fork,) = assembly.iter_unique_parts()
+                self.assertEqual(face.resolve(fork), [own])
+                self.assertEqual(own.area(fork), area)
+                with self.assertRaises(g.WrongPartError):
+                    face.area(fork)
 
     def test_a_placement_chooses_bodies_of_its_target_after_two_saves(self):
         part = g.Part.cuboid(4, 4, 4)
@@ -474,7 +622,7 @@ class ArtifactTest(unittest.TestCase):
                 self.assertEqual(placed.placed().num_solids(), 1)
                 self.assertEqual(placed.placed().bounding_box().max(), (2, 2, 2))
 
-    def test_a_list_of_faces_of_two_parts_keeps_each_part(self):
+    def test_a_list_of_faces_binds_only_to_returned_parts(self):
         def make():
             one = g.Part.cuboid(1, 1, 1)
             two = g.Part.cuboid(2, 2, 2)
@@ -483,10 +631,10 @@ class ArtifactTest(unittest.TestCase):
         faces, one, two = self._saved_twice(make())
         self.assertIn(faces[0], one.faces())
         self.assertIn(faces[1], two.faces())
-        for kept in (make()[0], make()[0][0:2]):
-            kept = self._saved_twice(kept)
-            parts = [copyreg.dispatch_table[g.Face](face)[1][1] for face in kept]
-            self.assertEqual([round(face.area(part), 9) for face, part in zip(kept, parts)], [1, 4])
+        for kept in (faces, faces[0:2]):
+            detached = self._saved_twice(kept)
+            self.assertEqual(detached[0].resolve(one), [faces[0]])
+            self.assertEqual(detached[1].resolve(two), [faces[1]])
 
     def test_a_placement_of_an_assembly_only_a_placement_reaches_stays_its_child(self):
         inner = g.Assembly("inner")

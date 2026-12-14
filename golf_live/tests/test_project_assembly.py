@@ -17,7 +17,10 @@ def materialize_example(project, guide, version):
         ("python", "src/frame.py"),
         ("python", "src/bracket.py"),
         ("python", "src/machine.py"),
-        ("python", "src/modify.py"),
+        ("python", "src/original.py"),
+        ("python", "src/extract/bracket.py"),
+        ("python", "src/modify/bracket.py"),
+        ("python", "src/reassemble.py"),
         ("python", "src/checks.py"),
     }
     for _, path, source in snippets:
@@ -104,6 +107,8 @@ assert left.placements[0].target is right.placements[0].target
 volume(left.placements[0].target, 288)
 volume(load("bracket-thick"), 384)
 
+volume(load("local-bracket"), 240)
+volume(load("edited-local"), 360)
 original, all_uses, one_use = map(load, ("original", "modified-all", "modified-one"))
 assert original.placements[0].target.placements[0].colour is not None
 assert all_uses.placements[0].target is all_uses.placements[1].target

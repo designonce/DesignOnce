@@ -316,6 +316,31 @@ fn a_loaded_split_handle_does_not_edit_the_part_it_was_saved_from() {
     let saved = body.saved().expect("the body saves");
     let loaded = Part::from_pickle_bytes(&part.pickle_bytes().expect("a pickle")).expect("a load");
     let mine = ModellingBody::from_saved_in(&saved, &loaded).expect("the loaded handle");
+    let again = mine.saved().expect("save the split handle again");
+    let detached = ModellingBody::from_saved(&again).expect("detached");
+    assert_eq!(detached.history(), None);
+    assert_eq!(detached.saved_history(), mine.saved_history());
+    let mut obsolete = again.clone();
+    obsolete[b"GOLFHANDLE".len()] = 2;
+    assert!(ModellingBody::from_saved(&obsolete).is_err());
+    let sibling =
+        Part::from_pickle_bytes(&part.pickle_bytes().expect("a pickle")).expect("sibling");
+    assert_eq!(mine.saved_history(), loaded.part().key().stream());
+    assert_eq!(
+        ModellingBody::from_saved_in(&again, &sibling)
+            .expect_err("a different load")
+            .kind,
+        ErrorKind::WrongPart
+    );
+    let selector = ModellingBody::from_saved_selection_in(&again, &sibling).expect("detached");
+    assert_eq!(selector.history(), None);
+    assert_eq!(selector.saved_history(), mine.saved_history());
+    assert_eq!(
+        selector.resolve(&sibling).expect("explicitly"),
+        sibling.bodies()
+    );
+    let own = Part::from_pickle_bytes(&loaded.pickle_bytes().expect("save again")).expect("own");
+    ModellingBody::from_saved_in(&again, &own).expect("same chain of loads");
     let [piece, _]: [_; 2] = part.bodies().try_into().expect("two pieces");
     piece.remove(&mut part).expect("one piece goes");
     let version = part.part().key();

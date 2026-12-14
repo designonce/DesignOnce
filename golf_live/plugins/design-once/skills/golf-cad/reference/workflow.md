@@ -15,12 +15,20 @@ from dataclasses import dataclass
 import golf_py as golf
 
 @dataclass
+class StandFeatures:
+    top: golf.Face
+
+@dataclass
 class Stand:
     base: golf.Part
+    features: StandFeatures
     material: str
 
 def build(height=4):
-    return Stand(golf.Part.cuboid(10, 10, height), "aluminium")
+    base = golf.Part.empty()
+    (blank,) = golf.Sketch.rectangle(base, 10, 10).extrude(base, height)
+    (top,) = blank.end_faces()
+    return Stand(base, StandFeatures(top), "aluminium")
 ```
 
 ```sh
@@ -29,9 +37,10 @@ golf inspect base --summary --model build/stand
 golf validate base --model build/stand
 ```
 
-Inside an initialized project, `golf build` uses the default model in `pyproject.toml`. Use
-`golf context` to find the available saved models. This example uses an explicit entry for a one-off
-build. To build a reusable prerequisite, register a named model and run `golf build <name>`. See
+The unnamed part takes its field name, `base`, in this saved model. Inside an initialized project,
+`golf build` uses the default model in `pyproject.toml`. Use `golf context` to find the available
+saved models. This example uses an explicit entry for a one-off build. To build a reusable
+prerequisite, register a named model and run `golf build <name>`. See
 [project targets and saved models](saved-models.md) for the machine example.
 
 ## Modifiers and analyses

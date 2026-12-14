@@ -12,7 +12,9 @@ possible.
 ## Skills
 
 Skills are in `.agents/skills/`; `.claude/skills/` has relative symlinks to them. Read the relevant
-`SKILL.md` before working in its scope.
+`SKILL.md` before working in its scope. Read [golf-api](.agents/skills/golf-api/SKILL.md) before
+changing the modelling API, bindings, assembly ownership, or model serialization. Never hide
+references to parts.
 
 ## The skills golf gives its users
 

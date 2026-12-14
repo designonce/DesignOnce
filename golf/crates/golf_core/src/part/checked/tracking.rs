@@ -810,12 +810,17 @@ impl Part {
     /// fork made since but other restores: so that what a script saved with that version names
     /// the same records here.
     pub fn restored_from(&self, issuer: PartKey) -> bool {
+        self.restored_from_stream(issuer.stream())
+    }
+
+    /// Whether this history was restored from `stream` without an intervening explicit fork.
+    pub fn restored_from_stream(&self, stream: crate::part::PartStreamKey) -> bool {
         self.tracking
             .ancestry
             .iter()
             .rev()
             .take_while(|link| link.restored)
-            .any(|link| link.source.stream() == issuer.stream())
+            .any(|link| link.source.stream() == stream)
     }
 
     /// The earliest version that this version holds the same model as, by its forks: this version

@@ -6,6 +6,7 @@ golf by changing its import to `from golf_py.compat import *`. Each name calls t
 that does the same thing. Only the names and the results' shapes are build123d's; the geometry is
 golf_py's. golf_py loads this module when it is imported."""
 
+import copyreg
 import math
 
 import golf_py
@@ -138,6 +139,13 @@ Plane.XZ = Plane(inner=golf_py.Plane.XZ)
 Plane.YZ = Plane(inner=golf_py.Plane.YZ)
 
 
+def _bind(handle, part):
+    # These wrappers explicitly own the part. Use the same restoration as a
+    # Golf model, including when the selection has split or disappeared.
+    restore, (identity,) = copyreg.dispatch_table[type(handle)](handle)
+    return restore(identity, part)
+
+
 class _Sketch:
     """A build123d sketch: a golf_py sketch in a part of its own. Moving, placing or combining it
     gives a new sketch and leaves this one as it is, as build123d's do."""
@@ -145,6 +153,10 @@ class _Sketch:
     def __init__(self, make):
         self.part = golf_py.Part.empty()
         self.inner = make(self.part)
+
+    def __setstate__(self, state):
+        self.__dict__.update(state)
+        self.inner = _bind(self.inner, self.part)
 
     def changed(self, change):
         """A copy, changed in its own part by `change(part, sketch)`."""
@@ -231,6 +243,10 @@ class _Shape:
     def __init__(self, inner, part):
         self.inner, self.part = inner, part
 
+    def __setstate__(self, state):
+        self.__dict__.update(state)
+        self.inner = _bind(self.inner, self.part.inner)
+
     def center(self):
         return Vector(self.inner.centre(self.part.inner))
 
@@ -273,6 +289,11 @@ class ShapeList:
 
     def __init__(self, inner, part, shape):
         self.inner, self.part, self.shape = inner, part, shape
+
+    def __setstate__(self, state):
+        self.__dict__.update(state)
+        restore, (handles,) = copyreg.dispatch_table[type(self.inner)](self.inner)
+        self.inner = restore([_bind(handle, self.part.inner) for handle in handles])
 
     def _of(self, inner):
         return ShapeList(inner, self.part, self.shape)

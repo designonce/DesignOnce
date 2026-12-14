@@ -57,12 +57,15 @@ struct SavedHandle {
     tracked: u64,
     origin: PartKey,
     origin_tracked: u64,
+    // Split or deleted handles can still name records from before the last load.
+    binding: Option<PartStreamKey>,
 }
 
-const SAVED_HANDLE_HEADER: &[u8] = b"GOLFHANDLE\x02";
+const SAVED_HANDLE_HEADER: &[u8] = b"GOLFHANDLE\x03";
 
 /// A handle read back from its saved bytes.
 pub(crate) struct SavedSelection<T: Tracked> {
+    pub(crate) binding: PartStreamKey,
     pub(crate) read_at: PartKey,
     pub(crate) key: Key<T>,
     pub(crate) tracked: StableId<T>,
@@ -100,6 +103,9 @@ pub(crate) fn save_handle<T: Tracked>(
             tracked: tracked.value(),
             origin: origin.issuer,
             origin_tracked: origin.id.value(),
+            binding: loaded
+                .map(|l| l.stream)
+                .filter(|stream| *stream != read_at.stream()),
         },
     )
 }
@@ -110,6 +116,7 @@ pub(crate) fn read_handle<T: Tracked>(bytes: &[u8]) -> Result<SavedSelection<T>>
         .filter(|_| saved.kind == T::KIND as u8)
         .ok_or_else(|| crate::pickle::decode_error("a saved handle of another kind"))?;
     Ok(SavedSelection {
+        binding: saved.binding.unwrap_or_else(|| saved.read_at.stream()),
         read_at: saved.read_at,
         key,
         tracked: StableId::new(saved.tracked),
@@ -127,9 +134,9 @@ pub(crate) struct Loaded<T: Tracked> {
     /// The identity the handle was first given out as, before any save, which `resolve` falls
     /// back to in another part restored from the same save or descended from its first part.
     pub(crate) saved: TrackedId<T>,
-    /// The history of the part restored with it, or `None` for a handle read without a part,
-    /// which only `resolve` uses.
-    pub(crate) load: Option<PartStreamKey>,
+    /// Keep the last binding for a later save even when this load is detached.
+    pub(crate) stream: PartStreamKey,
+    pub(crate) bound: bool,
 }
 
 impl<T: Tracked> Clone for Loaded<T> {
@@ -146,15 +153,21 @@ pub(crate) fn home<T: Tracked>(
     read_at: PartKey,
     loaded: Option<Loaded<T>>,
 ) -> Option<PartStreamKey> {
-    loaded.map_or(Some(read_at.stream()), |loaded| loaded.load)
+    loaded.map_or(Some(read_at.stream()), |loaded| {
+        loaded.bound.then_some(loaded.stream)
+    })
 }
 
 /// A handle read from saved bytes without a part: it keeps the identity it was first given out
 /// as, for `resolve`, and is used on no part without it.
-pub(crate) fn unbound<T: Tracked>(origin: TrackedId<T>) -> Option<Loaded<T>> {
+pub(crate) fn unbound<T: Tracked>(
+    origin: TrackedId<T>,
+    stream: PartStreamKey,
+) -> Option<Loaded<T>> {
     Some(Loaded {
         saved: origin,
-        load: None,
+        stream,
+        bound: false,
     })
 }
 
@@ -167,8 +180,12 @@ pub(crate) struct LoadedHandle<T: Tracked> {
 }
 
 /// Whether `current` is of the history of `read_at` or was restored from a save of it.
-fn saved_with(current: &golf_core::part::Part, read_at: PartKey) -> bool {
-    current.key().stream() == read_at.stream() || current.restored_from(read_at)
+fn saved_with(current: &golf_core::part::Part, read_at: PartKey, binding: PartStreamKey) -> bool {
+    let stream = current.key().stream();
+    (stream == read_at.stream() || current.restored_from(read_at))
+        && (binding == read_at.stream()
+            || stream == binding
+            || current.restored_from_stream(binding))
 }
 
 /// The body a placement record names, as a saved selection.
@@ -178,6 +195,7 @@ fn chosen_selection(
     let key = Key::from_parts(body.key.index, body.key.version)
         .ok_or_else(|| ModelError::invalid("from_chosen", "a placement's body has no valid key"))?;
     Ok(SavedSelection {
+        binding: body.read_at.0.stream(),
         read_at: body.read_at.0,
         key,
         tracked: StableId::new(body.tracked),
@@ -207,6 +225,7 @@ fn load_selection<T: Tracked>(
         key,
         tracked,
         origin,
+        binding,
     }: SavedSelection<T>,
     part: &Part,
 ) -> Result<LoadedHandle<T>> {
@@ -217,9 +236,10 @@ fn load_selection<T: Tracked>(
     };
     let loaded = Loaded {
         saved: origin,
-        load: Some(current.key().stream()),
+        stream: current.key().stream(),
+        bound: true,
     };
-    if !saved_with(current, read_at) {
+    if !saved_with(current, read_at, binding) {
         return Err(ModelError::new(
             ErrorKind::WrongPart,
             "load",
@@ -427,9 +447,9 @@ macro_rules! handle {
             ///
             /// [`Io`](ErrorKind::Io) where `bytes` is not a saved handle of this kind.
             pub fn from_saved(bytes: &[u8]) -> Result<Self> {
-                let SavedSelection { read_at, key, tracked, origin } = read_handle(bytes)?;
+                let SavedSelection { read_at, key, tracked, origin, binding } = read_handle(bytes)?;
                 Ok(Self {
-                    loaded: unbound(origin),
+                    loaded: unbound(origin, binding),
                     ..Self::restored(read_at, key, tracked)
                 })
             }
@@ -470,6 +490,11 @@ macro_rules! handle {
             /// saved bytes without a part, which only `resolve` uses.
             pub fn history(&self) -> Option<PartStreamKey> {
                 home(self.read_at, self.loaded)
+            }
+
+            /// The exact history to match when saving this handle, even while detached.
+            pub fn saved_history(&self) -> PartStreamKey {
+                self.loaded.map_or(self.read_at.stream(), |loaded| loaded.stream)
             }
 
             /// [`stable_id`](Self::stable_id) with the history that gave it out.
@@ -620,12 +645,13 @@ impl ModellingBody {
             key,
             tracked,
             origin,
+            binding,
         } = chosen_selection(body)?;
         Ok(Self(OwnerHandle {
             read_at,
             key,
             tracked,
-            loaded: unbound(origin),
+            loaded: unbound(origin, binding),
         }))
     }
 
@@ -659,17 +685,19 @@ impl ModellingBody {
             key,
             tracked,
             origin,
+            binding,
         }: SavedSelection<golf_core::part::Body>,
         part: &Part,
     ) -> Self {
-        let load = saved_with(part.part(), read_at).then(|| part.part().key().stream());
+        let load = saved_with(part.part(), read_at, binding).then(|| part.part().key().stream());
         Self(OwnerHandle {
             read_at,
             key,
             tracked,
             loaded: Some(Loaded {
                 saved: origin,
-                load,
+                stream: load.unwrap_or(binding),
+                bound: load.is_some(),
             }),
         })
     }
@@ -698,6 +726,11 @@ impl ModellingBody {
     /// placement record without a part, which only `resolve` uses.
     pub fn history(&self) -> Option<PartStreamKey> {
         self.0.history()
+    }
+
+    /// The exact history to match when saving this handle, even while detached.
+    pub fn saved_history(&self) -> PartStreamKey {
+        self.0.saved_history()
     }
 
     /// What the body became in `part`, a later version of its part or a fork of it made after it
