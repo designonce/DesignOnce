@@ -398,8 +398,19 @@ fn lock_file(out: &Path) -> io::Result<fs::File> {
 /// Whether a page server runs for the project whose output folder is `out`. The check holds the
 /// lock shared for a moment, so it never looks like a server to another check or a starting server.
 pub(crate) fn served(out: &Path) -> bool {
-    fs::File::open(out.join(LOCK_FILE))
-        .is_ok_and(|file| matches!(file.try_lock_shared(), Err(fs::TryLockError::WouldBlock)))
+    let Ok(file) = fs::File::open(out.join(LOCK_FILE)) else {
+        return false;
+    };
+    match file.try_lock_shared() {
+        // A child process started on another thread keeps a copy of the file, and the lock with
+        // it, until it runs its program. Unlocking releases the lock through every copy.
+        Ok(()) => {
+            let _ = file.unlock();
+            false
+        }
+        Err(fs::TryLockError::WouldBlock) => true,
+        Err(fs::TryLockError::Error(_)) => false,
+    }
 }
 
 #[cfg(test)]
@@ -1505,7 +1516,9 @@ mod tests {
         assert!(!served(&out));
         lock.try_lock().expect("hold page lock");
         assert!(served(&out));
-        drop(lock);
+        // Other tests start child processes, which hold a copy of the file for a moment, so closing
+        // it does not release the lock at once; unlocking does.
+        lock.unlock().expect("release page lock");
         assert!(!served(&out));
         fs::remove_dir_all(root).expect("remove test folder");
     }
@@ -1559,7 +1572,7 @@ mod tests {
         assert!(!served(&out));
         let release = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(100));
-            drop(check);
+            check.unlock().expect("release the served check's lock");
         });
         lock_for_start_with(&out, Duration::from_secs(10))
             .expect("a served check is not a page server");
@@ -1578,7 +1591,9 @@ mod tests {
         let mut waits = Vec::new();
         acquire_lock(&contender, |duration| {
             waits.push(duration);
-            drop(holder.take());
+            if let Some(holder) = holder.take() {
+                holder.unlock().expect("release probe lock");
+            }
         })
         .expect("probe releases its lock during the first wait");
         assert_eq!(waits, [Duration::from_millis(40)]);

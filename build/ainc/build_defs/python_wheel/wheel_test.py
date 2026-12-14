@@ -412,7 +412,7 @@ class MovingPublishTest(unittest.TestCase):
         return sorted(names)
 
     def test_beta_github_publish_is_refused_before_remote_writes(self):
-        with patch.object(wheel.subprocess, "run") as remote, self.assertRaisesRegex(SystemExit, "beta.yml"):
+        with patch.object(wheel.subprocess, "run") as remote, self.assertRaisesRegex(SystemExit, "release.yml"):
             self.publish("0.1.0.dev1", beta=True)
         remote.assert_not_called()
 

@@ -129,7 +129,7 @@ class ReleaseTest(unittest.TestCase):
             patch.object(publish_moving, "commit_info") as commit,
             patch.object(publish_moving.subprocess, "run") as run,
         ):
-            with self.assertRaisesRegex(SystemExit, "beta.yml"):
+            with self.assertRaisesRegex(SystemExit, "release.yml"):
                 publish_moving.publish("beta", now=moment)
         commit.assert_not_called()
         run.assert_not_called()
@@ -657,7 +657,7 @@ class ReleaseTest(unittest.TestCase):
                 json.loads(gh.call_args_list[0].kwargs["input"]),
                 {
                     "ref": "main",
-                    "inputs": {"commit": "a" * 40, "version": version},
+                    "inputs": {"channel": "full", "commit": "a" * 40, "version": version},
                 },
             )
             self.assertEqual(gh.call_args.args[0], ["gh", "run", "watch", "12", "--repo", repo, "--exit-status"])

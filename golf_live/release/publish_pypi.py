@@ -69,7 +69,7 @@ def start(commit: str, version: str) -> int:
             "--input",
             "-",
         ],
-        input=json.dumps({"ref": "main", "inputs": {"commit": commit, "version": version}}),
+        input=json.dumps({"ref": "main", "inputs": {"channel": "full", "commit": commit, "version": version}}),
         stdout=subprocess.PIPE,
         text=True,
         check=True,

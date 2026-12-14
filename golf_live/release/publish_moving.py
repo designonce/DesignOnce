@@ -5,7 +5,7 @@
 
 `--tag beta --plan` selects the next PyPI beta version without building.
 `--tag branch-<name>` replaces that branch's moving GitHub release.
-Beta publishing is done by the public beta.yml workflow, not by this publisher.
+Beta publishing is done by the public release.yml workflow, not by this publisher.
 """
 
 import argparse
@@ -113,7 +113,7 @@ def publish(tag, commit=None, note=None, branch=None, now=None, pr=None, merged_
     if not re.fullmatch(r"(?:beta|branch-[A-Za-z0-9._-]+)", tag):
         raise ValueError("invalid moving tag")
     if tag == "beta":
-        raise SystemExit("beta is published by DesignOnce beta.yml; use --tag beta --plan only")
+        raise SystemExit("beta is published by DesignOnce release.yml; use --tag beta --plan only")
     sha, _ = commit_info(commit)
     # The publish time, not the commit time: a second publish of one commit gets new wheel names, so
     # it never replaces a wheel an index still names.

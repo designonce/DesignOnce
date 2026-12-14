@@ -363,7 +363,7 @@ def _publish(args):
         or getattr(args, "index_channel", None) == "beta"
         or getattr(args, "moving_tag", None) == "beta"
     ):
-        sys.exit("beta wheels are published to PyPI by beta.yml, not to GitHub Releases")
+        sys.exit("beta wheels are published to PyPI by release.yml, not to GitHub Releases")
     settings = [getattr(args, key, None) for key in ("pages_branch", "index_base_url", "index_channel")]
     if any(settings):
         if not all(settings) or not getattr(args, "commit", None):

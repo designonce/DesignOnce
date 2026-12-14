@@ -483,16 +483,16 @@ carries the `wine` label; its CI job runs it separately.
 PyPI releases go to one project, `design-once`, with two wheels per version:
 `design_once-<version>-cp311-abi3-manylinux_2_34_x86_64.whl` and
 `design_once-<version>-cp311-abi3-win_amd64.whl`. A beta version has the form
-`0.3.2.devYYYYMMDDHHMMSS`. On each push to `designonce/DesignOnce` `main`, `beta.yml` builds and
+`0.3.2.devYYYYMMDDHHMMSS`. On each push to `designonce/DesignOnce` `main`, `release.yml` builds and
 publishes the two wheels and the matching npm packages. It then publishes the beta plugin. The
 plugin installs its exact beta version from PyPI. Beta has no GitHub release, Pages index,
 `beta.json`, or fallback release.
 
-A full release has a final version, such as `0.4.0`. A maintainer starts `release.yml` in
-`designonce/DesignOnce` with the head of `main` and the version; it builds only that commit. It runs
-the same jobs as `beta.yml` with channel `full`: the npm packages with dist-tag `latest`, the two
-wheels, then `plugin/full`, then a ChatGPT plugin ZIP. Both run in `designonce/DesignOnce`, so PyPI
-and npm name it as the source of every release.
+A full release has a final version, such as `0.4.0`. A maintainer runs `release.yml` in
+`designonce/DesignOnce` with channel `full`, the head of `main` and the version; it builds only that
+commit. It runs the same jobs as a beta: the npm packages with dist-tag `latest`, the two wheels,
+then `plugin/full`, then a ChatGPT plugin ZIP. Every release comes from this one workflow in
+`designonce/DesignOnce`, so PyPI and npm name the same source for each version.
 
 GitHub releases in `designonce/golf-live` are for developer branches:
 
