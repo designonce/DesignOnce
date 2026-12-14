@@ -232,7 +232,16 @@ below give their APIs.
 - `mesh(chord, angle)` gives a `Mesh`: `points()`, `triangles()`, `faces()` (each triangle's face
   id), `deviation()`, `open_edges()` and `issues()`, each a `MeshIssue` (`kind()`, a
   `MeshIssueKind`; `message()`, `position()`, `faces()`, `edges()`). `closed_mesh(chord, angle)`
-  raises unless the mesh is a closed surface.
+  raises unless the mesh is a closed surface. Where only sheets' free edges leave the mesh open,
+  `part.closed_mesh` names only the open sheets of the product. `mesh.faces()` gives record IDs for
+  the revision that produced the mesh. To follow a face across edits, save its handle with the part,
+  resolve it on the edited part and mesh again.
+- `body.mesh(part, chord, angle)` and `sheet.mesh(part, chord, angle)` mesh that one body or sheet
+  alone, in the part's frame, whether or not it is in the product. The mesh's issues, single
+  precision included, are checked on that mesh alone, as in a file written from it. Use it to write
+  one body to STL, or to check that one body closes. `body.closed_mesh(part, chord, angle)` and
+  `sheet.closed_mesh(part, chord, angle)` raise unless that mesh is a closed surface. A body or
+  sheet that an edit split or removed raises, as other handle calls do. A wireframe has no meshes.
 - `part.match_faces(other, tolerance)` compares two parts in the same place, such as two reads of
   one design: a list of `FaceMatch`, each with its `change()` (a `FaceChange`: `Identical`,
   `Reshaped`, `Flipped`, `Split`, `Merged`, `Regrouped`, `Added` or `Removed`) and the face ids
@@ -259,12 +268,12 @@ below give their APIs.
   `part.sheets()` and `part.wireframes()` give their `Sheet` and `Wireframe` handles beside
   `part.bodies()`; `part.sheet(id)` and `part.wireframe(id)` find one by id. A sheet gives
   `faces(part)`, `edges(part)`, `vertices(part)`, `area(part)`, `bounding_box(part)`,
-  `is_closed(part)` (no free edges), `placement(part)`, `colour(part)` and
-  `move_by(part, location)`; a wireframe the same but faces, area and `is_closed`. Solid operations
-  leave sheets alone, but for `offset`, and Booleans refuse a part that holds one. Show a part with
-  sheets with `sheets=n`, as `solids=n` for solids; a sheet's free edges are not findings. A part
-  with bodies and sheets shows, measures and exports only its bodies unless `set_product` chooses
-  the sheets too.
+  `is_closed(part)` (no free edges), `mesh(part, chord, angle)`, `closed_mesh(part, chord, angle)`,
+  `placement(part)`, `colour(part)` and `move_by(part, location)`; a wireframe the same but faces,
+  area, `is_closed` and the meshes. Solid operations leave sheets alone, but for `offset`, and
+  Booleans refuse a part that holds one. Show a part with sheets with `sheets=n`, as `solids=n` for
+  solids; a sheet's free edges are not findings. A part with bodies and sheets shows, measures and
+  exports only its bodies unless `set_product` chooses the sheets too.
 - `body.into_sheet(part)` turns a body into sheets in its part and returns them.
   `part.remove_body(body)` takes a body out of the part. `Sheet.from_faces(part, faces)` gives a new
   part holding copies of faces of `part` as sheets, one for each set of faces that join; the copies
@@ -318,8 +327,8 @@ below give their APIs.
   `part.marks()` gives every mark and `face.marks(part)` a face's, in the face's order. A `Mark` is
   a handle like a `Face`'s: it has `id()` (such as `Mark(2v1)`), `resolve(part)` (one mark where an
   edit kept it, its pieces where an edit cut it, none where it was removed), `face(part)`,
-  `point_at(part, t)` (`t` from 0 to 1), `ends(part)` and `is_closed(part)`, and pickles with its
-  part. An edge made from a mark has the mark's id in its record's `sources()`.
+  `point_at(part, t)` (`t` from 0 to 1), `ends(part)` and `is_closed(part)`, and saves its tracking
+  identity. An edge made from a mark has the mark's id in its record's `sources()`.
 - Operations carry marks with their faces: a move, `placed_at`, `scaled` or `mirror_by` moves them;
   a Boolean, `split`, `shell`, `thicken` or `sew` keeps them on faces on the same surface, cut to
   what is left of the face; a fillet or chamfer cuts them where it trims their face. A mark on a
@@ -691,16 +700,22 @@ subclass: `InvalidArgumentError`, `UnsupportedError`, `FailedError`, `WrongPartE
 (the change alters the owners of a part the model places body by body); for both, export the full
 model again.
 
-Return a part with handles to keep for later analysis, for example `{"part": plate, "top": top}`.
-Sketches, chains, extrusion results, offsets, imprints and face, edge and vertex selections save the
-same way. Each load gives its own editable copy of the part, and the handles loaded with it are that
-copy's own handles: `top in part.faces()` holds. A loaded handle edits only the copy it was loaded
-with. For another load, use `handle.resolve(other)`. A handle returned without its part loads with a
-hidden copy of the part, so on any other part it needs `resolve`. A handle keeps its part alive, so
-a handle of a part made inside a helper still saves with that part, and a list of faces of two parts
-saves with both. A placement's `bodies` are the bodies it was given, kept through saves; setting its
-`target` to a fork places what they became in the fork. `iter_placed_parts()` gives what they are
-now, each body once. An edit given the same part twice where it edits one of them, such as
+Return geometry explicitly, directly or in an assembly. Keep named handles in a separate feature
+dataclass, as in `Plate(part, PlateFeatures(top))` in the
+[plate example](../SKILL.md#build-and-inspect). Handles store identity alone. Sketches, chains,
+extrusion results, offsets, imprints and face, edge and vertex selections can also be saved.
+
+Each Golf build load gives an editable copy. A handle saved with its own part binds to that copy.
+Using it directly on another load or a fork raises `WrongPartError`. Call `handle.resolve(part)` on
+each individual handle, including those inside result objects. An inherited selection saved with a
+fork carries no parent geometry. Resolve each handle in the selection, for example
+`[face for h in selection for face in h.resolve(fork)]`. Check for zero or multiple matches before
+using a single face. Plain Python pickle restores detached handles even when the same pickle
+contains the part.
+
+A placement's `bodies` are the bodies it was given, kept through saves. Setting its `target` to a
+fork places what they became in the fork. `iter_placed_parts()` gives what they are now, each body
+once. An edit given the same part twice where it edits one of them, such as
 `sketch.copy_to(part, part)`, raises `InvalidArgumentError`; use `copy(part)` for a copy in the same
 part.
 
