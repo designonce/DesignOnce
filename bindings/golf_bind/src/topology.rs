@@ -34,6 +34,21 @@ impl Body {
         self.colour(part)
     }
 
+    /// Triangles of this body alone, in its part's frame, whether or not it is in the part's
+    /// product. Its issues, single precision included, are checked on this mesh alone. Where an
+    /// edit split or removed it, the error is `Ambiguous` or `NotFound`, and for a part of another
+    /// history it is `WrongPart`.
+    fn mesh(&self, part: &api::Part, chord: f64, angle: f64) -> api::Result<api::Mesh> {
+        self.mesh(part, chord, angle)
+    }
+
+    /// `mesh` where it is a closed surface, with points that are one in single precision joined;
+    /// otherwise an error naming its issues' faces and edges. It raises as `mesh` does for a body
+    /// that is split, removed or of another part (`Ambiguous`, `NotFound` or `WrongPart`).
+    fn closed_mesh(&self, part: &api::Part, chord: f64, angle: f64) -> api::Result<api::Mesh> {
+        self.closed_mesh(part, chord, angle)
+    }
+
     /// Moves this body in its part and returns its revised handle.
     fn move_by(&self, part: &mut api::Part, location: &api::Location) -> api::Result<api::Body> {
         self.move_by(part, location)
@@ -93,6 +108,22 @@ impl Sheet {
     /// Whether every edge of its faces is used twice, so that it has no free edges.
     fn is_closed(&self, part: &api::Part) -> api::Result<bool> {
         self.is_closed(part)
+    }
+
+    /// Triangles of this sheet alone, in its part's frame, whether or not it is in the part's
+    /// product. Its issues, single precision included, are checked on this mesh alone; its free
+    /// edges are no issue. Where an edit split or removed it, the error is `Ambiguous` or
+    /// `NotFound`, and for a part of another history it is `WrongPart`.
+    fn mesh(&self, part: &api::Part, chord: f64, angle: f64) -> api::Result<api::Mesh> {
+        self.mesh(part, chord, angle)
+    }
+
+    /// `mesh` where it is a closed surface, with points that are one in single precision joined;
+    /// otherwise an error naming its issues' faces and edges, or, where it is open, the sheet. It
+    /// raises as `mesh` does for a sheet that is split, removed or of another part (`Ambiguous`,
+    /// `NotFound` or `WrongPart`).
+    fn closed_mesh(&self, part: &api::Part, chord: f64, angle: f64) -> api::Result<api::Mesh> {
+        self.closed_mesh(part, chord, angle)
     }
 
     /// Where it is placed in its part.
@@ -197,6 +228,35 @@ impl Wireframe {
         self.move_by(part, location)
     }
 }
+
+// The viewer host isolates an owner's handle on its display part, and keeps a copy of the handle
+// for each row it keeps from an earlier show, since it frees each row's handle with the row.
+#[cfg(feature = "js")]
+macro_rules! host_owner {
+    ($($js:ident => $class:ident),*) => {$(
+        #[wasm_bindgen::prelude::wasm_bindgen(js_class = $class)]
+        impl $js {
+            #[wasm_bindgen(skip_typescript, js_name = __hostIsolate)]
+            pub fn host_isolate(
+                &self,
+                part: &crate::part::JsPart,
+            ) -> Result<crate::part::JsPart, wasm_bindgen::JsValue> {
+                self.0
+                    .isolated(&part.0.borrow())
+                    .map(Into::into)
+                    .map_err(crate::__js::error)
+            }
+
+            #[wasm_bindgen(skip_typescript, js_name = __hostCopy)]
+            pub fn host_copy(&self) -> Self {
+                self.clone()
+            }
+        }
+    )*};
+}
+
+#[cfg(feature = "js")]
+host_owner!(JsBody => Body, JsSheet => Sheet, JsWireframe => Wireframe);
 
 /// A face of a part. Two faces are equal when they are the same entity of the same part.
 #[class(wraps = api::Face, eq, hash, selection = FaceList, owned)]

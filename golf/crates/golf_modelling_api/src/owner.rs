@@ -3,18 +3,22 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 
 //! What the handles of bodies, sheets and wireframes share.
 
+use std::collections::BTreeSet;
+
 use golf_core::geometry::Key;
 use golf_core::part::BodyKey;
 use golf_core::part::ChangeMap;
 use golf_core::part::OperationError;
 use golf_core::part::Owner;
 use golf_core::part::PartKey;
+use golf_core::part::Product;
 use golf_core::part::SheetKey;
 use golf_core::part::StableId;
 use golf_core::part::Tracked;
 use golf_core::part::WireframeKey;
 
 use crate::EntityId;
+use crate::ErrorKind;
 use crate::Location;
 use crate::Part;
 use crate::Result;
@@ -240,6 +244,39 @@ where
             .map_err(|e| failed("colour", e))
     }
 
+    pub(crate) fn mesh(&self, part: &Part, chord: f64, angle: f64) -> Result<crate::Mesh> {
+        part.owners_mesh([self.checked(part, "mesh")?], chord, angle)
+    }
+
+    /// A new part of this owner alone, keeping its key and identity, whose product is that owner
+    /// in the mode of `part`'s product.
+    pub(crate) fn isolated(&self, part: &Part) -> Result<Part> {
+        const OPERATION: &str = "isolated";
+        let owner = self.checked(part, OPERATION)?;
+        let (fork, _) = part
+            .part()
+            .fork_owners(&[owner])
+            .map_err(|e| failed(OPERATION, e))?;
+        let mut isolated = Part::from_part(fork).map_err(|e| e.during(OPERATION))?;
+        // The product of an explicit source that leaves the owner out resolves to nothing here, and
+        // one with a member an edit could not follow does not resolve.
+        let inherited = match isolated.product_owners(OPERATION) {
+            Ok(owners) => owners == [owner],
+            Err(error) if error.kind == ErrorKind::Untracked => false,
+            Err(error) => return Err(error),
+        };
+        if !inherited {
+            let member = isolated
+                .part()
+                .product_member(owner)
+                .map_err(|e| failed(OPERATION, e))?;
+            isolated.edit_metadata(OPERATION, &[], |batch| {
+                batch.set_product(Product::Explicit(BTreeSet::from([member])))
+            })?;
+        }
+        Ok(isolated)
+    }
+
     pub(crate) fn move_by(&self, part: &mut Part, location: &Location) -> Result<Self> {
         let owner = self.checked(part, "move_by")?;
         if location.pose() == golf_spaces::Rigid::IDENTITY {
@@ -252,5 +289,52 @@ where
             Ok(())
         })?;
         Self::new(part.part(), key)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Axis;
+    use crate::Filter;
+    use crate::ModellingSheet;
+
+    #[test]
+    fn an_owner_is_isolated_where_another_member_of_the_product_is_untracked() -> Result<()> {
+        let cube = Part::cuboid(2., 2., 2., None)?;
+        let ends = cube.faces().filter_by(&cube, &Filter::Parallel(Axis::Z))?;
+        let mut part = ModellingSheet::from_faces(&cube, &ends)?;
+        let [lost, kept]: [_; 2] = part
+            .part()
+            .sheets()
+            .map(|(key, _)| key)
+            .collect::<Vec<_>>()
+            .try_into()
+            .expect("a sheet of each end");
+        let sheet = ModellingSheet::new(part.part(), kept)?;
+        part.set_product(&[], &part.sheets(), &[])?;
+        // An edit that cannot say what one sheet of the product became, as a sheet Boolean that
+        // cannot decide an overlap records it.
+        part.edit_session("forget", &[], |operation| {
+            operation.record_unresolved(golf_core::part::Entity::Sheet(lost))?;
+            let mut batch = operation.batch()?;
+            batch.set_colour(None)?;
+            batch.materialize()?;
+            Ok(())
+        })?;
+        assert_eq!(
+            part.product_sheets().map_err(|error| error.kind),
+            Err(ErrorKind::Untracked)
+        );
+        let isolated = sheet.isolated(&part)?;
+        let [there]: [_; 1] = sheet
+            .resolve(&isolated)?
+            .try_into()
+            .expect("the sheet resolves to one sheet of its isolated part");
+        assert_eq!(there.id(), sheet.id());
+        assert!(!isolated.product_is_automatic());
+        assert_eq!(isolated.product_sheets()?, [there]);
+        assert_eq!(isolated.sheets(), [there]);
+        Ok(())
     }
 }

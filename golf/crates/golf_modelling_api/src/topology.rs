@@ -722,6 +722,49 @@ impl ModellingBody {
         self.0.move_by(part, location).map(Self)
     }
 
+    /// Triangles of this body alone in `part`'s frame, as [`Part::mesh`] makes them, whether or
+    /// not the body is in the part's product. Its issues, single precision included, are those of
+    /// this mesh alone.
+    ///
+    /// # Errors
+    ///
+    /// [`NotFound`](ErrorKind::NotFound) or [`Ambiguous`](ErrorKind::Ambiguous) where an edit
+    /// removed or split the body, [`WrongPart`](ErrorKind::WrongPart) for a part of another
+    /// history, and [`Failed`](ErrorKind::Failed) only where no mesh can be made at all.
+    pub fn mesh(&self, part: &Part, chord: f64, angle: f64) -> Result<crate::Mesh> {
+        self.0.mesh(part, chord, angle)
+    }
+
+    /// [`mesh`](Self::mesh) where it is a closed surface, as [`Mesh::single_precision`]
+    /// gives it, so that it is closed in an STL or GLB file too.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`mesh`](Self::mesh), and [`Failed`](ErrorKind::Failed) where the mesh is not a
+    /// closed surface, counting its issues by kind and naming their faces and edges, as
+    /// [`Part::closed_mesh`] does.
+    ///
+    /// [`Mesh::single_precision`]: crate::Mesh::single_precision
+    pub fn closed_mesh(&self, part: &Part, chord: f64, angle: f64) -> Result<crate::Mesh> {
+        let mesh = part.owners_mesh([self.0.checked(part, "closed_mesh")?], chord, angle)?;
+        // A body's open side is a `Side` issue of its mesh, so this error is not reached.
+        part.closed(mesh, || {
+            Err(failed("closed_mesh", "a body's open side gave no issue"))
+        })
+    }
+
+    /// A new part of this body alone, with its key and identity, whose product is the body:
+    /// explicit where `part`'s is, and otherwise automatic.
+    ///
+    /// # Errors
+    ///
+    /// [`NotFound`](ErrorKind::NotFound) or [`Ambiguous`](ErrorKind::Ambiguous) where an edit
+    /// removed or split the body, and [`WrongPart`](ErrorKind::WrongPart) for a part of another
+    /// history.
+    pub fn isolated(&self, part: &Part) -> Result<Part> {
+        self.0.isolated(part)
+    }
+
     /// Turns this body into sheets in its part, with its placement and colour, and returns them.
     /// Each sheet is one shell, or one set of a shell's joined faces, in the order of the shells.
     pub fn into_sheet(&self, part: &mut Part) -> Result<Vec<crate::ModellingSheet>> {

@@ -12,17 +12,19 @@ export type GolfLocation = import('../../golf_js/golf_js.js').Location;
 export type GolfFace = import('../../golf_js/golf_js.js').Face;
 export type GolfEdge = import('../../golf_js/golf_js.js').Edge;
 export type GolfMesh = import('../../golf_js/golf_js.js').Mesh;
+export type GolfBody = import('../../golf_js/golf_js.js').Body;
+export type GolfSheet = import('../../golf_js/golf_js.js').Sheet;
+export type GolfWireframe = import('../../golf_js/golf_js.js').Wireframe;
+/** A body, a sheet or a wireframe of a part. */
+export type GolfOwner = GolfBody | GolfSheet | GolfWireframe;
 
 /** The host-only binding borrows the script's part and keeps its current version. */
 export function snapshot(part: GolfPart): GolfPart {
   return (part as GolfPart & { __hostSnapshot(): GolfPart }).__hostSnapshot();
 }
 
+/** The ids of one owner's faces, edges and vertices. */
 export type BodyScope = {
-  /** A solid body, a sheet or a wireframe; the index and version are its key in that table. */
-  kind?: 'body' | 'sheet' | 'wireframe';
-  index: number;
-  version: number;
   faces: string[];
   edges: string[];
   vertices: string[];
@@ -31,23 +33,28 @@ export type BodyScope = {
 export type LocalBody = {
   key: string;
   revision: string;
+  /** A snapshot of the display part: the source part with every owner at an identity placement. */
   part: GolfPart;
   location: GolfLocation;
   scope: BodyScope;
+  /** The owner's handle on `part`. The row owns it. */
+  owner: GolfOwner;
   isolated?: GolfPart;
 };
 
 type HostPart = GolfPart & {
   __hostBodies(retained: Map<string, LocalBody>): LocalBody[];
-  __hostIsolate(index: number, version: number, kind?: string): GolfPart;
-  __hostBodyMesh(
-    index: number,
-    version: number,
-    chord: number,
-    angle: number,
-    kind?: string,
-  ): GolfMesh;
 };
+
+type HostOwner = GolfOwner & {
+  __hostIsolate(part: GolfPart): GolfPart;
+  __hostCopy(): GolfOwner;
+};
+
+/** Whether the owner has faces to mesh: a body or a sheet, not a wireframe. */
+export function hasMesh(owner: GolfOwner): owner is GolfBody | GolfSheet {
+  return 'mesh' in owner;
+}
 
 export function localBodies(part: GolfPart, previous?: LocalBody[]): LocalBody[] {
   const retained = new Map(previous?.map((row) => [row.revision, row]));
@@ -56,6 +63,7 @@ export function localBodies(part: GolfPart, previous?: LocalBody[]): LocalBody[]
     const old = retained.get(row.revision);
     if (old) {
       row.part = snapshot(old.part);
+      row.owner = (old.owner as HostOwner).__hostCopy();
       row.scope = old.scope;
       if (old.isolated) row.isolated = snapshot(old.isolated);
     }
@@ -63,19 +71,20 @@ export function localBodies(part: GolfPart, previous?: LocalBody[]): LocalBody[]
   return rows;
 }
 
+/** A part of the row's owner alone, made once per row. */
 export function isolate(row: LocalBody): GolfPart {
-  row.isolated ??= (row.part as HostPart).__hostIsolate(
-    row.scope.index,
-    row.scope.version,
-    row.scope.kind,
-  );
+  row.isolated ??= (row.owner as HostOwner).__hostIsolate(row.part);
   return row.isolated;
 }
 
-export function meshOf(part: GolfPart, chord: number, angle: number, scope?: BodyScope): GolfMesh {
-  return scope
-    ? (part as HostPart).__hostBodyMesh(scope.index, scope.version, chord, angle, scope.kind)
-    : part.mesh(chord, angle);
+/** The mesh of `owner` alone where it is given, and of the part's product otherwise. */
+export function meshOf(
+  part: GolfPart,
+  chord: number,
+  angle: number,
+  owner?: GolfBody | GolfSheet,
+): GolfMesh {
+  return owner ? owner.mesh(part, chord, angle) : part.mesh(chord, angle);
 }
 
 export function facesOf(part: GolfPart, scope?: BodyScope) {
@@ -93,6 +102,7 @@ export function verticesOf(part: GolfPart, scope?: BodyScope) {
 export function releaseBodies(rows: LocalBody[] | undefined): void {
   for (const row of rows ?? []) {
     row.isolated?.free();
+    row.owner.free();
     row.part.free();
     row.location.free();
   }

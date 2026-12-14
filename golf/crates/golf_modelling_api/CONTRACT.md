@@ -249,7 +249,17 @@
   `Mesh::single_precision` gives it (points that are one in single precision joined, and triangles
   that become lines left out), and otherwise fails with `Failed`, counting the issues by kind, as
   `Mesh::counted_issues` does, and naming their faces and edges, or, where only sheets' free edges
-  leave it open, naming the open sheets.
+  leave it open, naming the open sheets of the product.
+- A body's or sheet's handle `mesh(part, chord, angle)` meshes that owner alone in the part's frame,
+  whether or not it is in the product, as `Part::mesh` does. Its issues, single precision included,
+  are those of that mesh alone, as in a file written from it: two owners whose points are one in
+  single precision are an issue of the product's mesh and of neither owner's. The handle's
+  `closed_mesh(part, chord, angle)` is `closed_mesh` of that mesh; for an open sheet it names the
+  sheet by its id in `part`. Both take a handle that resolves to one owner of `part`, as other
+  operations on one entity do. A wireframe's handle has neither.
+- A body's, sheet's or wireframe's handle `isolated(part)` gives a new part of that owner alone,
+  with its key and identity: its product is the owner, explicit where `part`'s is and otherwise
+  automatic.
 - `validate` gives each disagreement between the part's records as an `Issue` with a kind, a message
   naming the entities by id, and the entities. A mark that leaves its face, meets the face's loops
   or another of its marks other than at its ends, or runs along an edge is an `IssueKind::Mark`.
@@ -331,7 +341,8 @@
 - A part's product is the bodies, sheets and wireframes that make it up. Placing the whole part,
   STEP export, `mesh`, `volume`, `area`, `centre`, `converged`, `bounding_box`, `distance_to`,
   `overlap` and `diff` read only the product; the other owners, such as a cutting tool kept for
-  later, stay in the part for modelling. Handles of any owner keep working.
+  later, stay in the part for modelling. Handles of any owner keep working, and a handle's `mesh`,
+  `closed_mesh` and `isolated` read its owner whatever the product.
 - An automatic product (the default) is all the part's bodies where it has any, otherwise all its
   sheets, otherwise all its wireframes, as the part is at each read.
   `set_product(bodies, sheets, wireframes)` makes it explicit: the owners those handles name now,

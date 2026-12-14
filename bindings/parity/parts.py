@@ -72,6 +72,40 @@ def square_face():
     return built(lambda p: g.Sketch.rectangle(p, 2, 2).face(p))
 
 
+def bracket_and_tool():
+    """A 2 by 3 by 4 bracket about the origin, and a unit cube about (12, 0, 0)."""
+    return g.Part.union([g.Part.cuboid(2, 3, 4), g.Part.cuboid(1, 1, 1, g.Location.translation(12, 0, 0))])
+
+
+def bracket_and_sheet():
+    """The bracket and the cube of `bracket_and_tool`, the cube made a sheet."""
+    part = bracket_and_tool()
+    part.bodies()[1].into_sheet(part)
+    return part
+
+
+def owner_mesh_values():
+    """The product's mesh, then each body's and sheet's own mesh, then their closed meshes."""
+    part = bracket_and_sheet()
+
+    def counted(m):
+        return [sorted(set(m.faces())), len(m.faces()), len(m.issues()), len(m.open_edges())]
+
+    owners = [*part.bodies(), *part.sheets()]
+    return (
+        [counted(part.mesh(0.1, 20))]
+        + [counted(o.mesh(part, 0.1, 20)) for o in owners]
+        + [counted(o.closed_mesh(part, 0.1, 20)) for o in owners]
+    )
+
+
+def split_bracket_mesh():
+    part = bracket_and_tool()
+    bracket = part.bodies()[0]
+    part.cut(g.Part.cuboid(0.2, 10, 10))
+    return bracket.mesh(part, 0.1, 20)
+
+
 def sheet_boolean(name):
     part = square_face()
     getattr(part, name)(built(lambda p: g.Sketch.rectangle(p, 2, 2).translate(p, 1, 1).face(p)))
@@ -443,6 +477,7 @@ ERRORS = {
     "sheets not in one plane": lambda: square_face().fuse_sheets(square_face().placed_at([at(0, 0, 1)])[0]),
     "sheet inside a solid": lambda: box.fork().split_by(square_face(), g.Keep.Both),
     "tool that cuts no solid": lambda: box.fork().split_by(sheet_at(100), g.Keep.Above),
+    "mesh of a split body": split_bracket_mesh,
 }
 DEFAULTS = {
     "plane": lambda: nums(g.Plane().z_dir()) + nums(g.Plane().x_dir()),
@@ -691,6 +726,7 @@ def marks_values():
 
 
 VALUES = {
+    "owner meshes": owner_mesh_values,
     "sweep_translated": translated_sweep_values,
     "extrude_tapered_rounded": rounded_taper_values,
     "helix_tapered": tapered_helix_values,

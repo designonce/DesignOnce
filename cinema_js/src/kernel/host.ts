@@ -124,7 +124,7 @@ export class KernelHost {
             ANGLE,
             sameStream,
             previous?.scope,
-            row.scope,
+            row,
           );
           if (change) this.emit({ v: 1, kind: 'changes', payload: this.withFileIds(change) });
         }

@@ -4,9 +4,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { bodyChanges, changedFaces } from '../../src/kernel/changes.ts';
-import { snapshot } from '../../src/kernel/golf-types.ts';
+import { localBodies, releaseBodies, snapshot } from '../../src/kernel/golf-types.ts';
 import { KernelHost } from '../../src/kernel/host.ts';
-import type { BodyChanges } from '../../src/kernel/mesh.ts';
+import { type BodyChanges, meshByFace } from '../../src/kernel/mesh.ts';
 import type { KernelEvent } from '../../src/kernel/protocol.ts';
 import { PickScene, pickAt } from '../../src/render/pick.ts';
 import { golf, wireAndPoint } from './golf.ts';
@@ -343,4 +343,130 @@ test('moving a live wire or isolated point sends only its new placement', async 
     );
     host.close();
   }
+});
+
+/** The change messages a host sends for the first show of `part`. */
+async function shownChanges(part: ReturnType<typeof golf.Part.empty>) {
+  const host = new KernelHost(golf, 'page');
+  const events: KernelEvent[] = [];
+  host.emit = (e) => events.push(e);
+  const reply = await host.handle({
+    v: 1,
+    id: 1,
+    kind: 'show',
+    payload: { model: 'm', name: 'p', part },
+  });
+  assert.equal(reply.kind, 'result');
+  const changes = events.filter((e) => e.kind === 'changes').map((e) => e.payload as BodyChanges);
+  return { host, changes };
+}
+
+/** What `run` gives, and the kernel's mesh calls on parts, bodies and sheets while it runs. */
+async function meshCalls<T>(run: () => Promise<T>): Promise<[T, string[]]> {
+  type Meshed = { prototype: { mesh: (...args: unknown[]) => unknown } };
+  const calls: string[] = [];
+  const classes: [string, Meshed][] = [
+    ['Part', golf.Part as unknown as Meshed],
+    ['Body', golf.Body as unknown as Meshed],
+    ['Sheet', golf.Sheet as unknown as Meshed],
+  ];
+  const originals = classes.map(([name, kind]) => {
+    const original = kind.prototype.mesh;
+    kind.prototype.mesh = function (this: unknown, ...args: unknown[]) {
+      calls.push(name);
+      return original.apply(this, args);
+    };
+    return original;
+  });
+  try {
+    return [await run(), calls];
+  } finally {
+    classes.forEach(([, kind], i) => {
+      kind.prototype.mesh = originals[i];
+    });
+  }
+}
+
+/** The box round some points, each list flat x, y, z. */
+function boundsOf(lists: Float32Array[]): BodyChanges['bounds'] {
+  const min = [Infinity, Infinity, Infinity];
+  const max = [-Infinity, -Infinity, -Infinity];
+  for (const list of lists) {
+    for (let i = 0; i < list.length; i += 1) {
+      min[i % 3] = Math.min(min[i % 3], list[i]);
+      max[i % 3] = Math.max(max[i % 3], list[i]);
+    }
+  }
+  return { min, max };
+}
+
+test('the viewer row of a moved body meshes in the body s own frame', async () => {
+  const part = golf.Part.cuboid(2, 3, 4);
+  const [body] = part.bodies().to_array();
+  body.move_by(part, golf.Location.translation(4, 0, 0));
+  const { host, changes } = await shownChanges(part);
+  assert.equal(changes.length, 1);
+  assert.deepEqual(changes[0].bounds, { min: [0, 0, 0], max: [2, 3, 4] });
+  const [leaf] = host.treeOf('m').nodes.filter((n) => n.kind === 'instance');
+  assert.deepEqual(leaf.location?.slice(12, 15), [3, -1.5, -2]);
+  host.close();
+});
+
+test('a wireframe row of an arc is bounded by its drawn line, with no kernel mesh', async () => {
+  const box = golf.Part.cuboid(2, 2, 2);
+  const corner = box.vertices().highest(box, golf.Axis.Z).to_array()[0];
+  const [cx, cy, cz] = corner.point(box);
+  const only = new golf.VertexList();
+  only.push(corner);
+  // A vertex turned about an axis 3 mm from it sweeps a quarter circle.
+  const axis = new golf.Axis([cx - 3, cy, cz], [0, 0, 1]);
+  const part = box
+    .revolve_entities(new golf.FaceList(), new golf.EdgeList(), only, axis, 90)
+    .part();
+  assert.equal(part.num_wireframes(), 1);
+  part.set_product(new golf.BodyList(), new golf.SheetList(), part.wireframes());
+  const [shown, calls] = await meshCalls(() => shownChanges(part));
+  assert.deepEqual(calls, []);
+  assert.equal(shown.changes.length, 1);
+  const [arc] = shown.changes;
+  assert.deepEqual(arc.faces, []);
+  assert.equal(arc.closed, false);
+  assert.equal(arc.edges.length, 1);
+  // A quarter circle of radius 3 at the host's 0.12 mm chord and 15 degrees: 6 segments, 7 points.
+  assert.equal(arc.edges[0].points.length, 21);
+  assert.deepEqual(arc.points, []);
+  assert.deepEqual(arc.bounds, boundsOf(arc.edges.map((e) => e.points)));
+  shown.host.close();
+  // The row's own mesh is empty, with empty bounds, so the drawn line alone bounds the row.
+  const [row] = localBodies(part);
+  const [own, ownCalls] = await meshCalls(async () =>
+    meshByFace(row.part, 0.1, 15, undefined, row),
+  );
+  assert.deepEqual(ownCalls, []);
+  assert.deepEqual(own, {
+    faces: [],
+    closed: false,
+    warnings: [],
+    bounds: { min: [Infinity, Infinity, Infinity], max: [-Infinity, -Infinity, -Infinity] },
+  });
+  releaseBodies([row]);
+});
+
+test('a product of a cube, a wire and a point meshes the cube alone', async () => {
+  const part = wireAndPoint(0, [1, 0, 0]);
+  const [shown, calls] = await meshCalls(() => shownChanges(part));
+  assert.deepEqual(calls, ['Body']);
+  const drawn = shown.changes.map((c) => [c.faces.length, c.edges.length, c.points.length]);
+  assert.deepEqual(drawn, [
+    [6, 12, 0],
+    [0, 0, 1],
+    [0, 1, 0],
+  ]);
+  for (const change of shown.changes.slice(1)) {
+    assert.deepEqual(
+      change.bounds,
+      boundsOf([...change.edges.map((e) => e.points), ...change.points.map((p) => p.position)]),
+    );
+  }
+  shown.host.close();
 });

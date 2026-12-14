@@ -1823,12 +1823,14 @@ test('a sheet and point draw, and a change that moves them replays', async () =>
   } finally {
     viewer.dispose();
   }
-  const { localBodies, meshOf } = await import('../../src/kernel/golf-types.ts');
+  const { localBodies, meshOf, releaseBodies } = await import('../../src/kernel/golf-types.ts');
   const [part] = golf.import_transfer(fixture('sheet-and-point')).fork_parts();
   const [row] = localBodies(part);
-  assert.equal(row.scope.kind, 'sheet');
+  assert.ok(row.owner instanceof golf.Sheet);
   assert.equal(row.key, 'sheet:1v1');
-  assert.equal(meshOf(row.part, 0.1, 15, row.scope).triangles().length, 36);
+  assert.equal(meshOf(row.part, 0.1, 15, row.owner).triangles().length, 36);
+  releaseBodies([row]);
+  part.free();
 });
 
 test('a change reuses a target version already present in either member order', async () => {

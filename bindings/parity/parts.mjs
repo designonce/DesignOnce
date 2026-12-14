@@ -113,6 +113,42 @@ function built(make) {
 /** A 2 by 2 square sheet about the origin, with the sketch it was made from. */
 const squareFace = () => built((p) => g.Sketch.rectangle(p, 2, 2).face(p));
 
+/** A 2 by 3 by 4 bracket about the origin, and a unit cube about (12, 0, 0). */
+const bracketAndTool = () =>
+  g.Part.union(
+    list(g.PartList, [g.Part.cuboid(2, 3, 4), g.Part.cuboid(1, 1, 1, g.Location.translation(12, 0, 0))]),
+  );
+
+/** The bracket and the cube of `bracketAndTool`, the cube made a sheet. */
+function bracketAndSheet() {
+  const part = bracketAndTool();
+  part.bodies().get(1).into_sheet(part);
+  return part;
+}
+
+/** The product's mesh, then each body's and sheet's own mesh, then their closed meshes. */
+function ownerMeshValues() {
+  const part = bracketAndSheet();
+  // A mesh's open edges are one flat list of their ends.
+  const counted = (m) => [
+    [...new Set(m.faces())].sort(),
+    m.faces().length,
+    m.issues().length,
+    m.open_edges().length / 2,
+  ];
+  const owners = [...part.bodies().to_array(), ...part.sheets().to_array()];
+  return [counted(part.mesh(0.1, 20))]
+    .concat(owners.map((o) => counted(o.mesh(part, 0.1, 20))))
+    .concat(owners.map((o) => counted(o.closed_mesh(part, 0.1, 20))));
+}
+
+function splitBracketMesh() {
+  const part = bracketAndTool();
+  const bracket = part.bodies().get(0);
+  part.cut(g.Part.cuboid(0.2, 10, 10));
+  return bracket.mesh(part, 0.1, 20);
+}
+
 function sheetBoolean(name) {
   const part = squareFace();
   part[name](built((p) => g.Sketch.rectangle(p, 2, 2).translate(p, 1, 1).face(p)));
@@ -773,6 +809,7 @@ const errors = {
     part.split_by(sheetAt(100), g.Keep.Above);
     return part;
   },
+  "mesh of a split body": splitBracketMesh,
 };
 const defaults = {
   plane: () => nums(new g.Plane().z_dir()).concat(nums(new g.Plane().x_dir())),
@@ -798,6 +835,7 @@ const defaults = {
 };
 
 const values = {
+  "owner meshes": ownerMeshValues,
   sweep_translated: translatedSweepValues,
   extrude_tapered_rounded: roundedTaperValues,
   helix_tapered: taperedHelixValues,

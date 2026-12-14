@@ -232,7 +232,14 @@ below give their APIs.
 - `mesh(chord, angle)` gives a `Mesh`: `points()`, `triangles()`, `faces()` (each triangle's face
   id), `deviation()`, `open_edges()` and `issues()`, each a `MeshIssue` (`kind()`, a
   `MeshIssueKind`; `message()`, `position()`, `faces()`, `edges()`). `closed_mesh(chord, angle)`
-  raises unless the mesh is a closed surface.
+  raises unless the mesh is a closed surface. Where only sheets' free edges leave the mesh open,
+  `part.closed_mesh` names only the open sheets of the product.
+- `body.mesh(part, chord, angle)` and `sheet.mesh(part, chord, angle)` mesh that one body or sheet
+  alone, in the part's frame, whether or not it is in the product. The mesh's issues, single
+  precision included, are checked on that mesh alone, as in a file written from it. Use it to write
+  one body to STL, or to check that one body closes. `body.closed_mesh(part, chord, angle)` and
+  `sheet.closed_mesh(part, chord, angle)` raise unless that mesh is a closed surface. A body or
+  sheet that an edit split or removed raises, as other handle calls do. A wireframe has no meshes.
 - `part.match_faces(other, tolerance)` compares two parts in the same place, such as two reads of
   one design: a list of `FaceMatch`, each with its `change()` (a `FaceChange`: `Identical`,
   `Reshaped`, `Flipped`, `Split`, `Merged`, `Regrouped`, `Added` or `Removed`) and the face ids
@@ -259,12 +266,12 @@ below give their APIs.
   `part.sheets()` and `part.wireframes()` give their `Sheet` and `Wireframe` handles beside
   `part.bodies()`; `part.sheet(id)` and `part.wireframe(id)` find one by id. A sheet gives
   `faces(part)`, `edges(part)`, `vertices(part)`, `area(part)`, `bounding_box(part)`,
-  `is_closed(part)` (no free edges), `placement(part)`, `colour(part)` and
-  `move_by(part, location)`; a wireframe the same but faces, area and `is_closed`. Solid operations
-  leave sheets alone, but for `offset`, and Booleans refuse a part that holds one. Show a part with
-  sheets with `sheets=n`, as `solids=n` for solids; a sheet's free edges are not findings. A part
-  with bodies and sheets shows, measures and exports only its bodies unless `set_product` chooses
-  the sheets too.
+  `is_closed(part)` (no free edges), `mesh(part, chord, angle)`, `closed_mesh(part, chord, angle)`,
+  `placement(part)`, `colour(part)` and `move_by(part, location)`; a wireframe the same but faces,
+  area, `is_closed` and the meshes. Solid operations leave sheets alone, but for `offset`, and
+  Booleans refuse a part that holds one. Show a part with sheets with `sheets=n`, as `solids=n` for
+  solids; a sheet's free edges are not findings. A part with bodies and sheets shows, measures and
+  exports only its bodies unless `set_product` chooses the sheets too.
 - `body.into_sheet(part)` turns a body into sheets in its part and returns them.
   `part.remove_body(body)` takes a body out of the part. `Sheet.from_faces(part, faces)` gives a new
   part holding copies of faces of `part` as sheets, one for each set of faces that join; the copies

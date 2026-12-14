@@ -910,13 +910,13 @@ fn a_closed_mesh_is_the_mesh_where_it_is_closed_and_otherwise_counts_its_issues(
     assert_eq!(error.entities, named.into_iter().collect::<Vec<_>>());
 }
 
-#[test]
-fn closed_shells_that_meet_at_a_corner_in_single_precision_are_an_issue_of_the_mesh() {
-    // Two cubes corner to corner, 2e-6 apart along each axis at (100, 100, 100), where single
-    // precision's step is about 8e-6: one point in an STL or GLB file, where two fans of
-    // triangles meet.
-    const APART: f64 = 2e-6;
-    let corner = Point3::splat(100.);
+/// How far apart along each axis the corners of [`cubes_one_in_single_precision_at_a_corner`] are.
+const APART: f64 = 2e-6;
+
+/// Two 10 mm cubes corner to corner, [`APART`] apart along each axis at (100, 100, 100), where
+/// single precision's step is about 8e-6: one point in an STL or GLB file, where two fans of
+/// triangles meet.
+fn cubes_one_in_single_precision_at_a_corner() -> Part {
     let cube = |at: f64| {
         let mut part = Part::cuboid(10., 10., 10., None).expect("a cube");
         part.move_by(&Location::translation(at, at, at).expect("finite location"))
@@ -925,6 +925,13 @@ fn closed_shells_that_meet_at_a_corner_in_single_precision_are_an_issue_of_the_m
     };
     let mut part = cube(95.);
     part.fuse(&cube(105. + APART)).expect("two cubes apart");
+    part
+}
+
+#[test]
+fn closed_shells_that_meet_at_a_corner_in_single_precision_are_an_issue_of_the_mesh() {
+    let corner = Point3::splat(100.);
+    let part = cubes_one_in_single_precision_at_a_corner();
     assert_eq!(part.num_solids(), 2);
     // The three faces of each cube at the corner.
     let mut at_corner = part
@@ -985,23 +992,16 @@ fn a_closed_mesh_is_given_only_where_its_single_precision_form_is_closed() {
         }
         .issues()
     };
-    let cube = |at: f64| {
-        let mut part = Part::cuboid(10., 10., 10., None).expect("a cube");
-        part.move_by(&Location::translation(at, at, at).expect("finite location"))
-            .expect("the fixture operation accepts");
-        part
-    };
     let parts = [
         ("a box", Part::cuboid(10., 20., 30., None).expect("a box")),
         (
             "a box with a face that cannot be meshed",
             box_with_a_face_that_cannot_be_meshed().0,
         ),
-        ("two cubes one in single precision at a corner", {
-            let mut part = cube(95.);
-            part.fuse(&cube(105. + 2e-6)).expect("two cubes apart");
-            part
-        }),
+        (
+            "two cubes one in single precision at a corner",
+            cubes_one_in_single_precision_at_a_corner(),
+        ),
     ];
     let closed = parts
         .iter()
@@ -1025,6 +1025,411 @@ fn a_closed_mesh_is_given_only_where_its_single_precision_form_is_closed() {
             ("two cubes one in single precision at a corner", false, true),
         ]
     );
+}
+
+#[test]
+fn each_of_two_cubes_one_in_single_precision_at_a_corner_closes_alone()
+-> golf_modelling_api::Result<()> {
+    let part = cubes_one_in_single_precision_at_a_corner();
+    let bodies: [_; 2] = part.bodies().try_into().expect("two cubes");
+    let [first, second] = bodies.map(|body| body.mesh(&part, 0.1, 15.));
+    let meshes = [first?, second?];
+    for mesh in &meshes {
+        assert_eq!(mesh.issues, []);
+    }
+    // The product's mesh is the first cube's, then the second's, though its points are one.
+    let product = part.mesh(0.1, 15.)?;
+    let [m0, m1] = &meshes;
+    assert_eq!(
+        product.points,
+        [m0.points.clone(), m1.points.clone()].concat()
+    );
+    let shift = m0.points.len() as u32;
+    let triangles = m0
+        .triangles
+        .iter()
+        .copied()
+        .chain(m1.triangles.iter().map(|t| t.map(|v| v + shift)))
+        .collect::<Vec<_>>();
+    assert_eq!(product.triangles, triangles);
+    for (body, mesh) in bodies.iter().zip(&meshes) {
+        assert_eq!(body.closed_mesh(&part, 0.1, 15.)?, mesh.single_precision());
+    }
+    let error = part
+        .closed_mesh(0.1, 15.)
+        .expect_err("the product is not closed in single precision");
+    assert_eq!(
+        error.message,
+        "the mesh is not a closed surface: 1 SamePointInF32"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_body_whose_own_points_are_one_in_single_precision_does_not_close()
+-> golf_modelling_api::Result<()> {
+    // A 10 mm square plate 0.002 thick about (1e5, 1e5, 1e5), where single precision's step is
+    // 2^-7: each corner of its top is one point with the corner below it.
+    const FAR: f64 = 1e5;
+    const THICKNESS: f64 = 0.002;
+    let part = Part::cuboid(
+        10.,
+        10.,
+        THICKNESS,
+        Some(&Location::translation(FAR, FAR, FAR)?),
+    )?;
+    let [plate]: [_; 1] = part.bodies().try_into().expect("one body");
+    // The ids of the plate's faces whose outward normals are `normals`, in id order.
+    let facing = |normals: &[Vector3]| {
+        let mut ids = part
+            .faces()
+            .iter()
+            .map(|face| Ok((face.id(), face.normal(&part)?)))
+            .collect::<golf_modelling_api::Result<Vec<_>>>()?
+            .into_iter()
+            .filter(|(_, normal)| normals.contains(normal))
+            .map(|(id, _)| id)
+            .collect::<Vec<_>>();
+        ids.sort();
+        golf_modelling_api::Result::Ok(ids)
+    };
+    let bottom = FAR - THICKNESS / 2.;
+    // The two corners where the joined mesh is not closed, each with the faces round the pair of
+    // points that are one there: two sides, the bottom and the top.
+    let expected = vec![
+        (
+            MeshIssueKind::SamePointInF32,
+            Some(Point3::new(FAR + 5., FAR - 5., bottom)),
+            facing(&[-Vector3::Y, Vector3::X, -Vector3::Z, Vector3::Z])?,
+        ),
+        (
+            MeshIssueKind::SamePointInF32,
+            Some(Point3::new(FAR - 5., FAR + 5., bottom)),
+            facing(&[Vector3::Y, -Vector3::X, -Vector3::Z, Vector3::Z])?,
+        ),
+    ];
+    let mesh = plate.mesh(&part, 0.1, 15.)?;
+    let issues = mesh
+        .issues
+        .iter()
+        .map(|i| (i.kind, i.position, i.faces.clone()))
+        .collect::<Vec<_>>();
+    assert_eq!(issues, expected);
+    let error = plate
+        .closed_mesh(&part, 0.1, 15.)
+        .expect_err("the plate is not closed in single precision");
+    assert_eq!(
+        (error.kind, error.operation, error.message.as_str()),
+        (
+            ErrorKind::Failed,
+            "closed_mesh",
+            "the mesh is not a closed surface: 2 SamePointInF32"
+        )
+    );
+    assert_eq!(error.entities, part.faces().ids());
+    Ok(())
+}
+
+/// A 2 x 3 x 4 bracket about the origin, and a unit cube tool about (12, 0, 0), in one part.
+fn bracket_and_tool() -> golf_modelling_api::Result<Part> {
+    Part::union(&[
+        &Part::cuboid(2., 3., 4., None)?,
+        &Part::cuboid(1., 1., 1., Some(&Location::translation(12., 0., 0.)?))?,
+    ])
+}
+
+#[test]
+fn an_owner_s_mesh_refuses_a_split_or_removed_owner_and_another_part_s_handle()
+-> golf_modelling_api::Result<()> {
+    let refused =
+        |error: golf_modelling_api::ModelError| (error.kind, error.operation, error.entities);
+    let mut part = bracket_and_tool()?;
+    let [bracket, tool]: [_; 2] = part.bodies().try_into().expect("two bodies");
+    // A slab through the bracket cuts it in two.
+    part.cut(&Part::cuboid(0.2, 10., 10., None)?)?;
+    assert_eq!(
+        refused(
+            bracket
+                .mesh(&part, 0.1, 15.)
+                .expect_err("the bracket is split")
+        ),
+        (ErrorKind::Ambiguous, "mesh", vec![bracket.id()])
+    );
+    assert_eq!(
+        refused(
+            bracket
+                .closed_mesh(&part, 0.1, 15.)
+                .expect_err("the bracket is split")
+        ),
+        (ErrorKind::Ambiguous, "closed_mesh", vec![bracket.id()])
+    );
+    let pieces = bracket.resolve(&part)?;
+    assert_eq!(pieces.len(), 2);
+    for piece in pieces {
+        assert_eq!(piece.mesh(&part, 0.1, 15.)?.issues, []);
+        piece.closed_mesh(&part, 0.1, 15.)?;
+    }
+
+    tool.remove(&mut part)?;
+    assert_eq!(
+        refused(tool.mesh(&part, 0.1, 15.).expect_err("the tool is removed")),
+        (ErrorKind::NotFound, "mesh", vec![tool.id()])
+    );
+    assert_eq!(
+        refused(
+            tool.closed_mesh(&part, 0.1, 15.)
+                .expect_err("the tool is removed")
+        ),
+        (ErrorKind::NotFound, "closed_mesh", vec![tool.id()])
+    );
+
+    let other = Part::cuboid(1., 1., 1., None)?;
+    let [that]: [_; 1] = other.bodies().try_into().expect("one body");
+    assert_eq!(
+        refused(that.mesh(&part, 0.1, 15.).expect_err("another part's body")),
+        (ErrorKind::WrongPart, "mesh", vec![that.id()])
+    );
+    assert_eq!(
+        refused(
+            that.closed_mesh(&part, 0.1, 15.)
+                .expect_err("another part's body")
+        ),
+        (ErrorKind::WrongPart, "closed_mesh", vec![that.id()])
+    );
+    let open = golf_modelling_api::ModellingSheet::from_faces(&other, &other.faces())?;
+    let [sheet]: [_; 1] = open.sheets().try_into().expect("one sheet");
+    assert_eq!(
+        refused(
+            sheet
+                .mesh(&part, 0.1, 15.)
+                .expect_err("another part's sheet")
+        ),
+        (ErrorKind::WrongPart, "mesh", vec![sheet.id()])
+    );
+    assert_eq!(
+        refused(
+            sheet
+                .closed_mesh(&part, 0.1, 15.)
+                .expect_err("another part's sheet")
+        ),
+        (ErrorKind::WrongPart, "closed_mesh", vec![sheet.id()])
+    );
+    Ok(())
+}
+
+#[test]
+fn an_isolated_owner_is_the_product_of_its_part() -> golf_modelling_api::Result<()> {
+    use golf_modelling_api::ModellingBody;
+
+    /// The one handle `body` resolves to in `isolated`, with the same id.
+    fn only(body: ModellingBody, isolated: &Part) -> golf_modelling_api::Result<ModellingBody> {
+        let [there]: [_; 1] = body
+            .resolve(isolated)?
+            .try_into()
+            .expect("the body resolves to one body of its isolated part");
+        assert_eq!(there.id(), body.id());
+        Ok(there)
+    }
+
+    // (a) A body outside an explicit product: one edit makes its isolated part's product it.
+    let mut chosen = bracket_and_tool()?;
+    let [a, b]: [_; 2] = chosen.bodies().try_into().expect("two bodies");
+    chosen.set_product(&[a], &[], &[])?;
+    assert_eq!(chosen.product_bodies()?, [a]);
+    let isolated = b.isolated(&chosen)?;
+    let there = only(b, &isolated)?;
+    assert!(!isolated.product_is_automatic());
+    assert_eq!(isolated.product_bodies()?, [there]);
+    assert_eq!(isolated.product_sheets()?, []);
+    assert_eq!(isolated.product_wireframes()?, []);
+    assert_eq!(isolated.bodies(), [there]);
+    assert!(
+        isolated.record().is_some(),
+        "the product is chosen by an edit"
+    );
+    // Forking keeps the records' keys and the product edit keeps every id, so the meshes are one.
+    assert_eq!(isolated.mesh(0.1, 15.)?, b.mesh(&chosen, 0.1, 15.)?);
+
+    // (b) A body of an explicit product: its isolated part's product is it, with no edit.
+    let isolated = a.isolated(&chosen)?;
+    let there = only(a, &isolated)?;
+    assert!(!isolated.product_is_automatic());
+    assert_eq!(isolated.product_bodies()?, [there]);
+    assert!(isolated.record().is_none(), "no edit was made");
+
+    // (c) The automatic product: the isolated part's is too, and is the body.
+    let automatic = bracket_and_tool()?;
+    assert!(automatic.product_is_automatic());
+    let [_, b]: [_; 2] = automatic.bodies().try_into().expect("two bodies");
+    let isolated = b.isolated(&automatic)?;
+    let there = only(b, &isolated)?;
+    assert!(isolated.product_is_automatic());
+    assert_eq!(isolated.product_bodies()?, [there]);
+    assert!(isolated.record().is_none(), "no edit was made");
+
+    // A body of another part is refused.
+    let error = automatic
+        .bodies()
+        .remove(0)
+        .isolated(&chosen)
+        .expect_err("a body of another part");
+    assert_eq!(
+        (error.kind, error.operation),
+        (ErrorKind::WrongPart, "isolated")
+    );
+
+    // (d) A wireframe outside an explicit product of a body: a straight line up from a corner.
+    let cube = Part::cuboid(2., 2., 2., None)?;
+    let vertex = cube.vertices().into_vec()[0];
+    let start = vertex.point(&cube)?;
+    let mut part = cube
+        .extrude_entities(&[], &[], &[vertex], Vector3::Z, 5.)?
+        .part;
+    let ([body], [wire]) = (&part.bodies()[..], &part.wireframes()[..]) else {
+        panic!("the cube and the line");
+    };
+    let (body, wire) = (*body, *wire);
+    part.set_product(&[body], &[], &[])?;
+    assert_eq!(part.product_wireframes()?, []);
+    let isolated = wire.isolated(&part)?;
+    let [there]: [_; 1] = wire
+        .resolve(&isolated)?
+        .try_into()
+        .expect("the line resolves to one wireframe of its isolated part");
+    assert_eq!(there.id(), wire.id());
+    assert!(!isolated.product_is_automatic());
+    assert_eq!(isolated.product_wireframes()?, [there]);
+    assert_eq!(isolated.product_bodies()?, []);
+    // The mesh of a straight line is its two ends, with no triangles.
+    let ends = there
+        .vertices(&isolated)?
+        .iter()
+        .map(|vertex| vertex.point(&isolated))
+        .collect::<golf_modelling_api::Result<Vec<_>>>()?;
+    let [first, last]: [_; 2] = ends.clone().try_into().expect("a line has two ends");
+    assert_eq!(first, start);
+    // The extrusion rounds the far end, which is 5 mm from the near one.
+    let end = start + Vector3::Z * 5.;
+    assert!(
+        (last - end).length() <= golf_spaces::rounding::of(5.),
+        "{last:?} is not {end:?}"
+    );
+    let mesh = isolated.mesh(0.1, 15.)?;
+    assert_eq!(
+        (mesh.points, mesh.triangles, mesh.faces),
+        (ends, vec![], vec![])
+    );
+
+    // (e) A sheet outside an explicit product of a body: one edit makes it its isolated part's.
+    let mut part = bracket_and_tool()?;
+    let [bracket, tool]: [_; 2] = part.bodies().try_into().expect("two bodies");
+    let [sheet]: [_; 1] = tool
+        .into_sheet(&mut part)?
+        .try_into()
+        .expect("the tool is one sheet");
+    let bracket = only(bracket, &part)?;
+    part.set_product(&[bracket], &[], &[])?;
+    assert_eq!(part.product_sheets()?, []);
+    let isolated = sheet.isolated(&part)?;
+    let [there]: [_; 1] = sheet
+        .resolve(&isolated)?
+        .try_into()
+        .expect("the sheet resolves to one sheet of its isolated part");
+    assert_eq!(there.id(), sheet.id());
+    assert!(!isolated.product_is_automatic());
+    assert_eq!(isolated.product_sheets()?, [there]);
+    assert_eq!(isolated.product_bodies()?, []);
+    assert_eq!(isolated.sheets(), [there]);
+    assert!(
+        isolated.record().is_some(),
+        "the product is chosen by an edit"
+    );
+    assert_eq!(isolated.mesh(0.1, 15.)?, sheet.mesh(&part, 0.1, 15.)?);
+    Ok(())
+}
+
+#[test]
+fn a_moved_body_meshes_in_the_part_s_frame() -> golf_modelling_api::Result<()> {
+    let mut part = Part::cuboid(2., 3., 4., None)?;
+    let [body]: [_; 1] = part.bodies().try_into().expect("one body");
+    let body = body.move_by(&mut part, &Location::translation(4., 0., 0.)?)?;
+    let mesh = body.mesh(&part, 0.1, 15.)?;
+    let (min, max) = mesh.points.iter().fold(
+        (Point3::INFINITY, Point3::NEG_INFINITY),
+        |(min, max), &p| (min.min(p), max.max(p)),
+    );
+    assert_eq!(
+        (min, max),
+        (Point3::new(3., -1.5, -2.), Point3::new(5., 1.5, 2.))
+    );
+    Ok(())
+}
+
+#[test]
+fn a_handle_mesh_is_the_old_display_mesh_on_identity_placements() -> golf_modelling_api::Result<()>
+{
+    use golf_modelling_api::ModellingSheet;
+
+    let tolerance = golf_core::mesh::Tolerance::new(0.1, 15_f64.to_radians());
+    // The mesh of the owner `owner` of `part` in its own frame, as the viewer drew it.
+    let local = |part: &Part, owner: golf_core::part::Owner| {
+        let mesh = golf_core::mesh::mesh_local(
+            part.part(),
+            owner,
+            &tolerance,
+            golf_core::mesh::UvSource::Pcurve,
+        );
+        let joined = golf_core::mesh::join_owners([mesh], &tolerance).expect("the owner meshes");
+        (
+            joined.mesh.positions,
+            joined
+                .mesh
+                .triangles
+                .iter()
+                .map(|t| t.vertices)
+                .collect::<Vec<_>>(),
+            joined
+                .mesh
+                .triangles
+                .iter()
+                .map(|t| golf_modelling_api::EntityId::from(t.face))
+                .collect::<Vec<_>>(),
+        )
+    };
+    let identity = |part: &Part, owner: golf_core::part::Owner| {
+        let placement = part
+            .part()
+            .owner_placement(owner)
+            .expect("the owner is the part's");
+        assert_eq!(placement.rigid(), golf_spaces::Rigid::IDENTITY);
+    };
+    // The pose cancels the cuboid's centring, so the box is made where it is, unplaced.
+    let (l, w, h) = (2., 3., 4.);
+    let part = Part::cuboid(
+        l,
+        w,
+        h,
+        Some(&Location::translation(l / 2., w / 2., h / 2.)?),
+    )?;
+    let [body]: [_; 1] = part.bodies().try_into().expect("one body");
+    let (key, _) = part.part().bodies().next().expect("the part has a body");
+    identity(&part, key.into());
+    let mesh = body.mesh(&part, 0.1, 15.)?;
+    assert_eq!(
+        (mesh.points, mesh.triangles, mesh.faces),
+        local(&part, key.into())
+    );
+
+    let open = ModellingSheet::from_faces(&part, &part.faces())?;
+    let [sheet]: [_; 1] = open.sheets().try_into().expect("one sheet");
+    let (key, _) = open.part().sheets().next().expect("the part has a sheet");
+    identity(&open, key.into());
+    let mesh = sheet.mesh(&open, 0.1, 15.)?;
+    assert_eq!(
+        (mesh.points, mesh.triangles, mesh.faces),
+        local(&open, key.into())
+    );
+    Ok(())
 }
 
 /// The faces of `part` on surfaces of `kind`.

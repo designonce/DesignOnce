@@ -6,7 +6,15 @@
 
 import { parseColor } from '../core/color.ts';
 import { cross, dot } from '../core/vec3.ts';
-import { type BodyScope, edgesOf, facesOf, type GolfPart, meshOf } from './golf-types.ts';
+import {
+  type BodyScope,
+  edgesOf,
+  facesOf,
+  type GolfPart,
+  hasMesh,
+  type LocalBody,
+  meshOf,
+} from './golf-types.ts';
 
 /** One face's mesh. `triangles` index this face's own points. */
 export type FaceMesh = {
@@ -87,15 +95,28 @@ export function sampleCount(
 // golf's FaceNotMeshed issue kind.
 const FACE_NOT_MESHED = 5;
 
-/** The part's mesh, cut into faces. `only` limits it to some face ids. */
+/**
+ * The part's mesh, cut into faces, or that of the owner of a viewer row on the row's part. `only`
+ * limits it to some face ids. A wireframe has no faces: its result is empty, with empty bounds.
+ */
 export function meshByFace(
   part: GolfPart,
   chord: number,
   angle: number,
   only?: Set<string>,
-  scope?: BodyScope,
+  next?: Pick<LocalBody, 'scope' | 'owner'>,
 ): { faces: FaceMesh[]; closed: boolean; warnings: string[]; bounds: BodyChanges['bounds'] } {
-  const mesh = meshOf(part, chord, angle, scope);
+  const owner = next?.owner;
+  if (owner && !hasMesh(owner)) {
+    return {
+      faces: [],
+      closed: false,
+      warnings: [],
+      bounds: { min: [Infinity, Infinity, Infinity], max: [-Infinity, -Infinity, -Infinity] },
+    };
+  }
+  const scope = next?.scope;
+  const mesh = meshOf(part, chord, angle, owner);
   const points = mesh.points();
   const triangles = mesh.triangles();
   const owners = mesh.faces();

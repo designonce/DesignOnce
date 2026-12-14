@@ -1053,14 +1053,13 @@ mod tests {
 
     #[test]
     fn a_sheet_s_own_mesh_lists_no_free_edge_and_a_side_across_it_with_both_ends_on_one() {
-        // A box of five faces as a sheet: its display mesh is open along its free edges, and those
-        // are no issue.
+        // A box of five faces as a sheet: its own mesh is open along its free edges, and those are
+        // no issue.
         let box_ = crate::Part::cuboid(2., 2., 2., None).expect("a box of positive sizes");
         let open = crate::ModellingSheet::from_faces(&box_, &box_.faces()[..5])
             .expect("the faces make a sheet");
-        let (sheet, _) = open.part().sheets().next().expect("the part has a sheet");
-        let shown = open
-            .display_body_mesh(sheet, 0.01, 15.)
+        let shown = open.sheets()[0]
+            .mesh(&open, 0.01, 15.)
             .expect("the sheet meshes");
         assert!(!shown.open_edges.is_empty());
         assert_eq!(shown.issues, vec![]);

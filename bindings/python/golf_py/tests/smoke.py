@@ -881,6 +881,45 @@ def sheets_and_the_opened_error():
 sheets_and_the_opened_error()
 
 
+def a_body_or_sheet_meshes_alone_whatever_the_product():
+    bracket = golf_py.Part.cuboid(2, 3, 4)
+    tool = golf_py.Part.cuboid(1, 1, 1, golf_py.Location.translation(12, 0, 0))
+    part = golf_py.Part.union([bracket, tool])
+    body, kept = part.bodies()
+    (sheet,) = kept.into_sheet(part)
+    # The product is the body alone, so the body's mesh draws what the part's does.
+    product, own = part.mesh(0.1, 15), body.mesh(part, 0.1, 15)
+    assert (product.points(), product.triangles(), product.faces()) == (
+        own.points(),
+        own.triangles(),
+        own.faces(),
+    )
+    assert sorted(set(sheet.mesh(part, 0.1, 15).faces())) == sorted(f.id() for f in sheet.faces(part))
+    # A unit cube meshes to twelve triangles.
+    assert len(sheet.closed_mesh(part, 0.1, 15).triangles()) == 12
+    # A slab through the bracket splits it; a cut takes a part of solids alone.
+    part = golf_py.Part.union([bracket, tool])
+    body, _ = part.bodies()
+    part.cut(golf_py.Part.cuboid(0.2, 10, 10))
+    try:
+        body.mesh(part, 0.1, 15)
+    except golf_py.AmbiguousError as error:
+        assert error.operation == "mesh" and error.entities == [body.id()], error
+    else:
+        raise AssertionError("a body split in two was meshed as one")
+    piece = body.resolve(part)[0]
+    part.remove_body(piece)
+    try:
+        piece.mesh(part, 0.1, 15)
+    except golf_py.NotFoundError as error:
+        assert error.operation == "mesh" and error.entities == [piece.id()], error
+    else:
+        raise AssertionError("a removed body was meshed")
+
+
+a_body_or_sheet_meshes_alone_whatever_the_product()
+
+
 def sewing_and_the_opened_result():
     # Faces of a box apart, sewn: all six close into a solid; five give their sheet back.
     box = golf_py.Part.cuboid(2, 2, 2)

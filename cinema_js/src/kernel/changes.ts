@@ -4,7 +4,14 @@
 // Live edits retain unchanged versioned record keys within one accepted body stream.
 // A fork has a different stream slot even when its raw record keys match.
 
-import { type BodyScope, edgesOf, facesOf, type GolfPart, verticesOf } from './golf-types.ts';
+import {
+  type BodyScope,
+  edgesOf,
+  facesOf,
+  type GolfPart,
+  type LocalBody,
+  verticesOf,
+} from './golf-types.ts';
 import { type BodyChanges, meshByFace, sampleEdges } from './mesh.ts';
 
 /** What changed between the part shown before and the part shown now. */
@@ -66,7 +73,10 @@ export function changedFaces(
   return { whole: false, faces, edges, removed };
 }
 
-/** The change message of one body, or `null` when nothing changed. */
+/**
+ * The change message of one body, or `null` when nothing changed. `nextRow` is the viewer row that
+ * `next` belongs to, where it is one.
+ */
 export function bodyChanges(
   model: string,
   body: string,
@@ -76,8 +86,9 @@ export function bodyChanges(
   angle: number,
   sharedStream = false,
   beforeScope?: BodyScope,
-  nextScope?: BodyScope,
+  nextRow?: Pick<LocalBody, 'scope' | 'owner'>,
 ): BodyChanges | null {
+  const nextScope = nextRow?.scope;
   const change = changedFaces(previous, next, sharedStream, beforeScope, nextScope);
   if (previous?.part_key() === next.part_key() && previous.name() === next.name()) return null;
   const isolated = (part: GolfPart, scope?: BodyScope) =>
@@ -106,7 +117,7 @@ export function bodyChanges(
     )
       return null;
   }
-  const mesh = meshByFace(next, chord, angle, only, nextScope);
+  const mesh = meshByFace(next, chord, angle, only, nextRow);
   const edges = sampleEdges(next, chord, change.whole ? undefined : change.edges, angle, nextScope);
   // Include retained wires, too, when a change sends only a subset of the edges.
   const freeIds = new Set(free.map((e) => e.id()));

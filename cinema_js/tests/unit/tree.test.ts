@@ -3,6 +3,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { hasMesh, isolate, meshOf } from '../../src/kernel/golf-types.ts';
 import { KernelHost } from '../../src/kernel/host.ts';
 import { locationMatrix, ModelTree } from '../../src/kernel/tree.ts';
 import { golf } from './golf.ts';
@@ -74,6 +75,51 @@ test('failed shows identify the leaf and preserve the previous drawing', () => {
   assert.throws(() => tree.show(p, 'new', { at: [far], group: 'g' }), /overflow at \/1\/0\/0/);
   assert.deepEqual(tree.nodes(), old);
   assert.equal(tree.definition('new'), undefined);
+  tree.dispose();
+});
+
+test('a retained row has its own owner, so released and failed shows leave every row drawable', () => {
+  const p = box();
+  p.set_product(p.bodies(), new golf.SheetList(), new golf.WireframeList());
+  assert.equal(p.product_is_automatic(), false);
+  const tree = new ModelTree();
+  tree.show(p, 'plate', {});
+  const first = tree.definition('plate')?.bodies?.[0];
+  assert.ok(first);
+  const isolatedFirst = isolate(first);
+  assert.equal(isolate(first), isolatedFirst);
+  // A move of the whole part keeps the row's revision, so the next show keeps the row.
+  p.move_by(golf.Location.translation(4, 0, 0));
+  tree.show(p, 'plate', {});
+  const second = tree.definition('plate')?.bodies?.[0];
+  assert.ok(second);
+  assert.equal(second.scope, first.scope);
+  assert.notEqual(second.owner, first.owner);
+  assert.throws(() => first.owner.id());
+  assert.ok(second.isolated);
+  assert.notEqual(second.isolated, isolatedFirst);
+  assert.ok(hasMesh(second.owner));
+  const owner = second.owner;
+  const triangles = () => meshOf(second.part, 0.12, 15, owner).triangles().length;
+  assert.equal(triangles(), 36);
+  const isolated = isolate(second);
+  assert.equal(isolate(second), isolated);
+  assert.equal(isolated.product_is_automatic(), false);
+  assert.deepEqual(
+    isolated
+      .product_bodies()
+      .to_array()
+      .map((body) => body.id()),
+    [owner.id()],
+  );
+
+  const far = golf.Location.translation(1e308, 0, 0);
+  p.move_by(far);
+  assert.throws(() => tree.show(p, 'plate', { at: [far] }), /overflow at \/0\/0/);
+  assert.equal(tree.definition('plate')?.bodies?.[0], second);
+  assert.equal(triangles(), 36);
+  assert.equal(isolate(second), isolated);
+  assert.equal(isolate(second).num_solids(), 1);
   tree.dispose();
 });
 

@@ -60,44 +60,10 @@ impl JsPart {
         self.0.borrow().snapshot().into()
     }
 
-    #[wasm_bindgen(skip_typescript, js_name = __hostBodyMesh)]
-    pub fn display_body_mesh(
-        &self,
-        index: u32,
-        version: u32,
-        chord: f64,
-        angle: f64,
-        kind: Option<String>,
-    ) -> Result<crate::results::JsMesh, wasm_bindgen::JsValue> {
-        let owner = owner_of(index, version, kind.as_deref())?;
-        self.0
-            .borrow()
-            .display_body_mesh(owner, chord, angle)
-            .map(Into::into)
-            .map_err(crate::__js::error)
-    }
-
-    #[wasm_bindgen(skip_typescript, js_name = __hostIsolate)]
-    pub fn isolate(
-        &self,
-        index: u32,
-        version: u32,
-        kind: Option<String>,
-    ) -> Result<JsPart, wasm_bindgen::JsValue> {
-        let owner = owner_of(index, version, kind.as_deref())?;
-        let (body, _) = self
-            .0
-            .borrow()
-            .part()
-            .fork_owners(&[owner])
-            .map_err(|e| wasm_bindgen::JsValue::from_str(&e.to_string()))?;
-        api::Part::from_part(body)
-            .map(Into::into)
-            .map_err(crate::__js::error)
-    }
-
     /// Owner-local definitions for Cinema of each body, sheet and wireframe of the part's product,
-    /// and their placements in this part.
+    /// and their placements in this part. A definition holds the owner's handle on a fork of the
+    /// part where every owner has an identity placement. It also holds a snapshot of that fork, and
+    /// the ids of the owner's faces, edges and vertices.
     #[wasm_bindgen(skip_typescript, js_name = __hostBodies)]
     pub fn display_bodies(
         &self,
@@ -141,8 +107,10 @@ impl JsPart {
                     .owner(owner)
                     .map_err(failed)?
                     .ok_or_else(|| JsValue::from_str("missing display body"))?;
+                let handle = display_owner(&local.0.borrow(), key).map_err(crate::__js::error)?;
+                js_sys::Reflect::set(&row, &"owner".into(), &handle)?;
                 let members = source.owner_members(owner).map_err(failed)?;
-                let scope = display_scope(key, &members)?;
+                let scope = display_scope(&members)?;
                 js_sys::Reflect::set(&row, &"scope".into(), &scope)?;
                 js_sys::Reflect::set(&row, &"part".into(), &local.snapshot().into())?;
             }
@@ -161,29 +129,6 @@ impl JsPart {
         }
         Ok(rows)
     }
-}
-
-/// The owner a host call names by its key's index and version, and its kind: a body where none is
-/// given.
-#[cfg(feature = "js")]
-fn owner_of(
-    index: u32,
-    version: u32,
-    kind: Option<&str>,
-) -> Result<golf::part::Owner, wasm_bindgen::JsValue> {
-    let invalid = || wasm_bindgen::JsValue::from_str("invalid body key");
-    Ok(match kind.unwrap_or("body") {
-        "body" => golf::part::BodyKey::from_parts(index, version)
-            .ok_or_else(invalid)?
-            .into(),
-        "sheet" => golf::part::SheetKey::from_parts(index, version)
-            .ok_or_else(invalid)?
-            .into(),
-        "wireframe" => golf::part::WireframeKey::from_parts(index, version)
-            .ok_or_else(invalid)?
-            .into(),
-        _ => return Err(wasm_bindgen::JsValue::from_str("unknown body kind")),
-    })
 }
 
 /// The owner's kind, and its first key through revisions as `<index>v<version>`.
@@ -233,21 +178,23 @@ fn display_part(
     Ok((local, changes))
 }
 
+/// The handle of `part`'s owner `key`, as its JS class.
 #[cfg(feature = "js")]
-fn display_scope(
-    key: golf::part::Owner,
-    members: &golf::part::Members,
-) -> Result<js_sys::Object, wasm_bindgen::JsValue> {
+fn display_owner(part: &api::Part, key: golf::part::Owner) -> api::Result<wasm_bindgen::JsValue> {
+    use crate::topology::JsBody;
+    use crate::topology::JsSheet;
+    use crate::topology::JsWireframe;
+    Ok(match key {
+        golf::part::Owner::Body(key) => JsBody::from(part.body(&key.into())?).into(),
+        golf::part::Owner::Sheet(key) => JsSheet::from(part.sheet(&key.into())?).into(),
+        golf::part::Owner::Wireframe(key) => JsWireframe::from(part.wireframe(&key.into())?).into(),
+    })
+}
+
+#[cfg(feature = "js")]
+fn display_scope(members: &golf::part::Members) -> Result<js_sys::Object, wasm_bindgen::JsValue> {
     use wasm_bindgen::JsValue;
     let scope = js_sys::Object::new();
-    let (kind, index, version) = match key {
-        golf::part::Owner::Body(key) => ("body", key.index(), key.version()),
-        golf::part::Owner::Sheet(key) => ("sheet", key.index(), key.version()),
-        golf::part::Owner::Wireframe(key) => ("wireframe", key.index(), key.version()),
-    };
-    js_sys::Reflect::set(&scope, &"kind".into(), &kind.into())?;
-    js_sys::Reflect::set(&scope, &"index".into(), &index.into())?;
-    js_sys::Reflect::set(&scope, &"version".into(), &version.into())?;
     let faces = members.faces.iter().copied().map(EntityId::from);
     let edges = members.edges.iter().copied().map(EntityId::from);
     let vertices = members.vertices.iter().copied().map(EntityId::from);

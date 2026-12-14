@@ -2502,8 +2502,20 @@ impl Part {
     ///
     /// [`Failed`](ErrorKind::Failed) only where no mesh can be made at all.
     pub fn mesh(&self, chord: f64, angle: f64) -> Result<Mesh> {
+        self.owners_mesh(self.product_owners("mesh")?, chord, angle)
+    }
+
+    /// The mesh of `owners` joined in their order, in the part's frame, as [`mesh`](Self::mesh)
+    /// gives it. Its issues, single precision included, are those of this mesh alone, as in a file
+    /// written from it. Its errors are `mesh`'s.
+    pub(crate) fn owners_mesh(
+        &self,
+        owners: impl IntoIterator<Item = Owner>,
+        chord: f64,
+        angle: f64,
+    ) -> Result<Mesh> {
         let tolerance = golf_core::mesh::Tolerance::new(chord, angle.to_radians());
-        let owners = self.product_owners("mesh")?.into_iter().map(|owner| {
+        let owners = owners.into_iter().map(|owner| {
             golf_core::mesh::mesh(
                 self.part(),
                 owner,
@@ -2516,43 +2528,31 @@ impl Part {
         Ok(self.mesh_result(meshed))
     }
 
-    /// The partial display mesh for a body, sheet or wireframe with identity placement.
-    pub fn display_body_mesh(
-        &self,
-        key: impl Into<golf_core::part::Owner>,
-        chord: f64,
-        angle: f64,
-    ) -> Result<Mesh> {
-        let tolerance = golf_core::mesh::Tolerance::new(chord, angle.to_radians());
-        let mesh = golf_core::mesh::mesh_local(
-            self.part(),
-            key,
-            &tolerance,
-            golf_core::mesh::UvSource::Pcurve,
-        );
-        let joined = golf_core::mesh::join_owners([mesh], &tolerance)
-            .map_err(|e| ModelError::new(ErrorKind::Failed, "mesh", e.to_string()))?;
-        Ok(self.mesh_result(joined))
-    }
-
     fn mesh_result(&self, meshed: golf_core::mesh::PartMesh) -> Mesh {
         let mut issues = meshing_issues(&self.part, &meshed);
-        issues.extend(mesh_issues(&meshed.mesh, meshed.issues.clone()));
+        let golf_core::mesh::PartMesh {
+            mesh,
+            issues: found,
+            rule,
+            deviation,
+            ..
+        } = meshed;
+        issues.extend(mesh_issues(&mesh, found));
         // A mesh closed by its indices may not be once its points are written in single precision.
         if issues.is_empty() {
-            issues.extend(single_precision_issues(&meshed.mesh, &meshed.rule));
+            issues.extend(single_precision_issues(&mesh, &rule));
         }
+        let (triangles, faces) = mesh
+            .triangles
+            .iter()
+            .map(|t| (t.vertices, EntityId::from(t.face)))
+            .unzip();
         Mesh {
-            points: meshed.mesh.positions.clone(),
-            triangles: meshed.mesh.triangles.iter().map(|t| t.vertices).collect(),
-            faces: meshed
-                .mesh
-                .triangles
-                .iter()
-                .map(|t| t.face.into())
-                .collect(),
-            deviation: meshed.deviation.map(|d| d.bound()),
-            open_edges: meshed.mesh.open_edges(),
+            open_edges: mesh.open_edges(),
+            triangles,
+            faces,
+            deviation: deviation.map(|d| d.bound()),
+            points: mesh.positions,
             issues,
         }
     }
@@ -2564,15 +2564,25 @@ impl Part {
     ///
     /// [`Failed`](ErrorKind::Failed) where the mesh is not a closed surface. Its message counts the
     /// issues by kind, as [`Mesh::counted_issues`] does, and it names their faces and edges. Where
-    /// only sheets' free edges leave it open, it names the open sheets.
+    /// only sheets' free edges leave it open, it names the open sheets of the product.
     pub fn closed_mesh(&self, chord: f64, angle: f64) -> Result<Mesh> {
-        let mesh = self.mesh(chord, angle)?;
+        self.closed(self.mesh(chord, angle)?, || self.product_sheets())
+    }
+
+    /// `mesh` as [`Mesh::single_precision`] gives it, where it is a closed surface. Otherwise the
+    /// error of [`closed_mesh`](Self::closed_mesh), which names the open sheets of `sheets` where
+    /// only free edges leave `mesh` open.
+    pub(crate) fn closed(
+        &self,
+        mesh: Mesh,
+        sheets: impl FnOnce() -> Result<Vec<ModellingSheet>>,
+    ) -> Result<Mesh> {
         let Some(counted) = mesh.counted_issues() else {
             if mesh.open_edges.is_empty() {
                 return Ok(mesh.single_precision());
             }
-            let open = self
-                .sheets()
+            let open = sheets()
+                .map_err(|error| error.during("closed_mesh"))?
                 .into_iter()
                 .filter_map(|sheet| match sheet.is_closed(self) {
                     Ok(true) => None,

@@ -183,6 +183,18 @@ macro_rules! owner_handle {
             pub fn move_by(&self, part: &mut Part, location: &Location) -> Result<Self> {
                 self.0.move_by(part, location).map(Self)
             }
+
+            /// A new part of it alone, with its key and identity, whose product is it: explicit
+            /// where `part`'s is, and otherwise automatic.
+            ///
+            /// # Errors
+            ///
+            /// [`NotFound`](crate::ErrorKind::NotFound) or
+            /// [`Ambiguous`](crate::ErrorKind::Ambiguous) where an edit removed or split it, and
+            /// [`WrongPart`](crate::ErrorKind::WrongPart) for a part of another history.
+            pub fn isolated(&self, part: &Part) -> Result<Part> {
+                self.0.isolated(part)
+            }
         }
     };
 }
@@ -240,6 +252,36 @@ impl ModellingSheet {
         Ok(owner_records(part, owner, "is_closed")?
             .into_iter()
             .all(golf_core::part::Shell::closed_by_face_uses))
+    }
+
+    /// Triangles of this sheet alone in `part`'s frame, as [`Part::mesh`] makes them, whether or
+    /// not the sheet is in the part's product. Its issues, single precision included, are those
+    /// of this mesh alone; its free edges are in `open_edges` and are no issue.
+    ///
+    /// # Errors
+    ///
+    /// [`NotFound`](crate::ErrorKind::NotFound) or [`Ambiguous`](crate::ErrorKind::Ambiguous)
+    /// where an edit removed or split the sheet, [`WrongPart`](crate::ErrorKind::WrongPart) for a
+    /// part of another history, and [`Failed`](crate::ErrorKind::Failed) only where no mesh can be
+    /// made at all.
+    pub fn mesh(&self, part: &Part, chord: f64, angle: f64) -> Result<crate::Mesh> {
+        self.0.mesh(part, chord, angle)
+    }
+
+    /// [`mesh`](Self::mesh) where it is a closed surface, as
+    /// [`Mesh::single_precision`](crate::Mesh::single_precision) gives it, so that it is closed in
+    /// an STL or GLB file too.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`mesh`](Self::mesh), and [`Failed`](crate::ErrorKind::Failed) where the mesh is
+    /// not a closed surface: counting its issues by kind and naming their faces and edges, as
+    /// [`Part::closed_mesh`] does, or, where only its free edges leave it open, naming the sheet
+    /// by its id in `part`.
+    pub fn closed_mesh(&self, part: &Part, chord: f64, angle: f64) -> Result<crate::Mesh> {
+        let key = self.0.key_at(part, "closed_mesh")?;
+        let mesh = part.owners_mesh([Owner::Sheet(key)], chord, angle)?;
+        part.closed(mesh, || Ok(vec![Self::new(part.part(), key)?]))
     }
 
     /// Replaces this sheet in its part with a solid, and returns the solid.

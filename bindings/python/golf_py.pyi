@@ -1456,6 +1456,17 @@ class Body:
         it was removed, more than one where it was split.
         """
     def colour(self, part: Part) -> tuple[float, float, float, float | None] | None: ...
+    def mesh(self, part: Part, chord: float, angle: float) -> Mesh:
+        """Triangles of this body alone, in its part's frame, whether or not it is in the part's
+        product. Its issues, single precision included, are checked on this mesh alone. Where an
+        edit split or removed it, the error is `Ambiguous` or `NotFound`, and for a part of another
+        history it is `WrongPart`.
+        """
+    def closed_mesh(self, part: Part, chord: float, angle: float) -> Mesh:
+        """`mesh` where it is a closed surface, with points that are one in single precision joined;
+        otherwise an error naming its issues' faces and edges. It raises as `mesh` does for a body
+        that is split, removed or of another part (`Ambiguous`, `NotFound` or `WrongPart`).
+        """
     def move_by(self, part: Part, location: Location) -> Body:
         """Moves this body in its part and returns its revised handle."""
     def into_sheet(self, part: Part) -> list[Sheet]:
@@ -1489,6 +1500,18 @@ class Sheet:
     def bounding_box(self, part: Part) -> BoundingBox: ...
     def is_closed(self, part: Part) -> bool:
         """Whether every edge of its faces is used twice, so that it has no free edges."""
+    def mesh(self, part: Part, chord: float, angle: float) -> Mesh:
+        """Triangles of this sheet alone, in its part's frame, whether or not it is in the part's
+        product. Its issues, single precision included, are checked on this mesh alone; its free
+        edges are no issue. Where an edit split or removed it, the error is `Ambiguous` or
+        `NotFound`, and for a part of another history it is `WrongPart`.
+        """
+    def closed_mesh(self, part: Part, chord: float, angle: float) -> Mesh:
+        """`mesh` where it is a closed surface, with points that are one in single precision joined;
+        otherwise an error naming its issues' faces and edges, or, where it is open, the sheet. It
+        raises as `mesh` does for a sheet that is split, removed or of another part (`Ambiguous`,
+        `NotFound` or `WrongPart`).
+        """
     def placement(self, part: Part) -> Location:
         """Where it is placed in its part."""
     def colour(self, part: Part) -> tuple[float, float, float, float | None] | None: ...

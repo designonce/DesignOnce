@@ -653,3 +653,118 @@ fn a_trim_reaches_a_sheet_outside_the_product() -> golf_modelling_api::Result<()
     assert_eq!(part.product_sheets()?, vec![small]);
     Ok(())
 }
+
+#[test]
+fn the_product_mesh_and_a_body_s_mesh_leave_a_sheet_outside_the_product_unmeshed()
+-> golf_modelling_api::Result<()> {
+    let part = Part::from_part(bracket_and_sheet()?.into_part().with_empty_cache_for_test())?;
+    let ([bracket], [sheet]) = (&part.bodies()[..], &part.sheets()[..]) else {
+        panic!("the bracket and the sheet");
+    };
+    let (key, _) = part.part().sheets().next().expect("the part has a sheet");
+    let members = part
+        .part()
+        .owner_members(key.into())
+        .expect("the sheet is the part's");
+    // Whether each face, then each edge, of the sheet holds a base and a refined kept mesh or plan.
+    let held = |part: &Part| {
+        let faces = members.faces.iter().map(|&f| {
+            let kept = part.part().face_meshes(f).expect("the face is the sheet's");
+            let kept = kept.kept().expect("the part is current");
+            [kept.base.is_some(), kept.refined.is_some()]
+        });
+        let edges = members.edges.iter().map(|&e| {
+            let kept = part.part().edge_plans(e).expect("the edge is the sheet's");
+            let kept = kept.kept().expect("the part is current");
+            [kept.base.is_some(), kept.refined.is_some()]
+        });
+        faces.chain(edges).collect::<Vec<_>>()
+    };
+    let cold = |part: &Part| held(part).iter().all(|&held| held == [false, false]);
+    assert!(cold(&part));
+    let product = part.mesh(0.1, 15.)?;
+    assert!(cold(&part), "the product mesh leaves the sheet unmeshed");
+    assert_eq!(bracket.mesh(&part, 0.1, 15.)?, product);
+    assert!(cold(&part), "the bracket's mesh leaves the sheet unmeshed");
+
+    let own = sheet.mesh(&part, 0.1, 15.)?;
+    assert_eq!(
+        own.faces.iter().copied().collect::<BTreeSet<_>>(),
+        face_ids(sheet.faces(&part)?.iter())
+    );
+    assert_eq!(own.issues, []);
+    // 0.1 mm and 15° are not the part's base tolerance, so the refined slot keeps the mesh.
+    assert!(
+        held(&part).iter().all(|&held| held == [false, true]),
+        "the sheet's mesh is kept"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_closed_mesh_names_only_the_open_sheets_of_the_product() -> golf_modelling_api::Result<()> {
+    use golf_modelling_api::ModellingSheet;
+
+    let two = Part::union(&[
+        &Part::cuboid(2., 2., 2., None)?,
+        &Part::cuboid(2., 2., 2., Some(&Location::translation(10., 0., 0.)?))?,
+    ])?;
+    // Each box's faces but its top, whose unit normal has z 1.
+    let sides = two
+        .faces()
+        .into_vec()
+        .into_iter()
+        .map(|face| Ok((face, face.normal(&two)?.z < 0.5)))
+        .collect::<golf_modelling_api::Result<Vec<_>>>()?
+        .into_iter()
+        .filter_map(|(face, side)| side.then_some(face))
+        .collect::<Vec<_>>();
+    assert_eq!(sides.len(), 10);
+    let mut open = ModellingSheet::from_faces(&two, &sides)?;
+    let [first, second]: [_; 2] = open.sheets().try_into().expect("a sheet of each box");
+    assert_eq!(
+        (first.is_closed(&open)?, second.is_closed(&open)?),
+        (false, false)
+    );
+    let free_edges = |error: golf_modelling_api::ModelError| {
+        assert_eq!(
+            (error.kind, error.operation, error.message.as_str()),
+            (
+                ErrorKind::Failed,
+                "closed_mesh",
+                "the mesh is not a closed surface: sheets have free edges"
+            )
+        );
+        error.entities
+    };
+
+    let named = free_edges(
+        open.closed_mesh(0.1, 15.)
+            .expect_err("both sheets are open"),
+    );
+    assert_eq!(named, vec![first.id(), second.id()]);
+    open.set_product(&[], &[first], &[])?;
+    let named = free_edges(
+        open.closed_mesh(0.1, 15.)
+            .expect_err("the first sheet is open"),
+    );
+    assert_eq!(named, vec![first.id()]);
+    let named = free_edges(
+        second
+            .closed_mesh(&open, 0.1, 15.)
+            .expect_err("the second sheet is open"),
+    );
+    assert_eq!(named, vec![second.id()]);
+
+    // Through its first handle, a moved sheet is named by its id now.
+    let moved = second.move_by(&mut open, &Location::translation(0., 5., 0.)?)?;
+    assert_ne!(moved.id(), second.id(), "the move gives the sheet a new id");
+    let named = free_edges(
+        second
+            .closed_mesh(&open, 0.1, 15.)
+            .expect_err("the moved sheet is open"),
+    );
+    assert_eq!(named, vec![moved.id()]);
+    assert_eq!(open.sheet(&moved.id())?, moved);
+    Ok(())
+}
