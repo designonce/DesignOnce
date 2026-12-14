@@ -53,6 +53,10 @@ read live environment or network values, use `cache = "volatile"`. Use `golf cac
 disk use and retention. Use `golf cache prune` to remove rebuildable intermediate payloads. Pruning
 protects snapshots, explicitly requested results and reports.
 
+A reused result keeps its saved bytes and fingerprint. Each run of a builder gives its parts new
+part keys, so a model built again has a new fingerprint even where its shapes are the same, and its
+consumers run again.
+
 ## Keep alternatives and accepted designs
 
 Use different source files and entries for supplied revisions. Check the identity and common
