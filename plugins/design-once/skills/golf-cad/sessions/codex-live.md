@@ -13,5 +13,5 @@ when they ask for history, playback or selection. Read
 
 The local page can start a turn in this Codex thread **only after** `golf live status` reports
 `agent.confirmed: true`. Until then, ask for replies in chat. When the user refers to the page or
-its geometry, run `golf live selection` to read its format 4 selection record. Wake uses Codex's
-internal protocol and may break with a Codex update.
+its geometry, run `golf live selection` to read its format 5 selection record, including its named
+`sections` list. Wake uses Codex's internal protocol and may break with a Codex update.

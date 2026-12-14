@@ -33,8 +33,8 @@ fails, read `golf_runtime.renderer_message` for repair instructions and follow t
 Post checked findings as JSON and file data using
 [posts and file posts](../reference/feed-and-components.md). Render post text as text, never HTML,
 and exclude secrets. Hosted questions and answers belong in chat, not on the artifact. The stage and
-any page that loads its viewer with `loadViewer` share the user's format 4 face/reference groups and
-assembly tree targets automatically; follow the
+any page that loads its viewer with `loadViewer` share the user's format 5 face/reference groups,
+the named `sections` list and assembly tree targets automatically; follow the
 [host-specific selection transport](../../golf-cad/sessions/claude-artifact.md#selection-sharing-and-resets)
 and [selection rules](../reference/feed-and-components.md#selection-sharing); an ordinary page
 comment is not an agent message.

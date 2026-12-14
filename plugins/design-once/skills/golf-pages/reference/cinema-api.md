@@ -80,9 +80,10 @@ Subscribe with `viewer.on('referencechange', event => ...)` for `add`, `update` 
 changes. Do not call collection methods on `viewer.references`. Use `viewer.referenceTool.on` to
 turn placement on or off. It uses the same state as the wheel button. Turning it off clears held
 modes and pending placement, but keeps placed references. There is no `referenceTool.toggles`
-property. The bindings resolve axis, plane, chain and snap for placement and preview. Plane takes
-priority over axis and chain; axis takes priority over chain. A configured axis action can place an
-axis without Alt.
+property. The outer ring offers Point, Axis and Plane; `viewer.referenceTool.kind` has the same
+choice. Each activation starts at Point. The choice stays until the tool closes. Shift chains
+points; Axis and Plane ignore Shift. Ctrl/Meta snaps any kind. Escape clears a chain without
+changing the choice. Axis and plane are not binding modes; Alt remains available for box selection.
 
 An `on: { path, id }` attachment must name a face in the current model. After a committed rebuild,
 only transfer history that proves the same face, occurrence and body keeps an attached reference. A
@@ -92,7 +93,7 @@ from every viewer that shows it. Removed handles keep their options but cannot c
 `modelvisibilitychange` carries `{ model, paths, revision }` when a stored model or node `hidden` or
 `shown` value changes, or an attached occurrence changes effective visibility through styles. The
 revision increases for each event; `paths` contains changed node paths (`''` for the model). Sharing
-rechecks that occurrence and the handle's owner. The format 4 record contains only plain option data
+rechecks that occurrence and the handle's owner. The format 5 record contains only plain option data
 and current artifact identity, not wrappers or owner tokens. Hidden, stale or mismatched attachments
 are counted as unsupported.
 
@@ -118,10 +119,11 @@ releases the binding facade; later writes fail. Use `viewer.addHint` for page-ow
 remove a hint when its action is unavailable. The page claims copy with
 `viewer.onAction('copySelection', () => boolean)`, not a canvas clipboard handler.
 
-The reference tool uses the same resolved bindings for axis, plane, chain and snap preview and
-placement. Plane takes priority over axis and chain. Hiding an attached occurrence keeps its handle,
-but removes its drawing and gizmo. See [selection sharing](feed-and-components.md#selection-sharing)
-for current-owner checks before copying a reference.
+The reference tool uses the chosen kind and resolved chain and snap bindings for preview and
+placement. While its outer ring is shown, reference badges and a newly opened Section dialog sit
+below the ring. Hiding an attached occurrence keeps its handle, but removes its drawing and gizmo.
+See [selection sharing](feed-and-components.md#selection-sharing) for current-owner checks before
+copying a reference.
 
 ## Curve styles
 
@@ -173,6 +175,54 @@ note.dispose();
 const { values } = await viewer.inspect(plate.faces(['Face(12v4)']), plate.faces(['Face(3v1)']));
 ```
 
+`viewer.addSection({ name: 'cut-a', plane: [0, 0, 1, 2] })` gives a section with an optional unique
+name. `section.name` cannot change; `section.set({ plane: [0, 0, 1, 3] })` changes its plane.
+`section.plane` is a copy with a unit normal, and `section.options` is a detached snapshot of its
+drawing settings. `viewer.sections` lists the sections made with `addSection`, not the unnamed plane
+from `setSection`. The viewer emits `sectionchange` with
+`{ section, change: 'add' | 'update' | 'remove', final }`. Code changes, adds and removals have
+`final: true`. Handle and panel-slider steps have `final: false`, followed by one `final: true`
+update on release. Cancelling a moved handle restores its plane and emits one final update;
+cancelling an unmoved handle emits none. `section.set(patch)` and `section.options` cannot rename a
+section.
+
+| Section option                 | Default and meaning                                                                                    |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------ |
+| `plane`                        | Required finite `[nx, ny, nz, d]`, nonzero normal; normalized on input; keeps `n·p >= d`               |
+| `name`                         | Optional unique nonempty name; `user` belongs to the toolbar                                           |
+| `models`                       | `null`: all models; otherwise viewer model names                                                       |
+| `color`                        | `'#7d8f9c'` cap on closed bodies; `null` disables caps                                                 |
+| `edges`                        | `'cut'`; `'keep'` leaves CAD edges whole                                                               |
+| `outline`                      | Edge colour at 1.5 CSS px; colour or `{color, width}`; `null` disables it                              |
+| `show`                         | `false`; draws the plane faintly when true                                                             |
+| `handle`                       | `false`; `true` or `'translate'` gives a normal arrow, `'rotate'` gives X/Y rings, `'both'` gives both |
+| `sliceOnly`                    | `false`; true hides the model surfaces and edges, leaving the section                                  |
+| `hatch`                        | `false`; diagonal cap marks                                                                            |
+| `capMetalness`, `capRoughness` | `0.16`, `0.7`; each from 0 to 1                                                                        |
+| `union`                        | `false`; a point must satisfy every ordinary section and at least one union section, if any apply      |
+| `ghost`                        | `false`; draws the removed portion faintly, without highlights                                         |
+
+The Section toolbar button toggles one `user` plane. It starts at Z through the shown-model bounds
+centre with `show:true`, `handle:'both'`, `hatch:true`, `ghost:false`; without usable bounds it
+stays off. Turning it off remembers its plane and options until reload. `viewer.userSectionState` is
+a detached `{plane, on}` snapshot or `null` before first use, including the last plane while off.
+Removing a named `user` through code also preserves that memory.
+
+The draggable Section dialog edits the last pressed section handle, or `user` when no handle is
+focused. It shows the section name and has X/Y/Z, Flip, offset in mm, Tilt/Turn in degrees, Ghost,
+Hatch and Reset. Axis and angle changes retain the pivot; offset is measured from the shown box
+centre along the normal. Ranges follow the box and include the current plane even outside it. Reset
+returns to Z through the box centre with Ghost off and Hatch/Show on. Offset and Reset are disabled
+without bounds. A removed or handle-free focus returns to `user`, or closes the panel. Closing the
+dialog or pressing Escape outside an input leaves the plane on. Measurement closes this dialog, and
+opening it closes measurement; references are independent. The toolbar works on offline bundle pages
+too, without selection sharing or copying. A feed-backed page shares a required `sections` list:
+`{name, plane: [nx, ny, nz, d], by: 'user' | 'agent', on: boolean}`. It includes the remembered
+`user` plane even when off and active `presenter.sections` owned by the agent, but not page-made or
+feature cuts. Final section changes publish a record even without selected faces. Copy selection
+includes readable section lines (name, owner, on/off and plane) and the full format 5 record. See
+[selection sharing](feed-and-components.md#selection-sharing) for limits and delivery.
+
 - `report.items` and `report.pairs` in the inspect result carry measurements with `field`, `value`,
   `unit`, `status` and `error`. Use their units when labelling values.
 - `inspect` gives golf's measurements of one selection or instance, or between two, by name in
@@ -189,10 +239,11 @@ const { values } = await viewer.inspect(plate.faces(['Face(12v4)']), plate.faces
 
 `createPresenter(viewer, { model: version => url })` is the **offline bundle** presenter. It applies
 a saved `presentation` with `await presenter.present(presentation, version)`; `presenter.model` and
-`presenter.version` identify the accepted model, and `presenter.reset()` clears styles. A failed
-replacement keeps the previous model. On a feed page, use the presenter returned by `loadViewer`
-instead. For an offline custom page, use the exported `hasPresentationView` and `applyModelDisplay`
-helpers after a successful presentation:
+`presenter.version` identify the accepted model, and `presenter.reset()` clears styles and agent
+sections. A failed replacement keeps the previous model. `presenter.sections` lists only named agent
+sections still in the viewer, not `user`, feature cuts or sections made by page code. On a feed
+page, use the presenter returned by `loadViewer` instead. For an offline custom page, use the
+exported `hasPresentationView` and `applyModelDisplay` helpers after a successful presentation:
 
 ```js
 import { createPresenter, hasPresentationView, applyModelDisplay } from './cinema.js';
@@ -203,6 +254,30 @@ if (!explicit && presenter.model) {
   if (!applyModelDisplay(viewer, presenter.model)) viewer.camera.fit(presenter.model);
 }
 ```
+
+A stage presentation uses `sections` for explicit cuts:
+
+```js
+await presenter.present({
+  sections: [
+    { name: 'cut-a', plane: [0, 0, 1, 2], handle: 'both', show: true, hatch: true, union: true },
+    { name: 'cut-b', plane: [0, 1, 0, 3], ghost: true, union: true },
+  ],
+}, saved.fingerprint);
+// In a later presentation: sections: [{ name: 'cut-a', remove: true }]
+```
+
+Each active entry needs a name and a finite plane with a nonzero normal. Names must be distinct,
+nonempty, at most 64 UTF-8 bytes and cannot start with `__`; at most eight entries are accepted.
+Removal entries contain only `{name, remove:true}`. Unmentioned agent sections go away on the next
+presentation. An absent `user` leaves the toolbar plane unchanged; an active entry named `user`
+updates it, and `{name:'user', remove:true}` turns it off while remembering its plane. `models`
+limits a cut to shown viewer model names, not CAD part names. The defaults for `handle`, `show`,
+`ghost`, `hatch` and `union` are false. `handle:true` means translation; `'translate'`, `'rotate'`
+and `'both'` select the available controls. `union:true` combines the union planes, while ordinary
+planes such as `user` still apply. `show_features` uses a separate internal `feature_section` cut;
+it does not add to `presenter.sections` or change `user`. PNG `render` and script display still use
+`section` and `section_ghost` for image cuts, not for stage presentations.
 
 ## Switching between models
 

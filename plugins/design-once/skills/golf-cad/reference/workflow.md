@@ -83,9 +83,26 @@ Run `golf features base --model build/stand` to find a hole or thin wall. Copy i
 presentation's `show_features`, for example `[{"part":"base","id":"Hole(1v3)"}]`. Golf sets the
 section plane, view and highlight.
 
-For an explicit plane, set the stage presentation's `section` to `[0,0,1,2]`. This keeps geometry
-where the plane normal dotted with the point is at least 2. Set `section_ghost` to show clipped
-geometry faintly. A section changes the view. To change the part, edit its builder or modifier.
+For an explicit plane, use a named entry in the stage presentation:
+
+```json
+{"sections":[{"name":"inside","plane":[0,0,1,2],"handle":"both","show":true,"hatch":true,"ghost":true}]}
+```
+
+This keeps geometry where the plane normal dotted with the point is at least 2 (CAD mm). Set
+`union:true` on each of several planes for a combined cutaway. The user can move or rotate a plane
+with the handle or the Section dialog. An omitted `user` plane stays as the user left it; name
+`user` to change it, or use `{"name":"user","remove":true}` to turn it off. A removal entry names
+only the section and `remove:true`. The next presentation removes any omitted agent planes. Stage
+presentations allow at most eight distinct names; `handle` can be `false`, `true` (translation),
+`"translate"`, `"rotate"` or `"both"`. Handle, show, hatch, ghost and union default to false.
+`models` takes shown viewer model names, not CAD part names. On a feed-backed page, the format 5
+selection's required `sections` list includes the remembered `user` plane (even when off) and active
+agent planes from the presenter, but not feature cuts or page-made sections. Copy selection includes
+readable section lines (name, owner, on/off and plane) and the full JSON record. Offline bundles
+have the Section toolbar without selection sharing or copying. A section changes the view, not the
+part. To change the part, edit its builder or modifier. PNG `render` still takes `section` and
+`section_ghost`; these fields do not belong in a stage presentation.
 
 ## Deliver an export
 
