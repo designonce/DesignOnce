@@ -175,9 +175,7 @@ def offset_point_hole(part, x, y, top_z, diameter, apex_depth, point_angle, apex
     apex is `apex_depth` below `top_z` and (`apex_dx`, `apex_dy`) off the hole's axis."""
     h = apex_depth
     reach = h * math.tan(math.radians(point_angle / 2))  # the cone's radius at `top_z`
-    cone = Part.empty()
-    Sketch.polygon(cone, [(0.0, 0.0), (reach, h), (0.0, h)]).revolve_about(cone, Axis((0, 0, 0), (0, 0, 1)), (1, 0, 0))
-    cone.move_by(Location.translation(x + apex_dx, y + apex_dy, top_z - h))
+    cone = Part.cone(0.0, reach, h, at=Location.translation(x + apex_dx, y + apex_dy, top_z - h / 2))
     tool = Part.cylinder(diameter / 2, h, at=Location.translation(x, y, top_z - h / 2))
     tool.intersect(cone)
     part.cut(tool)

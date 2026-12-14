@@ -113,8 +113,8 @@ def drill(diameter, depth, at):
     """A drill: a cylinder `depth` long below the location, with a `DRILL_POINT` cone past it."""
     r = diameter / 2
     tip = r / math.tan(math.radians(DRILL_POINT / 2))
-    profile = [(0.0, 0.0), (r, 0.0), (r, -depth), (0.0, -depth - tip)]
-    solid = made(lambda p: Sketch.polygon(p, profile).revolve_about(p, Axis((0, 0, 0), (0, 0, 1)), (1, 0, 0)))
+    solid = Part.cylinder(r, depth, at=Location.translation(0, 0, -depth / 2))
+    solid.fuse(Part.cone(0.0, r, tip, at=Location.translation(0, 0, -depth - tip / 2)))
     solid.move_by(at)
     return solid
 

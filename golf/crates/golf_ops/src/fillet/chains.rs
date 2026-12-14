@@ -201,9 +201,10 @@ pub(super) fn fits(part: &Part, e: EdgeKey) -> Result<bool, OpError> {
     Ok(beside(part, e, f, g)?.is_some() || beside(part, e, g, f)?.is_some())
 }
 
-/// Whether each open end of the chains of `set` is a vertex this module ends a chain at: a vertex
-/// whose one other face is a plane square to the edge there, met by a line on each of the edge's
-/// faces.
+/// Whether the chains of `set` meet and end as this module blends them: no three edges share a
+/// vertex, two edges at a vertex run on tangentially, and each open end is a vertex whose one other face is a plane square to the
+/// edge there, met by a line on each of the edge's faces that runs from the vertex into that face,
+/// so that the blend stays within the end face.
 pub(super) fn ends_fit(part: &Part, set: &[EdgeKey]) -> Result<bool, OpError> {
     for &e in set {
         let rec = part.edge_record(e)?;
@@ -212,10 +213,20 @@ pub(super) fn ends_fit(part: &Part, set: &[EdgeKey]) -> Result<bool, OpError> {
             let chosen = part
                 .vertex_edges(v)?
                 .iter()
+                .copied()
                 .filter(|o| set.contains(o))
-                .count();
-            if chosen != 1 {
-                continue;
+                .collect::<Vec<_>>();
+            if let &[a, b] = chosen.as_slice() {
+                let [ahead, onward] = [a, b].map(|o| super::edge_direction_at(part, o, v));
+                let (ahead, onward) = (ahead?, onward?);
+                if ahead.cross(onward).length() > PARALLEL || ahead.dot(onward) > 0. {
+                    return Ok(false);
+                }
+            }
+            match chosen.len() {
+                1 => {}
+                2 => continue,
+                _ => return Ok(false),
             }
             let third = part
                 .vertex_query(v)?
@@ -239,6 +250,7 @@ pub(super) fn ends_fit(part: &Part, set: &[EdgeKey]) -> Result<bool, OpError> {
             if normal.cross(tangent).length() > PARALLEL {
                 return Ok(false);
             }
+            let here = part.vertex(v)?.point_local();
             for &side in &faces {
                 let lines = part.vertex_edges(v)?.iter().try_fold(true, |all, &o| {
                     Ok::<_, OpError>(
@@ -247,6 +259,28 @@ pub(super) fn ends_fit(part: &Part, set: &[EdgeKey]) -> Result<bool, OpError> {
                 })?;
                 if !lines {
                     return Ok(false);
+                }
+                // The way into the face from the edge, square to it: its outward normal across
+                // the way its loop runs the edge.
+                let reversed = part
+                    .face_record(side)?
+                    .loops()
+                    .iter()
+                    .flatten()
+                    .find(|c| c.edge_key() == e)
+                    .is_some_and(|c| c.reversed);
+                let way = match reversed {
+                    true => -tangent,
+                    false => tangent,
+                };
+                let into = part.face(side)?.surface_normal_at_local(here)?.cross(way);
+                for &o in part.vertex_edges(v)?.iter() {
+                    if o != e
+                        && part.edge_faces(o)?.contains(&side)
+                        && super::edge_direction_at(part, o, v)?.dot(into) <= 0.
+                    {
+                        return Ok(false);
+                    }
                 }
             }
         }

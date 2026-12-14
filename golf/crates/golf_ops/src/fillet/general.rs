@@ -265,25 +265,28 @@ pub(super) fn blend(
                                                     .get(&(e, v))
                                                     .map(|&(p, own)| (p, edge.tolerance() + own))
                                             });
-                                            let run = side(edge, c, moved)?;
-                                            let anchors = [start, end].iter().zip(moved).try_fold(
-                                                Vec::new(),
-                                                |mut all, (&v, moved)| {
-                                                    let vertex = part.vertex(v)?;
-                                                    all.push(moved.or(Some((
-                                                        vertex.point_local(),
-                                                        edge.tolerance()
-                                                            + vertex.tolerance()
-                                                            + reach,
-                                                    ))));
-                                                    Ok::<_, OpError>(all)
-                                                },
-                                            )?;
-                                            runs.push(Piece {
-                                                run,
-                                                tolerance: edge.tolerance(),
-                                                anchors: [anchors[0], anchors[1]],
-                                            });
+                                            // An edge the round takes whole adds no run.
+                                            if let Some(run) = side(edge, c, moved)? {
+                                                let anchors =
+                                                    [start, end].iter().zip(moved).try_fold(
+                                                        Vec::new(),
+                                                        |mut all, (&v, moved)| {
+                                                            let vertex = part.vertex(v)?;
+                                                            all.push(moved.or(Some((
+                                                                vertex.point_local(),
+                                                                edge.tolerance()
+                                                                    + vertex.tolerance()
+                                                                    + reach,
+                                                            ))));
+                                                            Ok::<_, OpError>(all)
+                                                        },
+                                                    )?;
+                                                runs.push(Piece {
+                                                    run,
+                                                    tolerance: edge.tolerance(),
+                                                    anchors: [anchors[0], anchors[1]],
+                                                });
+                                            }
                                         }
                                     }
                                     // Where this run already ends where the next starts, as a seam
@@ -1688,15 +1691,16 @@ fn coedges(
 /// onto the curve. A round shortens the edges beside it, or where the third face meets the round's
 /// face in a concave corner, carries one on past its end, along a line or a curve that goes round.
 /// A moved end that is not on the curve, or that passes the edge's other end, has run off the
-/// face. A moved end is given with how far from the curve it may be.
+/// face. A moved end is given with how far from the curve it may be. `None` where the round takes
+/// the whole of an open edge: its ends are within that distance of each other.
 fn side(
     edge: &golf_core::part::Edge,
     c: &Coedge<golf_core::geometry::EdgeHandle>,
     moved: [Option<(Point3, f64)>; 2],
-) -> Result<Run, OpError> {
+) -> Result<Option<Run>, OpError> {
     let run = Run::along(edge, c);
     if moved.iter().all(Option::is_none) {
-        return Ok(run);
+        return Ok(Some(run));
     }
     let line = run
         .curve
@@ -1728,6 +1732,15 @@ fn side(
         }
     };
     let [from, to] = [along(moved[0], run.from)?, along(moved[1], run.to)?];
+    let reach = moved
+        .iter()
+        .flatten()
+        .map(|&(_, reach)| reach)
+        .fold(0., f64::max);
+    let [first, last] = edge.ends();
+    if first != last && (run.curve.point(Umm(to)) - run.curve.point(Umm(from))).length() <= reach {
+        return Ok(None);
+    }
     let (low, high) = (run.from.min(run.to), run.from.max(run.to));
     let size = rounding::range_size(low, high);
     let inside = |u: f64| low - rounding::of(size) <= u && u <= high + rounding::of(size);
@@ -1751,12 +1764,12 @@ fn side(
     // A line carried on past its end is the segment between its new ends.
     if line && !(inside(from) && inside(to)) {
         let segment = crate::planar::segment(run.curve.point(Umm(from)), run.curve.point(Umm(to)))?;
-        return Ok(Run {
+        return Ok(Some(Run {
             source: run.source,
             ..segment
-        });
+        }));
     }
-    Ok(pieced(Run { from, to, ..run }))
+    Ok(Some(pieced(Run { from, to, ..run })))
 }
 
 /// Where `contact`, a closed run of runs in the body's frame, crosses `seam`, from the point of
@@ -2577,15 +2590,10 @@ impl Edge {
                                     .is_ok_and(|(p, _)| (p - near).dot(ahead) < 0.)
                             },
                         );
-                    if self.convex
-                        && let Some(u) = across
-                    {
+                    if let Some(u) = across {
                         let side = Face::of(part, self.faces[j])?;
                         let point = spine.contact(j, u)?.0;
-                        if matches!(side.geometry.surface.geometry.as_ref(), Surface::Plane(_))
-                            && matches!(third.geometry.surface.geometry.as_ref(), Surface::Plane(_))
-                            && !side.geometry.contains(&point, self.tolerance)
-                        {
+                        if !side.geometry.contains(&point, self.tolerance) {
                             // A contact can leave a curved end twice. Keep its crossing on the
                             // supporting face when the crossing beyond the vertex misses it.
                             let within = near + ahead * self.radius;
@@ -2797,8 +2805,11 @@ impl Edge {
                             match &mitre.cut {
                                 Some((edge, cut_face, cut_points)) if *edge == self.key => {
                                     // This round runs on past the crossing to the side face it does
-                                    // not touch, which cuts it.
-                                    let face = Face::of(part, *cut_face)?;
+                                    // not touch, which cuts it. The face is carried on past its
+                                    // edges: at concave edges the cut lies beyond them, and the
+                                    // face takes it.
+                                    let (sheet, _) = between::extended(part, *cut_face, reach)?;
+                                    let face = Face::of(&sheet, only(&sheet)?)?;
                                     let (runs, cut_error) =
                                         traced(&face, *cut_points, cut_points[0])?;
                                     if cut_error.is_nan() || cut_error > self.tolerance {

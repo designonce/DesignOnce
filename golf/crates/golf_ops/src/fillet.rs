@@ -891,7 +891,10 @@ fn blend_by(
         Kind::Round(_) | Kind::Offset(_) => sets(part, &kept)?.into_iter().try_fold(
             (Vec::new(), Vec::new()),
             |(mut general, mut fitting), set| {
-                match route == Route::General || !fits(&set)? {
+                match route == Route::General
+                    || !fits(&set)?
+                    || lines_reach_apart(part, &set, kind)?
+                {
                     true => general.extend(set),
                     false => fitting.extend(set),
                 }
@@ -966,13 +969,14 @@ fn blend_by(
     Ok(changes)
 }
 
-/// Rounds the sets among `edges` in which a convex and a concave edge meet at a vertex: their
-/// concave edges first, then their convex edges with the edges where the concave rounds meet a
-/// face of a convex edge and carry it on tangentially, which carry the convex rounds on round the
-/// concave ones; then the other edges. A chamfer's concave blend meets the faces it joins at an
-/// angle: it carries the convex chamfers on along its edges with the faces of the convex edges it
-/// does not join. `None`, with nothing done, where no set has such a vertex. A set with an edge
-/// whose faces' normals are parallel is left to the other steps.
+/// Rounds the sets among `edges` in which a convex and a concave edge meet at a vertex: first the
+/// edges of the way that is fewer at each vertex where both meet, or the concave edges where that
+/// is not so at every such vertex; then the other edges of those sets with the edges where the
+/// first rounds meet a face of one of them and carry it on tangentially, the same way, which carry
+/// its round on round the first ones; then the other edges. A chamfer's concave blend meets the
+/// faces it joins at an angle: it carries the convex chamfers on along its edges with the faces of
+/// the convex edges it does not join. `None`, with nothing done, where no set has such a vertex. A
+/// set with an edge whose faces' normals are parallel is left to the other steps.
 fn blend_mixed(
     operation: &mut Operation,
     edges: &[EdgeKey],
@@ -1004,10 +1008,29 @@ fn blend_mixed(
                 )
             })
         })?;
-        match meets {
-            true => mixed.push(ways),
-            false => rest.extend(set),
+        if !meets {
+            rest.extend(set);
+            continue;
         }
+        // Whether at every vertex where both ways meet there are fewer convex edges.
+        let convex_first = ways.iter().try_fold(true, |all, &(e, _)| {
+            part.edge_record(e)?.ends().iter().try_fold(all, |all, &v| {
+                let [convex, concave] = [true, false].map(|way| {
+                    ways.iter()
+                        .filter(|&&(o, other)| {
+                            other == way && part.edge_record(o).is_ok_and(|r| r.ends().contains(&v))
+                        })
+                        .count()
+                });
+                Ok::<_, OpError>(all && (convex == 0 || concave == 0 || convex < concave))
+            })
+        })?;
+        // Each edge, whether it is convex, and whether it is rounded in the second pass.
+        mixed.push(
+            ways.into_iter()
+                .map(|(e, way)| (e, way, way != convex_first))
+                .collect::<Vec<_>>(),
+        );
     }
     if mixed.is_empty() {
         return Ok(None);
@@ -1028,23 +1051,23 @@ fn blend_mixed(
             tolerance: rec.tolerance().max(BASE_TOLERANCE),
         })
     };
-    let convex = mixed
+    let later = mixed
         .iter()
         .flatten()
-        .filter_map(|&(e, way)| way.then_some(e))
-        .map(beside)
-        .collect::<Result<Vec<_>, _>>()?;
+        .filter(|&&(_, _, second)| second)
+        .map(|&(e, way, _)| Ok((beside(e)?, way)))
+        .collect::<Result<Vec<_>, OpError>>()?;
     let rest = rest
         .into_iter()
         .map(beside)
         .collect::<Result<Vec<_>, _>>()?;
-    let concave = mixed
+    let first = mixed
         .iter()
         .flatten()
-        .filter_map(|&(e, way)| (!way).then_some(e))
+        .filter_map(|&(e, _, second)| (!second).then_some(e))
         .collect::<Vec<_>>();
-    // The faces the concave edges join.
-    let joined = concave.iter().try_fold(BTreeSet::new(), |mut faces, &e| {
+    // The faces the first pass's edges join.
+    let joined = first.iter().try_fold(BTreeSet::new(), |mut faces, &e| {
         faces.extend(part.edge_faces(e)?.iter().copied());
         Ok::<_, OpError>(faces)
     })?;
@@ -1054,39 +1077,39 @@ fn blend_mixed(
             .faces()
             .map(|(f, _)| f)
             .collect::<Vec<_>>();
-        let mut changes = blend_by(operation, &concave, kind, route)?;
+        let mut changes = blend_by(operation, &first, kind, route)?;
         let part = operation.part()?;
         let old = before
             .iter()
             .filter_map(|&f| changes.face(f).ok().flatten())
             .collect::<BTreeSet<_>>();
-        let convex = convex
+        let later = later
             .iter()
-            .map(|left| left.after(part, &changes))
-            .collect::<Result<Vec<_>, _>>()?;
+            .map(|(left, way)| Ok((left.after(part, &changes)?, *way)))
+            .collect::<Result<Vec<_>, OpError>>()?;
         let joined = joined
             .iter()
             .filter_map(|&f| changes.face(f).ok().flatten())
             .collect::<BTreeSet<_>>();
         // A chamfer of two distances takes its reference faces through the first pass, with each
-        // face that carries on a convex edge's chamfer in place of its reference face.
+        // face that carries on a second pass edge's chamfer in place of its reference face.
         let mut reference = kind.reference_after(&changes)?;
         let mut joining = Vec::new();
-        for &e in &convex {
+        for &(e, way) in &later {
             let rec = part.edge_record(e)?;
             let faces = part.edge_faces(e)?;
             for v in rec.ends() {
                 let ahead = edge_direction_at(part, e, v)?;
                 for &o in part.vertex_edges(v)?.iter() {
-                    if o == e || convex.contains(&o) || joining.contains(&o) {
+                    if o == e || later.iter().any(|&(l, _)| l == o) || joining.contains(&o) {
                         continue;
                     }
                     let around = part.edge_faces(o)?;
                     let rounded = around.iter().any(|f| !old.contains(f));
                     let on_face = around.iter().any(|f| faces.contains(f));
-                    // A round's edge carries the convex edge on where it leaves the vertex the way
-                    // the convex edge comes into it; a chamfer's, where it is not on a face the
-                    // concave edges join.
+                    // A round's edge carries the edge on where it leaves the vertex the way the
+                    // edge comes into it; a chamfer's, where it is not on a face the first pass's
+                    // edges join.
                     let onward = edge_direction_at(part, o, v)?;
                     let carries = match kind {
                         Kind::Offset(_) => !around.iter().any(|f| joined.contains(f)),
@@ -1095,7 +1118,7 @@ fn blend_mixed(
                     if rounded
                         && on_face
                         && carries
-                        && part.edge(o)?.sharp_at_middle(PARALLEL)? == Some(true)
+                        && part.edge(o)?.sharp_at_middle(PARALLEL)? == Some(way)
                     {
                         joining.push(o);
                         let carried = faces.iter().find(|f| !around.contains(f));
@@ -1114,9 +1137,10 @@ fn blend_mixed(
             .iter()
             .map(|left| left.after(part, &changes))
             .collect::<Result<Vec<_>, _>>()?;
-        let second = [convex, joining, rest].concat();
-        let later = blend_by(operation, &second, kind.with_reference(&reference), route)?;
-        changes.then(&later)?;
+        let later = later.into_iter().map(|(e, _)| e).collect::<Vec<_>>();
+        let second = [later, joining, rest].concat();
+        let after = blend_by(operation, &second, kind.with_reference(&reference), route)?;
+        changes.then(&after)?;
         Ok(Some(changes))
     })
 }
@@ -1221,9 +1245,10 @@ fn sets(part: &Part, edges: &[EdgeKey]) -> Result<Vec<Vec<EdgeKey>>, OpError> {
 /// by the kinds of its edges and of the faces and edges at its vertices: a whole circle the
 /// circles' step takes; a set with an edge where a law fillet meets a plane; a set holding an arc
 /// whose every edge is a line between planes or an arc between a plane and a cylinder or cone
-/// about its axis, no two meeting at a vertex of theirs alone, whose open ends are on planes
-/// square to it; or lines ending at vertices of three edges, whose faces, and the faces and edges
-/// at whose vertices, are planes and lines.
+/// about its axis, no two meeting at a vertex of theirs alone, each two at a vertex meeting
+/// tangentially, whose open ends are on planes square to it that hold its blend; or lines ending
+/// at vertices of three edges, whose faces, and the faces and edges at whose vertices, are planes
+/// and lines.
 fn fits_steps(part: &Part, set: &[EdgeKey]) -> Result<bool, OpError> {
     if let &[e] = set {
         let [a, b] = part.edge_record(e)?.ends();
@@ -1266,6 +1291,19 @@ fn fits_steps(part: &Part, set: &[EdgeKey]) -> Result<bool, OpError> {
                     Ok::<_, OpError>(all && planes(o)?)
                 })
             })
+    })
+}
+
+/// Whether the set of lines that [`fits_steps`] gives to the step for planes has two blends by
+/// `kind` that meet at a vertex and reach its third edge at different points, which that step does
+/// not blend.
+fn lines_reach_apart(part: &Part, set: &[EdgeKey], kind: Kind) -> Result<bool, OpError> {
+    if !set.iter().all(|&e| is_line(part, e)) {
+        return Ok(false);
+    }
+    let model = Model::planned(part, set, kind, None)?;
+    model.corners.iter().try_fold(false, |any, (&v, c)| {
+        Ok(any || (model.pipe_at(v).is_none() && model.reach_apart(v, c)?))
     })
 }
 
@@ -1552,6 +1590,18 @@ impl<'b> Model<'b> {
         kind: Kind<'b>,
         law: Option<&'b RadiusLaw>,
     ) -> Result<Self, OpError> {
+        let model = Model::planned(part, edges, kind, law)?;
+        model.check_corners()?;
+        Ok(model)
+    }
+
+    /// The model of `edges`, its corners not checked.
+    fn planned(
+        part: &'b Part,
+        edges: &[EdgeKey],
+        kind: Kind<'b>,
+        law: Option<&'b RadiusLaw>,
+    ) -> Result<Self, OpError> {
         let mut model = Model {
             part,
             kind,
@@ -1577,7 +1627,6 @@ impl<'b> Model<'b> {
                 }
             }
         }
-        model.check_corners()?;
         Ok(model)
     }
 
@@ -1875,27 +1924,35 @@ impl<'b> Model<'b> {
                     "blends meeting at a vertex that curve both ways",
                 ));
             }
-            if chosen.len() == 2 {
-                // The faces of the two blends that they do not share.
-                let shared = chosen[0]
-                    .1
-                    .faces
-                    .iter()
-                    .find(|f| chosen[1].1.faces.contains(f));
-                let ends = c
-                    .faces
-                    .iter()
-                    .filter(|f| Some(*f) != shared)
-                    .map(|&f| self.corner_point(f, v))
-                    .collect::<Result<Vec<_>, _>>()?;
-                if (ends[0] - ends[1]).length() > SAME_POINT {
-                    return Err(OpError::Unsupported(
-                        "two blends reaching an unblended edge at different points",
-                    ));
-                }
+            if self.reach_apart(v, c)? {
+                return Err(OpError::Unsupported(
+                    "two blends reaching an unblended edge at different points",
+                ));
             }
         }
         Ok(())
+    }
+
+    /// Whether two blends meet at corner `c`, at vertex `v`, and reach its third edge, which is
+    /// not blended, at different points.
+    fn reach_apart(&self, v: VertexKey, c: &Corner) -> Result<bool, OpError> {
+        let chosen = c
+            .edges
+            .iter()
+            .filter_map(|e| self.blends.get(e))
+            .collect::<Vec<_>>();
+        let &[first, second] = chosen.as_slice() else {
+            return Ok(false);
+        };
+        // The faces of the two blends that they do not share.
+        let shared = first.faces.iter().find(|f| second.faces.contains(f));
+        let ends = c
+            .faces
+            .iter()
+            .filter(|f| Some(*f) != shared)
+            .map(|&f| self.corner_point(f, v))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok((ends[0] - ends[1]).length() > SAME_POINT)
     }
 
     /// The line face `f` has along edge `e` near its vertex `v`: where the blend meets it, or the

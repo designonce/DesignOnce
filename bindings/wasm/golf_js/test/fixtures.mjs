@@ -613,14 +613,14 @@ if (result !== undefined || unpainted.part_key() === oldKey || !unpainted.faces(
 }
 
 // An error carries its kind, operation and entities.
-const slot = built((p) => g.Sketch.slot(p, 8, 2).extrude(p, 1));
-const ends = slot.edges().filter_by(slot, g.Filter.curve(g.CurveKind.Circle));
+const invalidFillet = cuboid(1, 2, 3);
+const filletEdges = invalidFillet.edges();
 try {
-  slot.fillet(ends, 0.5);
-  failures.push("a fillet of curved edges was accepted");
+  invalidFillet.fillet(filletEdges, -1);
+  failures.push("a fillet with a negative radius was accepted");
 } catch (e) {
   const got = JSON.stringify([e.name, e.kind, e.operation, e.entities]);
-  const expected = JSON.stringify(["GolfError", "Unsupported", "fillet", ends.ids()]);
+  const expected = JSON.stringify(["GolfError", "InvalidArgument", "fillet", filletEdges.ids()]);
   if (got !== expected) failures.push(`error ${got}, expected ${expected}`);
 }
 

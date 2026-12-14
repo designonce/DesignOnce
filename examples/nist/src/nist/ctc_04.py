@@ -21,7 +21,7 @@ import math
 from golf_py import Axis, Location, Plane, Sketch
 
 from nist import logo
-from nist.features import CLEAR, counterbore, edges_at, hole, made, near, on, prism, slot, within
+from nist.features import counterbore, edges_at, hole, level, made, near, on, prism, slot, within
 
 # Plate: a wide end, a taper and a narrow neck, in that order along y.
 plate_width = 500.0
@@ -189,10 +189,9 @@ def build():
     for sx in sides:
         points = [(x_in, y0), (x_out, y0), (x_out, ya), (x_neck, yb), (x_neck, y1), (x_in, y1)]
         corners = [(sx * x, y) for x, y in points]
-        part.cut(
-            prism(lambda p, corners=corners: Sketch.polygon(p, corners).fillet_corners(p, pocket_radius), floor, top)
-        )
-        part.fillet(list(edges_at(part, floor, lambda x, y: sx * x > 0)), pocket_radius)
+        part.cut(prism(lambda p, corners=corners: Sketch.polygon(p, corners), floor, top))
+        created = set(part.record().made())
+        part.fillet([e for e in part.edges() if e.id() in created and not level(part, e, top)], pocket_radius)
 
     # Rim holes, each a through hole with a countersink.
     row = [rim_row_first_x + i * rim_pitch for i in range(3)]
@@ -239,12 +238,10 @@ def build():
             (cx - half_end, y1),
             (cx - half, ys),
         ]
-        part.cut(
-            prism(lambda p, points=points: Sketch.polygon(p, points).fillet_corners(p, tpocket_radius), face, floor)
-        )
-        around = within(cx - half, cx + half, y0, y1, 1.0)
-        part.chamfer(list(edges_at(part, face, around)), tpocket_chamfer)
-        part.fillet(list(edges_at(part, floor, around)), tpocket_radius)
+        part.cut(prism(lambda p, points=points: Sketch.polygon(p, points), face, floor))
+        created = set(part.record().made())
+        part.fillet([e for e in part.edges() if e.id() in created and not level(part, e, face)], tpocket_radius)
+        part.chamfer(list(edges_at(part, face, within(cx - half, cx + half, y0, y1, 1.0))), tpocket_chamfer)
 
     # Blocks.
     free = face - block_height
@@ -274,9 +271,8 @@ def build():
         at = on((block_width / 2, yc + block_hole_pitch / 2, free + cross_hole_height), (1, 0, 0))
         hole(part, at, diameter=cross_hole_diameter)
 
-    # Lugs: a round-ended prism with a fillet round its foot, cut to a wedge whose slope meets the
-    # boss's face at the lug's far end. The prism runs on past that end into a cross wall, which
-    # gives the fillet a square face to end on; the slope's cut takes both away.
+    # Lugs: a round-ended prism cut to a wedge whose slope meets the boss's face at the lug's far
+    # end, with a fillet round its foot: the arc, both sides and the back line in one call.
     slope = math.radians(lug_angle)
     cos_s, sin_s, tan_s = math.cos(slope), math.sin(slope), math.tan(slope)
     radius = lug_width / 2
@@ -286,39 +282,25 @@ def build():
     out = (0.0, sin_s, -cos_s)  # out of the slope
     for sx in sides:
         cx = sx * lug_x
-        y_back = y_far + 2 * lug_base_fillet
-        y_wall = y_back + lug_base_fillet
 
-        def lug(p, cx=cx, y_back=y_back, y_wall=y_wall):
+        def lug_outline(p, cx=cx):
             sketch = Sketch.circle(p, radius).translate(p, cx, y_axis)
-            stem = Sketch.rectangle(p, lug_width, y_back - y_axis).translate(p, cx, (y_axis + y_back) / 2)
-            wall = Sketch.rectangle(p, lug_width + 4 * lug_base_fillet, y_wall - y_back).translate(
-                p, cx, (y_back + y_wall) / 2
-            )
-            return sketch.fuse_all(p, [stem, wall])
+            stem = Sketch.rectangle(p, lug_width, y_far - y_axis).translate(p, cx, (y_axis + y_far) / 2)
+            return sketch.fuse(p, stem)
 
-        part.fuse(prism(lug, face - drop - CLEAR, face))
-        around = within(cx - radius, cx + radius, lug_tip_y, y_back - 1.0, 0.5)
-        part.fillet(list(edges_at(part, face, around)), lug_base_fillet)
-        y_low = lug_tip_y - 2 * lug_base_fillet
-        z_low = face - (y_far - y_low) * tan_s - CLEAR
-        y_high = y_wall + CLEAR
-        wedge = [
-            (y_far, face),
-            (y_low, face - (y_far - y_low) * tan_s),
-            (y_low, z_low),
-            (y_high, z_low),
-            (y_high, face),
-        ]
-        reach = radius + 3 * lug_base_fillet
-        wedge_plane = Plane((cx - reach, 0.0, 0.0), (0, 1, 0), (1, 0, 0))
-        part.cut(
+        lug = prism(lug_outline, face - drop, face)
+        wedge = [(y_far, face), (lug_tip_y, face - drop), (lug_tip_y, face)]
+        wedge_plane = Plane((cx - radius, 0.0, 0.0), (0, 1, 0), (1, 0, 0))
+        lug.intersect(
             made(
-                lambda p, wedge=wedge, reach=reach, wedge_plane=wedge_plane: (
-                    Sketch.polygon(p, wedge).place_on(p, wedge_plane).extrude(p, 2 * reach)
+                lambda p, wedge=wedge, wedge_plane=wedge_plane: (
+                    Sketch.polygon(p, wedge).place_on(p, wedge_plane).extrude(p, lug_width)
                 )
             )
         )
+        part.fuse(lug)
+        created = set(part.record().made())
+        part.fillet([e for e in edges_at(part, face) if e.id() in created], lug_base_fillet)
 
         def on_slope(along):
             """A location on the slope, `along` it from the round end's axis, for a hole square to it."""

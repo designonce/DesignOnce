@@ -740,22 +740,25 @@ torus |
   between any two faces whose surfaces `fillet_between` moves. A set goes to those steps where it is
   a whole circle they blend, holds an edge where a law fillet meets a plane, holds an arc and is all
   lines between planes and arcs between a plane and a cylinder or cone about the arc's axis, no two
-  of them meeting at a vertex of theirs alone, with its open ends on planes square to it, or is all
-  lines ending at vertices of three edges whose faces, and the faces and edges at whose vertices,
-  are planes and lines; this is decided from those kinds before any set is blended. A sheet's edges
-  all go to this step. A set in which a convex and a concave edge share a vertex is rounded in two
-  passes: its concave edges first, then its convex edges with the edges where the concave rounds
-  meet the faces of the convex edges at those vertices, which carry the convex rounds on round the
-  concave ones. In each other set no vertex is shared by more than three edges, and a closed edge
-  shares its vertex with none but seams: a seam at a closed edge's vertex runs on to where the round
-  touches its face. Three edges share a vertex of theirs alone, of three faces, all convex or all
-  concave: the ball touching the three faces, solved by Newton steps from a point inside the corner,
-  closes it with the part of its sphere between where it touches them, each round ending on its
-  great circle between its faces; a ball touching them on one great circle is
-  `Unsupported("a corner whose ball touches its three faces on one great circle")`. Two edges share
-  a vertex of three edges whose third is between faces that meet at an angle: the rounds end at the
-  ball touching all three faces, on the shared face, and at the point of the third edge each
-  reaches, and meet along the curve where they cross, each point of it solved to rounding on a
+  of them meeting at a vertex of theirs alone, no three at one vertex, each two at a vertex meeting
+  tangentially, with its open ends on planes square to it that the edges on its faces there run
+  into, or is all lines ending at vertices of three edges whose faces, and the faces and edges at
+  whose vertices, are planes and lines, no two of whose blends reach the third edge at a vertex at
+  different points; this is decided from those kinds and the blends' contacts before any set is
+  blended. A sheet's edges all go to this step. A set in which a convex and a concave edge share a
+  vertex is rounded in two passes: first its convex edges where they are fewer than the concave ones
+  at every vertex where both meet, and otherwise its concave edges; then its other edges with the
+  edges where the first rounds meet the faces of those edges at those vertices, the same way, which
+  carry their rounds on round the first ones. In each other set no vertex is shared by more than
+  three edges, and a closed edge shares its vertex with none but seams: a seam at a closed edge's
+  vertex runs on to where the round touches its face. Three edges share a vertex of theirs alone, of
+  three faces, all convex or all concave: the ball touching the three faces, solved by Newton steps
+  from a point inside the corner, closes it with the part of its sphere between where it touches
+  them, each round ending on its great circle between its faces; a ball touching them on one great
+  circle is `Unsupported("a corner whose ball touches its three faces on one great circle")`. Two
+  edges share a vertex of three edges whose third is between faces that meet at an angle: the rounds
+  end at the ball touching all three faces, on the shared face, and at the point of the third edge
+  each reaches, and meet along the curve where they cross, each point of it solved to rounding on a
   circle of one round and fitted, its distance from each round proven as an end cut's is. With three
   planar faces and a section no longer than a quarter turn, their crossing can use an exact ellipse.
   Its distance from each cylinder is bounded by the coefficients of its squared radial distance,
@@ -765,18 +768,19 @@ torus |
   reaches the edge outside the other (a point is outside a round where it is further than the radius
   from the ball through it, between that ball's contacts): that round's contact on its side face
   ends there, and the other round runs on to the third edge, cut by that side face as an end is, the
-  third edge ending where it reaches it. Two edges share a vertex of theirs alone, between the same
-  two faces, or a vertex of three edges where they share a face and the third edge is between faces
-  that meet smoothly; there the ball touches the shared face and the third edge, its centre found by
-  secant steps along that edge, both rounds end on its circle between its contacts, in the plane
-  through its centre square to both spines, and meet tangentially, and the third edge ends where the
-  ball touches it. That circle's distance from each round is proven: the distance from its centre to
-  the round's path at the nearest point, plus the radius times `√2` times the sine of the angle
-  between the circle's normal and the path there, plus how far its contacts are from the radius,
-  plus the quarter of the tolerance the pipe's frame takes. The secant steps stay on the third edge
-  (`Unsupported("a blend reaching another feature of the face")`), and its faces must meet smoothly
-  at the vertex as well as half way along it. Other vertices shared by chosen edges, and a closed
-  edge sharing its vertex, are
+  third edge ending where it reaches it. At concave edges that cut is on the side face's surface
+  carried on past its edges, and the side face takes it. Two edges share a vertex of theirs alone,
+  between the same two faces, or a vertex of three edges where they share a face and the third edge
+  is between faces that meet smoothly; there the ball touches the shared face and the third edge,
+  its centre found by secant steps along that edge, both rounds end on its circle between its
+  contacts, in the plane through its centre square to both spines, and meet tangentially, and the
+  third edge ends where the ball touches it. That circle's distance from each round is proven: the
+  distance from its centre to the round's path at the nearest point, plus the radius times `√2`
+  times the sine of the angle between the circle's normal and the path there, plus how far its
+  contacts are from the radius, plus the quarter of the tolerance the pipe's frame takes. The secant
+  steps stay on the third edge (`Unsupported("a blend reaching another feature of the face")`), and
+  its faces must meet smoothly at the vertex as well as half way along it. Other vertices shared by
+  chosen edges, and a closed edge sharing its vertex, are
   `Unsupported("blends of edges that meet at a vertex, beside faces that are not planes")`; a convex
   edge joined to a concave one is `Unsupported("blends meeting at a vertex that curve both ways")`,
   and faces that are not tangent where the ball touches the third edge
@@ -792,29 +796,29 @@ torus |
   face is perpendicular to the edge. This face extends to the round, and a new straight edge joins
   the second contact to the original vertex. At a vertex of three edges where one of the edge's
   faces runs on smoothly into the third face, the round is cut by the third face where the other
-  face's contact crosses it past the vertex. For a convex round between planar end and side faces, a
-  crossing outside the side face gives way to a crossing inside it. The smooth face's contact ends
-  where it reaches the smooth edge, found by secant steps on its distance from the edge; otherwise
-  the round ends on the plane through the vertex square to the edge, which closes it with a planar
-  face between the round and the two faces, and those faces end along where the plane meets them (a
-  line where that is on a plane, cylinder or cone, otherwise as `face_face` traces it). Where the
-  plane holds the smooth edge, that edge ends at the contact and its part past it bounds the third
-  face and the planar face. At a vertex of a sheet where each of the edge's faces ends at a free
-  edge, the round ends along the line between where its contacts cross those edges in the round's
-  parameters, exactly on the round, and the free edges end there. A round turned about a circular
-  spine and cut at an end by a plane through the spine's axis to rounding ends on its circle there,
-  what rounding leaves added to its error; another plane is cut as `face_face` traces it. The ball
-  is inside the solid at a convex edge and outside it at a concave one; its centre runs along the
-  piece of the curve where the two faces, moved by the radius as `fillet_between` moves them, meet
-  that holds the centre of the ball at the edge's middle. For an open edge the faces are first
-  carried on 4 radii past their boxes of parameters, at the slowest speed sampled over the box, and
-  8 where the round's ends are not found: a NURBS face along its end spans' polynomials, others as
-  far as their surfaces run, stopping a sixteenth of that step short of a point their surface comes
-  to, as a cone's apex or a sphere's pole, unless the face reaches it. On a spine that closes, an
-  open edge's ends are taken on the turn nearest its middle. The round is a cylinder about a
-  straight piece or a surface turned about a circular one where the faces' kinds keep its section,
-  as `fillet_between` decides; its contacts are then the line or circle through the foot of the
-  ball's centre on each face, as far from the round as the traced spine is from its contacts.
+  face's contact crosses it past the vertex; a crossing there outside the other face gives way to a
+  crossing short of the vertex inside it, where the contact leaves the face. The smooth face's
+  contact ends where it reaches the smooth edge, found by secant steps on its distance from the
+  edge; otherwise the round ends on the plane through the vertex square to the edge, which closes it
+  with a planar face between the round and the two faces, and those faces end along where the plane
+  meets them (a line where that is on a plane, cylinder or cone, otherwise as `face_face` traces
+  it). Where the plane holds the smooth edge, that edge ends at the contact and its part past it
+  bounds the third face and the planar face. At a vertex of a sheet where each of the edge's faces
+  ends at a free edge, the round ends along the line between where its contacts cross those edges in
+  the round's parameters, exactly on the round, and the free edges end there. A round turned about a
+  circular spine and cut at an end by a plane through the spine's axis to rounding ends on its
+  circle there, what rounding leaves added to its error; another plane is cut as `face_face` traces
+  it. The ball is inside the solid at a convex edge and outside it at a concave one; its centre runs
+  along the piece of the curve where the two faces, moved by the radius as `fillet_between` moves
+  them, meet that holds the centre of the ball at the edge's middle. For an open edge the faces are
+  first carried on 4 radii past their boxes of parameters, at the slowest speed sampled over the
+  box, and 8 where the round's ends are not found: a NURBS face along its end spans' polynomials,
+  others as far as their surfaces run, stopping a sixteenth of that step short of a point their
+  surface comes to, as a cone's apex or a sphere's pole, unless the face reaches it. On a spine that
+  closes, an open edge's ends are taken on the turn nearest its middle. The round is a cylinder
+  about a straight piece or a surface turned about a circular one where the faces' kinds keep its
+  section, as `fillet_between` decides; its contacts are then the line or circle through the foot of
+  the ball's centre on each face, as far from the round as the traced spine is from its contacts.
   Otherwise the round is the pipe about a path fitted through the centres of the balls solved in the
   planes across the spine, two faces for a closed edge; for an open edge, over the part of the spine
   between its ends and the reach past each. On a pipe, each contact is a cubic through the feet of
@@ -844,13 +848,13 @@ torus |
   each piece's ends, and must be within the tolerance
   (`Unsupported("a fillet whose end cannot be bounded within the tolerance")`). The third face takes
   the cut in place of the vertex; the edges between it and the round's faces end where the ball
-  touches them, within the round's tolerance and their own. Other points within the rounds'
-  tolerance are one vertex, and the spine's piece is the one within the tolerance and its trace
-  error of the ball's centre. Errors: those of `fillet_between`'s spine (a radius past a face's
-  curvature among them); an end vertex not of three edges or three faces; a third face that meets
-  either face smoothly where the next edge is not chosen,
-  `Unsupported("a blend ending at a smooth vertex")`, or whose cut there is not within the
-  tolerance,
+  touches them, within the round's tolerance and their own, and an open edge whose ends both come to
+  one point that way is taken whole. Other points within the rounds' tolerance are one vertex, and
+  the spine's piece is the one within the tolerance and its trace error of the ball's centre.
+  Errors: those of `fillet_between`'s spine (a radius past a face's curvature among them); an end
+  vertex not of three edges or three faces; a third face that meets either face smoothly where the
+  next edge is not chosen, `Unsupported("a blend ending at a smooth vertex")`, or whose cut there is
+  not within the tolerance,
   `Unsupported("a blend ending at a smooth vertex, whose cut there cannot be bounded within the tolerance")`;
   a surface that cannot be carried on far enough,
   `Unsupported("a fillet whose ball runs past a face's surface")`; a round that does not cross its
@@ -1017,13 +1021,12 @@ torus |
   at a vertex, mixed convex and concave tool selections, and other terminating surfaces are
   unsupported. A tool that leaves no blend face for a selected edge is refused.
 - Not supported by the face-by-face path: curved faces or edges at a blend's corners, other
-  vertices, blends at one vertex that curve both ways, two blends reaching an unblended edge at
-  different points, a blend of a circle that reaches its axis, a chain of lines and arcs that
-  branches, meets at a sharp corner, or ends without a supported planar cap, and a blend that
-  reaches another feature of a face: one whose loops would cross, or a circle's blend that reaches a
-  point of another loop of the face, unless the fillet can be built with tools as above. A blend too
-  large for the edges beside it is invalid, as is a circle's blend that leaves a face no room before
-  the next circle about the same axis.
+  vertices, blends at one vertex that curve both ways, a blend of a circle that reaches its axis, a
+  chain of lines and arcs that branches, meets at a sharp corner, or ends without a supported planar
+  cap, and a blend that reaches another feature of a face: one whose loops would cross, or a
+  circle's blend that reaches a point of another loop of the face, unless the fillet can be built
+  with tools as above. A blend too large for the edges beside it is invalid, as is a circle's blend
+  that leaves a face no room before the next circle about the same axis.
 
 ## Offsets, shells and drafts
 

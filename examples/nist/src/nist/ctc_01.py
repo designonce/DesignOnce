@@ -17,10 +17,10 @@ on top, the feet hanging below to z = -total_height.
 
 import math
 
-from golf_py import Location, Part, Plane, Sketch
+from golf_py import Location, Part, Sketch
 
 from nist import logo
-from nist.features import CLEAR, edges_at, hole, on, pocket, prism, slot, step, upright_edges
+from nist.features import edges_at, hole, on, pocket, prism, slot, step, upright_edges
 
 # --- Body -------------------------------------------------------------------------------------
 plate_length = 800.0  # along x
@@ -122,11 +122,8 @@ def build():
     step(part, bottom, width=plate_length, length=waist_width, depth=foot_height)
     step(part, bottom, width=recess_len, length=plate_width, depth=foot_height)
 
-    # Where the feet meet the plate's underside. golf's fillet refuses these edges (the inner end's
-    # round ends where the waist corner's round runs on smoothly), so the rounds are built.
-    for sx in (-1, 1):
-        for sy in (-1, 1):
-            part.fuse(foot_root(sx, sy))
+    # Where the feet meet the plate's underside: along each foot's inner side and inner end.
+    part.fillet(edges_at(part, -plate_t, lambda x, y: recess_x - 1 < abs(x) < half_l - 1), foot_fillet)
 
     # Holes through the feet.
     x = half_l - foot_hole_end_wall - foot_hole_d / 2
@@ -182,36 +179,4 @@ def build():
 
     # Engraved NIST logo on the +x end.
     logo.engrave(part, on((half_l, text_y, text_z), (1, 0, 0), (0, 1, 0)), text_height, text_depth)
-    return part
-
-
-def foot_root(sx, sy):
-    """The round where the foot at (`sx`, `sy`) meets the plate's underside: a quarter-round along
-    the foot's inner side and one along its inner end, the two meeting at 45 degrees at the foot's
-    corner, the end one cut back by the round of the waist corner."""
-    r = foot_fillet
-    x0, y0, zc = sx * recess_x, sy * half_waist, -plate_t - r
-    xi, yi = x0 - sx * r, y0 - sy * r  # where the two quarter-rounds' axes cross
-    z_lo = -plate_t - r
-
-    side_corners = [(xi, yi), (sx * half_l, yi), (sx * half_l, y0), (x0, y0)]
-    side = prism(lambda p: Sketch.polygon(p, side_corners), z_lo, z_lo + r)
-    side.cut(rod((-half_l - half_w - CLEAR, yi, zc), (1, 0, 0)))
-    end_corners = [(xi, yi), (x0, y0), (x0, y0 + sy * waist_fillet), (xi, y0 + sy * waist_fillet)]
-    end = prism(lambda p: Sketch.polygon(p, end_corners), z_lo, z_lo + r)
-    end.cut(rod((xi, -half_l - half_w - CLEAR, zc), (0, 1, 0)))
-    waist_corner = Part.cylinder(
-        waist_fillet, 2 * (r + CLEAR), at=Location.translation(x0 - sx * waist_fillet, y0 + sy * waist_fillet, z_lo)
-    )
-    end.cut(waist_corner)
-    side.fuse(end)
-    return side
-
-
-def rod(origin, along):
-    """A cylinder `foot_fillet` in radius from `origin` along x or y, longer than the part."""
-    x_dir = (0, 1, 0) if along[0] else (1, 0, 0)
-    part = Part.empty()
-    circle = Sketch.circle(part, foot_fillet).move_by(part, Plane(origin, x_dir, along).location())
-    circle.extrude(part, 2 * (half_l + half_w + CLEAR))
     return part

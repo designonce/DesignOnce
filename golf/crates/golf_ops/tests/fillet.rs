@@ -3528,3 +3528,320 @@ fn a_chamfer_law_whose_slope_jumps_at_a_knot_bevels_with_a_ruled_face_either_sid
     // slice loses d²/2, 10 ∫ d² dt = 10 · 137/15 over the edge.
     check(&bevel, 8000. - 274. / 3., 8, 18);
 }
+
+/// How far a point picked from a part may be from where it is chosen, by rounding.
+const PICK: f64 = 1e-9;
+
+/// Whether `a` is `b` within [`PICK`].
+fn at(a: f64, b: f64) -> bool {
+    (a - b).abs() <= PICK
+}
+
+/// The box from `low` to `high`.
+fn block(low: [f64; 3], high: [f64; 3]) -> Part {
+    let [x, y, z] = [0, 1, 2].map(|k| high[k] - low[k]);
+    common::placed(
+        &golf_ops::cuboid(x, y, z).expect("the box is valid").0,
+        &Isometry3::translation(low[0], low[1], low[2]),
+    )
+}
+
+/// A plate on z = -50 with a foot under each end, |x| from 50 to 200 and y from 50 to 150. The
+/// plate's inside corners at |x| = y = 50 were rounded by 25 through the whole height before the
+/// underside beside the feet was cut away, so the underside meets those rounds.
+fn footed_plate() -> Part {
+    let mut part = block([-200., 0., -100.], [200., 150., 0.]);
+    let cut = |part: &mut Part, low, high| {
+        golf_ops::boolean(part, &block(low, high), golf_ops::BooleanOp::Cut).expect("the box cuts");
+    };
+    cut(&mut part, [-50., 50., -101.], [50., 151., 1.]);
+    let corners = edges(&part, |a, b| {
+        at(a.x, b.x) && at(a.x.abs(), 50.) && at(a.y, 50.) && at(b.y, 50.)
+    });
+    assert_eq!(corners.len(), 2);
+    golf_ops::fillet(&mut part, &corners, 25.).expect("the inside corners round");
+    cut(&mut part, [-201., -1., -101.], [201., 50., -50.]);
+    cut(&mut part, [-50., -1., -101.], [50., 151., -50.]);
+    part
+}
+
+/// The feet's root edges along their sides, y = 50, or across their ends, |x| = 50.
+fn foot_root(part: &Part, side: bool) -> Vec<EdgeKey> {
+    edges(part, |a, b| {
+        let root = at(a.z, -50.) && at(b.z, -50.);
+        match side {
+            true => root && at(a.y, 50.) && at(b.y, 50.) && a.x.abs().min(b.x.abs()) > 25.,
+            false => root && at(a.x.abs(), 50.) && at(b.x.abs(), 50.) && a.y.min(b.y) > 25.,
+        }
+    })
+}
+
+/// The volume of the footed plate with its feet's root edges rounded by 10: the plate's
+/// 4,000,000, each corner round's section, 625 (1 - π/4), along the 50 above the underside, and
+/// what each foot's rounds add. Each adds its section a = 100 (1 - π/4) along its edge; the side's 150 long,
+/// ending on the foot's end. Past the foot's corner, which turns out, each carries on to the plane
+/// between the two faces, adding the first moment of its section about the foot's face,
+/// r³ (5/6 - π/4). The end's runs from y = 50 to the plate's round, each point of its section at
+/// s from the foot's face to y = 75 - √(625 - (25 - s)²); that integral is by Simpson's rule,
+/// over the angle about the section's arc, where the integrand is smooth.
+fn footed_plate_with_roots() -> f64 {
+    let r = 10.;
+    let section = r * r * (1. - PI / 4.);
+    let corner = 2. * r * r * r * (5. / 6. - PI / 4.);
+    // The section's height at s from the foot's face is r (1 - sin t), at s = r (1 - cos t).
+    let end = |t: f64| {
+        let (sin, cos) = golf_spaces::real::sin_cos(t);
+        let s = r * (1. - cos);
+        let reach = 75. - (625. - (25. - s) * (25. - s)).sqrt() - 50.;
+        r * (1. - sin) * reach * r * sin
+    };
+    let steps = 2000;
+    let h = PI / 2. / f64::from(steps);
+    let end = (0..=steps).fold(0., |sum, i| {
+        let weight = match i {
+            0 => 1.,
+            i if i == steps => 1.,
+            i if i % 2 == 1 => 4.,
+            _ => 2.,
+        };
+        sum + weight * end(f64::from(i) * h)
+    }) * h
+        / 3.;
+    4_000_000. + 2. * (625. * (1. - PI / 4.) * 50. + 150. * section + corner + end)
+}
+
+#[test]
+fn rounding_a_foots_root_edges_where_the_underside_meets_a_rounded_corner() {
+    let part = footed_plate();
+    let roots = [foot_root(&part, true), foot_root(&part, false)].concat();
+    assert_eq!(roots.len(), 4);
+    let (round, _) =
+        edit_fork(&part, |target| golf_ops::fillet(target, &roots, 10.)).expect("the roots round");
+    check(&round, footed_plate_with_roots(), 20, 52);
+}
+
+#[test]
+fn rounding_a_foots_end_root_after_its_side_root_meets_that_round_and_the_corner_round() {
+    let part = footed_plate();
+    let side = foot_root(&part, true);
+    assert_eq!(side.len(), 2);
+    let (mut round, _) =
+        edit_fork(&part, |target| golf_ops::fillet(target, &side, 10.)).expect("the side rounds");
+    let end = foot_root(&round, false);
+    assert_eq!(end.len(), 2);
+    golf_ops::fillet(&mut round, &end, 10.).expect("the end rounds");
+    // As both at once: the end's round takes the arc the side's round ended on at the foot's end.
+    check(&round, footed_plate_with_roots(), 20, 52);
+}
+
+/// A plate 2 thick with the D shape fused on its top, from z = 2 to 7.
+fn d_boss() -> Part {
+    let mut plate = common::placed(
+        &golf_ops::cuboid(30., 30., 2.)
+            .expect("the plate is valid")
+            .0,
+        &Isometry3::translation(-10., -10., 0.),
+    );
+    let boss = common::placed(&d_shape(), &Isometry3::translation(0., 0., 2.));
+    golf_ops::boolean(&mut plate, &boss, golf_ops::BooleanOp::Fuse).expect("the boss is fused");
+    plate
+}
+
+/// The edges where the D boss meets the plate, with or without the one across its square back.
+fn d_boss_foot(part: &Part, back: bool) -> Vec<EdgeKey> {
+    edges(part, |a, b| {
+        let on_boss = |p: Point3| (0. ..=10.).contains(&p.x) && (0. ..=10.).contains(&p.y);
+        a.z == 2. && b.z == 2. && on_boss(a) && on_boss(b) && (back || a.y != 0. || b.y != 0.)
+    })
+}
+
+/// What a round of radius 1 along the D boss's foot adds: its section, 1 - π/4, along each
+/// straight side, 5 long, and turned through a half about the arc's axis, its centroid 5 plus the
+/// section's first moment, 5/6 - π/4, over its area from the axis.
+fn d_boss_foot_round() -> f64 {
+    let section = 1. - PI / 4.;
+    let moment = 5. / 6. - PI / 4.;
+    2. * 5. * section + PI * (5. * section + moment)
+}
+
+#[test]
+fn an_open_chain_round_a_bosss_foot_carries_its_round_on_past_the_end_faces() {
+    let part = d_boss();
+    let foot = d_boss_foot(&part, false);
+    assert_eq!(foot.len(), 3);
+    let (round, _) =
+        edit_fork(&part, |target| golf_ops::fillet(target, &foot, 1.)).expect("the foot rounds");
+    // The round runs on past the sides' ends, out beside the square back, which it ends on.
+    check(
+        &round,
+        1800. + 250. + 62.5 * PI + d_boss_foot_round(),
+        14,
+        31,
+    );
+}
+
+#[test]
+fn a_round_of_a_d_bosss_whole_foot_meets_across_its_square_corners() {
+    let part = d_boss();
+    let foot = d_boss_foot(&part, true);
+    assert_eq!(foot.len(), 4);
+    let (round, _) =
+        edit_fork(&part, |target| golf_ops::fillet(target, &foot, 1.)).expect("the foot rounds");
+    // The back's round adds its section along the back, 10 long, and at each corner, which turns
+    // out, the rounds meet where the two faces' planes cross, each adding its section's first
+    // moment about its face.
+    let corners = 2. * 2. * (5. / 6. - PI / 4.);
+    check(
+        &round,
+        1800. + 250. + 62.5 * PI + d_boss_foot_round() + 10. * (1. - PI / 4.) + corners,
+        15,
+        32,
+    );
+}
+
+#[test]
+fn rounding_an_l_pockets_uprights_and_floor_at_once_rounds_the_convex_upright_first() {
+    let p = |x: f64, y: f64| Point2::new(x, y);
+    let mut part = common::placed(
+        &golf_ops::cuboid(40., 40., 10.)
+            .expect("the block is valid")
+            .0,
+        &Isometry3::translation(-20., -20., 0.),
+    );
+    let outline = polygon(&[
+        p(-10., -10.),
+        p(10., -10.),
+        p(10., 0.),
+        p(0., 0.),
+        p(0., 10.),
+        p(-10., 10.),
+    ]);
+    let pocket = common::placed(&extruded(&outline), &Isometry3::translation(0., 0., 6.));
+    golf_ops::boolean(&mut part, &pocket, golf_ops::BooleanOp::Cut).expect("the pocket is cut");
+    let inside = |a: Point3| a.x.abs() <= 10. && a.y.abs() <= 10.;
+    let chosen = edges(&part, |a, b| {
+        let upright = at(a.x, b.x) && at(a.y, b.y) && inside(a);
+        let floor = at(a.z, 6.) && at(b.z, 6.);
+        upright || floor
+    });
+    assert_eq!(chosen.len(), 12);
+    let (round, _) = edit_fork(&part, |target| golf_ops::fillet(target, &chosen, 1.))
+        .expect("the pocket rounds");
+    // As the uprights first and then the floor: each upright adds or, at the pocket's one convex
+    // corner, takes off the section 1 - π/4 along its 4. The floor's round adds the section along
+    // its 68 of straight edge, and turns it through a quarter about each upright's axis: from it
+    // 1 less the section's centroid at the five concave corners, and 1 more at the convex one, the
+    // section's first moment about its wall being 5/6 - π/4.
+    let section = 1. - PI / 4.;
+    let moment = 5. / 6. - PI / 4.;
+    let uprights = 4. * 4. * section;
+    let floor = 68. * section + PI / 2. * (5. * (section - moment) + section + moment);
+    check(&round, 14800. + uprights + floor, 31, 67);
+}
+
+/// A plate on z = 0 to 2 with a lug 10 wide under it, |x| up to 5 and y from 0 to 20. The lug's
+/// bottom rises at a slope of 3/4 to meet the plate along y = 20; its end at y = 0 is square or,
+/// where `round_end`, a half circle about (0, 5).
+fn wedge_lug(round_end: bool) -> Part {
+    let p = |x: f64, y: f64| Point2::new(x, y);
+    let mut outline = Sketch::new(SketchSurface::XY);
+    match round_end {
+        true => {
+            outline.segment(p(5., 20.), p(-5., 20.));
+            outline.segment(p(-5., 20.), p(-5., 5.));
+            outline
+                .arc(p(0., 5.), p(-5., 5.), PI)
+                .expect("the arc turns");
+            outline.segment(p(5., 5.), p(5., 20.));
+        }
+        false => {
+            outline.polygon(&[p(-5., 0.), p(5., 0.), p(5., 20.), p(-5., 20.)]);
+        }
+    }
+    let region = regions(&wires(&outline, 1e-9).expect("the curves are valid"))
+        .pop()
+        .expect("the curves bound a region");
+    let mut lug = common::placed(
+        &golf_ops::extrude(&region, &Isometry3::IDENTITY, 20.)
+            .expect("it extrudes")
+            .0,
+        &Isometry3::translation(0., 0., -20.),
+    );
+    // A box whose top is the plane through y = 20 on the plate that falls 3 for every 4 toward
+    // y = 0.
+    let below = common::placed(
+        &golf_ops::cuboid(60., 80., 30.).expect("the box is valid").0,
+        &(Isometry3::translation(0., 20., 0.)
+            * Isometry3::from_rotation(golf_spaces::Rotation3::from_rotation_x(
+                golf_spaces::real::atan(0.75),
+            ))
+            * Isometry3::translation(-30., -60., -30.)),
+    );
+    golf_ops::boolean(&mut lug, &below, golf_ops::BooleanOp::Cut).expect("the slope is cut");
+    let mut plate = block([-20., -20., 0.], [20., 40., 2.]);
+    golf_ops::boolean(&mut plate, &lug, golf_ops::BooleanOp::Fuse).expect("the lug is fused");
+    plate
+}
+
+/// The edges where the wedge lug meets the plate.
+fn wedge_lug_foot(part: &Part) -> Vec<EdgeKey> {
+    edges(part, |a, b| {
+        let on_lug = |p: Point3| {
+            at(p.z, 0.) && p.x.abs() <= 5. + PICK && (-PICK..=20. + PICK).contains(&p.y)
+        };
+        on_lug(a) && on_lug(b)
+    })
+}
+
+/// What a round of radius 1 of the wedge lug's foot adds, besides at its near end: along each side
+/// from `start` to y = 20, and across the far end, where the slope meets the plate.
+fn wedge_lug_foot_round(start: f64) -> f64 {
+    let section = 1. - PI / 4.;
+    // The slope turns α from the plate, with sin α = 3/5 and tan α/2 = 1/3.
+    let turn = golf_spaces::real::atan2(3., 4.);
+    // A side's round has its whole section until its contact on the side leaves it, 4/3 before
+    // y = 20; over that 4/3 the slope rises through the section, the part above it adding 2/9.
+    let side = section * (20. - start - 4. / 3.) + 2. / 9.;
+    // The far end's round has the section tan α/2 - α/2 along its 10. At each corner it runs on
+    // past the side, under the slope carried on, to where it meets the side's round: its whole
+    // section over the 2/5 past the side where that round stays above its contact on the slope,
+    // 1/5 under the plate, then the part of it above that round, which integrates to
+    // (11 - 17α)/15.
+    let back = 1. / 3. - turn / 2.;
+    let corner = 0.4 * back + (11. - 17. * turn) / 15.;
+    2. * side + 10. * back + 2. * corner
+}
+
+#[test]
+fn rounding_a_square_wedge_lugs_foot_runs_the_side_rounds_on_past_its_far_end() {
+    let part = wedge_lug(false);
+    let foot = wedge_lug_foot(&part);
+    assert_eq!(foot.len(), 4);
+    let (round, _) =
+        edit_fork(&part, |target| golf_ops::fillet(target, &foot, 1.)).expect("the foot rounds");
+    // The plate's 4800 and the wedge's 1500; the near end's round adds its section along its 10 and
+    // at each corner, where the near end's and the side's rounds meet, each round's section's first
+    // moment about its face, 5/6 - π/4.
+    let near = 10. * (1. - PI / 4.) + 4. * (5. / 6. - PI / 4.);
+    check(&round, 6300. + near + wedge_lug_foot_round(0.), 14, 31);
+}
+
+#[test]
+fn rounding_a_round_ended_wedge_lugs_foot_runs_the_side_rounds_on_past_its_far_end() {
+    let part = wedge_lug(true);
+    let foot = wedge_lug_foot(&part);
+    assert_eq!(foot.len(), 4);
+    let (round, _) =
+        edit_fork(&part, |target| golf_ops::fillet(target, &foot, 1.)).expect("the foot rounds");
+    // The plate's 4800, and the lug's 3/4 (20 - y) deep over 10 × 15 and the half circle, whose
+    // centroid is 20/3π nearer y = 0 than its centre: 906.25 + 140.625π. The half circle's round
+    // turns its section through a half about the lug's axis, its centroid 5 plus the section's
+    // first moment over its area from the axis.
+    let near = PI * (5. * (1. - PI / 4.) + 5. / 6. - PI / 4.);
+    check(
+        &round,
+        4800. + 906.25 + 140.625 * PI + near + wedge_lug_foot_round(5.),
+        14,
+        31,
+    );
+}
