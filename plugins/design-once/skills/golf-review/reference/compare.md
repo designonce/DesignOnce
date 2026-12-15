@@ -117,12 +117,12 @@ with byte-array hashes. The installed CLI converts report-derived hashes back fo
   unclear overlap; an intersection failure does not certify clearance. Label an estimated volume and
   its uncertainty. See [golf-cad](../../golf-cad/SKILL.md) for contacts, `a.overlap(b)`, inspection
   and rendering.
-- Run `part.features()` on both revisions when walls, holes, threads or pockets matter. Match hole
-  axes and wall measurement points, verify correspondence visually, and report fixed/new/unchanged
-  features and skipped diagnostics. An empty result is not proof of manufacturing safety; limited
-  nearest-point searches can overstate the thinnest wall found. Threads describe modelled geometry,
-  not cosmetic designations. See [Features](../../golf-cad/reference/api.md#features) for methods,
-  thresholds and measurement points.
+- For walls, holes, threads or pockets, use saved findings for each matching, unchanged definition.
+  Run `part.features()` for new measurements after an edit. Match hole axes and wall measurement
+  points and check correspondence visually. Report fixed, new and unchanged features and any skipped
+  diagnostics. Require complete coverage before reporting absence. Limited nearest-point searches
+  can overstate the thinnest wall found. Threads describe modelled geometry. See
+  [Features](../../golf-cad/reference/api.md#features) for methods and measurement points.
 - After a requested proposal changes geometry, rerun only the relevant comparisons, measurements,
   interference and feature checks. State what remains untested; neither a valid solid nor a clean
   assembly match certifies fit or safety.

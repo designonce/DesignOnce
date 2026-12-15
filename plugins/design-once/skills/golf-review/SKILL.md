@@ -12,16 +12,30 @@ Use [golf-cad](../golf-cad/SKILL.md) to collect measurements. Read
 [engineering judgement](reference/engineering.md) for the evidence to collect and
 [comparison guidance](reference/compare.md) for revision comparisons.
 
-For a STEP assembly, save the following function in `summary.py`. Register it as a named analysis
-with the imported model bound to `model`. The generated STEP builder returns an assembly.
+For a project from `golf init model.step`, save this function in `summary.py`. Register it as a
+named analysis with the generated import bound to `model`.
 
 ```python
 def analyse(model):
     return {"parts": [
         {"name": part.name(), "volume_mm3": part.volume(), "valid": part.is_valid()}
-        for part in model.iter_unique_parts()
+        for part in model.assembly.iter_unique_parts()
     ]}
 ```
+
+For an existing builder that returns a bare assembly, bind it to `assembly`.
+
+```python
+def analyse(assembly):
+    return {"parts": [
+        {"name": part.name(), "volume_mm3": part.volume(), "valid": part.is_valid()}
+        for part in assembly.iter_unique_parts()
+    ]}
+```
+
+Read saved feature findings from `model.report.for_part(part)` on the generated import. Check
+coverage before reporting absence, and use fresh findings after an edit. See
+[feature measurements](../golf-cad/reference/api.md#features).
 
 After the initial stage, for two **STEP assembly files**, establish identity and placement with
 `golf compare-assemblies OLD NEW` using project-local copies of the originals; report movement

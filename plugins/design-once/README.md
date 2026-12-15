@@ -23,9 +23,16 @@ In Claude Code, install from the `design-once` marketplace in `designonce/Design
 ```
 
 For beta, install `design-once-beta@design-once` instead. In Codex, run
-`codex plugin marketplace add designonce/DesignOnce`, then `codex plugin add` with the same ID.
-Uninstall the other plugin first: both provide a `golf` skill. A plugin from the old `golf-live`
-marketplace gets no updates: uninstall it and remove that marketplace first.
+`codex plugin marketplace add designonce/DesignOnce`, then `codex plugin add` with the same ID. For
+a branch `branch-foo`, keep the DesignOnce marketplace registered and add `designonce/golf-live`. In
+Claude Code run `/plugin marketplace add designonce/golf-live`, then
+`/plugin install design-once-foo@golf-live`. In Codex run
+`codex plugin marketplace add designonce/golf-live`, then
+`codex plugin add design-once-foo@golf-live`. Use the complete sanitized suffix, including its hash.
+Disable the stable or beta plugin while testing: duplicate `golf` skills can trigger. Start a new
+session after disabling the stable plugin. A cloud session with a limited network must allow
+`designonce.github.io`. Claude Chat loads the skills but cannot run golf. The plugin and golf wheels
+come from GitHub; project dependencies still come from a package registry.
 
 A CAD request, `/design-once`, or “use golf” starts golf's setup; see
 [Changes to your computer and project](#changes-to-your-computer-and-project). Replacing a working
@@ -49,9 +56,13 @@ In a hosted workspace, such as remote Claude Code, Claude chat or ChatGPT Work, 
 same changes after a one-line notice. The agent installs or removes plugins and marketplaces only
 when you ask for a channel change or an update.
 
-To update, refresh the `design-once` marketplace and update this plugin in the host's plugin
-manager. To remove it, remove the selected plugin in that manager; remove the CLI separately with
-`uv tool uninstall design-once` if it is no longer needed. See the
+To update full or beta, refresh `design-once` and update the selected plugin. For `branch-foo`, run
+`/plugin marketplace update golf-live`, then `/plugin update design-once-foo@golf-live` in Claude
+Code. In Codex run `codex plugin marketplace upgrade golf-live`, then
+`codex plugin add design-once-foo@golf-live`. If a branch ref disappears, an installed copy may stay
+cached, but updates fail. On exit, disable the branch plugin and re-enable the stable one. Keep the
+installed CLI until you choose a different build. To remove a plugin, use the host's plugin manager;
+remove the CLI separately with `uv tool uninstall design-once` if it is no longer needed. See the
 [marketplace README](../../README.md) for human installation and first-use instructions. The plugin
 is licensed under MIT OR Apache-2.0.
 

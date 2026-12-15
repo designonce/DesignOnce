@@ -1,11 +1,10 @@
 # Agent instructions
 
-Full is `design-once@design-once`; beta is `design-once-beta@design-once`. Both are in the
-`design-once` marketplace registered from `designonce/DesignOnce`. Install only one plugin: both
-contain a `golf` skill. A plugin from the old `golf-live` marketplace gets no updates: uninstall it,
-remove that marketplace, and register `designonce/DesignOnce`. Ask before replacing a working golf.
-Branch releases use the marketplace registration `designonce/DesignOnce#plugin/branch-<name>`
-(Claude Code) or `designonce/DesignOnce@plugin/branch-<name>` (Codex), with the `design-once` ID.
+Full is `design-once@design-once`; beta is `design-once-beta@design-once`. Both are in
+`designonce/DesignOnce`. Branch plugins are in `designonce/golf-live`, as
+`design-once-<name>@golf-live` for tag `branch-<name>`. Keep the stable marketplace registered, but
+disable its plugin while testing a branch: duplicate `golf` skills can trigger. Ask before replacing
+a working golf.
 
 ## Using golf
 
@@ -21,9 +20,11 @@ Branch releases use the marketplace registration `designonce/DesignOnce#plugin/b
 
 ## Maintaining this marketplace
 
-- Publication replaces the plugin and documentation on this branch, one of the `plugin/<channel>`
-  branches of designonce/DesignOnce. The default branch lists both plugin IDs, each from its branch:
-  `plugin/full` and `plugin/beta` list only their own plugin, and branch releases list only
-  `design-once`.
+- Full and beta publish to `plugin/full` and `plugin/beta` in DesignOnce. Its main catalogs list
+  both. Branch publication replaces `plugin/branch-<name>` in golf-live. Its main catalogs list all
+  active branch plugins, each from a `git-subdir` ref. The branch ref holds the plugin under
+  `plugins/design-once/` and catalogs listing only `design-once-<name>`. Both manifests carry the
+  build version (Codex uses `-dev.`); `skills/design-once/golf.json` names the exact wheel version,
+  build IDs and branch Pages index. The source plugin directory and wheel name remain `design-once`.
 - Keep `README.md` focused on human installation and first use. Keep agent procedures in the skills
   linked above.

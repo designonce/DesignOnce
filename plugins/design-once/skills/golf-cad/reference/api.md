@@ -464,15 +464,40 @@ part. `Sketch` and `Chain` are handles, like `Body`; each method takes the part 
 
 ## Features
 
-`part.features(chord=0.1, angle=15.0)` analyzes a part on demand. Positive finite chord (mm) and
-angle (degrees) control mesh preparation, not feature thresholds. The returned `Features` has
-`holes()`, `thin_walls()`, `threads()`, `pockets()`, `occluded()` and `sharp_corners()` lists,
-`skipped()` descriptions and `preparation_skipped()` diagnostics. A hole or thin wall keeps its face
-handles and measurements from analysis. `belongs_to(part)` checks whether the part still has the
-faces. After an edit, run `features()` again for current measurements. Show the analysed part on the
-renderer stage and use its section and highlight controls to inspect a feature. The feature's
-`axis()`, `entry()` and `faces()` identify the section and faces to inspect. See
-[golf-pages' Cinema JS API](../../golf-pages/reference/cinema-api.md) for stage section controls.
+`part.features(chord=0.1, angle=15.0, occlusion=True)` analyzes the selected product in the part's
+local coordinates. Positive finite chord (mm) and angle (degrees) control mesh preparation. The
+returned `Features` records the effective `chord()`, `angle()` and `occlusion_enabled()` settings.
+It has `holes()`, `thin_walls()`, `threads()`, `pockets()`, `occluded()` and `sharp_corners()`
+lists, `skipped()` descriptions and `preparation_skipped()` diagnostics. Tool bodies excluded from
+the product are outside the search. An empty product yields empty findings.
+
+Check `status()` for the overall search and `occlusion_status()` for region occlusion coverage. The
+`FeatureStatus` values are `Complete`, `Partial`, `Disabled` and `Failed`. Require `Complete` for
+the relevant check before using an empty result as evidence of absence. For partial occlusion
+coverage, `occluded()` warns and returns verified regions. For disabled or failed region occlusion,
+`occluded()` raises `FeatureUnavailableError`. A partial or failed search retains available results
+and diagnostics. Python emits a filterable `IncompleteFeatureWarning`. JavaScript reports incomplete
+coverage with a console warning. Use `part.features(0.1, 15.0, false)` in JavaScript to skip region
+occlusion.
+
+Generated STEP builders set `occlusion=False` to skip the visibility mesh. Hole entry and exit
+checks still run. If a product face lacks ray geometry, all hole checks on that definition have
+unknown flags because the missing face might block a ray. If only an individual ray is inconclusive,
+only its flag is unknown. Reading an unknown flag raises `FeatureUnavailableError`. In
+`golf features` JSON that flag is `null`. Bore measurements remain available.
+
+A direct `part.features()` enables region occlusion by default. To enable it for an import, set
+`params = { occlusion = true }` on its model target. For a single definition, call
+`part.features(occlusion=True)` in an analysis. The extra meshing can cost time and memory on large
+assemblies. See [the STEP workflow](workflow.md#use-features-from-a-step-import).
+
+`features.is_current(part)` and the same method on individual feature results check the definition
+and recognition revision. This method replaces `belongs_to(part)`. After an edit, the old
+measurements describe the earlier revision. Call `part.features()` for current measurements. Use
+`face.resolve(part)` to follow earlier faces to the current geometry. The existence of a descendant
+face does not establish that the recognized hole or other feature survived. For stage sections and
+highlights, run `golf features` on the displayed revision. See
+[the Cinema JS API](../../golf-pages/reference/cinema-api.md).
 
 A `Hole` has `faces()` (faces of its part), `axis()` (an `Axis` pointing inward), `entry()` (the
 axis origin), `depth()` and `diameter()` in millimetres, `kind()` (`Through`, `BlindFlat`,
@@ -484,10 +509,42 @@ axis origin), `depth()` and `diameter()` in millimetres, `kind()` (`Through`, `B
 `thickness()` in millimetres and `nearest_points()` (the matching two points).
 
 A `Thread` gives `axis()`, `major_diameter()`, `minor_diameter()`, `major_faces()`, `minor_faces()`,
-`flanks()` and `faces()`. A `Pocket` gives `region()`, `floors()`, `up()` and `faces()`.
-`SharpCorner` and `FeatureFaces` give their entity ids. `FeatureDiagnostic` gives `stage()`
-(`FeatureStage.Hints`, `Groups` or `Approaches`), `entity()` and `message()`. Preparation failures
-raise modelling errors; empty lists do not certify manufacturing safety.
+`flanks()` and `faces()`. A `Pocket` gives `region()`, `floors()`, `up()` and `faces()`. A
+`SharpCorner` gives `vertices()`, `edges()` and `faces()`. An occluded `FeatureFaces` result has
+`faces()`. These geometry accessors now return typed handles in Python and JavaScript. Code that
+passed the old string IDs to another API must use the handle methods or obtain a record ID for the
+required revision. A pocket's `region()` is a number local to a report. `FeatureDiagnostic` gives
+`stage()`, `entity()` and `message()`. Diagnostic entity IDs refer to the analyzed revision.
+`stage_failures()` gives `FeatureStageFailure` entries for failures without a single entity. Each
+entry gives `stage()` and `message()`. `FeatureStage` identifies the operation, for example
+`Product`, `VisibilityMesh` or `Approaches`.
+
+### Saved feature reports
+
+Python's `FeatureReport` holds `Features` entries. Call `report.add(part.features(...))` once per
+unique definition. A second entry for the same definition raises `InvalidArgumentError`. Distinct
+definitions can have the same shape and name. The report stores measurements, diagnostics and
+handles. The assembly owns its geometry through its placements. Adding a detached result keeps it
+detached.
+
+`report.for_part(part)` reads the original entry for that definition, including after a matching
+Golf worker load. An absent entry raises `NotFoundError`. A completed search with no findings still
+has an entry. An edit to the same definition emits `StaleFeatureWarning` at lookup and returns the
+historical entry. Name, colour and product edits all count. A placement move leaves the definition
+current. To use it on a fork, get the entry from the source first and resolve the individual handles
+against the fork.
+
+With ordinary Python pickle, call `report.resolve(part)` to read a detached entry for a matching
+restored definition saved at or after capture. It returns an entry bound to the supplied part and
+leaves the report detached. An incompatible part raises `WrongPartError`. Several matching entries
+raise `AmbiguousError`. `resolve()` uses restore history and stops at explicit forks. Use
+`for_part()` for Golf worker loads, with the part and report from the same load.
+
+An extracted component can keep its own `Features` and part. Check `features.is_current(part)`
+before treating its measurements as current. That check is independent of coverage. A report entry
+covers the definition's product. For a placement with a different body selection, get
+`local = occurrence.placed()` and call `local.features(occlusion=False)`. Keep `local` to measure or
+resolve those handles.
 
 ## Placement
 
@@ -598,8 +655,10 @@ for m in check.run().pairs()[0].measurements():          # two selections make o
 
 ## Files
 
-Read a STEP assembly with `import_step_file(path).assembly` or `import_step(data).assembly`. Read an
-STL as a mesh part with `import_stl_file(path)` or `import_stl(data)`.
+Read a STEP assembly with `import_step_file(path).assembly` or `import_step(data).assembly`. For a
+model from `golf init model.step`, use `model.assembly` and `model.report`. The low-level STEP
+importers read geometry and import diagnostics. Read an STL as a mesh part with
+`import_stl_file(path)` or `import_stl(data)`.
 
 For an `Assembly` named `frame`, the tuple `frame.placements` contains its direct children in order.
 Each `Placement` holds an editable part or assembly. Use `frame.remove(index)` to detach one. Use
