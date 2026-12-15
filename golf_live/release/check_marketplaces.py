@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 
 import publish_marketplace
@@ -23,17 +24,22 @@ GIT_IDENTITY = {
 
 
 def resolve_client(package: str, binary: str, expected: str, root: Path, env: dict[str, str]) -> str:
-    """Ask npm for the pinned executable once, then use it directly for every check."""
-    result = subprocess.run(
-        ["npm", "exec", "--yes", f"--package={package}", "--", "sh", "-c", 'command -v "$1"', "sh", binary],
-        cwd=root,
-        env=env,
-        stdout=subprocess.PIPE,
-        text=True,
-        timeout=180,
-        check=True,
-    )
-    executable = result.stdout.strip()
+    """Use a provisioned client when configured, otherwise resolve the pinned npm package."""
+    executable = env.get(f"GOLF_MARKETPLACE_{binary.upper()}")
+    if executable is not None and Path(executable).is_absolute() and not os.access(executable, os.X_OK):
+        print(f"Marketplace client {executable} unavailable, using npm for {package}", file=sys.stderr)
+        executable = None
+    if executable is None:
+        result = subprocess.run(
+            ["npm", "exec", "--yes", f"--package={package}", "--", "sh", "-c", 'command -v "$1"', "sh", binary],
+            cwd=root,
+            env=env,
+            stdout=subprocess.PIPE,
+            text=True,
+            timeout=180,
+            check=True,
+        )
+        executable = result.stdout.strip()
     if not Path(executable).is_absolute():
         raise ValueError(f"Expected an absolute path to {binary}, got {executable!r}")
     version = subprocess.run(

@@ -80,6 +80,37 @@ class ReleaseTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     check_marketplaces.resolve_client("@openai/codex@1", "codex", "codex-cli 1", Path("."), {})
 
+    def test_provisioned_marketplace_clients_bypass_npm_and_require_the_pinned_version(self):
+        for binary in ("codex", "claude"):
+            with (
+                self.subTest(binary=binary),
+                patch.object(os, "access", return_value=True),
+                patch.object(subprocess, "run") as run,
+            ):
+                key = f"GOLF_MARKETPLACE_{binary.upper()}"
+                path = f"/tools/{binary}"
+                env = {key: path}
+                run.return_value = subprocess.CompletedProcess([], 0, stdout="version 1\n")
+                self.assertEqual(check_marketplaces.resolve_client("pkg@1", binary, "version 1", Path("."), env), path)
+                run.assert_called_once()
+                self.assertEqual(run.call_args.args[0], [path, "--version"])
+                with self.assertRaisesRegex(ValueError, "Expected version 2"):
+                    check_marketplaces.resolve_client("pkg@2", binary, "version 2", Path("."), env)
+                with self.assertRaisesRegex(ValueError, "absolute path"):
+                    check_marketplaces.resolve_client("pkg@1", binary, "version 1", Path("."), {key: binary})
+
+    def test_missing_marketplace_client_uses_pinned_npm_package(self):
+        env = {"GOLF_MARKETPLACE_CODEX": "/unavailable/codex"}
+        with patch.object(os, "access", return_value=False), patch.object(subprocess, "run") as run:
+            run.side_effect = [
+                subprocess.CompletedProcess([], 0, stdout="/npm/codex\n"),
+                subprocess.CompletedProcess([], 0, stdout="codex-cli 1\n"),
+            ]
+            path = check_marketplaces.resolve_client("@openai/codex@1", "codex", "codex-cli 1", Path("."), env)
+            self.assertIn("--package=@openai/codex@1", run.call_args_list[0].args[0])
+            self.assertEqual(path, "/npm/codex")
+            self.assertEqual(run.call_args.args[0], [path, "--version"])
+
     def test_dev_version_uses_the_utc_second(self):
         moment = datetime.fromisoformat("2026-11-26T11:12:13+02:00")
         self.assertEqual(publish_moving.dev_version("0.1.0", moment), "0.1.0.dev20261126091213")

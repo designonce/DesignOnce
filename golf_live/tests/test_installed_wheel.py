@@ -34,9 +34,29 @@ from test_project_assembly import exercise_project_assembly
 from simple_index import WheelLink, render_channel
 from wheel_checks import RUNTIME, RUNTIME_ORDER, check_wheels as validate_wheels
 
+
 # Buck's input wheels stay fixed for this process. Tests that damage a plugin cache
 # modify separate copies, which the plugin still verifies on every read.
-check_wheels = cache(validate_wheels)
+@cache
+def wheel_info(root, *, layout="split"):
+    # Linux test-wheel-layout already checks every archive member and RECORD.
+    if sys.platform != "linux":
+        return validate_wheels(root, layout=layout)
+    wheels = sorted(root.glob("*.whl"))
+    assert len(wheels) == {"single": 2, "split": 3}[layout], wheels
+    (version,) = {path.name.split("-")[1] for path in wheels}
+    hashes = {}
+    for path in wheels:
+        with path.open("rb") as stream:
+            hashes[path.name] = hashlib.file_digest(stream, "sha256").hexdigest()
+    return version, hashes
+
+
+def stage_wheel(source, destination):
+    if sys.platform == "linux":
+        destination.symlink_to(source.resolve())
+    else:
+        shutil.copyfile(source, destination)
 
 
 def run(command, *, cwd, env):
@@ -73,11 +93,11 @@ def local_launcher(source, destination, port):
 @contextmanager
 def serve_simple_index(wheels: Path, root: Path) -> Iterator[tuple[str, list[str]]]:
     """Serve the self-contained wheels as a PEP 503 index, recording every request."""
-    version, hashes = check_wheels(wheels, layout="single")
+    version, hashes = wheel_info(wheels, layout="single")
     files = root / "files"
     files.mkdir(parents=True)
     for name in hashes:
-        shutil.copyfile(wheels / name, files / name)
+        stage_wheel(wheels / name, files / name)
     requests = []
 
     class Handler(http.server.SimpleHTTPRequestHandler):
@@ -100,7 +120,7 @@ def serve_simple_index(wheels: Path, root: Path) -> Iterator[tuple[str, list[str
             page = root / path
             page.parent.mkdir(parents=True, exist_ok=True)
             page.write_bytes(html.encode())
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
         thread.start()
         try:
             yield f"{base}branch-test/simple/", requests
@@ -623,17 +643,17 @@ def check_interrupted_init_lock(binary, root, environment, wheel, uv):
     assert Path(built["model"]).is_dir()
 
 
-def init_project(binary, root, environment, wheel, *, advanced=False, scaffold_only=False):
+def init_project(binary, root, environment, wheel, *, current=False, scaffold_only=False):
     project = root / "fresh stand"
     uv = Path(os.environ["GOLF_WHEEL_UV"]).resolve()
     env = dict(
         environment,
         GOLF_DEV_WHEEL=str(wheel),
         UV_OFFLINE="true",
-        GOLF_DEV_WHEEL_SHA256=hashlib.sha256(wheel.read_bytes()).hexdigest(),
+        GOLF_DEV_WHEEL_SHA256=wheel_info(wheel.parent, layout="single")[1][wheel.name],
         PATH=os.pathsep.join([str(uv.parent), environment["PATH"]]),
     )
-    if sys.platform == "linux":
+    if sys.platform == "linux" and not current:
         check_interrupted_init_lock(binary, root, env, wheel, uv)
     project.mkdir()
     comment = "# Déjà conçu — 模型\r\n".encode()
@@ -704,6 +724,16 @@ with _locked(folder, shared=True):
     hook.unlink()
     if scaffold_only:
         return project, python
+    version = config["project"]["dependencies"][-1].split("==")[1]
+    prefix = str(python.parent.parent)
+    # Split the expensive scenarios after both interpreters have exercised init and reinit.
+    if current:
+        check_step_project(binary, root, env, python)
+        check_frozen_inputs(binary, root / "frozen project", env, version, prefix)
+        return
+    check_named_builds(binary, root / "named project", env, version, prefix)
+    check_legacy_builds(binary, root / "legacy model project", env, version, prefix)
+
     nested = project / "pages" / "measurements"
     nested.mkdir()
     (nested / "index.html").write_text('<script src="./plot.js"></script>')
@@ -842,12 +872,6 @@ with _locked(folder, shared=True):
     assert json.loads((legacy / "golf-site.json").read_text())["name"] == "renamed"
     assert descriptor.read_text() == json.dumps(old) and history.read_text() == "# historical source"
     assert {path.name for path in history.parent.parent.iterdir()} == {"v0006"}
-    check_step_project(binary, root, env, python)
-    version = config["project"]["dependencies"][-1].split("==")[1]
-    check_named_builds(binary, root / "named project", env, version, str(python.parent.parent))
-    check_legacy_builds(binary, root / "legacy model project", env, version, str(python.parent.parent))
-    if advanced and sys.platform == "linux":
-        check_frozen_inputs(binary, root / "frozen project", env, version, str(python.parent.parent))
 
 
 def check_step_project(binary, root, env, python):
@@ -1672,12 +1696,12 @@ def check_installed_package(installed_python, binary, project, environment, vers
     return live
 
 
-def exercise_install(installed_python, binary, root, environment, provenance, output, *, documented):
+def exercise_install(installed_python, binary, root, environment, provenance, output, *, full_workflow):
     version = provenance["version"]
     project = root / "project with spaces"
     project.mkdir()
     found = installed_modules(installed_python, project, environment)
-    if documented:
+    if full_workflow:
         exercise_project_assembly(binary, installed_python, root, environment, version, found["prefix"], run)
     live = check_installed_package(installed_python, binary, project, environment, version, found)
 
@@ -1715,6 +1739,9 @@ def exercise_install(installed_python, binary, root, environment, provenance, ou
     assert measured["result"] == {"volume": 24, "material": "6061"}
     assert json.loads(Path(measured["report"]).read_bytes()) == measured["result"]
     assert (project / "builder-calls").read_text() == "1"
+    # Every installer/interpreter pair must load the extension and run a real worker.
+    if not full_workflow:
+        return
     changed = cli("build", "--param", "height=5")
     assert initial["fingerprint"] != changed["fingerprint"]
     assert cli("analyse", "visibility.py:analyse")["result"]["volume"] == 30
@@ -2012,7 +2039,7 @@ def build_browser_pages(pages):
 
 def backup_resolution(python, root, wheels, served, installer):
     """The separate direct-URL backup still resolves only the matching platform dependency."""
-    version, _ = check_wheels(wheels)
+    version, _ = wheel_info(wheels)
     environment = isolated_environment(root)
     launcher = next(path for path in wheels.glob("*.whl") if path.name.endswith("-any.whl"))
     platform_wheel = next(
@@ -2036,10 +2063,10 @@ def backup_resolution(python, root, wheels, served, installer):
         if path != launcher:
             other = served / path.name
             assert other.read_bytes() == path.read_bytes(), path
-            shutil.copyfile(other, server_root / path.name)
+            stage_wheel(other, server_root / path.name)
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), partial(Handler, directory=str(server_root)))
     local_launcher(served / launcher.name, server_root / launcher.name, server.server_port)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
     thread.start()
     try:
         venv = root / "resolver environment"
@@ -2077,7 +2104,7 @@ def backup_resolution(python, root, wheels, served, installer):
 
 def index_install(pypi, python, installer, root, environment, tool):
     """Install an exact version from a simple index, never a wheel path or find-links listing."""
-    version, hashes = check_wheels(pypi, layout="single")
+    version, hashes = wheel_info(pypi, layout="single")
     platform = "win_amd64" if sys.platform == "win32" else "manylinux_2_34_x86_64"
     expected = f"/files/design_once-{version}-cp311-abi3-{platform}.whl"
     with serve_simple_index(pypi, root / "simple index") as (index, requests):
@@ -2137,7 +2164,7 @@ class SimpleIndexFixtureTest(unittest.TestCase):
                 content = name.encode()
                 (wheels / name).write_bytes(content)
                 hashes[name] = hashlib.sha256(content).hexdigest()
-            with patch.object(sys.modules[__name__], "check_wheels", return_value=(version, hashes)):
+            with patch.object(sys.modules[__name__], "wheel_info", return_value=(version, hashes)):
                 with serve_simple_index(wheels, root / "index") as (index, requests):
                     base = index.removesuffix("branch-test/simple/")
                     links = [WheelLink(name, f"{base}files/{name}", hashes[name], ">=3.11") for name in names]
@@ -2175,7 +2202,7 @@ class InstalledWheelFixture(unittest.TestCase):
             Path(scratch).mkdir(parents=True, exist_ok=True)
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="golf-wheel-", dir=scratch)))
 
-    def exercise_python(self, python, output=None):
+    def exercise_python(self, python, output=None, *, current=False):
         for tool in ["pip", "uv"] if sys.platform == "linux" else ["pip"]:
             root = self.root / "installed package" / tool
             environment = isolated_environment(root)
@@ -2187,7 +2214,7 @@ class InstalledWheelFixture(unittest.TestCase):
                 environment,
                 provenance,
                 output if tool == "pip" else None,
-                documented=tool == "pip",
+                full_workflow=current and tool == "pip",
             )
 
 
@@ -2220,18 +2247,18 @@ class WindowsWheelTest(InstalledWheelFixture):
 
 
 class ProjectWheelTest(InstalledWheelFixture):
-    def exercise_project(self, python, *, advanced=False):
+    def exercise_project(self, python, *, current=False):
         root = self.root / "installed package"
         environment = isolated_environment(root)
         _, binary, _ = index_install(self.pypi, python, self.minimum, root, environment, "pip")
         wheel = next(self.pypi.glob("*win_amd64.whl" if sys.platform == "win32" else "*manylinux*.whl"))
-        init_project(binary, root, environment, wheel, advanced=advanced)
+        init_project(binary, root, environment, wheel, current=current)
 
     def test_minimum_python(self):
         self.exercise_project(self.minimum)
 
     def test_current_python(self):
-        self.exercise_project(Path(sys.executable), advanced=True)
+        self.exercise_project(Path(sys.executable), current=True)
 
 
 class CurrentPythonWheelTest(InstalledWheelFixture):
@@ -2242,7 +2269,7 @@ class CurrentPythonWheelTest(InstalledWheelFixture):
                 run([sys.executable, "--version"], cwd=self.root, env=environment).strip(), "Python 3.13.6"
             )
         output = os.environ.get("GOLF_WHEEL_PAGES")
-        self.exercise_python(Path(sys.executable), Path(output).resolve() if output else None)
+        self.exercise_python(Path(sys.executable), Path(output).resolve() if output else None, current=True)
 
 
 class InstalledWheelTest(InstalledWheelFixture):
@@ -2254,17 +2281,15 @@ class InstalledWheelTest(InstalledWheelFixture):
     def test_branch_plugin_fallback_caches_and_installs_exact_pair_offline(self):
         installer = Path(os.environ["GOLF_PLUGIN_INSTALLER"])
         cache = runpy.run_path(str(installer))
-        version, _ = check_wheels(self.wheels)
+        version, hashes = wheel_info(self.wheels)
         channel = "https://designonce.github.io/golf-live/branch-test/simple"
         tag = "branch-test"
         names = cache["split_names"](version)
         assets = {}
         for name in names:
-            with (self.wheels / name).open("rb") as stream:
-                digest = hashlib.file_digest(stream, "sha256").hexdigest()
             assets[name] = {
                 "name": name,
-                "digest": "sha256:" + digest,
+                "digest": "sha256:" + hashes[name],
                 "browser_download_url": f"https://github.com/designonce/golf-live/releases/download/{tag}/{name}",
             }
         calls = []
@@ -2349,7 +2374,7 @@ class InstalledWheelTest(InstalledWheelFixture):
     def test_beta_plugin_uses_hashed_pypi_wheel_and_offline_cache(self):
         installer = Path(os.environ["GOLF_PLUGIN_INSTALLER"])
         cache = runpy.run_path(str(installer))
-        version, _ = check_wheels(self.pypi, layout="single")
+        version, _ = wheel_info(self.pypi, layout="single")
         env = isolated_environment(self.root / "beta plugin")
         env["GOLF_WHEEL_CACHE"] = str(self.root / "beta wheel cache")
         with serve_simple_index(self.pypi, self.root / "beta index") as (index, requests):
@@ -2372,7 +2397,7 @@ class InstalledWheelTest(InstalledWheelFixture):
                 backup_resolution(python, self.root / f"backup {index}", self.wheels, self.served, self.minimum)
 
     def test_unsupported_host_fails_during_resolution(self):
-        version, _ = check_wheels(self.pypi, layout="single")
+        version, _ = wheel_info(self.pypi, layout="single")
         environment = isolated_environment(self.root / "resolution")
         with serve_simple_index(self.pypi, self.root / "index") as (index, requests):
             for platform, python_version in [

@@ -2,15 +2,18 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
 from buck2.ainc.bargo.args import Args
-from subprocess import PIPE, Popen
-from importlib.resources import files
-from typing import Any
+from subprocess import PIPE, Popen, check_output
 
 
 def apply_suggestions(targets: list[str], clippy: bool) -> bool:
     """Applies the compiler's suggestions (and clippy's, with `clippy`) to the crates in `targets`,
     or to every crate if it is empty. Returns whether bargo_fix succeeded."""
-    bargo_fix: Any = files(__package__).joinpath("bargo_fix")
+    # Only fix commands need the Rust helper. Build it before opening the pipe so
+    # the check cannot block on a full pipe while another Buck command waits.
+    bargo_fix = check_output(
+        ["buck2", "build", "--show-full-simple-output", "-v0", "oss//build/ainc/bargo_fix:bargo_fix"],
+        text=True,
+    ).rstrip("\n")
     # check.sh reads each argument that does not start with - as the target set, so its flags are
     # written --flag=value.
     command = (

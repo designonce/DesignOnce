@@ -249,14 +249,15 @@ _LINUX_WHEEL_TESTS = {
         args = ["--verbose"] + suites,
         env = {
             "GOLF_RUNTIME_FIXTURE": "$(location oss//golf_live:live)",
-            "GOLF_PLUGIN_INSTALLER": "$(location oss//golf_live:wheel-cache-source)",
-            "GOLF_WHEEL_ROOT": "$(location :release-wheels)",
-            "GOLF_WHEEL_SERVE": "$(location :served-wheels)",
             "GOLF_WHEEL_PYPI": "$(location :pypi-wheels)",
             "GOLF_WHEEL_PYTHON311": "$(location :cpython-linux311)",
             "GOLF_WHEEL_UV": "$(location :uv-linux)/uv",
             "GOLF_WHEEL_TEST_SCRATCH": read_root_config("golf_live_test", "scratch", ""),
-        },
+        } | ({
+            "GOLF_PLUGIN_INSTALLER": "$(location oss//golf_live:wheel-cache-source)",
+            "GOLF_WHEEL_ROOT": "$(location :release-wheels)",
+            "GOLF_WHEEL_SERVE": "$(location :served-wheels)",
+        } if name == "test-installed-wheel-minimum" else {}),
     )
     for name, suites in _LINUX_WHEEL_TESTS.items()
 ]

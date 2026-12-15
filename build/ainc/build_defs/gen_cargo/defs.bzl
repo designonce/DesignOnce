@@ -93,8 +93,8 @@ def _gen_cargo_impl(ctx: AnalysisContext) -> list[Provider]:
             cmd_args("--license", license) if license else cmd_args(),
             cmd_args("--repository", repository) if repository else cmd_args(),
         ),
-        # Taplo is available on the host, outside the kmart worker image.
-        local_only = True,
+        # Only opt in where workers can read the configured Taplo store path.
+        local_only = read_root_config("kmart_toml", "remote", "false") != "true",
         category = "gen_cargo",
     )
     return [DefaultInfo(output)]
