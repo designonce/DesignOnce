@@ -145,9 +145,27 @@ pub fn proc_bytes(file: &str, key: &str) -> Option<u64> {
     Some(kib * 1024)
 }
 
-/// Half of the physical memory, where it can be read.
-fn half_of_memory() -> Option<u64> {
-    proc_bytes("/proc/meminfo", "MemTotal").map(|b| b / 2)
+/// Total physical memory at or below which the default limit uses three-quarters of RAM.
+const SMALL_MEMORY_BYTES: u64 = 8 << 30;
+/// Total physical memory at or above which the default limit uses half of RAM.
+const LARGE_MEMORY_BYTES: u64 = 16 << 30;
+
+fn default_memory_limit_for(total: u64) -> u64 {
+    if total <= SMALL_MEMORY_BYTES {
+        total * 3 / 4
+    } else if total >= LARGE_MEMORY_BYTES {
+        total / 2
+    } else {
+        // Linearly ramp the fraction from 3/4 at SMALL_MEMORY_BYTES to 1/2 at LARGE_MEMORY_BYTES.
+        let span = u128::from(LARGE_MEMORY_BYTES - SMALL_MEMORY_BYTES);
+        let above = u128::from(total - SMALL_MEMORY_BYTES);
+        let numerator = 3 * span - above;
+        (u128::from(total) * numerator / (4 * span)) as u64
+    }
+}
+
+fn default_memory_limit() -> Option<u64> {
+    proc_bytes("/proc/meminfo", "MemTotal").map(default_memory_limit_for)
 }
 
 /// Reads a renamed user setting and gives a warning when only its old name is set.
@@ -234,7 +252,7 @@ impl Settings {
             environment,
             project,
             parse_size,
-            half_of_memory(),
+            default_memory_limit(),
         )?;
         let limits = Phase::ALL
             .iter()
@@ -454,6 +472,18 @@ mod tests {
             parse_seconds("1e20"),
             Err(SettingError::Seconds("1e20".to_owned()))
         );
+    }
+
+    #[test]
+    fn default_memory_limit_ramps_from_three_quarters_to_half() {
+        let gib = |n: u64| n << 30;
+        assert_eq!(default_memory_limit_for(gib(4)), gib(3));
+        assert_eq!(default_memory_limit_for(gib(8)), gib(6));
+        assert_eq!(default_memory_limit_for(gib(10)), gib(10) * 11 / 16);
+        assert_eq!(default_memory_limit_for(gib(12)), gib(12) * 5 / 8);
+        assert_eq!(default_memory_limit_for(gib(14)), gib(14) * 9 / 16);
+        assert_eq!(default_memory_limit_for(gib(16)), gib(8));
+        assert_eq!(default_memory_limit_for(gib(32)), gib(16));
     }
 
     #[test]

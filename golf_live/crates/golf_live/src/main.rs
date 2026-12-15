@@ -75,7 +75,8 @@ struct Options {
     /// The project folder.
     #[arg(long, global = true, default_value = ".")]
     project: PathBuf,
-    /// The worker's memory limit, such as 8GiB, or off. Default: half of physical memory.
+    /// The worker's memory limit, such as 8GiB, or off. Default: 3/4 of physical memory at or
+    /// below 8GiB, ramping to 1/2 at 16GiB and above.
     #[arg(long, global = true)]
     memory_limit: Option<String>,
     /// Seconds for parsing a script and checking its imports.
