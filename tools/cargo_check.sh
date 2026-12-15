@@ -26,9 +26,13 @@ check() {
 }
 
 # --all-targets: tests, examples and benches too, as Buck only builds what its targets name.
+echo "==> cargo check"
 check cargo check --all-targets
+echo "==> cargo doc"
 check cargo doc --no-deps
 
 # A dry run of `cargo publish`, without building each package: crates.io's checks of each published
 # crate's manifest and dependencies.
+echo "==> cargo publish"
 cargo publish --locked --workspace --dry-run --no-verify --allow-dirty
+echo "==> cargo complete"
