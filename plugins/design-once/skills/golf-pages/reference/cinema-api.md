@@ -54,6 +54,8 @@ one, as the tree highlight does. Clear it with `viewer.setDisplayLayer(name, nul
 changes node visibility or styles, and restoring the layer returns to the user's own appearance.
 Targets must be current handles. `viewer.revisionRegionState` is a copy of the slider's badge
 settings; `viewer.setRevisionRegion('added' | 'removed' | 'common', on)` changes one.
+`viewer.revisionsShown` is the slider's Compare toggle; `viewer.setRevisionsShown(on)` turns the
+comparison off, which leaves visibility to the tree, or on again.
 
 The assembly tree appears by default, including report overlays under Reports. Its eyes hide a
 model, transfer group or occurrence; children of a hidden parent are dimmed, but only explicit hides
