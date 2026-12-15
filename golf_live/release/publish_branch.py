@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import time
 import urllib.error
 import urllib.request
 
@@ -76,6 +77,38 @@ def next_version(tag: str):
     raise RuntimeError(f"{tag} already uses the next three publish versions; retry later")
 
 
+def wait_for_index(tag, sha, version, fetch=None, sleep=None, clock=None, wait_seconds=60):
+    """Wait for the uploaded release index to become available and current."""
+    fetch = fetch or urllib.request.urlopen
+    sleep = sleep or time.sleep
+    clock = clock or time.monotonic
+    url = f"https://github.com/designonce/golf-live/releases/download/{tag}/{tag}.json"
+    deadline = clock() + wait_seconds
+    delay = 1
+    while True:
+        try:
+            with fetch(url, timeout=30) as response:
+                index = json.load(response)
+        except urllib.error.HTTPError as error:
+            if error.code != 404:
+                raise
+        except (urllib.error.URLError, TimeoutError):
+            pass
+        else:
+            # GitHub can briefly serve the previous release after replacing this moving tag.
+            if index.get("version") == version:
+                if index.get("commit") != sha:
+                    raise SystemExit(f"{tag} index changed after publishing; plugin not published")
+                return index
+        if clock() >= deadline:
+            raise SystemExit(
+                f"{tag} release was uploaded but its index could not be read within {wait_seconds} seconds; "
+                "the plugin was not published"
+            )
+        sleep(min(delay, deadline - clock()))
+        delay = min(delay * 2, 5)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--branch")
@@ -86,11 +119,7 @@ def main():
     sha, _ = publish_moving.commit_info()
     check_source_commit(sha)
     version = publish_moving.publish(tag, commit=sha, branch=branch, version=next_version(tag))
-    index_url = f"https://github.com/designonce/golf-live/releases/download/{tag}/{tag}.json"
-    with urllib.request.urlopen(index_url, timeout=30) as response:
-        index = json.load(response)
-    if index.get("commit") != sha or index.get("version") != version:
-        raise SystemExit(f"{tag} index changed after publishing; plugin not published")
+    index = wait_for_index(tag, sha, version)
     try:
         from . import publish_marketplace
     except ImportError:

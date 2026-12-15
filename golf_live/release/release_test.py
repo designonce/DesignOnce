@@ -6,9 +6,10 @@ import os
 import subprocess
 import sys
 import unittest
+import urllib.error
 from datetime import datetime, timezone
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from zipfile import ZipFile
 
 import io
@@ -291,6 +292,69 @@ class ReleaseTest(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "index changed"):
                 publish_branch.main()
         plugin.assert_not_called()
+
+    def test_branch_index_retries_a_404_until_it_is_available(self):
+        sha, version = "b" * 40, "0.2.0.dev20261127000000"
+        index = {"commit": sha, "version": version}
+        fetch = Mock(
+            side_effect=[
+                urllib.error.HTTPError("index", 404, "Not Found", None, None),
+                io.StringIO(json.dumps(index)),
+            ]
+        )
+        sleeps = []
+        self.assertEqual(
+            publish_branch.wait_for_index(
+                "branch-foo", sha, version, fetch=fetch, sleep=sleeps.append, clock=lambda: 0
+            ),
+            index,
+        )
+        self.assertEqual(sleeps, [1])
+
+    def test_branch_index_retries_a_stale_version_until_it_is_current(self):
+        sha, version = "b" * 40, "0.2.0.dev20261127000000"
+        index = {"commit": sha, "version": version}
+        fetch = Mock(
+            side_effect=[
+                io.StringIO(json.dumps({"commit": "a" * 40, "version": "0.2.0.dev20261126000000"})),
+                io.StringIO(json.dumps(index)),
+            ]
+        )
+        sleeps = []
+        self.assertEqual(
+            publish_branch.wait_for_index(
+                "branch-foo", sha, version, fetch=fetch, sleep=sleeps.append, clock=lambda: 0
+            ),
+            index,
+        )
+        self.assertEqual(sleeps, [1])
+
+    def test_branch_index_deadline_leaves_the_plugin_unpublished(self):
+        sha, version = "b" * 40, "0.2.0.dev20261127000000"
+        fetch = Mock(side_effect=urllib.error.HTTPError("index", 404, "Not Found", None, None))
+        now = [0]
+
+        def sleep(seconds):
+            now[0] += seconds
+
+        with self.assertRaisesRegex(
+            SystemExit, r"branch-foo release was uploaded but its index could not be read.*plugin was not published"
+        ):
+            publish_branch.wait_for_index(
+                "branch-foo", sha, version, fetch=fetch, sleep=sleep, clock=lambda: now[0], wait_seconds=2
+            )
+        self.assertEqual(fetch.call_count, 3)
+
+    def test_branch_index_does_not_retry_other_http_errors(self):
+        error = urllib.error.HTTPError("index", 500, "Server Error", None, None)
+        fetch = Mock(side_effect=error)
+        sleeps = []
+        with self.assertRaises(urllib.error.HTTPError):
+            publish_branch.wait_for_index(
+                "branch-foo", "b" * 40, "0.2.0.dev20261127000000", fetch=fetch, sleep=sleeps.append, clock=lambda: 0
+            )
+        fetch.assert_called_once()
+        self.assertEqual(sleeps, [])
 
     def test_commit_time_from_jj(self):
         with (
