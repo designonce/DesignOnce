@@ -166,7 +166,7 @@ class Axle:
 def build() -> Axle:
     part = g.Part.empty()
     part.set_name("axle")
-    (shaft,) = g.Sketch.circle(part, 4).extrude(part, 16)
+    (shaft,) = g.Sketch.circle(part, 4).extrude(part, 16).regions()
     (end,) = shaft.end_faces()
     return Axle(part, AxleFeatures(end))
 ```
@@ -194,7 +194,7 @@ def build() -> Roller:
     part = g.Part.empty()
     part.set_name("roller")
     ring = g.Sketch.circle(part, 12).cut(part, g.Sketch.circle(part, 4.2))
-    (wheel,) = ring.extrude(part, 12)
+    (wheel,) = ring.extrude(part, 12).regions()
     (rim,) = wheel.end_faces()
     return Roller(part, RollerFeatures(rim))
 ```
@@ -302,7 +302,7 @@ def build(axle: Axle) -> Axle:
     (body,) = part.bodies()
     plane = axle.features.end.plane(part)
     profile = g.Sketch.circle(part, 4).place_on(part, plane)
-    (extension,) = profile.extrude_add(part, body, 4)
+    (extension,) = profile.extrude_add(part, body, 4).regions()
     (axle.features.end,) = extension.end_faces()
     return axle
 ```

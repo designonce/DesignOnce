@@ -26,7 +26,7 @@ class Stand:
 
 def build(height=4):
     base = golf.Part.empty()
-    (blank,) = golf.Sketch.rectangle(base, 10, 10).extrude(base, height)
+    (blank,) = golf.Sketch.rectangle(base, 10, 10).extrude(base, height).regions()
     (top,) = blank.end_faces()
     return Stand(base, StandFeatures(top), "aluminium")
 ```
@@ -75,7 +75,9 @@ golf build finish.py:change --model build/stand --out build/steel
 
 For a comparison function with parameters `before` and `after`, pass
 `--model before=build/stand --model after=build/steel`. Use the published fingerprints to identify
-both inputs in a finding.
+both inputs in a finding. Measure inherited features through their handles on each model. Use
+[geometric correspondence](../../golf-review/reference/compare.md#choose-how-to-find-a-feature) when
+the two models have independent histories and you need to locate the same feature.
 
 ## Use features from a STEP import
 

@@ -43,6 +43,155 @@ source uses a standby original whose faces cannot be shared. See the
 [runnable machine example](../../golf-cad/reference/saved-models.md) for a snapshot, named targets,
 placement patterns and the full recipe.
 
+## Choose how to find a feature
+
+### Follow an edit with handles
+
+Use the [plate and boss modifier](../../golf-cad/SKILL.md#example-modifier) from the CAD skill. The
+modifier edits its loaded copy and returns its inherited features with the new boss handles. Keep
+the original in its own target. Pass both targets to one analysis.
+
+```python
+# src/check_boss.py
+from plate import Plate
+from boss import BossedPlate
+
+
+def top_area(model: Plate) -> float:
+    faces = model.features.top.resolve(model.part)
+    return sum(face.area(model.part) for face in faces)
+
+
+def analyse(before: Plate, after: BossedPlate):
+    original = top_area(before)
+    edited = top_area(after)
+    return {"before_mm2": original, "after_mm2": edited, "covered_mm2": original - edited}
+```
+
+```toml
+[tool.golf.analyses.boss-change]
+entry = "check_boss:analyse"
+inputs = { before = "plate", after = "small-boss" }
+```
+
+Run `golf analyse boss-change`. A split contributes every surviving piece. A removed face
+contributes zero here. Report removal if the feature must exist. To follow a particular original
+handle into a descendant, use `before.features.top.resolve(after.part)` with the handle saved by the
+common builder. A fresh selection on a separate load can belong to a different history. Check the
+inputs on `WrongPartError` and report a lost track on `UntrackedError`. Neither error triggers a new
+alignment.
+
+### Match independent STEP parts
+
+When both revisions already name the feature you need, use the measurement recipe above. To find its
+counterpart across independent histories, call
+[`compare_entities`](../../golf-cad/reference/api.md#entity-correspondence) once in the analysis.
+For several analyses, cache the comparison as a model. This saves another copy of each explicitly
+returned part. The matches themselves carry no geometry.
+
+Rebuilding a part from scratch can start an independent history, even with the same script. Matching
+file names, entity numbers or positions in a list do not establish correspondence.
+
+This example uses two single-part files. The original plate has one highest horizontal face in its
+local frame. Check that assumption against the supplied design. For assemblies, first identify the
+intended definitions and extract each into a separate target.
+
+```python
+# src/plates.py
+from dataclasses import dataclass
+
+import golf_py as g
+from golf_live_worker.cad_imports import read_step_asset
+
+
+@dataclass
+class PlateFeatures:
+    top: g.Face
+
+
+@dataclass
+class Original:
+    part: g.Part
+    features: PlateFeatures
+
+
+def read_plate(path, name):
+    imported = read_step_asset(path)
+    if not imported.is_complete():
+        raise ValueError(imported.warnings())
+    (part,) = imported.assembly.iter_unique_parts()
+    part.set_name(name)
+    return part
+
+
+def original():
+    part = read_plate("assets/before.step", "original")
+    (top,) = part.faces().parallel_to(part, g.Axis.Z).highest(part, g.Axis.Z)
+    return Original(part, PlateFeatures(top))
+
+
+def revised():
+    return read_plate("assets/after.step", "revised")
+```
+
+```python
+# src/compare_plate.py
+from dataclasses import dataclass
+
+import golf_py as g
+from plates import Original
+
+
+@dataclass
+class PlateComparison:
+    before: Original
+    after: g.Part
+    matches: g.EntityMatches
+
+
+def build(before: Original, after: g.Part) -> PlateComparison:
+    return PlateComparison(before, after, before.part.compare_entities(after))
+```
+
+```python
+# src/matched_area.py
+from compare_plate import PlateComparison
+
+
+def analyse(model: PlateComparison):
+    matches = model.matches
+    faces = matches.forward_faces(model.before.features.top)
+    return {
+        "ambiguous": matches.ambiguous(),
+        "complete": matches.complete(),
+        "issues": [issue.message() for issue in matches.issues()],
+        "matched_faces": len(faces),
+        "source_faces": len(matches.reverse_faces(faces)),
+        "matched_area_mm2": sum(face.area(model.after) for face in faces),
+    }
+```
+
+```toml
+[tool.golf.models.plate-v1]
+entry = "plates:original"
+
+[tool.golf.models.plate-v2]
+entry = "plates:revised"
+
+[tool.golf.models.plate_comparison]
+entry = "compare_plate:build"
+inputs = { before = "plate-v1", after = "plate-v2" }
+
+[tool.golf.analyses.matched-area]
+entry = "matched_area:analyse"
+inputs = { model = "plate_comparison" }
+```
+
+Run `golf analyse matched-area`. The sum includes the **whole** destination faces, including any
+extension past the original footprint. Inspect ambiguous alignment before identifying a particular
+hole or face. A reverse lookup can include several original faces after a merge. An uncertain lookup
+raises `IncompleteMatchError`. A confirmed absence gives an empty selection.
+
 ## What changed
 
 - For changed regions, check sections and hole axes in both revisions before naming a feature; added
@@ -61,10 +210,12 @@ placement patterns and the full recipe.
   badges let the user turn off the surfaces of each kind of region; the source models' edges still
   change between stops.
 - `a.match_faces(b, tolerance)` compares faces **after** their frame is established; it does not
-  align parts. Use face matches for correspondence and the diff for material changes. Separate
-  placement from shape: movement in an assembly is not evidence of a locally changed part.
-- To measure a distance, angle or gap between placed parts without moving them, use
-  [`Inspection`](../../golf-cad/reference/api.md#measuring-with-inspection), not a diff.
+  align parts. It groups faces by surface and overlapping boxes. Use `compare_entities` for direct
+  correspondence and the diff for material changes. Separate placement from shape: movement in an
+  assembly is not evidence of a locally changed part.
+- Measure a distance, angle or gap between placed parts with
+  [`assembly.measure`](../../golf-cad/reference/api.md#measurements). Use the module-level `measure`
+  when the inputs belong to different models or include world-space datums.
 
 ## Assembly identity and movement
 
@@ -115,7 +266,7 @@ with byte-array hashes. The installed CLI converts report-derived hashes back fo
   compare affected pairs in both revisions, including carried parts. A new clash differs from an old
   one; the old one may be intentional or unresolved. `contacts` distinguishes exact, estimated and
   unclear overlap; an intersection failure does not certify clearance. Label an estimated volume and
-  its uncertainty. See [golf-cad](../../golf-cad/SKILL.md) for contacts, `a.overlap(b)`, inspection
+  its uncertainty. See [golf-cad](../../golf-cad/SKILL.md) for contacts, `a.overlap(b)`, measurement
   and rendering.
 - For walls, holes, threads or pockets, use saved findings for each matching, unchanged definition.
   Run `part.features()` for new measurements after an edit. Match hole axes and wall measurement
