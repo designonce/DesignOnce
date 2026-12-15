@@ -230,7 +230,7 @@ async function deliverFullRenderer() {
       );
   }
 }
-function reportFullRenderer(error) {
+function reportFullRenderer(error, phase = 'other') {
   if (closed || projectMode || !feed?.state?.generation) return;
   const reason = error && boundedRendererReason(error);
   fullRendererFailed = Boolean(reason);
@@ -245,7 +245,15 @@ function reportFullRenderer(error) {
   };
   if (feed.host === 'artifact') {
     acknowledgeFullRenderer ??= runtimeAcknowledgement(feed);
-    acknowledgeFullRenderer(version, payload.catalog_id, {}, 0, renderer);
+    acknowledgeFullRenderer(
+      version,
+      payload.catalog_id,
+      {},
+      0,
+      renderer,
+      feed.state.generation,
+      phase,
+    );
   } else if (
     feed.host === 'site' &&
     (feed.siteSaved ||
@@ -273,7 +281,9 @@ function reportFullRenderer(error) {
           models: payload.models,
           renderer,
           ...(renderer.status === 'failed'
-            ? { renderer_message: rendererFailureMessage(renderer.error) }
+            ? {
+                renderer_message: rendererFailureMessage(renderer.error, feed.host, phase),
+              }
             : {}),
         },
       },
@@ -1924,7 +1934,7 @@ async function displayProject() {
       setProjectHidden = setHidden;
       setHidden(simulationVisible);
     },
-    acknowledge: runtimeAcknowledgement(feed),
+    acknowledge: acknowledgeFullRenderer ?? runtimeAcknowledgement(feed),
     selection(viewer, identity) {
       document.querySelector('#selection-controls').hidden = false;
       // Project identity tracks catalog models; the page owns presentation sections separately.
@@ -1980,7 +1990,8 @@ async function loop() {
     status.textContent = `Stage feed failed: ${error.message}. Run golf setup diagnose and retry.`;
     throw error;
   }
-  if (viewport.dataset.rendererError) reportFullRenderer(viewport.dataset.rendererError);
+  if (viewport.dataset.rendererError)
+    reportFullRenderer(viewport.dataset.rendererError, 'context_create');
   viewer?.on('error', (event) => {
     if (String(event.message ?? '').includes('kernel stopped')) fullKernelLost = true;
     reportFullRenderer(event.error ?? event.message ?? 'Renderer error');
@@ -1993,7 +2004,7 @@ async function loop() {
   });
   viewer?.on('contextchange', (event) => {
     fullContextLost = event.lost;
-    if (event.lost) reportFullRenderer('WebGL context lost');
+    if (event.lost) reportFullRenderer('WebGL context lost', 'context_lost');
   });
   viewer?.on('draw', (event) => {
     if (projectMode) return;

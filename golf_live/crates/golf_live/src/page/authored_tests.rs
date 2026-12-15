@@ -5,6 +5,106 @@ use super::*;
 use crate::runtime::Runtime;
 
 #[test]
+fn prepare_publishes_an_empty_stills_manifest_without_built_models() {
+    let dir = tempfile::tempdir().expect("project");
+    let project = Project::new(dir.path());
+    let assets = dir.path().join("assets");
+    crate::runtime::test_assets(&assets);
+    fs::create_dir(dir.path().join("pages")).expect("pages");
+    fs::write(dir.path().join("pages/index.html"), "home").expect("home");
+    let out = dir.path().join("publish");
+    for _ in 0..2 {
+        let reply = prepare(
+            &project,
+            &out,
+            false,
+            "index.html",
+            &Runtime::Bundled,
+            &assets,
+        )
+        .expect("prepare without models");
+        assert_eq!(
+            reply["stills"],
+            json!({"count":0,"bytes":0,"manifest":"stills/manifest.json","omitted":[]})
+        );
+        assert_eq!(reply["warnings"], json!([]));
+        assert_eq!(
+            reply["publish"]["files"]["stills/manifest.json"],
+            json!(out.join("stills/manifest.json"))
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(
+                &fs::read(out.join("stills/manifest.json")).expect("manifest")
+            )
+            .expect("JSON"),
+            json!({"schema":1,"catalog_id":null,"models":{},"reports":{}})
+        );
+    }
+}
+
+#[test]
+fn a_failed_still_is_omitted_without_publishing_an_old_image() {
+    let dir = tempfile::tempdir().expect("image folder");
+    let out = dir.path();
+    fs::create_dir(out.join("stills")).expect("stills");
+    let mut files = BTreeMap::new();
+    let mut omitted = Vec::new();
+    let id = "model:stand";
+    let fingerprint = "0".repeat(64);
+    let name = format!(
+        "stills/{}.png",
+        live::site_push::sha256_hex(format!("{id}:{fingerprint}").as_bytes())
+    );
+    fs::write(out.join(&name), b"old image").expect("old image");
+    assert_eq!(
+        still_image(
+            (None, None),
+            (out, &mut files, &mut omitted),
+            id,
+            (out, false, &fingerprint)
+        ),
+        None
+    );
+    assert!(!out.join(name).exists());
+    assert!(files.is_empty());
+    assert_eq!(
+        omitted,
+        vec![json!({"id":id,"reason":"CPU renderer is unavailable"})]
+    );
+}
+
+#[test]
+fn stale_revision_report_is_not_current_for_stills() {
+    assert!(!report_has_current_inputs(
+        &json!({"status":"complete","stale_inputs":["before"]})
+    ));
+    assert!(!report_has_current_inputs(
+        &json!({"status":"running","stale_inputs":[]})
+    ));
+    assert!(report_has_current_inputs(
+        &json!({"status":"complete","stale_inputs":[]})
+    ));
+}
+
+#[test]
+fn missing_and_oversized_still_pngs_are_refused() {
+    let dir = tempfile::tempdir().expect("still folder");
+    let image = dir.path().join("still.png");
+    assert_eq!(
+        check_still_png(&image).expect_err("missing PNG").kind(),
+        io::ErrorKind::NotFound
+    );
+    let file = fs::File::create(&image).expect("create PNG");
+    file.set_len(STILL_LIMIT + 1).expect("oversized PNG");
+    assert!(
+        check_still_png(&image)
+            .expect_err("oversized PNG")
+            .to_string()
+            .contains("host limit")
+    );
+}
+
+#[test]
 fn old_publish_format_is_refused() {
     let dir = tempfile::tempdir().expect("legacy fixture");
     let project = Project::new(dir.path());

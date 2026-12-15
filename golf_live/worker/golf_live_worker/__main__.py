@@ -150,6 +150,33 @@ class Worker:
             if "ok" in value:
                 value["ok"]["model_fingerprint"] = fingerprint
             return value
+        if method == "render_still":
+            from golf_live_worker.artifact import read_geometry_frame
+
+            source = Path(params["source"])
+            if params["overlay"]:
+                assembly = self.golf.import_transfer(source.read_bytes()).assembly
+                frame = self.golf._pickle_assembly([(assembly, None)], [])
+            else:
+                frame, fingerprint = read_geometry_frame(source)
+                if fingerprint != params["fingerprint"]:
+                    return self.error("bad_request", "saved model fingerprint changed during still rendering")
+            session = self.golf._session_from_snapshot(frame, int(params["fingerprint"][:8], 16))
+            image = Path(params["image"])
+            image.parent.mkdir(parents=True, exist_ok=True)
+            request = {
+                "method": "render",
+                "params": {"folder": str(image.parent), "views": ["iso"], "size": [800, 600]},
+            }
+            reply = session.handle(json.dumps(request), self.golf.Renderer.cpu(), self.progress)
+            result = self.write_outputs(reply, str(image.parent))
+            if "ok" not in result:
+                return result
+            paths = list(result["ok"].get("paths", {}).values())
+            if len(paths) != 1:
+                return self.error("io", "still render did not return one image")
+            Path(paths[0]).replace(image)
+            return {"ok": {"image": str(image)}}
         if method == "compare_assemblies":
             self.progress("compare")
             paths = [Path(params[name]) for name in ("old", "new")]

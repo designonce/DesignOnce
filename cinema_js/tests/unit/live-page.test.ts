@@ -584,7 +584,7 @@ test('project selection reads sections from the current page presenter', async (
     `let projectMode = false, viewer = {}, viewport = {}, feed = {};
      let presenter = { sections: [{ name: 'first' }], dispose() {} };
      let sharedSelection, selectionIdentity, stopProject, suspendProjectRevision, setProjectHidden, projectPresentation;
-     let model, simulationVisible = false, closed = false;
+     let model, simulationVisible = false, closed = false, acknowledgeFullRenderer;
      const document = { querySelector: () => ({ hidden: false }) };
      function runtimeAcknowledgement() {}
      function shareSelection({ presenter: identity }) { selectionIdentity = identity; return identity; }

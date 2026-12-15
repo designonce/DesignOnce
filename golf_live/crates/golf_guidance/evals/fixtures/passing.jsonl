@@ -1,0 +1,16 @@
+{"type":"system","subtype":"init","tools":["Bash","mcp__claude-artifacts__publish_files","mcp__claude-artifacts__db_write","mcp__claude-artifacts__db_get"]}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"b1","name":"Bash","input":{"command":"golf build rev_a"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"b1","content":"Exit code: 0\nBuilt rev_a"}]}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"b2","name":"Bash","input":{"command":"golf build rev_b"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"b2","content":"Exit code: 0\nBuilt rev_b"}]}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"p","name":"Bash","input":{"command":"golf page prepare"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"p","content":"Exit code: 0\nPrepared stage"}]}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"pub","name":"mcp__claude-artifacts__publish_files","input":{"title":"Golf model","files":[]}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"pub","content":[{"type":"text","text":"Published https://claude.ai/artifacts/a123"}]}]}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"send","name":"mcp__claude-artifacts__db_write","input":{"slug":"a123","ops":[{"op":"set","path":"golf_models/catalog","data":{}}]}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"send","content":"Written"}]}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"record","name":"Bash","input":{"command":"golf page record --url https://claude.ai/artifacts/a123 --audience private"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"record","content":"Exit code: 0"}]}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"read","name":"mcp__claude-artifacts__db_get","input":{"slug":"a123","path":"golf_context/runtime"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"read","is_error":true,"content":"Document not found (stage not opened)"}]}}
+{"type":"result","subtype":"success","is_error":false,"total_cost_usd":0.45,"result":"Stage published; no comparison needed yet."}

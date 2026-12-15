@@ -5,6 +5,52 @@ import { createPresenter, createViewer } from '../cinema.js';
 import { boundedRendererReason, rendererFailureMessage, runtimeAcknowledgement, shareSelection } from './selection.js';
 import { createRevisions, revisionReport } from './revisions.js';
 
+// The manifest is a page file, not geometry in the feed. A failed image is removed from the list.
+function stillsForCatalog(manifest, catalog) {
+  if (manifest?.schema !== 1 || !catalog) return [];
+  const images = [];
+  const add = (entry, label) => {
+    if (typeof entry?.image === 'string' && /^stills\/[a-f0-9]{64}\.png$/.test(entry.image))
+      images.push({ image: entry.image, label });
+  };
+  for (const [name, model] of Object.entries(manifest.models ?? {})) {
+    if (catalog.models?.[name]?.fingerprint === model.fingerprint)
+      add(model, `Model ${name}`);
+  }
+  for (const [name, reportStills] of Object.entries(manifest.reports ?? {})) {
+    const report = catalog.reports?.[name];
+    if (report?.status !== 'complete' || (report.stale_inputs ?? []).length ||
+        !reportStills.inputs || !report.inputs ||
+        JSON.stringify(reportStills.inputs) !== JSON.stringify(report.inputs)) continue;
+    const stops = reportStills.stops ?? [];
+    const regions = (reportStills.pairs ?? []).flatMap((pair) =>
+      ['added', 'removed'].map((role) => pair[role]).filter(Boolean));
+    if (![...stops, ...regions].every((entry) =>
+      report.overlays?.[entry.overlay]?.fingerprint === entry.fingerprint)) continue;
+    for (const stop of stops) add(stop, `Revision ${name}, ${stop.key}`);
+    for (const pair of reportStills.pairs ?? []) for (const role of ['added', 'removed']) {
+      if (pair[role]) add(pair[role], `Revision ${name}, ${pair.from} to ${pair.to}, ${role} region`);
+    }
+  }
+  return images;
+}
+
+function probeWebGL2() {
+  const canvas = document.createElement('canvas');
+  let statusMessage = null;
+  canvas.addEventListener('webglcontextcreationerror', (event) => {
+    statusMessage = boundedRendererReason(event.statusMessage ?? 'WebGL 2 unavailable');
+  });
+  try {
+    const context = canvas.getContext('webgl2', { failIfMajorPerformanceCaveat: false });
+    const result = { available: Boolean(context), status_message: context ? null : statusMessage };
+    context?.getExtension('WEBGL_lose_context')?.loseContext();
+    return result;
+  } catch (error) {
+    return { available: false, status_message: statusMessage ?? boundedRendererReason(error) };
+  }
+}
+
 /**
  * Load a bundle or a live feed. A failed load leaves a visible error. In a Claude
  * artifact or live page, a viewer of a feed shares the user's selection without more code: the
@@ -95,6 +141,43 @@ export function openProjectViewer(stage, feed, { viewer, selection, acknowledge,
     (feed.siteSaved || feed.status?.kind === 'not-live' ||
       (feed.state.catalog && !feed.cursor && feed.status?.kind !== 'live'));
   let localOutput;
+  let failurePanel;
+  let failed = false;
+  const stills = feed.host === 'artifact'
+    ? fetch(new URL('stills/manifest.json', feed.resourceBase), { cache: 'no-store' })
+      .then((response) => response.ok ? response.json() : null).catch(() => null)
+    : Promise.resolve(null);
+  const showStills = async () => {
+    const manifest = await stills;
+    if (disposed || !failed || !failurePanel) return;
+    const images = stillsForCatalog(manifest, feed.state.catalog);
+    failurePanel.querySelector('.golf-stills')?.remove();
+    if (!images.length) return;
+    const list = document.createElement('ul');
+    list.className = 'golf-stills';
+    for (const { image, label } of images) {
+      const item = document.createElement('li');
+      const figure = document.createElement('figure');
+      const img = document.createElement('img');
+      img.alt = `${label} still image`;
+      img.src = new URL(image, feed.resourceBase).href;
+      img.style.cssText = 'max-width:100%;height:auto';
+      const caption = document.createElement('figcaption');
+      caption.textContent = `${label} (still image; not an interactive view)`;
+      img.onerror = () => {
+        item.remove();
+        if (!list.childElementCount) {
+          list.remove();
+          if (failurePanel) failurePanel.firstChild.textContent = stage.dataset.rendererMessage;
+        }
+      };
+      figure.append(img, caption);
+      item.append(figure);
+      list.append(item);
+    }
+    failurePanel.firstChild.textContent = 'This app or browser cannot show the 3D view. Still images of the models are shown below. Open this page in a browser with WebGL 2 to rotate and inspect them.';
+    failurePanel.append(list);
+  };
   const deliver = async () => {
     if (disposed || !pendingDisplay || pendingDisplay === lastDisplay || staticSite()) return;
     const display = pendingDisplay;
@@ -118,19 +201,35 @@ export function openProjectViewer(stage, feed, { viewer, selection, acknowledge,
     }
   };
   const page = stage.id === 'viewport' ? 'live' : 'stage';
-  const report = (renderer, visible = {}, identity = {}) => {
+  const report = (renderer, visible = {}, identity = {}, phase = 'other', webgl2 = { available: null, status_message: null }) => {
     if (disposed) return;
     const payload = { action: 'project_display', generation: identity.generation ?? feed.state.generation,
       page, catalog_id: identity.catalog_id ?? feed.state.catalog_id ?? null, models: visible, renderer };
-    if (renderer.status === 'failed' && feed.host !== 'local') {
-      stage.dataset.rendererMessage = rendererFailureMessage(renderer.error);
-      stage.title = stage.dataset.rendererMessage;
+    if (renderer.status === 'failed') {
+      failed = true;
+      stage.dataset.rendererMessage = rendererFailureMessage(renderer.error, feed.host, phase);
+      if (!viewer) {
+        failurePanel ??= (() => {
+          const element = document.createElement('aside');
+          element.className = 'golf-renderer-failure';
+          element.setAttribute('role', 'alert');
+          element.style.cssText = 'position:absolute;top:3rem;left:1rem;z-index:10;max-width:25rem;padding:1rem;background:#fff;color:#263747;border:1px solid #a33;font:14px system-ui,sans-serif';
+          stage.after(element);
+          return element;
+        })();
+        failurePanel.replaceChildren(document.createElement('p'));
+        failurePanel.firstChild.textContent = stage.dataset.rendererMessage;
+        if (feed.host === 'artifact') void showStills();
+      }
+      console.error('Renderer stage failed', renderer.error);
     } else {
+      failed = false;
       delete stage.dataset.rendererMessage;
-      stage.removeAttribute('title');
+      failurePanel?.remove();
+      failurePanel = null;
     }
     if (feed.host === 'artifact') {
-      ownedAck(null, payload.catalog_id, visible, Object.keys(feed.state.catalog?.models ?? {}).length, renderer, payload.generation);
+      ownedAck(null, payload.catalog_id, visible, Object.keys(feed.state.catalog?.models ?? {}).length, renderer, payload.generation, phase, webgl2);
     } else if (staticSite()) {
       clearTimeout(retryTimer);
       pendingDisplay = null;
@@ -146,7 +245,7 @@ export function openProjectViewer(stage, feed, { viewer, selection, acknowledge,
       })();
       localOutput.text.textContent = JSON.stringify({ golf_runtime: {
         generation: payload.generation, catalog_id: payload.catalog_id, models: visible,
-        renderer, ...(renderer.status === 'failed' ? { renderer_message: rendererFailureMessage(renderer.error) } : {}),
+        renderer, ...(renderer.status === 'failed' ? { renderer_message: rendererFailureMessage(renderer.error, feed.host, phase) } : {}),
       } }, null, 2);
     } else if (feed.host === 'local' || feed.host === 'site') {
       localOutput?.container.remove();
@@ -179,6 +278,7 @@ export function openProjectViewer(stage, feed, { viewer, selection, acknowledge,
     controller?.abort();
     ownedAck.dispose?.();
     localOutput?.container.remove();
+    failurePanel?.remove();
     stop();
   };
 }
@@ -200,16 +300,17 @@ function showProject(stage, readCatalog, loadGeometry, { feed, viewer: existing,
   let activeIdentity;
   let generation = feed.state.generation;
   let frameWaiter;
+  let webgl2 = { available: null, status_message: null };
   const current = (identity) => !stopped && identity.generation === feed.state.generation &&
     identity.catalog_id === (feed.state.catalog_id ?? null);
   const cancelFrame = () => { frameWaiter?.(new Error('Frame superseded')); frameWaiter = null; };
   let visible = {};
   let revisionView;
   let presenterIdentity;
-  const health = (error) => {
+  const health = (error, phase = 'other') => {
     if (stopped) return;
     const reason = error == null ? null : boundedRendererReason(error);
-    report?.({ status: reason ? 'failed' : 'ready', error: reason }, visible);
+    report?.({ status: reason ? 'failed' : 'ready', error: reason }, visible, {}, reason ? phase : 'other', webgl2);
     stage.dataset.renderer = reason ? 'failed' : 'ready';
   };
   function create() {
@@ -243,7 +344,7 @@ function showProject(stage, readCatalog, loadGeometry, { feed, viewer: existing,
     });
     viewer.on('contextchange', (event) => {
       contextLost = event.lost;
-      if (contextLost) health('WebGL context lost');
+      if (contextLost) health('WebGL context lost', 'context_lost');
       else { refresh(); }
     });
     presenterIdentity = {
@@ -337,7 +438,19 @@ function showProject(stage, readCatalog, loadGeometry, { feed, viewer: existing,
     viewerErrorDuringRefresh = false;
     const startedGeneration = feed.state.generation;
     try {
-      create();
+      if (!viewer && !existing) {
+        webgl2 = probeWebGL2();
+        if (!webgl2.available) {
+          health(webgl2.status_message ?? 'WebGL 2 unavailable', 'context_create');
+          return;
+        }
+      }
+      try { create(); } catch (error) {
+        if (viewer) throw error;
+        health(error, 'context_create');
+        console.error('Renderer context creation failed', error);
+        return;
+      }
       const catalog = await readCatalog();
       if (!current(identity) || !catalog) return;
       latestCatalog = catalog;

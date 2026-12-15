@@ -1,15 +1,18 @@
 # Compare revisions and check features
 
+For supplied models, build and show both on the initial stage, and check the host's acknowledgement
+when available, before `golf compare-assemblies`, `golf analyse`, `golf features` or a Boolean.
 Choose only the checks that support the requested claim; for commands and geometry methods read
 [golf-cad](../../golf-cad/SKILL.md) and its [API](../../golf-cad/reference/api.md). Report
-incomplete evidence and unchecked regions or pairs. Copy supplied STEP files into the project,
-retaining names and provenance; use those project paths for both import and comparison. Use the
-original STEP files (not flattened or re-exported parts) for assembly identity and world movement.
+incomplete evidence and unchecked regions or pairs. As part of the initial import, copy supplied
+STEP files into the project, retaining names and provenance; use those project paths for both import
+and comparison. Use the original STEP files (not flattened or re-exported parts) for assembly
+identity and world movement.
 
 ## Pick the inputs
 
-- For supplied revisions, keep separate import entries for the original assets. Check identity and
-  coordinate frames before choosing the parts for a Boolean.
+- For supplied revisions, keep separate import entries for the original assets. After the initial
+  stage, check identity and coordinate frames before choosing the parts for a Boolean.
 - For alternatives, bind sibling builder targets or parameter variants to one named analysis.
 - For an accepted revision, capture the last publication with
   `golf snapshot bracket --as accepted-bracket`. Bind it as `before = "snapshot:accepted-bracket"`
@@ -26,7 +29,9 @@ optional: without it, each stop is named by its input name. Use plain names, wit
 number prefix. Run `golf analyse NAME` and show the renderer stage's slider; it shows actual catalog
 source models at stops. No page JavaScript is required. Each pair in the report's `revision_slider`
 has `skipped`: the regions golf could not draw as parts, which the slider leaves out but the totals
-keep. Report a nonzero `skipped` with the pair's findings.
+keep. Report a nonzero `skipped` with the pair's findings. If an artifact view fails, its prepared
+still images show fixed revision stops, not the slider or changed regions. Run `golf page prepare`
+again and republish after the analysis to add these images.
 
 For an assembly, verify that `part` in `params` names the intended placed part in each revision: one
 name for every revision, or a list with one name per revision in `order`. Use
@@ -63,12 +68,12 @@ placement patterns and the full recipe.
 
 ## Assembly identity and movement
 
-`golf compare-assemblies OLD NEW` takes two STEP files, not saved golf version numbers, and compares
-their definitions and occurrences without changing the current candidate. A definition is a part; an
-occurrence places it. Keep the original files and provenance. Names, boxes and IDs alone cannot
-identify repeated parts. The CLI report uses lowercase hex strings for snapshot `sha256`; the raw
-Python API `golf_py.compare_assemblies_json` returns a JSON string with byte-array hashes. The
-installed CLI converts report-derived hashes back for `--corrections`.
+After the initial stage, `golf compare-assemblies OLD NEW` takes two STEP files, not saved golf
+version numbers, and compares their definitions and occurrences without changing the current
+candidate. A definition is a part; an occurrence places it. Keep the original files and provenance.
+Names, boxes and IDs alone cannot identify repeated parts. The CLI report uses lowercase hex strings
+for snapshot `sha256`; the raw Python API `golf_py.compare_assemblies_json` returns a JSON string
+with byte-array hashes. The installed CLI converts report-derived hashes back for `--corrections`.
 
 - Inspect `automatic`, `effective`, `alternatives`, `work`, omissions and warnings. A score is not a
   probability, and coverage is not Boolean equality. `truncated_search` means work limits ended the

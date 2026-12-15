@@ -67,6 +67,7 @@ pub(super) struct Report {
     summary: Option<Value>,
     command: Option<String>,
     stale_inputs: Vec<String>,
+    pub(super) inputs: BTreeMap<String, String>,
     pub(super) overlays: BTreeMap<String, Overlay>,
 }
 
@@ -145,6 +146,7 @@ pub(super) fn catalog_entry(
             summary: None,
             command: None,
             stale_inputs: Vec::new(),
+            inputs: BTreeMap::new(),
             overlays: BTreeMap::new(),
         }
     })
@@ -253,6 +255,7 @@ fn read(
         summary: None,
         command: manifest.attempt.provenance.map(|attempt| attempt.command),
         stale_inputs: Vec::new(),
+        inputs: BTreeMap::new(),
         overlays: BTreeMap::new(),
     };
     if result.status == "running" && manifest.attempt.lease {
@@ -286,6 +289,7 @@ fn read(
         "report.json",
     )?)?)?);
     let provenance = published.provenance;
+    result.inputs = provenance.inputs.clone();
     validate_revision_sources(result.summary.as_mut(), &provenance, sources, root)?;
     result.command.get_or_insert(provenance.command);
     for (role, digest) in &provenance.inputs {

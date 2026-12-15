@@ -326,7 +326,7 @@ impl Worker {
     fn first_phase(method: &Method) -> Phase {
         match method {
             Method::Configure(_) => Phase::Script,
-            Method::RenderModel { .. } => Phase::Render,
+            Method::RenderModel { .. } | Method::RenderStill { .. } => Phase::Render,
             Method::CompareAssemblies(_) => Phase::Compare,
         }
     }

@@ -775,12 +775,28 @@ export function boundedRendererReason(error) {
   return new TextDecoder().decode(bytes.subarray(0, 1024)).replace(/\uFFFD$/, '');
 }
 
-/** The same failure instructions as golf live status, for browser-only outputs. */
-export function rendererFailureMessage(reason) {
-  return `Renderer stage failed: ${reason}. Fix or restart the stage first (\`golf live status\`, then \`golf live open\` or \`golf setup diagnose\`). Do not show images while the stage can be repaired. Only if golf reports that no renderer can run, use \`golf render --cpu-fallback\` and share its images.`;
+export function rendererFailureMessage(reason, host, phase = 'other') {
+  if (phase === 'context_lost')
+    return 'The 3D view lost its WebGL context. Wait for it to recover, or reload the page.';
+  if (phase !== 'context_create')
+    return 'The 3D view failed. Reload the page. If it fails again, tell the agent.';
+  if (host === 'artifact')
+    return 'This app or browser cannot show the 3D view. Open this page in a browser with WebGL 2.';
+  if (host === 'local')
+    return 'This browser cannot show the 3D view. Try a browser with WebGL 2. For local stage problems, run `golf live status`, then `golf live open`.';
+  return 'This browser cannot show the 3D view on this Site. Open the Site in a browser with WebGL 2. If it still fails, tell the agent.';
 }
 
-/** Record model visibility in the artifact owner’s runtime document. */
+const viewerId = globalThis.crypto.randomUUID();
+const agent = globalThis.navigator?.userAgent ?? '';
+const client = `${/Claude\//i.test(agent) ? 'Claude' : /Electron\//i.test(agent) ? 'Electron' :
+  /Edg\//i.test(agent) ? 'Edge' : /Chrome\//i.test(agent) ? 'Chrome' :
+  /Firefox\//i.test(agent) ? 'Firefox' : /Safari\//i.test(agent) ? 'Safari' : 'Unknown'} / ${
+  /Windows/i.test(agent) ? 'Windows' : /Mac OS|Macintosh/i.test(agent) ? 'macOS' :
+  /Android/i.test(agent) ? 'Android' : /iPhone|iPad/i.test(agent) ? 'iOS' :
+  /Linux/i.test(agent) ? 'Linux' : 'Unknown'}`;
+
+/** Record model visibility and the latest failure in the artifact owner's documents. */
 export function runtimeAcknowledgement(feed) {
   const db = feed.host === 'artifact' && globalThis.claude?.use ? globalThis.claude.use('db') : null;
   const runtimeClaim = claim(db ? 'artifact:runtime' : null);
@@ -795,10 +811,12 @@ export function runtimeAcknowledgement(feed) {
     /permission.denied|permission denied|no write permission|forbidden|unauthorized/i.test(
       `${error?.code ?? ''} ${error?.message ?? error}`,
     );
+  let ownFailure = null;
   const same = (a, b) => a?.generation === b?.generation && a?.version === b?.version &&
     a?.catalog === b?.catalog && a?.expectedCount === b?.expectedCount &&
     JSON.stringify(a?.models) === JSON.stringify(b?.models) &&
-    JSON.stringify(a?.renderer) === JSON.stringify(b?.renderer);
+    JSON.stringify(a?.renderer) === JSON.stringify(b?.renderer) &&
+    a?.phase === b?.phase && JSON.stringify(a?.webgl2) === JSON.stringify(b?.webgl2);
   async function bounded(promise) {
     let timer;
     try {
@@ -812,10 +830,15 @@ export function runtimeAcknowledgement(feed) {
       clearTimeout(timer);
     }
   }
-  /** @param {{ status: string, error: string | null } | null} [renderer] The stage's health. */
-  function acknowledge(version, catalog, models, expectedCount, renderer = null, generation = feed.state.generation ?? null) {
+  /**
+   * @param {{ status: string, error: string | null } | null} [renderer] The stage's health.
+   * @param {string} [phase] Where a renderer failure happened: `context_create`, `context_lost` or `other`.
+   * @param {{ available: boolean | null, status_message: string | null }} [webgl2] The WebGL 2 check's result.
+   */
+  function acknowledge(version, catalog, models, expectedCount, renderer = null, generation = feed.state.generation ?? null,
+    phase = 'other', webgl2 = { available: null, status_message: null }) {
     if (!db || disposed) return;
-    desired = { generation, version, catalog, models, expectedCount, renderer };
+    desired = { generation, version, catalog, models, expectedCount, renderer, phase, webgl2 };
     clearTimeout(retryTimer);
     retryDelay = 1000;
     if (writing || same(acknowledged, desired)) return;
@@ -840,21 +863,29 @@ export function runtimeAcknowledgement(feed) {
           const loaded = count === null ? result.version != null : count > 0;
           const partial = count !== null && count < result.expectedCount;
           if (disposed) break;
-          const written = await writeIfOwner(runtimeClaim, () =>
-            database.doc('golf_context/runtime').set({
-              golf_runtime: {
-                loaded,
-                status: partial ? 'partial' : loaded ? 'model_shown' : 'ready_no_model',
-                at: Date.now(),
-                generation: result.generation,
-                renderer: result.renderer,
-                ...(result.renderer?.status === 'failed' ? {
-                  renderer_message: rendererFailureMessage(result.renderer.error),
-                } : {}),
-                ...(result.catalog ? { catalog_id: result.catalog, models: result.models } : { version: result.version }),
-              },
-            }),
-          );
+          const failed = result.renderer?.status === 'failed';
+          const record = {
+            loaded,
+            status: failed ? 'failed' : partial ? 'partial' : loaded ? 'model_shown' : 'ready_no_model',
+            at: Date.now(), viewer_id: viewerId, client, webgl2: result.webgl2,
+            generation: result.generation, renderer: result.renderer,
+            ...(failed ? { renderer_message: rendererFailureMessage(result.renderer.error, feed.host, result.phase) } : {}),
+            ...(result.catalog ? { catalog_id: result.catalog, models: result.models } : { version: result.version }),
+          };
+          const written = await writeIfOwner(runtimeClaim, async () => {
+            const failureDoc = database.doc('golf_context/runtime_failure');
+            if (failed) {
+              ownFailure = { viewer_id: viewerId, failed_at: Date.now() };
+              await failureDoc.set({ golf_runtime: { ...record, phase: result.phase, ...ownFailure } });
+            } else if (ownFailure) {
+              const snapshot = await failureDoc.get();
+              const stored = snapshot?.data()?.golf_runtime;
+              if (stored?.viewer_id === ownFailure.viewer_id && stored?.failed_at === ownFailure.failed_at)
+                await failureDoc.set({ golf_runtime: { ...stored, recovered_at: Date.now() } });
+              ownFailure = null;
+            }
+            await database.doc('golf_context/runtime').set({ golf_runtime: record });
+          });
           if (!written) break;
           acknowledged = result;
           retryDelay = 1000;

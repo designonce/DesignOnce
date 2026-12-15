@@ -7,6 +7,7 @@ mod assembly_compare;
 mod build_graph;
 mod build_id;
 mod bundle;
+mod first_frame;
 mod folder;
 mod guidance;
 mod live;
@@ -244,6 +245,9 @@ fn project_activity(
             result[field] = value.clone();
         }
     }
+    if ["build", "analyse", "features"].contains(&operation) {
+        first_frame::mark_reply(root, operation, &mut result);
+    }
     println!("{result:#}");
     ExitCode::SUCCESS
 }
@@ -276,9 +280,28 @@ fn project_python(module: &str) -> std::process::Command {
 }
 
 fn project_status(mut child: std::process::Command) -> ExitCode {
-    match child.status() {
-        Ok(status) if status.success() => ExitCode::SUCCESS,
-        Ok(_) => ExitCode::FAILURE,
+    child.stderr(std::process::Stdio::inherit());
+    match child.output() {
+        Ok(output) if output.status.success() => {
+            match serde_json::from_slice::<Value>(&output.stdout) {
+                Ok(mut reply) => {
+                    if let Some(root) = reply["project"].as_str().map(str::to_owned) {
+                        first_frame::mark_reply(std::path::Path::new(&root), "init", &mut reply);
+                    }
+                    println!("{reply:#}");
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("golf init: reading scaffold reply: {error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Ok(output) => {
+            use std::io::Write;
+            let _ = std::io::stdout().write_all(&output.stdout);
+            ExitCode::FAILURE
+        }
         Err(error) => {
             eprintln!("golf: starting the project interpreter: {error}");
             ExitCode::FAILURE
@@ -1202,6 +1225,9 @@ fn main() -> ExitCode {
                 outcome.value["setup"] = Value::Object(said);
             }
         }
+    }
+    if !outcome.error && name == "compare_assemblies" {
+        first_frame::mark_reply(&root, name, &mut outcome.value);
     }
     if !warnings.borrow().is_empty() {
         let warnings = warnings.into_inner();

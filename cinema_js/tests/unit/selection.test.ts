@@ -18,15 +18,18 @@ import {
 
 test('renderer failure text and runtime acknowledgement distinguish health from storage', async () => {
   const writes: any[] = [];
+  const documents = new Map<string, any>();
   const feed = { host: 'artifact', state: { generation: 'run', catalog_id: 'catalog' } };
   const previous = (globalThis as any).claude;
   (globalThis as any).claude = {
     use: () =>
       Promise.resolve({
-        doc: () => ({
+        doc: (path: string) => ({
           set: async (record: any) => {
-            writes.push(record.golf_runtime);
+            documents.set(path, record);
+            writes.push({ path, ...record.golf_runtime });
           },
+          get: async () => ({ data: () => documents.get(path) }),
         }),
       }),
   };
@@ -34,16 +37,115 @@ test('renderer failure text and runtime acknowledgement distinguish health from 
     const ack = runtimeAcknowledgement(feed as any);
     ack(null, 'catalog', {}, 0, { status: 'failed', error: 'WebGL context lost' });
     await new Promise((resolve) => setTimeout(resolve, 10));
-    assert.equal(writes.length, 1);
+    assert.equal(writes.length, 2);
+    assert.equal(writes[0].path, 'golf_context/runtime_failure');
+    assert.equal(writes[1].status, 'failed');
     assert.equal(
-      writes[0].renderer_message,
-      'Renderer stage failed: WebGL context lost. Fix or restart the stage first (`golf live status`, then `golf live open` or `golf setup diagnose`). Do not show images while the stage can be repaired. Only if golf reports that no renderer can run, use `golf render --cpu-fallback` and share its images.',
+      writes[1].renderer_message,
+      rendererFailureMessage('WebGL context lost', 'artifact', 'other'),
     );
-    assert.equal(rendererFailureMessage('WebGL context lost'), writes[0].renderer_message);
+    assert.equal(
+      rendererFailureMessage('', 'artifact', 'context_create'),
+      'This app or browser cannot show the 3D view. Open this page in a browser with WebGL 2.',
+    );
+    assert.match(rendererFailureMessage('', 'local', 'context_create'), /golf live status/);
+    assert.match(rendererFailureMessage('', 'site', 'context_create'), /on this Site/);
+    assert.match(rendererFailureMessage('', 'artifact', 'context_lost'), /lost its WebGL context/);
     ack(null, 'catalog', {}, 0, { status: 'ready', error: null });
     await new Promise((resolve) => setTimeout(resolve, 10));
-    assert.equal(writes.length, 2);
-    assert.equal(writes[1].renderer_message, undefined);
+    assert.equal(writes.length, 4);
+    assert.ok(writes[2].recovered_at);
+    assert.equal(writes[3].renderer_message, undefined);
+    assert.equal(writes[3].viewer_id, writes[0].viewer_id);
+  } finally {
+    (globalThis as any).claude = previous;
+  }
+});
+
+test('client label keeps the app token without the full user agent', async () => {
+  const previous = (globalThis as any).claude;
+  const navigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const writes: any[] = [];
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: { userAgent: 'Mozilla/5.0 (X11; Linux x86_64) Chrome/156.0 Claude/19.9903.1' },
+  });
+  (globalThis as any).claude = {
+    use: async () => ({
+      doc: () => ({
+        set: async (value: any) => {
+          writes.push(value.golf_runtime);
+        },
+      }),
+    }),
+  };
+  try {
+    const { runtimeAcknowledgement: fromApp } = await import(
+      new URL('../../examples/selection.js?claude-client', import.meta.url).href
+    );
+    const ack = fromApp({ host: 'artifact', state: { generation: 'g1' } } as any);
+    ack(null, 'catalog', {}, 0, { status: 'failed', error: 'blocked' }, 'g1', 'context_create');
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(writes[0].client, 'Claude / Linux');
+    assert.equal(writes[1].client, 'Claude / Linux');
+    ack.dispose();
+  } finally {
+    (globalThis as any).claude = previous;
+    if (navigator) Object.defineProperty(globalThis, 'navigator', navigator);
+    else Reflect.deleteProperty(globalThis, 'navigator');
+  }
+});
+
+test('another viewer cannot close or overwrite the latest failure on recovery', async () => {
+  const previous = (globalThis as any).claude;
+  const documents = new Map<string, any>();
+  (globalThis as any).claude = {
+    use: async () => ({
+      doc: (path: string) => ({
+        set: async (value: any) => {
+          documents.set(path, structuredClone(value));
+        },
+        get: async () => ({ data: () => documents.get(path) }),
+      }),
+    }),
+  };
+  try {
+    const second = await import(
+      new URL('../../examples/selection.js?second-viewer', import.meta.url).href
+    );
+    const feed = { host: 'artifact', state: { generation: 'g1' } } as any;
+    const firstAck = runtimeAcknowledgement(feed);
+    const secondAck = second.runtimeAcknowledgement(feed);
+    firstAck(null, 'catalog', {}, 0, { status: 'failed', error: 'first' }, 'g1', 'context_create');
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const firstFailure = structuredClone(
+      documents.get('golf_context/runtime_failure').golf_runtime,
+    );
+    secondAck(null, 'catalog', {}, 0, { status: 'ready', error: null });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.notEqual(
+      documents.get('golf_context/runtime').golf_runtime.viewer_id,
+      firstFailure.viewer_id,
+    );
+    assert.deepEqual(documents.get('golf_context/runtime_failure').golf_runtime, firstFailure);
+    secondAck(
+      null,
+      'catalog',
+      {},
+      0,
+      { status: 'failed', error: 'second' },
+      'g1',
+      'context_create',
+    );
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const secondFailure = structuredClone(
+      documents.get('golf_context/runtime_failure').golf_runtime,
+    );
+    firstAck(null, 'catalog', {}, 0, { status: 'ready', error: null });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.deepEqual(documents.get('golf_context/runtime_failure').golf_runtime, secondFailure);
+    firstAck.dispose();
+    secondAck.dispose();
   } finally {
     (globalThis as any).claude = previous;
   }
@@ -69,7 +171,7 @@ test('runtime acknowledgement retries a transient write and stops after disposal
     const ack = runtimeAcknowledgement({ host: 'artifact', state: { generation: 'g1' } } as any);
     ack(null, 'catalog', {}, 0, { status: 'failed', error: 'WebGL context lost' });
     await new Promise((resolve) => setTimeout(resolve, 1700));
-    assert.equal(writes.length, 1);
+    assert.equal(writes.length, 2);
     assert.equal(writes[0].renderer.status, 'failed');
     ack.dispose();
     const before = attempts;
@@ -119,8 +221,12 @@ test('a late runtime write from a disposed viewer cannot replace its successor',
   (globalThis as any).claude = {
     use: () =>
       Promise.resolve({
-        doc: () => ({
+        doc: (path: string) => ({
+          get: async () => ({
+            data: () => (path === 'golf_context/runtime_failure' ? stored.at(-1) : undefined),
+          }),
           set: async (record: any) => {
+            if (path === 'golf_context/runtime_failure') return;
             if (record.golf_runtime.renderer.status === 'failed') {
               started();
               await new Promise<void>((resolve) => {

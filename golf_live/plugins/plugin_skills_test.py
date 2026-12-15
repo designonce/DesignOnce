@@ -156,12 +156,32 @@ class PluginSkillsTest(unittest.TestCase):
             self.assertNotIn("without asking", text)
             self.assertNotIn("without another question", text)
 
+    def test_supplied_models_are_shown_before_comparison_guidance(self):
+        skills = Path(os.environ["PLUGIN_SKILLS"]) / "plugins/design-once/skills"
+        for relative, rule in (
+            ("golf-review/SKILL.md", "finish [golf](../golf/SKILL.md)'s first-frame steps before any comparison"),
+            (
+                "golf-review/reference/compare.md",
+                "build and show both on the initial stage, and check the host's acknowledgement "
+                "when available, before `golf compare-assemblies`",
+            ),
+            (
+                "golf-pages/SKILL.md",
+                "After the first stage has been shown, build the named model and run the named analysis",
+            ),
+            ("golf-cad/sessions/claude-artifact.md", "publish and check this stage before running a comparison"),
+        ):
+            with self.subTest(path=relative):
+                self.assertIn(rule, " ".join((skills / relative).read_text().split()))
+
     def test_visual_results_use_the_viewer_and_render_fallback_stays_in_the_error(self):
         skills = Path(os.environ["PLUGIN_SKILLS"]) / "plugins/design-once/skills"
         rule = (
-            "Show every visual result on the renderer stage. Never show screenshots or images. "
+            "Show every visual result on the renderer stage. Never show screenshots or images instead of a "
+            "working 3D view. A failed artifact stage can show prepared still images. "
             "If the user explicitly asks for an image file, `golf render --out DIR` can make one. "
-            "To show any difference between models or revisions, publish a revision report"
+            "After the first frame, to show any difference between models or revisions, "
+            "publish a revision report"
         )
         self.assertIn(rule, " ".join((skills / "golf/SKILL.md").read_text().split()))
         for name in ("golf", "golf-review", "golf-pages"):

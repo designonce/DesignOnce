@@ -118,6 +118,14 @@ export async function run(page) {
     'empty stage reports ready',
   );
   check(
+    await page.evaluate(() =>
+      window.__stageRequests
+        .filter((item) => item.action === 'project_display')
+        .every((item) => Object.keys(item.renderer).sort().join(',') === 'error,status'),
+    ),
+    'local renderer report contains only status and error',
+  );
+  check(
     (await page.locator('body > header, body > button, body > p').count()) === 0,
     'stage has no surrounding UI',
   );
@@ -583,6 +591,9 @@ export async function run(page) {
   await page.addInitScript(() => {
     if (!new URL(location.href).searchParams.has('projectArtifact')) return;
     window.ackAttempts = 0;
+    window.runtimeDocuments = new URL(location.href).searchParams.has('failProbe')
+      ? JSON.parse(sessionStorage.getItem('probeRuntime') ?? '{}')
+      : {};
     window.claude = {
       use: (kind) =>
         kind === 'room'
@@ -604,17 +615,25 @@ export async function run(page) {
                   }),
                 }),
                 doc: (path) => ({
+                  get: () => Promise.resolve({ data: () => window.runtimeDocuments[path] }),
                   set: (data) => {
                     const cloned = structuredClone(data);
                     if (path === 'golf_context/selection') {
                       window.projectContextSelection = cloned.golf_selection;
                       return;
                     }
-                    if (path !== 'golf_context/runtime')
+                    if (!['golf_context/runtime', 'golf_context/runtime_failure'].includes(path))
                       throw new Error(`Unexpected document: ${path}`);
                     if (window.rejectAck) throw new Error('no write permission');
-                    if (!window.ackAttempts++) throw new Error('temporary write failure');
-                    window.catalogAck = cloned.golf_runtime;
+                    if (path === 'golf_context/runtime' && !window.ackAttempts++)
+                      throw new Error('temporary write failure');
+                    window.runtimeDocuments[path] = cloned;
+                    if (new URL(location.href).searchParams.has('failProbe'))
+                      sessionStorage.setItem(
+                        'probeRuntime',
+                        JSON.stringify(window.runtimeDocuments),
+                      );
+                    if (path === 'golf_context/runtime') window.catalogAck = cloned.golf_runtime;
                   },
                 }),
               },
@@ -683,11 +702,11 @@ export async function run(page) {
   check(
     await page.evaluate(
       () =>
-        window.catalogAck.status === 'partial' &&
+        window.catalogAck.status === 'failed' &&
         window.catalogAck.models.stand === 'stand-before' &&
         !('bracket' in window.catalogAck.models),
     ),
-    'partial load acknowledges only the displayed stand',
+    'failed partial load records only the displayed stand',
   );
   const selectedFaces = () =>
     page.evaluate(() => window.projectSelection?.groups?.flatMap((group) => group.faces) ?? []);
@@ -982,10 +1001,8 @@ export async function run(page) {
       /catalog|checksum|size|length/i.test(window.catalogAck.renderer.error),
   );
   check(
-    await page.evaluate(() =>
-      window.catalogAck.renderer_message?.includes('Renderer stage failed:'),
-    ),
-    'corrupt catalog sends the failure instructions',
+    await page.evaluate(() => window.catalogAck.renderer_message?.includes('The 3D view failed.')),
+    'corrupt catalog sends general failure advice',
   );
   await page.unroute('**/_blob/catalog-broken', corruptCatalog);
   await page.route('**/_blob/catalog-broken', (route) =>
@@ -997,12 +1014,376 @@ export async function run(page) {
       window.catalogAck?.catalog_id === digest && window.catalogAck?.renderer?.status === 'ready',
     repairedDigest,
   );
-  await page.unroute(artifactUrl, projectPage);
-  await page.unroute(projectUrl, projectPage);
   check(
     await page.evaluate(() => window.ackAttempts > 1),
     'temporary acknowledgement failure retried',
   );
+  const probePage = new URL(artifactUrl);
+  probePage.searchParams.set('failProbe', '1');
+  await page.route(probePage.href, projectPage);
+  await page.addInitScript(() => {
+    if (!new URL(location.href).searchParams.has('failProbe')) return;
+    window.failProbe = sessionStorage.getItem('probeDisabled') !== '1';
+    const original = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (kind, options) {
+      if (kind === 'webgl2' && !this.isConnected && window.failProbe) {
+        const error = new Event('webglcontextcreationerror');
+        Object.defineProperty(error, 'statusMessage', { value: 'WebGL 2 blocked' });
+        this.dispatchEvent(error);
+        window.probeOptions = options;
+        return null;
+      }
+      return original.call(this, kind, options);
+    };
+  });
+  const stillImage = `stills/${'a'.repeat(64)}.png`;
+  const stillManifest = {
+    schema: 1,
+    catalog_id: 'older-catalog',
+    models: {
+      stand: { fingerprint: sha, image: stillImage },
+      bracket: { fingerprint: 'bracket-unchanged', image: stillImage },
+    },
+    reports: {
+      revisions: {
+        inputs: { before: 'input-old' },
+        stops: [
+          { key: 'before', overlay: 'original', fingerprint: 'overlay-old', image: stillImage },
+        ],
+        pairs: [],
+      },
+    },
+  };
+  await page.route('**/stills/manifest.json', (route) => route.fulfill({ json: stillManifest }));
+  await page.route(`**/${stillImage}`, (route) =>
+    route.fulfill({
+      contentType: 'image/png',
+      body: Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScL/nwAAAABJRU5ErkJggg==',
+        'base64',
+      ),
+    }),
+  );
+  let geometryRequests = 0;
+  await page.route('**/_blob/probe-model', (route) => {
+    geometryRequests++;
+    return route.fulfill({ body: transfer.toString('base64') });
+  });
+  await page.goto(probePage.href);
+  await page.waitForFunction(
+    () =>
+      window.runtimeDocuments?.['golf_context/runtime_failure'] &&
+      window.catalogAck?.status === 'failed',
+  );
+  check(
+    await page.locator('.golf-renderer-failure[role="alert"]').isVisible(),
+    'failed probe has an alert',
+  );
+  check(
+    (await page.locator('.golf-renderer-failure').textContent()).includes('browser with WebGL 2'),
+    'artifact alert gives host advice',
+  );
+  check(
+    await page.evaluate(
+      () =>
+        window.catalogAck.status === 'failed' &&
+        window.runtimeDocuments['golf_context/runtime_failure'].golf_runtime.phase ===
+          'context_create' &&
+        window.catalogAck.webgl2.available === false &&
+        window.catalogAck.webgl2.status_message === 'WebGL 2 blocked' &&
+        /^(Chrome|Chromium) \/ Linux$/.test(window.catalogAck.client) &&
+        /^[0-9a-f-]{36}$/.test(window.catalogAck.viewer_id) &&
+        window.probeOptions.failIfMajorPerformanceCaveat === false,
+    ),
+    'failed probe records client, phase and reason',
+  );
+  await page.evaluate(
+    ({ sha, length }) =>
+      window.receiveCatalog({
+        docs: [
+          {
+            id: 'probe-catalog',
+            data: () => ({
+              generation: 'artifact-a',
+              order: '01',
+              records: [
+                {
+                  id: 'probe-blob',
+                  schema: 1,
+                  type: 'blob_registered',
+                  data: {
+                    kind: 'project_geometry',
+                    path: `/golf/geometry/${sha}.golf-transfer`,
+                    asset: 'probe-model',
+                    bytes: length,
+                    sha256: sha,
+                  },
+                },
+                {
+                  id: 'probe',
+                  schema: 1,
+                  type: 'state_changed',
+                  data: {
+                    catalog_id: 'probe',
+                    catalog: {
+                      models: {
+                        stand: {
+                          geometry: `/golf/geometry/${sha}.golf-transfer`,
+                          fingerprint: sha,
+                        },
+                        bracket: {
+                          geometry: `/golf/geometry/${sha}.golf-transfer`,
+                          fingerprint: 'bracket-unchanged',
+                        },
+                      },
+                      reports: {
+                        revisions: {
+                          status: 'complete',
+                          stale_inputs: [],
+                          inputs: { before: 'input-old' },
+                          overlays: {
+                            original: {
+                              geometry: `/golf/geometry/${sha}.golf-transfer`,
+                              fingerprint: 'overlay-old',
+                            },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              ],
+            }),
+          },
+        ],
+      }),
+    { sha, length: transfer.length },
+  );
+  await page.waitForFunction(() => window.catalogAck?.catalog_id === 'probe');
+  await page.waitForFunction(() => document.querySelectorAll('.golf-stills img').length === 3);
+  check(
+    await page.evaluate(() =>
+      [...document.querySelectorAll('.golf-stills img')].every(
+        (img) => img.alt.includes('still image') && img.complete && img.naturalWidth > 0,
+      ),
+    ),
+    'failed artifact shows captioned model and revision still images',
+  );
+  check(
+    await page.evaluate(() => window.catalogAck.status === 'failed'),
+    'stills do not count as a shown model',
+  );
+  await page.evaluate(
+    (sha) =>
+      window.receiveCatalog({
+        docs: [
+          {
+            id: 'changed-stills',
+            data: () => ({
+              generation: 'artifact-a',
+              order: '01a',
+              records: [
+                {
+                  id: 'changed',
+                  schema: 1,
+                  type: 'state_changed',
+                  data: {
+                    catalog_id: 'probe-changed',
+                    catalog: {
+                      models: {
+                        stand: {
+                          geometry: `/golf/geometry/${sha}.golf-transfer`,
+                          fingerprint: 'new-stand',
+                        },
+                        bracket: {
+                          geometry: `/golf/geometry/${sha}.golf-transfer`,
+                          fingerprint: 'bracket-unchanged',
+                        },
+                      },
+                      reports: {
+                        revisions: {
+                          status: 'complete',
+                          stale_inputs: [],
+                          inputs: { before: 'input-new' },
+                          overlays: {
+                            original: {
+                              geometry: `/golf/geometry/${sha}.golf-transfer`,
+                              fingerprint: 'overlay-old',
+                            },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              ],
+            }),
+          },
+        ],
+      }),
+    sha,
+  );
+  await page.waitForFunction(
+    () =>
+      window.catalogAck?.catalog_id === 'probe-changed' &&
+      document.querySelectorAll('.golf-stills img').length === 1,
+  );
+  check(
+    (await page.locator('.golf-stills img').getAttribute('alt')).includes('Model bracket'),
+    'changed model and report inputs refuse their stills without hiding unchanged models',
+  );
+  check(geometryRequests === 0, 'failed probe requests no geometry despite a model');
+  const failedViewer = await page.evaluate(() =>
+    structuredClone(window.runtimeDocuments['golf_context/runtime_failure']),
+  );
+  await page.evaluate(() => {
+    window.failProbe = false;
+  });
+  await page.evaluate(
+    ({ sha, length }) =>
+      window.receiveCatalog({
+        docs: [
+          {
+            id: 'probe-retry',
+            data: () => ({
+              generation: 'artifact-a',
+              order: '02',
+              records: [
+                {
+                  id: 'probe-blob',
+                  schema: 1,
+                  type: 'blob_registered',
+                  data: {
+                    kind: 'project_geometry',
+                    path: `/golf/geometry/${sha}.golf-transfer`,
+                    asset: 'probe-model',
+                    bytes: length,
+                    sha256: sha,
+                  },
+                },
+                {
+                  id: 'probe',
+                  schema: 1,
+                  type: 'state_changed',
+                  data: {
+                    catalog_id: 'probe-retry',
+                    catalog: {
+                      models: {
+                        stand: {
+                          geometry: `/golf/geometry/${sha}.golf-transfer`,
+                          fingerprint: sha,
+                        },
+                      },
+                      reports: {},
+                    },
+                  },
+                },
+              ],
+            }),
+          },
+        ],
+      }),
+    { sha, length: transfer.length },
+  );
+  await page.waitForFunction(() => window.catalogAck?.status === 'model_shown');
+  check((await page.locator('.golf-renderer-failure').count()) === 0, 'alert clears after frame');
+  await page.waitForFunction(
+    () => window.runtimeDocuments['golf_context/runtime_failure']?.golf_runtime.recovered_at,
+  );
+  check(
+    await page.evaluate(
+      () =>
+        window.runtimeDocuments['golf_context/runtime_failure'].golf_runtime.viewer_id ===
+        window.catalogAck.viewer_id,
+    ),
+    'own successful frame marks recovery',
+  );
+  await page.evaluate(() =>
+    document
+      .querySelector('#stage canvas')
+      .dispatchEvent(new Event('webglcontextlost', { cancelable: true })),
+  );
+  await page.waitForFunction(
+    () =>
+      window.runtimeDocuments['golf_context/runtime_failure']?.golf_runtime.phase ===
+      'context_lost',
+  );
+  check(
+    await page.locator('.golf-renderer-failure[role="alert"]').isVisible(),
+    'context loss shows alert',
+  );
+  await page.evaluate(() =>
+    document.querySelector('#stage canvas').dispatchEvent(new Event('webglcontextrestored')),
+  );
+  await page.waitForFunction(
+    () => window.runtimeDocuments['golf_context/runtime_failure']?.golf_runtime.recovered_at,
+  );
+  check(
+    (await page.locator('.golf-renderer-failure').count()) === 0,
+    'restored frame clears alert',
+  );
+  check(
+    await page.evaluate(
+      (old) => window.catalogAck.viewer_id === old.golf_runtime.viewer_id,
+      failedViewer,
+    ),
+    'recovery belongs to the failed viewer',
+  );
+  await page.evaluate(() =>
+    document
+      .querySelector('#stage canvas')
+      .dispatchEvent(new Event('webglcontextlost', { cancelable: true })),
+  );
+  await page.waitForFunction(
+    () =>
+      window.runtimeDocuments['golf_context/runtime_failure']?.golf_runtime.phase ===
+        'context_lost' &&
+      !window.runtimeDocuments['golf_context/runtime_failure'].golf_runtime.recovered_at,
+  );
+  const otherFailure = await page.evaluate(() =>
+    structuredClone(window.runtimeDocuments['golf_context/runtime_failure']),
+  );
+  await page.evaluate(() => sessionStorage.setItem('probeDisabled', '1'));
+  await page.goto(probePage.href);
+  await page.waitForFunction(() => Boolean(window.receiveCatalog));
+  await page.evaluate(() =>
+    window.receiveCatalog({
+      docs: [
+        {
+          id: 'second-viewer',
+          data: () => ({
+            generation: 'artifact-a',
+            order: '01',
+            records: [
+              {
+                id: 'second',
+                schema: 1,
+                type: 'state_changed',
+                data: { catalog_id: 'second', catalog: { models: {}, reports: {} } },
+              },
+            ],
+          }),
+        },
+      ],
+    }),
+  );
+  await page.waitForFunction(
+    () =>
+      window.catalogAck?.catalog_id === 'second' && window.catalogAck.status === 'ready_no_model',
+  );
+  check(
+    await page.evaluate(
+      (old) =>
+        window.catalogAck.viewer_id !== old.golf_runtime.viewer_id &&
+        JSON.stringify(window.runtimeDocuments['golf_context/runtime_failure']) ===
+          JSON.stringify(old),
+      otherFailure,
+    ),
+    'another viewer drawing a frame does not close an open failure',
+  );
+  await page.unroute(probePage.href, projectPage);
+  await page.unroute(artifactUrl, projectPage);
+  await page.unroute(projectUrl, projectPage);
   const warnings = [];
   page.on('console', (message) => {
     if (message.type() === 'warning') warnings.push(message.text());

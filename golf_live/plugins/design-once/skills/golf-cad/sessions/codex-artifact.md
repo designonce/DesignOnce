@@ -10,7 +10,10 @@ file the user asked for; show geometry to the user on the Site.
 Prepare the Site with `golf site init .`. Connect the project's live process to its Worker. The Site
 receives new builds and reports on that connection. Deploy again after changes to authored HTML or
 JavaScript. For connection, static snapshots and readback, follow the
-[Site page instructions](../../golf-pages/sessions/codex-artifact.md).
+[Site page instructions](../../golf-pages/sessions/codex-artifact.md). If the Site stage shows a
+renderer failure, ask the user to report it to the agent. The Site advice suggests a browser with
+WebGL 2; a saved Site cannot restart a server. Do not use local `golf live status` as proof that the
+user's browser can draw the page.
 
 When the user refers to the Site page or its geometry, run `golf live selection`. It reads the
 format 5 record through `golf live site-connect`. Copy selection has readable group and section

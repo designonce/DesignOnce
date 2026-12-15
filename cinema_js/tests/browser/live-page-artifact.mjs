@@ -62,6 +62,13 @@ try {
                 window.projectAck = data.golf_runtime;
               },
             };
+          if (path === 'golf_context/runtime_failure')
+            return {
+              set: (data) => {
+                window.projectFailure = structuredClone(data);
+              },
+              get: async () => ({ data: () => window.projectFailure }),
+            };
           check(path === 'golf_context/selection', 'owner selection path');
           return {
             set: async (data) => {
@@ -526,6 +533,31 @@ try {
   check(
     window.projectAck.models.stand === 'first' && window.projectAck.models.variant === 'second',
     'full page acknowledges both model fingerprints',
+  );
+  const renderer = window.live.viewer.three.renderer;
+  const render = renderer.render.bind(renderer);
+  renderer.render = () => {
+    renderer.render = render;
+    throw Error('Draw failed');
+  };
+  window.live.viewer.redraw();
+  await until(
+    () => window.projectFailure?.golf_runtime.renderer.error === 'Draw failed',
+    'artifact full page records its failed draw',
+  );
+  check(
+    window.projectFailure.golf_runtime.renderer_message ===
+      'The 3D view failed. Reload the page. If it fails again, tell the agent.',
+    'full page uses general artifact advice without local repair commands',
+  );
+  check(
+    !document.querySelector('.golf-renderer-failure'),
+    'full page does not add a stage failure panel',
+  );
+  window.live.viewer.redraw();
+  await until(
+    () => window.projectAck?.renderer.status === 'ready',
+    'full page recovers after draw',
   );
   const bodies = window.live.viewer.models
     .slice(-2)

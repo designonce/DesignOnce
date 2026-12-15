@@ -14,8 +14,9 @@ model. With no host session id, use a new page unless the user supplies a URL. A
 requested team page before sharing. The full UI is available with `golf live open --full` or
 `golf page prepare --full-ui`.
 
-Build the named model and run the named analysis before updating a page. To show a diff, publish a
-revision report with `golf_live_worker.revisions:compare`; the renderer stage shows its slider. See
+After the first stage has been shown, build the named model and run the named analysis before
+updating the page with findings or a slider. To show a diff, publish a revision report with
+`golf_live_worker.revisions:compare`; the renderer stage shows its slider. See
 [feed and components](reference/feed-and-components.md). Select the model and report in the project
 catalog. Publish only the selected geometry and public report data. Keep private model pickles and
 cached prerequisites out of page assets.
@@ -47,13 +48,16 @@ cached prerequisites out of page assets.
 3. Check the page in its actual host before giving the link: model, evidence, slider stops and
    segments, posted content, empty/error states and selection if present. If the stage fails, run
    `golf live status`, repair or restart the stage, and follow the failure output. If the browser is
-   unavailable, say the rendered page was not checked; do not offer images in its place. A static
-   HTTP server alone does not supply a live feed.
+   unavailable, say the rendered page was not checked; do not offer images in its place. A failed
+   artifact view can show prepared still images, but they do not prove that a 3D frame loaded. A
+   static HTTP server alone does not supply a live feed.
 
-Keep the homepage in `pages/index.html`. Put additional pages in `pages/<name>/index.html`. Run
-`golf page prepare` after an edit. Publish exactly the files it returns; do not add runtime files by
-hand. Its manifest maps each served path to its source file. Copy any additional components from
-`.golf/pages/components/` into the authored page directory. For static reports, see
+Keep the homepage in `pages/index.html`. Put additional pages in `pages/<name>/index.html`. For an
+artifact client that cannot load jsDelivr, use the bundled preparation instructions in the
+[artifact session](../golf-cad/sessions/claude-artifact.md). Run `golf page prepare` after an edit.
+Publish exactly the files it returns; do not add runtime files by hand. Its manifest maps each
+served path to its source file. Copy any additional components from `.golf/pages/components/` into
+the authored page directory. For static reports, see
 [offline starters](reference/offline-review-spin.md).
 
 ## Evidence and conversation

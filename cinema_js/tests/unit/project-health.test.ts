@@ -24,8 +24,7 @@ const source = (
   )
   .replace(
     /import .* from '\.\/selection.js';/,
-    'const boundedRendererReason = e => String(e?.message ?? e); const rendererFailureMessage = e => `Renderer stage failed: ${' +
-      'e}`; const runtimeAcknowledgement = () => () => {}; const shareSelection = () => ({dispose(){}});',
+    'const boundedRendererReason = e => String(e?.message ?? e); const rendererFailureMessage = (e, host, phase) => phase === "context_lost" ? "The 3D view lost its WebGL context." : "The 3D view failed."; const runtimeAcknowledgement = () => () => {}; const shareSelection = () => ({dispose(){}});',
   )
   .replace(
     /from '\.\/revisions.js'/,
@@ -226,6 +225,9 @@ test('local health retries failed POSTs and never delivers a queued value after 
     f.events.contextchange({ lost: true });
     await new Promise((resolve) => setTimeout(resolve, 220));
     assert.equal(posts.filter((p) => p.renderer.status === 'failed').length, 2);
+    assert.deepEqual(Object.keys(posts.at(-1).renderer).sort(), ['error', 'status']);
+    assert.equal('phase' in posts.at(-1), false);
+    assert.equal('webgl2' in posts.at(-1), false);
     f.events.contextchange({ lost: false });
     await tick();
     assert.equal(posts.at(-1).renderer.status, 'ready');
@@ -291,7 +293,7 @@ test('static Site gives a copyable structured health record without posting', as
     f.events.contextchange({ lost: true });
     assert.match(
       JSON.parse(output.children[0].textContent).golf_runtime.renderer_message,
-      /WebGL context lost/,
+      /lost its WebGL context/,
     );
     assert.equal(posts.length, 0);
   } finally {

@@ -495,6 +495,39 @@ class SavedModelWorker(unittest.TestCase):
                 any(Path(path).read_bytes().startswith(b"\x89PNG") for path in reply["ok"]["paths"].values())
             )
 
+    def test_render_still_reads_model_and_report_overlay(self):
+        import golf_py
+        from golf_live_worker.artifact import save_model
+
+        part = golf_py.Part.cuboid(2, 3, 4)
+        assembly = golf_py.Assembly("frame")
+        assembly.place(part)
+        folder = self.folder / "saved"
+        manifest = save_model(folder, {"frame": assembly}, {})
+        image = self.folder / "stills" / "model.png"
+        reply, phases = self.worker.ask(
+            "render_still",
+            {"source": str(folder), "overlay": False, "fingerprint": manifest["fingerprint"], "image": str(image)},
+        )
+        self.assertIn("ok", reply, reply)
+        self.assertEqual(reply["ok"]["image"], str(image))
+        self.assertIn("render", phases)
+        self.assertTrue(image.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
+        wrong, _ = self.worker.ask(
+            "render_still", {"source": str(folder), "overlay": False, "fingerprint": "0" * 64, "image": str(image)}
+        )
+        self.assertIn("fingerprint changed", wrong["error"]["message"])
+
+        overlay = self.folder / "original.golf-transfer"
+        overlay.write_bytes(golf_py.export_transfer(assembly))
+        stop = self.folder / "stills" / "stop.png"
+        reply, _ = self.worker.ask(
+            "render_still",
+            {"source": str(overlay), "overlay": True, "fingerprint": manifest["fingerprint"], "image": str(stop)},
+        )
+        self.assertEqual(reply["ok"]["image"], str(stop))
+        self.assertTrue(stop.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
+
 
 class AssemblyComparison(unittest.TestCase):
     def test_compare_paths_are_project_relative_and_contained(self):

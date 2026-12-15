@@ -30,6 +30,12 @@ pub enum Method {
         model: std::path::PathBuf,
         render: InFolder<Render>,
     },
+    RenderStill {
+        source: std::path::PathBuf,
+        overlay: bool,
+        fingerprint: String,
+        image: std::path::PathBuf,
+    },
 }
 
 /// Geometry operations on an in-process session.

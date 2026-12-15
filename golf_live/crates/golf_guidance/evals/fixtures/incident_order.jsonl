@@ -1,0 +1,15 @@
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"a","name":"Bash","input":{"command":"golf build rev_a"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"a","content":"Exit code: 0"}]}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"b","name":"Bash","input":{"command":"golf build rev_b"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"b","content":"Exit code: 0"}]}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"c","name":"Bash","input":{"command":"golf compare-assemblies rev_a.step rev_b.step"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"c","content":"Exit code: 0"}]}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"d","name":"Bash","input":{"command":"golf analyse revisions:compare"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"d","content":"Exit code: 0"}]}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"e","name":"Bash","input":{"command":"golf features rev_a"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"e","content":"Exit code: 0"}]}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"p","name":"Bash","input":{"command":"golf page prepare"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"p","content":"Exit code: 0"}]}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"pub","name":"mcp__claude-artifacts__publish_files","input":{"title":"Golf model"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"pub","content":"https://claude.ai/artifacts/late"}]}}
+{"type":"result","subtype":"success","is_error":false,"total_cost_usd":0.67,"result":"Published"}

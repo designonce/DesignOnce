@@ -619,6 +619,9 @@ def analyse(before, after, context):
     return Report(volumes(delta), overlays)
 ```
 
+If using supplied files in this example, build and show both on the initial stage before running the
+analyses below.
+
 Run each command in its own process from the same checkout. Compare the supplier frames with
 `golf analyse supplied-change`. Build the named size variant with `golf build bracket-thick`.
 

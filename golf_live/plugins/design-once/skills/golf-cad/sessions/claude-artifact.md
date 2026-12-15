@@ -7,15 +7,25 @@ boxes on the artifact. For a composed page, read [golf-pages](../../golf-pages/S
 
 ## First frame
 
+For supplied models, publish and check this stage before running a comparison, analysis or feature
+check.
+
 After `golf build`, or after init when no model exists yet, run `golf page prepare` and edit the
-homepage in `pages/index.html`. Use the **tools present**, not the environment, to choose one recipe
-below. Resolve document `file` and upload `path` to absolute local paths for tool calls; keep served
-paths relative. Publish exactly the files `golf page prepare` returned, and read them back; do not
-add runtime files by hand. Each file has a type and size the host accepts: prepare stops with an
-error naming a page file the host would refuse. If the host refuses one, do not drop or replace it:
-the page needs every file, so report the refusal. For an existing URL, check its actual audience
-before publishing or uploading. Follow [audience and acknowledgement](#audience-and-acknowledgement)
-for the checks that apply to every send.
+homepage in `pages/index.html`. If the user's client cannot load jsDelivr, run
+`golf page prepare --bundled --out .golf/publish-bundled` instead. A blocked workspace does not
+prove that the user's client is blocked. The bundled runtime adds about 13 MB before models and
+stills: `cinema.js`, `golf_js.js`, and base64 WASM text files of at most 8 MiB. Use a new output
+folder when changing runtime mode; prepare refuses a mismatch. Bundling does not fix missing WebGL.
+Use the **tools present**, not the environment, to choose one recipe below. Resolve document `file`
+and upload `path` to absolute local paths for tool calls; keep served paths relative. Publish
+exactly the files `golf page prepare` returned, including `stills/manifest.json` and its PNG files,
+and read them back. Do not add runtime files by hand. Prepare lists stills it cannot make in
+`stills.omitted` and `warnings`; it does not stop the stage. An invalid page file still stops
+prepare with an error naming the file the host would refuse. If the host refuses one, do not drop or
+replace it: the page needs every file, so report the refusal. For an existing URL, check its actual
+audience before publishing or uploading. Follow
+[audience and acknowledgement](#audience-and-acknowledgement) for the checks that apply to every
+send.
 
 | Step                              | Claude Code (CLI or Code tab, local or cloud)                                                                                                                                                                                                                                 | Claude chat (web or desktop)                                                                                                                                                                                                                                                                                                                                         |
 | --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -23,7 +33,7 @@ for the checks that apply to every send.
 | Read back                         | `Artifact {action:"list", url, scope:"files"}` then `Artifact {action:"read", url, paths:["index.html", ...]}`; check entry and supporting files. Read the actual audience from `Artifact {action:"read", url}`'s header or publish response.                                 | `mcp__claude-artifacts__list_files {slug}` and `mcp__claude-artifacts__read_file {slug, paths:["index.html", ...]}` (at most 32 paths per call). Check `read` from `mcp__claude-artifacts__get_artifact {slug}` or `mcp__claude-artifacts__read_declaration {slug}` and the owner-only `golf_context` rule with `mcp__claude-artifacts__db_rules_get {slug}`.        |
 | Upload `page.uploads[]`           | `Artifact {action:"publish", url, asset:true, file_paths:[<upload paths>]}` (at most 25 paths); associate returned asset IDs with upload indices.                                                                                                                             | `mcp__claude-artifacts__upload_asset {slug, files:[{name:<upload.name>, path:<upload.path>}, ...]}` (at most 10 paths); associate each returned `opaque_id` with its upload index.                                                                                                                                                                                   |
 | Write `page.documents[]` in order | Replace `@upload:<n>` with the asset ID in each document's JSON `file`; use `ArtifactData {action:"batch", url, writes:[{op:"set", collection:<document.collection>, doc_id:<document.id>, file_path:<document.file>}, ...]}` (at most 50 ops and 1 MiB total body per call). | Replace placeholders in each document's `content`; use `mcp__claude-artifacts__db_write {slug, ops:[{op:"set", path:"<document.collection>/<document.id>", data:<document.content>}, ...]}` (at most 50 per call, one call at a time; pause 2 seconds after a large call).                                                                                           |
-| Acknowledge as owner              | `ArtifactData {action:"get", url, collection:"golf_context", doc_id:"runtime"}`.                                                                                                                                                                                              | `mcp__claude-artifacts__db_get {slug, path:"golf_context/runtime"}`.                                                                                                                                                                                                                                                                                                 |
+| Acknowledge as owner              | `ArtifactData {action:"get", url, collection:"golf_context", doc_id:"runtime"}` and a second get with `doc_id:"runtime_failure"`.                                                                                                                                             | `mcp__claude-artifacts__db_get {slug, path:"golf_context/runtime"}` and a second get with `path:"golf_context/runtime_failure"`.                                                                                                                                                                                                                                     |
 
 Deliver prepare's full `page` send (uploads, then ordered documents), **then** run
 `golf page record --url <url> --audience private`. Deliver record's repair send only if returned.
@@ -54,10 +64,18 @@ most 30 seconds. A refused read looks like a missing document. Only `model_shown
 only entries whose fingerprints match in `golf_runtime.models`. A fingerprint alone confirms
 loading, not current visibility (the tree or slider may hide it). `ready_no_model` with ready
 renderer confirms an empty drawn stage. A missing acknowledgement or null renderer status is
-unknown, not failure. Golf cannot read this DB itself. On a failed renderer read
-`golf_runtime.renderer_message`, which contains the repair instructions; storage errors are not
-renderer failures. If the stage fails, say so, offer `golf setup diagnose` or another working page
-route, and follow the failure output; do not send images in its place.
+unknown, not failure. Golf cannot read this DB itself. Read both `golf_context/runtime` and
+`golf_context/runtime_failure`. A failure without `recovered_at` is open. A success from a different
+`viewer_id` does not close it. The failure document holds only the latest failure: do not assume
+only one client failed. Report each open failure (`viewer_id`, `failed_at`) once; do not ask again
+on later reads. After the user answers, treat it as closed. The artifact stage does not poll: a
+reload creates a new viewer. Storage errors are not renderer failures. For an open artifact failure,
+tell the user that the named `client` cannot show the 3D view. If the page has still images, say
+that they are on the page. Describe them as fixed still images, not an interactive slider or proof
+that the 3D model loaded. Model and revision-stop stills are available; changed-region stills are
+not yet supported. Suggest opening the page in a browser with WebGL 2. Do not treat
+`renderer_message` as repair steps, run `golf live` commands or `golf setup diagnose` for this
+client failure.
 
 ## Post and send changes
 
@@ -71,6 +89,9 @@ route, and follow the failure output; do not send images in its place.
   bytes inside post JSON. See [golf-pages](../../golf-pages/SKILL.md).
 - `golf render` draws images here too, in golf's headless browser, for your own checks or a static
   file the user asked for; show geometry to the user on the page.
+- After each new revision analysis, run `golf page prepare` again and republish every returned file
+  to the same URL after checking its audience. This adds revision-stop stills to the page;
+  `golf page send` alone cannot publish new page files. Changed-region stills are not yet made.
 - After a build, analysis, geometry query, render or export, run `golf page send`. After a send,
   message, post or close, inspect the reply. If it has `page`, deliver it before the next command,
   even after an error or no model change. With no `page` field there is nothing to send.

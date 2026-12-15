@@ -13,7 +13,10 @@ use serde_json::json;
 use sha2::Digest;
 
 use crate::live;
+use crate::model_artifacts;
 use crate::project::Project;
+use crate::settings;
+use crate::worker;
 
 #[cfg(test)]
 #[path = "authored_tests.rs"]
@@ -228,6 +231,228 @@ fn check_hosted_files(files: &BTreeMap<String, PathBuf>) -> io::Result<()> {
     })
 }
 
+const STILL_LIMIT: u64 = 15_000_000;
+
+fn check_still_png(image: &Path) -> io::Result<()> {
+    let bytes = fs::metadata(image)?.len();
+    if bytes > STILL_LIMIT {
+        return Err(io::Error::other(format!(
+            "PNG has {bytes} bytes; host limit is {STILL_LIMIT}"
+        )));
+    }
+    let mut header = [0; 8];
+    std::io::Read::read_exact(&mut fs::File::open(image)?, &mut header)?;
+    if &header != b"\x89PNG\r\n\x1a\n" {
+        return Err(io::Error::other("renderer did not write a PNG"));
+    }
+    Ok(())
+}
+
+fn still_image(
+    renderer: (Option<&mut worker::Worker>, Option<&settings::Settings>),
+    publication: (&Path, &mut BTreeMap<String, PathBuf>, &mut Vec<Value>),
+    id: &str,
+    geometry: (&Path, bool, &str),
+) -> Option<String> {
+    let (worker, settings) = renderer;
+    let (out, files, omitted) = publication;
+    let (source, overlay, fingerprint) = geometry;
+    let key = live::site_push::sha256_hex(format!("{id}:{fingerprint}").as_bytes());
+    let name = format!("stills/{key}.png");
+    let image = out.join(&name);
+    let result = (|| -> io::Result<()> {
+        let (Some(worker), Some(settings)) = (worker, settings) else {
+            return Err(io::Error::other("CPU renderer is unavailable"));
+        };
+        if image.exists() {
+            fs::remove_file(&image)?;
+        }
+        worker
+            .ask(
+                golf_live_protocol::Method::RenderStill {
+                    source: source.to_owned(),
+                    overlay,
+                    fingerprint: fingerprint.to_owned(),
+                    image: image.clone(),
+                },
+                settings,
+                &mut |_| {},
+                &std::sync::atomic::AtomicBool::new(false),
+            )
+            .map_err(|failure| match failure {
+                worker::Failure::Died(error) | worker::Failure::Reply(error) => {
+                    io::Error::other(error.message)
+                }
+            })?;
+        check_still_png(&image)
+    })();
+    match result {
+        Ok(()) => {
+            files.insert(name.clone(), image);
+            Some(name)
+        }
+        Err(error) => {
+            let _ = fs::remove_file(image);
+            omitted.push(json!({"id":id,"reason":error.to_string()}));
+            None
+        }
+    }
+}
+
+fn report_has_current_inputs(report: &Value) -> bool {
+    report["status"] == "complete" && report["stale_inputs"].as_array().is_some_and(Vec::is_empty)
+}
+
+fn prepare_stills(
+    project: &Project,
+    out: &Path,
+    subsequent: bool,
+    files: &mut BTreeMap<String, PathBuf>,
+) -> io::Result<Value> {
+    let catalog = model_artifacts::Catalog::read(&project.root)?;
+    let mut manifest = json!({"schema":1,"catalog_id":null,"models":{},"reports":{}});
+    let mut omitted = Vec::new();
+    let mut count = 0_usize;
+    let mut bytes = 0_u64;
+    let Some(catalog) = catalog else {
+        ensure_directory(out, &out.join("stills"))?;
+        let path = out.join("stills/manifest.json");
+        write_json(&path, &manifest)?;
+        files.insert("stills/manifest.json".into(), path);
+        return Ok(json!({"count":0,"bytes":0,"manifest":"stills/manifest.json","omitted":[]}));
+    };
+    let digest = catalog.digest()?;
+    manifest["catalog_id"] = json!(digest);
+    let catalog_value = serde_json::to_value(&catalog)?;
+    ensure_directory(out, &out.join("stills"))?;
+    let configured = model_artifacts::settings(&project.root)?.unwrap_or_default();
+    let settings = settings::Settings::resolve(
+        &BTreeMap::new(),
+        &|name| std::env::var(name).ok(),
+        &configured,
+    )
+    .ok();
+    let mut worker = settings
+        .as_ref()
+        .filter(|settings| settings.renderer.value != settings::RendererChoice::None)
+        .and_then(|settings| {
+            worker::Worker::start(
+                settings,
+                worker::Environment::Own,
+                &project.root,
+                &project.root.join(".golf/worker"),
+            )
+            .ok()
+        })
+        .filter(|worker| worker.build.as_deref() == crate::build_id::own());
+    let mut draw =
+        |id: &str, source: &Path, overlay: bool, fingerprint: &str, omitted: &mut Vec<Value>| {
+            let image = still_image(
+                (worker.as_mut(), settings.as_ref()),
+                (out, files, omitted),
+                id,
+                (source, overlay, fingerprint),
+            )?;
+            count += 1;
+            bytes += fs::metadata(out.join(&image)).map_or(0, |meta| meta.len());
+            Some(image)
+        };
+    if let Some(models) = catalog_value["models"].as_object() {
+        for (name, model) in models {
+            let Some(fingerprint) = model["fingerprint"].as_str() else {
+                continue;
+            };
+            let id = format!("model:{name}");
+            match model_artifacts::model_folder(&project.root, Some(Path::new(name))) {
+                Ok(source) => {
+                    if let Some(image) = draw(&id, &source, false, fingerprint, &mut omitted) {
+                        manifest["models"][name] = json!({"fingerprint":fingerprint,"image":image});
+                    }
+                }
+                Err(error) => omitted.push(json!({"id":id,"reason":error.to_string()})),
+            }
+        }
+    }
+    if let Some(reports) = catalog_value["reports"].as_object() {
+        for (name, report) in reports {
+            let id = format!("report:{name}");
+            if report["summary"]["revision_slider"].is_null() {
+                continue;
+            }
+            if !report_has_current_inputs(report) {
+                omitted.push(json!({"id":id,"reason":"report is incomplete or has stale inputs"}));
+                continue;
+            }
+            if !subsequent {
+                omitted.push(json!({"id":id,"reason":"run prepare again after analysis to render report stills"}));
+                continue;
+            }
+            let slider = &report["summary"]["revision_slider"];
+            let mut stops = Vec::new();
+            for (index, stop) in slider["stops"].as_array().into_iter().flatten().enumerate() {
+                let Some(key) = stop["key"].as_str() else {
+                    continue;
+                };
+                let Some(overlay) = stop["original"].as_str() else {
+                    continue;
+                };
+                let fingerprint = report["overlays"][overlay]["fingerprint"].as_str();
+                let source = catalog.still_overlay(name, overlay);
+                let image = match (source, fingerprint) {
+                    (Some(source), Some(fingerprint)) => draw(
+                        &format!("{id}:stop:{index}"),
+                        source,
+                        true,
+                        fingerprint,
+                        &mut omitted,
+                    ),
+                    _ => {
+                        omitted.push(json!({"id":format!("{id}:stop:{index}"),"reason":"missing original overlay"}));
+                        None
+                    }
+                };
+                if let (Some(image), Some(fingerprint)) = (image, fingerprint) {
+                    stops.push(json!({"key":key,"artifact":stop["source"]["artifact"],"overlay":overlay,"geometry":report["overlays"][overlay]["geometry"],"fingerprint":fingerprint,"image":image}));
+                }
+            }
+            let pairs = slider["pairs"].as_array().into_iter().flatten().enumerate().map(|(index, pair)| {
+                let mut item = json!({"from":pair["from"],"to":pair["to"],"method":pair["method"],"skipped":pair["skipped"],"added":null,"removed":null});
+                for role in ["added", "removed"] {
+                    if let Some(overlay) = pair[role].as_str() {
+                        omitted.push(json!({"id":format!("{id}:pair:{index}:{role}"),"overlay":overlay,"reason":"not supported"}));
+                    }
+                    item[role] = Value::Null;
+                }
+                item
+            }).collect::<Vec<_>>();
+            manifest["reports"][name] =
+                json!({"inputs":catalog.still_inputs(name),"stops":stops,"pairs":pairs});
+        }
+    }
+    if model_artifacts::Catalog::read(&project.root)?
+        .as_ref()
+        .map(model_artifacts::Catalog::digest)
+        .transpose()?
+        != Some(digest)
+    {
+        files.retain(|name, _| !name.starts_with("stills/"));
+        manifest["models"] = json!({});
+        manifest["reports"] = json!({});
+        omitted.push(json!({"id":"catalog","reason":"catalog changed during still rendering"}));
+        count = 0;
+        bytes = 0;
+    }
+    let path = out.join("stills/manifest.json");
+    if serde_json::to_vec(&manifest)?.len() > 16_000_000 {
+        return Err(io::Error::other(
+            "stills manifest exceeds the artifact host text limit",
+        ));
+    }
+    write_json(&path, &manifest)?;
+    files.insert("stills/manifest.json".into(), path);
+    Ok(json!({"count":count,"bytes":bytes,"manifest":"stills/manifest.json","omitted":omitted}))
+}
+
 pub(super) fn prepare(
     project: &Project,
     out: &Path,
@@ -431,6 +656,10 @@ pub(super) fn prepare(
     let state = out.join("state.json");
     write_json(&state, &snapshot)?;
     files.insert("state.json".to_owned(), state);
+    let stills = prepare_stills(project, &out, !prior.is_null(), &mut files).unwrap_or_else(|error| {
+        files.retain(|name, _| !name.starts_with("stills/"));
+        json!({"count":0,"bytes":0,"manifest":null,"omitted":[{"id":"stills","reason":error.to_string()}]})
+    });
     check_hosted_files(&files)?;
     let publish = json!({"schema":2,"root":root,"file_path":entry,"entry":"index.html","files":files,"runtime":runtime,"runtime_hashes":runtime_hashes,
         "capabilities":{"room":{},"user":{},"db":{"rules":[{"path":super::COLLECTION,"read":"view","write":"admin"},{"path":"golf_context","read":"owner","write":"owner"}]},"assets":{}}});
@@ -439,6 +668,6 @@ pub(super) fn prepare(
     let send = super::send_with_full(&root, true, true, false, &|name| std::env::var(name).ok())?;
     Ok(
         json!({"helpers":".golf/pages/","folder":out,"publish":publish,"profile":"claude-artifact","page":send,
-        "audience_check":super::prepare_audience(project)?}),
+        "audience_check":super::prepare_audience(project)?,"warnings":stills["omitted"].as_array().into_iter().flatten().map(|item| format!("Still {}: {}", item["id"].as_str().unwrap_or("unknown"), item["reason"].as_str().unwrap_or("error"))).collect::<Vec<_>>(),"stills":stills}),
     )
 }

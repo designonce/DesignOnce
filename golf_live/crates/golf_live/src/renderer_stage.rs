@@ -19,7 +19,7 @@ pub(crate) struct RendererStage {
 
 pub(crate) fn failure_message(reason: &str) -> String {
     format!(
-        "Renderer stage failed: {reason}. Fix or restart the stage first (`golf live status`, then `golf live open` or `golf setup diagnose`). Do not show images while the stage can be repaired. Only if golf reports that no renderer can run, use `golf render --cpu-fallback` and share its images."
+        "Renderer stage failed: {reason}. Fix or restart the local stage first (`golf live status`, then `golf live open` or `golf setup diagnose`). For a repairable local stage, do not show images in place of the stage. Only if golf reports that no local renderer can run, use `golf render --cpu-fallback` and share its images."
     )
 }
 
@@ -91,7 +91,7 @@ mod tests {
                     .as_deref()
                     .expect("failure report includes an error")
             ),
-            "Renderer stage failed: WebGL context lost. Fix or restart the stage first (`golf live status`, then `golf live open` or `golf setup diagnose`). Do not show images while the stage can be repaired. Only if golf reports that no renderer can run, use `golf render --cpu-fallback` and share its images."
+            "Renderer stage failed: WebGL context lost. Fix or restart the local stage first (`golf live status`, then `golf live open` or `golf setup diagnose`). For a repairable local stage, do not show images in place of the stage. Only if golf reports that no local renderer can run, use `golf render --cpu-fallback` and share its images."
         );
         assert!(parse(&report, "old", 123).is_err());
         report["renderer"]["error"] = json!(null);

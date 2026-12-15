@@ -723,7 +723,19 @@ with _locked(folder, shared=True):
     stage_source = Path(manifest["files"]["stage.js"]).resolve()
     assert stage_source.samefile(project / ".golf/publish/runtime/stage.js"), stage_source
     assert stage_source.stat().st_nlink == 1, stage_source
-    assert {p.name for p in (project / ".golf/publish").iterdir()} == {"state.json", "publish.json", "runtime"}
+    assert {p.name for p in (project / ".golf/publish").iterdir()} == {
+        "state.json",
+        "publish.json",
+        "runtime",
+        "stills",
+    }
+    stills = json.loads(Path(manifest["files"]["stills/manifest.json"]).read_text())
+    assert stills["schema"] == 1
+    assert stills["models"][catalog["default"]]["fingerprint"] == built["fingerprint"]
+    image = stills["models"][catalog["default"]]["image"]
+    assert Path(manifest["files"][image]).read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+    assert prepared["stills"]["count"] == 1, prepared["stills"]
+    assert prepared["stills"]["omitted"] == [], prepared["stills"]
     assert not any("pickle" in path for path in manifest["files"].values())
     delivery = prepared["page"]
     records = [record for document in delivery["documents"] for record in document["content"]["records"]]

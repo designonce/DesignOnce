@@ -160,6 +160,14 @@ class CommandLine(InitializedProject):
         self.assertFalse(list(Path(built["model"]).rglob("*.py")))
         self.assertFalse(list(Path(built["model"]).rglob("*.step")))
 
+    def test_build_with_supplied_inputs_reminds_without_setup(self):
+        config = self.project.root / "pyproject.toml"
+        config.write_text(config.read_text().replace("[tool.golf]\n", '[tool.golf]\ninput_sha256 = ["supplied"]\n', 1))
+        built, code = self.project.cli("build", golf=GOLF_LIVE_BUILT)
+        self.assertEqual(code, 0, built)
+        self.assertIn("Show the supplied models before analysis", built["next_required_step"])
+        self.assertTrue(built["fingerprint"])
+
     def test_site_snapshot_serves_authored_pages_and_saved_geometry(self):
         root = self.project.root
         built, code = self.project.cli("build", golf=GOLF_LIVE_BUILT)
@@ -227,7 +235,7 @@ class CommandLine(InitializedProject):
         )
         self.assertEqual(code, 0, reply)
         self.assertEqual(reply["helpers"], ".golf/pages/")
-        self.assertNotIn("warnings", reply)
+        self.assertEqual(reply["warnings"], [])
         self.assertNotEqual(helper.read_text(), "my helper changes\n")
         self.assertEqual(
             (self.project.root / ".agents/retired-golf-skills/pages/prepare.py").read_text(), "my helper changes\n"

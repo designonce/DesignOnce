@@ -5,8 +5,8 @@ description: Reviews an initialized golf model or two revisions for fit, clash, 
 
 # Reviewing with golf
 
-If golf is not installed or the project is not initialized, follow [golf](../golf/SKILL.md)'s first
-steps first.
+For supplied models, finish [golf](../golf/SKILL.md)'s first-frame steps before any comparison,
+analysis or feature check. If golf is not installed or the project is not initialized, start there.
 
 Use [golf-cad](../golf-cad/SKILL.md) to collect measurements. Read
 [engineering judgement](reference/engineering.md) for the evidence to collect and
@@ -23,7 +23,7 @@ def analyse(model):
     ]}
 ```
 
-For two **STEP assembly files**, first establish identity and placement with
+After the initial stage, for two **STEP assembly files**, establish identity and placement with
 `golf compare-assemblies OLD NEW` using project-local copies of the originals; report movement
 separately. For saved golf versions, establish identity and shared coordinates from their saved
 scripts/parts instead; `compare-assemblies` does not accept version numbers. Only after a shared
@@ -41,8 +41,10 @@ For a full review, use a separate reviewer when the session supports one; otherw
 against their sources yourself and state that independent review was unavailable. For a narrower
 check, use a separate reviewer only when requested. Quote the supporting golf command result for
 every number or pass/fail claim; label estimates, assumptions and untested pairs. Show each finding
-in the viewer, framed on its faces or section, not as an image. Do not create persistent tests
-unless the user wants the check kept.
+in the viewer, framed on its faces or section, not as an image. On a failed artifact view, describe
+prepared revision-stop still images as fixed views, not evidence of an interactive diff.
+Changed-region stills are not yet supported. Do not create persistent tests unless the user wants
+the check kept.
 
 For a requested interactive review, use [golf-pages](../golf-pages/SKILL.md) for publishing and
 host-specific questions. A review in chat does not need a composed page; offline sweep notes are not

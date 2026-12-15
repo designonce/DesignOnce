@@ -1067,6 +1067,18 @@ fn explicit_outputs(root: &Path, operation: &str) -> io::Result<BTreeMap<String,
 }
 
 impl Catalog {
+    pub(crate) fn still_overlay(&self, report: &str, name: &str) -> Option<&Path> {
+        self.reports
+            .get(report)?
+            .overlays
+            .get(name)
+            .map(|overlay| overlay.file.as_path())
+    }
+
+    pub(crate) fn still_inputs(&self, report: &str) -> Option<&BTreeMap<String, String>> {
+        self.reports.get(report).map(|report| &report.inputs)
+    }
+
     pub(crate) fn fingerprints(&self) -> BTreeMap<&str, &str> {
         self.models
             .iter()
