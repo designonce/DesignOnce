@@ -191,6 +191,15 @@ pub enum FeatureError {
     /// [`VisibilityError`](golf_visibility::VisibilityError).
     #[error(transparent)]
     Visibility(#[from] golf_visibility::VisibilityError),
+    /// A face has no geometry suitable for the hole entry and exit rays.
+    #[error("the face cannot be checked for crossings by hole rays")]
+    NoHoleRayGeometry,
+    /// No ray from the bore along this direction could be counted.
+    #[error("the hole ray along {0:?} remained indeterminate at every offset")]
+    IndeterminateHoleRay(golf_spaces::Vector3),
+    /// A face has no triangles for a visibility check.
+    #[error("the visibility mesh has no triangles for this face")]
+    NoVisibilityTriangles,
     /// The part could not be meshed: see [`MeshError`](golf_core::mesh::MeshError).
     #[error(transparent)]
     Mesh(#[from] golf_core::mesh::MeshError),

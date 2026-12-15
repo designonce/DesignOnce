@@ -8,6 +8,7 @@ use golf_modelling_api::EntityId;
 use golf_modelling_api::EntityKind;
 use golf_modelling_api::ErrorKind;
 use golf_modelling_api::FeatureStage;
+use golf_modelling_api::FeatureStatus;
 use golf_modelling_api::HoleSectionKind;
 use golf_modelling_api::Location;
 use golf_modelling_api::Part;
@@ -358,6 +359,8 @@ fn featureless_box_returns_empty_results() {
         part.vertices().ids(),
     );
     let found = part.features(0.1, 15.).expect("cube analysis");
+    assert_eq!(found.status, FeatureStatus::Complete);
+    assert_eq!(found.occlusion_status, FeatureStatus::Complete);
     assert!(found.thin_walls.is_empty());
     assert!(found.holes.is_empty());
     assert!(found.threads.is_empty());
@@ -397,4 +400,66 @@ fn features_reject_invalid_meshing_arguments() {
                 });
         });
     assert_matches(&part, 0.2, 20.);
+}
+
+#[test]
+fn recognition_uses_the_current_product_and_preserves_source_face_keys()
+-> golf_modelling_api::Result<()> {
+    let cube = Part::cuboid(10., 10., 10., None)?;
+    let at = Location::translation(0., 0., 12.)?;
+    let plate = Part::cuboid(10., 10., 1., Some(&at))?;
+    let mut part = Part::union(&[&cube, &plate])?;
+    let [cube, plate]: [_; 2] = part.bodies().try_into().expect("two bodies");
+
+    part.set_product(&[cube], &[], &[])?;
+    let cube = part.features(0.1, 15.)?;
+    assert_eq!(cube.status, FeatureStatus::Complete);
+    assert!(cube.thin_walls.is_empty());
+    assert!(cube.occluded.is_empty());
+
+    part.set_product(&[plate], &[], &[])?;
+    let plate_result = part.features(0.1, 15.)?;
+    let [wall] = &plate_result.thin_walls[..] else {
+        panic!("one wall between the plate's large faces");
+    };
+    assert!((wall.thickness - 1.).abs() <= golf_spaces::rounding::of(12.));
+    let plate_faces = part.product_part()?.faces().ids();
+    for face in &wall.faces {
+        assert_eq!(part.face(face)?.id(), *face);
+        assert!(plate_faces.contains(face));
+    }
+
+    part.set_product(&[], &[], &[])?;
+    let empty = part.features(0.1, 15.)?;
+    assert_eq!(part.num_faces(), 12);
+    assert_eq!(empty, cube);
+    let disabled = part.features_with_occlusion(0.1, 15., false)?;
+    assert_eq!(disabled.status, FeatureStatus::Complete);
+    assert_eq!(disabled.occlusion_status, FeatureStatus::Disabled);
+    Ok(())
+}
+
+#[test]
+fn retained_tools_do_not_block_the_product_hole_rays() -> golf_modelling_api::Result<()> {
+    let top = Location::translation(0., 0., 5.)?;
+    let mut block = Part::cuboid(10., 10., 10., None)?;
+    block.counter_bore_hole(&[top], 1., 2., 1., None)?;
+    let at = Location::translation(0., 0., 10.)?;
+    let tool = Part::cuboid(10., 10., 1., Some(&at))?;
+    let mut part = Part::union(&[&block, &tool])?;
+    let [product, _]: [_; 2] = part.bodies().try_into().expect("two bodies");
+    let full = part.features_with_occlusion(0.1, 15., false)?;
+    assert_eq!(full.holes.len(), 1);
+    assert_eq!(
+        (full.holes[0].entry_occluded, full.holes[0].exit_occluded),
+        (Some(false), Some(true))
+    );
+
+    part.set_product(&[product], &[], &[])?;
+    let selected = part.features_with_occlusion(0.1, 15., false)?;
+    assert_eq!(selected.holes.len(), 1);
+    assert_eq!(selected.holes[0].entry_occluded, Some(false));
+    assert_eq!(selected.holes[0].exit_occluded, Some(false));
+    assert_eq!(selected.holes[0].diameter, full.holes[0].diameter);
+    Ok(())
 }

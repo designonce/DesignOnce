@@ -34,21 +34,44 @@ def identifier(text):
 
 
 def step_module(asset):
-    return (
+    params = {"occlusion": False}
+    source = (
         HEADER
         + f"""
+from dataclasses import dataclass
 from pathlib import Path
 import sys
-from golf_live_worker.cad_imports import read_step_asset
+
+import golf_py as g
+from golf_live_worker.cad_imports import feature_definitions, read_step_asset
 
 ASSET = Path(__file__).resolve().parents[2] / "assets" / {asset!r}
 
 
-def build():
+@dataclass
+class ImportedStep:
+    assembly: g.Assembly
+    report: g.FeatureReport
+
+
+def build(
+    occlusion: bool = {params["occlusion"]},
+    whitelist: list[str] | None = None,
+    blacklist: list[str] | None = None,
+) -> ImportedStep:
+    # Filter recognition by exact definition name. The assembly always keeps every part.
     print(f"Reading {{ASSET}}", file=sys.stderr)
-    return read_step_asset(ASSET).assembly
+    assembly = read_step_asset(ASSET).assembly
+    report = g.FeatureReport()
+    for index, part in feature_definitions(assembly, whitelist, blacklist):
+        features = part.features(occlusion=occlusion)
+        report.add(features)
+        if features.status() != g.FeatureStatus.Complete:
+            print(f"Definition {{index}} ({{part.name()}}): {{features.status()}}", file=sys.stderr)
+    return ImportedStep(assembly, report)
 """
     )
+    return source, params
 
 
 STARTER = (
@@ -70,7 +93,7 @@ def build(height=4):
 )
 
 
-def project_text(existing, package, version, channel, entries, default):
+def project_text(existing, package, version, channel, entries, default, params=None):
     config = tomllib.loads(existing)
     pin = f"design-once=={version}"
     sections = []
@@ -125,7 +148,11 @@ def project_text(existing, package, version, channel, entries, default):
                 raise ValueError("Add pytest to dependency-groups.dev and retry golf init.")
     sections.append(f'[tool.golf]\nschema = 2\nsrc = "src"\nreports = "build/reports"\ndefault = {json.dumps(default)}')
     for name, entry in entries.items():
-        sections.append(f"[tool.golf.models.{json.dumps(name)}]\nentry = {json.dumps(entry)}")
+        section = f"[tool.golf.models.{json.dumps(name)}]\nentry = {json.dumps(entry)}"
+        if params and (values := params.get(name)):
+            fields = ", ".join(f"{key} = {json.dumps(value)}" for key, value in values.items())
+            section += f"\nparams = {{ {fields} }}"
+        sections.append(section)
     sections.append(
         f'[tool.golf.analyses.visibility]\nentry = "{package}.visibility:analyse"\ninputs = {{ model = {json.dumps(default)} }}'
     )
@@ -267,6 +294,7 @@ def initialize(base, arguments, directory, venv):
     ignores = ["/build/", "/.venv/", "/.golf/", "__pycache__/", ".pytest_cache/"]
     sources = {}
     entries = {}
+    params = {}
     if configured and paths:
         supplied = []
         for path in paths:
@@ -318,9 +346,9 @@ def initialize(base, arguments, directory, venv):
                     print(f"{target} exceeds the Site Git object limit.", file=sys.stderr)
             sources[unique] = step_module(filename)
         if not sources:
-            sources["model"] = STARTER
+            sources["model"] = STARTER, {}
         source_dir = root / "src" / package
-        for module, source in sources.items():
+        for module, (source, values) in sources.items():
             entry = f"{package}.{module}:build"
             name = package if not paths else module
             from .targets import portable
@@ -332,11 +360,13 @@ def initialize(base, arguments, directory, venv):
             if name == "visibility":
                 name += "_model"
             entries[name] = entry
+            if values:
+                params[name] = values
             writes[source_dir / (module + ".py")] = source.encode()
         default = next(iter(entries))
         if not (source_dir / "__init__.py").exists():
             writes[source_dir / "__init__.py"] = b""
-        expression = "sum(1 for _ in model.iter_unique_parts())" if paths else "model.base.volume()"
+        expression = "sum(1 for _ in model.assembly.iter_unique_parts())" if paths else "model.base.volume()"
         label = "parts" if paths else "volume"
         writes[source_dir / "visibility.py"] = (
             HEADER + "\n" + f'\ndef analyse(model):\n    return {{"{label}": {expression}}}\n'
@@ -351,7 +381,7 @@ def initialize(base, arguments, directory, venv):
         homepage = root / "pages/index.html"
         if not homepage.exists():
             writes[homepage] = stage.read_bytes().replace(b'<html lang="en">', b'<html lang="en" data-golf-project>', 1)
-        text = project_text(existing, package, version, channel, entries, default)
+        text = project_text(existing, package, version, channel, entries, default, params=params)
         text = migrate_legacy(root, text, writes)
         if hashes:
             text = text.replace("[tool.golf]\n", f"[tool.golf]\ninput_sha256 = {json.dumps(hashes)}\n", 1)

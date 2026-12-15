@@ -7,6 +7,7 @@ checks the bindings' own checks of what they are given."""
 import copyreg
 import math
 import pickle
+import warnings
 import weakref
 
 import golf_py
@@ -14,6 +15,8 @@ from golf_py.compat import Axis, Box, Helix, Kind, Pos, fillet, mirror, offset
 
 
 def feature_names_preserve_existing_exports():
+    import copy
+
     names = [
         "Features",
         "ThinWall",
@@ -25,6 +28,9 @@ def feature_names_preserve_existing_exports():
         "FeatureFaces",
         "FeatureDiagnostic",
         "FeatureStage",
+        "FeatureStageFailure",
+        "FeatureStatus",
+        "FeatureReport",
     ]
     classes = [getattr(golf_py, name) for name in names]
     assert [cls.__name__ for cls in classes] == names
@@ -36,6 +42,15 @@ def feature_names_preserve_existing_exports():
     found = drilled.features()
     assert isinstance(found, golf_py.Features)
     hole = found.holes()[0]
+    report = golf_py.FeatureReport()
+    report.add(found)
+    for duplicate in (copy.copy, copy.deepcopy):
+        assert duplicate(found).is_current(drilled)
+        assert duplicate(hole).faces()[0].area(drilled) > 0
+        copied = duplicate(report)
+        assert copied.for_part(drilled).is_current(drilled)
+        copied.add(block.features(occlusion=False))
+    report.add(block.features(occlusion=False))
     assert isinstance(hole, golf_py.Hole)
     assert hole.kind() == "Through"
     assert isinstance(hole.steps()[0], golf_py.HoleStep)
@@ -51,7 +66,29 @@ def feature_names_preserve_existing_exports():
     assert abs(shaft.start() - 1) < 1e-6
     assert abs(shaft.length() - 9) < 1e-6
     assert shaft.max_radius() == 1
-    assert block.features(chord=0.2, angle=20).belongs_to(block)
+    full = block.features()
+    assert full.occlusion_enabled()
+    assert full.status() == golf_py.FeatureStatus.Complete
+    assert full.occlusion_status() == golf_py.FeatureStatus.Complete
+    assert full.occluded() == []
+    fast = counterbored.features(chord=0.2, angle=20, occlusion=False)
+    assert fast.is_current(counterbored)
+    assert fast.chord() == 0.2 and abs(fast.angle() - 20) < 1e-12
+    assert not fast.occlusion_enabled()
+    assert fast.status() == golf_py.FeatureStatus.Complete
+    assert fast.occlusion_status() == golf_py.FeatureStatus.Disabled
+    (saved_hole,) = fast.holes()
+    (full_hole,) = bored.holes()
+    assert saved_hole.depth() == full_hole.depth()
+    assert saved_hole.entry_occluded() == full_hole.entry_occluded()
+    assert saved_hole.exit_occluded() == full_hole.exit_occluded()
+    try:
+        fast.occluded()
+    except golf_py.FeatureUnavailableError as error:
+        assert isinstance(error, golf_py.GolfError) and isinstance(error, RuntimeError)
+        assert "occlusion" in str(error).lower()
+    else:
+        raise AssertionError("a disabled search returned occlusion findings")
     try:
         block.features(chord=0)
     except golf_py.InvalidArgumentError:
@@ -174,6 +211,52 @@ def a_chosen_product_is_what_the_whole_part_measures():
     assert restored.product_bodies() == restored.bodies()
 
 
+def recognition_uses_the_product_and_placement_subsets_can_be_checked_separately():
+    cube = golf_py.Part.cuboid(10, 10, 10)
+    plate = golf_py.Part.cuboid(10, 10, 1, golf_py.Location.translation(30, 0, 0))
+    part = golf_py.Part.union([cube, plate])
+    cube_body, plate_body = part.bodies()
+    part.set_product([cube_body], [], [])
+    features = part.features()
+    assert features.status() == golf_py.FeatureStatus.Complete
+    assert features.occlusion_status() == golf_py.FeatureStatus.Complete
+    assert features.thin_walls() == []
+    assert features.occluded() == []
+
+    assembly = golf_py.Assembly()
+    assembly.place(part, "cube", bodies=[cube_body])
+    assembly.place(part, "plate", bodies=[plate_body])
+    report = golf_py.FeatureReport()
+    (definition,) = assembly.iter_unique_parts()
+    report.add(features)
+    assert report.for_part(definition).thin_walls() == []
+    first, second = assembly.iter_placed_parts()
+    assert first.part is second.part
+    local_cube, local_plate = first.placed(), second.placed()
+    assert local_cube.features(occlusion=False).thin_walls() == []
+    (wall,) = local_plate.features(occlusion=False).thin_walls()
+    assert wall.thickness() == 1 and wall.is_current(local_plate)
+    assert not wall.is_current(part)
+
+    part.set_product([plate_body], [], [])
+    assert not features.is_current(part)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        assert report.for_part(part).thin_walls() == []
+    assert [warning.category for warning in caught] == [golf_py.StaleFeatureWarning]
+    (wall,) = part.features(occlusion=False).thin_walls()
+    assert wall.thickness() == 1 and wall.is_current(part)
+    assert all(face.area(part) > 0 for face in wall.faces())
+
+    part.set_product([], [], [])
+    empty = part.features()
+    assert empty.is_current(part)
+    assert empty.status() == golf_py.FeatureStatus.Complete
+    assert empty.occlusion_status() == golf_py.FeatureStatus.Complete
+    assert empty.thin_walls() == [] and empty.holes() == [] and empty.occluded() == []
+    assert part.features(occlusion=False).occlusion_status() == golf_py.FeatureStatus.Disabled
+
+
 def a_placement_places_the_bodies_it_chose():
     """A placement of chosen bodies places what each became in its part. The choice survives a
     pickle and a transfer, and a STEP export writes those bodies as their own product."""
@@ -278,6 +361,7 @@ def merged_bodies_show_once_in_each_placement():
 
 feature_names_preserve_existing_exports()
 a_chosen_product_is_what_the_whole_part_measures()
+recognition_uses_the_product_and_placement_subsets_can_be_checked_separately()
 a_placement_places_the_bodies_it_chose()
 merged_bodies_show_once_in_each_placement()
 session_parts_are_forked_per_call()

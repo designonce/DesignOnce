@@ -1262,7 +1262,10 @@ fn a_hole_through_a_block_is_a_through_hole_entered_from_the_top() {
             faces: cylinders_of(&part, 1.)
         }]
     );
-    assert!(!hole.entry_occluded && !hole.exit_occluded);
+    assert_eq!(
+        (hole.entry_occluded, hole.exit_occluded),
+        (Some(false), Some(false))
+    );
 }
 
 #[test]
@@ -1289,7 +1292,10 @@ fn a_blind_hole_ends_at_its_flat_floor_and_is_as_deep_as_it_is_drilled() {
     assert_eq!(*length, 0.);
     assert!((diameter - 2.).abs() <= ROUNDING);
     assert_eq!(faces, &vec![floor]);
-    assert!(!hole.entry_occluded && !hole.exit_occluded);
+    assert_eq!(
+        (hole.entry_occluded, hole.exit_occluded),
+        (Some(false), Some(false))
+    );
 }
 
 #[test]
@@ -1513,8 +1519,8 @@ fn a_hole_in_a_floor_under_a_ledge_has_its_entry_occluded() {
     };
     assert_eq!(hole.kind, HoleKind::BlindFlat);
     assert!((hole.axis.origin() - Vector3::new(1.6, 1.5, 1.)).length() <= ROUNDING);
-    assert!(hole.entry_occluded);
-    assert!(!hole.exit_occluded);
+    assert_eq!(hole.entry_occluded, Some(true));
+    assert_eq!(hole.exit_occluded, Some(false));
 }
 
 fn meshed(part: &Part) -> MeshedBody {

@@ -97,6 +97,14 @@ _HANDLES = (
     golf_py.Mark,
     golf_py.Sketch,
     golf_py.Chain,
+    golf_py.Features,
+    golf_py.Hole,
+    golf_py.HoleStep,
+    golf_py.ThinWall,
+    golf_py.Pocket,
+    golf_py.Thread,
+    golf_py.SharpCorner,
+    golf_py.FeatureFaces,
 )
 
 

@@ -24,6 +24,7 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(buck_build)'] }
 # Third party
 itertools = { workspace = true }
 rayon = { workspace = true }
+serde = { workspace = true }
 thiserror = { workspace = true }
 
 # This repo

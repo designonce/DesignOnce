@@ -23,10 +23,13 @@ rust_library(
         "oss//golf/crates/golf_visibility:golf_visibility",
         "third_party//rust:itertools",
         "third_party//rust:rayon",
+        "third_party//rust:serde",
         "third_party//rust:thiserror",
     ],
-    bin_deps = [
+    test_deps = [
         "oss//golf/crates/golf_ops:golf_ops",
+    ],
+    bin_deps = [
         "oss//golf/crates/golf_step_io:golf_step_io",
         "oss//golf/crates/golf_surfacing:golf_surfacing",
         "oss//golf/crates/golf_test_data:golf_test_data",

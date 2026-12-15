@@ -19,7 +19,11 @@ pub use golf::modelling_api::OffsetChains as ChainOffset;
 pub use golf::modelling_api::Sketch as SketchGeometry;
 pub use golf::modelling_api::*;
 
-pub use crate::features::FeaturesData as Features;
-pub use crate::features::HoleData as Hole;
-pub use crate::features::HoleStepData as HoleStep;
-pub use crate::features::ThinWallData as ThinWall;
+pub type Features = crate::features::Finding<golf::modelling_api::FeatureDetails>;
+pub type Hole = crate::features::Finding<golf::modelling_api::Hole>;
+pub type HoleStep = crate::features::Finding<golf::modelling_api::HoleSection>;
+pub type ThinWall = crate::features::Finding<golf::modelling_api::ThinWall>;
+pub type Thread = crate::features::Finding<golf::modelling_api::Thread>;
+pub type Pocket = crate::features::Finding<golf::modelling_api::Pocket>;
+pub type SharpCorner = crate::features::Finding<golf::modelling_api::SharpCorner>;
+pub type FeatureFaces = crate::features::Finding<golf::modelling_api::FeatureFaces>;

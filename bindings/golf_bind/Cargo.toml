@@ -21,6 +21,8 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(buck_build)'] }
 cadmpeg = ["dep:golf_cadmpeg_io"]
 js = ["dep:js-sys", "dep:wasm-bindgen"]
 python = [
+  "dep:bitcode",
+  "dep:serde",
   "dep:golf_simulation",
   "dep:pyo3",
   "dep:golf_pickle",
@@ -29,6 +31,7 @@ python = [
 ]
 
 [dependencies]
+bitcode = { workspace = true, optional = true }
 golf = { workspace = true }
 golf_bind_macro = { workspace = true }
 golf_cadmpeg_io = { workspace = true, optional = true }
@@ -40,5 +43,6 @@ golf_session = { workspace = true }
 golf_simulation = { workspace = true, optional = true }
 js-sys = { workspace = true, optional = true }
 pyo3 = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
 serde_json = { workspace = true }
 wasm-bindgen = { workspace = true, optional = true }

@@ -685,6 +685,119 @@ class ScaffoldIndexTest(unittest.TestCase):
                 uv = config.get("tool", {}).get("uv", {})
                 self.assertEqual(bool(uv.get("index")), channel == "branch-test")
                 self.assertEqual(bool(uv.get("sources")), channel == "branch-test")
+                self.assertNotIn("params", config["tool"]["golf"]["models"]["stand"])
+
+    def test_step_search_identifies_incomplete_definitions_and_continues(self):
+        from types import SimpleNamespace
+
+        import golf_py as g
+
+        source, _ = self.scaffold().step_module("example.step")
+        namespace = {"__file__": __file__}
+        exec(source, namespace)
+        assembly = g.Assembly()
+        sphere = g.Part.sphere(2)
+        sphere.set_name("ball")
+        block = g.Part.cuboid(10, 10, 10)
+        assembly.place(sphere)
+        assembly.place(sphere)
+        assembly.place(block)
+        namespace["read_step_asset"] = lambda path: SimpleNamespace(assembly=assembly)
+        with patch("sys.stderr", new_callable=io.StringIO) as log, self.assertWarns(g.IncompleteFeatureWarning):
+            model = namespace["build"](occlusion=True)
+        self.assertEqual(log.getvalue().count("Definition 1 (ball)"), 1)
+        self.assertIs(model.assembly, assembly)
+        self.assertEqual(model.report.for_part(sphere).status(), g.FeatureStatus.Partial)
+        self.assertEqual(model.report.for_part(block).status(), g.FeatureStatus.Complete)
+
+    def test_step_filters_select_definitions_without_changing_the_assembly(self):
+        from types import SimpleNamespace
+
+        import golf_py as g
+
+        namespace = {"__file__": __file__}
+        exec(self.scaffold().step_module("example.step")[0], namespace)
+        assembly = g.Assembly()
+        parts = [g.Part.cuboid(1, 1, 1) for _ in range(4)]
+        for part, name in zip(parts, ("Plate", "Plate", "plate", None), strict=True):
+            if name:
+                part.set_name(name)
+            assembly.place(part)
+        assembly.place(parts[0])
+        namespace["read_step_asset"] = lambda path: SimpleNamespace(assembly=assembly)
+        for filters, included in [
+            ({"whitelist": ["Plate"]}, {0, 1}),
+            ({"blacklist": ["Plate"]}, {2, 3}),
+            ({"whitelist": ["Plate", "plate"], "blacklist": ["Plate"]}, {2}),
+            ({"whitelist": []}, set()),
+            ({"blacklist": []}, {0, 1, 2, 3}),
+        ]:
+            with self.subTest(filters=filters):
+                model = namespace["build"](**filters)
+                self.assertIs(model.assembly, assembly)
+                self.assertEqual(len(list(assembly.iter_placed_parts())), 5)
+                for index, part in enumerate(parts):
+                    if index in included:
+                        self.assertTrue(model.report.for_part(part).is_current(part))
+                    else:
+                        with self.assertRaises(g.NotFoundError):
+                            model.report.for_part(part)
+        with patch("sys.stderr", new_callable=io.StringIO) as log:
+            namespace["build"](whitelist=["missing"])
+        self.assertIn("missing", log.getvalue())
+        for filters in ({"whitelist": "Plate"}, {"blacklist": [1]}):
+            with self.assertRaisesRegex(ValueError, "list of part names"):
+                namespace["build"](**filters)
+
+    def test_large_step_warns_before_first_search_and_only_for_selected_definitions(self):
+        from types import SimpleNamespace
+
+        import golf_py as g
+
+        namespace = {"__file__": __file__}
+        exec(self.scaffold().step_module("example.step")[0], namespace)
+        block = g.Part.cuboid(1, 1, 1)
+        result = block.features(occlusion=False)
+
+        def search(occlusion):
+            print("search", file=sys.stderr)
+            return result
+
+        def definition(name):
+            return SimpleNamespace(name=lambda: name, features=search)
+
+        parts = [definition(str(i)) for i in range(100)]
+        assembly = SimpleNamespace(iter_unique_parts=lambda: iter(parts))
+        namespace["read_step_asset"] = lambda path: SimpleNamespace(assembly=assembly)
+        namespace["g"] = SimpleNamespace(
+            FeatureReport=lambda: SimpleNamespace(add=lambda features: None), FeatureStatus=g.FeatureStatus
+        )
+        with patch("sys.stderr", new_callable=io.StringIO) as log:
+            namespace["build"]()
+        text = log.getvalue()
+        self.assertEqual(text.count("100 unique STEP definitions"), 1)
+        self.assertLess(text.index("whitelist"), text.index("search"))
+        with patch("sys.stderr", new_callable=io.StringIO) as log:
+            namespace["build"](blacklist=["0"])
+        self.assertNotIn("Warning", log.getvalue())
+        self.assertEqual(log.getvalue().count("search"), 99)
+
+    def test_step_parameters_are_written_per_target(self):
+        import tomllib
+
+        scaffold = self.scaffold()
+        _, original = scaffold.step_module("first.step")
+        _, other = scaffold.step_module("other.step.gz")
+        other["occlusion"] = True
+        entries = {name: f"stand.{name}:build" for name in ("first", "other", "model")}
+        params = {"first": original, "other": other}
+        config = tomllib.loads(
+            scaffold.project_text("", "stand", "0.3.2.dev1", "beta", entries, "first", params=params)
+        )
+        models = config["tool"]["golf"]["models"]
+        self.assertEqual(models["first"]["params"], {"occlusion": False})
+        self.assertEqual(models["other"]["params"], {"occlusion": True})
+        self.assertNotIn("params", models["model"])
 
     def test_old_beta_source_is_removed_without_changing_other_sources(self):
         remove_old_beta_index = self.scaffold().remove_old_beta_index

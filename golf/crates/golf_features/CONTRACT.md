@@ -122,15 +122,15 @@
 - `Approaches::build(part, mesh)` takes a `golf_visibility::MeshedBody` of the part. Its directions
   are each plane face's outward normal and both ways along each cylinder face's axis, made unit,
   sorted by `x`, then `y`, then `z` with a zero of either sign as zero, and each left out where it
-  is within `DIRECTION_TOLERANCE`, 1e-6, of one kept before it; a direction whose visibility cannot
-  be found is left out. Each approach holds what the mesh shows of every face looking back along its
-  direction.
+  is within `DIRECTION_TOLERANCE`, 1e-6, of one kept before it. Each approach holds what the mesh
+  shows of each judged face. A failed visibility direction and its error go in `failed_directions`.
 - A face's `hidden_share` from an approach is one less its visible share, and all of it where it
   faces away, projects to nothing or was not judged. An approach `sees` a face where at most
   `SEEN_TOLERANCE`, 0.05, of it is hidden: the mesh hides slivers narrower than its margin along the
   edges a small face shares with its neighbours.
-- A face whose direction or visibility could not be found is in `skipped`, in key order, and
-  `seen_from_none` gives the other faces no approach sees; none where there are no approaches.
+- A face whose direction or visibility could not be found is in `skipped`, in key order. This
+  includes faces without triangles. `seen_from_none` gives the faces judged from every approach and
+  seen from none. An empty or incomplete set of approach directions yields no such faces.
 
 ## Hull
 
@@ -151,7 +151,8 @@
 ## Machined
 
 - `Machined::build(part, hints, groups, approaches)` takes the hints, groups and approaches of the
-  same part.
+  same part. `build_without_occlusion` runs the checks that can work without the visibility mesh,
+  including hole entry and exit rays. `find_occluded` fills in occluded regions from approaches.
 - `threads` are the modelled threads. Neighbouring cylinder faces of one radius, within 1e-5 mm,
   about one axis make a chain. Two chains about one axis, of different radii, both next to exactly
   the same two NURBS faces make a thread: the larger chain gives the major diameter and the smaller
@@ -202,8 +203,10 @@
   base or a cone tip; and `Complex` otherwise, as a hole counterbored at both ends is, its far
   counterbore read from its entry as a flat base and a cylinder. Its axis runs through its entry
   into it, and its depth is the extent along the axis of its sections other than a cone tip.
-  `entry_occluded` is whether the ray out of its entry meets a face, and `exit_occluded` whether the
-  other meets a face that is not the bore's.
+  `entry_occluded` reports whether the ray out of its entry meets a face. `exit_occluded` reports
+  whether the other ray meets a face outside the bore. `None` indicates an indeterminate ray, which
+  adds a diagnostic. Where rays cannot establish the entry, the search uses the bore's shape,
+  preferring an open end and then the wider end.
 - A region all of whose faces are holes' or threads' is no pocket. A plane face of a region is a
   floor where no other plane of it has an outward normal whose cosine with its own is below -0.99, a
   point inside each other face is no more than 1e-3 mm below its plane, and the others' outward

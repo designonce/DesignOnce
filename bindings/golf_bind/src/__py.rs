@@ -20,6 +20,17 @@ use pyo3::types::PyType;
 use crate::api;
 
 mod assembly;
+mod reports;
+
+pub fn incomplete(message: &str) -> PyResult<()> {
+    Python::attach(|py| {
+        reports::warn(
+            py,
+            message,
+            py.get_type::<reports::IncompleteFeatureWarning>(),
+        )
+    })
+}
 
 /// Red, green and blue in sRGB and the opacity, each from 0 to 1, the opacity `None` where none
 /// was given.
@@ -81,7 +92,7 @@ impl<'py> PartTools<'py> {
 
 create_exception!(golf_py, GolfError, PyException);
 
-const KINDS: [api::ErrorKind; 11] = [
+const KINDS: [api::ErrorKind; 12] = [
     api::ErrorKind::InvalidArgument,
     api::ErrorKind::Unsupported,
     api::ErrorKind::Failed,
@@ -89,6 +100,7 @@ const KINDS: [api::ErrorKind; 11] = [
     api::ErrorKind::NotFound,
     api::ErrorKind::Ambiguous,
     api::ErrorKind::Untracked,
+    api::ErrorKind::FeatureUnavailable,
     api::ErrorKind::Io,
     api::ErrorKind::Opened,
     api::ErrorKind::WrongBase,
@@ -104,6 +116,7 @@ fn class_name(kind: api::ErrorKind) -> &'static str {
         api::ErrorKind::NotFound => "NotFoundError",
         api::ErrorKind::Ambiguous => "AmbiguousError",
         api::ErrorKind::Untracked => "UntrackedError",
+        api::ErrorKind::FeatureUnavailable => "FeatureUnavailableError",
         api::ErrorKind::WrongBase => "WrongBaseError",
         api::ErrorKind::RefreshRequired => "RefreshRequiredError",
         api::ErrorKind::Io => "IoError",
@@ -133,7 +146,9 @@ fn error_types(py: Python<'_>) -> PyResult<&Vec<Py<PyType>>> {
                 | api::ErrorKind::WrongBase
                 | api::ErrorKind::RefreshRequired => py.get_type::<PyValueError>(),
                 api::ErrorKind::Unsupported => py.get_type::<PyNotImplementedError>(),
-                api::ErrorKind::Failed | api::ErrorKind::Opened => py.get_type::<PyRuntimeError>(),
+                api::ErrorKind::Failed
+                | api::ErrorKind::FeatureUnavailable
+                | api::ErrorKind::Opened => py.get_type::<PyRuntimeError>(),
                 api::ErrorKind::NotFound
                 | api::ErrorKind::Ambiguous
                 | api::ErrorKind::Untracked => py.get_type::<PyLookupError>(),
@@ -317,7 +332,7 @@ macro_rules! pickled_handles {
                     return Ok(handle.saved_history().to_string());
                 }
             )*
-            Err(pyo3::exceptions::PyTypeError::new_err("expected a Golf handle"))
+            reports::stream(handle)
         }
 
         fn register_handles(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -444,6 +459,7 @@ pickled_groups! {
 
 pub fn register_pickle(m: &Bound<'_, PyModule>) -> PyResult<()> {
     assembly::register(m)?;
+    reports::register(m)?;
     m.add_function(pyo3::wrap_pyfunction!(_restore_part, m)?)?;
     m.add_function(pyo3::wrap_pyfunction!(_install_part_build, m)?)?;
     m.add_function(pyo3::wrap_pyfunction!(_part_build, m)?)?;

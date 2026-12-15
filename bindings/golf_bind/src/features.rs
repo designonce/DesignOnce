@@ -1,62 +1,206 @@
 /* Copyright (C) 2026 Admix Pty. Ltd.
 SPDX-License-Identifier: MIT OR Apache-2.0 */
 
-use golf::modelling_api::Hole as ModelHole;
-use golf::modelling_api::HoleSection as ModelSection;
-use golf::modelling_api::ThinWall as ModelWall;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use golf::modelling_api as model;
+use golf::part::PartKey;
+use golf::part::PartStreamKey;
 use golf_bind_macro::class;
 
 use crate::api;
 
-#[derive(Clone)]
-pub struct FeaturesData {
-    read_at: golf::part::PartKey,
-    holes: Vec<HoleData>,
-    walls: Vec<ThinWallData>,
-    details: api::FeatureDetails,
+/// The capture and its unchanged origin are immutable. Only a matching restore advances
+/// the binding. Even a search with no findings has this identity.
+#[derive(Clone, Copy)]
+pub(crate) struct Source {
+    pub capture: PartKey,
+    pub origin: PartKey,
+    pub stream: PartStreamKey,
+    pub bound: bool,
+}
+
+impl Source {
+    // An earlier save on the same stream may predate the feature, even when the
+    // report has no handles that could tell the two revisions apart.
+    pub fn includes_capture(self, part: &api::Part) -> bool {
+        let part = part.part();
+        let includes = |key: PartKey| {
+            key.stream() == self.capture.stream() && key.version() >= self.capture.version()
+        };
+        includes(part.key())
+            || part
+                .ancestry()
+                .iter()
+                .rev()
+                .take_while(|link| link.restored)
+                .any(|link| includes(link.source))
+    }
+
+    pub fn current(self, part: &api::Part) -> bool {
+        self.bound
+            && self.stream == part.part().key().stream()
+            && self.includes_capture(part)
+            && self.origin == part.part().unchanged_origin()
+    }
+}
+
+/// Keys here index roles in the original measurements. Never look them up in a later part.
+#[derive(Default)]
+pub(crate) struct Handles {
+    pub faces: BTreeMap<api::EntityId, api::Face>,
+    pub edges: BTreeMap<api::EntityId, api::Edge>,
+    pub vertices: BTreeMap<api::EntityId, api::Vertex>,
+}
+
+/// Use the same ordered set for capture and both pickle directions.
+#[derive(Default)]
+pub(crate) struct Ids {
+    pub faces: BTreeSet<api::EntityId>,
+    pub edges: BTreeSet<api::EntityId>,
+    pub vertices: BTreeSet<api::EntityId>,
+}
+
+pub(crate) trait Roles {
+    fn collect_ids(&self, ids: &mut Ids);
+
+    fn roles(&self) -> Ids {
+        let mut ids = Ids::default();
+        self.collect_ids(&mut ids);
+        ids
+    }
+}
+
+macro_rules! face_roles {
+    ($($name:ident: $($role:ident),+;)*) => {
+        $(
+            impl Roles for model::$name {
+                fn collect_ids(&self, ids: &mut Ids) {
+                    $(ids.faces.extend(&self.$role);)+
+                }
+            }
+        )*
+    }
+}
+
+face_roles! {
+    HoleSection: faces;
+    ThinWall: faces;
+    Thread: faces, major_faces, minor_faces, flanks;
+    Pocket: faces, floors;
+    FeatureFaces: faces;
+}
+
+impl Roles for model::Hole {
+    fn collect_ids(&self, ids: &mut Ids) {
+        ids.faces.extend(&self.faces);
+        for step in &self.sections {
+            step.collect_ids(ids);
+        }
+    }
+}
+
+impl Roles for model::SharpCorner {
+    fn collect_ids(&self, ids: &mut Ids) {
+        ids.faces.extend(&self.faces);
+        ids.edges.extend(&self.edges);
+        ids.vertices.extend(&self.vertices);
+    }
+}
+
+impl Roles for model::FeatureDetails {
+    fn collect_ids(&self, ids: &mut Ids) {
+        for h in &self.holes {
+            h.collect_ids(ids);
+        }
+        for w in &self.thin_walls {
+            w.collect_ids(ids);
+        }
+        for t in &self.threads {
+            t.collect_ids(ids);
+        }
+        for p in &self.pockets {
+            p.collect_ids(ids);
+        }
+        for c in &self.sharp_corners {
+            c.collect_ids(ids);
+        }
+        for o in &self.occluded {
+            o.collect_ids(ids);
+        }
+    }
 }
 
 #[derive(Clone)]
-pub struct HoleData {
-    pub(crate) read_at: golf::part::PartKey,
-    faces: Vec<api::Face>,
-    pub(crate) info: ModelHole,
-    steps: Vec<HoleStepData>,
+pub struct Finding<T> {
+    pub(crate) source: Source,
+    pub(crate) info: T,
+    pub(crate) handles: Arc<Handles>,
 }
 
-#[derive(Clone)]
-pub struct ThinWallData {
-    pub(crate) read_at: golf::part::PartKey,
-    faces: Vec<api::Face>,
-    pub(crate) info: ModelWall,
+impl<T> Finding<T> {
+    fn children<U: Clone>(&self, rows: &[U]) -> Vec<Finding<U>> {
+        rows.iter()
+            .map(|info| Finding {
+                source: self.source,
+                info: info.clone(),
+                handles: self.handles.clone(),
+            })
+            .collect()
+    }
+
+    pub(crate) fn face_handles(&self, ids: &[api::EntityId]) -> Vec<api::Face> {
+        ids.iter().map(|id| self.handles.faces[id]).collect()
+    }
 }
 
-#[derive(Clone)]
-pub struct HoleStepData {
-    read_at: golf::part::PartKey,
-    faces: Vec<api::Face>,
-    info: ModelSection,
-}
+impl Finding<model::FeatureDetails> {
+    fn verified_regions(&self) -> api::Result<Vec<api::FeatureFaces>> {
+        use api::FeatureStatus::*;
+        let reason = match self.info.occlusion_status {
+            Complete | Partial => return Ok(self.children(&self.info.occluded)),
+            Disabled => "occlusion was disabled. Rerun part.features(occlusion=True)".to_owned(),
+            Failed => format!(
+                "occlusion failed. Check skipped() for details: {}",
+                self.info.skipped_messages.join(", ")
+            ),
+        };
+        Err(api::ModelError::new(
+            api::ErrorKind::FeatureUnavailable,
+            "occluded",
+            reason,
+        ))
+    }
 
-fn has_faces<'a>(
-    part: &api::Part,
-    read_at: golf::part::PartKey,
-    faces: impl Iterator<Item = &'a api::Face>,
-) -> bool {
-    read_at.stream() == part.part().key().stream()
-        && faces.map(api::Face::id).all(|id| part.face(&id).is_ok())
-}
+    pub(crate) fn incomplete(&self) -> Option<String> {
+        matches!(
+            self.info.status,
+            api::FeatureStatus::Partial | api::FeatureStatus::Failed
+        )
+        .then(|| {
+            format!(
+                "Feature search {:?}. {}. Check skipped() for details.",
+                self.info.status,
+                self.info
+                    .skipped_messages
+                    .first()
+                    .map_or("Unknown cause", String::as_str)
+            )
+        })
+    }
 
-fn resolve_faces(part: &api::Part, ids: &[api::EntityId]) -> api::Result<Vec<api::Face>> {
-    ids.iter().map(|id| part.face(id)).collect()
-}
+    pub(crate) fn occlusion_warning(&self) -> Option<String> {
+        (self.info.occlusion_status == api::FeatureStatus::Partial).then(|| {
+            "Occlusion coverage is partial. Check skipped() before relying on the result.".into()
+        })
+    }
 
-impl FeaturesData {
-    pub fn build(part: &api::Part, chord: f64, angle: f64) -> api::Result<Self> {
-        let mut details = part.features(chord, angle)?;
-        let read_at = part.part().key();
-        let mut holes = std::mem::take(&mut details.holes);
-        holes.sort_by(|a, b| {
+    pub fn build(part: &api::Part, chord: f64, angle: f64, occlusion: bool) -> api::Result<Self> {
+        let mut info = part.features_with_occlusion(chord, angle, occlusion)?;
+        let capture = part.part().key();
+        info.holes.sort_by(|a, b| {
             a.axis
                 .origin()
                 .to_array()
@@ -66,112 +210,94 @@ impl FeaturesData {
                 .find(|order| !order.is_eq())
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
-        let holes = holes
-            .into_iter()
-            .map(|info| {
-                let steps = info
-                    .sections
-                    .iter()
-                    .map(|section| {
-                        Ok(HoleStepData {
-                            read_at,
-                            faces: resolve_faces(part, &section.faces)?,
-                            info: section.clone(),
-                        })
-                    })
-                    .collect::<api::Result<_>>()?;
-                Ok(HoleData {
-                    read_at,
-                    faces: resolve_faces(part, &info.faces)?,
-                    info,
-                    steps,
-                })
-            })
-            .collect::<api::Result<_>>()?;
-        let mut walls = std::mem::take(&mut details.thin_walls);
-        walls.sort_by(|a, b| a.thickness.total_cmp(&b.thickness));
-        let walls = walls
-            .into_iter()
-            .map(|info| {
-                Ok(ThinWallData {
-                    read_at,
-                    faces: resolve_faces(part, &info.faces)?,
-                    info,
-                })
-            })
-            .collect::<api::Result<_>>()?;
+        info.thin_walls
+            .sort_by(|a, b| a.thickness.total_cmp(&b.thickness));
+        let mut handles = Handles::default();
+        let ids = info.roles();
+        for id in ids.faces {
+            handles.faces.insert(id, part.face(&id)?);
+        }
+        for id in ids.edges {
+            handles.edges.insert(id, part.edge(&id)?);
+        }
+        for id in ids.vertices {
+            handles.vertices.insert(id, part.vertex(&id)?);
+        }
         Ok(Self {
-            read_at,
-            holes,
-            walls,
-            details,
+            source: Source {
+                capture,
+                origin: part.part().unchanged_origin(),
+                stream: capture.stream(),
+                bound: true,
+            },
+            info,
+            handles: Arc::new(handles),
         })
     }
 }
 
-/// Holes and thin walls found in one part.
-#[class(wraps = api::Features)]
+/// Historical measurements and tracked geometry for one definition in local coordinates.
+#[class(wraps = api::Features, identity_copy)]
 impl Features {
     fn holes(&self) -> Vec<api::Hole> {
-        self.holes.clone()
+        self.children(&self.info.holes)
     }
-
     fn thin_walls(&self) -> Vec<api::ThinWall> {
-        self.walls.clone()
+        self.children(&self.info.thin_walls)
     }
-
-    fn belongs_to(&self, part: &api::Part) -> bool {
-        let faces = self
-            .holes
-            .iter()
-            .flat_map(|hole| &hole.faces)
-            .chain(self.walls.iter().flat_map(|wall| &wall.faces));
-        has_faces(part, self.read_at, faces)
-            && self
-                .details
-                .threads
-                .iter()
-                .flat_map(|t| &t.faces)
-                .chain(self.details.pockets.iter().flat_map(|p| &p.faces))
-                .chain(self.details.sharp_corners.iter().flat_map(|c| &c.faces))
-                .chain(self.details.occluded.iter().flat_map(|o| &o.faces))
-                .all(|id| part.face(id).is_ok())
+    /// True only on the same definition without edits since capture.
+    fn is_current(&self, part: &api::Part) -> bool {
+        self.source.current(part)
     }
-
+    fn status(&self) -> api::FeatureStatus {
+        self.info.status
+    }
+    fn occlusion_status(&self) -> api::FeatureStatus {
+        self.info.occlusion_status
+    }
+    fn occlusion_enabled(&self) -> bool {
+        self.info.occlusion_status != api::FeatureStatus::Disabled
+    }
+    fn chord(&self) -> f64 {
+        self.info.chord
+    }
+    fn angle(&self) -> f64 {
+        self.info.angle
+    }
     fn skipped(&self) -> Vec<String> {
-        self.details.skipped_messages.clone()
+        self.info.skipped_messages.clone()
     }
-
     fn threads(&self) -> Vec<api::Thread> {
-        self.details.threads.clone()
+        self.children(&self.info.threads)
     }
-
     fn pockets(&self) -> Vec<api::Pocket> {
-        self.details.pockets.clone()
+        self.children(&self.info.pockets)
     }
-
     fn sharp_corners(&self) -> Vec<api::SharpCorner> {
-        self.details.sharp_corners.clone()
+        self.children(&self.info.sharp_corners)
     }
-
-    fn occluded(&self) -> Vec<api::FeatureFaces> {
-        self.details.occluded.clone()
+    /// Verified occluded regions. Warns for partial coverage and raises if unavailable.
+    #[bind(warning = self.0.occlusion_warning())]
+    fn occluded(&self) -> api::Result<Vec<api::FeatureFaces>> {
+        self.verified_regions()
     }
-
     fn preparation_skipped(&self) -> Vec<api::FeatureDiagnostic> {
-        self.details.preparation_skipped.clone()
+        self.info.preparation_skipped.clone()
+    }
+    fn stage_failures(&self) -> Vec<api::FeatureStageFailure> {
+        self.info.stage_failures.clone()
     }
 }
 
 /// A hole found in a part.
-#[class(wraps = api::Hole, list)]
+#[class(wraps = api::Hole, list, identity_copy)]
 impl Hole {
-    fn belongs_to(&self, part: &api::Part) -> bool {
-        has_faces(part, self.read_at, self.faces.iter())
+    fn is_current(&self, part: &api::Part) -> bool {
+        self.source.current(part)
     }
 
     fn faces(&self) -> Vec<api::Face> {
-        self.faces.clone()
+        self.face_handles(&self.info.faces)
     }
 
     fn axis(&self) -> api::Result<api::Axis> {
@@ -194,28 +320,42 @@ impl Hole {
         format!("{:?}", self.info.kind)
     }
 
-    fn entry_occluded(&self) -> bool {
-        self.info.entry_occluded
+    /// Raises FeatureUnavailableError if the entry ray was inconclusive.
+    fn entry_occluded(&self) -> api::Result<bool> {
+        self.info.entry_occluded.ok_or_else(|| {
+            api::ModelError::new(
+                api::ErrorKind::FeatureUnavailable,
+                "entry_occluded",
+                "The entry ray was inconclusive. Check skipped() on the feature search.",
+            )
+        })
     }
 
-    fn exit_occluded(&self) -> bool {
-        self.info.exit_occluded
+    /// Raises FeatureUnavailableError if the exit ray was inconclusive.
+    fn exit_occluded(&self) -> api::Result<bool> {
+        self.info.exit_occluded.ok_or_else(|| {
+            api::ModelError::new(
+                api::ErrorKind::FeatureUnavailable,
+                "exit_occluded",
+                "The exit ray was inconclusive. Check skipped() on the feature search.",
+            )
+        })
     }
 
     fn steps(&self) -> Vec<api::HoleStep> {
-        self.steps.clone()
+        self.children(&self.info.sections)
     }
 }
 
 /// One section of a hole, in order from its entry.
-#[class(wraps = api::HoleStep)]
+#[class(wraps = api::HoleStep, identity_copy)]
 impl HoleStep {
-    fn belongs_to(&self, part: &api::Part) -> bool {
-        has_faces(part, self.read_at, self.faces.iter())
+    fn is_current(&self, part: &api::Part) -> bool {
+        self.source.current(part)
     }
 
     fn faces(&self) -> Vec<api::Face> {
-        self.faces.clone()
+        self.face_handles(&self.info.faces)
     }
 
     fn kind(&self) -> String {
@@ -258,14 +398,14 @@ impl HoleStep {
 }
 
 /// Two faces separated by a thin region of material.
-#[class(wraps = api::ThinWall, list)]
+#[class(wraps = api::ThinWall, list, identity_copy)]
 impl ThinWall {
-    fn belongs_to(&self, part: &api::Part) -> bool {
-        has_faces(part, self.read_at, self.faces.iter())
+    fn is_current(&self, part: &api::Part) -> bool {
+        self.source.current(part)
     }
 
     fn faces(&self) -> Vec<api::Face> {
-        self.faces.clone()
+        self.face_handles(&self.info.faces)
     }
 
     fn thickness(&self) -> f64 {
@@ -275,4 +415,20 @@ impl ThinWall {
     fn nearest_points(&self) -> Vec<api::Point3> {
         self.info.points.to_vec()
     }
+}
+
+#[test]
+fn a_partial_search_warns_and_keeps_verified_regions() -> api::Result<()> {
+    let mut part = api::Part::cuboid(10., 10., 10., None)?;
+    part.cut(&api::Part::cuboid(2., 2., 2., None)?)?;
+    let mut found = api::Features::build(&part, 0.1, 15., true)?;
+    assert!(found.occlusion_warning().is_none());
+    let verified = found.verified_regions()?;
+    assert_eq!(verified.len(), 1);
+    found.info.occlusion_status = api::FeatureStatus::Partial;
+    assert!(found.occlusion_warning().is_some());
+    let partial = found.verified_regions()?;
+    assert_eq!(partial.len(), 1);
+    assert_eq!(partial[0].info, verified[0].info);
+    Ok(())
 }

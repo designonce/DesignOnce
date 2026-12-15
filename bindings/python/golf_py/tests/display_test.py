@@ -2,8 +2,10 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
 import json
+import pickle
 import struct
 import unittest
+import warnings
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -59,14 +61,14 @@ class DisplayTest(unittest.TestCase):
         self.assertEqual(hole.kind(), "BlindFlat")
         self.assertAlmostEqual(hole.depth(), 4, delta=0.001)
         self.assertEqual(hole.diameter(), 2)
-        self.assertTrue(hole.belongs_to(drilled))
-        self.assertFalse(hole.belongs_to(g.Part.cuboid(10, 10, 10)))
+        self.assertTrue(hole.is_current(drilled))
+        self.assertFalse(hole.is_current(g.Part.cuboid(10, 10, 10)))
         self.assertEqual([step.kind() for step in hole.steps()], ["Counterbore", "Cylinder", "FlatBase"])
         self.assertIsInstance(hole.axis(), g.Axis)
         self.assertEqual(hole.entry(), hole.axis().origin())
         self.assertTrue(all(isinstance(face, g.Face) and drilled.face(face.id()) == face for face in hole.faces()))
         self.assertEqual([step.max_radius() for step in hole.steps()[:2]], [2, 1])
-        self.assertTrue(all(step.belongs_to(drilled) for step in hole.steps()))
+        self.assertTrue(all(step.is_current(drilled) for step in hole.steps()))
 
         pocket = g.Part.cuboid(2, 2, 4.2, at=g.Location.translation(0, 0, 0.4))
         recessed = g.Part.cuboid(10, 10, 5)
@@ -76,24 +78,127 @@ class DisplayTest(unittest.TestCase):
         wall = walls[0]
         self.assertIsInstance(wall, g.ThinWall)
         self.assertAlmostEqual(wall.thickness(), 0.8, delta=0.001)
-        self.assertTrue(wall.belongs_to(recessed))
-        self.assertFalse(wall.belongs_to(g.Part.cuboid(10, 10, 5)))
+        self.assertTrue(wall.is_current(recessed))
+        self.assertFalse(wall.is_current(g.Part.cuboid(10, 10, 5)))
         self.assertEqual(len(wall.faces()), 2)
         self.assertTrue(all(isinstance(face, g.Face) and recessed.face(face.id()) == face for face in wall.faces()))
         self.assertEqual(len(wall.nearest_points()), 2)
-        self.assertTrue(recessed.features().belongs_to(recessed))
+        self.assertTrue(recessed.features().is_current(recessed))
+
+    def test_plain_pickle_leaves_report_detached_until_explicit_resolution(self):
+        part = g.Part.cuboid(10, 10, 4)
+        part.cut(g.Part.cuboid(4, 4, 4, at=g.Location.translation(0, 0, 3)))
+        empty = g.Part.empty()
+        assembly = g.Assembly()
+        assembly.place(part)
+        assembly.place(empty)
+        report = g.FeatureReport()
+        report.add(part.features(occlusion=False))
+        report.add(empty.features())
+        for _ in range(2):
+            report, assembly = pickle.loads(pickle.dumps((report, assembly), protocol=5))
+            part, empty = assembly.iter_unique_parts()
+            for definition in (part, empty):
+                with self.assertRaises(g.NotFoundError):
+                    report.for_part(definition)
+                with warnings.catch_warnings(record=True) as caught:
+                    warnings.simplefilter("always")
+                    self.assertTrue(report.resolve(definition).is_current(definition))
+                self.assertEqual(caught, [])
+            self.assertEqual(report.resolve(empty).pockets(), [])
+            self.assertEqual(report.resolve(empty).occlusion_status(), g.FeatureStatus.Complete)
+            with self.assertRaises(g.WrongPartError):
+                report.resolve(part.fork())
+
+        with self.assertRaises(g.WrongPartError):
+            report.resolve(g.Part.cuboid(10, 10, 4))
+        found = report.resolve(part)
+        (pocket,) = found.pockets()
+        (corner,) = found.sharp_corners()
+        self.assertTrue(pocket.is_current(part))
+        self.assertTrue(corner.is_current(part))
+        (floor,) = pocket.floors()
+        self.assertIsInstance(floor, g.Face)
+        self.assertAlmostEqual(floor.area(part), 16)
+        self.assertTrue(all(isinstance(v, g.Vertex) for v in corner.vertices()))
+        self.assertTrue(all(isinstance(e, g.Edge) for e in corner.edges()))
+        self.assertEqual(len(corner.vertices()), 4)
+        self.assertEqual(len(corner.edges()), 8)
+
+        part.set_name("edited")
+        with self.assertWarnsRegex(g.StaleFeatureWarning, r"part\.features\("):
+            stale = report.resolve(part)
+        self.assertFalse(stale.is_current(part))
+        self.assertFalse(pocket.is_current(part))
+        self.assertFalse(corner.is_current(part))
+        self.assertEqual(stale.occlusion_status(), g.FeatureStatus.Disabled)
+        self.assertEqual(len(floor.resolve(part)), 1)
+        self.assertAlmostEqual(floor.area(part), 16)
+        with self.assertRaises(g.NotFoundError):
+            report.for_part(part)
+
+        part.cut(g.Part.cuboid(1, 20, 20))
+        report, part = pickle.loads(pickle.dumps((report, part), protocol=5))
+        with self.assertWarns(g.StaleFeatureWarning):
+            (pocket,) = report.resolve(part).pockets()
+        (floor,) = pocket.floors()
+        pieces = floor.resolve(part)
+        self.assertEqual(len(pieces), 2)
+        self.assertAlmostEqual(sum(piece.area(part) for piece in pieces), 12)
+
+    def test_detached_search_requires_a_save_at_or_after_capture(self):
+        for bore in (False, True):
+            part = g.Part.cuboid(10, 10, 10)
+            earlier = pickle.loads(pickle.dumps(part))
+            if bore:
+                part.hole(g.Location.translation(0, 0, 5), 1)
+            else:
+                part.set_name("revision two")
+            report = g.FeatureReport()
+            report.add(part.features(occlusion=False))
+            saved = pickle.loads(pickle.dumps(report))
+            with self.assertRaises(g.WrongPartError):
+                saved.resolve(pickle.loads(pickle.dumps(earlier)))
+            current = pickle.loads(pickle.dumps(part))
+            self.assertTrue(saved.resolve(current).is_current(current))
+
+    def test_plain_pickle_report_resolve_refuses_ambiguous_restore_ancestry(self):
+        source = g.Part.cuboid(10, 10, 10)
+        restored = pickle.loads(pickle.dumps(source, protocol=5))
+        report = g.FeatureReport()
+        report.add(source.features(occlusion=False))
+        report.add(restored.features(occlusion=False))
+        detached, descendant = pickle.loads(pickle.dumps((report, restored), protocol=5))
+        with self.assertRaises(g.AmbiguousError):
+            detached.resolve(descendant)
 
     def test_render_thin_wall_from_its_part(self):
         pocket = g.Part.cuboid(2, 2, 4.2, at=g.Location.translation(0, 0, 0.4))
         part = g.Part.cuboid(10, 10, 5)
         part.cut(pocket)
         wall = part.features().thin_walls()[0]
+        detached = pickle.loads(pickle.dumps(wall))
+        with self.assertRaisesRegex(g.InvalidArgumentError, "detached"):
+            render(part, show_features=[detached], size=(64, 48), renderer=g.Renderer.cpu())
         image = render(part, show_features=[wall], size=(64, 48), renderer=g.Renderer.cpu())
         self.assertEqual(len(image.resolved_render["section"]), 1)
         self.assertEqual(len(image.resolved_render["highlight"]["part"]), 2)
         plane = image.resolved_render["section"][0]
         for point in wall.nearest_points():
             self.assertAlmostEqual(sum(a * b for a, b in zip(plane[:3], point)), plane[3], delta=1e-6)
+
+    def test_render_rejects_a_rebound_feature_from_before_an_edit(self):
+        part = g.Part.cuboid(10, 10, 10)
+        part.hole(g.Location.translation(0, 0, 5), 1)
+        report = g.FeatureReport()
+        report.add(part.features(occlusion=False))
+        report, part = pickle.loads(pickle.dumps((report, part), protocol=5))
+        part.set_colour((1, 0, 0))
+        with self.assertWarns(g.StaleFeatureWarning):
+            (hole,) = report.resolve(part).holes()
+        self.assertFalse(hole.is_current(part))
+        with self.assertRaisesRegex(g.InvalidArgumentError, r"features\(\).*again"):
+            render(part, show_features=[hole], size=(64, 48), renderer=g.Renderer.cpu())
 
     def test_render_one_part_gives_an_iso_png(self):
         img = render(self.box)

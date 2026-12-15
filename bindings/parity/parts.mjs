@@ -189,7 +189,9 @@ function diffTotalsValues() {
 
 function featureValues(part) {
   const found = part.features();
+  if (found.occlusion_status() !== g.FeatureStatus.Complete) throw new Error(found.skipped().join("; "));
   const axis = (a) => [nums(a.origin()), nums(a.direction())];
+  const faces = (handles) => handles.to_array().map((face) => [face.id(), face.area(part)]);
   return {
     thin_walls: found
       .thin_walls()
@@ -237,16 +239,28 @@ function featureValues(part) {
         axis(t.axis()),
         t.major_diameter(),
         t.minor_diameter(),
-        t.major_faces(),
-        t.minor_faces(),
-        t.flanks(),
-        t.faces(),
+        faces(t.major_faces()),
+        faces(t.minor_faces()),
+        faces(t.flanks()),
+        faces(t.faces()),
       ]),
-    pockets: found.pockets().map((p) => [p.region(), p.floors(), nums(p.up()), p.faces()]),
-    occluded: found.occluded().map((o) => o.faces()),
-    sharp_corners: found.sharp_corners().map((c) => [c.vertices(), c.faces(), c.edges()]),
+    pockets: found.pockets().map((p) => [p.region(), faces(p.floors()), nums(p.up()), faces(p.faces())]),
+    occluded: found.occluded().map((o) => faces(o.faces())),
+    sharp_corners: found.sharp_corners().map((c) => [
+      c
+        .vertices()
+        .to_array()
+        .map((v) => [v.id(), nums(v.point(part))]),
+      faces(c.faces()),
+      c
+        .edges()
+        .to_array()
+        .map((e) => [e.id(), e.length(part)]),
+    ]),
     skipped: found.skipped(),
-    preparation_skipped: found.preparation_skipped().map((s) => [g.FeatureStage[s.stage()], s.entity(), s.message()]),
+    preparation_skipped: found
+      .preparation_skipped()
+      .map((s) => [g.FeatureStage[s.stage()], s.entity() ?? null, s.message()]),
   };
 }
 
@@ -264,7 +278,9 @@ function machinedValues() {
   drilled.hole(top, 1, 3);
   const drilled2 = block.fork();
   drilled2.hole(top, 1);
-  const parts = [g.Part.cuboid(10, 10, 1), drilled2, drilled, counterbored, countersunk, cutPart];
+  const cavity = g.Part.cuboid(6, 6, 6);
+  cavity.cut(g.Part.cuboid(2, 2, 2));
+  const parts = [g.Part.cuboid(10, 10, 1), drilled2, drilled, counterbored, countersunk, cutPart, cavity];
   const values = parts.map(featureValues);
   const kinds = [["Cylinder"], ["Cylinder", "FlatBase"], ["Counterbore", "Cylinder"], ["Countersink", "Cylinder"]];
   const depths = [10, 3, 10, 10];
@@ -278,6 +294,12 @@ function machinedValues() {
     }
   });
   if (values[0].thin_walls[0][1] !== 1 || values[5].pockets.length !== 1) throw new Error("missing fixture features");
+  const corners = values[5].sharp_corners;
+  if (corners.length !== 1 || JSON.stringify(corners[0].map((handles) => handles.length)) !== "[4,5,8]") {
+    throw new Error("missing fixture corner geometry");
+  }
+  const cavityFaces = values[6].occluded;
+  if (cavityFaces.length !== 1 || cavityFaces[0].length !== 6) throw new Error("missing fixture cavity faces");
   return values;
 }
 
@@ -285,6 +307,72 @@ function featurelessValues() {
   const values = featureValues(g.Part.cuboid(10, 10, 10));
   if (!Object.values(values).every((v) => v.length === 0)) throw new Error("cube has features");
   return values;
+}
+
+function featureCoverageValues() {
+  const part = g.Part.cuboid(6, 3, 4);
+  part.cut(g.Part.cuboid(1, 5, 2, g.Location.translation(0, 0, 1.5)));
+  part.cut(g.Part.cuboid(4, 5, 2));
+  part.cut(g.Part.cylinder(0.3, 1, g.Location.translation(-1.4, 0, -1)));
+  const full = part.features(0.2, 20);
+  const fast = part.features(0.2, 20, false);
+  const empty = g.Part.empty();
+  const noFaces = empty.features();
+  // A sphere has no planar or cylindrical approach directions.
+  const warn = console.warn;
+  const warnings = [];
+  let failed;
+  try {
+    console.warn = (message) => warnings.push(message);
+    failed = g.Part.sphere(2).features(0.2, 20);
+  } finally {
+    console.warn = warn;
+  }
+  if (warnings.length !== 1) throw new Error("incomplete feature search should warn once");
+  const failures = failed.stage_failures();
+  if (
+    failures.length !== 1 ||
+    failures[0].stage() !== g.FeatureStage.Approaches ||
+    failed.status() !== g.FeatureStatus.Partial ||
+    failed.occlusion_status() !== g.FeatureStatus.Failed ||
+    failed.skipped().length === 0 ||
+    full.occlusion_status() !== g.FeatureStatus.Complete ||
+    fast.occlusion_status() !== g.FeatureStatus.Disabled ||
+    fast.status() !== g.FeatureStatus.Complete ||
+    noFaces.status() !== g.FeatureStatus.Complete ||
+    noFaces.occlusion_status() !== g.FeatureStatus.Complete ||
+    noFaces.occluded().length !== 0
+  ) {
+    throw new Error("incorrect feature coverage");
+  }
+  for (const found of [full, fast]) {
+    const [hole] = found.holes().to_array();
+    if (!hole.entry_occluded() || hole.exit_occluded()) throw new Error("incorrect hole occlusion");
+    if (!found.is_current(part) || !hole.is_current(part) || found.is_current(part.fork())) {
+      throw new Error("incorrect feature revision");
+    }
+  }
+  part.set_name("edited");
+  if (fast.is_current(part)) throw new Error("an edit kept the recognition result current");
+  const disabledError = error(() => fast.occluded());
+  const failedError = error(() => failed.occluded());
+  if (disabledError?.[0] !== "FeatureUnavailable" || failedError?.[0] !== "FeatureUnavailable") {
+    throw new Error("unavailable occlusion returned findings");
+  }
+  return [
+    ...[full, fast, noFaces, failed].map((found) => [
+      g.FeatureStatus[found.status()],
+      g.FeatureStatus[found.occlusion_status()],
+      found.chord(),
+      found.angle(),
+      found.occlusion_enabled(),
+      found.is_current(part),
+    ]),
+    disabledError,
+    failedError,
+    failures[0].message(),
+    warnings[0],
+  ];
 }
 
 function inspectionValues() {
@@ -848,6 +936,7 @@ const values = {
   diff_totals_values: diffTotalsValues,
   machined_values: machinedValues,
   featureless_values: featurelessValues,
+  feature_coverage_values: featureCoverageValues,
   inspection: inspectionValues,
   "inspection precision": inspectionPrecisionValues,
   matrix: () => nums(g.Location.about(z, 30).matrix()),

@@ -9,6 +9,7 @@ import functools
 import gzip
 import hashlib
 import re
+import sys
 from contextvars import ContextVar
 from pathlib import Path
 
@@ -39,6 +40,36 @@ STEP_REPORT = (
 
 _step_source = ContextVar("step_source", default=None)
 _XT_SUFFIXES = {".x_t", ".x_b", ".xmt_txt", ".xmt_bin"}
+
+
+def feature_definitions(assembly, whitelist=None, blacklist=None):
+    """Select STEP definitions for recognition. Keep original indices for diagnostics."""
+    for key, names in (("whitelist", whitelist), ("blacklist", blacklist)):
+        if names is not None and (not isinstance(names, list) or not all(isinstance(n, str) for n in names)):
+            raise ValueError(f"{key} must be a list of part names")
+    allowed = None if whitelist is None else set(whitelist)
+    excluded = set(blacklist or ())
+    selected = []
+    seen = set()
+    for index, part in enumerate(assembly.iter_unique_parts(), 1):
+        name = part.name()
+        seen.add(name)
+        if (allowed is None or name in allowed) and name not in excluded:
+            selected.append((index, part))
+    for key, names in (("whitelist", allowed), ("blacklist", excluded)):
+        missing = (names or set()) - seen
+        if missing:
+            print(f"Warning: {key} names not found in STEP definitions: {sorted(missing)!r}", file=sys.stderr)
+    if len(selected) >= 100:
+        print(
+            f"Warning: feature detection on {len(selected)} unique STEP definitions can take a long time "
+            "and may exceed the script timeout. In pyproject.toml, set the model target's "
+            'params = { occlusion = false, whitelist = ["Bracket"] } using the exact part names you need. '
+            "Use whitelist = [] to import the full assembly without feature detection.",
+            file=sys.stderr,
+            flush=True,
+        )
+    return selected
 
 
 def _known_single_file(path):

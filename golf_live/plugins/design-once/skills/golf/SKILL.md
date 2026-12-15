@@ -61,10 +61,11 @@ view.
    `golf_py.import_cad_file("assets/model.x_t").assembly`. Check the build result before showing
    geometry. To add a STEP file to an initialized project, copy it into `assets/`, add a
    `[tool.golf.models."NAME"]` entry with `entry = "PACKAGE.NAME:build"` in `pyproject.toml`, and
-   write `src/PACKAGE/NAME.py` like the builders `golf init` writes: read the asset with
-   `read_step_asset` and return its `.assembly`. Run `golf build NAME` and show it. There is no
-   separate add command; `golf init` accepts at most two STEP files. `golf context` lists existing
-   models and reports.
+   write `src/PACKAGE/NAME.py` like the builders `golf init` writes. Read the asset with
+   `read_step_asset`. Return its assembly with a saved report of features from each unique part. Run
+   `golf build NAME` and show it. The first `golf init` accepts at most two STEP files.
+   `golf context` lists existing models and reports. For the builder and report, see
+   [imported geometry](../golf-cad/reference/workflow.md#use-features-from-a-step-import).
 
 4. Show the model through this session's host. Read only the session file for this host:
 

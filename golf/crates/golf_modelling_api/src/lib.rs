@@ -117,6 +117,8 @@ pub use features::FeatureDiagnostic;
 pub use features::FeatureFaces;
 pub use features::FeatureSkipped;
 pub use features::FeatureStage;
+pub use features::FeatureStageFailure;
+pub use features::FeatureStatus;
 pub use features::Hole;
 pub use features::HoleKind;
 pub use features::HoleSection;

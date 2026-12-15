@@ -2,15 +2,18 @@
 SPDX-License-Identifier: MIT OR Apache-2.0 */
 
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 use golf_core::geometry::Entity;
 use golf_core::geometry::FaceKey;
+use golf_core::geometry::GeometryError;
 use golf_core::geometry::Surface;
 use golf_core::geometry::Turned;
 use golf_core::part::Part;
 use golf_spaces::Vector3;
 use golf_visibility::MeshedBody;
 use golf_visibility::Visibility;
+use golf_visibility::VisibilityError;
 
 use crate::FeatureError;
 use crate::Skipped;
@@ -57,11 +60,21 @@ pub struct Approaches {
     pub approaches: Vec<Approach>,
     /// The faces whose direction or visibility could not be found, in key order.
     pub skipped: Vec<Skipped>,
+    /// Directions whose visibility could not be found, in direction order.
+    pub failed_directions: Vec<(Vector3, VisibilityError)>,
 }
 
 impl Approaches {
     /// The approaches of `part`, seen on `mesh`, a mesh of it.
     pub fn build(part: &Part, mesh: &MeshedBody) -> Self {
+        Self::find(part, mesh, |direction| mesh.visibility(direction))
+    }
+
+    fn find(
+        part: &Part,
+        mesh: &MeshedBody,
+        mut visibility: impl FnMut(Vector3) -> Result<Visibility, VisibilityError>,
+    ) -> Self {
         let mut skipped = BTreeMap::new();
         let mut directions = Vec::new();
         for (key, _) in part.faces() {
@@ -82,7 +95,9 @@ impl Approaches {
                             .map(|frame| frame.map(golf_core::geometry::typed::PlaneFrame::raw))
                     }) {
                     Ok(Some(frame)) => directions.push(frame.z_dir),
-                    Ok(None) => {}
+                    Ok(None) => {
+                        skipped.insert(key, GeometryError::UndefinedFrame.into());
+                    }
                     Err(error) => {
                         skipped.insert(key, FeatureError::from(error));
                     }
@@ -90,30 +105,50 @@ impl Approaches {
                 Surface::Cylinder(_) => {
                     if let Some(Turned::Axis(axis)) = surface.turned_about() {
                         directions.extend([axis.direction(), -axis.direction()]);
+                    } else {
+                        skipped.insert(key, GeometryError::UndefinedFrame.into());
                     }
                 }
                 _ => {}
             }
         }
-        let approaches = distinct(directions)
-            .into_iter()
-            .filter_map(|direction| {
-                let visibility = mesh.visibility(direction).ok()?;
-                Some(Approach {
-                    direction: visibility.view.direction,
-                    visibility,
-                })
-            })
-            .collect::<Vec<_>>();
-        for approach in &approaches {
-            for s in &approach.visibility.skipped {
+        let mut approaches = Vec::new();
+        let mut failed_directions = Vec::new();
+        for direction in distinct(directions) {
+            match visibility(direction) {
+                Ok(visibility) => {
+                    for s in &visibility.skipped {
+                        skipped
+                            .entry(s.face)
+                            .or_insert_with(|| FeatureError::Visibility(s.error.clone()));
+                    }
+                    approaches.push(Approach {
+                        direction: visibility.view.direction,
+                        visibility,
+                    });
+                }
+                Err(error) => failed_directions.push((direction, error)),
+            }
+        }
+        for &(face, ref error) in mesh.failed() {
+            skipped
+                .entry(face)
+                .or_insert_with(|| FeatureError::Visibility(VisibilityError::Mesh(error.clone())));
+        }
+        let meshed = mesh
+            .triangles()
+            .map(|(face, _)| face)
+            .collect::<BTreeSet<_>>();
+        for (face, _) in part.faces() {
+            if !meshed.contains(&face) {
                 skipped
-                    .entry(s.face)
-                    .or_insert_with(|| FeatureError::Visibility(s.error.clone()));
+                    .entry(face)
+                    .or_insert(FeatureError::NoVisibilityTriangles);
             }
         }
         Self {
             approaches,
+            failed_directions,
             skipped: skipped
                 .into_iter()
                 .map(|(face, error)| Skipped {
@@ -124,13 +159,30 @@ impl Approaches {
         }
     }
 
-    /// The faces judged from every approach and seen from none, in key order; none where there
-    /// are no approaches.
+    /// Whether visibility was found for every approach direction of the part.
+    pub fn directions_complete(&self) -> bool {
+        self.failed_directions.is_empty()
+            && self.skipped.iter().all(|s| {
+                matches!(
+                    s.error,
+                    FeatureError::Visibility(_) | FeatureError::NoVisibilityTriangles
+                )
+            })
+    }
+
+    /// The faces judged from every approach and seen from none, in key order.
+    ///
+    /// Returns no faces when a direction could not be found or checked.
     pub fn seen_from_none<'a>(&'a self, part: &'a Part) -> impl Iterator<Item = FaceKey> + 'a {
-        let judged = |face: FaceKey| !self.skipped.iter().any(|s| s.entity == Entity::Face(face));
+        let searched = !self.approaches.is_empty() && self.directions_complete();
+        let skipped = self
+            .skipped
+            .iter()
+            .map(|s| s.entity)
+            .collect::<BTreeSet<_>>();
         part.faces().map(|(key, _)| key).filter(move |&face| {
-            !self.approaches.is_empty()
-                && judged(face)
+            searched
+                && !skipped.contains(&Entity::Face(face))
                 && self.approaches.iter().all(|a| !a.sees(face))
         })
     }
@@ -157,4 +209,32 @@ fn distinct(directions: Vec<Vector3>) -> Vec<Vector3> {
         }
     }
     kept
+}
+
+#[cfg(test)]
+mod tests {
+    use golf_spaces::MeshTolerance;
+
+    use super::*;
+
+    #[test]
+    fn a_failed_visibility_direction_is_retained_with_its_reason() {
+        let part = golf_ops::cuboid(4., 3., 2.).expect("a block").0;
+        let mesh = MeshedBody::new(&part, &MeshTolerance::new(0.01, 0.5))
+            .expect("the block can be meshed");
+        let missing = -Vector3::X;
+        let found = Approaches::find(&part, &mesh, |direction| {
+            if direction == missing {
+                return Err(VisibilityError::Direction(direction));
+            }
+            mesh.visibility(direction)
+        });
+        assert_eq!(found.approaches.len(), 5);
+        assert_eq!(
+            found.failed_directions,
+            [(missing, VisibilityError::Direction(missing))]
+        );
+        assert!(found.skipped.is_empty());
+        assert!(!found.directions_complete());
+    }
 }

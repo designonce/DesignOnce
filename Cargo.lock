@@ -1287,6 +1287,7 @@ dependencies = [
 name = "golf_bind"
 version = "0.1.0"
 dependencies = [
+ "bitcode",
  "golf",
  "golf_bind_macro",
  "golf_cadmpeg_io",
@@ -1298,6 +1299,7 @@ dependencies = [
  "golf_simulation",
  "js-sys",
  "pyo3",
+ "serde",
  "serde_json",
  "wasm-bindgen",
 ]
@@ -1403,6 +1405,7 @@ dependencies = [
  "golf_visibility",
  "itertools",
  "rayon",
+ "serde",
  "thiserror 2.0.21",
 ]
 

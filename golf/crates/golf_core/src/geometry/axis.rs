@@ -7,6 +7,7 @@ use golf_spaces::Isometry3;
 use golf_spaces::Point3;
 use golf_spaces::Vector3;
 use golf_spaces::real;
+use golf_spaces::rounding;
 
 use crate::geometry::GeometryError;
 
@@ -14,10 +15,31 @@ use crate::geometry::GeometryError;
 const SHORTEST_DIRECTION: f64 = 1e-12;
 
 /// A line through a point, along a unit direction.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
 pub struct Axis {
     pub(in crate::geometry) origin: Point3,
     pub(in crate::geometry) direction: Vector3,
+}
+
+impl<'de> serde::Deserialize<'de> for Axis {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        struct Record {
+            origin: Point3,
+            direction: Vector3,
+        }
+
+        let Record { origin, direction } = Record::deserialize(deserializer)?;
+        if !origin.is_finite()
+            || !direction.is_finite()
+            || (direction.length() - 1.).abs() > rounding::floor(1.)
+        {
+            return Err(serde::de::Error::custom(
+                "an axis requires a finite origin and a unit direction",
+            ));
+        }
+        Ok(Self { origin, direction })
+    }
 }
 
 impl Axis {

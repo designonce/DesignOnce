@@ -151,6 +151,7 @@ pub struct Method {
     pub operator: Option<&'static str>,
     pub python_only: bool,
     pub js_only: bool,
+    pub warning: Option<Expr>,
     pub body: syn::Block,
 }
 
@@ -204,6 +205,7 @@ struct MethodOptions {
     operator: Option<&'static str>,
     python_only: bool,
     js_only: bool,
+    warning: Option<Expr>,
 }
 
 /// Python's method for an operator.
@@ -259,6 +261,8 @@ fn parse_method_options(attrs: &mut Vec<Attribute>) -> syn::Result<MethodOptions
             out.python_only = true;
         } else if meta.path.is_ident("js_only") {
             out.js_only = true;
+        } else if meta.path.is_ident("warning") {
+            out.warning = Some(meta.value()?.parse()?);
         } else if meta.path.is_ident("operator") {
             let lit: syn::LitStr = meta.value()?.parse()?;
             out.operator = Some(dunder(&lit.value()).ok_or_else(|| {
@@ -362,6 +366,12 @@ pub fn read_method(f: &mut syn::ImplItemFn) -> syn::Result<Method> {
         Ty::Result(inner) => (*inner, true),
         other => (other, false),
     };
+    if options.warning.is_some() && (!fallible || options.edit) {
+        return Err(syn::Error::new(
+            f.sig.span(),
+            "a warning requires a fallible query",
+        ));
+    }
     let kind = options.kind.unwrap_or(Kind::Method);
     let wrong = match (kind, receiver, args.len()) {
         (Kind::Repr, Receiver::Ref, 0) | (Kind::Constant, Receiver::None, 0) => None,
@@ -398,6 +408,7 @@ pub fn read_method(f: &mut syn::ImplItemFn) -> syn::Result<Method> {
         operator: options.operator,
         python_only: options.python_only || is_repr,
         js_only: options.js_only,
+        warning: options.warning,
         body: f.block.clone(),
     })
 }
@@ -751,10 +762,20 @@ fn wrapper(m: &Method, bodies: &Ident, lang: &Language, snapshot: bool) -> syn::
     let error = &lang.error;
     // Borrowing a Python part fails where the same part is also borrowed to edit.
     let borrows = part_receiver || (lang.records && m.args.iter().any(|a| part_argument(&a.ty)));
+    // Report a successful but incomplete query in the caller's language. Python may
+    // promote the warning to an exception, so emit it in the fallible wrapper.
+    let warning = m.warning.as_ref().map(|expr| {
+        let emit = if lang.records {
+            quote!(crate::__py::incomplete(&message)?;)
+        } else {
+            quote!(crate::__js::incomplete(&message);)
+        };
+        quote!(if let Some(message) = #expr { #emit })
+    });
     let (ret_ty, result) = match (m.fallible || args_fallible(&m.args) || borrows, m.fallible) {
         (true, true) => (
             (lang.result)(&ret),
-            quote!(let __out = #call.map_err(#error)?; ::core::result::Result::Ok(#into)),
+            quote!(let __out = #call.map_err(#error)?; #warning ::core::result::Result::Ok(#into)),
         ),
         (true, false) => (
             (lang.result)(&ret),

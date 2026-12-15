@@ -31,23 +31,32 @@
 
 ## Feature details
 
-- `Part::features(chord, angle)` returns owned `FeatureDetails` records from `golf_features`, with
-  entity keys converted to this part's `EntityId`s. It does not retain or change the part. Lists and
-  numeric values keep their upstream order and values.
-- `chord` is in mm and `angle` in degrees, converted once for mesh preparation. Both must be
-  positive and finite; otherwise the error is `InvalidArgument`, operation `features`. These are
-  preparation settings, not adjustable feature thresholds. Failed mesh preparation is a modelling
-  error, not an empty success.
-- `FeatureDetails` contains `thin_walls`, `holes`, `threads`, `pockets`, `occluded`, `sharp_corners`
-  and `skipped`. `skipped` is exactly the machined analysis's diagnostics. `preparation_skipped`
-  separately contains hints, groups and approaches diagnostics in that stage order, each in source
-  order, without deduplication. Diagnostics retain the upstream error's display text.
+- `Part::features(chord, angle)` searches the current product of the part, including its sheets.
+  `Part::features_with_occlusion(chord, angle, false)` skips the region occlusion mesh and search.
+  Hole entry and exit rays still run. The product's topology names records of the source part.
+  `FeatureDetails` owns its measurements and diagnostics. The recognition call leaves the part
+  unchanged.
+- Both mesh settings must be positive and finite. `chord` is in millimetres and `angle` is in
+  degrees. An invalid setting gives `InvalidArgument` for operation `features`.
+- `status` reports coverage of the requested checks. `occlusion_status` reports coverage of the
+  region occlusion check. An empty product completes the search with empty findings and skips
+  visibility meshing. An explicitly skipped occlusion check has status `Disabled`.
+- A failed product selection returns a `Failed` report with a product-stage diagnostic. A failed
+  visibility mesh preserves the results of independent checks and marks the occlusion check
+  `Failed`. `Partial` records incomplete coverage and preserves the supported findings. No face
+  without triangles can be reported occluded. A missing approach direction makes the occlusion check
+  `Failed` because a claim of occlusion depends on every approach.
+- `FeatureDetails` carries the settings, coverage, feature records and diagnostics through
+  serialization. `preparation_skipped` has the entity diagnostics from product preparation stages in
+  stage order, while `stage_failures` gives reasons that have no single entity. `skipped` holds the
+  machined analysis diagnostics. Diagnostics retain the source error text.
 - A hole's axis runs from its entry into it. Its depth excludes a cone tip; its sections run from
   the entry, including counterbores and countersinks. `HoleSection` records all seven section kinds;
   fields absent from a variant are `None`. Each section's `start` is measured from the entry along
   the axis, and its `length` includes the extent of a cone tip or countersink. An undercut's length
   equals its depth. `tip_angle_radians` and `half_angle_radians` retain radians, unlike modelling
-  constructors' angles. Section faces include a flat base's fillet faces.
+  constructors' angles. Section faces include a flat base's fillet faces. An indeterminate entry or
+  exit ray is `None` and leaves independently supported bore measurements in the report.
 - Threads are modelled geometry, not cosmetic thread designations. A pocket names its region, its
   floors and upward direction; its `faces` are that region's faces in `Groups`. Occluded groups use
   `FeatureFaces` records. Sharp corners name vertices, faces and edges.

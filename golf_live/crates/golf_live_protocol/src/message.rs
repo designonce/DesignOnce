@@ -190,8 +190,12 @@ pub struct HoleInfo {
     pub depth_mm: f64,
     pub diameter_mm: f64,
     pub kind: String,
-    pub entry_occluded: bool,
-    pub exit_occluded: bool,
+    /// Null when the entry ray is inconclusive.
+    #[serde(deserialize_with = "Option::<bool>::deserialize")]
+    pub entry_occluded: Option<bool>,
+    /// Null when the exit ray is inconclusive.
+    #[serde(deserialize_with = "Option::<bool>::deserialize")]
+    pub exit_occluded: Option<bool>,
     pub steps: Vec<HoleStep>,
 }
 

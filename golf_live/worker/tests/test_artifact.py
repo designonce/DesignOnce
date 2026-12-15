@@ -11,6 +11,7 @@ import pickle
 import sys
 import tempfile
 import unittest
+import warnings
 import weakref
 from contextlib import redirect_stderr
 from dataclasses import dataclass
@@ -507,6 +508,180 @@ class ArtifactTest(unittest.TestCase):
         with self.assertRaises(g.WrongPartError):
             fork.features.top.area(fork.part)
         self.assertEqual(fork.features.top.resolve(fork.part), [fork.part.faces()[0]])
+
+    def test_recognition_report_binds_to_shared_definitions_and_preserves_capture_revision(self):
+        part = g.Part.cuboid(10, 10, 10)
+        part.set_name("component")
+        part.counter_bore_hole(g.Location.translation(0, 0, 5), 1, 2, 1)
+        twin = part.fork()
+        empty = g.Part.cuboid(10, 10, 10)
+        empty.set_name("component")
+        assembly = g.Assembly()
+        assembly.place(part, "first")
+        assembly.place(part, "second", g.Location.translation(15, 0, 0))
+        assembly.place(twin, "twin")
+        assembly.place(empty, "blank")
+        report = g.FeatureReport()
+        found = part.features(chord=0.2, angle=20, occlusion=False)
+        (hole,) = found.holes()
+        (step, _) = hole.steps()
+        depth = hole.depth()
+        report.add(found)
+        report.add(twin.features(chord=0.3, occlusion=False))
+        report.add(empty.features())
+        with self.assertRaises(g.InvalidArgumentError):
+            report.add(part.features(occlusion=False))
+
+        with tempfile.TemporaryDirectory() as temp:
+            for i in range(4):
+                folder = Path(temp) / str(i)
+                save_model(folder, (report, step, assembly), {})
+                artifact = ModelArtifact(folder)
+                self.assertEqual(len(artifact.geometry.restore()[0]), 3)
+                report, step, assembly = artifact.load()
+                part, twin, empty = assembly.iter_unique_parts()
+                first, second, _, _ = assembly.iter_placed_parts()
+                self.assertIs(first.part, second.part)
+                self.assertIs(first.part, part)
+                assembly.placements[1].location = g.Location.translation(20 + i, 0, 0)
+                if i < 2:
+                    with warnings.catch_warnings(record=True) as caught:
+                        warnings.simplefilter("always")
+                        found = report.for_part(part)
+                        self.assertTrue(found.is_current(part))
+                    self.assertEqual(caught, [])
+                else:
+                    with self.assertWarns(g.StaleFeatureWarning):
+                        found = report.for_part(part)
+                    self.assertFalse(found.is_current(part))
+                (hole,) = found.holes()
+                self.assertEqual(hole.depth(), depth)
+                self.assertEqual([s.kind() for s in hole.steps()], ["Counterbore", "Cylinder"])
+                self.assertEqual(hole.is_current(part), i < 2)
+                self.assertEqual(step.is_current(part), i < 2)
+                for face in step.faces():
+                    self.assertIsInstance(face, g.Face)
+                    self.assertGreater(face.area(part), 0)
+                self.assertAlmostEqual(found.chord(), 0.2)
+                self.assertAlmostEqual(found.angle(), 20)
+                self.assertEqual(found.occlusion_status(), g.FeatureStatus.Disabled)
+                with self.assertRaises(g.FeatureUnavailableError):
+                    found.occluded()
+                self.assertAlmostEqual(report.for_part(twin).chord(), 0.3)
+                featureless = report.for_part(empty)
+                self.assertEqual(featureless.occlusion_status(), g.FeatureStatus.Complete)
+                self.assertEqual(featureless.holes(), [])
+                self.assertEqual(featureless.occluded(), [])
+                _, _, other_assembly = artifact.load()
+                independent = next(other_assembly.iter_unique_parts())
+                with self.assertRaises(g.NotFoundError):
+                    report.for_part(independent)
+                with self.assertRaises(g.WrongPartError):
+                    report.resolve(independent)
+                with self.assertRaises(g.NotFoundError):
+                    report.for_part(part.fork())
+                if i == 1:
+                    part.set_name("edited component")
+
+    def test_recognition_report_saved_alone_owns_no_definitions(self):
+        part = g.Part.cuboid(10, 10, 10)
+        part.hole(g.Location.translation(0, 0, 5), 1)
+        reference = weakref.ref(part)
+        report = g.FeatureReport()
+        found = part.features(occlusion=False)
+        (hole,) = found.holes()
+        report.add(found)
+        fork = part.fork()
+        fork.set_colour((1, 0, 0))
+        del part, found
+        self.assertIsNone(reference())
+        with tempfile.TemporaryDirectory() as temp:
+            for i in range(4):
+                folder = Path(temp) / str(i)
+                with_fork = i >= 2
+                value = (report, hole, fork) if with_fork else (report, hole)
+                save_model(folder, value, {})
+                artifact = ModelArtifact(folder)
+                self.assertEqual(len(artifact.geometry.restore()[0]), int(with_fork))
+                if with_fork:
+                    report, hole, fork = artifact.load()
+                    with self.assertRaises(g.NotFoundError):
+                        report.for_part(fork)
+                    with self.assertRaises(g.WrongPartError):
+                        report.resolve(fork)
+                    self.assertFalse(hole.is_current(fork))
+                    for face in hole.faces():
+                        with self.assertRaises(g.WrongPartError):
+                            face.area(fork)
+                        self.assertTrue(face.resolve(fork))
+                else:
+                    report, hole = artifact.load()
+
+    def test_extracted_recognition_result_keeps_historical_wall_after_split_and_removal(self):
+        part = g.Part.cuboid(10, 10, 1)
+        found, part = self._saved_twice((part.features(occlusion=False), part))
+        (wall,) = found.thin_walls()
+        self.assertTrue(found.is_current(part))
+        self.assertTrue(wall.is_current(part))
+        part.cut(g.Part.cuboid(1, 20, 20))
+        found, part = self._saved_twice((found, part))
+        (wall,) = found.thin_walls()
+        self.assertFalse(found.is_current(part))
+        self.assertFalse(wall.is_current(part))
+        self.assertAlmostEqual(wall.thickness(), 1)
+        for face in wall.faces():
+            with self.assertRaises(g.AmbiguousError):
+                face.area(part)
+            pieces = face.resolve(part)
+            self.assertEqual(len(pieces), 2)
+            self.assertAlmostEqual(sum(piece.area(part) for piece in pieces), 90)
+        for body in part.bodies():
+            part.remove_body(body)
+        found, part = self._saved_twice((found, part))
+        (wall,) = found.thin_walls()
+        self.assertEqual(wall.thickness(), 1)
+        self.assertTrue(all(face.resolve(part) == [] for face in wall.faces()))
+        fresh = part.features(occlusion=False)
+        self.assertTrue(fresh.is_current(part))
+        self.assertEqual(fresh.thin_walls(), [])
+
+    def test_recognition_artifact_keeps_occluded_faces_and_failed_check_diagnostics(self):
+        part = g.Part.cuboid(6, 6, 6)
+        part.cut(g.Part.cuboid(2, 2, 2))
+        # A sphere has no planar or cylindrical approach directions.
+        sphere = g.Part.sphere(2)
+        with self.assertWarns(g.IncompleteFeatureWarning):
+            failed = sphere.features(chord=0.2, angle=20)
+        self.assertEqual(failed.status(), g.FeatureStatus.Partial)
+        self.assertEqual(failed.occlusion_status(), g.FeatureStatus.Failed)
+        diagnostics = failed.skipped()
+        self.assertTrue(diagnostics)
+        (failure,) = failed.stage_failures()
+        self.assertEqual(failure.stage(), g.FeatureStage.Approaches)
+        self.assertIn("approach directions", failure.message())
+        report = g.FeatureReport()
+        report.add(part.features())
+        report.add(failed)
+        report, part, sphere = self._saved_twice((report, part, sphere))
+        failed = report.for_part(sphere)
+        self.assertTrue(failed.is_current(sphere))
+        self.assertEqual(failed.status(), g.FeatureStatus.Partial)
+        self.assertEqual(failed.occlusion_status(), g.FeatureStatus.Failed)
+        self.assertEqual(failed.skipped(), diagnostics)
+        (restored_failure,) = failed.stage_failures()
+        self.assertEqual(restored_failure.stage(), failure.stage())
+        self.assertEqual(restored_failure.message(), failure.message())
+        with self.assertRaises(g.FeatureUnavailableError):
+            failed.occluded()
+
+        found = report.for_part(part)
+        self.assertEqual(found.occlusion_status(), g.FeatureStatus.Complete)
+        (cavity,) = found.occluded()
+        self.assertTrue(cavity.is_current(part))
+        for face in cavity.faces():
+            self.assertIsInstance(face, g.Face)
+            self.assertAlmostEqual(face.area(part), 4)
+        self.assertEqual(len(cavity.faces()), 6)
 
     def test_detached_split_handle_rejoins_its_last_load_only(self):
         original = g.Part.cuboid(4, 4, 4)

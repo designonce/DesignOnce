@@ -1,12 +1,19 @@
 /* Copyright (C) 2026 Admix Pty. Ltd.
 SPDX-License-Identifier: MIT OR Apache-2.0 */
 
+use golf_core::part::Part as KernelPart;
 use golf_features::Approaches;
+use golf_features::FeatureError;
 use golf_features::Groups;
 use golf_features::Hints;
 pub use golf_features::HoleKind;
+use golf_features::Machined;
+use golf_features::Skipped;
 use golf_spaces::MeshTolerance;
 use golf_visibility::MeshedBody;
+use golf_visibility::VisibilityError;
+use serde::Deserialize;
+use serde::Serialize;
 
 use crate::Axis;
 use crate::EntityId;
@@ -20,10 +27,17 @@ use crate::Vector3;
 /// The machined features of a part, from [`Part::features`], with faces, edges and vertices named
 /// by their ids in that part.
 ///
-/// Empty lists do not mean the part is safe to make: they mean only that no feature of that kind
-/// was found.
-#[derive(Clone, Debug, PartialEq)]
+/// Coverage and diagnostics describe which checks could support the findings.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FeatureDetails {
+    /// Coverage of the requested checks as a whole.
+    pub status: FeatureStatus,
+    /// Coverage of the occluded region check.
+    pub occlusion_status: FeatureStatus,
+    /// Requested visibility mesh chord tolerance, in millimetres.
+    pub chord: f64,
+    /// Requested visibility mesh angle tolerance, in degrees.
+    pub angle: f64,
     /// Pairs of faces with material between them, further apart than 0.01 mm and nearer than
     /// 2 mm, in the key order of their faces.
     pub thin_walls: Vec<ThinWall>,
@@ -43,13 +57,14 @@ pub struct FeatureDetails {
     /// The faces and edges that the stages before the search could not judge, stage by stage in
     /// the order of [`FeatureStage`], each stage in the order it met them.
     pub preparation_skipped: Vec<FeatureDiagnostic>,
-    /// Every entry of [`preparation_skipped`](Self::preparation_skipped), then of
-    /// [`skipped`](Self::skipped), as text naming the entity and the error.
+    /// Preparation failures that have no single entity.
+    pub stage_failures: Vec<FeatureStageFailure>,
+    /// The diagnostics as text, with preparation diagnostics before feature diagnostics.
     pub skipped_messages: Vec<String>,
 }
 
 /// Two faces with the part's material between them, nearer each other than 2 mm.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ThinWall {
     /// The two faces, the lower key first. No two share a vertex or belong to one thread.
     pub faces: [EntityId; 2],
@@ -61,7 +76,7 @@ pub struct ThinWall {
 }
 
 /// A drilled or bored hole: steps of a bore about one axis, from its entry to its far end.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Hole {
     /// The hole's axis, through its entry and pointing into it.
     pub axis: Axis,
@@ -77,15 +92,17 @@ pub struct Hole {
     /// The faces of all its sections, each once, in key order.
     pub faces: Vec<EntityId>,
     /// Whether a ray out of the hole along its axis, from its middle, meets another face.
-    pub entry_occluded: bool,
+    /// `None` where the ray could not be checked.
+    pub entry_occluded: Option<bool>,
     /// Whether a ray into the hole along its axis, from its middle, meets a face that is not the
     /// hole's.
-    pub exit_occluded: bool,
+    /// `None` where the ray could not be checked.
+    pub exit_occluded: Option<bool>,
 }
 
 /// The kind of one step of a [`Hole`] along its axis, which sets the [`HoleSection`] fields that
 /// are not `None`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HoleSectionKind {
     /// Concave cylinder faces of one radius. Has a [`diameter`](HoleSection::diameter).
     Cylinder,
@@ -115,7 +132,7 @@ pub enum HoleSectionKind {
 
 /// One step of a [`Hole`] along its axis. Fields that its [`kind`](Self::kind) does not have are
 /// `None`.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HoleSection {
     /// What the step is.
     pub kind: HoleSectionKind,
@@ -148,7 +165,7 @@ pub struct HoleSection {
 
 /// A modelled thread: two chains of cylinders about one axis, of different radii, both meeting the
 /// same two faces, the thread's flanks. It is geometry in the part, not a thread note.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Thread {
     /// The axis of the larger chain's first cylinder.
     pub axis: Axis,
@@ -167,7 +184,7 @@ pub struct Thread {
 }
 
 /// A region sunk into the part from a flat floor.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Pocket {
     /// The index of its region among the part's regions of faces.
     pub region: usize,
@@ -181,7 +198,7 @@ pub struct Pocket {
 
 /// Inside corners no round tool reaches: vertices where three concave edges between three faces
 /// meet, those that share a face taken together.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SharpCorner {
     /// The corner vertices, in key order.
     pub vertices: Vec<EntityId>,
@@ -192,84 +209,299 @@ pub struct SharpCorner {
 }
 
 /// A set of faces named together, such as faces next to each other that no approach reaches.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FeatureFaces {
     /// The faces, in key order.
     pub faces: Vec<EntityId>,
 }
 
-/// A face or edge for which the feature search could not decide, and why. It is in no feature
-/// that needed the decision.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A source record that the feature search could not judge, and why.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FeatureSkipped {
-    /// The face, edge, vertex, shell or body.
+    /// The source record the diagnostic names.
     pub entity: EntityId,
     /// The error, as text.
     pub message: String,
 }
 
-/// A stage of preparation before the feature search, in the order they run.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A stage that prepares a feature check, in diagnostic order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FeatureStage {
+    /// Selecting the product to search.
+    Product,
     /// Reading single faces and edges: how the faces at each edge meet, fillets and offset faces.
     Hints,
     /// Grouping faces and edges: faces about one axis, chains of edges, and regions of faces.
     Groups,
+    /// Meshing the product for visibility.
+    VisibilityMesh,
     /// Finding which faces each direction of approach reaches, on a mesh of the part.
     Approaches,
 }
 
-/// A face or edge that a preparation stage could not judge, and why.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A source record that a preparation stage could not judge, and why.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FeatureDiagnostic {
     /// The stage that could not judge it.
     pub stage: FeatureStage,
-    /// The face, edge, vertex, shell or body.
+    /// The source record the diagnostic names.
     pub entity: EntityId,
     /// The error, as text.
     pub message: String,
 }
 
+/// How much of a feature search ran successfully.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FeatureStatus {
+    /// The search completed without diagnostics.
+    Complete,
+    /// The search completed with incomplete coverage and retains the supported findings.
+    Partial,
+    /// The caller turned off this check.
+    Disabled,
+    /// The search could not run.
+    Failed,
+}
+
+/// A preparation failure that has no single entity.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FeatureStageFailure {
+    /// The stage that failed.
+    pub stage: FeatureStage,
+    /// The reason, as text.
+    pub message: String,
+}
+
 impl Part {
-    /// The machined features of this part: holes, threads, pockets, thin walls, faces no tool
-    /// reaches and sharp inside corners.
+    /// Finds machined features of this part's product, including mesh-based occluded regions.
     ///
-    /// `chord`, in millimetres, and `angle`, in degrees, set the mesh used to find which
-    /// directions reach each face; they are not thresholds of the features. The part does not
-    /// change.
+    /// See [`Part::features_with_occlusion`] for the mesh settings and coverage.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`Part::features_with_occlusion`].
+    pub fn features(&self, chord: f64, angle: f64) -> Result<FeatureDetails> {
+        self.features_with_occlusion(chord, angle, true)
+    }
+
+    /// Finds machined features of this part's product.
+    ///
+    /// The visibility mesh uses `chord` in millimetres and `angle` in degrees.
+    /// Turn off `occlusion` to skip this mesh and the occluded region check.
+    /// The hole entry and exit rays still run.
     ///
     /// # Errors
     ///
     /// - [`InvalidArgument`](ErrorKind::InvalidArgument) where `chord` or `angle` is not positive
     ///   and finite.
-    /// - [`Failed`](ErrorKind::Failed) where the part cannot be meshed, or a stage names a curve
-    ///   or surface rather than a face, edge, vertex, shell or body.
-    pub fn features(&self, chord: f64, angle: f64) -> Result<FeatureDetails> {
+    /// - [`Failed`](ErrorKind::Failed) where analysis names a record outside the source part,
+    ///   or the source part cannot be read.
+    pub fn features_with_occlusion(
+        &self,
+        chord: f64,
+        angle: f64,
+        occlusion: bool,
+    ) -> Result<FeatureDetails> {
+        self.features_with_mesh(chord, angle, occlusion, MeshedBody::new)
+    }
+
+    fn features_with_mesh(
+        &self,
+        chord: f64,
+        angle: f64,
+        occlusion: bool,
+        make_mesh: impl FnOnce(&KernelPart, &MeshTolerance) -> Result<MeshedBody, VisibilityError>,
+    ) -> Result<FeatureDetails> {
         if !chord.is_finite() || chord <= 0. || !angle.is_finite() || angle <= 0. {
             return Err(ModelError::invalid(
                 "features",
                 "chord and angle must be positive and finite",
             ));
         }
-        let part = self.part();
-        let hints = Hints::build(part);
-        let groups = Groups::build(part, &hints);
-        let mesh = MeshedBody::new(part, &MeshTolerance::new(chord, angle.to_radians()))
-            .map_err(|error| ModelError::new(ErrorKind::Failed, "features", error.to_string()))?;
-        let approaches = Approaches::build(part, &mesh);
-        let machined = golf_features::Machined::build(part, &hints, &groups, &approaches);
-        FeatureDetails::project(&machined, &hints, &groups, &approaches)
+        let mut result = FeatureDetails::new(chord, angle, occlusion);
+        let original = self.part();
+        original
+            .validate_read()
+            .map_err(|error| crate::topology::failed("features", error))?;
+        let product = match self.product_part_for("features") {
+            Ok(product) => product.part(),
+            Err(error) if matches!(error.kind, ErrorKind::Untracked | ErrorKind::Failed) => {
+                result.status = FeatureStatus::Failed;
+                if occlusion {
+                    result.occlusion_status = FeatureStatus::Failed;
+                }
+                result.add_stage_failure(FeatureStage::Product, error.message);
+                return Ok(result);
+            }
+            Err(error) => return Err(error),
+        };
+        if product.faces().next().is_none() {
+            return Ok(result);
+        }
+        if !std::ptr::eq(original, product) {
+            validate_retained_keys(original, product)?;
+        }
+        let hints = Hints::build(product);
+        let groups = Groups::build(product, &hints);
+        let mut machined = Machined::build_without_occlusion(product, &hints, &groups);
+        result.add_preparation(FeatureStage::Hints, &hints.skipped);
+        result.add_preparation(FeatureStage::Groups, &groups.skipped);
+        if occlusion {
+            let tolerance = MeshTolerance::new(chord, angle.to_radians());
+            match make_mesh(product, &tolerance) {
+                Ok(mesh) => result.recognize_occlusion(product, &mesh, &mut machined),
+                Err(error) => {
+                    result.occlusion_status = FeatureStatus::Failed;
+                    result.add_stage_failure(FeatureStage::VisibilityMesh, error.to_string());
+                }
+            }
+        }
+        Ok(result.project(&machined, &groups))
     }
 }
 
+fn validate_retained_keys(source: &KernelPart, product: &KernelPart) -> Result<()> {
+    product
+        .faces()
+        .map(|(key, _)| source.face(key).map(drop))
+        .chain(product.edges().map(|(key, _)| source.edge(key).map(drop)))
+        .chain(
+            product
+                .vertices()
+                .map(|(key, _)| source.vertex(key).map(drop)),
+        )
+        .chain(product.shells().map(|(key, _)| source.shell(key).map(drop)))
+        .chain(product.bodies().map(|(key, _)| source.body(key).map(drop)))
+        .chain(product.sheets().map(|(key, _)| source.sheet(key).map(drop)))
+        .collect::<std::result::Result<(), _>>()
+        .map_err(|error| crate::topology::failed("features", error))
+}
+
 impl FeatureDetails {
-    fn project(
-        source: &golf_features::Machined,
-        hints: &Hints,
-        groups: &Groups,
+    fn new(chord: f64, angle: f64, occlusion: bool) -> Self {
+        Self {
+            status: FeatureStatus::Complete,
+            occlusion_status: if occlusion {
+                FeatureStatus::Complete
+            } else {
+                FeatureStatus::Disabled
+            },
+            chord,
+            angle,
+            thin_walls: Vec::new(),
+            holes: Vec::new(),
+            threads: Vec::new(),
+            pockets: Vec::new(),
+            occluded: Vec::new(),
+            sharp_corners: Vec::new(),
+            skipped: Vec::new(),
+            preparation_skipped: Vec::new(),
+            stage_failures: Vec::new(),
+            skipped_messages: Vec::new(),
+        }
+    }
+
+    fn add_stage_failure(&mut self, stage: FeatureStage, message: String) {
+        self.skipped_messages.push(format!("{stage:?}: {message}"));
+        self.stage_failures
+            .push(FeatureStageFailure { stage, message });
+    }
+
+    fn add_preparation<'a>(
+        &mut self,
+        stage: FeatureStage,
+        skipped: impl IntoIterator<Item = &'a Skipped>,
+    ) {
+        for record in skipped {
+            let skipped = FeatureSkipped::from(record);
+            self.skipped_messages
+                .push(format!("{:?}: {}", record.entity, record.error));
+            self.preparation_skipped.push(FeatureDiagnostic {
+                stage,
+                entity: skipped.entity,
+                message: skipped.message,
+            });
+        }
+    }
+
+    fn recognize_occlusion(
+        &mut self,
+        product: &KernelPart,
+        mesh: &MeshedBody,
+        machined: &mut Machined,
+    ) {
+        for (face, error) in mesh.failed() {
+            let entity = EntityId::from(*face);
+            let message = error.to_string();
+            self.skipped_messages.push(format!(
+                "{:?}: {message}",
+                golf_core::geometry::Entity::Face(*face)
+            ));
+            self.preparation_skipped.push(FeatureDiagnostic {
+                stage: FeatureStage::VisibilityMesh,
+                entity,
+                message,
+            });
+        }
+        if mesh.triangles().next().is_none() {
+            self.occlusion_status = FeatureStatus::Failed;
+            self.add_stage_failure(
+                FeatureStage::VisibilityMesh,
+                "the visibility mesh has no triangles".to_owned(),
+            );
+            return;
+        }
+        let approaches = Approaches::build(product, mesh);
+        self.search_occlusion(product, &approaches, machined)
+    }
+
+    fn search_occlusion(
+        &mut self,
+        product: &KernelPart,
         approaches: &Approaches,
-    ) -> Result<Self> {
-        Ok(Self {
+        machined: &mut Machined,
+    ) {
+        let skipped = approaches.skipped.iter().filter(|skipped| {
+            !matches!(
+                skipped.error,
+                FeatureError::Visibility(VisibilityError::Mesh(_))
+            )
+        });
+        self.add_preparation(FeatureStage::Approaches, skipped);
+        for (direction, error) in &approaches.failed_directions {
+            self.add_stage_failure(
+                FeatureStage::Approaches,
+                format!("could not check visibility from {direction:?}: {error}"),
+            );
+        }
+        if approaches.approaches.is_empty() || !approaches.directions_complete() {
+            self.occlusion_status = FeatureStatus::Failed;
+            if approaches.approaches.is_empty() && approaches.failed_directions.is_empty() {
+                self.add_stage_failure(
+                    FeatureStage::Approaches,
+                    "the product has no readable plane or cylinder approach directions".to_owned(),
+                );
+            }
+            return;
+        }
+        let every_face_grouped = machined.find_occluded(product, approaches);
+        if !approaches.skipped.is_empty() || !every_face_grouped {
+            self.occlusion_status = FeatureStatus::Partial;
+        }
+    }
+
+    fn project(mut self, source: &Machined, groups: &Groups) -> Self {
+        self.skipped = source.skipped.iter().map(FeatureSkipped::from).collect();
+        self.skipped_messages.extend(
+            source
+                .skipped
+                .iter()
+                .map(|skipped| format!("{:?}: {}", skipped.entity, skipped.error)),
+        );
+        if !self.skipped_messages.is_empty() {
+            self.status = FeatureStatus::Partial;
+        }
+        Self {
             thin_walls: source
                 .thin_walls
                 .iter()
@@ -352,71 +584,17 @@ impl FeatureDetails {
                     edges: corner.edges.iter().copied().map(EntityId::from).collect(),
                 })
                 .collect(),
-            skipped: source
-                .skipped
-                .iter()
-                .map(FeatureSkipped::try_from)
-                .collect::<Result<_>>()?,
-            skipped_messages: hints
-                .skipped
-                .iter()
-                .chain(&groups.skipped)
-                .chain(&approaches.skipped)
-                .chain(&source.skipped)
-                .map(|skipped| format!("{:?}: {}", skipped.entity, skipped.error))
-                .collect(),
-            preparation_skipped: [
-                (FeatureStage::Hints, &hints.skipped),
-                (FeatureStage::Groups, &groups.skipped),
-                (FeatureStage::Approaches, &approaches.skipped),
-            ]
-            .into_iter()
-            .flat_map(|(stage, skipped)| {
-                skipped.iter().map(move |skipped| {
-                    let skipped = FeatureSkipped::try_from(skipped)?;
-                    Ok(FeatureDiagnostic {
-                        stage,
-                        entity: skipped.entity,
-                        message: skipped.message,
-                    })
-                })
-            })
-            .collect::<Result<_>>()?,
-        })
+            ..self
+        }
     }
 }
 
-impl TryFrom<&golf_features::Skipped> for FeatureSkipped {
-    type Error = ModelError;
-
-    fn try_from(skipped: &golf_features::Skipped) -> Result<Self> {
-        use golf_core::geometry::Entity;
-        let entity = match skipped.entity {
-            Entity::Vertex(key) => key.into(),
-            Entity::Edge(key) => key.into(),
-            Entity::Face(key) => key.into(),
-            Entity::Body(key) => key.into(),
-            Entity::Shell(key) => key.into(),
-            Entity::Sheet(_)
-            | Entity::Wireframe(_)
-            | Entity::Curve(_)
-            | Entity::Surface(_)
-            | Entity::Mark(..)
-            | Entity::Profile(_) => {
-                return Err(ModelError::new(
-                    ErrorKind::Failed,
-                    "features",
-                    format!(
-                        "feature diagnostic names geometry rather than topology: {:?}: {}",
-                        skipped.entity, skipped.error
-                    ),
-                ));
-            }
-        };
-        Ok(Self {
-            entity,
+impl From<&golf_features::Skipped> for FeatureSkipped {
+    fn from(skipped: &golf_features::Skipped) -> Self {
+        Self {
+            entity: skipped.entity.into(),
             message: skipped.error.to_string(),
-        })
+        }
     }
 }
 
@@ -502,6 +680,286 @@ mod tests {
     use super::*;
 
     #[test]
+    fn disabled_occlusion_skips_meshing_and_retains_hole_rays() -> Result<()> {
+        let mut block = Part::cuboid(10., 10., 10., None)?;
+        let top = crate::Location::translation(0., 0., 5.)?;
+        block.counter_bore_hole(&[top], 1., 2., 1., None)?;
+
+        let full = block.features(0.1, 15.)?;
+        assert_eq!(full.holes.len(), 1);
+        let disabled = block.features_with_mesh(0.1, 15., false, |_, _| {
+            panic!("disabled occlusion must skip meshing")
+        })?;
+        assert_eq!(disabled.status, FeatureStatus::Complete);
+        assert_eq!(disabled.occlusion_status, FeatureStatus::Disabled);
+        assert_eq!(disabled.holes, full.holes);
+        assert!(disabled.occluded.is_empty());
+        assert!(disabled.skipped_messages.is_empty());
+        assert_eq!((disabled.chord, disabled.angle), (0.1, 15.));
+        Ok(())
+    }
+
+    #[test]
+    fn mesh_failure_retains_independent_findings() -> Result<()> {
+        use golf_core::mesh::MeshError;
+
+        let mut block = Part::cuboid(10., 10., 10., None)?;
+        let top = crate::Location::translation(0., 0., 5.)?;
+        block.counter_bore_hole(&[top], 1., 2., 1., None)?;
+        let geometry = block.features_with_occlusion(0.1, 15., false)?;
+        let found = block.features_with_mesh(0.1, 15., true, |_, _| {
+            Err(VisibilityError::Mesh(MeshError::PointLimit))
+        })?;
+        assert_eq!(found.status, FeatureStatus::Partial);
+        assert_eq!(found.occlusion_status, FeatureStatus::Failed);
+        assert_eq!(found.holes, geometry.holes);
+        assert_eq!(found.holes.len(), 1);
+        assert!(found.occluded.is_empty());
+        assert_eq!(
+            found.stage_failures,
+            [FeatureStageFailure {
+                stage: FeatureStage::VisibilityMesh,
+                message: MeshError::PointLimit.to_string(),
+            }]
+        );
+        for id in &found.holes[0].faces {
+            assert_eq!(block.face(id)?.id(), *id);
+        }
+        let encoded = bitcode::serialize(&found).expect("feature details can be saved");
+        let restored: FeatureDetails =
+            bitcode::deserialize(&encoded).expect("feature details can be restored");
+        assert_eq!(restored, found);
+
+        let healthy = Part::cuboid(10., 10., 10., None)?.features(0.1, 15.)?;
+        assert_eq!(healthy.status, FeatureStatus::Complete);
+        assert_eq!(healthy.occlusion_status, FeatureStatus::Complete);
+        assert!(healthy.holes.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn a_missing_mesh_face_preserves_a_separate_occluded_region() -> Result<()> {
+        use golf_core::mesh::MeshError;
+        use golf_core::mesh::UvSource;
+
+        let mut block = Part::cuboid(10., 10., 10., None)?;
+        block.cut(&Part::cuboid(4., 4., 4., None)?)?;
+        let at = crate::Location::translation(20., 0., 0.)?;
+        let bystander = Part::cuboid(4., 4., 4., Some(&at))?;
+        let combined = Part::union(&[&block, &bystander])?;
+        let part = combined.part();
+        let [block, bystander]: [_; 2] = part
+            .bodies()
+            .map(|(_, body)| body)
+            .collect::<Vec<_>>()
+            .try_into()
+            .expect("two bodies");
+        let [void] = block.voids[..] else {
+            panic!("the block has a sealed cavity");
+        };
+        let mut cavity = part
+            .shell(void)
+            .expect("the cavity shell")
+            .face_keys()
+            .map(EntityId::from)
+            .collect::<Vec<_>>();
+        cavity.sort();
+        let missing = part
+            .shell(bystander.bounding)
+            .expect("the separate box shell")
+            .face_keys()
+            .next()
+            .expect("the box has faces");
+        let missing_error = MeshError::Omitted { face: missing };
+        for reported_by_mesher in [false, true] {
+            let found = combined.features_with_mesh(0.1, 15., true, |part, tolerance| {
+                let owners = part
+                    .owners()
+                    .map(|owner| golf_core::mesh::mesh(part, owner, tolerance, UvSource::Pcurve));
+                let mut mesh = golf_core::mesh::join_owners(owners, tolerance)?;
+                mesh.mesh
+                    .triangles
+                    .retain(|triangle| triangle.face != missing);
+                if reported_by_mesher {
+                    mesh.failed.push((missing, missing_error.clone()));
+                }
+                MeshedBody::from_mesh(part, mesh, tolerance)
+            })?;
+            assert_eq!(found.status, FeatureStatus::Partial);
+            assert_eq!(found.occlusion_status, FeatureStatus::Partial);
+            let (stage, message) = if reported_by_mesher {
+                (FeatureStage::VisibilityMesh, missing_error.to_string())
+            } else {
+                (
+                    FeatureStage::Approaches,
+                    FeatureError::NoVisibilityTriangles.to_string(),
+                )
+            };
+            assert_eq!(
+                found.preparation_skipped,
+                [FeatureDiagnostic {
+                    stage,
+                    entity: missing.into(),
+                    message
+                }]
+            );
+            assert_eq!(
+                found.occluded,
+                [FeatureFaces {
+                    faces: cavity.clone()
+                }]
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn an_indeterminate_hole_ray_reports_partial_with_or_without_region_occlusion() -> Result<()> {
+        let mut block = Part::cuboid(10., 10., 10., None)?;
+        let top = crate::Location::translation(0., 0., 5.)?;
+        block.counter_bore_hole(&[top], 1., 2., 1., None)?;
+        let baseline = block.features_with_occlusion(0.1, 15., false)?;
+        let [baseline] = baseline.holes.as_slice() else {
+            panic!("one counterbore");
+        };
+        // Each cover has an edge at x=0 where all three parallel bore rays meet it.
+        let cover = |z| {
+            let at = crate::Location::translation(5., 0., z)?;
+            Part::cuboid(10., 10., 1., Some(&at))
+        };
+        let block = Part::union(&[&block, &cover(10.)?, &cover(-10.)?])?;
+        for occlusion in [false, true] {
+            let found = block.features_with_occlusion(0.1, 15., occlusion)?;
+            assert_eq!(found.status, FeatureStatus::Partial);
+            assert_eq!(
+                found.occlusion_status,
+                if occlusion {
+                    FeatureStatus::Complete
+                } else {
+                    FeatureStatus::Disabled
+                }
+            );
+            let [bore] = found.holes.as_slice() else {
+                panic!("one counterbore must survive");
+            };
+            assert_eq!(bore.axis, baseline.axis);
+            assert_eq!(bore.kind, baseline.kind);
+            assert_eq!(bore.diameter, baseline.diameter);
+            assert_eq!(bore.depth, baseline.depth);
+            assert_eq!((bore.entry_occluded, bore.exit_occluded), (None, None));
+            assert_eq!(found.skipped.len(), 2);
+            for skip in &found.skipped {
+                assert!(bore.faces.contains(&skip.entity));
+                assert!(
+                    skip.message
+                        .contains("remained indeterminate at every offset")
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_diagnostic_preserves_source_record_kinds_beyond_feature_topology() -> Result<()> {
+        let part = Part::cuboid(10., 10., 10., None)?;
+        let inner = part.part();
+        let hints = Hints::build(inner);
+        let groups = Groups::build(inner, &hints);
+        let mut machined = Machined::build_without_occlusion(inner, &hints, &groups);
+        let key = inner.surfaces().next().expect("the box has surfaces").0;
+        let diagnostic = Skipped {
+            entity: Entity::Surface(key),
+            error: FeatureError::NoHoleRayGeometry,
+        };
+        machined.skipped.push(diagnostic.clone());
+        let mut found = FeatureDetails::new(0.1, 15., false);
+        found.add_preparation(FeatureStage::Hints, [&diagnostic]);
+        let found = found.project(&machined, &groups);
+        assert_eq!(found.status, FeatureStatus::Partial);
+        assert_eq!(
+            found.preparation_skipped[0].entity,
+            diagnostic.entity.into()
+        );
+        assert_eq!(found.skipped[0].entity, diagnostic.entity.into());
+        Ok(())
+    }
+
+    #[test]
+    fn a_missing_approach_withholds_occlusion_claims() -> Result<()> {
+        let mut block = Part::cuboid(10., 10., 10., None)?;
+        block.cut(&Part::cuboid(4., 4., 4., None)?)?;
+        let part = block.part();
+        let hints = Hints::build(part);
+        let groups = Groups::build(part, &hints);
+        let mut machined = Machined::build_without_occlusion(part, &hints, &groups);
+        let mesh = MeshedBody::new(part, &MeshTolerance::new(0.1, 15_f64.to_radians()))
+            .expect("the block meshes");
+        let mut approaches = Approaches::build(part, &mesh);
+        let full = Machined::build(part, &hints, &groups, &approaches);
+        assert_eq!(full.occluded.len(), 1);
+        assert_eq!(full.occluded[0].len(), 6);
+
+        let missing = approaches.approaches.remove(0).direction;
+        approaches
+            .failed_directions
+            .push((missing, VisibilityError::Direction(missing)));
+        let mut found = FeatureDetails::new(0.1, 15., true);
+        found.search_occlusion(part, &approaches, &mut machined);
+        let found = found.project(&machined, &groups);
+        assert_eq!(found.status, FeatureStatus::Partial);
+        assert_eq!(found.occlusion_status, FeatureStatus::Failed);
+        assert_eq!(found.stage_failures.len(), 1);
+        assert_eq!(found.stage_failures[0].stage, FeatureStage::Approaches);
+        assert!(found.occluded.is_empty());
+
+        approaches.approaches.clear();
+        let mut found = FeatureDetails::new(0.1, 15., true);
+        found.search_occlusion(part, &approaches, &mut machined);
+        let found = found.project(&machined, &groups);
+        assert_eq!(found.status, FeatureStatus::Partial);
+        assert_eq!(found.occlusion_status, FeatureStatus::Failed);
+        assert!(found.occluded.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_product_selection_is_recorded_without_searching_the_full_part() -> Result<()> {
+        let cube = Part::cuboid(2., 2., 2., None)?;
+        let ends = cube
+            .faces()
+            .filter_by(&cube, &crate::Filter::Parallel(Axis::Z))?;
+        let mut part = crate::ModellingSheet::from_faces(&cube, &ends)?;
+        let lost = part.part().sheets().next().expect("each end is a sheet").0;
+        part.set_product(&[], &part.sheets(), &[])?;
+        part.edit_session("forget", &[], |operation| {
+            operation.record_unresolved(Entity::Sheet(lost))?;
+            let mut batch = operation.batch()?;
+            batch.set_colour(None)?;
+            batch.materialize()?;
+            Ok(())
+        })?;
+        let product_error = part
+            .product_part()
+            .expect_err("a selected sheet has unknown successors");
+        let result = part.features_with_mesh(0.1, 15., true, |_, _| {
+            panic!("product preparation failed before visibility")
+        })?;
+        assert_eq!(result.status, FeatureStatus::Failed);
+        assert_eq!(result.occlusion_status, FeatureStatus::Failed);
+        assert_eq!(
+            result.stage_failures,
+            [FeatureStageFailure {
+                stage: FeatureStage::Product,
+                message: product_error.message,
+            }]
+        );
+        assert!(result.holes.is_empty());
+        assert!(result.thin_walls.is_empty());
+        assert_eq!(part.num_faces(), 2);
+        Ok(())
+    }
+
+    #[test]
     fn feature_projection_preserves_sections_threads_and_skips() {
         let part = Part::cuboid(10., 10., 10., None).expect("fixture cube");
         let inner = part.part();
@@ -581,9 +1039,11 @@ mod tests {
         let approaches = source::Approaches {
             approaches: vec![],
             skipped: skipped.clone(),
+            failed_directions: vec![],
         };
         let thread = source::Thread {
-            axis: Axis::Z,
+            axis: Axis::new(Point3::new(1., 2., 3.), Vector3::new(2., 3., 4.))
+                .expect("the thread direction is nonzero"),
             major_diameter: 8.25,
             minor_diameter: 6.75,
             major_faces: f.clone(),
@@ -603,8 +1063,8 @@ mod tests {
                 diameter: 3.25,
                 depth: 9.5,
                 sections: sections.clone(),
-                entry_occluded: true,
-                exit_occluded: false,
+                entry_occluded: Some(true),
+                exit_occluded: Some(false),
             }],
             threads: vec![thread.clone()],
             pockets: vec![],
@@ -612,15 +1072,23 @@ mod tests {
             sharp_corners: vec![corner.clone()],
             skipped: skipped.clone(),
         };
-        let projected = FeatureDetails::project(&raw, &hints, &groups, &approaches)
-            .expect("topology diagnostics must convert");
+        let mut result = FeatureDetails::new(0.1, 15., true);
+        result.add_preparation(FeatureStage::Hints, &hints.skipped);
+        result.add_preparation(FeatureStage::Groups, &groups.skipped);
+        result.add_preparation(FeatureStage::Approaches, &approaches.skipped);
+        let projected = result.project(&raw, &groups);
+        assert_eq!(projected.status, FeatureStatus::Partial);
+        let encoded = bitcode::serialize(&projected).expect("feature details can be saved");
+        let restored: FeatureDetails =
+            bitcode::deserialize(&encoded).expect("feature details can be restored");
+        assert_eq!(restored, projected);
         let converted = &projected.holes[0];
         assert_eq!(converted.axis, Axis::Z);
         assert_eq!(converted.kind, HoleKind::Complex);
         assert_eq!(converted.diameter, 3.25);
         assert_eq!(converted.depth, 9.5);
-        assert!(converted.entry_occluded);
-        assert!(!converted.exit_occluded);
+        assert_eq!(converted.entry_occluded, Some(true));
+        assert_eq!(converted.exit_occluded, Some(false));
         assert_eq!(
             converted.faces,
             raw.holes[0]

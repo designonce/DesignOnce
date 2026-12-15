@@ -9,64 +9,84 @@ use golf_bind_macro::enumeration;
 use crate::api;
 
 /// A modelled thread, not a cosmetic thread designation.
-#[class(wraps = api::Thread)]
+#[class(wraps = api::Thread, identity_copy)]
 impl Thread {
+    fn is_current(&self, part: &api::Part) -> bool {
+        self.source.current(part)
+    }
     fn axis(&self) -> api::Axis {
-        self.axis
+        self.info.axis
     }
     fn major_diameter(&self) -> f64 {
-        self.major_diameter
+        self.info.major_diameter
     }
     fn minor_diameter(&self) -> f64 {
-        self.minor_diameter
+        self.info.minor_diameter
     }
-    fn major_faces(&self) -> Vec<EntityId> {
-        self.major_faces.clone()
+    fn major_faces(&self) -> Vec<api::Face> {
+        self.face_handles(&self.info.major_faces)
     }
-    fn minor_faces(&self) -> Vec<EntityId> {
-        self.minor_faces.clone()
+    fn minor_faces(&self) -> Vec<api::Face> {
+        self.face_handles(&self.info.minor_faces)
     }
-    fn flanks(&self) -> Vec<EntityId> {
-        self.flanks.clone()
+    fn flanks(&self) -> Vec<api::Face> {
+        self.face_handles(&self.info.flanks)
     }
-    fn faces(&self) -> Vec<EntityId> {
-        self.faces.clone()
+    fn faces(&self) -> Vec<api::Face> {
+        self.face_handles(&self.info.faces)
     }
 }
 
-#[class(wraps = api::Pocket)]
+#[class(wraps = api::Pocket, identity_copy)]
 impl Pocket {
-    fn region(&self) -> usize {
-        self.region
+    fn is_current(&self, part: &api::Part) -> bool {
+        self.source.current(part)
     }
-    fn floors(&self) -> Vec<EntityId> {
-        self.floors.clone()
+    fn region(&self) -> usize {
+        self.info.region
+    }
+    fn floors(&self) -> Vec<api::Face> {
+        self.face_handles(&self.info.floors)
     }
     fn up(&self) -> Vector3 {
-        self.up
+        self.info.up
     }
-    fn faces(&self) -> Vec<EntityId> {
-        self.faces.clone()
+    fn faces(&self) -> Vec<api::Face> {
+        self.face_handles(&self.info.faces)
     }
 }
 
-#[class(wraps = api::SharpCorner)]
+#[class(wraps = api::SharpCorner, identity_copy)]
 impl SharpCorner {
-    fn vertices(&self) -> Vec<EntityId> {
-        self.vertices.clone()
+    fn is_current(&self, part: &api::Part) -> bool {
+        self.source.current(part)
     }
-    fn faces(&self) -> Vec<EntityId> {
-        self.faces.clone()
+    fn vertices(&self) -> Vec<api::Vertex> {
+        self.info
+            .vertices
+            .iter()
+            .map(|id| self.handles.vertices[id])
+            .collect()
     }
-    fn edges(&self) -> Vec<EntityId> {
-        self.edges.clone()
+    fn faces(&self) -> Vec<api::Face> {
+        self.face_handles(&self.info.faces)
+    }
+    fn edges(&self) -> Vec<api::Edge> {
+        self.info
+            .edges
+            .iter()
+            .map(|id| self.handles.edges[id])
+            .collect()
     }
 }
 
-#[class(wraps = api::FeatureFaces)]
+#[class(wraps = api::FeatureFaces, identity_copy)]
 impl FeatureFaces {
-    fn faces(&self) -> Vec<EntityId> {
-        self.faces.clone()
+    fn is_current(&self, part: &api::Part) -> bool {
+        self.source.current(part)
+    }
+    fn faces(&self) -> Vec<api::Face> {
+        self.face_handles(&self.info.faces)
     }
 }
 
@@ -85,7 +105,27 @@ impl FeatureDiagnostic {
 
 #[enumeration(wraps = api::FeatureStage)]
 pub enum FeatureStage {
+    Product,
     Hints,
     Groups,
+    VisibilityMesh,
     Approaches,
+}
+
+#[class(wraps = api::FeatureStageFailure)]
+impl FeatureStageFailure {
+    fn stage(&self) -> api::FeatureStage {
+        self.stage
+    }
+    fn message(&self) -> String {
+        self.message.clone()
+    }
+}
+
+#[enumeration(wraps = api::FeatureStatus)]
+pub enum FeatureStatus {
+    Complete,
+    Partial,
+    Disabled,
+    Failed,
 }

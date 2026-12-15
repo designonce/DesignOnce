@@ -67,6 +67,8 @@ pub enum ErrorKind {
     /// A change file alters which owners make up a part the model places body by body. Load the
     /// full model.
     RefreshRequired,
+    /// A requested feature check was disabled or could not run.
+    FeatureUnavailable,
 }
 
 impl ModelError {
@@ -281,7 +283,9 @@ pub(crate) fn issue_entities(issue: &golf_core::part::Issue) -> Vec<EntityId> {
 }
 
 /// What kind of entity an [`EntityId`] names.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum EntityKind {
     /// A vertex: a point where edges end.
     Vertex,
@@ -331,7 +335,9 @@ impl EntityKind {
 /// An entity of a part, written as its kind and key, such as `Face(3v1)` or `Mark(2v1)`. The same
 /// script gives the same ids on every run, and an operation keeps the ids of the entities it does
 /// not change.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub struct EntityId {
     /// What kind of entity the id names.
     pub kind: EntityKind,

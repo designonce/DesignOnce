@@ -23,6 +23,8 @@ _DEPS = _STUB_DEPS + [
 ]
 
 _PY_DEPS = [
+    "third_party//rust:bitcode",
+    "third_party//rust:serde",
     "oss//golf_simulation:golf_simulation",
     "oss//golf/crates/golf_matching:golf_matching",
     "oss//golf/crates/golf_matching_step:golf_matching_step",

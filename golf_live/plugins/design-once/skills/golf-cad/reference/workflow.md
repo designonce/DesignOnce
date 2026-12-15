@@ -77,11 +77,129 @@ For a comparison function with parameters `before` and `after`, pass
 `--model before=build/stand --model after=build/steel`. Use the published fingerprints to identify
 both inputs in a finding.
 
+## Use features from a STEP import
+
+`golf init bracket.step` writes a builder like this one. It saves the imported assembly alongside
+one feature result for each selected definition. Repeated placements share that definition's result.
+
+```python
+from dataclasses import dataclass
+from pathlib import Path
+
+import golf_py as g
+from golf_live_worker.cad_imports import feature_definitions, read_step_asset
+
+ASSET = Path(__file__).resolve().parents[2] / "assets" / "bracket.step"
+
+
+@dataclass
+class ImportedStep:
+    assembly: g.Assembly
+    report: g.FeatureReport
+
+
+def build(
+    occlusion: bool = False,
+    whitelist: list[str] | None = None,
+    blacklist: list[str] | None = None,
+) -> ImportedStep:
+    assembly = read_step_asset(ASSET).assembly
+    report = g.FeatureReport()
+    for _, part in feature_definitions(assembly, whitelist, blacklist):
+        report.add(part.features(occlusion=occlusion))
+    return ImportedStep(assembly, report)
+```
+
+The generated target sets `params = { occlusion = false }` in `pyproject.toml`. Change that
+parameter to `true` and rebuild the target to check region occlusion for all its definitions.
+Meshing for this check can add time and memory on large assemblies. To check one definition, call
+`part.features(occlusion=True)` in an analysis of the saved model. Hole entry and exit checks also
+run when region occlusion is disabled.
+
+For large imports, restrict recognition to the parts you need. Edit the existing model target's
+`params` in `pyproject.toml` and rebuild. Choose one of these examples.
+
+```toml
+# Search only the named definitions.
+params = { occlusion = false, whitelist = ["Bracket", "Axle"] }
+
+# Alternatively, search everything except these definitions.
+# params = { occlusion = false, blacklist = ["Controller board"] }
+```
+
+Names match `part.name()` exactly, including case. A match selects every definition with that name,
+regardless of placement. If both lists are present, the blacklist wins. Unnamed parts are included
+only when the whitelist is omitted. The assembly always contains all definitions. For an omitted
+part, `report.for_part(part)` raises `NotFoundError`. You can still call
+`part.features(occlusion=False)` later.
+
+If you don't know the names, set `whitelist = []` inside `params` to skip all searches, build, then
+return `[part.name() for part in model.assembly.iter_unique_parts()]` from an analysis. At 100 or
+more selected definitions the builder warns before the first search. Even a smaller assembly can
+exceed the 120-second script limit. For a full search, allow more time, for example
+`golf build bracket --timeout-script 600`.
+
+Set the definition name, colour and product before capture. Changing any of them afterwards makes
+the measurements stale. Moving a placement leaves the definition unchanged.
+
+Select feature handles by their engineering role. This example identifies one counterbored mounting
+hole on a part by its expected local entry point and step radii. Tuple unpacking requires exactly
+one match for the hole and for the pilot step. The coverage check protects that uniqueness claim.
+Use dimensions and a tolerance that suit the input.
+
+```python
+from dataclasses import dataclass
+from math import dist, isclose
+
+import golf_py as g
+
+
+@dataclass
+class MountingBore:
+    counterbore: g.Hole
+    pilot: g.HoleStep
+
+
+def mounting_bore(part: g.Part, report: g.FeatureReport, entry: tuple[float, float, float]) -> MountingBore:
+    features = report.for_part(part)
+    if not features.is_current(part) or features.status() != g.FeatureStatus.Complete:
+        raise ValueError("The mounting bore needs current, complete feature findings")
+    (counterbore,) = [
+        hole for hole in features.holes()
+        if dist(hole.entry(), entry) < 0.05
+        and any(
+            step.kind() == "Counterbore" and isclose(step.max_radius() or 0, 2, abs_tol=0.05)
+            for step in hole.steps()
+        )
+    ]
+    (pilot,) = [
+        step for step in counterbore.steps()
+        if step.kind() == "Cylinder" and isclose(step.max_radius() or 0, 1, abs_tol=0.05)
+    ]
+    return MountingBore(counterbore, pilot)
+```
+
+Keep the part and its selected handles in the same saved result. An extraction can keep just
+`model.report.for_part(part)` and the part. After editing the part, resolve the pilot wall faces
+against it. A split can return several faces. A merge can return the same face twice, so count each
+current face once within the pilot role. Use `part.features()` to measure the edited bore.
+
+```python
+pilot_faces = {piece for face in bore.pilot.faces() for piece in face.resolve(edited_part)}
+pilot_wall_area = sum(face.area(edited_part) for face in pilot_faces)
+```
+
+For a placement that selects specific bodies, keep `local = occurrence.placed()` and call
+`local.features(occlusion=False)`. Use `local` with the returned handles. See
+[feature measurements and coverage](api.md#features).
+
 ## Show the inside with a section view
 
 Run `golf features base --model build/stand` to find a hole or thin wall. Copy its ID into a stage
 presentation's `show_features`, for example `[{"part":"base","id":"Hole(1v3)"}]`. Golf sets the
-section plane, view and highlight.
+section plane, view and highlight. These IDs refer to the displayed model revision. Run
+`golf features` again after a rebuild. Python feature reports keep historical measurements and
+handles for tracking geometry.
 
 For an explicit plane, use a named entry in the stage presentation:
 

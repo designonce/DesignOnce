@@ -19,6 +19,7 @@ use golf_features::AssemblyFeatures;
 use golf_features::AssemblyOptions;
 use golf_features::AssemblyPart;
 use golf_features::DIRECTION_TOLERANCE;
+use golf_features::FeatureError;
 use golf_features::FilletKind;
 use golf_features::Groups;
 use golf_features::Hints;
@@ -330,7 +331,6 @@ fn each_part_s_offset_pairs_groups_and_threads_are_its_recorded_counts() {
         let hints = Hints::build(&part);
         let groups = Groups::build(&part, &hints);
         let machined = Machined::build(&part, &hints, &groups, &approaches(&part));
-        assert_eq!(machined.skipped, vec![], "{label}");
         let count = |k| hints.offset_pairs.iter().filter(|p| p.normals == k).count();
         assert_eq!(
             [
@@ -623,7 +623,30 @@ fn each_part_s_holes_pockets_corners_walls_and_drafts_are_its_recorded_counts() 
         let found = approaches(&part);
         assert_eq!(found.skipped, vec![], "{label}");
         let machined = Machined::build(&part, &hints, &groups, &found);
-        assert_eq!(machined.skipped, vec![], "{label}");
+        let unknown_rays = machined
+            .holes
+            .iter()
+            .flat_map(|hole| [hole.entry_occluded, hole.exit_occluded])
+            .filter(Option::is_none)
+            .count();
+        // Three rays on multifeature can exhaust the offset retries. Allow improvements.
+        let limit = if label == "multifeature" { 3 } else { 0 };
+        assert!(
+            unknown_rays <= limit,
+            "{label}: {unknown_rays} inconclusive rays"
+        );
+        assert_eq!(
+            machined.skipped.len(),
+            unknown_rays,
+            "{label}: {:?}",
+            machined.skipped
+        );
+        for skip in &machined.skipped {
+            assert!(
+                matches!(skip.error, FeatureError::IndeterminateHoleRay(_)),
+                "{label}: {skip:?}"
+            );
+        }
         let molded = Molded::build(&part, &groups, &found);
         assert_eq!(molded.skipped, vec![], "{label}");
         assert_eq!(

@@ -7,6 +7,7 @@ each, for check.sh to compare with what parts.mjs prints through golf_js."""
 import json
 import math
 import sys
+import warnings
 
 import golf_py as g
 
@@ -126,7 +127,12 @@ def diff_totals_values():
 
 def feature_values(part):
     found = part.features()
+    assert found.occlusion_status() == g.FeatureStatus.Complete, found.skipped()
     axis = lambda a: [nums(a.origin()), nums(a.direction())]
+
+    def faces(handles):
+        return [[face.id(), face.area(part)] for face in handles]
+
     return {
         "thin_walls": [
             [[f.id() for f in w.faces()], w.thickness(), [v for p in w.nearest_points() for v in p]]
@@ -163,16 +169,23 @@ def feature_values(part):
                 axis(t.axis()),
                 t.major_diameter(),
                 t.minor_diameter(),
-                t.major_faces(),
-                t.minor_faces(),
-                t.flanks(),
-                t.faces(),
+                faces(t.major_faces()),
+                faces(t.minor_faces()),
+                faces(t.flanks()),
+                faces(t.faces()),
             ]
             for t in found.threads()
         ],
-        "pockets": [[p.region(), p.floors(), nums(p.up()), p.faces()] for p in found.pockets()],
-        "occluded": [o.faces() for o in found.occluded()],
-        "sharp_corners": [[c.vertices(), c.faces(), c.edges()] for c in found.sharp_corners()],
+        "pockets": [[p.region(), faces(p.floors()), nums(p.up()), faces(p.faces())] for p in found.pockets()],
+        "occluded": [faces(o.faces()) for o in found.occluded()],
+        "sharp_corners": [
+            [
+                [[v.id(), nums(v.point(part))] for v in c.vertices()],
+                faces(c.faces()),
+                [[e.id(), e.length(part)] for e in c.edges()],
+            ]
+            for c in found.sharp_corners()
+        ],
         "skipped": found.skipped(),
         "preparation_skipped": [
             [str(s.stage()).split(".")[-1], s.entity(), s.message()] for s in found.preparation_skipped()
@@ -190,7 +203,9 @@ def machined_values():
     bore.counter_bore_hole(top, 1, 2, 1)
     sink.counter_sink_hole(top, 1, 2)
     pocket.cut(g.Part.cuboid(4, 4, 4, at=g.Location.translation(0, 0, 4)))
-    parts = [g.Part.cuboid(10, 10, 1), through, blind, bore, sink, pocket]
+    cavity = g.Part.cuboid(6, 6, 6)
+    cavity.cut(g.Part.cuboid(2, 2, 2))
+    parts = [g.Part.cuboid(10, 10, 1), through, blind, bore, sink, pocket, cavity]
     values = [feature_values(p) for p in parts]
     for row, kinds, depth in zip(
         values[1:5],
@@ -204,6 +219,10 @@ def machined_values():
         assert abs(hole[3] - depth) <= depth_rounding, (hole[3], depth)
     assert values[0]["thin_walls"][0][1] == 1
     assert len(values[5]["pockets"]) == 1
+    (corner,) = values[5]["sharp_corners"]
+    assert [len(handles) for handles in corner] == [4, 5, 8]
+    (cavity_faces,) = values[6]["occluded"]
+    assert len(cavity_faces) == 6
     return values
 
 
@@ -211,6 +230,54 @@ def featureless_values():
     values = feature_values(g.Part.cuboid(10, 10, 10))
     assert all(value == [] for value in values.values())
     return values
+
+
+def feature_coverage_values():
+    part = g.Part.cuboid(6, 3, 4)
+    part.cut(g.Part.cuboid(1, 5, 2, g.Location.translation(0, 0, 1.5)))
+    part.cut(g.Part.cuboid(4, 5, 2))
+    part.cut(g.Part.cylinder(0.3, 1, g.Location.translation(-1.4, 0, -1)))
+    full = part.features(0.2, 20)
+    fast = part.features(0.2, 20, occlusion=False)
+    empty = g.Part.empty()
+    no_faces = empty.features()
+    # A sphere has no planar or cylindrical approach directions.
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        failed = g.Part.sphere(2).features(0.2, 20)
+    (warning,) = caught
+    assert warning.category is g.IncompleteFeatureWarning
+    assert failed.status() == g.FeatureStatus.Partial
+    assert failed.occlusion_status() == g.FeatureStatus.Failed
+    assert failed.skipped()
+    (failure,) = failed.stage_failures()
+    assert failure.stage() == g.FeatureStage.Approaches
+    assert full.occlusion_status() == g.FeatureStatus.Complete
+    assert fast.occlusion_status() == g.FeatureStatus.Disabled
+    assert fast.status() == no_faces.status() == g.FeatureStatus.Complete
+    assert no_faces.occlusion_status() == g.FeatureStatus.Complete and no_faces.occluded() == []
+    for found in (full, fast):
+        (hole,) = found.holes()
+        assert hole.entry_occluded() and not hole.exit_occluded()
+        assert found.is_current(part) and hole.is_current(part)
+        assert not found.is_current(part.fork())
+    part.set_name("edited")
+    assert not fast.is_current(part)
+    disabled_error = error(fast.occluded)
+    failed_error = error(failed.occluded)
+    assert disabled_error is not None and disabled_error[0] == "FeatureUnavailable"
+    assert failed_error is not None and failed_error[0] == "FeatureUnavailable"
+    return [
+        [
+            str(found.status()).split(".")[-1],
+            str(found.occlusion_status()).split(".")[-1],
+            found.chord(),
+            found.angle(),
+            found.occlusion_enabled(),
+            found.is_current(part),
+        ]
+        for found in (full, fast, no_faces, failed)
+    ] + [disabled_error, failed_error, failure.message(), str(warning.message)]
 
 
 def inspection_values():
@@ -739,6 +806,7 @@ VALUES = {
     "diff_totals_values": diff_totals_values,
     "machined_values": machined_values,
     "featureless_values": featureless_values,
+    "feature_coverage_values": feature_coverage_values,
     "inspection": inspection_values,
     "inspection precision": inspection_precision_values,
     "matrix": lambda: [x for row in g.Location.about(z, 30).matrix() for x in row],

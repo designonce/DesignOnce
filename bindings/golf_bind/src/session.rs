@@ -285,12 +285,9 @@ fn render_local_parts(
             let views = order
                 .iter()
                 .map(|&index| {
-                    let (read_at, feature) = if index < holes.len() {
+                    let (source, feature) = if index < holes.len() {
                         let hole = &holes[index];
-                        (
-                            hole.read_at,
-                            golf_session::FeatureRef::LocalHole(&hole.info),
-                        )
+                        (hole.source, golf_session::FeatureRef::LocalHole(&hole.info))
                     } else {
                         let wall = walls.get(index - holes.len()).ok_or_else(|| {
                             golf_live_protocol::ErrorReply::new(
@@ -298,17 +295,16 @@ fn render_local_parts(
                                 "invalid feature index",
                             )
                         })?;
-                        (
-                            wall.read_at,
-                            golf_session::FeatureRef::LocalWall(&wall.info),
-                        )
+                        (wall.source, golf_session::FeatureRef::LocalWall(&wall.info))
                     };
-                    let drawn = shown.iter().find(|item| item.part.part().key() == read_at);
+                    let drawn = shown.iter().find(|item| source.current(&item.part));
                     let shown_part = drawn.ok_or_else(|| {
                         let edited = shown
                             .iter()
-                            .any(|item| item.part.part().key().stream() == read_at.stream());
-                        let message = if edited {
+                            .any(|item| item.part.part().key().stream() == source.stream);
+                        let message = if !source.bound {
+                            "the feature is detached. Use report.resolve(part) or call features() again"
+                        } else if edited {
                             "the part was edited after feature analysis. \
                              Call features() again on the edited part"
                         } else {

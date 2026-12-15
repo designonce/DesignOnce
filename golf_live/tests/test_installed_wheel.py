@@ -812,6 +812,15 @@ with _locked(folder, shared=True):
     assert json.loads((legacy / "golf-site.json").read_text())["name"] == "renamed"
     assert descriptor.read_text() == json.dumps(old) and history.read_text() == "# historical source"
     assert {path.name for path in history.parent.parent.iterdir()} == {"v0006"}
+    check_step_project(binary, root, env, python)
+    version = config["project"]["dependencies"][-1].split("==")[1]
+    check_named_builds(binary, root / "named project", env, version, str(python.parent.parent))
+    check_legacy_builds(binary, root / "legacy model project", env, version, str(python.parent.parent))
+    if advanced and sys.platform == "linux":
+        check_frozen_inputs(binary, root / "frozen project", env, version, str(python.parent.parent))
+
+
+def check_step_project(binary, root, env, python):
     first = root / "left" / "visibility.STP"
     other = root / "right" / "visibility.STP"
     for file in (first, other):
@@ -823,13 +832,25 @@ with _locked(folder, shared=True):
             "-c",
             """
 import sys
+from pathlib import Path
 import golf_py as g
-for i, path in enumerate(sys.argv[1:]):
-    p = g.Part.cuboid(1, 2, 3, at=g.Location.translation(5*i, 0, 0))
-    frame, sub = g.Assembly("frame"), g.Assembly("sub")
-    sub.place(p)
-    frame.place(sub)
-    g.export_step_file(frame, path)
+
+block = g.Part.cuboid(10, 10, 10)
+block.set_name("drilled")
+pilot = g.Part.cylinder(1, 4, at=g.Location.translation(0, 0, 3))
+entry = g.Part.cylinder(2, 2, at=g.Location.translation(0, 0, 4))
+block.cut_all([pilot, entry])
+g.export_step_file(block, sys.argv[1])
+
+part = g.Part.cuboid(1, 2, 3)
+frame, sub = g.Assembly("frame"), g.Assembly("sub")
+sub.place(part)
+sub.place(part, "other", g.Location.translation(5, 0, 0))
+frame.place(sub)
+data = g.export_step(frame)
+# Reach the scaffold's gzip threshold without increasing the geometry size.
+padding = b"/*" + b" " * (32 * 1024 * 1024) + b"*/\\n"
+Path(sys.argv[2]).write_bytes(data.replace(b"END-ISO-10303-21;", padding + b"END-ISO-10303-21;"))
 """,
             first,
             other,
@@ -837,30 +858,225 @@ for i, path in enumerate(sys.argv[1:]):
         cwd=root,
         env=env,
     )
-    comparison = root / "comparison"
-    args = [binary, "init", "--directory", comparison, first, other]
-    json.loads(run(args, cwd=root, env=env))
-    names = tomllib.loads((comparison / "pyproject.toml").read_text())["tool"]["golf"]["models"]
-    assert len(names) == 2 and len({target["entry"] for target in names.values()}) == 2
-    assert len(list((comparison / "assets").iterdir())) == 2
-    for name in names:
-        built = json.loads(run([binary, "build", name], cwd=comparison, env=env))
-        assert Path(built["model"]).samefile(comparison / "build" / name)
-        report = json.loads(
-            run(
-                [binary, "analyse", "comparison.visibility:analyse", "--model", built["model"]], cwd=comparison, env=env
-            )
-        )
+    project = root / "comparison"
+    args = [binary, "init", "--directory", project, first, other]
+    initialized = json.loads(run(args, cwd=root, env=env))
+
+    def cli(*args):
+        return json.loads(run([binary, *args], cwd=project, env=env))
+
+    config = project / "pyproject.toml"
+    targets = tomllib.loads(config.read_text())["tool"]["golf"]["models"]
+    default, alternate = targets
+    assert initialized["default"] == default
+    assert len({target["entry"] for target in targets.values()}) == 2
+    assert all(target["params"] == {"occlusion": False} for target in targets.values())
+    assets = sorted((project / "assets").iterdir(), key=lambda path: path.suffix == ".gz")
+    assert [path.suffix for path in assets] == [".STP", ".gz"]
+
+    cold = cli("analyse", "visibility")
+    assert cold["result"] == {"parts": 1} and cold["targets"][default]["status"] == "built", cold
+    warm = cli("analyse", "visibility")
+    assert warm["result"] == cold["result"] and warm["inputs"] == cold["inputs"], warm
+    assert all(target["status"] == "hit" for target in warm["targets"].values()), warm
+
+    builds = {}
+    for name, original, asset, count in zip(targets, (first, other), assets, (1, 2), strict=True):
+        built = cli("build", name)
+        builds[name] = built
+        model = project / "build" / name
+        assert Path(built["model"]).samefile(model)
+        manifest = json.loads((model / "manifest.json").read_bytes())
+        (record,) = manifest["provenance"]["cad_imports"]
+        asset_path = asset.relative_to(project).as_posix()
+        assert record["file"] == asset_path and record["parts"] == count and record["complete"], record
+        with original.open("rb") as stream:
+            assert record["sha256"] == hashlib.file_digest(stream, "sha256").hexdigest(), record
+        observed = manifest["build_record"]["observed"]["assets"]
+        assert observed == {asset_path: hashlib.sha256(asset.read_bytes()).hexdigest()}, observed
+        report = cli("analyse", "comparison.visibility:analyse", "--model", built["model"])
         assert report["result"] == {"parts": 1}, report
-    edited = comparison / "src/comparison/visibility.py"
+
+    # The installed environment is offline. Run the generated test function with the same
+    # saved value the pytest fixture loads, without making the check depend on fetching pytest.
+    run(
+        [
+            initialized["python"],
+            "-I",
+            "-c",
+            """
+import runpy
+import sys
+import golf_py as g
+from golf_live_worker.project import Project
+
+project = Project(".")
+model = project.load_model(project.models[project.default]).load()
+runpy.run_path("tests/test_visibility.py")["test_parts"](model)
+for name in (project.default, sys.argv[1]):
+    model = project.load_model(project.models[name]).load()
+    (part,) = model.assembly.iter_unique_parts()
+    features = model.report.for_part(part)
+    assert features.is_current(part)
+    assert features.occlusion_status() == g.FeatureStatus.Disabled
+""",
+            alternate,
+        ],
+        cwd=project,
+        env=env,
+    )
+
+    inspected = cli("inspect", "drilled", "--summary")
+    assert inspected["model_fingerprint"] == builds[default]["fingerprint"], inspected
+    assert inspected["entities"]["solids"] == 1, inspected
+    native = cli("features", "drilled")
+    (hole,) = native["holes"]
+    radii = [step["max_radius_mm"] for step in hole["steps"] if "max_radius_mm" in step]
+    assert math.isclose(max(radii), 2), native
+
+    config.write_text(config.read_text().replace("params = { occlusion = false }", "params = { occlusion = true }", 1))
+    rebuilt = cli("build", default)
+    assert rebuilt["targets"][default]["status"] == "built", rebuilt
+    assert rebuilt["fingerprint"] != builds[default]["fingerprint"], rebuilt
+    untouched = cli("build", alternate)
+    assert untouched["targets"][alternate]["status"] == "hit", untouched
+    assert untouched["fingerprint"] == builds[alternate]["fingerprint"], untouched
+
+    edited = project / "src/comparison/visibility.py"
     edited.write_text("# user-edited analysis")
     run(args, cwd=root, env=env)
     assert edited.read_text() == "# user-edited analysis"
-    version = config["project"]["dependencies"][-1].split("==")[1]
-    check_named_builds(binary, root / "named project", env, version, str(python.parent.parent))
-    check_legacy_builds(binary, root / "legacy model project", env, version, str(python.parent.parent))
-    if advanced and sys.platform == "linux":
-        check_frozen_inputs(binary, root / "frozen project", env, version, str(python.parent.parent))
+    assert tomllib.loads(config.read_text())["tool"]["golf"]["models"][default]["params"] == {"occlusion": True}
+    check_imported_component(cli, project, default)
+
+    # A TOML empty whitelist skips recognition, including for the gzip target.
+    config.write_text(config.read_text().replace("occlusion = false", "occlusion = false, whitelist = []", 1))
+    filtered = cli("build", alternate)
+    assert filtered["targets"][alternate]["status"] == "built", filtered
+    run(
+        [
+            initialized["python"],
+            "-I",
+            "-c",
+            """
+import sys
+import golf_py as g
+from golf_live_worker.project import Project
+
+project = Project(".")
+model = project.load_model(project.models[sys.argv[1]]).load()
+(part,) = model.assembly.iter_unique_parts()
+try:
+    model.report.for_part(part)
+except g.NotFoundError:
+    pass
+else:
+    raise AssertionError("An empty whitelist should leave the assembly without feature entries")
+""",
+            alternate,
+        ],
+        cwd=project,
+        env=env,
+    )
+
+
+def check_imported_component(cli, project, original):
+    src = project / "src/comparison"
+    (src / "component.py").write_text(
+        """from dataclasses import dataclass
+from math import isclose
+
+import golf_py as g
+
+
+@dataclass
+class Component:
+    part: g.Part
+    features: g.Features
+    pilot: g.HoleStep
+    counterbore: g.HoleStep
+
+
+def select_bore(features):
+    (bore,) = features.holes()
+    (pilot,) = [step for step in bore.steps() if step.kind() == "Cylinder" and isclose(step.max_radius(), 1)]
+    (counterbore,) = [step for step in bore.steps() if step.kind() == "Counterbore"]
+    return pilot, counterbore
+
+
+def extract(model):
+    (part,) = model.assembly.iter_unique_parts()
+    features = model.report.for_part(part)
+    assert features.occlusion_enabled()
+    assert features.is_current(part)
+    pilot, counterbore = select_bore(features)
+    assert isclose(counterbore.max_radius(), 2)
+    return Component(part, features, pilot, counterbore)
+
+
+def enlarge(component):
+    assert component.features.is_current(component.part)
+    assert component.pilot.is_current(component.part) and component.counterbore.is_current(component.part)
+    cutter = g.Part.cylinder(2.5, 3, at=g.Location.translation(0, 0, 4))
+    component.part.cut(cutter)
+    return component
+
+
+def reassemble(model, component):
+    # This fixture has exactly one placement. Match by the saved placement path
+    # when replacing one occurrence in an assembly with more than one component.
+    (placement,) = model.assembly.placements
+    placement.target = component.part
+    report = g.FeatureReport()
+    report.add(component.features)
+    return type(model)(model.assembly, report)
+
+
+def verify(model):
+    import warnings
+
+    (part,) = model.assembly.iter_unique_parts()
+    with warnings.catch_warnings(record=True) as messages:
+        warnings.simplefilter("always", g.StaleFeatureWarning)
+        original = model.report.for_part(part)
+    assert len(messages) == 1 and messages[0].category is g.StaleFeatureWarning
+    assert not original.is_current(part)
+    pilot, counterbore = select_bore(original)
+    assert any(piece.area(part) > 0 for face in pilot.faces() for piece in face.resolve(part))
+    return {"historical_radius": counterbore.max_radius()}
+""",
+        encoding="utf-8",
+    )
+    config = project / "pyproject.toml"
+    with config.open("a", encoding="utf-8") as stream:
+        stream.write(
+            f"""
+[tool.golf.models.extracted]
+entry = "comparison.component:extract"
+inputs = {{ model = "{original}" }}
+
+[tool.golf.models.enlarged]
+entry = "comparison.component:enlarge"
+inputs = {{ component = "extracted" }}
+
+[tool.golf.models.reassembled]
+entry = "comparison.component:reassemble"
+inputs = {{ model = "{original}", component = "enlarged" }}
+
+[tool.golf.analyses.saved_bore]
+entry = "comparison.component:verify"
+inputs = {{ model = "reassembled" }}
+"""
+        )
+    analysed = cli("analyse", "saved_bore")
+    assert math.isclose(analysed["result"]["historical_radius"], 2), analysed
+    native = cli("features", "drilled", "--model", "reassembled")
+    (hole,) = native["holes"]
+    radii = [step["max_radius_mm"] for step in hole["steps"] if "max_radius_mm" in step]
+    assert math.isclose(max(radii), 2.5), native
+    warm = cli("analyse", "saved_bore")
+    assert warm["inputs"] == analysed["inputs"] and warm["result"] == analysed["result"], warm
+    assert all(target["status"] == "hit" for target in warm["targets"].values()), warm
 
 
 def check_legacy_builds(binary, project, environment, version, prefix):

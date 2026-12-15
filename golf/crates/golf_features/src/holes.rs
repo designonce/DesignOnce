@@ -58,13 +58,15 @@ pub struct Hole {
     /// From the entry.
     pub sections: Vec<HoleSection>,
     /// Whether a ray out of the hole along its axis from its middle meets another face.
-    pub entry_occluded: bool,
+    /// `None` where the ray could not be checked.
+    pub entry_occluded: Option<bool>,
     /// Whether a ray along its axis from its middle into it meets a face that is not the hole's.
-    pub exit_occluded: bool,
+    /// `None` where the ray could not be checked.
+    pub exit_occluded: Option<bool>,
 }
 
 /// Which simple kind of hole a [`Hole`] is, from the order of its [`HoleSection`]s.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum HoleKind {
     /// A cylinder, with at most one other section at each end, neither a floor nor a tip.
     Through,
@@ -279,17 +281,7 @@ pub(crate) fn holes(
         .iter()
         .flat_map(Thread::faces)
         .collect::<BTreeSet<_>>();
-    let walls = FaceWalls::from_prepared(
-        part.faces().map(|(key, _)| {
-            (
-                key,
-                part.face(key)
-                    .ok()
-                    .and_then(|query| query.ray_geometry().ok().flatten()),
-            )
-        }),
-        RAY_TOLERANCE,
-    );
+    let mut walls = None;
     let mut found = Vec::new();
     for group in coaxial {
         if group.faces.iter().all(|f| threaded.contains(f)) {
@@ -302,11 +294,21 @@ pub(crate) fn holes(
             .copied()
             .collect::<Vec<_>>();
         match bores(part, &group.axis, &faces, skipped) {
-            Ok(bores) => found.extend(
-                bores
-                    .into_iter()
-                    .filter_map(|steps| hole(&walls, &group.axis, steps)),
-            ),
+            Ok(bores) => {
+                for steps in bores {
+                    if !steps
+                        .iter()
+                        .any(|s| matches!(s.shape, Shape::Cylinder { .. }))
+                    {
+                        continue;
+                    }
+                    let prepared = walls.get_or_insert_with(|| prepare_walls(part, skipped));
+                    let crossed = prepared.as_ref().map(|walls| {
+                        move |point: &Point3, direction: &Vector3| walls.crossed(point, direction)
+                    });
+                    found.extend(hole(&group.axis, steps, crossed, skipped));
+                }
+            }
             Err((face, error)) => skipped.push(Skipped {
                 entity: Entity::Face(face),
                 error,
@@ -314,6 +316,23 @@ pub(crate) fn holes(
         }
     }
     found
+}
+
+fn prepare_walls<'a>(part: &'a Part, skipped: &mut Vec<Skipped>) -> Option<FaceWalls<'a>> {
+    let skipped_before = skipped.len();
+    let faces = part
+        .faces()
+        .filter_map(|(key, _)| {
+            let error = match part.face(key).and_then(|query| query.ray_geometry()) {
+                Ok(Some(geometry)) => return Some((key, Some(geometry))),
+                Ok(None) => FeatureError::NoHoleRayGeometry,
+                Err(error) => error.into(),
+            };
+            skipped.push((key, error).into());
+            None
+        })
+        .collect::<Vec<_>>();
+    (skipped.len() == skipped_before).then(|| FaceWalls::from_prepared(faces, RAY_TOLERANCE))
 }
 
 /// The faces about `axis` that may be a bore's, not convex, cut into connected bores, each as its
@@ -478,29 +497,60 @@ fn plane_radii(
 }
 
 /// The hole the steps of one bore make, where it has a cylinder.
-fn hole(walls: &FaceWalls<'_>, axis: &Axis, mut steps: Vec<Step>) -> Option<Hole> {
-    let radius = steps
+fn hole(
+    axis: &Axis,
+    mut steps: Vec<Step>,
+    crossed: Option<impl FnMut(&Point3, &Vector3) -> Option<Vec<FaceKey>>>,
+    skipped: &mut Vec<Skipped>,
+) -> Option<Hole> {
+    let (radius, bore_face) = steps
         .iter()
         .filter_map(|s| match s.shape {
-            Shape::Cylinder { radius } => Some(radius),
+            Shape::Cylinder { radius } => Some((radius, s.faces[0])),
             _ => None,
         })
-        .reduce(f64::min)?;
+        .min_by(|(a, _), (b, _)| a.total_cmp(b))?;
     let direction = axis.direction();
     let lo = steps.iter().map(|s| s.span.0).reduce(f64::min)?;
     let hi = steps.iter().map(|s| s.span.1).reduce(f64::max)?;
     let at = |t: f64| axis.origin() + direction * (t - axis.origin().dot(direction));
-    let faces = steps
-        .iter()
-        .flat_map(|s| s.faces.iter().copied())
-        .collect::<BTreeSet<_>>();
-    let mid = at(middle((lo, hi)));
-    let [up, down] = [direction, -direction].map(|d| cast(walls, mid, d, radius, &faces));
-    // The entry is the end a ray leaves by, or whose ray meets only other faces; where the rays
-    // do not decide, the wider end, as a countersink or counterbore is.
-    let flip = match up == down {
-        false => (up.0 && !down.0) || (up.1 && !down.1),
-        true => width(&steps, radius, true) > width(&steps, radius, false) + RADIUS_TOLERANCE,
+    let [up, down] = match crossed {
+        Some(mut crossed) => {
+            let faces = steps
+                .iter()
+                .flat_map(|s| s.faces.iter().copied())
+                .collect::<BTreeSet<_>>();
+            let mid = at(middle((lo, hi)));
+            [direction, -direction].map(|d| {
+                let ray = cast(&mut crossed, mid, d, radius, &faces);
+                if ray.is_none() {
+                    skipped.push((bore_face, FeatureError::IndeterminateHoleRay(d)).into());
+                }
+                ray
+            })
+        }
+        None => [None, None],
+    };
+    // Planes at either end that do not reach inside the narrowest cylinder are around the hole.
+    let around =
+        |s: &Step| matches!(s.shape, Shape::Plane { radii } if radii.0 + RADIUS_TOLERANCE > radius);
+    let flip = match (up, down) {
+        (Some(up), Some(down)) if up != down => (up.0 && !down.0) || (up.1 && !down.1),
+        _ => {
+            // When rays do not decide, prefer an open end, then a wider end.
+            let closed = |end: Option<&Step>| match end.map(|s| s.shape) {
+                Some(Shape::Plane { .. }) => true,
+                Some(Shape::Cone { radii, .. }) => is_cone_tip(radii.0, radius),
+                _ => false,
+            };
+            let low = closed(steps.iter().find(|s| !around(s)));
+            let high = closed(steps.iter().rev().find(|s| !around(s)));
+            match (low, high) {
+                (false, true) => true,
+                (true, false) => false,
+                _ => width(&steps, radius, true) > width(&steps, radius, false) + RADIUS_TOLERANCE,
+            }
+        }
     };
     let (into, entry, exit) = match flip {
         true => (direction, down, up),
@@ -509,9 +559,6 @@ fn hole(walls: &FaceWalls<'_>, axis: &Axis, mut steps: Vec<Step>) -> Option<Hole
             (-direction, up, down)
         }
     };
-    // Planes at either end that do not reach inside the narrowest cylinder are around the hole.
-    let around =
-        |s: &Step| matches!(s.shape, Shape::Plane { radii } if radii.0 + RADIUS_TOLERANCE > radius);
     if steps.first().is_some_and(around) {
         steps.remove(0);
     }
@@ -538,8 +585,8 @@ fn hole(walls: &FaceWalls<'_>, axis: &Axis, mut steps: Vec<Step>) -> Option<Hole
         diameter: 2. * radius,
         depth: end - start,
         sections,
-        entry_occluded: entry.0,
-        exit_occluded: exit.0 && !exit.1,
+        entry_occluded: entry.map(|(hit, _)| hit),
+        exit_occluded: exit.map(|(hit, own)| hit && !own),
     })
 }
 
@@ -564,19 +611,21 @@ fn width(steps: &[Step], radius: f64, low: bool) -> f64 {
 /// ray along the axis touches a face, as at a cone's tip, rays a tenth and a fifth of `radius`
 /// off the axis are cast instead.
 fn cast(
-    walls: &FaceWalls<'_>,
+    crossed: &mut impl FnMut(&Point3, &Vector3) -> Option<Vec<FaceKey>>,
     p: Point3,
     d: Vector3,
     radius: f64,
     own: &BTreeSet<FaceKey>,
-) -> (bool, bool) {
+) -> Option<(bool, bool)> {
     let side = d.any_orthonormal_vector();
     OFF_AXIS
         .into_iter()
-        .find_map(|k| walls.crossed(&(p + side * (k * radius)), &d))
-        .map_or((true, false), |crossed| {
-            (!crossed.is_empty(), crossed.iter().any(|f| own.contains(f)))
-        })
+        .find_map(|k| crossed(&(p + side * (k * radius)), &d))
+        .map(|crossed| (!crossed.is_empty(), crossed.iter().any(|f| own.contains(f))))
+}
+
+fn is_cone_tip(inner_radius: f64, bore_radius: f64) -> bool {
+    inner_radius + RADIUS_TOLERANCE < bore_radius
 }
 
 /// The sections the steps of a hole make, from its entry; `radius` is its narrowest cylinder's.
@@ -610,7 +659,7 @@ fn sections(steps: &[Step], radius: f64, flip: bool) -> Vec<HoleSection> {
                 .collect::<Vec<_>>()
         };
         let (section, used) = match (step.shape, next, after) {
-            (Shape::Cone { half_angle, radii }, None, None) if radii.0 < radius => (
+            (Shape::Cone { half_angle, radii }, None, None) if is_cone_tip(radii.0, radius) => (
                 HoleSection::ConeTip {
                     start,
                     length,
@@ -769,6 +818,55 @@ mod tests {
             shape: Shape::Cylinder { radius: 1. },
             span: (0., 5.),
             turn: PI,
+        }
+    }
+
+    #[test]
+    fn missing_walls_leave_both_flags_unknown_without_reporting_ray_attempts() {
+        let bore = Step {
+            turn: 2. * PI,
+            ..half(1)
+        };
+        let mut skipped = Vec::new();
+        let found = hole(
+            &Axis::Z,
+            vec![bore.clone()],
+            None::<fn(&Point3, &Vector3) -> Option<Vec<FaceKey>>>,
+            &mut skipped,
+        )
+        .expect("the bore has a complete cylindrical wall");
+        assert_eq!(found.faces(), bore.faces);
+        assert_eq!(found.kind, HoleKind::Through);
+        assert_eq!((found.entry_occluded, found.exit_occluded), (None, None));
+        assert!(skipped.is_empty());
+    }
+
+    #[test]
+    fn every_indeterminate_ray_offset_preserves_the_bore_without_a_ray_result() {
+        let bore = Step {
+            turn: 2. * PI,
+            ..half(1)
+        };
+        let mut attempts = 0;
+        let mut skipped = Vec::new();
+        let found = hole(
+            &Axis::Z,
+            vec![bore.clone()],
+            Some(|_: &Point3, _: &Vector3| {
+                attempts += 1;
+                None
+            }),
+            &mut skipped,
+        )
+        .expect("the bore has a complete cylindrical wall");
+        assert_eq!(attempts, 2 * OFF_AXIS.len());
+        assert_eq!(found.faces(), bore.faces);
+        assert_eq!(found.kind, HoleKind::Through);
+        assert_eq!((found.entry_occluded, found.exit_occluded), (None, None));
+        assert_eq!(skipped.len(), 2);
+        for (skip, direction) in skipped.iter().zip([Vector3::Z, -Vector3::Z]) {
+            assert_eq!(skip.entity, Entity::Face(bore.faces[0]));
+            assert_eq!(skip.error, FeatureError::IndeterminateHoleRay(direction));
         }
     }
 

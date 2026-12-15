@@ -103,3 +103,9 @@ impl golf_session::Events for Callback {
         }
     }
 }
+
+#[wasm_bindgen::prelude::wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen::prelude::wasm_bindgen(js_namespace = console, js_name = warn)]
+    pub fn incomplete(message: &str);
+}

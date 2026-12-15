@@ -183,14 +183,24 @@ position. See the [roller carriage example](reference/saved-models.md#mirror-the
 
 ## Imported geometry
 
-- For STEP inputs, use `golf init model.step`. The builder returns a `golf_py.Assembly` with the
-  imported placements. For Parasolid inputs, use `golf_py.import_cad_file(path).assembly`. Review
-  the import diagnostics. Use `iter_unique_parts()` for geometry checks. For spatial checks, use
-  `iter_placed_parts()` and apply each occurrence's `location`.
+- For large STEP assemblies, limit feature detection in the generated target's `pyproject.toml`
+  entry with `params = { occlusion = false, whitelist = ["Bracket"] }`. Use exact definition names.
+  To discover names first, use `whitelist = []` and inspect the full assembly. Only searched parts
+  have report entries.
 
-- Keep the import intact. As work begins on a component, give it a cached extraction target and a
-  separate modifier. Reuse one extraction for repeated placements. Replace targets in the original
-  assembly to check fit. See
+- For STEP inputs, use `golf init model.step`. The generated model has `assembly` and `report`
+  fields. Use `model.assembly.iter_unique_parts()` for checks on definitions. Use
+  `model.report.for_part(part)` to read the saved findings for a definition. Use
+  `model.assembly.iter_placed_parts()` and each occurrence's `location` for spatial checks. Review
+  the import diagnostics. See
+  [the STEP workflow](reference/workflow.md#use-features-from-a-step-import).
+
+- For a builder that returns a bare assembly, call `assembly.iter_unique_parts()` directly. For
+  Parasolid inputs, `golf_py.import_cad_file(path).assembly` gives a bare assembly.
+
+- Keep the import intact. Give a component under active development a cached extraction target and a
+  separate modifier. Keep the component's saved `Features` alongside its part. Reuse one extraction
+  for repeated placements. Replace placement targets in the assembly to check fit. See
   [Amend an imported assembly](reference/saved-models.md#amend-an-imported-assembly).
 
 ## Deliver results

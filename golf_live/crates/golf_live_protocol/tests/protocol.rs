@@ -129,6 +129,21 @@ fn features_reply_reads_back_with_steps_and_nearest_points() {
         "thin_walls": [{"id": "Wall(1v3)", "faces": ["Face(2v3)", "Face(3v3)"],
             "thickness_mm": 0.5, "nearest_points": [[0., 0., 0.], [0., 0., 0.5]]}]
     });
+    let mut uncertain = value.clone();
+    uncertain["holes"][0]["entry_occluded"] = json!(null);
+    let partial: FeatureAnalysis =
+        serde_json::from_value(uncertain).expect("an inconclusive entry");
+    assert_eq!(partial.holes[0].entry_occluded, None);
+    assert_eq!(partial.holes[0].exit_occluded, Some(true));
+    round_trip(partial);
+    for flag in ["entry_occluded", "exit_occluded"] {
+        let mut missing = value.clone();
+        missing["holes"][0]
+            .as_object_mut()
+            .expect("hole")
+            .remove(flag);
+        assert!(serde_json::from_value::<FeatureAnalysis>(missing).is_err());
+    }
     let mut missing_length = value.clone();
     missing_length["holes"][0]["steps"][0]
         .as_object_mut()

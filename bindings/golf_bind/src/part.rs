@@ -542,12 +542,15 @@ impl Part {
 
     /// Analyze this part's holes, thin walls and other recognized features.
     /// Positive finite `chord` (mm) and `angle` (degrees) control mesh preparation.
+    /// Disable occlusion to skip visibility meshing. Hole entry and exit checks still run.
+    #[bind(warning = __out.incomplete())]
     fn features(
         &self,
         #[bind(default = 0.1)] chord: f64,
         #[bind(default = 15.0)] angle: f64,
+        #[bind(default = true)] occlusion: bool,
     ) -> api::Result<api::Features> {
-        api::Features::build(self, chord, angle)
+        api::Features::build(self, chord, angle, occlusion)
     }
 
     fn num_edges(&self) -> usize {

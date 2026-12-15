@@ -40,6 +40,15 @@ Run `golf init` in the repository that will hold the project. To start from a ST
 `golf init path/to/assembly.step`. A second STEP argument creates a second named model. For a hosted
 ChatGPT project, obtain the Site checkout first.
 
+A generated STEP model has an `assembly` and a `FeatureReport`. An analysis can read saved findings
+with `model.report.for_part(part)`, for parts from `model.assembly.iter_unique_parts()`. Each
+definition's report covers its selected product in local coordinates. The generated target sets
+`params = { occlusion = false }` to skip region occlusion meshing. Set it to `true` and rebuild to
+enable the check across that import. Use `part.features(occlusion=True)` in an analysis to check one
+definition. For large imports, use `params = { occlusion = false, whitelist = ["Bracket"] }` to
+restrict recognition or `blacklist` to exclude names. The full assembly remains available. See the
+[STEP builder and analysis example](plugins/design-once/skills/golf-cad/reference/workflow.md#use-features-from-a-step-import).
+
 | Path               | Contents                                                |
 | ------------------ | ------------------------------------------------------- |
 | `pyproject.toml`   | Python dependency pin, named targets and their inputs   |
@@ -94,8 +103,9 @@ refused with their names. For multiple saved inputs, pass the argument names, su
   project's file inventory as a build does. `--tree` shows each analysis and each top-level build
   target with its inputs below it. `--json` gives the listing as JSON.
 
-- `golf inspect`, `features`, `validate`, `contacts` and `render` open the saved geometry. Feature
-  IDs refer to a specific model. Inspect again after changing its fingerprint.
+- `golf inspect`, `features`, `validate`, `contacts` and `render` open the saved geometry. The CLI
+  and `show_features` use IDs for the displayed revision. Inspect again after a model fingerprint
+  changes. In Python, resolve historical handles on the current part to find corresponding geometry.
 
 - `golf render --part <name> --view iso` writes PNGs. Use `--out <directory>` to choose their
   destination.
@@ -108,7 +118,8 @@ refused with their names. For multiple saved inputs, pass the argument names, su
   generate STEP.
 
 - The generated STEP builder preserves the imported assembly. The manifest records import details
-  and warnings. A skipped face currently fails the build before publication.
+  and warnings. A skipped face during STEP import fails the build before publication. Partial or
+  failed feature recognition keeps the imported geometry and records diagnostics in the report.
 
 - `golf_py.import_cad_file(path)` reads Parasolid, SolidWorks, Solid Edge and NX inputs. Review
   import warnings before making claims about the source geometry.
