@@ -5,10 +5,11 @@
 - [Features](#features)
 - [Placement](#placement)
 - [Selecting faces, edges and vertices](#selecting-faces-edges-and-vertices)
-- [Measuring with `Inspection`](#measuring-with-inspection)
+- [Measurements](#measurements)
 - [Files](#files)
 - [Paths, for sweeps](#paths-for-sweeps)
 - [Images](#images)
+- [Entity correspondence](#entity-correspondence)
 - [Differences](#differences)
 - [Overlaps](#overlaps)
 - [Engineering simulations](#engineering-simulations)
@@ -25,10 +26,9 @@ fillet or move keeps it, a split leads it to every piece, and a merge to the one
 `handle.resolve(part)` lists what it became: one handle, the pieces, or none where an edit removed
 it. An edit of one entity raises `AmbiguousError` for a split handle and `NotFoundError` for a
 removed one; resolve it first. On a fork, call `handle.resolve(fork)` to get the fork's handles. If
-you catch a failed edit, you can continue with the same part. `handle.id()`, such as `Face(3v1)`,
-names the record of one version and can change with an edit, as with a mirror; `handle.stable_id()`,
-such as `Face#3@` and the history's key, stays the same while edits continue the entity. A fork and
-each load have their own. `part.flatten_tracking()` shortens what resolving reads after many edits,
+you catch a failed edit, you can continue with the same part. `handle.stable_id()`, such as
+`Face#3@` and the history's key, stays the same while edits continue the entity. A fork and each
+load have their own. `part.flatten_tracking()` shortens what resolving reads after many edits,
 without changing any result.
 
 ```python
@@ -42,16 +42,59 @@ def build():
     return {"bracket": plate}
 ```
 
-For the choice between `diff`, `match_faces`, assembly movement, `contacts`, `overlap`, `features()`
-and `Inspection`, read [comparison guidance](../../golf-review/reference/compare.md). The entries
-below give their APIs.
+For the choice between `diff`, `compare_entities`, `match_faces`, assembly movement, `contacts`,
+`overlap`, `features()` and `measure`, read
+[comparison guidance](../../golf-review/reference/compare.md). The entries below give their APIs.
+
+### Debugging a single revision
+
+A handle's `debug_record_key()` returns a `VolatileRecordKey`. Use `text()` to log it. A face, edge
+or vertex list provides `debug_record_keys()` in list order. Keys can repeat on unrelated parts. Use
+the exact part revision when investigating them. Its diagnostic lookups are
+`debug_face_by_record_key()`, `debug_edge_by_record_key()`, `debug_vertex_by_record_key()`,
+`debug_body_by_record_key()`, `debug_sheet_by_record_key()` and `debug_wireframe_by_record_key()`.
+Check the record's `input_revision_id()` and `output_revision_id()` against the part's
+`revision_id()`. Keep handles for subsequent edits.
+
+## Edit results
+
+Geometry edits return `Changes` or a result with a `changes()` method. Each `EntitySet` groups
+handles by kind, for example `changes.created().edges()` or `changes.removed().faces()`.
+
+- `created()` gives new entities in the result. A face made from an edge belongs here.
+- `modified()` gives current entities that continue affected input entities. A split can give
+  several successors. A merge gives one successor shared by several inputs.
+- `removed()` gives input handles with no successors. Resolving them on the edited part gives an
+  empty list.
+- `unresolved()` gives input handles whose successors could not be established. Resolving them
+  raises `UntrackedError`.
+- Each `Continuation` in `continuations()` pairs `before()` with its successors in `after()`. Use
+  that correspondence when a saved feature refers to the input geometry.
+
+Capture the operation's result when you edit. It stays available after any later geometry or
+metadata edit. Save it with an explicitly owned part when a later stage will need the geometry.
+After ordinary pickle use `handle.resolve(part)` to obtain current handles on the supplied part.
+When using a list such as `changes.created().edges()` to select edges for another edit, pass the
+part to its geometric filters.
+
+For example, select edges a fuse introduced at the height of a joint.
+
+```python
+join = part.fuse(boss)
+seam = [edge for edge in join.changes().created().edges()
+        if all(abs(point[2] - joint_z) <= tolerance_mm for point in edge.ends(part))]
+rounding = part.fillet(seam, radius)
+rounded_faces = rounding.treatment_faces()
+```
 
 ## Parts
 
 - `Part.cuboid(x, y, z)`, `cylinder(radius, height)`, `cone(bottom, top, height)`, `sphere(radius)`,
   `torus(major, minor)` take an optional `at=location` after centring. Either cone radius, but not
   both, may be zero.
+
 - `part.loft([sketch, ...])` adds a solid through sketches of the part; see Sketches.
+
 - `Part.skin([PathLoop([path, ...]), ...], match_curves=False, ruled=False, capped=True)` lofts
   closed loops of paths in space, each path taken either way along, in order round its loop. A
   `PathLoop`'s paths may close several loops: the largest is the outer one, the rest holes, matched
@@ -60,19 +103,23 @@ below give their APIs.
   Coons patch); a cap that would fold is refused. `capped=False` gives the sides as a sheet.
   `Path.nurbs(degree, points, weights, knots)` makes a path from a clamped NURBS curve's data,
   `weights=None` for one that is not rational.
+
 - `part.fuse(other)`, `cut(other)`, `intersect(other)`, and `part.fuse_all([others])` /
   `cut_all([others])` edit the receiver. So does `exclusive_or(other)`, which keeps what is inside
-  exactly one of the two, each part less the other as solids of their own.
+  exactly one of the two, each part less the other as solids of their own. Each returns
+  `BooleanEdit` with `tool_faces()` and `intersection_edges()` from the operand geometry.
+
 - `part.pieces(other)` changes neither part and returns `Pieces`: `part()` is a new part with this
   part less `other`, what they share, and `other` less this part, each a solid of its own;
   `pieces()` gives a `Piece` for each solid in that order: its `body()`, with `in_target()` and
   `in_tool()` saying which parts it lies in; `shared()` gives a `SharedFaces` for each pair of faces
   `a()` and `b()` of two solids that lie on each other, facing opposite ways. Each call of `part()`
-  gives a new fork to edit; read the faces and bodies on it before editing it. Where `other` holds
-  only sheets, `pieces()` are this part's solids cut by them, as `split_by` cuts them, `shared()`
-  the two faces on each cut, and `sheets()` the parts of the sheets outside this part, as sheets of
-  `part()`; sheets that `split_by` refuses raise `UnsupportedError`. Sheets in this part raise
-  `UnsupportedError`.
+  gives a new fork to edit. Keep that fork and resolve the returned handles on it, for example
+  `body, = result.pieces()[0].body().resolve(fork)`. Where `other` holds only sheets, `pieces()` are
+  this part's solids cut by them, as `split_by` cuts them, `shared()` the two faces on each cut, and
+  `sheets()` the parts of the sheets outside this part, as sheets of `part()`; sheets that
+  `split_by` refuses raise `UnsupportedError`. Sheets in this part raise `UnsupportedError`.
+
 - `part.extrude_entities(faces, edges, vertices, direction, distance)` sweeps the part's own
   entities beside it and returns `Pieces`: each planar face a solid, each edge a sheet, each vertex
   a wire line. `part.revolve_entities(faces, edges, vertices, axis, angle)` turns them by `angle`
@@ -85,32 +132,39 @@ below give their APIs.
   of circles or ellipses, or splines. An edge of any kind sweeps: a helix exactly where it is moved,
   or turned about its own axis, and a spline fitted to it otherwise. An arc across an axis through
   its centre, turned more than 180 degrees, raises `UnsupportedError`. Pass `[]` for a kind you do
-  not sweep; the part is unchanged.
+  not sweep. The input part stays unchanged. To select just the sheets added by the sweep, use
+  `fork = result.part()` and `sheets = fork.resolve(result.sheets())`.
+
 - `part.cookie_cut(tool, Combine.Cut)` edits the receiver: it keeps the part's faces that the
   Boolean (`Combine.Fuse`, `Combine.Cut` or `Combine.Intersect`) with `tool` keeps, cut where
   `tool`'s faces cross them, as sheets in place of its solids. It keeps no part of `tool`'s faces,
-  where the Boolean joins one with a face of the part too. It returns the sheets; none, leaving the
-  part empty, where the Boolean keeps none of its faces. The part keeps its product choice: an
-  explicit product holds only what its owners became, so a chosen body cut to sheets leaves it
-  empty.
+  where the Boolean joins one with a face of the part too. The `CookieCut` result gives `sheets()`.
+  The list and part are empty where the Boolean keeps none of its faces. The part keeps its product
+  choice: an explicit product holds only what its owners became, so a chosen body cut to sheets
+  leaves it empty.
+
 - `part.imprint(other)` edits the receiver: its faces are cut where `other`'s faces cross them and
   along `other`'s edges that lie on them, keeping every piece and the volume; `other` does not
-  change. It returns `Imprinted`: `edges()` the new edges and `faces()` the pieces of the faces cut,
-  to select from. `heal()` joins the pieces again. Either part may hold sheets. A wire in either
-  part raises `UnsupportedError`. A cut that ends inside a face, as along a sheet's edge, becomes a
-  mark there.
+  change. `Imprinted` gives the new `edges()`, the split `faces()` and any `marks()`. `heal()` joins
+  the pieces again. Either part may hold sheets. A wire in either part raises `UnsupportedError`. A
+  cut that ends inside a face, as along a sheet's edge, becomes a mark there.
+
 - A Boolean keeps a result whose shells touch, as a ball cut from the box it just fits: its
   validation report lists `ShellContainment`, and a later `fillet`, `chamfer` or other operation
   that is not a Boolean refuses the part. Make a void clear the outside by more than the tolerance
   where the part must be valid.
+
 - `Part.union(parts)`, `Part.difference(first, tools)` and `Part.intersection(first, second)` give
   independent parts. A union needs at least one part. A difference with no tools forks the first
   part.
+
 - `fillet(edges, radius)`, `chamfer(edges, distance)` and
   `chamfer_two_distances(edges, a, b, reference)` take one `Edge` or a list or selection of edges.
   `a` runs along the face `reference`, which each edge must bound, and `b` along the other. `fillet`
   uses blending only; request `fillet_cut(edges, radius)` separately for the cutting strategy. A
-  failed strategy never triggers another strategy automatically.
+  failed strategy never triggers another strategy automatically. Each returns an `EdgeTreatment`
+  with `treatment_faces()` for the new rounds or bevels.
+
 - `fillet` and `chamfer` round or bevel edges convex or concave (inside corners too): lines between
   planes, whole circles between a plane and a coaxial cylinder or cone, and chains of lines and arcs
   that meet tangentially, as round an extruded rounded rectangle. `fillet` also rounds other edges
@@ -127,12 +181,16 @@ below give their APIs.
   do not meet). Both refuse a radius larger than a corner's (equal to it closes the corner with a
   sphere), larger than a curved face's radius, or one that reaches a whole circle's axis.
   `fillet_cut` takes lines, arcs and splines in the plane of one of their faces, but not more than
-  two blends at a vertex, concave blends that meet, or convex and concave edges in one call.
+  two blends at a vertex, concave blends that meet, or convex and concave edges in one call. A cut
+  can credit a spline for new edges without identifying its successors. In that case the spline
+  appears in `changes().unresolved().edges()`. Use `treatment_faces()` for the new blend.
+
 - `fillet_varying(edges, start_radius, end_radius)` rounds each edge by a radius that changes
   linearly from its start, the first point of `edge.ends(part)`, to its end. Equal radii round the
   edges as `fillet` does. Different radii take lines between two planes whose end vertices are
   corners of three planes, and arcs on a plane beside a cylinder or cone about their axis that end
   on planes square to them, at vertices no other chosen edge shares.
+
 - `fillet_law(edges, knots, radii)` rounds each edge by a radius that follows a B-spline law of
   degree 1 to 3: `radii` are its control values over the clamped `knots`, the first knot at the
   edge's start and the last at its end, in proportion to length. For example
@@ -145,16 +203,19 @@ below give their APIs.
   a knot a band of the ball joins two faces, and where it drops between linear stretches the two
   faces meet in a crease. A law whose slope drops at a knot next to a curved stretch, or that bends
   too sharply for its balls, is refused.
+
 - `chamfer_law(edges, knots, distances)` bevels each edge back along each face by a distance that
   follows a law, given as `fillet_law` takes its radii and its edges: one flat-sectioned face along
   the edge, split where the law's slope jumps. The end faces of a varying chamfer must be square to
   its edge.
+
 - `chamfer_offsets(edges, first, second, reference=None)` bevels with a face `first` from
   `reference` and `second` from each edge's other face, measured along each face's normal, where
   `chamfer_two_distances` measures along the faces. Unequal distances need `reference`. It takes the
   edges `fillet` rounds, between faces of any kind: chains, closed rims such as the ellipse where a
   leaning cylinder meets a plane, corners of two or three chamfers, corners where convex and concave
   edges meet (the concave edge first), and a sheet's edges, ending where the sheet ends.
+
 - `Part.fillet_between(first, a, second, b, radius, side_a=FilletSide.Front, side_b=FilletSide.Front, section=FilletSection.Circle, arc=FilletArc.Short)`
   gives a new part holding, as sheets, the fillet between face `a` of `first` and face `b` of
   `second` (the same part twice works). The ball is on each face's front (where its normal points)
@@ -165,6 +226,7 @@ below give their APIs.
   arc of the ball's circle; `FilletArc.MirrorComplement` the longer arc of the mirrored one. A
   mirrored arc works between any two faces the round one does, unless its circles reach past the
   ball centres' radius of curvature. The faces are not changed.
+
 - `shell(thickness, openings)`, `shell_outward(thickness, openings)`, `offset(distance)`,
   `draft(faces, plane, angle)`, `mirror_by(plane)`, `split(plane, Keep.Above)`, `Keep.Below`, or
   `Keep.Both` for each side as a solid of its own in one part (`part.solids()` gives them); each
@@ -174,11 +236,13 @@ below give their APIs.
   the faces instead, so the solid becomes the cavity: the wall is rounded round each convex edge
   with the thickness as radius, and ends level with each opening. Both leave sheets as they are;
   `offset` moves them too.
+
 - `offset_sharp(distance)` and `shell_outward_sharp(thickness, openings)` are `offset` and
   `shell_outward` with no rounding: each edge and corner is where the moved faces, extended, meet,
   so a box offset by 1 is a box 2 bigger each way. They refuse a face the move shrinks to nothing or
   takes past a neighbour, a corner whose moved faces do not meet in one point, and a sheet crease
   whose faces move apart.
+
 - `part.split_by(tool, Keep.Above)` edits the part: it cuts the part's solids by `tool`'s sheets,
   keeping the side the sheets' faces point to, or `Keep.Below` or `Keep.Both`. Sheets that stop
   inside a solid, only touch it or lie along one of its faces, solids or wires in `tool`, and a tool
@@ -186,20 +250,28 @@ below give their APIs.
   between two sheets that face the same way, which is on both sides of the tool; `Keep.Both` takes
   it. A solid the sheets do not cut, beside ones they do, takes the side of the tool face whose
   surface, extended past the face's edges, is nearest it. `split` and `split_by` cut only solids:
-  they leave the part's sheets and wires as they are, whatever the `Keep`.
+  they leave the part's sheets and wires as they are, whatever the `Keep`. The `Split` result gives
+  the remaining bodies in `above()` and `below()`. For `split_by(..., Keep.Both)` use
+  `changes().modified().bodies()` to find bodies affected by the unsided cut.
+
 - `heal()` joins faces on one surface and edges along one curve, and takes out seams, without
   changing the shape. Run it on an imported part when an operation refuses its split faces or arcs.
+
 - `part.split_face(face, sketch)` edits the part: it splits `face` along the curves of `sketch`, a
   sketch of the part, where they are inside it, keeping every piece; a sheet stays one sheet and a
   solid stays closed. The curves must lie on the face's surface. A curve, or the part of one, that
-  does not reach the face's edges at both ends becomes a mark.
+  does not reach the face's edges at both ends becomes a mark. Like `imprint`, both `split_face` and
+  `project` return `Imprinted`.
+
 - `part.project(sketch)` edits the part: it splits each face where the curves of `sketch`, a sketch
   of the part, projected along the normal of the sketch's plane either way, land on it first,
   keeping every piece. A projection that lands on no face raises `InvalidArgumentError`; one that
   ends inside a face becomes a mark there.
+
 - `remove_faces(faces)` takes a feature out: give it the faces of a hole, boss or pocket and the
   faces beside it close over where it was. It refuses faces that meet the rest of the part other
   than along whole inner loops of the faces beside them, such as a fillet between two walls.
+
 - `offset`, `shell`, `shell_outward` and `draft` move faces. They support planes, cylinders, cones,
   spheres and tori whose edges are lines and circles, at vertices of three faces, or of more where
   the moved faces still meet in one point and no edge there is rounded. `draft` also turns faces
@@ -213,18 +285,24 @@ below give their APIs.
   Shrinking a ball to no radius is refused. A `chamfer_law` face moves exactly with `offset` inward
   and `shell`; `offset` outward refuses it. Where they refuse, build the offset shape again from its
   sketch, offset with `sketch.offset(d)`.
+
 - `hole(locations, radius, depth=None)`: a hole at each location, going along the location's -z from
   its origin, `depth` deep or through the part when `depth` is `None`. Put the locations on the face
-  to drill, such as `Location.translation(x, y, top)`.
+  to drill, such as `Location.translation(x, y, top)`. The result is `Drilled`. Use `num_holes()`
+  for the count and `faces(location_index)` for the faces from a location in input order.
+
 - `counter_bore_hole(locations, radius, bore_radius, bore_depth, depth=None)` and
   `counter_sink_hole(locations, radius, sink_radius, depth=None, angle=90)`, placed the same way.
+
 - `part.move_by(location)` and `part.align(x, y, z)` edit the part. Use `Align.Min`, `Align.Centre`
   or `Align.Max` for alignment. `placed_at(locations)` gives a new part at each location.
   `sketch.moved(location)`, `plane.moved(location)` and `axis.moved(location)` return new values.
+
 - `volume()`, `area()`, `centre()`, `bounding_box()` (a `BoundingBox`: `min()`, `max()`, `size()`,
   `centre()`), `converged()` (whether every face's integrals for those agreed). These, `mesh`,
   `distance_to`, `overlap`, `diff`, STEP export and placing the whole part read only the part's
   product.
+
 - A part's product is the owners that make it up: by default all its bodies, otherwise all its
   sheets, otherwise all its wireframes. `part.set_product(bodies, sheets, wireframes)` chooses them,
   for example to keep a cutting tool in the part without exporting or measuring it; give each list,
@@ -236,42 +314,52 @@ below give their APIs.
   `overlap()` and `diff()` use only the product's bodies, and `area()`, the box and STEP all of it;
   a product of sheets alone has no volume or centre (`InvalidArgumentError`) and no diff
   (`UnsupportedError`).
+
 - `validate()` gives a list of `Issue`s (`kind()`, an `IssueKind`; `message()`; `entities()`), empty
   for a valid part; `is_valid()`.
-- `mesh(chord, angle)` gives a `Mesh`: `points()`, `triangles()`, `faces()` (each triangle's face
-  id), `deviation()`, `open_edges()` and `issues()`, each a `MeshIssue` (`kind()`, a
-  `MeshIssueKind`; `message()`, `position()`, `faces()`, `edges()`). `closed_mesh(chord, angle)`
-  raises unless the mesh is a closed surface. Where only sheets' free edges leave the mesh open,
-  `part.closed_mesh` names only the open sheets of the product. `mesh.faces()` gives record IDs for
-  the revision that produced the mesh. To follow a face across edits, save its handle with the part,
-  resolve it on the edited part and mesh again.
+
+- `mesh(chord, angle)` returns a `Mesh`. Read `open_edges()` and `issues()` before relying on
+  closure. `mesh.face(i)` gives triangle *i*'s face handle. For many triangles, read
+  `unique_faces()` once and index it with `triangle_face_indices()`. Recompute the mesh after
+  editing the part. `closed_mesh(chord, angle)` raises on an open surface. Each `MeshIssue` exposes
+  `kind()` (a `MeshIssueKind`), `message()`, `position()`, `faces()` and `edges()`. A missing handle
+  leaves a slot empty. The corresponding `debug_face_keys()` or `debug_edge_keys()` entries retain
+  the exact diagnostic keys.
+
 - `body.mesh(part, chord, angle)` and `sheet.mesh(part, chord, angle)` mesh that one body or sheet
   alone, in the part's frame, whether or not it is in the product. The mesh's issues, single
   precision included, are checked on that mesh alone, as in a file written from it. Use it to write
   one body to STL, or to check that one body closes. `body.closed_mesh(part, chord, angle)` and
   `sheet.closed_mesh(part, chord, angle)` raise unless that mesh is a closed surface. A body or
   sheet that an edit split or removed raises, as other handle calls do. A wireframe has no meshes.
+
 - `part.match_faces(other, tolerance)` compares two parts in the same place, such as two reads of
   one design: a list of `FaceMatch`, each with its `change()` (a `FaceChange`: `Identical`,
-  `Reshaped`, `Flipped`, `Split`, `Merged`, `Regrouped`, `Added` or `Removed`) and the face ids
+  `Reshaped`, `Flipped`, `Split`, `Merged`, `Regrouped`, `Added` or `Removed`) and the face handles
   `faces(0)` (this part's) and `faces(1)` (`other`'s). Faces on one surface within `tolerance` mm
-  are the same; `0.01` suits two exports from CAD. Leave out the tolerance to use golf's base
-  tolerance, or more for a very large model.
+  with overlapping boxes form groups. A hole can make the actual regions disjoint. Leave out the
+  tolerance to use golf's base tolerance, or more for a very large model.
+
 - `distance_to(other)` gives a `Distance`: `distance()`, the nearest `points()` and the `faces()`
   they are on, measured on the faces. Use `face.distance_to(part, other, other_part=None)` or
   `face.closest_point(part, p)` for a face.
+
 - `part.difference_at(location, other, other_location)` and
   `part.intersection_at(location, other, other_location)` return independent exact Boolean parts at
   the supplied placements. They read both inputs and change neither.
+
 - `solids()` gives each solid as a part of its own, and `num_solids()` how many there are. Each is
   its own product, keeps the marks of its faces and holds none of the part's sketches or chains.
   `num_sheets()` and `num_wireframes()` count sheets and wireframes.
+
 - A part can contain several bodies. A solid with a cavity is one body. A cut that separates two
   pieces leaves two bodies in the same part. `part.bodies()` returns their `Body` handles in
-  ascending body-key order. Use `body.id()` to name a body and `body.colour(part)` to read its own
-  colour. Use `body = body.move_by(part, location)` to move only that body; the old handle still
-  names it. The move keeps the face and edge IDs. Read them against the edited part for their new
-  positions. After a split, `body.resolve(part)` gives the pieces. A fork has its own body handles.
+  ascending body-key order. Use `body.stable_id()` to name a body and `body.colour(part)` to read
+  its own colour. Use `body = body.move_by(part, location)` to move only that body; the old handle
+  still names it. The move keeps the face and edge IDs. Read them against the edited part for their
+  new positions. After a split, `body.resolve(part)` gives the pieces. A fork has its own body
+  handles.
+
 - Every body is a closed solid. A sheet is a connected set of faces, open or closed, with no inside,
   such as a STEP surface model or an open STL mesh reads as; a wireframe is a wire or a lone point.
   `part.sheets()` and `part.wireframes()` give their `Sheet` and `Wireframe` handles beside
@@ -283,11 +371,13 @@ below give their APIs.
   Booleans refuse a part that holds one. Show a part with sheets with `sheets=n`, as `solids=n` for
   solids; a sheet's free edges are not findings. A part with bodies and sheets shows, measures and
   exports only its bodies unless `set_product` chooses the sheets too.
-- `body.into_sheet(part)` turns a body into sheets in its part and returns them.
+
+- `body.into_sheet(part)` turns a body into sheets in its part. Its `SheetsEdit` gives `sheets()`.
   `part.remove_body(body)` takes a body out of the part. `Sheet.from_faces(part, faces)` gives a new
   part holding copies of faces of `part` as sheets, one for each set of faces that join; the copies
   keep the faces' ids and `part` is unchanged. The new part has the automatic product; a sheet of
   `part` resolves in it to the sheets made of its faces, a body to nothing.
+
 - `Part.sew(parts, tolerance)` gives a new part of the sheets that every face of `parts` sews into:
   edges and vertices within `tolerance` become one, each set of joined faces is one sheet facing one
   way, and a closed sheet faces out. An edge on one face is first split at each vertex within
@@ -297,13 +387,16 @@ below give their APIs.
   join only if one of them is in `vertices`, and two edges only if one is in `edges`; what joins a
   listed one counts as listed after; only an edge in `edges` is split at a vertex. Pass every vertex
   or edge of `parts` to leave that kind unlimited. `sheet.into_solid(part, tolerance)` sews a
-  sheet's free edges as `sew` does, makes it a solid in its part and returns the solid. Where the
-  result does not close, both raise `OpenedError`; for `into_solid` its `part` is the part as it
-  was, its `sheets` the sheet, and `part` is unchanged. More than two faces on one edge is refused.
+  sheet's free edges as `sew` does and makes it a solid in its part. Its `SolidEdit` gives `body()`.
+  Where the result does not close, both raise `OpenedError`; for `into_solid` its `part` is the part
+  as it was, its `sheets` the sheet, and `part` is unchanged. More than two faces on one edge is
+  refused.
+
 - A tolerance argument (`sew`, `sew_solid`, `into_solid`, `match_faces`) is a number of millimetres
   or a `Tolerance`. Leave it out, or pass `Tolerance.DEFAULT`, to let golf pick it: its base
   tolerance, or more for a very large model. `Tolerance.given(mm)` is the same as passing `mm`.
   Zero, a negative number, NaN, infinity and any other value raise `InvalidArgumentError`.
+
 - `part.thicken(distance)` replaces each sheet of the part with a solid between the sheet and its
   faces moved `distance` along their normals, against them where negative; solids stay as they are.
   `part.offset(distance)` moves each sheet `distance` along its normals, and it stays a sheet. Where
@@ -312,21 +405,28 @@ below give their APIs.
   crease that opens meets one that closes is refused. `thicken` also needs boundary edges that are
   lines or circles on planes, cylinders or cones, or any edges on planes, and refuses a part with no
   sheets.
+
 - `sheet.trim(part, sketch, keep)` trims the sheet along the curves of `sketch`, of `part`,
   projected as by `project`, keeping the side joined to the face nearest the point `keep`. It
-  returns a list of the one sheet kept, the piece containing that face: this one, revised.
+  returns a `SheetsEdit` whose `sheets()` gives the revised sheet containing that face.
+
 - `part.fuse_sheets(other)`, `part.cut_sheets(other)` and `part.intersect_sheets(other)` combine
   flat sheets: every face of both parts' sheets must lie in one plane. They replace the part's
   sheets with one sheet of one face for each separate area, and keep its solids as they are. Sheets
-  in more than one plane raise `UnsupportedError`. `sketch.face(part)` adds sheets to combine.
+  in more than one plane raise `UnsupportedError`. Each returns a `BooleanEdit`. `sketch.face(part)`
+  adds sheets to combine.
+
 - An operation whose result would leave a body open raises `OpenedError`, a `FailedError`: its
   `part` is that result with each open body turned into sheets, and its `sheets` are those sheets.
   The part operated on is unchanged.
-- `part_key()` gives the part version as three hex fields joined by dots: the build, the part and
+
+- `revision_id()` gives the part version as three hex fields joined by dots: the build, the part and
   the version. Record sources name their part by it. `part_stream()` gives the first two fields,
   which edits keep and a fork or load changes.
+
 - `name()`, `set_name(name)`; `colour()`, `set_colour((r, g, b))` or `(r, g, b, opacity)`, from 0 to
   1, or `None` to clear it; `set_face_colour(face, colour)` colours one face.
+
 - A mark is a curve on a face that bounds nothing, such as a scribed line or a circle to drill on:
   it is in none of the face's loops, so the face's area, mesh and edges do not include it.
   `part.add_mark(face, chain)` and `part.add_mark_sketch(face, sketch)`, with a chain or sketch of
@@ -334,24 +434,28 @@ below give their APIs.
   return them. The curves must lie on the face's surface; they are split where they cross the face's
   edges or other marks. A chain with no part inside the face raises `InvalidArgumentError`.
   `part.marks()` gives every mark and `face.marks(part)` a face's, in the face's order. A `Mark` is
-  a handle like a `Face`'s: it has `id()` (such as `Mark(2v1)`), `resolve(part)` (one mark where an
-  edit kept it, its pieces where an edit cut it, none where it was removed), `face(part)`,
-  `point_at(part, t)` (`t` from 0 to 1), `ends(part)` and `is_closed(part)`, and saves its tracking
-  identity. An edge made from a mark has the mark's id in its record's `sources()`.
+  a handle like a `Face`'s: it has `stable_id()`, `resolve(part)` (one mark where an edit kept it,
+  its pieces where an edit cut it, none where it was removed), `face(part)`, `point_at(part, t)`
+  (`t` from 0 to 1), `ends(part)` and `is_closed(part)`, and saves its tracking identity. An edge
+  made from a mark has the mark's id in its record's `sources()`.
+
 - Operations carry marks with their faces: a move, `placed_at`, `scaled` or `mirror_by` moves them;
   a Boolean, `split`, `shell`, `thicken` or `sew` keeps them on faces on the same surface, cut to
   what is left of the face; a fillet or chamfer cuts them where it trims their face. A mark on a
   face that is removed or moved off its surface, as by `offset`, is dropped, and so is one that
   becomes part of a new edge. Marks are written to STEP files as curves, not linked to their faces.
+
 - `record()` gives a `Record` of the accepted operation, or `None` where no operation report is
-  attached: the ids it `made()`, `changed()` and `removed()`, and `sources()`. Each `RecordSource`
-  gives its `entity()`, the source part's `part_key()` as `part()`, and `from_entity()`. A rename or
-  part colour edit replaces the previous record with an empty entity report. A face recolour
-  advances the part version and lists the face under its existing id. Face and shell handles stay
-  valid. For a Boolean result, `target_bodies()` and `tool_bodies()` list the source bodies in
-  operand order. Each row names its result body and the contributing input body. `dropped_marks()`
-  lists the faces whose marks the operation dropped, as `RecordSource`s, and `dropped_mark_counts()`
-  how many each lost, in the same order.
+  attached. For debugging, read the volatile keys it `made()`, `changed()` and `removed()`, and
+  `sources()`. Each `RecordSource` gives its `entity()`, the source part's `revision_id()` as
+  `part()`, and `from_entity()`. Use `made_handles()` and `changed_handles()` for the aligned
+  optional handles. `source_handle(operand)` needs the exact input revision. Prefer the operation
+  result for edits. A rename or part colour edit replaces the previous record with an empty entity
+  report. A face recolour advances the part version and lists the face under its existing id. Face
+  and shell handles stay valid. For a Boolean result, `target_bodies()` and `tool_bodies()` list the
+  source bodies in operand order. Each row names its result body and the contributing input body.
+  `dropped_marks()` lists the faces whose marks the operation dropped, as `RecordSource`s, and
+  `dropped_mark_counts()` how many each lost, in the same order.
 
 ## Sketches, in their plane (XY unless placed)
 
@@ -365,9 +469,9 @@ part. `Sketch` and `Chain` are handles, like `Body`; each method takes the part 
   part = Part.cuboid(40, 30, 10)
   body = part.bodies()[0]
   boss = Sketch.circle(part, 6).move_by(part, Location.translation(0, 0, 5))
-  (added,) = boss.extrude_add(part, body, 8)  # added.body(), .start_faces(), .end_faces(), .walls()
+  (added,) = boss.extrude_add(part, body, 8).regions()  # added.body(), .start_faces(), .end_faces(), .walls()
   pocket = Sketch.rectangle(part, 10, 6).translate(part, 12, 0).move_by(part, Location.translation(0, 0, 5))
-  (cut,) = pocket.extrude_cut(part, added.body(), -4)  # cut.end_faces() is the pocket's floor
+  (cut,) = pocket.extrude_cut(part, added.body(), -4).regions()  # cut.end_faces() is the pocket's floor
   ```
 
   `extrude_add(part, body, d)` refuses a region that would not touch `body`, and `extrude_cut` one
@@ -411,12 +515,14 @@ part. `Sketch` and `Chain` are handles, like `Body`; each method takes the part 
   plane).
 
 - The builders add to the same part and leave the sketch in it, so it can be extruded again.
-  `extrude(part, distance)` adds a body for each region and returns one `Extruded` for each:
-  `.body()`, `.start_faces()` (on the sketch's plane), `.end_faces()` (`distance` along its normal,
-  against it where negative) and `.walls()`. `extrude_both_ways(part, d)`,
-  `extrude_along(part, direction, d)` (every point moves `d` along the direction, which may lean
-  from the plane's normal but not lie in the plane), `revolve(part, axis, angle=360)`,
-  `sweep(part, path, frenet=False)` return the bodies they add.
+  `extrude(part, distance)` adds a body for each region. The `Extrusion` result has one `changes()`
+  for the whole edit. Call `regions()` for an `Extruded` per resulting body, with `.body()`,
+  `.start_faces()` (on the sketch's plane), `.end_faces()` (`distance` along its normal, against it
+  where negative) and `.walls()`. `extrude_both_ways(part, d)`, `extrude_along(part, direction, d)`
+  (the direction may lean from the normal but cannot lie in the plane),
+  `revolve(part, axis, angle=360)` and `sweep(part, path, frenet=False)` return a `Made` result. Use
+  `bodies()` for the new solids and `changes()` for the edit history. Lofts and open sweeps also
+  return `Made`. Use `sheets()` for those that create sheets.
 
 - `sweep_translated(part, path)` carries the sketch along the path without turning it: each point
   follows the path moved to start there. The path must keep rising along the sketch's normal, or
@@ -428,7 +534,7 @@ part. `Sketch` and `Chain` are handles, like `Body`; each method takes the part 
 
 - `extrude_open(part, distance)`, `revolve_open(part, axis, angle=360)`,
   `sweep_open(part, path, frenet=False)` and `part.loft_open(sections, match_curves=False)` add the
-  same faces without the caps, as sheets, and return them. A full turn, or a sweep along a closed
+  same faces without the caps. Use `sheets()` on the result. A full turn, or a sweep along a closed
   path, gives each region closed sheets.
 
 - `part.loft([sketch, ...], match_curves=False, ruled=False)` adds the solid through sketches of the
@@ -450,15 +556,14 @@ part. `Sketch` and `Chain` are handles, like `Body`; each method takes the part 
   `chain.offset_both(part, d, corners)` moves it both ways (`d` positive). Each corner the moved
   curves part at gets an arc, or two lines to where they meet for `Corners.Extend`; the chain's ends
   get no caps. The moved curves are cut where they cross, parts nearer the chain than `d` are left
-  out, and the rest are added to the part and come back as a `ChainOffset`: `.chains()`, the open
-  chains, which run the chain's way, and `.loops()`, a `Sketch` for each part that closes on itself
-  (a pocket behind a neck narrower than `2 * d`). Where the offset touches itself without crossing,
-  as across a neck exactly `2 * d` wide, it splits there: the part between its two passes through
-  the touch is a loop, and the rest stays a chain, or is a loop too if it closes. Where it lies on
-  itself along a stretch, as along a slot exactly `2 * d` wide, that stretch bounds nothing and is
-  left out. An offset that still crosses itself is an error. Both lists are empty where nothing is
-  left. A path for a slot of width `w` along a chain:
-  `chain.offset_both(part, w / 2, Corners.Round).chains()`.
+  out. A `ChainOffset` gives the edit's `changes()`, `chains()` for the open chains, which run the
+  chain's way, and `.loops()`, a `Sketch` for each part that closes on itself (a pocket behind a
+  neck narrower than `2 * d`). Where the offset touches itself without crossing, as across a neck
+  exactly `2 * d` wide, it splits there: the part between its two passes through the touch is a
+  loop, and the rest stays a chain, or is a loop too if it closes. Where it lies on itself along a
+  stretch, as along a slot exactly `2 * d` wide, that stretch bounds nothing and is left out. An
+  offset that still crosses itself is an error. Both lists are empty where nothing is left. A path
+  for a slot of width `w` along a chain: `chain.offset_both(part, w / 2, Corners.Round).chains()`.
 
 - `trim_offsets(part, curves, chains, d)` keeps the parts of `SketchCurve`s, in the chains' plane's
   coordinates, at least `d` from every curve of the chains, chains of `part`, each curve cut where
@@ -479,8 +584,10 @@ part. `Sketch` and `Chain` are handles, like `Body`; each method takes the part 
 local coordinates. Positive finite chord (mm) and angle (degrees) control mesh preparation. The
 returned `Features` records the effective `chord()`, `angle()` and `occlusion_enabled()` settings.
 It has `holes()`, `thin_walls()`, `threads()`, `pockets()`, `occluded()` and `sharp_corners()`
-lists, `skipped()` descriptions and `preparation_skipped()` diagnostics. Tool bodies excluded from
-the product are outside the search. An empty product yields empty findings.
+lists, `skipped()` descriptions and `preparation_skipped()` diagnostics. Read
+`recognition_skipped()` for `FeatureSkipped` rows. Each row and each preparation diagnostic has an
+optional `entity()` and an exact `debug_record_key()`. Tool bodies excluded from the product are
+outside the search. An empty product yields empty findings.
 
 Check `status()` for the overall search and `occlusion_status()` for region occlusion coverage. The
 `FeatureStatus` values are `Complete`, `Partial`, `Disabled` and `Failed`. Require `Complete` for
@@ -579,8 +686,8 @@ resolve those handles.
 ## Selecting faces, edges and vertices
 
 - `part.faces()`, `edges()`, `vertices()` give a `FaceList`, `EdgeList` or `VertexList`, which index
-  and slice like lists; `len(selection)` gives how many there are, and `ids()` their ids. (A part's
-  `num_faces()`, `num_edges()` and `num_vertices()` count the whole part.)
+  and slice like lists; `len(selection)` gives how many there are, and `stable_ids()` their tracking
+  IDs. (A part's `num_faces()`, `num_edges()` and `num_vertices()` count the whole part.)
 - `parallel_to(part, Axis.Z)`, `parallel_to_plane(part, Plane.XY)`,
   `of_kind(part, SurfaceKind.Cylinder)` or `of_kind(part, CurveKind.Circle)`,
   `highest(part, Axis.Z)`, `lowest(part, Axis.Z)`, `sort_along(part, Axis.Z)`,
@@ -597,12 +704,12 @@ resolve those handles.
   `a - b` (or `a.difference(b)`) keeps `a`'s shapes that are not in `b`.
 - `highest` and `lowest` keep every shape at the extreme, so an inner edge level with an outer one
   is kept too; narrow it with `filter_by_position(part, axis, min, max)`.
-- To see what a selection holds before using it, `print(selection)` in the script: its ids appear in
-  the run's `output`, and `inspect` with those ids gives where each one is.
-- `part.face("Face(3v1)")`, `edge(id)`, `vertex(id)` find an entity by the id `inspect` gives.
-- A `Face` has `id()`, `kind(part)`, `area(part)`, `centre(part)`, `normal(part)`,
+- `part.resolve(handles)` and `selection.resolve(part)` expand splits and discard duplicates and
+  deleted entities. Compare current handles on one definition. Keep the original group for later
+  edits. See [selection identity and debugging](ids.md).
+- A `Face` has `stable_id()`, `kind(part)`, `area(part)`, `centre(part)`, `normal(part)`,
   `normal_at(part, p)`, `plane(part)`, `radius(part)`, `axis(part)`, `colour(part)`, `edges(part)`,
-  `vertices(part)`, `bounding_box(part)`, `marks(part)`. An `Edge` has `id()`, `kind(part)`,
+  `vertices(part)`, `bounding_box(part)`, `marks(part)`. An `Edge` has `stable_id()`, `kind(part)`,
   `length(part)`, `point_at(part, t)` and `tangent_at(part, t)` (`t` from 0 to 1), `ends(part)`,
   `centre(part)` (half way along the curve; a circle's centre is `axis(part).origin()`),
   `radius(part)`, `axis(part)`, `faces(part)`, `vertices(part)`, `is_boundary(part)` (one face uses
@@ -613,7 +720,7 @@ resolve those handles.
   times `pi * r**2` they put all of a rod of radius `r` on its centre line, which leaves out its
   section's own inertia, `pi * r**4 / 4` per unit length about the centre line, and the shift of its
   centroid where the edge bends. `converged()` is false where the integrals did not agree. A
-  `Vertex` has `id()`, `point(part)`, `edges(part)`.
+  `Vertex` has `stable_id()`, `point(part)`, `edges(part)`.
 - To read a face's shape: `extent_along(part, axis)` gives `[lowest, highest]` of its points along
   an axis, from the axis's origin, so a bore's depth is the difference; `angular_range(part)` how
   far round its axis a round face turns, in degrees (360 for a whole bore, 90 for a quarter-round
@@ -622,47 +729,81 @@ resolve those handles.
   two round faces share an axis, and `edge.is_coaxial(part, other, other_part=None)` whether two
   circles do, both within the faces' or edges' tolerances.
 
-## Measuring with `Inspection`
+## Measurements
 
-An `Inspection` measures parts where they are placed, without moving them (it is not the `inspect`
-command, which describes ids):
+Use `part.measure([face, edge])` for the properties of selected geometry and the relations between
+selections. Pass tracked handles from the supplied definition. A handle that branches into several
+entities needs explicit resolution before measuring one. Resolve a handle on a fork before using it
+there.
+
+Measure placed geometry through the assembly. The order of `occurrences` defines the input slots.
+Each slot resolves to the current definition, placement and body selection.
 
 ```python
-check = Inspection()
-a = check.add_part(bracket, Location.IDENTITY)          # an occurrence number
-b = check.add_part(pin, Location.translation(0, 0, 12))
-check.entity(a, bore.id())                              # a selection number
-check.part(b)
-for m in check.run().pairs()[0].measurements():          # two selections make one pair
-    print(m.field(), m.value(), m.status())
+from golf_py import MeasurementSelection
+
+first, second = list(frame.iter_placed_parts())
+report = frame.measure(
+    [MeasurementSelection.part(0), MeasurementSelection.part(1)],
+    [first.occurrence_ref, second.occurrence_ref],
+)
+print(report.minimum_distance, report.minimum_distance_points)
 ```
 
-- Select with `part(occurrence)`, `entity(occurrence, id)` (a face, edge or vertex),
-  `edge_point(occurrence, id, u)` (`u` the edge's own parameter), `face_point(occurrence, id, uv)`,
-  and `point(p)`, `axis(axis)`, `plane(plane)` or `path(path)` (a `Path`'s lines, arcs, helix or
-  spline as free curves, not part of any part), each with an optional occurrence. Each gives a
-  selection number.
-- With exactly two selections, `run()` measures them as a pair; otherwise name pairs with
-  `pair(first, second)`, or turn pairing off with `clear_pairs()`. `maximum(True)` adds the maximum
-  distance. `properties(False)` skips each selection's own properties, `properties(True, False)`
-  skips areas and volumes. `trust_solid(occurrence)` states the part is a closed solid, so it gets a
-  `Volume`; without it, an unchecked `SignedVolume`. `precision(significant_figures)`,
-  `relations(distance_tolerance, angular_tolerance)` and `limits(search, integration)` tune the
-  work.
-- `run()` gives an `InspectionReport`: `items()`, one `InspectionItem` per selection (`selection()`,
-  `kind()`, an `InspectionShapeKind`; `measurements()`, `position()`, `endpoints()`, `direction()`,
-  `curvature()`, `tolerance()`); `totals()`; `pairs()`, each an `InspectionPair` (`selections()`,
-  `measurements()`); `diagnostics()`, each an `InspectionDiagnostic` (`selection()`, `kind()`, an
-  `InspectionDiagnosticKind`; `message()`); and the work done: `search_used()` and `integrations()`.
-- An `InspectionMeasurement` has `field()`, an `InspectionField` such as `MinimumDistance`, `Angle`,
-  `AxisSeparation`, `Radius` or `Area`; `unit()` (`mm`, `mm²`, `mm³`, `°`, `count` or `unitless`);
-  `value()`, `None` where unknown; `estimated_error()`; `status()`, an `InspectionStatus`:
-  `ClosedForm` is exact, `Estimated` is from a search or integration; and `witnesses()`.
-- An `InspectionWitness` is a point a measurement was taken at: `selection()`, `occurrence()`,
-  `entity()` (an id), `point()` in the shared frame and `local()` in the part's own, `tolerance()`,
-  `derived()` (true for a relation's reference point), and where it is: `u()`, `uv()`, `triangle()`,
-  or `boundary_by_construction()` with `loop_index()` and `coedge()`.
-- Angles are in degrees. Distances, extents and lengths that are not closed forms are estimates.
+Use the module-level `measure` for independent parts or world-space datums. Every input names its
+part and can supply a location, a portable occurrence reference and selected bodies. The same
+definition can appear in several input slots. A bare face, edge or vertex selects slot 0 when there
+is one input. For queries with multiple inputs, give each handle an explicit slot with
+`MeasurementSelection.face(handle, slot)`, `edge(handle, slot)` or `vertex(handle, slot)`. A bare
+handle in a multi-input query raises `InvalidArgumentError`.
+
+```python
+from golf_py import Location, MeasurementInput, MeasurementOptions, MeasurementSelection, measure
+
+report = measure(
+    [MeasurementSelection.face(bore, 0), MeasurementSelection.part(1)],
+    MeasurementOptions(
+        inputs=[
+            MeasurementInput(bracket),
+            MeasurementInput(pin, location=Location.translation(0, 0, 12)),
+        ],
+    ),
+)
+for value in report.pairs()[0].measurements():
+    print(value.field(), value.value(), value.unit(), value.status())
+```
+
+- `MeasurementSelection.face`, `edge` and `vertex` take handles. `edge_point(edge, u, slot)` and
+  `face_point(face, uv, slot)` use the curve's or surface's own parameters. `point`, `axis`, `plane`
+  and `path` accept datums. A datum without an input slot is in report coordinates.
+- With exactly two selections, the default measures one pair. Set `pairs=[(0, 2), (2, 0)]` to name
+  pairs by selection index in the order to measure them. Pass `pairs=[]` to measure only individual
+  properties.
+- `MeasurementSettings` controls accuracy targets, numerical limits and reported values.
+  `maximum=True` adds maximum distance. `properties=False` skips individual properties.
+  `integrals=False` skips area, volume and centre integrals. Set `trusted_solid=True` on an input
+  that is closed, outward and correctly nested to get `Volume`. Other inputs can report an unchecked
+  `SignedVolume`.
+- `MeasurementReport` gives `items()`, `totals()`, `pairs()` and `diagnostics()`. Its
+  `minimum_distance`, `minimum_distance_points` and `angle` properties require exactly one pair and
+  an available result. Several pairs raise `AmbiguousError`. A missing result raises
+  `NotFoundError`. Read the detailed pair's `measurements()` for status and uncertainty.
+- A `MeasurementItem` describes one selection, including its `MeasurementShapeKind` and any
+  `endpoints()`. For each `MeasurementPair`, `selections()` gives the two indices in query order.
+  Read `search_used()` and `integrations()` on the report to check work done. A
+  `MeasurementDiagnostic` identifies the problem by `MeasurementDiagnosticKind`. Check each value's
+  `MeasurementStatus` before interpreting its `MeasurementField`.
+- Each `Measurement` gives `field()`, `value()`, `unit()`, `estimated_error()`, `status()`,
+  `sources()` and `witnesses()`. Values can be unavailable or incomplete. Angles and angular
+  tolerances are in degrees. Estimates keep their floating-point precision.
+- Each `MeasurementWitness` gives the input slot with `occurrence()` and its portable identity with
+  `occurrence_ref()` when supplied. `entity()` returns a tracked face, edge or vertex when known.
+  `point()` is in report coordinates and `local()` is in the part's coordinates. The report records
+  the geometry as measured. Run the query again after an edit or placement move. Check `derived()`
+  and `boundary_by_construction()` for how the witness was obtained. When present, `loop_index()`,
+  `coedge()` and `triangle()` locate it within that geometry.
+
+Use `viewer.inspect` for measurements in Cinema and `golf inspect` for the CLI's model lookup.
 
 ## Files
 
@@ -748,9 +889,19 @@ result again. A rename or recolour replaces the Boolean record and ends that inp
 
 `import_transfer(data)` returns a `TransferImport`. Its `assembly` property holds the editable
 assembly. Its `warnings()` method lists import warnings and `display()` returns display JSON or
-`None`. For an imported occurrence path, `file_ids(path)` lists the identifiers in the file and
-`entity_ids(path)` lists their matching local identifiers. Pass `preserve_ids=True` to
-`export_transfer` to retain topology keys.
+`None`. For an imported placement, `entity_rows(occurrence.path)` returns pairs of the literal file
+ID and its tracked handle in the imported definition. Keep all rows when one file ID names more than
+one entity. Resolve saved handles against the part you want to use. Pass `preserve_ids=True` to
+`export_transfer` to retain exact record keys for diagnostics.
+
+For a `PlacedPart`, `ref = placed.occurrence_ref` gives an `OccurrenceRef`. Its `root` identifies
+the assembly and its `path` records each placement along the way. Save the reference alongside a
+definition-local handle. Call `assembly.resolve_occurrence(ref)` to recover the part and its current
+transform, then resolve the handle on that part and check the placement's selected bodies.
+Reordering and moving a placement preserve its reference. A fork keeps inherited references.
+Removing a placement makes it unresolvable on that branch. Retargeting keeps the placement reference
+and requires resolving the handle on the new part. Assembly transfers preserve occurrence references
+regardless of `preserve_ids`.
 
 `export_step(value)` returns STEP bytes. `export_step_file(value, path)` writes them to disk. Both
 accept an assembly, a part or a sequence of parts. For a part or sequence of parts,
@@ -816,7 +967,9 @@ slider.
 ## Images
 
 `render(parts, *, views=None, size=(800, 600), sheet=None, highlight=(), faint=(), hidden=(), opaque=(), frame=None, frame_box=None, show_hidden_edges=False, section=None, section_ghost=False, show_features=(), renderer=None, path=None)`
-returns an `Image`. Pass one part, a list of parts, or a dictionary of named parts.
+returns an `Image`. Pass one part, a list of parts, or a dictionary of named parts. Use
+`highlight=[face, edge]` with handles from the parts being drawn. To highlight a whole part, pass
+its name to `render`. With a session, supply handles in `run.show(part, highlight=[face])`.
 
 `Image.png` is a PNG byte string. `Image.views` lists the view labels. `Image.renderer`,
 `Image.warnings` gives information about the render. `Image.resolved_render` gives the effective
@@ -841,6 +994,42 @@ For low-level rendering, `rendered = run.render(request, renderer)` returns a `R
 `views()` method gives a `RenderedView` for each view. Use `label()` and `png()` on each view. Use
 `rendered.sheet_png()` to tile those views into one PNG.
 
+## Entity correspondence
+
+For an original and its modifier, follow saved handles with `resolve(part)`. For
+[independent revisions](../../golf-review/reference/compare.md#match-independent-step-parts),
+`before.compare_entities(after, transform=None, tolerance=Tolerance.DEFAULT, all_owners=False, include_freeform=False)`
+returns `EntityMatches`. The default scope is the product of each part. Set `all_owners=True` to
+include construction geometry and retained tools.
+
+- Automatic alignment chooses the best supported rigid transform. `matches.transform()` maps points
+  **from after into before**. Both parts keep their placements. Supply `transform=Location.IDENTITY`
+  for a known shared frame, or a specific `Location` to skip fitting.
+- Automatic fitting uses vertices and analytic geometry. If a part has few straight or circular
+  edges and the fit fails or looks wrong, retry with `include_freeform=True`. This slower search
+  includes freeform curves and surfaces. Both modes compare all geometry in scope after fitting.
+- Check `matches.ambiguous()` for ties or unconstrained motion. An ambiguous fit emits a warning and
+  uses one pose. An `AlignmentError` means Golf could not establish a pose.
+- The default distance tolerance starts at `1e-6` mm and accounts for coordinate rounding. A
+  positive finite distance in mm overrides it. Local geometry tolerances still apply.
+- `matches.forward_faces(face)`, `forward_edges(edge)` and `forward_vertices(vertex)` map before to
+  after. Use `reverse_faces`, `reverse_edges` and `reverse_vertices` for the other direction. Pass a
+  handle, a list or a selection. Each call returns a deduplicated `FaceList`, `EdgeList` or
+  `VertexList`. A split can give several results. A confirmed absence gives none.
+- Faces must share a surface, normal direction and area inside both trims. Edges must share a curve
+  and a length in common, in either direction. Vertices match by position.
+- `unmatched_before()` and `unmatched_after()` return `UnmatchedEntities`. Use `faces()`, `edges()`
+  and `vertices()` for confirmed absences. A changed feature can still have a match.
+- Check `complete()` and `issues()`. Each `MatchIssue` has `code()`, `message()`, `side()` and
+  affected selections. An `IncompleteMatchError` means uncertainty could change the requested
+  answer. Other lookups can still succeed.
+- Results describe the comparison at the time it ran. Resolve returned handles on the edited part to
+  follow their descendants. Run a fresh comparison to check overlap after edits. For later
+  measurements, return the parts explicitly alongside the matches. Golf binds each side to its
+  matching definition in the saved model. With plain Python pickle, save the input handles alongside
+  the matches. Both load detached. Look up the saved handle on its own side, then use
+  `face.resolve(after)` on each result before measuring it.
+
 ## Differences
 
 - `a.diff(b)` or `diff(a, b)` gives a `Diff`: `removed()` (in `a`, not `b`), `added()` (in `b`, not
@@ -858,10 +1047,12 @@ For low-level rendering, `rendered = run.render(request, renderer)` returns a `R
 - The mesh Booleans are accurate to about `deviation()`, how far the meshes may be from the faces. A
   change thinner than about twice that can be missing. A region no deeper than `deviation()`, a
   region of no volume, and a removed and an added region that fill the same space are left out, and
-  `ignored()` counts these regions. A mesh region's `sources()` gives a `RegionFace` for each face
-  of its `part()`, with its `face()` id and the source face ids from `sources(0)` and `sources(1)`.
-  A surface shared by both parts is one region face. If face matching fails, every source face
-  remains separate and `d.face_matching_fallback()` gives the reason.
+  `ignored()` counts these regions. Use `view = region.part_with_sources()` once to get a
+  `MaterializedRegion`. Each `RegionFace` in `view.sources()` gives a `face()` on `view.part()` and
+  the contributing face handles on each operand in `sources(0)` and `sources(1)`. A fresh
+  materialisation has its own history. An exact region has no source rows. A surface shared by both
+  parts is one region face. If face matching fails, every source face remains separate and
+  `d.face_matching_fallback()` gives the reason.
 
 - `method="exact"` or `"mesh"` forces one; `chord` and `angle` set the meshes. `chord` defaults to a
   thousandth of the larger part's box diagonal, from 0.001 to 0.25.

@@ -17,6 +17,7 @@ import type { HomeStep } from '../core/home.ts';
 import { look } from '../core/look.ts';
 import { ModeState } from '../core/modes.ts';
 import { moved } from '../core/move.ts';
+import type { OccurrenceRef } from '../core/occurrence.ts';
 import {
   checkOptions,
   defaultOptions,
@@ -55,6 +56,7 @@ import {
   modelEvents,
   readTransfer,
   type TransferModel,
+  transferOwnerKey,
 } from '../transfer/read.ts';
 import type { Hint, HintOptions } from '../ui/controls-hint.ts';
 import { RevisionControl } from '../ui/revisions.ts';
@@ -135,7 +137,7 @@ import { Tour, type TourOptions, type TourStep } from './tour.ts';
 const SHOWN = 'shown';
 
 /** A hit as the API gives it. */
-export type ViewerHit = Omit<Hit, 'point'> & { point: Vec3 };
+export type ViewerHit = Omit<Hit, 'point'> & { point: Vec3; occurrenceRef?: OccurrenceRef };
 
 /** What a viewer can be made with besides its options: a session and a drawing layer. */
 export type ViewerParts = {
@@ -366,6 +368,16 @@ export class Viewer implements ModelHost, SectionHost {
   private currentGroup: GroupColour = 'orange';
   private hoveredFace: SelectionItem | null = null;
   private hoveredHit: ViewerHit | null = null;
+  private readonly hitOwners = new WeakMap<
+    ViewerHit,
+    {
+      owner: ModelOwnerToken;
+      revision: number;
+      model: string;
+      instance: string;
+      id: string;
+    }
+  >();
   private hoverPosition: { x: number; y: number } | null = null;
   private hoverFrame = false;
   private boxFrame = false;
@@ -1271,19 +1283,50 @@ export class Viewer implements ModelHost, SectionHost {
   }
 
   private viewerHit(hit: Hit): ViewerHit {
-    return {
+    const current = this.session.models.get(hit.model);
+    const result: ViewerHit = {
       ...hit,
+      occurrenceRef: this.nodes(hit.model).find((node) => node.path === hit.instance)
+        ?.occurrenceRef,
       point: new Vec3(...hit.point),
       normal: hit.normal && [...hit.normal],
     };
+    if (current)
+      this.hitOwners.set(result, {
+        owner: current.owner,
+        revision: current.revision,
+        model: hit.model,
+        instance: hit.instance,
+        id: hit.id,
+      });
+    return result;
   }
 
   private copyHit(hit: ViewerHit): ViewerHit {
-    return {
+    const result: ViewerHit = {
       ...hit,
       point: new Vec3(...hit.point),
       normal: hit.normal && [...hit.normal],
     };
+    const owner = this.hitOwners.get(hit);
+    if (owner) this.hitOwners.set(result, owner);
+    return result;
+  }
+
+  /** Selects the entity from a hit made by this viewer on its current model revision. */
+  selectionFromHit(hit: ViewerHit): Selection {
+    const origin = this.hitOwners.get(hit);
+    const current = origin && this.session.models.get(origin.model);
+    if (
+      !origin ||
+      !current ||
+      current.owner !== origin.owner ||
+      current.revision !== origin.revision
+    )
+      throw new ViewerError('NotFound', 'hit belongs to an earlier or different model');
+    this.assertCurrentOwner(origin.model, origin.owner);
+    const instance = new Model(this, origin.model).instance(origin.instance);
+    return new Selection(instance, [origin.id], origin.revision);
   }
 
   /** Every hit along a ray, nearest first. */
@@ -1982,6 +2025,10 @@ export class Viewer implements ModelHost, SectionHost {
     return this.bounds(target);
   }
 
+  geometryRevision(model: string): number | undefined {
+    return this.session.models.get(model)?.revision;
+  }
+
   ownerToken(model: string): ModelOwnerToken {
     return this.session.ownerFor(model);
   }
@@ -2641,7 +2688,7 @@ export class Viewer implements ModelHost, SectionHost {
     const update = modelEvents(model, next);
     const previous = new Map(
       entry.instances.map((use, i) => [
-        use.leaf ?? String(i),
+        transferOwnerKey(use),
         {
           name: use.name,
           geometry: this.nodes(model)[i]?.part,
@@ -2653,7 +2700,8 @@ export class Viewer implements ModelHost, SectionHost {
     const geometryNames = new Map<string, string>();
     const retained = new Map<string, TransferModel['bodies'][number]>();
     for (const [i, use] of update.instances.entries()) {
-      const old = previous.get(use.leaf ?? String(i));
+      const key = transferOwnerKey(use);
+      const old = key === undefined ? undefined : previous.get(key);
       if (!old) continue;
       renames.set(old.name, use.name);
       const geometry = update.nodes[i].part;
@@ -2663,8 +2711,15 @@ export class Viewer implements ModelHost, SectionHost {
       }
     }
     if (entry.display) {
-      for (const style of entry.display.parts) style.name = renames.get(style.name) ?? style.name;
-      entry.display.frame = entry.display.frame.map((name) => renames.get(name) ?? name);
+      const oldNames = new Set(entry.instances.map((use) => use.name));
+      entry.display.parts = entry.display.parts.flatMap((style) => {
+        const name = renames.get(style.name);
+        return name !== undefined ? [{ ...style, name }] : oldNames.has(style.name) ? [] : [style];
+      });
+      entry.display.frame = entry.display.frame.flatMap((name) => {
+        const next = renames.get(name);
+        return next !== undefined ? [next] : oldNames.has(name) ? [] : [name];
+      });
     }
     entry.file = next;
     entry.instances = update.instances;

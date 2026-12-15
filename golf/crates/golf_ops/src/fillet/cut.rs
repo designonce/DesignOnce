@@ -314,7 +314,7 @@ pub(super) fn cut(
                 | Entity::Profile(_) => None,
             };
             if let Some(origin) = origin {
-                sources.insert(entity, vec![part.source(origin)?]);
+                sources.insert(entity, vec![part.source(origin)?.contribution_only()]);
             }
         }
         let selected = blended

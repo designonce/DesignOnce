@@ -15,6 +15,7 @@ use crate::geometry::SlotMap;
 use crate::part::Assembly;
 use crate::part::ChangeMap;
 use crate::part::Colour;
+use crate::part::OccurrenceId;
 use crate::part::OperationError;
 use crate::part::Owner;
 use crate::part::Part;
@@ -58,6 +59,8 @@ pub enum Child {
 /// parent node.
 #[derive(Clone, Debug)]
 pub struct AssemblyNode {
+    /// The durable placement identity, or the assembly identity for the root.
+    pub occurrence_id: OccurrenceId,
     /// The name of the node. The root's is empty.
     pub name: String,
     /// The colour of faces under this node that have no colour from their face, placed body,
@@ -84,6 +87,7 @@ pub(in crate::part) struct Occurrences {
     nodes: SlotMap<AssemblyNode, AssemblyNode>,
     leaves: BTreeMap<LeafKey, PlacedBody>,
     world_leaves: BTreeMap<LeafKey, (NodeKey, Placement)>,
+    leaf_occurrences: BTreeMap<LeafKey, OccurrenceId>,
     last_leaf_slot: u32,
     root: NodeKey,
     splits: BTreeMap<LeafKey, Vec<LeafKey>>,
@@ -104,6 +108,7 @@ impl Default for Occurrences {
     fn default() -> Self {
         let mut nodes = SlotMap::new();
         let root = nodes.insert(AssemblyNode {
+            occurrence_id: OccurrenceId::new(),
             name: String::new(),
             colour: None,
             placement: Placement::identity(),
@@ -118,6 +123,7 @@ impl Default for Occurrences {
             steps: Arc::default(),
             leaves: BTreeMap::new(),
             world_leaves: BTreeMap::new(),
+            leaf_occurrences: BTreeMap::new(),
             last_leaf_slot: 0,
             parts: BTreeMap::new(),
             order: Vec::new(),
@@ -385,6 +391,7 @@ impl Assembly {
             .compose(placement.retyped())
             .map_err(|_| self.child_overflow(parent, node.children.len()))?;
         let key = self.occurrences.nodes.insert(AssemblyNode {
+            occurrence_id: OccurrenceId::new(),
             name,
             placement,
             colour,
@@ -396,6 +403,55 @@ impl Assembly {
             .children
             .push(Child::Node(key));
         Ok(key)
+    }
+
+    /// Restores a node's durable identity from an authored placement or transfer.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the assembly has no node with this key.
+    pub fn set_node_occurrence(
+        &mut self,
+        key: NodeKey,
+        identity: OccurrenceId,
+    ) -> Result<(), AssemblyError> {
+        self.occurrences
+            .nodes
+            .get_mut(key)
+            .ok_or(AssemblyError::Node(key))?
+            .occurrence_id = identity;
+        Ok(())
+    }
+
+    /// Returns the durable placement identity of a live leaf.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the assembly has no leaf with this key.
+    pub fn leaf_occurrence(&self, key: LeafKey) -> Result<OccurrenceId, AssemblyError> {
+        self.occurrences
+            .leaf_occurrences
+            .get(&key)
+            .copied()
+            .ok_or(AssemblyError::Leaf(key))
+    }
+
+    /// Restores a leaf's durable identity. Several owners may share a placement.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the assembly has no leaf with this key.
+    pub fn set_leaf_occurrence(
+        &mut self,
+        key: LeafKey,
+        identity: OccurrenceId,
+    ) -> Result<(), AssemblyError> {
+        *self
+            .occurrences
+            .leaf_occurrences
+            .get_mut(&key)
+            .ok_or(AssemblyError::Leaf(key))? = identity;
+        Ok(())
     }
 
     /// The placed body with this key.
@@ -496,6 +552,9 @@ impl Assembly {
         self.body_world(&leaf, world, parent, node.children.len())?;
         self.occurrences.last_leaf_slot = self.occurrences.last_leaf_slot.max(key.index());
         self.occurrences.leaves.insert(key, leaf);
+        self.occurrences
+            .leaf_occurrences
+            .insert(key, OccurrenceId::new());
         self.occurrences.world_leaves.insert(key, (parent, world));
         self.occurrences.nodes[parent]
             .children
@@ -713,6 +772,7 @@ impl Assembly {
             replacements.push(new);
             last_slot = new.index();
         }
+        let occurrence = self.occurrences.leaf_occurrences.remove(&id);
         let world = self
             .occurrences
             .world_leaves
@@ -721,6 +781,9 @@ impl Assembly {
         self.occurrences.leaves.remove(&id);
         self.occurrences.last_leaf_slot = last_slot;
         for (&key, &owner) in replacements.iter().zip(owners) {
+            if let Some(occurrence) = occurrence {
+                self.occurrences.leaf_occurrences.insert(key, occurrence);
+            }
             self.occurrences.world_leaves.insert(key, world);
             self.occurrences.leaves.insert(
                 key,
@@ -763,6 +826,7 @@ impl Assembly {
         self.occurrences.nodes[parent].children.remove(index);
         self.occurrences.leaves.remove(&key);
         self.occurrences.world_leaves.remove(&key);
+        self.occurrences.leaf_occurrences.remove(&key);
         self.occurrences.splits.insert(key, Vec::new());
         Arc::make_mut(&mut self.occurrences.steps).push(LeafStep {
             created: Vec::new(),

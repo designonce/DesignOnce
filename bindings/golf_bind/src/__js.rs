@@ -7,6 +7,10 @@ use wasm_bindgen::JsValue;
 
 use crate::api;
 
+pub mod assembly;
+pub(crate) use assembly::occurrence_ref;
+pub(crate) use assembly::read_occurrence_ref;
+
 /// A class whose lists are taken as the list class `List`.
 pub trait HasList {
     type List;
@@ -64,9 +68,21 @@ pub fn error(e: api::ModelError) -> JsValue {
     err.set_name("GolfError");
     let entities = e
         .entities
-        .iter()
-        .map(|id| JsValue::from(id.to_string()))
+        .into_iter()
+        .map(|h| h.map_or(JsValue::NULL, entity))
         .collect::<js_sys::Array>();
+    let keys = e
+        .debug_record_keys
+        .into_iter()
+        .map(|k| JsValue::from(crate::js::VolatileRecordKey::from(k)))
+        .collect::<js_sys::Array>();
+    let indices = e
+        .operand_indices
+        .into_iter()
+        .map(|i| i.map_or(JsValue::NULL, JsValue::from))
+        .collect::<js_sys::Array>();
+    let _ = js_sys::Reflect::set(&err, &"debug_record_keys".into(), &keys);
+    let _ = js_sys::Reflect::set(&err, &"operand_indices".into(), &indices);
     // Setting properties on a new `Error` does not fail.
     let _ = js_sys::Reflect::set(&err, &"kind".into(), &format!("{:?}", e.kind).into());
     let _ = js_sys::Reflect::set(&err, &"operation".into(), &e.operation.into());
@@ -108,4 +124,44 @@ impl golf_session::Events for Callback {
 extern "C" {
     #[wasm_bindgen::prelude::wasm_bindgen(js_namespace = console, js_name = warn)]
     pub fn incomplete(message: &str);
+}
+
+pub fn entity(value: api::EntityHandle) -> JsValue {
+    match value {
+        api::EntityHandle::Face(v) => crate::js::Face::from(v).into(),
+        api::EntityHandle::Edge(v) => crate::js::Edge::from(v).into(),
+        api::EntityHandle::Vertex(v) => crate::js::Vertex::from(v).into(),
+        api::EntityHandle::Body(v) => crate::js::Body::from(v).into(),
+        api::EntityHandle::Sheet(v) => crate::js::Sheet::from(v).into(),
+        api::EntityHandle::Wireframe(v) => crate::js::Wireframe::from(v).into(),
+        api::EntityHandle::Sketch(v) => crate::js::Sketch::from(v).into(),
+        api::EntityHandle::Chain(v) => crate::js::Chain::from(v).into(),
+        api::EntityHandle::Mark(v) => crate::js::Mark::from(v).into(),
+    }
+}
+
+#[wasm_bindgen::prelude::wasm_bindgen(typescript_custom_section)]
+const ENTITY_TYPES: &str = r#"
+export type EntityHandle = Face | Edge | Vertex | Body | Sheet | Wireframe | Sketch | Chain | Mark;
+export interface GolfError extends Error {
+    kind: string;
+    operation: string;
+    entities: (EntityHandle | null)[];
+    debug_record_keys: VolatileRecordKey[];
+    operand_indices: (number | null)[];
+}
+"#;
+/// Writes `message` with `console.warn`, where the host has one.
+pub fn warn(message: &str) {
+    let console = js_sys::Reflect::get(&js_sys::global(), &"console".into());
+    let warn = console
+        .as_ref()
+        .ok()
+        .and_then(|console| js_sys::Reflect::get(console, &"warn".into()).ok());
+    if let (Ok(console), Some(warn)) = (&console, warn)
+        && let Some(warn) = wasm_bindgen::JsCast::dyn_ref::<js_sys::Function>(&warn)
+    {
+        // A throw in the host's `console.warn` does not stop the comparison.
+        let _ = warn.call1(console, &JsValue::from_str(message));
+    }
 }

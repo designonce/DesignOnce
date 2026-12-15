@@ -14,11 +14,12 @@ import { blobModuleLoader } from '../kernel/module-loader.ts';
 import type { KernelEvent, Transport } from '../kernel/protocol.ts';
 import type { TreeNodeData } from '../kernel/tree.ts';
 import { kernelDir } from '../kernel/wasm-loader.ts';
-import type {
-  FaceIdentity,
-  instanceColours,
-  TransferInstance,
-  TransferModel,
+import {
+  type FaceIdentity,
+  type instanceColours,
+  type TransferInstance,
+  type TransferModel,
+  transferOwnerKey,
 } from '../transfer/read.ts';
 import { pageGolf } from './golf.ts';
 import type { ModelOwnerToken, OwnerCommit } from './model-owner.ts';
@@ -242,11 +243,12 @@ export class Session {
       };
       let paths: Map<string, string> | undefined;
       if (state.nodes.some((node) => node.leaf !== undefined)) {
-        const byLeaf = new Map(nodes.map((node) => [node.leaf, node.path]));
+        const byOwner = new Map(nodes.map((node) => [transferOwnerKey(node), node.path]));
         paths = new Map([['', '']]);
         for (const node of state.nodes) {
-          const path = byLeaf.get(node.leaf);
-          if (path !== undefined && node.leaf !== undefined) paths.set(node.path, path);
+          const owner = transferOwnerKey(node);
+          const path = owner === undefined ? undefined : byOwner.get(owner);
+          if (path !== undefined) paths.set(node.path, path);
         }
       }
       state.nodes = nodes;

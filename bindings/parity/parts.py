@@ -23,7 +23,7 @@ def measured(part):
         "area": part.area(),
         "centre": nums(part.centre()),
         "box": nums(box.min()) + nums(box.max()),
-        "faces": part.faces().ids(),
+        "faces": [key.text() for key in part.faces().debug_record_keys()],
         "kinds": [str(f.kind(part)).split(".")[-1] for f in part.faces()],
         "edges": len(part.edges()),
         "issues": [[str(i.kind()).split(".")[-1], i.message()] for i in part.validate()],
@@ -36,7 +36,7 @@ def error(make):
     try:
         make()
     except g.GolfError as e:
-        return [e.kind, e.operation, list(e.entities)]
+        return [e.kind, e.operation, [k.text() for k in e.debug_record_keys]]
     return None
 
 
@@ -44,7 +44,7 @@ def sheet_values(part, sheets):
     def one(s):
         box = s.bounding_box(part)
         return [
-            s.id(),
+            s.debug_record_key().text(),
             len(s.faces(part)),
             len(s.edges(part)),
             len(s.vertices(part)),
@@ -55,7 +55,7 @@ def sheet_values(part, sheets):
         ]
 
     return [
-        [s.id() for s in part.sheets()],
+        [s.debug_record_key().text() for s in part.sheets()],
         [part.num_solids(), part.num_sheets(), part.num_wireframes(), len(part.wireframes())],
         [one(s) for s in sheets],
     ]
@@ -90,7 +90,12 @@ def owner_mesh_values():
     part = bracket_and_sheet()
 
     def counted(m):
-        return [sorted(set(m.faces())), len(m.faces()), len(m.issues()), len(m.open_edges())]
+        return [
+            sorted(f.debug_record_key().text() for f in m.unique_faces()),
+            len(m.triangle_face_indices()),
+            len(m.issues()),
+            len(m.open_edges()),
+        ]
 
     owners = [*part.bodies(), *part.sheets()]
     return (
@@ -110,7 +115,7 @@ def split_bracket_mesh():
 def sheet_boolean(name):
     part = square_face()
     getattr(part, name)(built(lambda p: g.Sketch.rectangle(p, 2, 2).translate(p, 1, 1).face(p)))
-    return [part.num_sheets(), part.area(), part.faces().ids(), len(part.edges())]
+    return [part.num_sheets(), part.area(), [key.text() for key in part.faces().debug_record_keys()], len(part.edges())]
 
 
 def diff_totals_values():
@@ -131,11 +136,15 @@ def feature_values(part):
     axis = lambda a: [nums(a.origin()), nums(a.direction())]
 
     def faces(handles):
-        return [[face.id(), face.area(part)] for face in handles]
+        return [[face.debug_record_key().text(), face.area(part)] for face in handles]
 
     return {
         "thin_walls": [
-            [[f.id() for f in w.faces()], w.thickness(), [v for p in w.nearest_points() for v in p]]
+            [
+                [f.debug_record_key().text() for f in w.faces()],
+                w.thickness(),
+                [v for p in w.nearest_points() for v in p],
+            ]
             for w in found.thin_walls()
         ],
         "holes": [
@@ -144,13 +153,13 @@ def feature_values(part):
                 h.kind(),
                 h.diameter(),
                 h.depth(),
-                [f.id() for f in h.faces()],
+                [f.debug_record_key().text() for f in h.faces()],
                 h.entry_occluded(),
                 h.exit_occluded(),
                 [
                     [
                         s.kind(),
-                        [f.id() for f in s.faces()],
+                        [f.debug_record_key().text() for f in s.faces()],
                         s.min_radius(),
                         s.max_radius(),
                         s.depth(),
@@ -180,15 +189,16 @@ def feature_values(part):
         "occluded": [faces(o.faces()) for o in found.occluded()],
         "sharp_corners": [
             [
-                [[v.id(), nums(v.point(part))] for v in c.vertices()],
+                [[v.debug_record_key().text(), nums(v.point(part))] for v in c.vertices()],
                 faces(c.faces()),
-                [[e.id(), e.length(part)] for e in c.edges()],
+                [[e.debug_record_key().text(), e.length(part)] for e in c.edges()],
             ]
             for c in found.sharp_corners()
         ],
         "skipped": found.skipped(),
         "preparation_skipped": [
-            [str(s.stage()).split(".")[-1], s.entity(), s.message()] for s in found.preparation_skipped()
+            [str(s.stage()).split(".")[-1], s.debug_record_key().text(), s.message()]
+            for s in found.preparation_skipped()
         ],
     }
 
@@ -282,20 +292,40 @@ def feature_coverage_values():
 
 def inspection_values():
     part = g.Part.cuboid(2, 2, 2)
-    inspect = g.Inspection()
-    a = inspect.add_part(part, g.Location.IDENTITY)
-    b = inspect.add_part(part, g.Location.translation(10, 0, 0))
-    inspect.part(a)
-    inspect.part(b)
-    inspect.properties(False, False)
-    report = inspect.run()
-    minimum = next(m for m in report.pairs()[0].measurements() if m.field() == g.InspectionField.MinimumDistance)
+    inputs = [
+        g.MeasurementInput(part),
+        g.MeasurementInput(part, g.Location.translation(10, 0, 0)),
+    ]
+    options = g.MeasurementOptions(
+        inputs=inputs,
+        settings=g.MeasurementSettings(properties=False, integrals=False),
+    )
+    report = g.measure([g.MeasurementSelection.part(0), g.MeasurementSelection.part(1)], options)
+    a, b = part.vertices()[:2]
+    first = g.MeasurementSelection.vertex(a, 0)
+    second = g.MeasurementSelection.vertex(a, 1)
+    assert error(lambda: g.measure([first, a], options)) == ["InvalidArgument", "measure", []]
+    assert g.measure([first, second], options).minimum_distance == 10
+    assert g.measure([a], g.MeasurementOptions(inputs=inputs[:1])).items()[0].position() == a.point(part)
+    picked = part.measure([a, g.MeasurementSelection.vertex(b)])
+    assert len(picked.minimum_distance_points) == 2
+    assert picked.minimum_distance > 0
+    assert report.minimum_distance == 8
+    minimum = next(m for m in report.pairs()[0].measurements() if m.field() == g.MeasurementField.MinimumDistance)
     return [
         minimum.value(),
         minimum.unit(),
         str(minimum.status()).split(".")[-1],
         list(minimum.sources()),
-        [[w.occurrence(), w.entity(), nums(w.point()), nums(w.local())] for w in minimum.witnesses()],
+        [
+            [
+                w.occurrence(),
+                entity.debug_record_key().text() if (entity := w.entity()) is not None else None,
+                nums(w.point()),
+                nums(w.local()),
+            ]
+            for w in minimum.witnesses()
+        ],
         len(report.diagnostics()),
     ]
 
@@ -303,28 +333,33 @@ def inspection_values():
 def inspection_precision_values():
     rounding = 1e-12
     part = g.Part.cuboid(1, 1, 1)
-    tool = g.Inspection()
-    occurrence = tool.add_part(part, g.Location.translation(1e15, 1e15, 1e15))
-    tool.point((0, 0, 0), occurrence)
-    tool.point((0.01, 0, 0), occurrence)
-    tool.properties(False, False)
-    fields = tool.run().pairs()[0].measurements()
-    minimum = next(m for m in fields if m.field() == g.InspectionField.MinimumDistance)
-    delta = next(m for m in fields if m.field() == g.InspectionField.DeltaX)
+    settings = g.MeasurementSettings(properties=False, integrals=False)
+    report = g.measure(
+        [g.MeasurementSelection.point((0, 0, 0), 0), g.MeasurementSelection.point((0.01, 0, 0), 0)],
+        g.MeasurementOptions(
+            inputs=[g.MeasurementInput(part, g.Location.translation(1e15, 1e15, 1e15))],
+            settings=settings,
+        ),
+    )
+    fields = report.pairs()[0].measurements()
+    minimum = next(m for m in fields if m.field() == g.MeasurementField.MinimumDistance)
+    delta = next(m for m in fields if m.field() == g.MeasurementField.DeltaX)
     points = [nums(w.local()) for w in minimum.witnesses()]
     assert abs(minimum.value() - 0.01) <= rounding
     assert points == [[0, 0, 0], [0.01, 0, 0]]
     assert abs(delta.value() - 0.01) <= rounding
 
-    planes = g.Inspection()
-    planes.plane(g.Plane.XY, None)
-    planes.plane(g.Plane((1e6, 0, 0), (1, 0, 0), (1e-7, 0, 1)), None)
-    planes.properties(False, False)
-    planes.pair(0, 1)
-    planes.pair(1, 0)
+    planes = g.measure(
+        [
+            g.MeasurementSelection.plane(g.Plane.XY),
+            g.MeasurementSelection.plane(g.Plane((1e6, 0, 0), (1, 0, 0), (1e-7, 0, 1))),
+        ],
+        g.MeasurementOptions(settings=settings, pairs=[(0, 1), (1, 0)]),
+    )
+    assert error(lambda: planes.minimum_distance)[0] == "Ambiguous"
+    assert [list(pair.selections()) for pair in planes.pairs()] == [[0, 1], [1, 0]]
     gaps = [
-        next(m for m in p.measurements() if m.field() == g.InspectionField.PlaneSeparation)
-        for p in planes.run().pairs()
+        next(m for m in p.measurements() if m.field() == g.MeasurementField.PlaneSeparation) for p in planes.pairs()
     ]
     assert abs(gaps[0].value() - 0.05) <= rounding
     assert gaps[0].value() == gaps[1].value()
@@ -353,7 +388,7 @@ def sewn_values():
     sheet = g.Part.sew(faces_apart(6), 1e-3)
     solid = g.Part.sew_solid(faces_apart(6), 1e-3)
     closed = g.Part.sew(faces_apart(6), 1e-3)
-    body = closed.sheets()[0].into_solid(closed, 1e-3)
+    body = closed.sheets()[0].into_solid(closed, 1e-3).body()
     defaulted = g.Part.sew_solid(faces_apart(6))
     given = g.Part.sew(faces_apart(6), g.Tolerance.given(1e-3))
     picked = g.Part.sew(faces_apart(6), g.Tolerance.DEFAULT)
@@ -363,10 +398,93 @@ def sewn_values():
     return [
         sheet_values(sheet, sheet.sheets()),
         [solid.num_solids(), solid.num_sheets(), solid.volume(), len(solid.faces())],
-        [body.id(), closed.num_solids(), closed.num_sheets()],
+        [body.debug_record_key().text(), closed.num_solids(), closed.num_sheets()],
         [defaulted.num_solids(), defaulted.volume(), given.num_sheets(), picked.num_solids()],
         len(box.match_faces(box.fork())),
         [limited.num_sheets(), len(limited.edges()), len(limited.vertices())],
+    ]
+
+
+def comparison_values():
+    """Entity lookups between a plate and an independent copy with a groove across its top, and
+    the issues of an ambiguous automatic alignment."""
+    plate = g.Part.cuboid(40, 30, 10)
+    grooved = g.Part.cuboid(40, 30, 10)
+    grooved.cut(g.Part.cuboid(4, 40, 2, g.Location.translation(0, 0, 5)))
+    top = plate.faces().highest(plate, g.Axis.Z)
+    matches = plate.compare_entities(grooved, g.Location.IDENTITY)
+    forward = matches.forward_faces(top)
+    edges = matches.forward_edges(top[0].edges(plate))
+    vertices = matches.forward_vertices(top[0].vertices(plate))
+    sides = [matches.unmatched_before(), matches.unmatched_after()]
+    ambiguous = plate.compare_entities(g.Part.cuboid(40, 30, 10))
+    return [
+        [matches.complete(), matches.ambiguous(), len(matches.issues())],
+        list(matches.transform().position()),
+        [key.text() for key in forward.debug_record_keys()],
+        [key.text() for key in matches.reverse_faces(forward).debug_record_keys()],
+        [
+            [key.text() for key in edges.debug_record_keys()],
+            [key.text() for key in matches.reverse_edges(edges).debug_record_keys()],
+        ],
+        [
+            [key.text() for key in vertices.debug_record_keys()],
+            [key.text() for key in matches.reverse_vertices(vertices).debug_record_keys()],
+        ],
+        [
+            [
+                [key.text() for key in u.faces().debug_record_keys()],
+                [key.text() for key in u.edges().debug_record_keys()],
+                [key.text() for key in u.vertices().debug_record_keys()],
+            ]
+            for u in sides
+        ],
+        error(lambda: matches.forward_faces(grooved.faces())),
+        [ambiguous.ambiguous(), ambiguous.complete(), list(ambiguous.transform().position())],
+        [
+            [i.code(), i.side(), i.message(), [key.text() for key in i.faces().debug_record_keys()]]
+            for i in ambiguous.issues()
+        ],
+    ]
+
+
+def box_and_pin():
+    """A box with a pin beside it as a second body, the box alone its product."""
+    part = g.Part.union([g.Part.cuboid(20, 20, 10), g.Part.cylinder(2, 10, g.Location.translation(30, 0, 0))])
+    part.set_product([part.bodies()[0]], [], [])
+    return part
+
+
+def product_comparison_values():
+    """Lookups of a body outside the product, without and with `all_owners`, and of a sliver the
+    tolerance cannot decide."""
+    before, after = box_and_pin(), box_and_pin()
+    pin = [face for face in before.faces() if face.kind(before) == g.SurfaceKind.Cylinder]
+    products = before.compare_entities(after, g.Location.IDENTITY)
+    every = before.compare_entities(after, g.Location.IDENTITY, g.Tolerance.DEFAULT, True)
+    fitted = before.compare_entities(after, None, g.Tolerance.DEFAULT, True)
+    block = g.Part.cuboid(10, 10, 10)
+    shifted = g.Part.cuboid(10, 10, 10, g.Location.translation(10 - 5e-4, 0, 0))
+    sliver = block.compare_entities(shifted, g.Location.IDENTITY, 1e-3)
+    return [
+        [len(before.bodies()), len(before.product_bodies())],
+        error(lambda: products.forward_faces(pin)),
+        [key.text() for key in products.unmatched_after().faces().debug_record_keys()],
+        [key.text() for key in every.forward_faces(pin).debug_record_keys()],
+        [fitted.ambiguous(), [key.text() for key in fitted.forward_faces(pin).debug_record_keys()]],
+        sliver.complete(),
+        [
+            [
+                i.code(),
+                i.side(),
+                [key.text() for key in i.faces().debug_record_keys()],
+                [key.text() for key in i.edges().debug_record_keys()],
+                [key.text() for key in i.vertices().debug_record_keys()],
+            ]
+            for i in sliver.issues()
+        ],
+        error(lambda: sliver.forward_faces(block.faces().highest(block, g.Axis.Z))),
+        [key.text() for key in sliver.forward_faces(block.faces().lowest(block, g.Axis.X)).debug_record_keys()],
     ]
 
 
@@ -500,8 +618,8 @@ PARTS = {
 ERRORS = {
     "negative box": lambda: g.Part.cuboid(-1, 1, 1),
     "large sketch fillet": lambda: built(lambda p: g.Sketch.rectangle(p, 2, 2).fillet_corners(p, 1.5)),
-    "missing id": lambda: box.face("Face(999v1)"),
-    "bad id": lambda: box.face("a face"),
+    "missing id": lambda: box.debug_face_by_record_key(g.VolatileRecordKey.parse("Face(999v1)")),
+    "bad id": lambda: box.debug_face_by_record_key(g.VolatileRecordKey.parse("a face")),
     "two sides": lambda: g.Sketch.regular_polygon(g.Part.empty(), 1, 2),
     "outer face removed": lambda: box.remove_faces(box.faces().highest(box, z)),
     "three tangents": lambda: g.Path.spline([(0, 0, 0), (1, 1, 0)], [(1, 0, 0), (1, 0, 0), (1, 0, 0)]),
@@ -526,6 +644,8 @@ ERRORS = {
         g.Part.sew(faces_apart(6), 1e-3)
     ),
     "matching tolerance of zero": lambda: box.match_faces(box.fork(), 0),
+    "comparison tolerance of zero": lambda: box.compare_entities(box.fork(), g.Location.IDENTITY, 0),
+    "automatic alignment with an empty part": lambda: box.compare_entities(g.Part.empty()),
     "tolerance that is a string": lambda: box.match_faces(box.fork(), "1e-3"),
     "tolerance that is a part": lambda: g.Part.sew(faces_apart(2), box),
     "given tolerance of zero": lambda: g.Tolerance.given(0),
@@ -561,10 +681,10 @@ DEFAULTS = {
 def source_values():
     target = box.fork()
     tool = g.Part.cylinder(2, 40)
-    origins = [target.part_key(), tool.part_key()]
+    origins = [target.revision_id(), tool.revision_id()]
     assert origins[0] != origins[1]
     target.cut(tool)
-    return [[s.entity(), origins.index(s.part()), s.from_entity()] for s in target.record().sources()]
+    return [[s.entity().text(), origins.index(s.part()), s.from_entity().text()] for s in target.record().sources()]
 
 
 def reset_parts():
@@ -615,7 +735,7 @@ def chain_offset_values(part):
     chain = g.Chain.polyline(part, [(0, 0), (2, 0), (2, 1)])
 
     def sheet_area(c):
-        return sum(s.area(part) for s in c.extrude_open(part, 1))
+        return sum(s.area(part) for s in c.extrude_open(part, 1).sheets())
 
     loops = g.Chain.polyline(
         part, [(-0.5, 4), (-0.5, 2), (-2, 2), (-2, 0), (2, 0), (2, 2), (0.5, 2), (0.5, 4)]
@@ -668,10 +788,9 @@ def tapered_helix_values():
         g.Path.helix_tapered_about(g.Axis.Z, (1, 0, 0), 3, 4, 2, 6),
     ]
     ends = [close_point(p.start(), (3, 0, 0)) + close_point(p.end(), (4, 0, 6)) for p in paths]
-    inspect = g.Inspection()
-    inspect.path(paths[0], None)
-    kind = inspect.run().items()[0].kind()
-    assert kind == g.InspectionShapeKind.Helix, kind
+    report = g.measure([g.MeasurementSelection.path(paths[0])])
+    kind = report.items()[0].kind()
+    assert kind == g.MeasurementShapeKind.Helix, kind
     return [ends, str(kind).split(".")[-1]]
 
 
@@ -788,11 +907,30 @@ def marks_values():
         [mark.is_closed(part), len(part.faces()), len(part.edges()), part.is_valid()],
         [split.num_solids(), len(split.marks()), len(mark.resolve(split)), split.is_valid()],
         [len(circle), circle[0].is_closed(ring), close(ring.area(), 2 * (200 + 300 + 600))],
-        [len(grown.marks()), [s.from_entity() for s in record.dropped_marks()], record.dropped_mark_counts()],
+        [len(grown.marks()), [s.from_entity().text() for s in record.dropped_marks()], record.dropped_mark_counts()],
+    ]
+
+
+def split_change_values():
+    part = g.Part.cuboid(12, 8, 4)
+    before = part.bodies()[0]
+    split = part.split(g.Plane.YZ, g.Keep.Both)
+    change = split.changes()
+    row = next(row for row in change.continuations() if row.before() == before)
+    removed = part.remove_body(split.below()[0]).removed().bodies()[0]
+    return [
+        len(split.above()),
+        len(split.below()),
+        len(change.created().faces()),
+        len(change.modified().bodies()),
+        len(row.after().bodies()),
+        len(change.unresolved().bodies()),
+        len(removed.resolve(part)),
     ]
 
 
 VALUES = {
+    "split changes": split_change_values,
     "owner meshes": owner_mesh_values,
     "sweep_translated": translated_sweep_values,
     "extrude_tapered_rounded": rounded_taper_values,
@@ -813,18 +951,25 @@ VALUES = {
     "ends": lambda: [x for end in box.edges()[0].ends(box) for x in end],
     "edge moments": lambda: edge_moments_values(box.edges()[0], box),
     "normal": lambda: [nums(f.normal(box)) for f in box.faces()],
-    "groups": lambda: [g_.ids() for g_ in box.faces().group_along(box, z)],
+    "groups": lambda: [[key.text() for key in g_.debug_record_keys()] for g_ in box.faces().group_along(box, z)],
     "colour ends": lambda: nums(colour((0, 0, 0, 0))) + nums(colour((1, 1, 1, 1))),
     "sources": lambda: source_values(),
     "step": lambda: [
         p.volume()
         for p in g.import_step(g.export_step([box, box.placed_at([at(20, 0, 0)])[0]])).assembly.iter_unique_parts()
     ],
-    "distance": lambda: (lambda d: [d.distance(), [x for p in d.points() for x in p], d.faces()])(
-        box.distance_to(box.placed_at([at(20, 0, 0)])[0])
-    ),
+    "distance": lambda: (
+        lambda d: [d.distance(), [x for p in d.points() for x in p], [h.debug_record_key().text() for h in d.faces()]]
+    )(box.distance_to(box.placed_at([at(20, 0, 0)])[0])),
     "face distance": lambda: box.faces()[0].distance_to(box, box.faces()[1]).distance(),
-    "sketch face": lambda: (lambda part: [part.area(), part.num_solids(), part.faces().ids(), len(part.edges())])(
+    "sketch face": lambda: (
+        lambda part: [
+            part.area(),
+            part.num_solids(),
+            [key.text() for key in part.faces().debug_record_keys()],
+            len(part.edges()),
+        ]
+    )(
         built(
             lambda p: (
                 g.Sketch.rectangle(p, 4, 4)
@@ -835,7 +980,15 @@ VALUES = {
         )
     ),
     "open builders": lambda: [
-        (lambda part: [part.area(), part.num_solids(), part.num_sheets(), part.faces().ids(), len(part.edges())])(part)
+        (
+            lambda part: [
+                part.area(),
+                part.num_solids(),
+                part.num_sheets(),
+                [key.text() for key in part.faces().debug_record_keys()],
+                len(part.edges()),
+            ]
+        )(part)
         for part in [
             built(lambda p: g.Sketch.rectangle(p, 4, 4).cut(p, g.Sketch.circle(p, 1)).extrude_open(p, 3)),
             built(
@@ -852,7 +1005,15 @@ VALUES = {
         ]
     ],
     "open chains": lambda: [
-        (lambda part: [part.area(), part.num_solids(), part.num_sheets(), part.faces().ids(), len(part.edges())])(part)
+        (
+            lambda part: [
+                part.area(),
+                part.num_solids(),
+                part.num_sheets(),
+                [key.text() for key in part.faces().debug_record_keys()],
+                len(part.edges()),
+            ]
+        )(part)
         for part in [
             built(lambda p: g.Chain.polyline(p, [(0, 0), (3, 0), (3, 2)]).extrude_open(p, 5)),
             built(
@@ -885,13 +1046,13 @@ VALUES = {
         nums(g.Axis((1, 2, 3), (0, 0, 1)).closest_point((5, 6, 7))),
         g.Axis.X.angle_to(g.Axis((0, 0, 0), (1, 1, 0))),
     ],
-    "difference": lambda: (box.edges() - box.edges().parallel_to(box, z)).ids(),
+    "difference": lambda: [k.text() for k in (box.edges() - box.edges().parallel_to(box, z)).debug_record_keys()],
     "overlap": lambda: (lambda c: [c.method(), c.volume(), c.uncertainty(), [r.volume() for r in c.regions()]])(
         box.overlap(box.placed_at([at(5, 0, 0)])[0])
     ),
     "region sources": lambda: [
-        [f.face(), f.sources(0), f.sources(1)]
-        for f in box.diff(box.placed_at([at(5, 0, 0)])[0], 1.0, 15.0, "mesh").removed()[0].sources()
+        [f.face().debug_record_key().text(), *[[h.debug_record_key().text() for h in f.sources(i)] for i in (0, 1)]]
+        for f in box.diff(box.placed_at([at(5, 0, 0)])[0], 1.0, 15.0, "mesh").removed()[0].part_with_sources().sources()
     ],
     "step placements": lambda: len(
         list(g.import_step(g.export_step([box, box.placed_at([at(20, 0, 0)])[0]])).assembly.iter_placed_parts())
@@ -912,30 +1073,33 @@ VALUES = {
             .is_coaxial(plate, plate.edges().of_kind(plate, g.CurveKind.Circle)[1])
         ]
     ),
-    "sheets": lambda: sheet_values(box, box.bodies()[0].into_sheet(box)),
+    "sheets": lambda: sheet_values(box, box.bodies()[0].into_sheet(box).sheets()),
     "trimmed sheet": lambda: (
         lambda part: sheet_values(
-            part, part.sheets()[0].trim(part, g.Sketch.rectangle(part, 4, 40).move_by(part, at(0, 0, 5)), (3, 0, 0))
+            part,
+            part.sheets()[0].trim(part, g.Sketch.rectangle(part, 4, 40).move_by(part, at(0, 0, 5)), (3, 0, 0)).sheets(),
         )
     )(built(lambda p: g.Sketch.rectangle(p, 10, 20).face(p))),
     "sheet from faces": lambda: (
         lambda part: [
             part.num_solids(),
-            part.faces().ids(),
-            [[s.id(), s.is_closed(part), s.area(part)] for s in part.sheets()],
+            [key.text() for key in part.faces().debug_record_keys()],
+            [[s.debug_record_key().text(), s.is_closed(part), s.area(part)] for s in part.sheets()],
             [[e.is_boundary(part), e.is_free(part)] for e in part.edges()],
         ]
     )(g.Sheet.from_faces(box, box.faces()[:5])),
     "sewn": sewn_values,
     "thickened": thickened_values,
+    "entity comparison": comparison_values,
+    "entity comparison of products": product_comparison_values,
     "sheet booleans": lambda: [sheet_boolean(name) for name in ["fuse_sheets", "cut_sheets", "intersect_sheets"]],
     "pieces": lambda: (
         lambda pieces: [
             pieces.part().num_solids(),
             pieces.part().volume(),
-            (lambda part: part.cut(g.Part.cuboid(2, 2, 2)) or part.volume())(pieces.part()),
-            [[p.body().id(), p.in_target(), p.in_tool()] for p in pieces.pieces()],
-            [[s.a().id(), s.b().id()] for s in pieces.shared()],
+            (lambda part: (part.cut(g.Part.cuboid(2, 2, 2)), part.volume())[1])(pieces.part()),
+            [[p.body().debug_record_key().text(), p.in_target(), p.in_tool()] for p in pieces.pieces()],
+            [[s.a().debug_record_key().text(), s.b().debug_record_key().text()] for s in pieces.shared()],
         ]
     )(box.pieces(g.Part.cuboid(10, 20, 30, at=at(5, 5, 5)))),
     "entities swept": lambda: [
@@ -943,8 +1107,8 @@ VALUES = {
             lambda pieces: [
                 pieces.part().num_solids(),
                 pieces.part().volume(),
-                [[p.body().id(), p.in_target(), p.in_tool()] for p in pieces.pieces()],
-                [[s.a().id(), s.b().id()] for s in pieces.shared()],
+                [[p.body().debug_record_key().text(), p.in_target(), p.in_tool()] for p in pieces.pieces()],
+                [[s.a().debug_record_key().text(), s.b().debug_record_key().text()] for s in pieces.shared()],
             ]
         )(box.extrude_entities(box.faces().highest(box, z), [], [], (0, 0, 1), 5)),
         (lambda pieces: [pieces.part().num_wireframes(), len(pieces.part().edges())])(
@@ -954,28 +1118,35 @@ VALUES = {
             box.extrude_entities(box.faces().highest(box, z), [], [], (1, 0, 0), 5)
         ),
     ],
-    "imprinted": lambda: (lambda made: [made.edges().ids(), made.faces().ids(), box.num_faces()])(
-        box.imprint(g.Part.cuboid(10, 20, 30, at=at(5, 5, 5)))
-    ),
-    "imprinted by a sheet": lambda: (lambda part: [part.imprint(sheet_at(0)).edges().ids(), part.num_faces()])(
-        box.fork()
-    ),
+    "imprinted": lambda: (
+        lambda made: [
+            [key.text() for key in made.edges().debug_record_keys()],
+            [key.text() for key in made.faces().debug_record_keys()],
+            box.num_faces(),
+        ]
+    )(box.imprint(g.Part.cuboid(10, 20, 30, at=at(5, 5, 5)))),
+    "imprinted by a sheet": lambda: (
+        lambda part: [[key.text() for key in part.imprint(sheet_at(0)).edges().debug_record_keys()], part.num_faces()]
+    )(box.fork()),
     "pieces by a sheet": lambda: (
         lambda pieces: [
             pieces.part().num_solids(),
             pieces.part().volume(),
-            [[p.body().id(), p.in_target(), p.in_tool()] for p in pieces.pieces()],
-            [[s.a().id(), s.b().id()] for s in pieces.shared()],
-            [s.id() for s in pieces.sheets()],
+            [[p.body().debug_record_key().text(), p.in_target(), p.in_tool()] for p in pieces.pieces()],
+            [[s.a().debug_record_key().text(), s.b().debug_record_key().text()] for s in pieces.shared()],
+            [s.debug_record_key().text() for s in pieces.sheets()],
             pieces.part().area(),
         ]
     )(box.pieces(sheet_at(0))),
     "cookie cut": lambda: [
         (
             lambda part: [
-                [s.id() for s in part.cookie_cut(g.Part.cuboid(10, 20, 30, at=at(5, 5, 5)), op)],
+                [
+                    s.debug_record_key().text()
+                    for s in part.cookie_cut(g.Part.cuboid(10, 20, 30, at=at(5, 5, 5)), op).sheets()
+                ],
                 part.num_solids(),
-                part.faces().ids(),
+                [key.text() for key in part.faces().debug_record_keys()],
                 part.area(),
             ]
         )(box.fork())
@@ -1027,10 +1198,10 @@ for name, make in PARTS.items():
     reset_parts()
     try:
         part = make()
-        if part is None:
+        if not isinstance(part, g.Part):
             part = box
     except g.GolfError as e:
-        print(json.dumps({"part": name, "raised": [e.kind, e.operation, list(e.entities)]}))
+        print(json.dumps({"part": name, "raised": [e.kind, e.operation, [k.text() for k in e.debug_record_keys]]}))
     else:
         print(json.dumps({"part": name, **measured(part)}))
 for name, make in ERRORS.items():

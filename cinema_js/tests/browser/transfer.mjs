@@ -387,12 +387,18 @@ try {
   check(near(await center(), green), 'clearing the face restores the body colour');
   await update(() => block.set_colour(undefined));
   check(!near(await center(), green), 'clearing the body restores the viewer colour');
-  viewer.select(coloured.find('block').faces(top.id()));
+  viewer.select(coloured.find('block').faces(top.debug_record_key().text()));
   await update(() => block.set_name('renamed'));
   const renamed = coloured.find('renamed');
-  check(renamed?.faceIds.includes(top.id()), 'the renamed part keeps its drawn face');
-  check(viewer.selection[0]?.ids.includes(top.id()), 'the selected face survives the rename');
-  const measurement = await viewer.inspect(renamed.faces(top.id()));
+  check(
+    renamed?.faceIds.includes(top.debug_record_key().text()),
+    'the renamed part keeps its drawn face',
+  );
+  check(
+    viewer.selection[0]?.ids.includes(top.debug_record_key().text()),
+    'the selected face survives the rename',
+  );
+  const measurement = await viewer.inspect(renamed.faces(top.debug_record_key().text()));
   check(Object.keys(measurement.values).length > 0, 'the kernel resolves the renamed drawn face');
   viewer.dispose();
   viewer = createViewer(document.getElementById('a'), { kernel: 'worker', preloadKernel: false });
@@ -416,7 +422,7 @@ try {
       .extrude_entities(
         new golf.FaceList(),
         new golf.EdgeList(),
-        only(pointed.vertex(corner.id())),
+        only(pointed.vertices().highest(pointed, golf.Axis.Z).get(0)),
         [0, 1, 0],
         10,
       )

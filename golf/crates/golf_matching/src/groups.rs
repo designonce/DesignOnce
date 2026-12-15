@@ -465,7 +465,7 @@ pub(crate) fn analyze(
                 fragments.push(FragmentEvidence {
                     old: a.clone(),
                     new: b.clone(),
-                    source_to_target: alignment.map(|a| a.source_to_target.into()),
+                    source_to_target: alignment.map(|a| a.fitted_transform().into()),
                     complete: alignment.is_some_and(|a| a.complete) && footprint.is_some(),
                     parent_entities: footprint
                         .map_or_else(ParentEntities::default, |f| f.details(&mut details)),

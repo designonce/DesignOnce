@@ -239,7 +239,7 @@ fn faces_give_their_normals_planes_and_edges() {
         .expect("a normal");
     assert!(near(normal, Vector3::NEG_X), "{normal:?}");
     let error = wall[0].plane(&part).expect_err("a round face");
-    assert_eq!(error.entities, vec![wall[0].id()]);
+    assert_eq!(error.debug_record_keys, vec![wall[0].id()]);
 }
 
 #[test]
@@ -735,7 +735,7 @@ fn an_open_sheet_is_valid_and_its_mesh_has_no_issues_at_its_free_edges() {
         .closed_mesh(0.01, 15.)
         .expect_err("a sheet with free edges is not closed");
     assert_eq!(
-        (refused.kind, refused.entities),
+        (refused.kind, refused.debug_record_keys),
         (ErrorKind::Failed, vec![part.sheets()[0].id()])
     );
 }
@@ -817,7 +817,9 @@ fn a_face_that_cannot_be_meshed_has_no_triangles_and_is_named_first_in_the_issue
                  triangulated: no boundary encloses the region"
             ),
             position: None,
-            faces: vec![face],
+            faces: vec![part.entity_handle(face)],
+            debug_face_keys: vec![face],
+            debug_edge_keys: vec![],
             edges: Vec::new(),
         }
     );
@@ -826,7 +828,7 @@ fn a_face_that_cannot_be_meshed_has_no_triangles_and_is_named_first_in_the_issue
         mesh.issues[1..].iter().map(|i| i.kind).collect::<Vec<_>>(),
         vec![MeshIssueKind::Side; 4]
     );
-    let meshed = mesh.faces.iter().copied().collect::<BTreeSet<_>>();
+    let meshed = mesh.triangle_record_keys().collect::<BTreeSet<_>>();
     let others = part
         .faces()
         .iter()
@@ -878,14 +880,16 @@ fn a_face_the_mesher_gives_no_triangles_is_named_and_the_mesh_is_not_closed() {
                  triangles"
             ),
             position: None,
-            faces: vec![face],
+            faces: vec![part.entity_handle(face)],
+            debug_face_keys: vec![face],
+            debug_edge_keys: vec![],
             edges: Vec::new(),
         }]
     );
     let error = part
         .closed_mesh(0.1, 15.)
         .expect_err("a face has no triangles");
-    assert_eq!(error.entities, vec![face]);
+    assert_eq!(error.debug_record_keys, vec![face]);
 }
 
 #[test]
@@ -905,9 +909,12 @@ fn a_closed_mesh_is_the_mesh_where_it_is_closed_and_otherwise_counts_its_issues(
     let named = mesh
         .issues
         .iter()
-        .flat_map(|i| i.faces.clone())
+        .flat_map(|i| i.debug_face_keys.clone())
         .collect::<BTreeSet<_>>();
-    assert_eq!(error.entities, named.into_iter().collect::<Vec<_>>());
+    assert_eq!(
+        error.debug_record_keys,
+        named.into_iter().collect::<Vec<_>>()
+    );
 }
 
 /// How far apart along each axis the corners of [`cubes_one_in_single_precision_at_a_corner`] are.
@@ -949,7 +956,7 @@ fn closed_shells_that_meet_at_a_corner_in_single_precision_are_an_issue_of_the_m
     let issues = mesh
         .issues
         .iter()
-        .map(|i| (i.kind, i.position, i.faces.clone()))
+        .map(|i| (i.kind, i.position, i.debug_face_keys.clone()))
         .collect::<Vec<_>>();
     assert_eq!(
         issues,
@@ -963,7 +970,7 @@ fn closed_shells_that_meet_at_a_corner_in_single_precision_are_an_issue_of_the_m
         .closed_mesh(0.1, 15.)
         .expect_err("the mesh is not closed in single precision");
     assert_eq!(
-        (error.kind, error.message.as_str(), error.entities),
+        (error.kind, error.message.as_str(), error.debug_record_keys),
         (
             ErrorKind::Failed,
             "the mesh is not a closed surface: 1 SamePointInF32",
@@ -1112,7 +1119,7 @@ fn a_body_whose_own_points_are_one_in_single_precision_does_not_close()
     let issues = mesh
         .issues
         .iter()
-        .map(|i| (i.kind, i.position, i.faces.clone()))
+        .map(|i| (i.kind, i.position, i.debug_face_keys.clone()))
         .collect::<Vec<_>>();
     assert_eq!(issues, expected);
     let error = plate
@@ -1126,7 +1133,7 @@ fn a_body_whose_own_points_are_one_in_single_precision_does_not_close()
             "the mesh is not a closed surface: 2 SamePointInF32"
         )
     );
-    assert_eq!(error.entities, part.faces().ids());
+    assert_eq!(error.debug_record_keys, part.faces().ids());
     Ok(())
 }
 
@@ -1141,8 +1148,9 @@ fn bracket_and_tool() -> golf_modelling_api::Result<Part> {
 #[test]
 fn an_owner_s_mesh_refuses_a_split_or_removed_owner_and_another_part_s_handle()
 -> golf_modelling_api::Result<()> {
-    let refused =
-        |error: golf_modelling_api::ModelError| (error.kind, error.operation, error.entities);
+    let refused = |error: golf_modelling_api::ModelError| {
+        (error.kind, error.operation, error.debug_record_keys)
+    };
     let mut part = bracket_and_tool()?;
     let [bracket, tool]: [_; 2] = part.bodies().try_into().expect("two bodies");
     // A slab through the bracket cuts it in two.
@@ -1248,7 +1256,13 @@ fn an_isolated_owner_is_the_product_of_its_part() -> golf_modelling_api::Result<
         "the product is chosen by an edit"
     );
     // Forking keeps the records' keys and the product edit keeps every id, so the meshes are one.
-    assert_eq!(isolated.mesh(0.1, 15.)?, b.mesh(&chosen, 0.1, 15.)?);
+    let mut expected = b.mesh(&chosen, 0.1, 15.)?;
+    for face in &mut expected.unique_faces {
+        let resolved = face.resolve(&isolated)?;
+        assert_eq!(resolved.len(), 1);
+        *face = resolved[0];
+    }
+    assert_eq!(isolated.mesh(0.1, 15.)?, expected);
 
     // (b) A body of an explicit product: its isolated part's product is it, with no edit.
     let isolated = a.isolated(&chosen)?;
@@ -1316,7 +1330,7 @@ fn an_isolated_owner_is_the_product_of_its_part() -> golf_modelling_api::Result<
     );
     let mesh = isolated.mesh(0.1, 15.)?;
     assert_eq!(
-        (mesh.points, mesh.triangles, mesh.faces),
+        (mesh.points, mesh.triangles, mesh.triangle_face_indices),
         (ends, vec![], vec![])
     );
 
@@ -1325,6 +1339,7 @@ fn an_isolated_owner_is_the_product_of_its_part() -> golf_modelling_api::Result<
     let [bracket, tool]: [_; 2] = part.bodies().try_into().expect("two bodies");
     let [sheet]: [_; 1] = tool
         .into_sheet(&mut part)?
+        .sheets
         .try_into()
         .expect("the tool is one sheet");
     let bracket = only(bracket, &part)?;
@@ -1344,7 +1359,13 @@ fn an_isolated_owner_is_the_product_of_its_part() -> golf_modelling_api::Result<
         isolated.record().is_some(),
         "the product is chosen by an edit"
     );
-    assert_eq!(isolated.mesh(0.1, 15.)?, sheet.mesh(&part, 0.1, 15.)?);
+    let mut expected = sheet.mesh(&part, 0.1, 15.)?;
+    for face in &mut expected.unique_faces {
+        let resolved = face.resolve(&isolated)?;
+        assert_eq!(resolved.len(), 1);
+        *face = resolved[0];
+    }
+    assert_eq!(isolated.mesh(0.1, 15.)?, expected);
     Ok(())
 }
 
@@ -1416,7 +1437,11 @@ fn a_handle_mesh_is_the_old_display_mesh_on_identity_placements() -> golf_modell
     identity(&part, key.into());
     let mesh = body.mesh(&part, 0.1, 15.)?;
     assert_eq!(
-        (mesh.points, mesh.triangles, mesh.faces),
+        (
+            mesh.points.clone(),
+            mesh.triangles.clone(),
+            mesh.triangle_record_keys().collect::<Vec<_>>()
+        ),
         local(&part, key.into())
     );
 
@@ -1426,7 +1451,11 @@ fn a_handle_mesh_is_the_old_display_mesh_on_identity_placements() -> golf_modell
     identity(&open, key.into());
     let mesh = sheet.mesh(&open, 0.1, 15.)?;
     assert_eq!(
-        (mesh.points, mesh.triangles, mesh.faces),
+        (
+            mesh.points.clone(),
+            mesh.triangles.clone(),
+            mesh.triangle_record_keys().collect::<Vec<_>>()
+        ),
         local(&open, key.into())
     );
     Ok(())

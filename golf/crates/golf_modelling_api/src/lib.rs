@@ -33,7 +33,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 //! # Measuring and comparing
 //!
 //! [`distance`], [`contacts`] and [`Part::overlap`] find how parts meet; [`Part::diff`] and
-//! [`Part::match_faces`] how two versions differ; [`Inspection`] measures selections; and
+//! [`Part::match_faces`] how two versions differ; [`measure`] measures selections; and
 //! [`Part::features`] finds machined features.
 //!
 //! # Units
@@ -65,7 +65,11 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 mod assembly_import;
 mod clearance;
 mod diff;
+mod edits;
+mod entity;
+mod entity_matches;
 mod error;
+pub use entity::EntityHandle;
 mod features;
 mod holes;
 mod inspect;
@@ -105,6 +109,22 @@ pub use diff::DiffOptions;
 pub use diff::DiffRegion;
 pub use diff::DiffTotals;
 pub use diff::RegionFace;
+pub use edits::BooleanEdit;
+pub use edits::Changes;
+pub use edits::Continuation;
+pub use edits::CookieCut;
+pub use edits::Drilled;
+pub use edits::EdgeTreatment;
+pub use edits::EntitySet;
+pub use edits::SheetsEdit;
+pub use edits::SolidEdit;
+pub use edits::Split;
+pub use entity_matches::CompareOptions;
+pub use entity_matches::EntityMatches;
+pub use entity_matches::MatchIssue;
+pub use entity_matches::MatchIssueCode;
+pub use entity_matches::MatchSide;
+pub use entity_matches::UnmatchedEntities;
 pub use error::EntityId;
 pub use error::EntityKind;
 pub use error::ErrorKind;
@@ -148,22 +168,30 @@ pub use golf_step_io::ReadReport;
 pub use golf_surfacing::LoftMatching;
 pub use golf_surfacing::LoftPath;
 pub use golf_surfacing::PathSegment;
-pub use inspect::Inspection;
-pub use inspect::InspectionDiagnostic;
-pub use inspect::InspectionDiagnosticKind;
-pub use inspect::InspectionField;
-pub use inspect::InspectionItem;
-pub use inspect::InspectionMeasurement;
-pub use inspect::InspectionOptions;
-pub use inspect::InspectionPair;
-pub use inspect::InspectionReport;
-pub use inspect::InspectionShapeKind;
-pub use inspect::InspectionStatus;
-pub use inspect::InspectionWitness;
+/// The durable identity and path of a placed part.
+pub use golf_transfer::OccurrenceRef;
+pub use inspect::Measurement;
+pub use inspect::MeasurementDiagnostic;
+pub use inspect::MeasurementDiagnosticKind;
+pub use inspect::MeasurementField;
+pub use inspect::MeasurementInput;
+pub use inspect::MeasurementItem;
+pub use inspect::MeasurementOptions;
+pub use inspect::MeasurementPair;
+pub use inspect::MeasurementReport;
+pub use inspect::MeasurementSelection;
+pub use inspect::MeasurementSettings;
+pub use inspect::MeasurementShapeKind;
+pub use inspect::MeasurementStatus;
+pub use inspect::MeasurementTarget;
+pub use inspect::MeasurementWitness;
+pub use inspect::measure;
 pub use io::Group;
+pub use io::GroupTransferOccurrences;
 pub use io::Member;
 pub use io::StepImport;
 pub use io::TransferDisplay;
+pub use io::TransferEntity;
 pub use io::TransferImport;
 pub use io::apply_transfer_change;
 pub use io::export_group;
@@ -198,10 +226,12 @@ pub use part::Record;
 pub use part::RecordSource;
 pub use part::SharedFaces;
 pub use pickle::AssemblyModel;
+pub use pickle::RestoredGroup;
 pub use placement::Align;
 pub use placement::Location;
 pub use placement::Plane;
 pub use profile::Extruded;
+pub use profile::Extrusion;
 pub use profile::Made;
 pub use profile::OffsetChains;
 pub use sheets::ModellingSheet;

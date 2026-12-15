@@ -10,6 +10,7 @@ import {
   facesOf,
   type GolfPart,
   type LocalBody,
+  recordId,
   verticesOf,
 } from './golf-types.ts';
 import { type BodyChanges, meshByFace, sampleEdges } from './mesh.ts';
@@ -31,7 +32,11 @@ export function changedFaces(
   beforeScope?: BodyScope,
   nextScope?: BodyScope,
 ): FaceChanges {
-  if (previous && previous.part_key() === next.part_key() && previous.name() === next.name()) {
+  if (
+    previous &&
+    previous.revision_id() === next.revision_id() &&
+    previous.name() === next.name()
+  ) {
     return { whole: false, faces: new Set(), edges: new Set(), removed: new Set() };
   }
   if (!previous) {
@@ -44,28 +49,28 @@ export function changedFaces(
   ) {
     return { whole: true };
   }
-  const before = new Map(facesOf(previous, beforeScope).map((f) => [f.id(), f]));
+  const before = new Map(facesOf(previous, beforeScope).map((f) => [recordId(f), f]));
   const after = facesOf(next, nextScope);
-  const changed = after.filter((f) => !before.has(f.id()));
+  const changed = after.filter((f) => !before.has(recordId(f)));
   if (after.length > 0 && changed.length === after.length) {
     return { whole: true };
   }
-  const ids = new Set(after.map((f) => f.id()));
+  const ids = new Set(after.map((f) => recordId(f)));
   const faces = new Set(
     after
       .filter((face) => {
-        const old = before.get(face.id());
+        const old = before.get(recordId(face));
         return old && JSON.stringify(old.colour(previous)) !== JSON.stringify(face.colour(next));
       })
-      .map((face) => face.id()),
+      .map((face) => recordId(face)),
   );
   const edges = new Set<string>();
   for (const face of changed) {
-    faces.add(face.id());
+    faces.add(recordId(face));
     for (const edge of face.edges(next).to_array()) {
-      edges.add(edge.id());
+      edges.add(recordId(edge));
       for (const neighbour of edge.faces(next).to_array()) {
-        faces.add(neighbour.id());
+        faces.add(recordId(neighbour));
       }
     }
   }
@@ -90,24 +95,25 @@ export function bodyChanges(
 ): BodyChanges | null {
   const nextScope = nextRow?.scope;
   const change = changedFaces(previous, next, sharedStream, beforeScope, nextScope);
-  if (previous?.part_key() === next.part_key() && previous.name() === next.name()) return null;
+  if (previous?.revision_id() === next.revision_id() && previous.name() === next.name())
+    return null;
   const isolated = (part: GolfPart, scope?: BodyScope) =>
     verticesOf(part, scope)
       .filter((v) => v.edges(part).to_array().length === 0)
-      .map((v) => ({ id: v.id(), position: new Float32Array(v.point(part)) }));
+      .map((v) => ({ id: recordId(v), position: new Float32Array(v.point(part)) }));
   const points = isolated(next, nextScope);
   const only = change.whole ? undefined : change.faces;
-  const nextEdges = new Set(edgesOf(next, nextScope).map((e) => e.id()));
+  const nextEdges = new Set(edgesOf(next, nextScope).map((e) => recordId(e)));
   const removedEdges =
     previous && !change.whole
       ? edgesOf(previous, beforeScope)
-          .map((e) => e.id())
+          .map((e) => recordId(e))
           .filter((id) => !nextEdges.has(id))
       : [];
   const free = edgesOf(next, nextScope).filter((e) => !e.faces(next).to_array().length);
   if (!change.whole && previous) {
-    const old = new Set(edgesOf(previous, beforeScope).map((e) => e.id()));
-    for (const e of free) if (!old.has(e.id())) change.edges.add(e.id());
+    const old = new Set(edgesOf(previous, beforeScope).map((e) => recordId(e)));
+    for (const e of free) if (!old.has(recordId(e))) change.edges.add(recordId(e));
     if (
       !change.faces.size &&
       !change.edges.size &&
@@ -120,7 +126,7 @@ export function bodyChanges(
   const mesh = meshByFace(next, chord, angle, only, nextRow);
   const edges = sampleEdges(next, chord, change.whole ? undefined : change.edges, angle, nextScope);
   // Include retained wires, too, when a change sends only a subset of the edges.
-  const freeIds = new Set(free.map((e) => e.id()));
+  const freeIds = new Set(free.map((e) => recordId(e)));
   for (const edge of edges) if (freeIds.has(edge.id)) edge.free = true;
   const lines = change.whole ? edges : sampleEdges(next, chord, freeIds, angle, nextScope);
   for (const coords of [

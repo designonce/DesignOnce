@@ -99,6 +99,8 @@ pub use error::Table;
 pub use error::TreeError;
 pub use error::Unsupported;
 pub use error::ValueError;
+pub use golf_core::part::OccurrenceId;
+pub use golf_core::part::OccurrenceRef;
 pub use read::AssemblyRead;
 pub use read::IdMap;
 pub use schema::*;

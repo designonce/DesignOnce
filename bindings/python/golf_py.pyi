@@ -7,13 +7,36 @@
 from collections.abc import Callable, Iterator, Sequence
 from typing import ClassVar, overload
 
+def measure(selections: Sequence[MeasurementSelection | Face | Edge | Vertex], options: MeasurementOptions | None = None) -> MeasurementReport: ...
+
+class MeasurementInput:
+    def __init__(self, part: Part, location: Location | None = None, occurrence_ref: OccurrenceRef | None = None, bodies: Sequence[Body] | None = None, trusted_solid: bool = False) -> None: ...
+    @property
+    def part(self) -> Part: ...
+    @property
+    def location(self) -> Location: ...
+    @property
+    def occurrence_ref(self) -> OccurrenceRef | None: ...
+    @property
+    def bodies(self) -> list[Body] | None: ...
+    @property
+    def trusted_solid(self) -> bool: ...
+
+class MeasurementOptions:
+    def __init__(self, inputs: Sequence[MeasurementInput] = (), settings: MeasurementSettings | None = None, pairs: Sequence[tuple[int, int]] | None = None) -> None: ...
+    @property
+    def inputs(self) -> list[MeasurementInput]: ...
+    @property
+    def settings(self) -> MeasurementSettings: ...
+    @property
+    def pairs(self) -> list[tuple[int, int]] | None: ...
+
 def import_transfer(data: bytes) -> TransferImport: ...
 
 class TransferImport:
     @property
     def assembly(self) -> Assembly: ...
-    def file_ids(self, path: Sequence[int]) -> list[str]: ...
-    def entity_ids(self, path: Sequence[int]) -> list[str]: ...
+    def entity_rows(self, path: Sequence[int]) -> list[tuple[str, Face | Edge | Vertex | Body | Sheet | Wireframe | Mark | Sketch | Chain]]: ...
     def warnings(self) -> list[str]: ...
     def display(self) -> str | None: ...
 
@@ -69,6 +92,8 @@ class Assembly:
     def fork(self) -> Assembly: ...
     def iter_unique_parts(self) -> Iterator[Part]: ...
     def iter_placed_parts(self) -> Iterator[PlacedPart]: ...
+    def resolve_occurrence(self, ref: OccurrenceRef) -> PlacedPart: ...
+    def measure(self, selections: Sequence[MeasurementSelection | Face | Edge | Vertex], occurrences: Sequence[OccurrenceRef], settings: MeasurementSettings | None = None, pairs: Sequence[tuple[int, int]] | None = None) -> MeasurementReport: ...
 
 class Placement:
     target: Part | Assembly
@@ -80,7 +105,17 @@ class Placement:
     def colour(self, value: Sequence[float | None] | None) -> None: ...
     bodies: list[Body] | None
 
+class OccurrenceRef:
+    """A portable assembly root and placement path."""
+    def __init__(self, root: str, path: Sequence[str]) -> None: ...
+    @property
+    def root(self) -> str: ...
+    @property
+    def path(self) -> tuple[str, ...]: ...
+
 class PlacedPart:
+    @property
+    def occurrence_ref(self) -> OccurrenceRef: ...
     @property
     def part(self) -> Part: ...
     @property
@@ -94,7 +129,9 @@ class PlacedPart:
 class GolfError(Exception):
     kind: str
     operation: str
-    entities: list[str]
+    entities: list[Face | Edge | Vertex | Body | Sheet | Wireframe | Sketch | Chain | Mark | None]
+    debug_record_keys: list[VolatileRecordKey]
+    operand_indices: list[int | None]
 
 class InvalidArgumentError(GolfError, ValueError): ...
 class UnsupportedError(GolfError, NotImplementedError): ...
@@ -109,6 +146,8 @@ class UntrackedError(GolfError, LookupError): ...
 class WrongBaseError(GolfError, ValueError): ...
 class RefreshRequiredError(GolfError, ValueError): ...
 class IoError(GolfError, OSError): ...
+class AlignmentError(GolfError, RuntimeError): ...
+class IncompleteMatchError(GolfError, LookupError): ...
 class OpenedError(FailedError):
     part: Part
     sheets: list[Sheet]
@@ -399,7 +438,7 @@ class Sketch:
         """A slot `length` long overall."""
     @staticmethod
     def trapezoid(part: Part, width: float, height: float, left_angle: float, right_angle: float) -> Sketch: ...
-    def id(self) -> str:
+    def debug_record_key(self) -> VolatileRecordKey:
         """Its id, such as `Sketch(1v1)`."""
     def stable_id(self) -> str:
         """Its identity in its part's history, such as `Sketch#1@` and the history's key: edits that
@@ -460,66 +499,66 @@ class Sketch:
         """Adds the regions of each of `tools`, sketches of `part`, which stay."""
     def cut_all(self, part: Part, tools: Sketch | Sequence[Sketch]) -> Sketch:
         """Removes the regions of each of `tools`, sketches of `part`, which stay."""
-    def extrude(self, part: Part, distance: float) -> list[Extruded]:
+    def extrude(self, part: Part, distance: float) -> Extrusion:
         """Adds to `part` the solid each region sweeps carried `distance` along the plane's normal, or
         against it where negative, each a body. Returns each body with its faces on the sketch's
         plane, at the far end, and swept by its curves. The sketch stays.
         """
-    def extrude_add(self, part: Part, target: Body, distance: float) -> list[Extruded]:
+    def extrude_add(self, part: Part, target: Body, distance: float) -> Extrusion:
         """Fuses the solid `extrude` would make to `target`, a body of `part`, in one edit. A region
         that would not touch `target` raises `InvalidArgumentError` naming it, and the part is
         unchanged. Returns the bodies made with their faces from the extrusion.
         """
-    def extrude_cut(self, part: Part, target: Body, distance: float) -> list[Extruded]:
+    def extrude_cut(self, part: Part, target: Body, distance: float) -> Extrusion:
         """Cuts the solid `extrude` would make from `target`, a body of `part`, in one edit. A region
         that would remove nothing raises `InvalidArgumentError` naming it, and the part is
         unchanged. Returns the bodies left with their faces from the extrusion: a blind pocket's
         floor is among the end faces; a cut through has none.
         """
-    def extrude_open(self, part: Part, distance: float) -> list[Sheet]:
+    def extrude_open(self, part: Part, distance: float) -> Made:
         """Adds to `part` the sides of `extrude` without its caps, as sheets: one for each loop of
         each region.
         """
-    def face(self, part: Part) -> list[Sheet]:
+    def face(self, part: Part) -> Made:
         """Adds to `part` a sheet for each region: the face of the plane it bounds, with its holes."""
-    def extrude_both_ways(self, part: Part, distance: float) -> list[Body]:
+    def extrude_both_ways(self, part: Part, distance: float) -> Made:
         """Adds to `part` the solids of the regions carried `distance` each way along the plane's
         normal.
         """
-    def extrude_along(self, part: Part, direction: Sequence[float], distance: float) -> list[Body]: ...
-    def extrude_tapered(self, part: Part, distance: float, angle: float) -> list[Body]:
+    def extrude_along(self, part: Part, direction: Sequence[float], distance: float) -> Made: ...
+    def extrude_tapered(self, part: Part, distance: float, angle: float) -> Made:
         """Adds to `part` the solids of `extrude` with their sides turned in by `angle` degrees about
         the sketch's plane, out where negative; holes widen where the outside narrows.
         """
-    def extrude_tapered_rounded(self, part: Part, distance: float, angle: float) -> list[Body]:
+    def extrude_tapered_rounded(self, part: Part, distance: float, angle: float) -> Made:
         """As `extrude_tapered`, with each corner the sides move apart at filled by a cone about the
         sketch's normal with its apex at the corner, so each section is the sketch grown or shrunk
         with round corners.
         """
-    def revolve(self, part: Part, axis: Axis, angle: float = 360.) -> list[Body]:
+    def revolve(self, part: Part, axis: Axis, angle: float = 360.) -> Made:
         """Adds to `part` the solids of the regions turned about the axis by `angle` degrees."""
-    def revolve_open(self, part: Part, axis: Axis, angle: float = 360.) -> list[Sheet]:
+    def revolve_open(self, part: Part, axis: Axis, angle: float = 360.) -> Made:
         """Adds to `part` the faces of `revolve` other than the regions at the start and end of the
         turn, as sheets. All the way round, a region's sheets are closed.
         """
-    def revolve_about(self, part: Part, axis: Axis, start: Sequence[float], angle: float = 360.) -> list[Body]:
+    def revolve_about(self, part: Part, axis: Axis, start: Sequence[float], angle: float = 360.) -> Made:
         """Adds to `part` the solids of the regions turned by `angle` degrees about an axis anywhere,
         as drawn on the XY plane with x out from the axis towards `start` and y along the axis.
         """
-    def sweep(self, part: Part, path: Path, frenet: bool = False) -> list[Body]:
+    def sweep(self, part: Part, path: Path, frenet: bool = False) -> Made:
         """Adds to `part` the solids of the regions carried along the path, by a Frenet frame where
         `frenet`, and otherwise by one that turns as little as it can.
         """
-    def sweep_open(self, part: Part, path: Path, frenet: bool = False) -> list[Sheet]:
+    def sweep_open(self, part: Part, path: Path, frenet: bool = False) -> Made:
         """Adds to `part` the faces of `sweep` other than its caps at the path's start and end, as
         sheets. Along a closed path a region's sheets are closed.
         """
-    def sweep_translated(self, part: Part, path: Path) -> list[Body]:
+    def sweep_translated(self, part: Part, path: Path) -> Made:
         """Adds to `part` the solids of the regions carried along the path without turning: each
         point of the sketch follows the path moved to start there. The path must keep rising along
-        the sketch's normal, or keep falling; a helix must turn about that normal.
+        the sketch's normal or keep falling, even for a helix with a tilted axis.
         """
-    def sweep_translated_open(self, part: Part, path: Path) -> list[Sheet]:
+    def sweep_translated_open(self, part: Part, path: Path) -> Made:
         """Adds to `part` the faces of `sweep_translated` other than the sketch at the path's start
         and end, as sheets.
         """
@@ -538,6 +577,93 @@ class Extruded:
         """Its faces the sketch's curves swept."""
     def __repr__(self) -> str: ...
 
+class Extrusion:
+    """An extrusion edit and its resulting bodies with role-specific faces."""
+    def changes(self) -> Changes: ...
+    def regions(self) -> list[Extruded]:
+        """The resulting bodies with their start, end and wall faces."""
+
+class BooleanEdit:
+    """A Boolean edit and its operand-derived faces and edges."""
+    def changes(self) -> Changes: ...
+    def tool_faces(self) -> FaceList:
+        """Faces in the result whose geometry came from a tool face."""
+    def intersection_edges(self) -> EdgeList:
+        """New edges where faces of different operands meet."""
+
+class Changes:
+    """What an edit changed. Removed and unresolved handles refer to the input revision."""
+    def created(self) -> EntitySet:
+        """New entities with no predecessor of the same kind in the edited part."""
+    def modified(self) -> EntitySet:
+        """Current entities that continue at least one affected input entity."""
+    def removed(self) -> EntitySet:
+        """Input entities that resolve to nothing on the edited part."""
+    def unresolved(self) -> EntitySet:
+        """Input entities whose successors the edit could not determine."""
+    def continuations(self) -> list[Continuation]:
+        """Affected input entities and their successors, including splits and merges."""
+
+class Continuation:
+    """An entity of the input and the entities it became."""
+    def before(self) -> Face | Edge | Vertex | Body | Sheet | Wireframe | Sketch | Chain | Mark: ...
+    def after(self) -> EntitySet: ...
+
+class CookieCut:
+    """A cookie cut and the sheets it kept."""
+    def changes(self) -> Changes: ...
+    def sheets(self) -> list[Sheet]: ...
+
+class Drilled:
+    """A drilling edit."""
+    def changes(self) -> Changes: ...
+    def num_holes(self) -> int:
+        """The number of locations supplied to the edit."""
+    def faces(self, location_index: int) -> FaceList:
+        """Faces of the hole at the given location index, including any surviving caps."""
+
+class EdgeTreatment:
+    """A fillet or chamfer edit."""
+    def changes(self) -> Changes: ...
+    def treatment_faces(self) -> FaceList:
+        """Faces built from an edge or a vertex for the treatment."""
+
+class EntitySet:
+    """Tracked entities, grouped by kind."""
+    def bodies(self) -> list[Body]: ...
+    def sheets(self) -> list[Sheet]: ...
+    def wireframes(self) -> list[Wireframe]: ...
+    def faces(self) -> FaceList: ...
+    def edges(self) -> EdgeList: ...
+    def vertices(self) -> VertexList: ...
+    def marks(self) -> list[Mark]: ...
+    def sketches(self) -> list[Sketch]: ...
+    def chains(self) -> list[Chain]: ...
+
+class Made:
+    """The bodies and sheets added by a sketch or chain operation."""
+    def changes(self) -> Changes: ...
+    def bodies(self) -> list[Body]: ...
+    def sheets(self) -> list[Sheet]: ...
+
+class SheetsEdit:
+    """The resulting sheets of a trim or a solid converted to sheets."""
+    def changes(self) -> Changes: ...
+    def sheets(self) -> list[Sheet]: ...
+
+class SolidEdit:
+    """The resulting body of a sheet converted to a solid."""
+    def changes(self) -> Changes: ...
+    def body(self) -> Body: ...
+
+class Split:
+    """A solid split and the bodies on each known side."""
+    def changes(self) -> Changes: ...
+    def above(self) -> list[Body]:
+        """Bodies above the tool. Empty for an unsided split."""
+    def below(self) -> list[Body]:
+        """Bodies below the tool. Empty for an unsided split."""
+
 class Chain:
     """Curves in a plane joined end to end into one open chain, which bounds no area, kept by a part
     as construction geometry: a handle that names the chain in its part, edited and copied as a
@@ -551,7 +677,7 @@ class Chain:
     @staticmethod
     def polyline(part: Part, points: Sequence[Sequence[float]]) -> Chain:
         """The straight lines through the points in order, added to `part`."""
-    def id(self) -> str:
+    def debug_record_key(self) -> VolatileRecordKey:
         """Its id, such as `Chain(1v1)`."""
     def stable_id(self) -> str:
         """Its identity in its part's history, such as `Chain#1@` and the history's key: edits that
@@ -586,18 +712,18 @@ class Chain:
         """`offset` to both sides at once, the two sides cut against each other. A distance that is
         not positive is refused.
         """
-    def extrude_open(self, part: Part, distance: float) -> list[Sheet]:
+    def extrude_open(self, part: Part, distance: float) -> Made:
         """Adds to `part` the sheet the chain sweeps carried `distance` along the plane's normal."""
-    def revolve_open(self, part: Part, axis: Axis, angle: float = 360.) -> list[Sheet]:
+    def revolve_open(self, part: Part, axis: Axis, angle: float = 360.) -> Made:
         """Adds to `part` the sheet the chain sweeps turned about the axis by `angle` degrees."""
-    def sweep_open(self, part: Part, path: Path, frenet: bool = False) -> list[Sheet]:
+    def sweep_open(self, part: Part, path: Path, frenet: bool = False) -> Made:
         """Adds to `part` the sheet the chain sweeps carried along the path, by a Frenet frame where
         `frenet`, and otherwise by one that turns as little as it can.
         """
-    def sweep_translated_open(self, part: Part, path: Path) -> list[Sheet]:
+    def sweep_translated_open(self, part: Part, path: Path) -> Made:
         """Adds to `part` the sheet the chain sweeps along the path without turning: each point of
         the chain follows the path moved to start there. The path must keep rising along the
-        chain's normal, or keep falling; a helix must turn about that normal.
+        chain's normal or keep falling, even for a helix with a tilted axis.
         """
     def __repr__(self) -> str: ...
     def __eq__(self, other: object) -> bool: ...
@@ -607,6 +733,7 @@ class ChainOffset:
     """What a chain's offset added to its part: the parts that join into open chains, and those that
     join into loops.
     """
+    def changes(self) -> Changes: ...
     def chains(self) -> list[Chain]:
         """The open chains, each running the way the chain offset does."""
     def loops(self) -> list[Sketch]:
@@ -743,6 +870,10 @@ class Knots:
 
 class Part:
     """A solid with its name and the record of the operation that produced it."""
+    def resolve(self, handles: Sequence[Face | Edge | Vertex | Body | Sheet | Wireframe | Sketch | Chain | Mark]) -> list[Face | Edge | Vertex | Body | Sheet | Wireframe | Sketch | Chain | Mark]:
+        """Resolve handles on this definition in order. Expand splits and omit deleted or duplicate entities."""
+    def measure(self, selections: Sequence[MeasurementSelection | Face | Edge | Vertex], settings: MeasurementSettings | None = None, pairs: Sequence[tuple[int, int]] | None = None) -> MeasurementReport:
+        """Measures selections in the part's own coordinates, using its product."""
     @staticmethod
     def empty() -> Part:
         """A part with nothing in it, to add sketches and bodies to."""
@@ -760,7 +891,7 @@ class Part:
     @staticmethod
     def torus(major_radius: float, minor_radius: float, at: Location | None = None) -> Part:
         """A torus about z."""
-    def loft(self, sections: Sketch | Sequence[Sketch], match_curves: bool = False, ruled: bool = False) -> list[Body]:
+    def loft(self, sections: Sketch | Sequence[Sketch], match_curves: bool = False, ruled: bool = False) -> Made:
         """The solid joining the sketches, one region each, in order. Their outlines are matched at
         equal shares of their lengths, or, where `match_curves`, curve to curve, so that lines are
         ruled to lines and arcs to arcs: then every sketch needs as many curves. Through more than
@@ -782,12 +913,12 @@ class Part:
         the four sharpest corners as its sides; a cap whose surface may fold is refused. Without
         caps the sides are one sheet.
         """
-    def loft_open(self, sections: Sketch | Sequence[Sketch], match_curves: bool = False) -> list[Sheet]:
+    def loft_open(self, sections: Sketch | Sequence[Sketch], match_curves: bool = False) -> Made:
         """The side faces of `loft` without its caps, as one sheet added to the part.
 
         Changes this part. To keep the original, call `fork()` first and select from the fork.
         """
-    def loft_open_chains(self, sections: Chain | Sequence[Chain], match_curves: bool = False) -> list[Sheet]:
+    def loft_open_chains(self, sections: Chain | Sequence[Chain], match_curves: bool = False) -> Made:
         """The sheet through the part's chains in order, matched end to end, added to the part; each
         chain after the first runs the way that puts its ends nearer the one before's.
 
@@ -797,31 +928,28 @@ class Part:
         """The sketches the part keeps, in the order they were added."""
     def chains(self) -> list[Chain]:
         """The chains the part keeps, in the order they were added."""
-    def remove_body(self, body: Body) -> None:
+    def remove_body(self, body: Body) -> Changes:
         """Removes `body`, a body of the part, with its faces, edges and vertices.
 
-        Changes this part and returns nothing. To keep the original, call `fork()` first and select
-        from the fork.
+        Changes this part. To keep the original, call `fork()` first and select from the fork.
         """
-    def remove_sketch(self, sketch: Sketch) -> None:
+    def remove_sketch(self, sketch: Sketch) -> Changes:
         """Removes `sketch`, a sketch of the part.
 
-        Changes this part and returns nothing. To keep the original, call `fork()` first and select
-        from the fork.
+        Changes this part. To keep the original, call `fork()` first and select from the fork.
         """
-    def remove_chain(self, chain: Chain) -> None:
+    def remove_chain(self, chain: Chain) -> Changes:
         """Removes `chain`, a chain of the part.
 
-        Changes this part and returns nothing. To keep the original, call `fork()` first and select
-        from the fork.
+        Changes this part. To keep the original, call `fork()` first and select from the fork.
         """
-    def part_key(self) -> str:
+    def revision_id(self) -> str:
         """The part's version: its build, part and version numbers as 48, 16 and 16 hex digits
         joined by dots. Record sources name their part by it.
         """
     def part_stream(self) -> str:
         """The part's history, which its edits keep and a fork or load leaves: the first two fields
-        of `part_key`.
+        of `revision_id`.
         """
     def name(self) -> str | None: ...
     def flatten_tracking(self) -> None:
@@ -884,6 +1012,15 @@ class Part:
         millimetres above zero or a `Tolerance`; by default it is golf's base tolerance, or more for
         a very large model.
         """
+    def compare_entities(self, other: Part, transform: Location | None = None, tolerance: float | Tolerance = ..., all_owners: bool = False, include_freeform: bool = False) -> EntityMatches:
+        """Which faces, edges and vertices of this part and `other` cover the same geometry. By default
+        it fits a rigid transform moving `other` onto this part; a `transform`, such as
+        `Location.IDENTITY`, is used instead of fitting. The tolerance is a number of millimetres
+        above zero or a `Tolerance`. It compares each part's product, or every owner where
+        `all_owners`. The error is `Alignment` where no transform fits. An ambiguous fit warns once.
+        Automatic fitting uses vertices and analytic curves and surfaces. Set `include_freeform`
+        to use freeform geometry for fitting too. Both modes compare all geometry at the chosen pose.
+        """
     def validate(self) -> list[Issue]:
         """What is wrong with the part: none for a valid part."""
     def is_valid(self) -> bool: ...
@@ -893,17 +1030,17 @@ class Part:
         """Each solid as a part of its own, with the voids inside it, keeping the part's ids and name."""
     def bodies(self) -> list[Body]:
         """The bodies of this part in ascending body-key order."""
-    def body(self, id: str) -> Body: ...
+    def debug_body_by_record_key(self, id: VolatileRecordKey) -> Body: ...
     def num_sheets(self) -> int:
         """How many sheets the part holds: connected face shells, open or closed, with no inside."""
     def sheets(self) -> list[Sheet]:
         """The sheets of this part in ascending key order."""
-    def sheet(self, id: str) -> Sheet: ...
+    def debug_sheet_by_record_key(self, id: VolatileRecordKey) -> Sheet: ...
     def num_wireframes(self) -> int:
         """How many wireframes the part holds: wires and lone points."""
     def wireframes(self) -> list[Wireframe]:
         """The wireframes of this part in ascending key order."""
-    def wireframe(self, id: str) -> Wireframe: ...
+    def debug_wireframe_by_record_key(self, id: VolatileRecordKey) -> Wireframe: ...
     def num_faces(self) -> int: ...
     def faces(self) -> FaceList: ...
     def features(self, chord: float = 0.1, angle: float = 15.0, occlusion: bool = True) -> Features:
@@ -915,10 +1052,10 @@ class Part:
     def edges(self) -> EdgeList: ...
     def num_vertices(self) -> int: ...
     def vertices(self) -> VertexList: ...
-    def face(self, id: str) -> Face:
+    def debug_face_by_record_key(self, id: VolatileRecordKey) -> Face:
         """The face with this id, such as `"Face(3v1)"`."""
-    def edge(self, id: str) -> Edge: ...
-    def vertex(self, id: str) -> Vertex: ...
+    def debug_edge_by_record_key(self, id: VolatileRecordKey) -> Edge: ...
+    def debug_vertex_by_record_key(self, id: VolatileRecordKey) -> Vertex: ...
     def record(self) -> Record | None:
         """The accepted operation's made, changed and removed entities and qualified sources.
         None where no operation report is attached.
@@ -970,22 +1107,14 @@ class Part:
         """
     def placed_at(self, locations: Location | Sequence[Location]) -> list[Part]:
         """A copy at each location."""
-    def fuse(self, other: Part) -> None:
-        """Changes this part and returns nothing. To keep the original, call `fork()` first and select
-        from the fork.
-        """
-    def cut(self, other: Part) -> None:
-        """Changes this part and returns nothing. To keep the original, call `fork()` first and select
-        from the fork.
-        """
-    def intersect(self, other: Part) -> None:
-        """Changes this part and returns nothing. To keep the original, call `fork()` first and select
-        from the fork.
-        """
-    def exclusive_or(self, other: Part) -> None:
-        """Changes this part and returns nothing. To keep the original, call `fork()` first and select
-        from the fork.
-        """
+    def fuse(self, other: Part) -> BooleanEdit:
+        """Changes this part. To keep the original, call `fork()` first and select from the fork."""
+    def cut(self, other: Part) -> BooleanEdit:
+        """Changes this part. To keep the original, call `fork()` first and select from the fork."""
+    def intersect(self, other: Part) -> BooleanEdit:
+        """Changes this part. To keep the original, call `fork()` first and select from the fork."""
+    def exclusive_or(self, other: Part) -> BooleanEdit:
+        """Changes this part. To keep the original, call `fork()` first and select from the fork."""
     def pieces(self, other: Part) -> Pieces:
         """A new part of this part less `other`, what they share, and `other` less this part, each a
         solid of its own, with the pairs of their faces that lie on each other. Neither input
@@ -1010,7 +1139,7 @@ class Part:
         skew to the axis part of a hyperboloid. An arc across an axis through its centre, turned
         more than 180 degrees, is refused as unsupported.
         """
-    def cookie_cut(self, tool: Part, op: Combine) -> list[Sheet]:
+    def cookie_cut(self, tool: Part, op: Combine) -> CookieCut:
         """The part's faces that `op` with `tool` keeps, cut where `tool`'s faces cross them, as
         sheets in place of its solids, without `tool`'s faces. Returns the sheets; none where `op`
         keeps no face of the part, which leaves it empty. No part of a face of `tool` is kept, where
@@ -1018,24 +1147,21 @@ class Part:
 
         Changes this part. To keep the original, call `fork()` first and select from the fork.
         """
-    def fuse_sheets(self, other: Part) -> None:
+    def fuse_sheets(self, other: Part) -> BooleanEdit:
         """The area inside either part's sheets, as sheets in their plane. Every face of both parts'
         sheets must lie in one plane. The part's solids are kept as they are.
 
-        Changes this part and returns nothing. To keep the original, call `fork()` first and select
-        from the fork.
+        Changes this part. To keep the original, call `fork()` first and select from the fork.
         """
-    def cut_sheets(self, other: Part) -> None:
+    def cut_sheets(self, other: Part) -> BooleanEdit:
         """The area inside this part's sheets and outside `other`'s, in one plane.
 
-        Changes this part and returns nothing. To keep the original, call `fork()` first and select
-        from the fork.
+        Changes this part. To keep the original, call `fork()` first and select from the fork.
         """
-    def intersect_sheets(self, other: Part) -> None:
+    def intersect_sheets(self, other: Part) -> BooleanEdit:
         """The area inside both parts' sheets, in one plane.
 
-        Changes this part and returns nothing. To keep the original, call `fork()` first and select
-        from the fork.
+        Changes this part. To keep the original, call `fork()` first and select from the fork.
         """
     @staticmethod
     def union(parts: Part | Sequence[Part]) -> Part:
@@ -1071,15 +1197,11 @@ class Part:
         """An independent difference at the supplied placements, without editing either input."""
     def intersection_at(self, location: Location, other: Part, other_location: Location) -> Part:
         """An independent intersection at the supplied placements, without editing either input."""
-    def fuse_all(self, others: Part | Sequence[Part]) -> None:
-        """Changes this part and returns nothing. To keep the original, call `fork()` first and select
-        from the fork.
-        """
-    def cut_all(self, others: Part | Sequence[Part]) -> None:
-        """Changes this part and returns nothing. To keep the original, call `fork()` first and select
-        from the fork.
-        """
-    def fillet(self, edges: Edge | Sequence[Edge], radius: float) -> None:
+    def fuse_all(self, others: Part | Sequence[Part]) -> BooleanEdit:
+        """Changes this part. To keep the original, call `fork()` first and select from the fork."""
+    def cut_all(self, others: Part | Sequence[Part]) -> BooleanEdit:
+        """Changes this part. To keep the original, call `fork()` first and select from the fork."""
+    def fillet(self, edges: Edge | Sequence[Edge], radius: float) -> EdgeTreatment:
         """The edges rounded to `radius`, convex or concave. Supported: lines between planes, at
         vertices of three edges whose faces are planes; whole circles between a plane and a cylinder
         or cone about the circle's axis; and chains of lines and arcs that meet tangentially on a
@@ -1092,20 +1214,18 @@ class Part:
         the corner with a sphere. A whole circle's fillet must not reach its axis. Raises
         `UnsupportedError` for those; try `fillet_cut` then.
 
-        Changes this part and returns nothing. To keep the original, call `fork()` first and select
-        from the fork.
+        Changes this part. To keep the original, call `fork()` first and select from the fork.
         """
-    def fillet_varying(self, edges: Edge | Sequence[Edge], start_radius: float, end_radius: float) -> None:
+    def fillet_varying(self, edges: Edge | Sequence[Edge], start_radius: float, end_radius: float) -> EdgeTreatment:
         """Each edge rounded by a radius that changes linearly from `start_radius` at the edge's
         start, the first of `Edge.ends`, to `end_radius` at its end. Equal radii round the edges as
         `fillet` does; with different radii each edge must be at vertices no other edge shares, and
         be a line between two planes ending at vertices of three planes, or an arc in a plane beside a
         cylinder or cone about its axis, ending on planes square to it.
 
-        Changes this part and returns nothing. To keep the original, call `fork()` first and select
-        from the fork.
+        Changes this part. To keep the original, call `fork()` first and select from the fork.
         """
-    def fillet_law(self, edges: Edge | Sequence[Edge], knots: Sequence[float], radii: Sequence[float]) -> None:
+    def fillet_law(self, edges: Edge | Sequence[Edge], knots: Sequence[float], radii: Sequence[float]) -> EdgeTreatment:
         """Each edge rounded by a radius that follows a B-spline law along it: `radii` are the law's
         control values over the clamped `knots`, of degree 1 to 3, whose first knot is at the
         edge's start, the first of `Edge.ends`, and last at its end, in proportion to length
@@ -1116,10 +1236,9 @@ class Part:
         square to an edge is the arc of the law's radius there. Where two edges' radii differ at the
         vertex they share, a plane face between their two sections joins them.
 
-        Changes this part and returns nothing. To keep the original, call `fork()` first and select
-        from the fork.
+        Changes this part. To keep the original, call `fork()` first and select from the fork.
         """
-    def chamfer_law(self, edges: Edge | Sequence[Edge], knots: Sequence[float], distances: Sequence[float]) -> None:
+    def chamfer_law(self, edges: Edge | Sequence[Edge], knots: Sequence[float], distances: Sequence[float]) -> EdgeTreatment:
         """Each edge bevelled back along each face by a distance that follows a B-spline law along it,
         with `knots` and control `distances` taken as `fillet_law` takes its radii. Equal distances
         bevel the edges as `chamfer` does; otherwise each edge must be a line between two planes
@@ -1127,8 +1246,7 @@ class Part:
         be in a chain that `fillet_law` takes, each section square to an edge the line between the
         points its distances back.
 
-        Changes this part and returns nothing. To keep the original, call `fork()` first and select
-        from the fork.
+        Changes this part. To keep the original, call `fork()` first and select from the fork.
         """
     @staticmethod
     def fillet_between(first: Part, a: Face, second: Part, b: Face, radius: float, side_a: FilletSide = FilletSide.Front, side_b: FilletSide = FilletSide.Front, section: FilletSection = FilletSection.Circle, arc: FilletArc = FilletArc.Short) -> Part:
@@ -1139,39 +1257,35 @@ class Part:
         the line between the contacts, giving a groove, and `Complement` takes the longer arc. The
         faces are not changed.
         """
-    def fillet_cut(self, edges: Edge | Sequence[Edge], radius: float) -> None:
+    def fillet_cut(self, edges: Edge | Sequence[Edge], radius: float) -> EdgeTreatment:
         """The edges rounded to `radius` by cutting or adding Boolean tools; `fillet` blends faces and
         never retries this strategy. Supported: lines and arcs, convex ones alone or in chains that
         meet at sharp corners, and concave ones that meet no other chosen edge. Not supported: more
         than two blends at a vertex, concave blends meeting at a vertex, and convex and concave
         edges in one call.
 
-        Changes this part and returns nothing. To keep the original, call `fork()` first and select
-        from the fork.
+        Changes this part. To keep the original, call `fork()` first and select from the fork.
         """
-    def chamfer(self, edges: Edge | Sequence[Edge], distance: float) -> None:
+    def chamfer(self, edges: Edge | Sequence[Edge], distance: float) -> EdgeTreatment:
         """The edges bevelled `distance` back along each face: lines between planes and chains of
         lines and arcs on a plane. Use `chamfer_offsets` for other pairs of faces and sheets.
 
-        Changes this part and returns nothing. To keep the original, call `fork()` first and select
-        from the fork.
+        Changes this part. To keep the original, call `fork()` first and select from the fork.
         """
-    def chamfer_two_distances(self, edges: Edge | Sequence[Edge], first: float, second: float, reference: Face) -> None:
+    def chamfer_two_distances(self, edges: Edge | Sequence[Edge], first: float, second: float, reference: Face) -> EdgeTreatment:
         """The edges bevelled back `first` along `reference` and `second` along each edge's other
         face, which must bound `reference`.
 
-        Changes this part and returns nothing. To keep the original, call `fork()` first and select
-        from the fork.
+        Changes this part. To keep the original, call `fork()` first and select from the fork.
         """
-    def chamfer_offsets(self, edges: Edge | Sequence[Edge], first: float, second: float, reference: Face | None = None) -> None:
+    def chamfer_offsets(self, edges: Edge | Sequence[Edge], first: float, second: float, reference: Face | None = None) -> EdgeTreatment:
         """The edges bevelled by a face `first` from `reference` and `second` from each edge's other
         face, measured along each face's normal, on edges between faces of any kind that `fillet`
         rounds. Two different distances need a reference face each edge bounds.
 
-        Changes this part and returns nothing. To keep the original, call `fork()` first and select
-        from the fork.
+        Changes this part. To keep the original, call `fork()` first and select from the fork.
         """
-    def offset(self, distance: float) -> None:
+    def offset(self, distance: float) -> Changes:
         """Every face moved out by `distance`, in where it is negative, the edges it opens rounded.
         Supported: faces that are planes, cylinders, cones, spheres, tori or turned arcs, with edges
         that are lines and circles, at vertices of three faces, or of more where the moved faces
@@ -1179,20 +1293,18 @@ class Part:
         and sweep faces, and other vertices of more than three faces. Each sheet moves `distance`
         along its normals and stays a sheet, as `thicken` moves it.
 
-        Changes this part and returns nothing. To keep the original, call `fork()` first and select
-        from the fork.
+        Changes this part. To keep the original, call `fork()` first and select from the fork.
         """
-    def offset_sharp(self, distance: float) -> None:
+    def offset_sharp(self, distance: float) -> Changes:
         """Every face moved out by `distance`, in where it is negative, with each edge and corner where
         the moved faces, extended, meet, so that a box stays a box. Supported faces and edges are as
         for `offset`; a corner of more than three faces is supported where its moved faces still
         meet in one point. Refused: a face moved to nothing or past a neighbour, and a sheet crease
         whose faces move apart.
 
-        Changes this part and returns nothing. To keep the original, call `fork()` first and select
-        from the fork.
+        Changes this part. To keep the original, call `fork()` first and select from the fork.
         """
-    def thicken(self, distance: float) -> None:
+    def thicken(self, distance: float) -> Changes:
         """Each sheet replaced by a solid between it and its faces moved `distance` along their
         normals, against them where negative. Solids stay as they are. At a crease the moved faces
         are rounded where they move apart and trimmed where they move into each other. Supported:
@@ -1200,19 +1312,17 @@ class Part:
         planes, and creases that are lines or circles. Not supported: a corner where a crease that
         opens meets one that closes. A part with no sheets is refused.
 
-        Changes this part and returns nothing. To keep the original, call `fork()` first and select
-        from the fork.
+        Changes this part. To keep the original, call `fork()` first and select from the fork.
         """
-    def shell(self, thickness: float, openings: Face | Sequence[Face]) -> None:
+    def shell(self, thickness: float, openings: Face | Sequence[Face]) -> Changes:
         """Hollowed to walls `thickness` thick, open at the faces given. It moves faces as `offset`
         does, with the same limits, and an opening may not be tangent to a wall.
         With openings, only their solid owners are shelled. Without openings, every solid is
         shelled. Sheets stay unchanged. Any failure rolls back the entire edit.
 
-        Changes this part and returns nothing. To keep the original, call `fork()` first and select
-        from the fork.
+        Changes this part. To keep the original, call `fork()` first and select from the fork.
         """
-    def shell_outward(self, thickness: float, openings: Face | Sequence[Face]) -> None:
+    def shell_outward(self, thickness: float, openings: Face | Sequence[Face]) -> Changes:
         """Walled outside its faces by walls `thickness` thick, open at the faces given, so that the
         solid becomes the cavity. The wall is the part's outward offset, with the edges it opens
         rounded. As for `offset`, the faces must be planes, cylinders, cones, spheres, tori or
@@ -1220,33 +1330,29 @@ class Part:
         where the moved faces still meet in one point and the wall rounds no edge there.
         Selection, sheets and rollback are as for `shell`.
 
-        Changes this part and returns nothing. To keep the original, call `fork()` first and select
-        from the fork.
+        Changes this part. To keep the original, call `fork()` first and select from the fork.
         """
-    def shell_outward_sharp(self, thickness: float, openings: Face | Sequence[Face]) -> None:
+    def shell_outward_sharp(self, thickness: float, openings: Face | Sequence[Face]) -> Changes:
         """Walled outside its faces by walls `thickness` thick, open at the faces given, so that the
         solid becomes the cavity. The wall's outside is the part's `offset_sharp`, with its limits:
         its edges and corners stay sharp. Selection, sheets and rollback are as for `shell`.
 
-        Changes this part and returns nothing. To keep the original, call `fork()` first and select
-        from the fork.
+        Changes this part. To keep the original, call `fork()` first and select from the fork.
         """
-    def heal(self) -> None:
+    def heal(self) -> Changes:
         """The same shape with faces on one surface, and edges along one curve, joined, and seams
         taken out, as an imported part often needs before other operations accept it.
 
-        Changes this part and returns nothing. To keep the original, call `fork()` first and select
-        from the fork.
+        Changes this part. To keep the original, call `fork()` first and select from the fork.
         """
-    def remove_faces(self, faces: Face | Sequence[Face]) -> None:
+    def remove_faces(self, faces: Face | Sequence[Face]) -> Changes:
         """The part without the feature `faces` make, such as a hole, boss or pocket: each face beside
         it closes over where it was. The faces must meet the rest of the part only along whole inner
         loops of the faces beside them, as a hole's or a boss's do.
 
-        Changes this part and returns nothing. To keep the original, call `fork()` first and select
-        from the fork.
+        Changes this part. To keep the original, call `fork()` first and select from the fork.
         """
-    def split_face(self, face: Face, sketch: Sketch) -> list[Mark]:
+    def split_face(self, face: Face, sketch: Sketch) -> Imprinted:
         """The part with `face` split along the curves of `sketch` where they are inside it, keeping
         every piece; a sheet stays one sheet and a solid stays closed. The curves must lie on the
         face's surface; their parts outside the face or along its edges are left out. A curve, or
@@ -1265,23 +1371,21 @@ class Part:
 
         Changes this part. To keep the original, call `fork()` first and select from the fork.
         """
-    def project(self, sketch: Sketch) -> None:
+    def project(self, sketch: Sketch) -> Imprinted:
         """The part with each face split where the placed sketch's curves, projected along the normal
         of the sketch's plane either way, land on it first, keeping every piece; a sheet stays one
         sheet and a solid stays closed. A projection that lands on no face raises
         `InvalidArgumentError`; one that ends inside a face becomes a mark there.
 
-        Changes this part and returns nothing. To keep the original, call `fork()` first and select
-        from the fork.
+        Changes this part. To keep the original, call `fork()` first and select from the fork.
         """
-    def draft(self, faces: Face | Sequence[Face], neutral: Plane, angle: float) -> None:
+    def draft(self, faces: Face | Sequence[Face], neutral: Plane, angle: float) -> Changes:
         """The faces turned by `angle` degrees about where they meet the neutral plane. Planes turn,
         cylinders along the plane's normal become cones, and faces extruded along it from splines
         lean in along the spline's offsets; the faces next to them must meet them in lines and
         circles, or, beside an extruded face, in its offset sections and the curves up its sides.
 
-        Changes this part and returns nothing. To keep the original, call `fork()` first and select
-        from the fork.
+        Changes this part. To keep the original, call `fork()` first and select from the fork.
         """
     def mirror_by(self, plane: Plane) -> None:
         """Changes this part and returns nothing. To keep the original, call `fork()` first and select
@@ -1292,14 +1396,13 @@ class Part:
         spheres, tori and NURBS surfaces scale; a part with other surfaces, such as lofts, sweeps
         and extruded or turned splines, raises `UnsupportedError`.
         """
-    def split(self, plane: Plane, keep: Keep) -> None:
+    def split(self, plane: Plane, keep: Keep) -> Split:
         """The part's solids cut by the plane, keeping the side asked for; `Keep.Both` keeps each side
         as a solid of its own in the one part. Sheets and wires stay as they are.
 
-        Changes this part and returns nothing. To keep the original, call `fork()` first and select
-        from the fork.
+        Changes this part. To keep the original, call `fork()` first and select from the fork.
         """
-    def split_by(self, tool: Part, keep: Keep) -> None:
+    def split_by(self, tool: Part, keep: Keep) -> Split:
         """The part's solids cut by `tool`'s sheets, keeping the side asked for, `Keep.Above` being
         the side the sheets' faces point to; `Keep.Both` keeps each side as solids of their own.
         Sheets that stop inside a solid, only touch it or lie along one of its faces, and solids or
@@ -1309,27 +1412,23 @@ class Part:
         tool face whose surface, extended past the face's edges, is nearest it. Sheets and wires in
         the part stay as they are.
 
-        Changes this part and returns nothing. To keep the original, call `fork()` first and select
-        from the fork.
+        Changes this part. To keep the original, call `fork()` first and select from the fork.
         """
-    def hole(self, locations: Location | Sequence[Location], radius: float, depth: float | None = None) -> None:
+    def hole(self, locations: Location | Sequence[Location], radius: float, depth: float | None = None) -> Drilled:
         """A hole of `radius` at each location, along its -z, `depth` deep or through the part.
 
-        Changes this part and returns nothing. To keep the original, call `fork()` first and select
-        from the fork.
+        Changes this part. To keep the original, call `fork()` first and select from the fork.
         """
-    def counter_bore_hole(self, locations: Location | Sequence[Location], radius: float, bore_radius: float, bore_depth: float, depth: float | None = None) -> None:
+    def counter_bore_hole(self, locations: Location | Sequence[Location], radius: float, bore_radius: float, bore_depth: float, depth: float | None = None) -> Drilled:
         """A hole with a counterbore of `bore_radius`, `bore_depth` deep, at each location.
 
-        Changes this part and returns nothing. To keep the original, call `fork()` first and select
-        from the fork.
+        Changes this part. To keep the original, call `fork()` first and select from the fork.
         """
-    def counter_sink_hole(self, locations: Location | Sequence[Location], radius: float, sink_radius: float, depth: float | None = None, angle: float = 90.0) -> None:
+    def counter_sink_hole(self, locations: Location | Sequence[Location], radius: float, sink_radius: float, depth: float | None = None, angle: float = 90.0) -> Drilled:
         """A hole with a countersink of `sink_radius`, its sides `angle` degrees apart, at each
         location.
 
-        Changes this part and returns nothing. To keep the original, call `fork()` first and select
-        from the fork.
+        Changes this part. To keep the original, call `fork()` first and select from the fork.
         """
     def mesh(self, chord: float, angle: float) -> Mesh:
         """Triangles within `chord` of the faces, each side turning by at most `angle` degrees. A face
@@ -1406,6 +1505,8 @@ class Features:
     def sharp_corners(self) -> list[SharpCorner]: ...
     def occluded(self) -> list[FeatureFaces]:
         """Verified occluded regions. Warns for partial coverage and raises if unavailable."""
+    def recognition_skipped(self) -> list[FeatureSkipped]:
+        """Records skipped during recognition. Preparation diagnostics are reported separately."""
     def preparation_skipped(self) -> list[FeatureDiagnostic]: ...
     def stage_failures(self) -> list[FeatureStageFailure]: ...
 
@@ -1444,6 +1545,17 @@ class ThinWall:
     def thickness(self) -> float: ...
     def nearest_points(self) -> list[tuple[float, float, float]]: ...
 
+class VolatileRecordKey:
+    """A revision-local record key. Only use it for diagnostics or file interchange."""
+    @staticmethod
+    def parse(text: str) -> VolatileRecordKey:
+        """Parse an exact key for a single revision."""
+    def text(self) -> str:
+        """The wire spelling, for example Face(3v1)."""
+    def __repr__(self) -> str: ...
+    def __eq__(self, other: object) -> bool: ...
+    def __hash__(self) -> int: ...
+
 class SurfaceKind:
     Plane: ClassVar[SurfaceKind]
     Cylinder: ClassVar[SurfaceKind]
@@ -1476,10 +1588,10 @@ class Curvature:
     Varies: ClassVar[Curvature]
 
 class Body:
-    def id(self) -> str: ...
+    def debug_record_key(self) -> VolatileRecordKey: ...
     def stable_id(self) -> str:
         """Its identity in its part's history: its kind, `#`, a number, `@` and the history's key.
-        Edits that continue it, such as a move or a mirror, keep it, where they may change `id()`.
+        Edits that continue it, such as a move or a mirror, keep it, where they may change `debug_record_key()`.
         """
     def resolve(self, part: Part) -> list[Body]:
         """What this handle names in `part`, a later version of its part or a fork of it: none where
@@ -1499,7 +1611,7 @@ class Body:
         """
     def move_by(self, part: Part, location: Location) -> Body:
         """Moves this body in its part and returns its revised handle."""
-    def into_sheet(self, part: Part) -> list[Sheet]:
+    def into_sheet(self, part: Part) -> SheetsEdit:
         """Turns this body into sheets in its part, one for each shell, or for each set of a shell's
         faces that join, and returns them.
         """
@@ -1510,10 +1622,10 @@ class Sheet:
     """A sheet of a part: one connected face shell, open or closed, with no inside. Two sheets are
     equal when they are the same entity of the same part.
     """
-    def id(self) -> str: ...
+    def debug_record_key(self) -> VolatileRecordKey: ...
     def stable_id(self) -> str:
         """Its identity in its part's history: its kind, `#`, a number, `@` and the history's key.
-        Edits that continue it, such as a move or a mirror, keep it, where they may change `id()`.
+        Edits that continue it, such as a move or a mirror, keep it, where they may change `debug_record_key()`.
         """
     def resolve(self, part: Part) -> list[Sheet]:
         """What this handle names in `part`, a later version of its part or a fork of it: none where
@@ -1547,14 +1659,14 @@ class Sheet:
     def colour(self, part: Part) -> tuple[float, float, float, float | None] | None: ...
     def move_by(self, part: Part, location: Location) -> Sheet:
         """Moves this sheet in its part and returns its revised handle."""
-    def into_solid(self, part: Part, tolerance: float | Tolerance = ...) -> Body:
+    def into_solid(self, part: Part, tolerance: float | Tolerance = ...) -> SolidEdit:
         """Replaces this sheet in its part with a solid, its free edges first sewn within
         `tolerance` as `Part.sew` sews them, and returns the solid. Where the sheet does not close,
         the error is `Opened`, holding the part as it was and this sheet; the part is unchanged.
         The tolerance is a number of millimetres above zero or a `Tolerance`; by default golf picks
         it.
         """
-    def trim(self, part: Part, sketch: Sketch, keep: Sequence[float]) -> list[Sheet]:
+    def trim(self, part: Part, sketch: Sketch, keep: Sequence[float]) -> SheetsEdit:
         """Trims this sheet along the placed sketch's curves, projected along the normal of the
         sketch's plane either way, keeping the side joined to the face nearest `keep`. Returns the
         one sheet kept, the piece containing that face: this one, revised.
@@ -1573,10 +1685,10 @@ class Wireframe:
     """A wireframe of a part: one wire of edges, or one lone point. Two wireframes are equal when they
     are the same entity of the same part.
     """
-    def id(self) -> str: ...
+    def debug_record_key(self) -> VolatileRecordKey: ...
     def stable_id(self) -> str:
         """Its identity in its part's history: its kind, `#`, a number, `@` and the history's key.
-        Edits that continue it, such as a move or a mirror, keep it, where they may change `id()`.
+        Edits that continue it, such as a move or a mirror, keep it, where they may change `debug_record_key()`.
         """
     def resolve(self, part: Part) -> list[Wireframe]:
         """What this handle names in `part`, a later version of its part or a fork of it: none where
@@ -1598,10 +1710,10 @@ class Wireframe:
 
 class Face:
     """A face of a part. Two faces are equal when they are the same entity of the same part."""
-    def id(self) -> str: ...
+    def debug_record_key(self) -> VolatileRecordKey: ...
     def stable_id(self) -> str:
         """Its identity in its part's history: its kind, `#`, a number, `@` and the history's key.
-        Edits that continue it, such as a move or a mirror, keep it, where they may change `id()`.
+        Edits that continue it, such as a move or a mirror, keep it, where they may change `debug_record_key()`.
         """
     def resolve(self, part: Part) -> list[Face]:
         """What this handle names in `part`, a later version of its part or a fork of it: none where
@@ -1656,10 +1768,10 @@ class Face:
 
 class Edge:
     """An edge of a part. Two edges are equal when they are the same entity of the same part."""
-    def id(self) -> str: ...
+    def debug_record_key(self) -> VolatileRecordKey: ...
     def stable_id(self) -> str:
         """Its identity in its part's history: its kind, `#`, a number, `@` and the history's key.
-        Edits that continue it, such as a move or a mirror, keep it, where they may change `id()`.
+        Edits that continue it, such as a move or a mirror, keep it, where they may change `debug_record_key()`.
         """
     def resolve(self, part: Part) -> list[Edge]:
         """What this handle names in `part`, a later version of its part or a fork of it: none where
@@ -1700,10 +1812,10 @@ class Edge:
 
 class Vertex:
     """A vertex of a part. Two vertices are equal when they are the same entity of the same part."""
-    def id(self) -> str: ...
+    def debug_record_key(self) -> VolatileRecordKey: ...
     def stable_id(self) -> str:
         """Its identity in its part's history: its kind, `#`, a number, `@` and the history's key.
-        Edits that continue it, such as a move or a mirror, keep it, where they may change `id()`.
+        Edits that continue it, such as a move or a mirror, keep it, where they may change `debug_record_key()`.
         """
     def resolve(self, part: Part) -> list[Vertex]:
         """What this handle names in `part`, a later version of its part or a fork of it: none where
@@ -1721,11 +1833,11 @@ class Mark:
     one that cuts it leads to its pieces. Two marks are equal when they are the same entity of the
     same part.
     """
-    def id(self) -> str:
+    def debug_record_key(self) -> VolatileRecordKey:
         """Its id, such as `Mark(2v1)`."""
     def stable_id(self) -> str:
         """Its identity in its part's history: its kind, `#`, a number, `@` and the history's key.
-        Edits that continue it, such as a move or a mirror, keep it, where they may change `id()`.
+        Edits that continue it, such as a move or a mirror, keep it, where they may change `debug_record_key()`.
         """
     def resolve(self, part: Part) -> list[Mark]:
         """What this handle names in `part`, a later version of its part or a fork of it: none where
@@ -1768,7 +1880,10 @@ class SortBy:
 
 class FaceList(Sequence[Face]):
     """A selection of faces, with selectors that each give a new selection."""
-    def ids(self) -> list[str]: ...
+    def stable_ids(self) -> list[str]: ...
+    def debug_record_keys(self) -> list[VolatileRecordKey]: ...
+    def resolve(self, part: Part) -> FaceList:
+        """Resolve in first-seen order, expanding splits and deduplicating merges."""
     def filter_by(self, part: Part, filter: Filter | Callable[[Face], object]) -> FaceList:
         """The shapes the filter matches, in order. In Python the filter may be a function
         given each shape, which matches where it returns a true value.
@@ -1813,7 +1928,10 @@ class FaceList(Sequence[Face]):
 
 class EdgeList(Sequence[Edge]):
     """A selection of edges, with selectors that each give a new selection."""
-    def ids(self) -> list[str]: ...
+    def stable_ids(self) -> list[str]: ...
+    def debug_record_keys(self) -> list[VolatileRecordKey]: ...
+    def resolve(self, part: Part) -> EdgeList:
+        """Resolve in first-seen order, expanding splits and deduplicating merges."""
     def filter_by(self, part: Part, filter: Filter | Callable[[Edge], object]) -> EdgeList:
         """The shapes the filter matches, in order. In Python the filter may be a function
         given each shape, which matches where it returns a true value.
@@ -1858,7 +1976,10 @@ class EdgeList(Sequence[Edge]):
 
 class VertexList(Sequence[Vertex]):
     """A selection of vertices, with selectors that each give a new selection."""
-    def ids(self) -> list[str]: ...
+    def stable_ids(self) -> list[str]: ...
+    def debug_record_keys(self) -> list[VolatileRecordKey]: ...
+    def resolve(self, part: Part) -> VertexList:
+        """Resolve in first-seen order, expanding splits and deduplicating merges."""
     def filter_by(self, part: Part, filter: Filter | Callable[[Vertex], object]) -> VertexList:
         """The shapes the filter matches, in order. In Python the filter may be a function
         given each shape, which matches where it returns a true value.
@@ -1896,63 +2017,80 @@ class VertexList(Sequence[Vertex]):
     @overload
     def __getitem__(self, index: slice) -> VertexList: ...
 
-class Inspection:
-    def __init__(self) -> None: ...
-    def add_part(self, part: Part, placement: Location) -> int: ...
-    def trust_solid(self, occurrence: int) -> None: ...
-    def part(self, occurrence: int) -> int: ...
-    def entity(self, occurrence: int, entity: str) -> int: ...
-    def edge_point(self, occurrence: int, entity: str, u: float) -> int: ...
-    def face_point(self, occurrence: int, entity: str, uv: Sequence[float]) -> int: ...
-    def point(self, point: Sequence[float], occurrence: int | None = None) -> int: ...
-    def axis(self, axis: Axis, occurrence: int | None = None) -> int: ...
-    def plane(self, plane: Plane, occurrence: int | None = None) -> int: ...
-    def path(self, path: Path, occurrence: int | None = None) -> int: ...
-    def precision(self, significant_figures: int, length_increment: float | None = None, area_increment: float | None = None, volume_increment: float | None = None) -> None:
-        """Increments left out keep their current values."""
-    def limits(self, search: int, integration: int) -> None: ...
-    def properties(self, enabled: bool, integrals: bool = True) -> None: ...
-    def relations(self, distance_tolerance: float, angular_tolerance: float) -> None: ...
-    def maximum(self, enabled: bool) -> None: ...
-    def pair(self, first: int, second: int) -> None: ...
-    def clear_pairs(self) -> None: ...
-    def run(self) -> InspectionReport: ...
+class MeasurementSelection:
+    """A geometry target and optional input slot for one measurement."""
+    @staticmethod
+    def part(occurrence: int | None = None) -> MeasurementSelection: ...
+    @staticmethod
+    def face(face: Face, occurrence: int | None = None) -> MeasurementSelection: ...
+    @staticmethod
+    def edge(edge: Edge, occurrence: int | None = None) -> MeasurementSelection: ...
+    @staticmethod
+    def vertex(vertex: Vertex, occurrence: int | None = None) -> MeasurementSelection: ...
+    @staticmethod
+    def edge_point(edge: Edge, u: float, occurrence: int | None = None) -> MeasurementSelection:
+        """A point at parameter `u` on the edge's curve."""
+    @staticmethod
+    def face_point(face: Face, uv: Sequence[float], occurrence: int | None = None) -> MeasurementSelection:
+        """A point at parameters `uv` on the face's surface."""
+    @staticmethod
+    def point(point: Sequence[float], occurrence: int | None = None) -> MeasurementSelection: ...
+    @staticmethod
+    def axis(axis: Axis, occurrence: int | None = None) -> MeasurementSelection: ...
+    @staticmethod
+    def plane(plane: Plane, occurrence: int | None = None) -> MeasurementSelection: ...
+    @staticmethod
+    def path(path: Path, occurrence: int | None = None) -> MeasurementSelection: ...
 
-class InspectionReport:
-    def items(self) -> list[InspectionItem]: ...
-    def totals(self) -> list[InspectionMeasurement]: ...
-    def pairs(self) -> list[InspectionPair]: ...
-    def diagnostics(self) -> list[InspectionDiagnostic]: ...
+class MeasurementSettings:
+    """Precision, search limits and requested quantities for a measurement."""
+    def __init__(self, significant_figures: int | None = None, length_increment: float | None = None, area_increment: float | None = None, volume_increment: float | None = None, relation_tolerance: float | None = None, angular_tolerance: float | None = None, search_limit: int | None = None, integration_limit: int | None = None, properties: bool | None = None, integrals: bool | None = None, maximum: bool | None = None) -> None: ...
+
+class MeasurementReport:
+    @property
+    def minimum_distance(self) -> float:
+        """Minimum distance in millimetres, for a report with exactly one measured pair."""
+    @property
+    def minimum_distance_points(self) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
+        """Two closest points in report coordinates, in pair order."""
+    @property
+    def angle(self) -> float:
+        """Angle in degrees, for a report with exactly one pair that supports an angle."""
+    def items(self) -> list[MeasurementItem]: ...
+    def totals(self) -> list[Measurement]: ...
+    def pairs(self) -> list[MeasurementPair]: ...
+    def diagnostics(self) -> list[MeasurementDiagnostic]: ...
     def search_used(self) -> int: ...
     def integrations(self) -> int: ...
 
-class InspectionItem:
+class MeasurementItem:
     def selection(self) -> int: ...
-    def kind(self) -> InspectionShapeKind | None: ...
-    def measurements(self) -> list[InspectionMeasurement]: ...
+    def kind(self) -> MeasurementShapeKind | None: ...
+    def measurements(self) -> list[Measurement]: ...
     def position(self) -> tuple[float, float, float] | None: ...
     def endpoints(self) -> list[tuple[float, float, float]]: ...
     def direction(self) -> tuple[float, float, float] | None: ...
     def curvature(self) -> Curvature | None: ...
     def tolerance(self) -> float | None: ...
 
-class InspectionPair:
+class MeasurementPair:
     def selections(self) -> list[int]: ...
-    def measurements(self) -> list[InspectionMeasurement]: ...
+    def measurements(self) -> list[Measurement]: ...
 
-class InspectionMeasurement:
-    def field(self) -> InspectionField: ...
+class Measurement:
+    def field(self) -> MeasurementField: ...
     def unit(self) -> str: ...
     def value(self) -> float | None: ...
     def estimated_error(self) -> float | None: ...
-    def status(self) -> InspectionStatus: ...
+    def status(self) -> MeasurementStatus: ...
     def sources(self) -> list[int]: ...
-    def witnesses(self) -> list[InspectionWitness]: ...
+    def witnesses(self) -> list[MeasurementWitness]: ...
 
-class InspectionWitness:
+class MeasurementWitness:
     def selection(self) -> int: ...
     def occurrence(self) -> int | None: ...
-    def entity(self) -> str | None: ...
+    def occurrence_ref(self) -> OccurrenceRef | None: ...
+    def entity(self) -> Face | Edge | Vertex | Body | Sheet | Wireframe | Sketch | Chain | Mark | None: ...
     def point(self) -> tuple[float, float, float]: ...
     def local(self) -> tuple[float, float, float]: ...
     def tolerance(self) -> float | None: ...
@@ -1964,90 +2102,90 @@ class InspectionWitness:
     def uv(self) -> tuple[float, float] | None: ...
     def triangle(self) -> int | None: ...
 
-class InspectionDiagnostic:
+class MeasurementDiagnostic:
     def selection(self) -> int | None: ...
-    def kind(self) -> InspectionDiagnosticKind: ...
+    def kind(self) -> MeasurementDiagnosticKind: ...
     def message(self) -> str: ...
 
-class InspectionStatus:
-    ClosedForm: ClassVar[InspectionStatus]
-    Estimated: ClassVar[InspectionStatus]
-    EstimatedTargetMet: ClassVar[InspectionStatus]
-    WorkLimit: ClassVar[InspectionStatus]
-    Unavailable: ClassVar[InspectionStatus]
-    Unbounded: ClassVar[InspectionStatus]
-    Unchecked: ClassVar[InspectionStatus]
-    Incomplete: ClassVar[InspectionStatus]
+class MeasurementStatus:
+    ClosedForm: ClassVar[MeasurementStatus]
+    Estimated: ClassVar[MeasurementStatus]
+    EstimatedTargetMet: ClassVar[MeasurementStatus]
+    WorkLimit: ClassVar[MeasurementStatus]
+    Unavailable: ClassVar[MeasurementStatus]
+    Unbounded: ClassVar[MeasurementStatus]
+    Unchecked: ClassVar[MeasurementStatus]
+    Incomplete: ClassVar[MeasurementStatus]
 
-class InspectionField:
-    Length: ClassVar[InspectionField]
-    Area: ClassVar[InspectionField]
-    Volume: ClassVar[InspectionField]
-    SignedVolume: ClassVar[InspectionField]
-    CentreX: ClassVar[InspectionField]
-    CentreY: ClassVar[InspectionField]
-    CentreZ: ClassVar[InspectionField]
-    Radius: ClassVar[InspectionField]
-    Diameter: ClassVar[InspectionField]
-    MajorRadius: ClassVar[InspectionField]
-    MinorRadius: ClassVar[InspectionField]
-    IncludedAngle: ClassVar[InspectionField]
-    MinimumRadius: ClassVar[InspectionField]
-    MaximumRadius: ClassVar[InspectionField]
-    ExtentX: ClassVar[InspectionField]
-    ExtentY: ClassVar[InspectionField]
-    ExtentZ: ClassVar[InspectionField]
-    AxialSpan: ClassVar[InspectionField]
-    AngularCoverage: ClassVar[InspectionField]
-    Inward: ClassVar[InspectionField]
-    MinimumDistance: ClassVar[InspectionField]
-    MaximumDistance: ClassVar[InspectionField]
-    PlaneSeparation: ClassVar[InspectionField]
-    AxisSeparation: ClassVar[InspectionField]
-    CentreDistance: ClassVar[InspectionField]
-    AxialOffset: ClassVar[InspectionField]
-    RadiusDifference: ClassVar[InspectionField]
-    Angle: ClassVar[InspectionField]
-    DeltaX: ClassVar[InspectionField]
-    DeltaY: ClassVar[InspectionField]
-    DeltaZ: ClassVar[InspectionField]
-    VertexCount: ClassVar[InspectionField]
-    EdgeCount: ClassVar[InspectionField]
-    FaceCount: ClassVar[InspectionField]
-    ShellCount: ClassVar[InspectionField]
+class MeasurementField:
+    Length: ClassVar[MeasurementField]
+    Area: ClassVar[MeasurementField]
+    Volume: ClassVar[MeasurementField]
+    SignedVolume: ClassVar[MeasurementField]
+    CentreX: ClassVar[MeasurementField]
+    CentreY: ClassVar[MeasurementField]
+    CentreZ: ClassVar[MeasurementField]
+    Radius: ClassVar[MeasurementField]
+    Diameter: ClassVar[MeasurementField]
+    MajorRadius: ClassVar[MeasurementField]
+    MinorRadius: ClassVar[MeasurementField]
+    IncludedAngle: ClassVar[MeasurementField]
+    MinimumRadius: ClassVar[MeasurementField]
+    MaximumRadius: ClassVar[MeasurementField]
+    ExtentX: ClassVar[MeasurementField]
+    ExtentY: ClassVar[MeasurementField]
+    ExtentZ: ClassVar[MeasurementField]
+    AxialSpan: ClassVar[MeasurementField]
+    AngularCoverage: ClassVar[MeasurementField]
+    Inward: ClassVar[MeasurementField]
+    MinimumDistance: ClassVar[MeasurementField]
+    MaximumDistance: ClassVar[MeasurementField]
+    PlaneSeparation: ClassVar[MeasurementField]
+    AxisSeparation: ClassVar[MeasurementField]
+    CentreDistance: ClassVar[MeasurementField]
+    AxialOffset: ClassVar[MeasurementField]
+    RadiusDifference: ClassVar[MeasurementField]
+    Angle: ClassVar[MeasurementField]
+    DeltaX: ClassVar[MeasurementField]
+    DeltaY: ClassVar[MeasurementField]
+    DeltaZ: ClassVar[MeasurementField]
+    VertexCount: ClassVar[MeasurementField]
+    EdgeCount: ClassVar[MeasurementField]
+    FaceCount: ClassVar[MeasurementField]
+    ShellCount: ClassVar[MeasurementField]
 
-class InspectionShapeKind:
-    Point: ClassVar[InspectionShapeKind]
-    Axis: ClassVar[InspectionShapeKind]
-    Plane: ClassVar[InspectionShapeKind]
-    Part: ClassVar[InspectionShapeKind]
-    Line: ClassVar[InspectionShapeKind]
-    Circle: ClassVar[InspectionShapeKind]
-    Ellipse: ClassVar[InspectionShapeKind]
-    Helix: ClassVar[InspectionShapeKind]
-    Polyline: ClassVar[InspectionShapeKind]
-    Nurbs: ClassVar[InspectionShapeKind]
-    Cylinder: ClassVar[InspectionShapeKind]
-    Cone: ClassVar[InspectionShapeKind]
-    Sphere: ClassVar[InspectionShapeKind]
-    Torus: ClassVar[InspectionShapeKind]
-    Extrusion: ClassVar[InspectionShapeKind]
-    Revolution: ClassVar[InspectionShapeKind]
-    Loft: ClassVar[InspectionShapeKind]
-    Sweep: ClassVar[InspectionShapeKind]
-    Offset: ClassVar[InspectionShapeKind]
-    Mesh: ClassVar[InspectionShapeKind]
-    Other: ClassVar[InspectionShapeKind]
+class MeasurementShapeKind:
+    Point: ClassVar[MeasurementShapeKind]
+    Axis: ClassVar[MeasurementShapeKind]
+    Plane: ClassVar[MeasurementShapeKind]
+    Part: ClassVar[MeasurementShapeKind]
+    Line: ClassVar[MeasurementShapeKind]
+    Circle: ClassVar[MeasurementShapeKind]
+    Ellipse: ClassVar[MeasurementShapeKind]
+    Helix: ClassVar[MeasurementShapeKind]
+    Polyline: ClassVar[MeasurementShapeKind]
+    Nurbs: ClassVar[MeasurementShapeKind]
+    Cylinder: ClassVar[MeasurementShapeKind]
+    Cone: ClassVar[MeasurementShapeKind]
+    Sphere: ClassVar[MeasurementShapeKind]
+    Torus: ClassVar[MeasurementShapeKind]
+    Extrusion: ClassVar[MeasurementShapeKind]
+    Revolution: ClassVar[MeasurementShapeKind]
+    Loft: ClassVar[MeasurementShapeKind]
+    Sweep: ClassVar[MeasurementShapeKind]
+    Offset: ClassVar[MeasurementShapeKind]
+    Mesh: ClassVar[MeasurementShapeKind]
+    Other: ClassVar[MeasurementShapeKind]
 
-class InspectionDiagnosticKind:
-    MissingOccurrence: ClassVar[InspectionDiagnosticKind]
-    MissingEntity: ClassVar[InspectionDiagnosticKind]
-    InvalidParameter: ClassVar[InspectionDiagnosticKind]
-    Domain: ClassVar[InspectionDiagnosticKind]
-    IntegrationLimit: ClassVar[InspectionDiagnosticKind]
-    SearchLimit: ClassVar[InspectionDiagnosticKind]
-    Empty: ClassVar[InspectionDiagnosticKind]
-    UncheckedSolid: ClassVar[InspectionDiagnosticKind]
+class MeasurementDiagnosticKind:
+    MissingOccurrence: ClassVar[MeasurementDiagnosticKind]
+    MissingEntity: ClassVar[MeasurementDiagnosticKind]
+    InvalidParameter: ClassVar[MeasurementDiagnosticKind]
+    Domain: ClassVar[MeasurementDiagnosticKind]
+    IntegrationLimit: ClassVar[MeasurementDiagnosticKind]
+    SearchLimit: ClassVar[MeasurementDiagnosticKind]
+    Empty: ClassVar[MeasurementDiagnosticKind]
+    UncheckedSolid: ClassVar[MeasurementDiagnosticKind]
 
 class Thread:
     """A modelled thread, not a cosmetic thread designation."""
@@ -2077,9 +2215,15 @@ class FeatureFaces:
     def is_current(self, part: Part) -> bool: ...
     def faces(self) -> list[Face]: ...
 
+class FeatureSkipped:
+    def debug_record_key(self) -> VolatileRecordKey: ...
+    def entity(self) -> Face | Edge | Vertex | Body | Sheet | Wireframe | Sketch | Chain | Mark | None: ...
+    def message(self) -> str: ...
+
 class FeatureDiagnostic:
     def stage(self) -> FeatureStage: ...
-    def entity(self) -> str: ...
+    def debug_record_key(self) -> VolatileRecordKey: ...
+    def entity(self) -> Face | Edge | Vertex | Body | Sheet | Wireframe | Sketch | Chain | Mark | None: ...
     def message(self) -> str: ...
 
 class FeatureStage:
@@ -2129,15 +2273,15 @@ class Distance:
     def distance(self) -> float: ...
     def points(self) -> list[tuple[float, float, float]]:
         """The point on the first part or face, then the one on the second."""
-    def faces(self) -> list[str]:
-        """The ids of the faces the points are on, in the same order."""
+    def faces(self) -> list[Face]:
+        """The faces the points are on, in the same order."""
     def __repr__(self) -> str: ...
 
 class FaceMatch:
     """Faces of two parts that are the same, or a face of one alone, and how it changed."""
     def change(self) -> FaceChange: ...
-    def faces(self, part: int) -> list[str]:
-        """The ids of the faces of the first part, the one `match_faces` was called on, for 0, or of
+    def faces(self, part: int) -> list[Face]:
+        """The faces of the first part, the one `match_faces` was called on, for 0, or of
         the second for 1, each in key order.
         """
     def __repr__(self) -> str: ...
@@ -2157,14 +2301,19 @@ class Issue:
     """Something wrong with a part, and the entities it is about."""
     def kind(self) -> IssueKind: ...
     def message(self) -> str: ...
-    def entities(self) -> list[str]: ...
+    def debug_record_keys(self) -> list[VolatileRecordKey]: ...
+    def entities(self) -> list[Face | Edge | Vertex | Body | Sheet | Wireframe | Sketch | Chain | Mark | None]: ...
     def __repr__(self) -> str: ...
 
 class Record:
     """What an operation made, changed and removed, by entity id."""
-    def made(self) -> list[str]: ...
-    def changed(self) -> list[str]: ...
-    def removed(self) -> list[str]: ...
+    def input_revision_id(self) -> str: ...
+    def output_revision_id(self) -> str: ...
+    def made_handles(self) -> list[Face | Edge | Vertex | Body | Sheet | Wireframe | Sketch | Chain | Mark | None]: ...
+    def changed_handles(self) -> list[Face | Edge | Vertex | Body | Sheet | Wireframe | Sketch | Chain | Mark | None]: ...
+    def made(self) -> list[VolatileRecordKey]: ...
+    def changed(self) -> list[VolatileRecordKey]: ...
+    def removed(self) -> list[VolatileRecordKey]: ...
     def target_bodies(self) -> list[RecordSource]:
         """The target bodies that contributed to each Boolean result body."""
     def tool_bodies(self) -> list[RecordSource]:
@@ -2181,22 +2330,28 @@ class Record:
 
 class RecordSource:
     """A made or changed entity, its source part version, and the source entity."""
-    def entity(self) -> str: ...
+    def source_handle(self, part: Part) -> Face | Edge | Vertex | Body | Sheet | Wireframe | Sketch | Chain | Mark | None:
+        """The source handle only on the exact operand revision."""
+    def entity(self) -> VolatileRecordKey: ...
     def part(self) -> str:
         """The source part's complete stream slot and version."""
-    def from_entity(self) -> str:
+    def from_entity(self) -> VolatileRecordKey:
         """The entity it came from, in its source part version."""
 
 class Mesh:
-    """Triangles of a part's faces. Each call of `points`, `triangles`, `faces` or `open_edges`
+    """Triangles of a part's faces. Each call of `points`, `triangles`, `unique_faces` or `open_edges`
     gives a new list, so keep the list to use it many times.
     """
     def points(self) -> list[tuple[float, float, float]]:
         """In JavaScript, one flat array of x, y and z."""
     def triangles(self) -> list[list[int]]:
         """Three point indices each; in JavaScript, one flat array."""
-    def faces(self) -> list[str]:
-        """The id of each triangle's face."""
+    def unique_faces(self) -> list[Face]:
+        """The distinct faces of this mesh, in first triangle order."""
+    def triangle_face_indices(self) -> list[int]:
+        """One index into unique_faces per triangle."""
+    def face(self, triangle_index: int) -> Face:
+        """The face a triangle belongs to."""
     def deviation(self) -> float | None:
         """How far the triangles may be from the faces, where a bound was found."""
     def open_edges(self) -> list[list[int]]:
@@ -2278,7 +2433,7 @@ class DiffRegion:
         """The region as a part: the exact solid where the exact Booleans made it, otherwise a part
         of mesh faces.
         """
-    def sources(self) -> list[RegionFace]:
+    def part_with_sources(self) -> MaterializedRegion:
         """Each mesh-region face with its source faces, grouping faces of both parts on one surface.
         Empty for an exact region.
         """
@@ -2299,9 +2454,7 @@ class Pieces:
     second less the first, with the pairs of their faces that lie on each other.
     """
     def part(self) -> Part:
-        """The part holding every piece as a solid of its own: a new fork on each call, to edit, whose
-        entities the pieces' bodies and shared faces name until it is edited.
-        """
+        """A new editable fork on each call. Resolve the result's handles on the fork you keep."""
     def pieces(self) -> list[Piece]:
         """Each piece in that order, the empty ones left out."""
     def shared(self) -> list[SharedFaces]:
@@ -2309,13 +2462,14 @@ class Pieces:
         area.
         """
     def sheets(self) -> list[Sheet]:
-        """Where the other part holds only sheets, the parts of its sheets outside the part `pieces`
-        was called on, as sheets of `part()`; otherwise none.
+        """For an entity sweep, the sheets it added. For a sheet tool, the portions outside the
+        target. Resolve these handles on the fork returned by `part()`.
         """
     def __repr__(self) -> str: ...
 
 class Imprinted:
     """What `imprint` made, as entities of the imprinted part."""
+    def changes(self) -> Changes: ...
     def edges(self) -> EdgeList:
         """The edges along the other part's faces and edges."""
     def faces(self) -> FaceList:
@@ -2340,11 +2494,16 @@ class SharedFaces:
     def b(self) -> Face: ...
     def __repr__(self) -> str: ...
 
+class MaterializedRegion:
+    """An explicit read-only part and its corresponding source map."""
+    def part(self) -> Part: ...
+    def sources(self) -> list[RegionFace]: ...
+
 class RegionFace:
     """A face of a mesh region's part and the faces of the two parts it lies on."""
-    def face(self) -> str: ...
-    def sources(self, part: int) -> list[str]:
-        """Source face ids in key order: the first operand's for 0, the second's for 1."""
+    def face(self) -> Face: ...
+    def sources(self, part: int) -> list[Face]:
+        """Source faces in key order: the first operand's for 0, the second's for 1."""
     def __repr__(self) -> str: ...
 
 class MeshIssue:
@@ -2354,8 +2513,10 @@ class MeshIssue:
     def kind(self) -> MeshIssueKind: ...
     def message(self) -> str: ...
     def position(self) -> tuple[float, float, float] | None: ...
-    def faces(self) -> list[str]: ...
-    def edges(self) -> list[str]: ...
+    def debug_face_keys(self) -> list[VolatileRecordKey]: ...
+    def faces(self) -> list[Face | Edge | Vertex | Body | Sheet | Wireframe | Sketch | Chain | Mark | None]: ...
+    def debug_edge_keys(self) -> list[VolatileRecordKey]: ...
+    def edges(self) -> list[Face | Edge | Vertex | Body | Sheet | Wireframe | Sketch | Chain | Mark | None]: ...
     def __repr__(self) -> str: ...
 
 class MeshIssueKind:
@@ -2390,6 +2551,66 @@ class IssueKind:
     WireframeShell: ClassVar[IssueKind]
     Mark: ClassVar[IssueKind]
 
+class EntityMatches:
+    """Which faces, edges and vertices of two parts cover the same geometry, as
+    `before.compare_entities(after)` found it. It holds handles, not the parts: a lookup gives the
+    handles the comparison recorded, which `resolve(part)` follows to later versions.
+    """
+    def transform(self) -> Location:
+        """The rigid transform that moved `after` into `before`'s frame for the comparison."""
+    def ambiguous(self) -> bool:
+        """Whether the automatic alignment chose among transforms that fitted equally well."""
+    def complete(self) -> bool:
+        """Whether every lookup has a certain answer: no geometric evidence was left undecided."""
+    def issues(self) -> list[MatchIssue]:
+        """What kept the comparison from being certain or exact, in order: none where there is
+        nothing to report.
+        """
+    def forward_faces(self, faces: Face | Sequence[Face]) -> FaceList:
+        """The faces of `after` that share positive area with the given faces of `before`, facing the
+        same way. The error is `IncompleteMatch` where undecided geometry could change the result.
+        """
+    def forward_edges(self, edges: Edge | Sequence[Edge]) -> EdgeList:
+        """The edges of `after` that share positive length with the given edges of `before`, in
+        either direction.
+        """
+    def forward_vertices(self, vertices: Vertex | Sequence[Vertex]) -> VertexList:
+        """The vertices of `after` at the positions of the given vertices of `before`."""
+    def reverse_faces(self, faces: Face | Sequence[Face]) -> FaceList:
+        """The faces of `before` that share positive area with the given faces of `after`."""
+    def reverse_edges(self, edges: Edge | Sequence[Edge]) -> EdgeList:
+        """The edges of `before` that share positive length with the given edges of `after`."""
+    def reverse_vertices(self, vertices: Vertex | Sequence[Vertex]) -> VertexList:
+        """The vertices of `before` at the positions of the given vertices of `after`."""
+    def unmatched_before(self) -> UnmatchedEntities:
+        """The compared entities of `before` that match nothing in `after`."""
+    def unmatched_after(self) -> UnmatchedEntities:
+        """The compared entities of `after` that match nothing in `before`."""
+    def __repr__(self) -> str: ...
+
+class UnmatchedEntities:
+    """The faces, edges and vertices of one side of a comparison that match nothing on the other,
+    where the search finished. Undecided entities are in the comparison's issues instead.
+    """
+    def faces(self) -> FaceList: ...
+    def edges(self) -> EdgeList: ...
+    def vertices(self) -> VertexList: ...
+    def __repr__(self) -> str: ...
+
+class MatchIssue:
+    """Something that kept a comparison from being certain or exact, and the entities of the side it
+    names that it affects: none where it concerns the whole comparison.
+    """
+    def code(self) -> str:
+        """What kind of issue it is, such as `"ambiguous_alignment"` or `"unproven_support"`."""
+    def message(self) -> str: ...
+    def side(self) -> str:
+        """The side its entities are on: `"before"`, `"after"` or `"both"`."""
+    def faces(self) -> FaceList: ...
+    def edges(self) -> EdgeList: ...
+    def vertices(self) -> VertexList: ...
+    def __repr__(self) -> str: ...
+
 class Session:
     """The parts of the committed run of a script, and what is asked about them, in requests and
     replies of JSON.
@@ -2418,7 +2639,7 @@ class Session:
 class Run:
     """The parts one run of a script showed."""
     def __init__(self) -> None: ...
-    def show(self, part: Part, name: str | None = None, colour: Sequence[float | None] | None = None, group: str | None = None, solids: int | None = None, faint: bool = False, hidden: bool = False, highlight: Sequence[str] | None = None, opaque: bool = False, sheets: int | None = None) -> None:
+    def show(self, part: Part, name: str | None = None, colour: Sequence[float | None] | None = None, group: str | None = None, solids: int | None = None, faint: bool = False, hidden: bool = False, highlight: Sequence[Face | Edge] | None = None, opaque: bool = False, sheets: int | None = None) -> None:
         """Marks a part as an output, with a name, a colour, a group to put it in when written
         together, and the numbers of solids and sheets it should have. Without a name it takes the
         part's own name, else `part`, `part_2` and so on. A part shown twice, or two parts with one
@@ -2552,7 +2773,7 @@ def render(
     views: list[str | list[float]] | None = None,
     size: tuple[int, int] = (800, 600),
     sheet: bool | None = None,
-    highlight: Sequence[str] = (),
+    highlight: Sequence[Face | Edge | str] = (),
     faint: Sequence[str] = (),
     hidden: Sequence[str] = (),
     opaque: Sequence[str] = (),

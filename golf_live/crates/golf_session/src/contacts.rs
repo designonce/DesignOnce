@@ -66,7 +66,7 @@ pub fn meshed<'a>(shown: &[&'a Shown]) -> (Vec<(&'a Shown, MeshedFaces)>, Vec<St
         .filter_map(|s| {
             let faces = s.mesh().map_err(|e| e.to_string()).and_then(|m| {
                 s.world_part()
-                    .and_then(|part| MeshedFaces::new(&part, m, None))
+                    .and_then(|part| MeshedFaces::from_world_mesh(&s.part, &part, m, None))
                     .map_err(|e| e.to_string())
             });
             match faces {
@@ -136,7 +136,7 @@ pub fn pair(names: [&str; 2], c: &api::Contacts, limit: Option<usize>) -> Value 
     });
     if limit.is_none() || c.state == State::Gap {
         value["points"] = json!(c.nearest.points.map(point));
-        value["faces"] = json!(c.nearest.faces.map(|f| f.to_string()));
+        value["faces"] = json!(c.nearest.faces.map(|f| f.id().to_string()));
     }
     match &c.overlap {
         Overlap::Volume {
@@ -190,7 +190,7 @@ pub fn pair(names: [&str; 2], c: &api::Contacts, limit: Option<usize>) -> Value 
 
 fn face_pair(f: &api::FaceContact, points: bool) -> Value {
     let mut value = json!({
-        "faces": f.faces.map(|id| id.to_string()),
+        "faces": f.faces.map(|f| f.id().to_string()),
         "kinds": f.kinds.map(|k| format!("{k:?}")),
         "distance": round(f.distance),
     });
@@ -238,7 +238,11 @@ mod tests {
 
     #[test]
     fn an_overlap_estimated_from_the_meshes_gives_its_volume_uncertainty_box_and_error() {
-        let face = |id: &str| id.parse::<EntityId>().expect("a face's id");
+        let part = api::Part::cuboid(1., 1., 1., None).expect("a box");
+        let face = |id: &str| {
+            part.face(&id.parse::<EntityId>().expect("face id"))
+                .expect("box face")
+        };
         let contacts = api::Contacts {
             state: State::Overlap,
             nearest: Distance {

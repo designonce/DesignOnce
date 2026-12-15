@@ -190,10 +190,23 @@ pub fn sweep_entities(part: &Part, entities: &Entities, motion: Motion) -> Resul
             Some(crate::boolean::add_cells(&mut operation, target, &solids)?)
         }
     };
-    if !others.is_empty() {
+    let sheets = if others.is_empty() {
+        Vec::new()
+    } else {
+        let retained = operation
+            .part()?
+            .sheets()
+            .map(|(key, _)| key)
+            .collect::<HashSet<_>>();
         let others = others.iter().collect::<Vec<_>>();
         crate::boolean::gather(&mut operation, &others, Containment::Returned)?;
-    }
+        operation
+            .part()?
+            .sheets()
+            .map(|(key, _)| key)
+            .filter(|key| !retained.contains(key))
+            .collect()
+    };
     let (result, record) = operation.commit_report()?;
     let pieces = pieces.unwrap_or_else(|| {
         result
@@ -214,7 +227,7 @@ pub fn sweep_entities(part: &Part, entities: &Entities, motion: Motion) -> Resul
         record,
         pieces,
         shared,
-        sheets: Vec::new(),
+        sheets,
     })
 }
 

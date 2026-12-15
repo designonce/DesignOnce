@@ -320,7 +320,7 @@ mod tests {
             "contacts",
             "a.overlap(b)",
             "part.features()",
-            "Inspection",
+            "assembly.measure",
             "mark_new",
             "effective",
             "automatic",

@@ -42,7 +42,25 @@ export type LocalBody = {
   isolated?: GolfPart;
 };
 
+export function recordId(handle: Pick<GolfFace, 'debug_record_key'>): string {
+  const key = handle.debug_record_key();
+  try {
+    return key.text();
+  } finally {
+    key.free();
+  }
+}
+
+export function unpack<T>(list: { to_array(): T[]; free(): void }): T[] {
+  try {
+    return list.to_array();
+  } finally {
+    list.free();
+  }
+}
+
 type HostPart = GolfPart & {
+  __hostEntity(id: string): GolfFace | GolfEdge | import('../../golf_js/golf_js.js').Vertex;
   __hostBodies(retained: Map<string, LocalBody>): LocalBody[];
 };
 
@@ -88,15 +106,23 @@ export function meshOf(
 }
 
 export function facesOf(part: GolfPart, scope?: BodyScope) {
-  return scope ? scope.faces.map((id) => part.face(id)) : part.faces().to_array();
+  return scope
+    ? scope.faces.map((id) => (part as HostPart).__hostEntity(id) as GolfFace)
+    : unpack(part.faces());
 }
 
 export function edgesOf(part: GolfPart, scope?: BodyScope) {
-  return scope ? scope.edges.map((id) => part.edge(id)) : part.edges().to_array();
+  return scope
+    ? scope.edges.map((id) => (part as HostPart).__hostEntity(id) as GolfEdge)
+    : unpack(part.edges());
 }
 
 export function verticesOf(part: GolfPart, scope?: BodyScope) {
-  return scope ? scope.vertices.map((id) => part.vertex(id)) : part.vertices().to_array();
+  return scope
+    ? scope.vertices.map(
+        (id) => (part as HostPart).__hostEntity(id) as import('../../golf_js/golf_js.js').Vertex,
+      )
+    : unpack(part.vertices());
 }
 
 export function releaseBodies(rows: LocalBody[] | undefined): void {

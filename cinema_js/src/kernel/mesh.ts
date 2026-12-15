@@ -9,11 +9,13 @@ import { cross, dot } from '../core/vec3.ts';
 import {
   type BodyScope,
   edgesOf,
-  facesOf,
+  type GolfFace,
   type GolfPart,
   hasMesh,
   type LocalBody,
   meshOf,
+  recordId,
+  unpack,
 } from './golf-types.ts';
 
 /** One face's mesh. `triangles` index this face's own points. */
@@ -115,83 +117,96 @@ export function meshByFace(
       bounds: { min: [Infinity, Infinity, Infinity], max: [-Infinity, -Infinity, -Infinity] },
     };
   }
-  const scope = next?.scope;
   const mesh = meshOf(part, chord, angle, owner);
-  const points = mesh.points();
-  const triangles = mesh.triangles();
-  const owners = mesh.faces();
-  // Each face once, by id, for its surface kind. A part that cannot list its faces keeps the
-  // averaged normals.
-  const golfFaces = new Map<string, ReturnType<GolfPart['face']>>();
+  const dispose: { free(): void }[] = [mesh];
   try {
-    for (const face of facesOf(part, scope)) {
-      golfFaces.set(face.id(), face);
-    }
-  } catch {
-    golfFaces.clear();
-  }
-  const issues = mesh.issues();
-  const warnings = issues
-    .filter((issue) => issue.kind() === FACE_NOT_MESHED)
-    .map((issue) => `faces ${issue.faces().join(', ')} could not be meshed: ${issue.message()}`);
-  const closed = issues.length === 0 && mesh.open_edges().length === 0;
-
-  const min = [Infinity, Infinity, Infinity];
-  const max = [-Infinity, -Infinity, -Infinity];
-  for (let i = 0; i < points.length; i += 3) {
-    for (let k = 0; k < 3; k += 1) {
-      min[k] = Math.min(min[k], points[i + k]);
-      max[k] = Math.max(max[k], points[i + k]);
-    }
-  }
-
-  const byFace = new Map<string, number[]>();
-  owners.forEach((id, t) => {
-    if (!only || only.has(id)) {
-      let list = byFace.get(id);
-      if (!list) {
-        list = [];
-        byFace.set(id, list);
-      }
-      list.push(t);
-    }
-  });
-
-  const faces: FaceMesh[] = [];
-  for (const [id, tris] of byFace) {
-    const local = new Map<number, number>();
-    const corners: number[] = [];
-    for (const t of tris) {
-      for (let c = 0; c < 3; c += 1) {
-        const global = triangles[t * 3 + c];
-        let index = local.get(global);
-        if (index === undefined) {
-          index = local.size;
-          local.set(global, index);
+    const points = mesh.points();
+    const triangles = mesh.triangles();
+    const owners = mesh.triangle_face_indices();
+    const handles = unpack(mesh.unique_faces());
+    for (const face of handles) dispose.push(face);
+    const ids = handles.map(recordId);
+    const golfFaces = new Map(ids.map((id, i) => [id, handles[i]]));
+    const issues = mesh.issues();
+    for (const issue of issues) dispose.push(issue);
+    const warnings = issues
+      .filter((issue) => issue.kind() === FACE_NOT_MESHED)
+      .map((issue) => {
+        const keys = issue.debug_face_keys();
+        try {
+          return `faces ${keys.map((k) => k.text()).join(', ')} could not be meshed: ${issue.message()}`;
+        } finally {
+          for (const key of keys) key.free();
         }
-        corners.push(index);
+      });
+    const closed = issues.length === 0 && mesh.open_edges().length === 0;
+
+    const min = [Infinity, Infinity, Infinity];
+    const max = [-Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < points.length; i += 3) {
+      for (let k = 0; k < 3; k += 1) {
+        min[k] = Math.min(min[k], points[i + k]);
+        max[k] = Math.max(max[k], points[i + k]);
       }
     }
-    const positions = new Float32Array(local.size * 3);
-    for (const [global, index] of local) {
-      positions.set(points.subarray(global * 3, global * 3 + 3), index * 3);
-    }
-    const averaged = pointNormals(positions, corners);
-    const golfFace = golfFaces.get(id);
-    const rgba = golfFace?.colour(part);
-    faces.push({
-      id,
-      edges: golfFace
-        ?.edges(part)
-        .to_array()
-        .map((edge) => edge.id()),
-      color: rgba && parseColor({ r: rgba[0], g: rgba[1], b: rgba[2] }, 'face colour', {}),
-      positions,
-      normals: surfaceNormals(part, golfFaces.get(id), positions, averaged),
-      triangles: Uint32Array.from(corners),
+
+    const byFace = new Map<string, number[]>();
+    owners.forEach((index, t) => {
+      const id = ids[index];
+      if (!only || only.has(id)) {
+        let list = byFace.get(id);
+        if (!list) {
+          list = [];
+          byFace.set(id, list);
+        }
+        list.push(t);
+      }
     });
+
+    const faces: FaceMesh[] = [];
+    for (const [id, tris] of byFace) {
+      const local = new Map<number, number>();
+      const corners: number[] = [];
+      for (const t of tris) {
+        for (let c = 0; c < 3; c += 1) {
+          const global = triangles[t * 3 + c];
+          let index = local.get(global);
+          if (index === undefined) {
+            index = local.size;
+            local.set(global, index);
+          }
+          corners.push(index);
+        }
+      }
+      const positions = new Float32Array(local.size * 3);
+      for (const [global, index] of local) {
+        positions.set(points.subarray(global * 3, global * 3 + 3), index * 3);
+      }
+      const averaged = pointNormals(positions, corners);
+      const golfFace = golfFaces.get(id);
+      const rgba = golfFace?.colour(part);
+      faces.push({
+        id,
+        edges: golfFace && edgeIds(golfFace, part),
+        color: rgba && parseColor({ r: rgba[0], g: rgba[1], b: rgba[2] }, 'face colour', {}),
+        positions,
+        normals: surfaceNormals(part, golfFaces.get(id), positions, averaged),
+        triangles: Uint32Array.from(corners),
+      });
+    }
+    return { faces, closed, warnings, bounds: { min, max } };
+  } finally {
+    for (const handle of dispose) handle.free();
   }
-  return { faces, closed, warnings, bounds: { min, max } };
+}
+
+function edgeIds(face: GolfFace, part: GolfPart) {
+  const edges = unpack(face.edges(part));
+  try {
+    return edges.map(recordId);
+  } finally {
+    for (const edge of edges) edge.free();
+  }
 }
 
 // golf's cylinder surface kind, by the number golf_js gives it.
@@ -207,7 +222,7 @@ type V3 = [number, number, number];
  */
 function surfaceNormals(
   part: GolfPart,
-  face: ReturnType<GolfPart['face']> | undefined,
+  face: GolfFace | undefined,
   positions: Float32Array,
   averaged: Float32Array,
 ): Float32Array {
@@ -360,7 +375,7 @@ export function sampleEdges(
 ): EdgeLine[] {
   const out: EdgeLine[] = [];
   for (const edge of edgesOf(part, scope)) {
-    const id = edge.id();
+    const id = recordId(edge);
     if (only && !only.has(id)) {
       continue;
     }
@@ -372,7 +387,7 @@ export function sampleEdges(
     const vertices = edge
       .vertices(part)
       .to_array()
-      .map((v) => v.id());
+      .map((v) => recordId(v));
     out.push({ id, points, vertices });
   }
   return out;

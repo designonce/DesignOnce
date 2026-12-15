@@ -64,7 +64,7 @@ def boxes():
 
 def torus_mesh(body):
     mesh = body.mesh(0.05, math.degrees(0.2))
-    return mesh.points(), mesh.triangles(), mesh.faces(), mesh.open_edges()
+    return mesh.points(), mesh.triangles(), mesh.unique_faces(), mesh.triangle_face_indices(), mesh.open_edges()
 
 
 def ready_torus():

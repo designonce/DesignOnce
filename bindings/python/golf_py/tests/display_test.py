@@ -66,7 +66,7 @@ class DisplayTest(unittest.TestCase):
         self.assertEqual([step.kind() for step in hole.steps()], ["Counterbore", "Cylinder", "FlatBase"])
         self.assertIsInstance(hole.axis(), g.Axis)
         self.assertEqual(hole.entry(), hole.axis().origin())
-        self.assertTrue(all(isinstance(face, g.Face) and drilled.face(face.id()) == face for face in hole.faces()))
+        self.assertTrue(all(isinstance(face, g.Face) and face in drilled.faces() for face in hole.faces()))
         self.assertEqual([step.max_radius() for step in hole.steps()[:2]], [2, 1])
         self.assertTrue(all(step.is_current(drilled) for step in hole.steps()))
 
@@ -81,7 +81,7 @@ class DisplayTest(unittest.TestCase):
         self.assertTrue(wall.is_current(recessed))
         self.assertFalse(wall.is_current(g.Part.cuboid(10, 10, 5)))
         self.assertEqual(len(wall.faces()), 2)
-        self.assertTrue(all(isinstance(face, g.Face) and recessed.face(face.id()) == face for face in wall.faces()))
+        self.assertTrue(all(isinstance(face, g.Face) and face in recessed.faces() for face in wall.faces()))
         self.assertEqual(len(wall.nearest_points()), 2)
         self.assertTrue(recessed.features().is_current(recessed))
 
@@ -247,6 +247,15 @@ class DisplayTest(unittest.TestCase):
         self.assertEqual(img.views, ["top", "front"])
         self.assertEqual(struct.unpack(">II", img.png[16:24]), (1600, 600))
 
+    def test_highlight_uses_the_issuing_part_even_when_keys_collide(self):
+        twin = self.box.fork()
+        face = self.box.faces()[0]
+        with self.assertRaises(g.WrongPartError):
+            render(twin, highlight=[face])
+        image = render({"a": self.box, "b": twin}, highlight=[face], size=(64, 48), renderer=g.Renderer.cpu())
+        self.assertEqual(image.resolved_render["highlight"]["a"], [face.debug_record_key().text()])
+        self.assertEqual(image.resolved_render["highlight"]["b"], [])
+
     def test_render_a_dict_uses_its_names(self):
         cyl = g.Part.cylinder(1, 1)
         self.assertEqual(render({"a": self.box, "b": cyl}, faint=["b"]).warnings, [])
@@ -274,8 +283,11 @@ class DisplayTest(unittest.TestCase):
             run.set_display("not json")
         with self.assertRaises(g.InvalidArgumentError):
             run.set_display('{"section": [[0, 0, 0, 0]]}')
-        with self.assertRaises(g.InvalidArgumentError):
-            g.Run().show(g.Part.cuboid(1, 1, 1), highlight=["Face(999v1)"])
+        g.Run().show(self.box, highlight=[self.box.faces()[0]])
+        with self.assertRaises(g.WrongPartError):
+            g.Run().show(g.Part.cuboid(1, 1, 1), highlight=[self.box.faces()[0]])
+        with self.assertRaises(TypeError):
+            g.Run().show(self.box, highlight=["Face(999v1)"])
 
     def test_multiple_views_without_a_sheet_are_rejected_before_renderer(self):
         with patch("golf_py.display.default_renderer", side_effect=AssertionError("renderer was fetched")):

@@ -96,7 +96,7 @@ def load_bundle(bundle_path: Path, inputs: dict, model_folder: Path) -> Bundle:
         not isinstance(descriptor, dict)
         or descriptor.get("schema") != 2
         or type(descriptor.get("transfer_version")) is not int
-        or descriptor["transfer_version"] != 18
+        or descriptor["transfer_version"] != 19
     ):
         raise ValueError("Unsupported bundle schema or transfer version")
     selected = descriptor.get("model")

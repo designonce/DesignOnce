@@ -95,7 +95,30 @@ def feature_names_preserve_existing_exports():
         pass
     else:
         raise AssertionError("invalid feature chord was accepted")
-    assert isinstance(golf_py.Inspection(), golf_py.Inspection)
+    report = golf_py.measure(
+        [
+            golf_py.MeasurementSelection.point((0, 0, 0)),
+            golf_py.MeasurementSelection.point((1, 0, 0)),
+        ]
+    )
+    assert isinstance(report, golf_py.MeasurementReport)
+    assert report.minimum_distance == 1
+    assert report.minimum_distance_points == ((0, 0, 0), (1, 0, 0))
+
+    assembly = golf_py.Assembly("two placements")
+    assembly.place(block)
+    assembly.place(block, location=golf_py.Location.translation(10, 0, 0))
+    references = [row.occurrence_ref for row in assembly.iter_placed_parts()]
+    vertex = block.vertices()[0]
+    try:
+        assembly.measure([vertex, vertex], references)
+    except golf_py.InvalidArgumentError as error:
+        assert "explicit input slot" in str(error)
+    else:
+        raise AssertionError("a bare vertex was accepted with two assembly inputs")
+    selections = [golf_py.MeasurementSelection.vertex(vertex, slot) for slot in range(2)]
+    assert assembly.measure(selections, references).minimum_distance == 10
+    assert assembly.measure([vertex], references[:1]).items()[0].position() == vertex.point(block)
     assert isinstance(block.diff(block), golf_py.Diff)
     for name in ["Session", "Run", "Rendered", "RenderedView", "Renderer", "Reply", "Output"]:
         assert getattr(golf_py, name).__name__ == name
@@ -118,7 +141,7 @@ def session_parts_are_forked_per_call():
     session = golf_py.Session()
     session.commit(run)
     first, second = session.fork_part("a"), session.fork_part("a")
-    assert first.part_key() != second.part_key()
+    assert first.revision_id() != second.revision_id()
     first.set_face_colour(first.faces()[0], (1, 0, 0))
     second.set_face_colour(second.faces()[0], (0, 0, 1))
     both = session.fork_part("a"), session.fork_part("b")
@@ -150,23 +173,23 @@ def body_handles_follow_their_part():
     block = golf_py.Part.cuboid(4, 4, 4)
     (body,) = block.bodies()
     assert isinstance(body, golf_py.Body)
-    assert body.id().startswith("Body(")
+    assert body.debug_record_key().text().startswith("Body(")
     assert body.colour(block) is None
     try:
         body.colour(block.fork())
     except golf_py.WrongPartError as error:
-        assert error.entities == [body.id()]
+        assert error.debug_record_keys == [body.debug_record_key()]
     else:
         raise AssertionError("a fork accepted the original body")
     block.cut(golf_py.Part.cuboid(1, 8, 8))
     bodies = block.bodies()
-    assert len(bodies) == 2 and bodies[0].id() != bodies[1].id()
-    assert [b.id() for b in bodies] == [b.id() for b in block.bodies()]
+    assert len(bodies) == 2 and bodies[0].debug_record_key() != bodies[1].debug_record_key()
+    assert [b.debug_record_key() for b in bodies] == [b.debug_record_key() for b in block.bodies()]
     assert body.resolve(block) == bodies
     try:
         body.colour(block)
     except golf_py.AmbiguousError as error:
-        assert error.entities == [body.id()]
+        assert error.debug_record_keys == [body.debug_record_key()]
     else:
         raise AssertionError("a body split in two was taken as one")
 
@@ -175,15 +198,15 @@ def part_keys_name_the_build_part_and_version():
     """A part key is the process's build and the part and version numbers, in fixed-width hex;
     edits keep the part's stream, and a fork takes a new one."""
     block = golf_py.Part.cuboid(1, 1, 1)
-    build, part, version = block.part_key().split(".")
+    build, part, version = block.revision_id().split(".")
     assert build == golf_py._part_build()
     assert (len(build), len(part), len(version)) == (48, 16, 16)
     assert block.part_stream() == f"{build}.{part}"
-    before = block.part_key()
+    before = block.revision_id()
     block.move_by(golf_py.Location.translation(1, 0, 0))
     assert block.part_stream() == f"{build}.{part}"
-    assert block.part_key() == f"{build}.{part}.{int(version, 16) + 1:016x}"
-    assert block.part_key() != before
+    assert block.revision_id() == f"{build}.{part}.{int(version, 16) + 1:016x}"
+    assert block.revision_id() != before
     assert block.fork().part_stream() != block.part_stream()
 
 
@@ -396,18 +419,18 @@ other = Pos(-5, 0, 0) * independent
 assert other.inner.bounding_box().min()[0] == -6
 
 alias = original.inner
-before = alias.part_key()
+before = alias.revision_id()
 faces = alias.faces()
 face, untouched = faces[0], faces[1]
 assert alias.set_face_colour(face, (1, 0, 0)) is None
-assert before != alias.part_key()
-assert alias.record().changed() == [face.id()]
+assert before != alias.revision_id()
+assert alias.record().changed() == [face.debug_record_key()]
 assert alias.set_face_colour(face, (0, 0, 1)) is None
 assert face.colour(alias) == (0, 0, 1, None)
 assert alias.set_face_colour(untouched, (0, 0, 1)) is None
 assert alias.set_name("painted") is None
 assert original.inner.name() == "painted"
-assert independent.inner.part_key() != alias.part_key()
+assert independent.inner.revision_id() != alias.revision_id()
 
 
 def compound_cubes(centres):
@@ -419,25 +442,27 @@ def compound_cubes(centres):
 
 
 def body_inputs(part):
-    return [(part.part_key(), body.id()) for body in part.bodies()]
+    return [(part.revision_id(), body.debug_record_key()) for body in part.bodies()]
 
 
 def check_body_history(part, targets, tools):
     record = part.record()
     for body, expected in zip(part.bodies(), targets, strict=True):
         for rows, inputs in [(record.target_bodies(), expected), (record.tool_bodies(), tools)]:
-            assert [(row.part(), row.from_entity()) for row in rows if row.entity() == body.id()] == inputs
+            assert [
+                (row.part(), row.from_entity()) for row in rows if row.entity() == body.debug_record_key()
+            ] == inputs
 
 
 shift = golf_py.Location.translation(1, 0, 0)
 tool = alias.placed_at([shift])[0]
-source_keys = alias.part_key(), tool.part_key()
+source_keys = alias.revision_id(), tool.revision_id()
 union, cut, common = (
     golf_py.Part.union([alias, tool]),
     golf_py.Part.difference(alias, [tool]),
     golf_py.Part.intersection(alias, tool),
 )
-assert (alias.part_key(), tool.part_key()) == source_keys
+assert (alias.revision_id(), tool.revision_id()) == source_keys
 assert [round(p.volume(), 9) for p in (union, cut, common)] == [36, 12, 12]
 assert {s.part() for s in cut.record().sources()} == set(source_keys)
 for result in (union, cut, common):
@@ -468,9 +493,9 @@ for result, volume in ((union, 36), (cut, 12), (common, 12)):
     assert replay.bounding_box().max() == result.bounding_box().max()
 for part in (alias, tool, union, cut, common):
     assert part.move_by(shift) is None
-assert alias.intersect(alias) is None
+assert isinstance(alias.intersect(alias), golf_py.BooleanEdit)
 volume = alias.volume()
-assert alias.fuse_all([alias, alias]) is None
+assert isinstance(alias.fuse_all([alias, alias]), golf_py.BooleanEdit)
 assert abs(alias.volume() - volume) < 1e-8
 assert abs(golf_py.Part.intersection(alias, alias).volume() - volume) < 1e-8
 assert fillet(original.edges()[0], 0.1) is original
@@ -479,14 +504,14 @@ print("named edits advance aliases, and independent Booleans preserve their inpu
 # The default mirror plane is XZ. Start with the half on its positive Y side.
 half = Pos(0, 5, 0) * Box(10, 10, 10)
 alias = half
-source = half.inner.part_key()
+source = half.inner.revision_id()
 reflected = half.copy().mirror()
-assert half.inner.part_key() == source
+assert half.inner.revision_id() == source
 assert alias.bounding_box().min.Y == 0
 assert reflected.bounding_box().max.Y == 0
 assert abs((half + reflected).volume - 2000) < 1e-8
 assert mirror(half) is half
-assert alias.inner.part_key() != source
+assert alias.inner.revision_id() != source
 assert alias.bounding_box().max.Y == 0
 
 # A positive offset with openings walls the box outside its faces, rounded round its edges, up to
@@ -525,17 +550,17 @@ plate = golf_py.Part.empty()
 outline = golf_py.Sketch.rectangle(plate, 40, 20)
 alias = outline
 copy = outline.copy(plate)
-assert str(outline.id()) == "Sketch(1v1)" and copy.id() != outline.id()
+assert outline.debug_record_key().text() == "Sketch(1v1)" and copy.debug_record_key() != outline.debug_record_key()
 outline.fillet_corners(plate, 5)
 assert abs(alias.area(plate) - (800 - (4 - math.pi) * 25)) < 1e-9
 assert abs(copy.area(plate) - 800) < 1e-9
 assert plate.sketches() == [outline, copy]
 # Extruding adds a body and returns its faces by where they are; the sketch stays.
-(made,) = outline.extrude(plate, 4)
+(made,) = outline.extrude(plate, 4).regions()
 assert [len(made.start_faces()), len(made.end_faces()), len(made.walls())] == [1, 1, 8]
 assert plate.num_solids() == 1 and plate.sketches() == [outline, copy]
 hole = golf_py.Sketch.circle(plate, 2).place_on(plate, made.end_faces()[0].plane(plate))
-(cut,) = hole.extrude_cut(plate, made.body(), -6)
+(cut,) = hole.extrude_cut(plate, made.body(), -6).regions()
 assert [len(cut.start_faces()), len(cut.end_faces()), len(cut.walls())] == [0, 0, 1]
 apart = golf_py.Sketch.circle(plate, 1).translate(plate, 100, 0)
 try:
@@ -548,13 +573,13 @@ assert plate.num_solids() == 1
 part = golf_py.Part.cuboid(2, 2, 2)
 warm_face, cold_face = part.faces()[:2]
 assert abs(warm_face.area(part) - 4) < 1e-9
-assert part.intersect(golf_py.Part.cuboid(1, 1, 1)) is None
+assert isinstance(part.intersect(golf_py.Part.cuboid(1, 1, 1)), golf_py.BooleanEdit)
 assert abs(part.faces()[0].area(part) - 1) < 1e-9
 for stale in (warm_face, cold_face):
     try:
         stale.area(part)
     except golf_py.NotFoundError as error:
-        assert error.entities == [stale.id()]
+        assert error.debug_record_keys == [stale.debug_record_key()]
     else:
         raise AssertionError("the intersection replaced the face")
 
@@ -606,7 +631,7 @@ def record_edit_states():
     same = body.move_by(box, golf_py.Location.translation(0, 0, 0))
     assert same == body
     moved = body.move_by(box, golf_py.Location.translation(2, 3, 4))
-    assert moved == body and moved.id() != body.id()
+    assert moved == body and moved.debug_record_key() != body.debug_record_key()
     steps = json.loads(golf_py.take_operations())
     assert [(s["owner"], s["name"], s["inputs"], s["output"]) for s in steps] == [("Body", "move_by", [0], 1)]
 
@@ -625,7 +650,11 @@ def placed_primitives():
         centred.move_by(location)
         assert max(abs(x - y) for x, y in zip(centred.centre(), placed.centre())) < 1e-8
         assert max(abs(x - y) for x, y in zip(centred.bounding_box().min(), placed.bounding_box().min())) < 1e-8
-        assert set(placed.faces().ids() + placed.edges().ids() + placed.vertices().ids()) <= set(placed.record().made())
+        assert set(
+            placed.faces().debug_record_keys()
+            + placed.edges().debug_record_keys()
+            + placed.vertices().debug_record_keys()
+        ) <= set(placed.record().made())
 
 
 def imported_parts_are_independent():
@@ -636,9 +665,10 @@ def imported_parts_are_independent():
     original = next(read.assembly.iter_unique_parts())
     first, second = original.fork(), original.fork()
     for part in (first, second):
-        for entity in read.entity_ids((0,)):
-            if entity.startswith("Face("):
-                assert part.face(entity).id() == entity
+        for _, entity in read.entity_rows((0,)):
+            if isinstance(entity, golf_py.Face):
+                (resolved,) = entity.resolve(part)
+                assert resolved in part.faces()
         part.move_by(golf_py.Location.translation(5, 0, 0))
     assert list(read.assembly.iter_unique_parts()) == [original]
     assert original.bounding_box().min()[0] == -1
@@ -775,9 +805,11 @@ def boolean_body_frames():
     for query, tool in [(cube.intersection_at, cube), (cube.intersection_at, small), (cube.difference_at, small)]:
         record = query(identity, tool, identity).record()
         assert [(s.part(), s.from_entity()) for s in record.target_bodies()] == [
-            (cube.part_key(), cube.bodies()[0].id())
+            (cube.revision_id(), cube.bodies()[0].debug_record_key())
         ]
-        assert [(s.part(), s.from_entity()) for s in record.tool_bodies()] == [(tool.part_key(), tool.bodies()[0].id())]
+        assert [(s.part(), s.from_entity()) for s in record.tool_bodies()] == [
+            (tool.revision_id(), tool.bodies()[0].debug_record_key())
+        ]
 
     a = golf_py.Part.cylinder(1, 3)
     a.move_by(translation(7, 5, 0))
@@ -786,7 +818,9 @@ def boolean_body_frames():
 
     def keys(part):
         return tuple(
-            e.id() for entities in (part.bodies(), part.faces(), part.edges(), part.vertices()) for e in entities
+            e.debug_record_key()
+            for entities in (part.bodies(), part.faces(), part.edges(), part.vertices())
+            for e in entities
         )
 
     before = keys(a)
@@ -799,13 +833,16 @@ def boolean_body_frames():
     moved = pair.fork()
     first, sibling = moved.bodies()
     motion = translation(17, 4, 2) * golf_py.Location.rotation(11, 23, -41)
-    before_faces = {face.id(): face.centre(moved) + face.normal(moved) for face in moved.faces()}
+    before_faces = {face.debug_record_key(): face.centre(moved) + face.normal(moved) for face in moved.faces()}
     revised = first.move_by(moved, motion)
-    assert {body.id() for body in moved.bodies()} == {sibling.id(), revised.id()}
+    assert {body.debug_record_key() for body in moved.bodies()} == {
+        sibling.debug_record_key(),
+        revised.debug_record_key(),
+    }
     fixed = turned = 0
     for face in moved.faces():
         centre, normal = face.centre(moved), face.normal(moved)
-        old = before_faces[face.id()]
+        old = before_faces[face.debug_record_key()]
         if max(abs(x - y) for x, y in zip(centre + normal, old)) < 1e-7:
             fixed += 1
         else:
@@ -816,12 +853,12 @@ def boolean_body_frames():
     twice = pair.fork()
     twice.split(golf_py.Plane.YZ.offset(2), golf_py.Keep.Both)
     assert len(twice.bodies()) == 3
-    before = pair.part_key(), keys(pair)
+    before = pair.revision_id(), keys(pair)
     pair.cut(golf_py.Part.cuboid(1, 1, 1, translation(300, 0, 0)))
-    assert before == (pair.part_key(), keys(pair))
-    bodies = {body.id() for body in pair.bodies()}
+    assert before == (pair.revision_id(), keys(pair))
+    bodies = {body.debug_record_key() for body in pair.bodies()}
     pair.cut(golf_py.Part.cuboid(1, 1, 1, translation(3, 0, 2)))
-    assert len(pair.bodies()) == 2 and len(bodies & {body.id() for body in pair.bodies()}) == 1
+    assert len(pair.bodies()) == 2 and len(bodies & {body.debug_record_key() for body in pair.bodies()}) == 1
     assert abs(pair.volume() - 159.5) < 1e-7
 
     for operation, count, volume in [("fuse", 1, 130), ("cut", 2, 126), ("intersect", 2, 2)]:
@@ -867,7 +904,7 @@ def matching_and_edits_in_mixed_frames():
     for edit in ("cut", "shell", "fillet"):
         pair = golf_py.Part.union([origin, golf_py.Part.cuboid(4, 3, 2, t(80, 0, 0))])
         pair.bodies()[1].move_by(pair, move * t(-80, 0, 0))
-        fixed_key = pair.bodies()[0].id()
+        fixed_key = pair.bodies()[0].debug_record_key()
         reference = golf_py.Part.cuboid(4, 3, 2)
         cutter_at = t(1.75, 0.9, 0.4) * r(-11, 27, 9)
         for part, pose in [(pair, move), (reference, golf_py.Location.IDENTITY)]:
@@ -885,7 +922,7 @@ def matching_and_edits_in_mixed_frames():
                 )
                 part.fillet(edge, 0.2)
         reference.move_by(move)
-        assert pair.bodies()[0].id() == fixed_key
+        assert pair.bodies()[0].debug_record_key() == fixed_key
         assert abs(pair.volume() - reference.volume() - origin.volume()) < 1e-6
         expected = (origin, reference)
         volume = sum(q.volume() for q in expected)
@@ -947,7 +984,7 @@ def sheets_and_the_opened_error():
     assert issubclass(golf_py.OpenedError, golf_py.FailedError)
     assert golf_py.OpenedError.__name__ == "OpenedError"
     box = golf_py.Part.cuboid(2, 2, 2)
-    (sheet,) = box.bodies()[0].into_sheet(box)
+    (sheet,) = box.bodies()[0].into_sheet(box).sheets()
     assert isinstance(sheet, golf_py.Sheet)
     assert box.sheets() == [sheet] and box.bodies() == [] and box.wireframes() == []
     assert sheet.is_closed(box) and len(sheet.faces(box)) == 6
@@ -971,15 +1008,14 @@ def a_body_or_sheet_meshes_alone_whatever_the_product():
     tool = golf_py.Part.cuboid(1, 1, 1, golf_py.Location.translation(12, 0, 0))
     part = golf_py.Part.union([bracket, tool])
     body, kept = part.bodies()
-    (sheet,) = kept.into_sheet(part)
+    (sheet,) = kept.into_sheet(part).sheets()
     # The product is the body alone, so the body's mesh draws what the part's does.
     product, own = part.mesh(0.1, 15), body.mesh(part, 0.1, 15)
-    assert (product.points(), product.triangles(), product.faces()) == (
-        own.points(),
-        own.triangles(),
-        own.faces(),
-    )
-    assert sorted(set(sheet.mesh(part, 0.1, 15).faces())) == sorted(f.id() for f in sheet.faces(part))
+    assert product.points() == own.points()
+    assert product.triangles() == own.triangles()
+    assert product.triangle_face_indices() == own.triangle_face_indices()
+    assert list(product.unique_faces()) == list(own.unique_faces())
+    assert set(sheet.mesh(part, 0.1, 15).unique_faces()) == set(sheet.faces(part))
     # A unit cube meshes to twelve triangles.
     closed = sheet.closed_mesh(part, 0.1, 15)
     # Keep meshes and both handles alive while dropping the part that issued them.
@@ -991,7 +1027,9 @@ def a_body_or_sheet_meshes_alone_whatever_the_product():
     restored = pickle.loads(pickle.dumps((body, sheet)))
     for handle, mesh in zip(restored, (own, closed), strict=True):
         (resolved,) = handle.resolve(fork)
-        assert set(resolved.mesh(fork, 0.1, 15).faces()) == set(mesh.faces())
+        assert set(resolved.mesh(fork, 0.1, 15).unique_faces()) == {
+            face for old in mesh.unique_faces() for face in old.resolve(fork)
+        }
 
     # A slab through the bracket splits it; a cut takes a part of solids alone.
     part = golf_py.Part.union([bracket, tool])
@@ -1000,7 +1038,7 @@ def a_body_or_sheet_meshes_alone_whatever_the_product():
     try:
         body.mesh(part, 0.1, 15)
     except golf_py.AmbiguousError as error:
-        assert error.operation == "mesh" and error.entities == [body.id()], error
+        assert error.operation == "mesh" and error.debug_record_keys == [body.debug_record_key()], error
     else:
         raise AssertionError("a body split in two was meshed as one")
     piece = body.resolve(part)[0]
@@ -1008,7 +1046,7 @@ def a_body_or_sheet_meshes_alone_whatever_the_product():
     try:
         piece.mesh(part, 0.1, 15)
     except golf_py.NotFoundError as error:
-        assert error.operation == "mesh" and error.entities == [piece.id()], error
+        assert error.operation == "mesh" and error.debug_record_keys == [piece.debug_record_key()], error
     else:
         raise AssertionError("a removed body was meshed")
 
@@ -1032,7 +1070,7 @@ def sewing_and_the_opened_result():
         assert e.part.sheets() == [sheet] and e.part.num_solids() == 0
         assert len(sheet.faces(e.part)) == 5 and not sheet.is_closed(e.part)
     closed = golf_py.Part.sew(apart, 1e-3)
-    body = closed.sheets()[0].into_solid(closed, 1e-3)
+    body = closed.sheets()[0].into_solid(closed, 1e-3).body()
     assert closed.bodies() == [body] and closed.sheets() == []
     open_part = golf_py.Part.sew(apart[:5], 1e-3)
     (open_sheet,) = open_part.sheets()
@@ -1040,8 +1078,8 @@ def sewing_and_the_opened_result():
         open_sheet.into_solid(open_part, 1e-3)
         raise AssertionError("an open sheet was made a solid")
     except golf_py.OpenedError as e:
-        assert list(e.entities) == [open_sheet.id()]
-        assert [s.id() for s in e.sheets] == [open_sheet.id()]
+        assert list(e.debug_record_keys) == [open_sheet.debug_record_key()]
+        assert [s.debug_record_key() for s in e.sheets] == [open_sheet.debug_record_key()]
         assert len(e.sheets[0].faces(e.part)) == 5
     assert open_part.sheets() == [open_sheet]
 
@@ -1073,7 +1111,7 @@ def a_continued_face_keeps_its_stable_id_through_a_mirror_and_a_flatten():
     assert stable.startswith("Face#") and "@" in stable, stable
     part.mirror_by(golf_py.Plane.XY)
     (mirrored,) = top.resolve(part)
-    assert mirrored.id() != top.id()
+    assert mirrored.debug_record_key() != top.debug_record_key()
     assert mirrored.stable_id() == stable
     part.flatten_tracking()
     assert top.resolve(part) == [mirrored]
@@ -1222,23 +1260,24 @@ def shared_import_paths():
         assert a.path == (0, 0) and b.path == (1, 0)
         assert a.part is b.part
         assert read.assembly.placements[0].target is read.assembly.placements[1].target
-        assert read.file_ids(a.path) == read.file_ids(b.path)
-        assert read.entity_ids(a.path) == read.entity_ids(b.path)
-        assert set(a.part.faces().ids()) <= set(read.entity_ids(a.path))
-        ids = read.file_ids(a.path), read.entity_ids(a.path)
+        ids = read.entity_rows(a.path)
+        assert ids == read.entity_rows(b.path)
+        assert set(a.part.faces()) <= {
+            resolved for _, entity in ids if isinstance(entity, golf_py.Face) for resolved in entity.resolve(a.part)
+        }
         a.part.move_by(golf_py.Location.translation(1, 0, 0))
-        assert ids == (read.file_ids(b.path), read.entity_ids(b.path))
+        assert ids == read.entity_rows(b.path)
         module_def = read.assembly.placements[0].target
         read.assembly.place(a.part, "loose")
         read.assembly.reorder(2, 0)
-        assert read.entity_ids((0,)) == read.entity_ids((1, 0))
+        assert read.entity_rows((0,)) == read.entity_rows((1, 0))
         original = weakref.ref(a.part)
         module_def.placements[0].target = a.part.fork()
         del a, b
         read.assembly.remove(0)
         assert original() is None
         try:
-            read.entity_ids((0, 0))
+            read.entity_rows((0, 0))
         except IndexError:
             pass
         else:
@@ -1248,6 +1287,87 @@ def shared_import_paths():
     assert step.assembly.placements[0].target is step.assembly.placements[1].target
     assert len(list(step.assembly.iter_unique_parts())) == 1
     assert len(list(step.assembly.iter_placed_parts())) == 2
+
+
+def persistent_occurrences():
+    part = golf_py.Part.cuboid(2, 3, 4)
+    module = golf_py.Assembly("module")
+    module.place(part)
+    root = golf_py.Assembly("root")
+    root.place(module, "shared", golf_py.Location.translation(4, 0, 0))
+    root.place(module, "shared", golf_py.Location.translation(9, 0, 0))
+    first, second = root.iter_placed_parts()
+    left, right = first.occurrence_ref, second.occurrence_ref
+    assert left != right and left.path[-1] == right.path[-1]
+    assert left == golf_py.OccurrenceRef(left.root, left.path)
+    assert hash(left) == hash(pickle.loads(pickle.dumps(left)))
+    payload = pickle.dumps((root, left))
+    a, saved = pickle.loads(payload)
+    b, _ = pickle.loads(payload)
+    a.place(part)
+    b.place(part)
+    assert list(a.iter_placed_parts())[-1].occurrence_ref != list(b.iter_placed_parts())[-1].occurrence_ref
+    assert a.resolve_occurrence(saved).location.position() == (4, 0, 0)
+    a2, saved2 = pickle.loads(pickle.dumps((a, saved)))
+    assert a2.resolve_occurrence(saved2).path == (0, 0)
+
+    fork = root.fork()
+    fork.reorder(1, 0)
+    assert fork.resolve_occurrence(left).path == (1, 0)
+    fork.placements[1].target = module.fork()
+    assert fork.resolve_occurrence(left).part is part
+
+    def check_error(call, error_type, kind, detail):
+        try:
+            call()
+        except error_type as error:
+            assert error.kind == kind and error.operation == "resolve_occurrence"
+            assert str(error) == f"resolve_occurrence: {detail}"
+        else:
+            raise AssertionError("unexpectedly resolved the occurrence")
+
+    fork.placements[1].target = part
+    check_error(
+        lambda: fork.resolve_occurrence(left),
+        golf_py.NotFoundError,
+        "NotFound",
+        "occurrence path continues past a part",
+    )
+    shortened = golf_py.OccurrenceRef(left.root, left.path[:1])
+    check_error(
+        lambda: root.resolve_occurrence(shortened),
+        golf_py.NotFoundError,
+        "NotFound",
+        "occurrence path ends at an assembly",
+    )
+    fork.remove(1)
+    check_error(
+        lambda: fork.resolve_occurrence(left),
+        golf_py.NotFoundError,
+        "NotFound",
+        "missing occurrence placement",
+    )
+    check_error(
+        lambda: fork.measure([golf_py.MeasurementSelection.part(0)], [left]),
+        golf_py.NotFoundError,
+        "NotFound",
+        "missing occurrence placement",
+    )
+    assert root.resolve_occurrence(left).path == (0, 0)
+    check_error(
+        lambda: golf_py.Assembly("root").resolve_occurrence(left),
+        golf_py.WrongPartError,
+        "WrongPart",
+        "occurrence belongs to a different assembly root",
+    )
+
+    for preserve_ids in (False, True):
+        read = golf_py.import_transfer(golf_py.export_transfer(root, preserve_ids=preserve_ids))
+        assert [row.occurrence_ref for row in read.assembly.iter_placed_parts()] == [left, right]
+        assert read.assembly.resolve_occurrence(right).location.position() == (9, 0, 0)
+
+
+persistent_occurrences()
 
 
 shared_import_paths()
@@ -1412,7 +1532,7 @@ def saved_handles_name_their_entities_after_a_load():
     try:
         loaded["body"].colour(part)
     except golf_py.AmbiguousError as error:
-        assert error.entities == [loaded["body"].id()]
+        assert error.debug_record_keys == [loaded["body"].debug_record_key()]
     else:
         raise AssertionError("a body split in two was taken as one")
     again = pickle.loads(payload)
@@ -1463,13 +1583,13 @@ def sketches_chains_and_what_they_make_save_with_their_part():
     (loaded["outline"],) = loaded["outline"].resolve(part)
     (loaded["path"],) = loaded["path"].resolve(part)
     assert part.sketches() == [loaded["outline"]] and part.chains() == [loaded["path"]]
-    (made,) = loaded["feature"]
+    (made,) = loaded["feature"].regions()
     assert made.body().resolve(part) == part.bodies() and len(made.walls()) == 4
     assert all(face.resolve(part)[0] in part.faces() for face in made.start_faces() + made.end_faces() + made.walls())
     assert abs(part.volume() - 3200) <= 1e-9 * 3200, part.volume()
     below = loaded["outline"].extrude(part, -4)
-    assert len(below) == 1 and len(part.bodies()) == 2
-    assert len(loaded["path"].extrude_open(part, 4)) == 1
+    assert len(below.regions()) == 1 and len(part.bodies()) == 2
+    assert len(loaded["path"].extrude_open(part, 4).sheets()) == 1
     other = pickle.loads(payload)["part"]
     assert len(other.bodies()) == 1 and outline.resolve(other) == other.sketches()
     try:
@@ -1483,6 +1603,64 @@ def sketches_chains_and_what_they_make_save_with_their_part():
 sketches_chains_and_what_they_make_save_with_their_part()
 
 
+def swept_sheets_resolve_on_the_result_fork():
+    source = golf_py.Part.cuboid(3, 4, 5)
+    edge = source.edges().parallel_to(source, golf_py.Axis.X)[0]
+    swept = source.extrude_entities([], [edge], [], (0, 0, 1), 2)
+    fork = swept.part()
+    assert source.sheets() == []
+    assert len(swept.sheets()) == 1
+    assert fork.resolve(swept.sheets()) == fork.sheets()
+
+
+swept_sheets_resolve_on_the_result_fork()
+
+
+def a_translated_sweep_keeps_its_handles_on_a_tilted_helix():
+    part = golf_py.Part.empty()
+    sketch = golf_py.Sketch.circle(part, 0.5)
+    path = golf_py.Path.helix(20, 60, 2, direction=(0, 0.2, 1))
+    made = sketch.sweep_translated(part, path)
+    assert made.bodies() == made.changes().created().bodies() == part.bodies()
+    assert len(made.bodies()) == 1
+    assert made.sheets() == []
+    assert sketch.resolve(part) == [sketch]
+    restored, history = pickle.loads(pickle.dumps((part, made)))
+    assert history.bodies()[0].resolve(restored) == restored.bodies()
+
+
+a_translated_sweep_keeps_its_handles_on_a_tilted_helix()
+
+
+def edit_results_save_without_owning_their_part():
+    part = golf_py.Part.cuboid(12, 8, 4)
+    before = part.bodies()[0]
+    split = part.split(golf_py.Plane.YZ, golf_py.Keep.Both)
+    assert len(split.above()) == len(split.below()) == 1
+    continuation = next(row for row in split.changes().continuations() if row.before() == before)
+    assert set(continuation.after().bodies()) == set(part.bodies())
+    removed = part.remove_body(split.below()[0])
+    part.set_name("one half")
+    history = (part, split, removed)
+    for _ in range(2):
+        history = pickle.loads(pickle.dumps(history))
+    owner, split, removed = history
+    (old,) = removed.removed().bodies()
+    assert old.resolve(owner) == []
+    assert split.above()[0].resolve(owner) == owner.bodies()
+    assert len(split.changes().created().faces()) == 2
+    assert not split.changes().unresolved().bodies()
+
+    detached = pickle.loads(pickle.dumps(split))
+    assert detached.above()[0].resolve(owner) == owner.bodies()
+    weak_part = weakref.ref(part)
+    del part
+    assert weak_part() is None
+
+
+edit_results_save_without_owning_their_part()
+
+
 def copying_features_preserves_their_binding():
     import copy
     from dataclasses import asdict, dataclass
@@ -1493,7 +1671,7 @@ def copying_features_preserves_their_binding():
 
     plate = golf_py.Part.empty()
     profile = golf_py.Sketch.rectangle(plate, 4, 4)
-    (blank,) = profile.extrude(plate, 4)
+    (blank,) = profile.extrude(plate, 4).regions()
     (top,) = blank.end_faces()
     assert asdict(Features(top))["top"].area(plate) == top.area(plate)
     for clone in (copy.copy, copy.deepcopy):
@@ -1526,7 +1704,7 @@ def a_detached_handle_requires_resolution_and_preserves_ancestry():
     def selections():
         plate = golf_py.Part.empty()
         outline = golf_py.Sketch.rectangle(plate, 4, 4)
-        (feature,) = outline.extrude(plate, 4)
+        (feature,) = outline.extrude(plate, 4).regions()
         assembly = golf_py.Assembly()
         placement = assembly.place(plate, bodies=plate.bodies())
         iterator = assembly.iter_unique_parts()
@@ -1643,8 +1821,8 @@ def a_placement_of_bodies_a_fuse_merges_gives_the_merged_body_once():
                 placement, part, before = pickle.loads(pickle.dumps((placement, part, before), protocol=5))
             assert len(placement.bodies) == 2, attached
         placement.target = before
-        assert sorted(b.id() for s in placement.bodies for b in s.resolve(before)) == sorted(
-            b.id() for b in before.bodies()
+        assert sorted(b.debug_record_key().text() for s in placement.bodies for b in s.resolve(before)) == sorted(
+            b.debug_record_key().text() for b in before.bodies()
         ), attached
         if attached:
             (placed,) = assembly.iter_placed_parts()
@@ -1690,3 +1868,402 @@ def an_edge_a_sheet_cut_rebuilds_is_untracked_through_a_flatten_and_a_pickle():
 
 
 an_edge_a_sheet_cut_rebuilds_is_untracked_through_a_flatten_and_a_pickle()
+
+
+def check_tracked_analysis(g):
+    a = g.Part.cuboid(6, 6, 6)
+    b = g.Part.cuboid(6, 6, 6)
+    faces = a.faces()
+    top = faces[0]
+    edge = a.edges()[0]
+    assert top.debug_record_key() == b.faces()[0].debug_record_key()
+    assert top != b.faces()[0]
+    try:
+        top.plane(b)
+    except g.WrongPartError as error:
+        assert error.entities == [top] and error.operand_indices == [0]
+        assert error.debug_record_keys == [top.debug_record_key()]
+    else:
+        raise AssertionError("foreign face accepted")
+    assert g.VolatileRecordKey.parse(top.debug_record_key().text()) == top.debug_record_key()
+    assert a.resolve([top, edge, top]) == [top, edge]
+    branch = a.fork()
+    try:
+        g.Run().show(branch, highlight=[top])
+    except g.WrongPartError:
+        pass
+    else:
+        raise AssertionError("implicit ancestor highlight")
+    g.Run().show(branch, highlight=branch.resolve([top, edge]))
+    assert faces.resolve(a).stable_ids() == faces.stable_ids()
+    assert len(faces - faces.resolve(a)) == 0
+    for row in a.match_faces(b):
+        assert row.faces(0)[0] in faces
+        assert row.faces(1)[0] in b.faces()
+    mesh = a.mesh(0.1, 15)
+    table = mesh.unique_faces()
+    indices = mesh.triangle_face_indices()
+    assert len(indices) == len(mesh.triangles()) == 12
+    assert len(table) == 6
+    for i, index in enumerate(indices):
+        assert mesh.face(i) == table[index]
+        assert table[index].area(a) == 36
+    assert a.resolve([table[0]] * 2) == [table[0]]
+    fork = a.fork()
+    assert fork.resolve([top]) == top.resolve(fork)
+    saved = set(faces)
+    a.cut(g.Part.cuboid(1, 10, 10))
+    assert set(faces) == saved
+    assert a.resolve(list(faces)) == list(faces.resolve(a))
+    assert len(faces.resolve(a)) == 10
+    assert all(f.area(a) > 0 for f in faces.resolve(a))
+    assert a.record().output_revision_id() == a.revision_id()
+    assert len(a.record().made()) == len(a.record().made_handles())
+    empty = g.Part.empty().mesh(0.1, 15)
+    assert empty.unique_faces() == [] and empty.triangle_face_indices() == []
+
+
+check_tracked_analysis(golf_py)
+
+
+def plate_and_grooved():
+    """A 40 by 30 by 10 plate, and an independently built copy with a groove across its top that
+    splits the top face in two."""
+    plate = golf_py.Part.cuboid(40, 30, 10)
+    grooved = golf_py.Part.cuboid(40, 30, 10)
+    grooved.cut(golf_py.Part.cuboid(4, 40, 2, golf_py.Location.translation(0, 0, 5)))
+    return plate, grooved
+
+
+def stable_ids(handles):
+    return sorted(handle.stable_id() for handle in handles)
+
+
+def entity_comparison_looks_up_both_directions():
+    plate, grooved = plate_and_grooved()
+    z = golf_py.Axis.Z
+    (top,) = plate.faces().highest(plate, z)
+    tops = grooved.faces().highest(grooved, z)
+    matches = plate.compare_entities(grooved, golf_py.Location.IDENTITY)
+    assert isinstance(matches, golf_py.EntityMatches)
+    assert matches.complete() and not matches.ambiguous() and matches.issues() == []
+    assert matches.transform().position() == (0, 0, 0)
+    forward = matches.forward_faces(top)
+    assert isinstance(forward, golf_py.FaceList) and stable_ids(forward) == stable_ids(tops) and len(forward) == 2
+    assert stable_ids(matches.forward_faces([top, top])) == stable_ids(tops)
+    assert stable_ids(matches.forward_faces(plate.faces().highest(plate, z))) == stable_ids(tops)
+    assert stable_ids(matches.reverse_faces(forward)) == [top.stable_id()]
+    assert len(matches.forward_faces([])) == 0
+    (corner,) = plate.vertices().filter_by(plate, lambda v: v.point(plate) == (20, 15, 5))
+    assert len(matches.forward_vertices(corner)) == 1
+    long_edge = [e for e in top.edges(plate) if e.length(plate) == 40 and e.centre(plate)[1] == 15]
+    assert len(matches.forward_edges(long_edge)) == 2
+    assert len(matches.reverse_edges(matches.forward_edges(long_edge))) == 1
+    unmatched = matches.unmatched_after()
+    assert isinstance(unmatched, golf_py.UnmatchedEntities) and len(unmatched.faces()) == 3
+    assert len(matches.unmatched_before().faces()) == 0
+    try:
+        matches.forward_faces(tops[0])
+    except golf_py.WrongPartError as error:
+        assert error.entities == [tops[0]]
+    else:
+        raise AssertionError("a handle of the after side was looked up as before")
+    for tolerance in (0, -1, float("nan"), "1e-3"):
+        try:
+            plate.compare_entities(grooved, golf_py.Location.IDENTITY, tolerance)
+        except golf_py.InvalidArgumentError:
+            pass
+        else:
+            raise AssertionError(f"tolerance {tolerance!r} was accepted")
+    assert plate.compare_entities(grooved, golf_py.Location.IDENTITY, 1e-3).complete()
+    assert plate.compare_entities(
+        grooved, tolerance=golf_py.Tolerance.given(1e-3), transform=golf_py.Location.IDENTITY
+    ).complete()
+
+
+entity_comparison_looks_up_both_directions()
+
+
+def entity_comparison_errors_are_golf_errors():
+    assert issubclass(golf_py.AlignmentError, golf_py.GolfError)
+    assert issubclass(golf_py.AlignmentError, RuntimeError)
+    assert issubclass(golf_py.IncompleteMatchError, golf_py.GolfError)
+    assert issubclass(golf_py.IncompleteMatchError, LookupError)
+    plate = golf_py.Part.cuboid(40, 30, 10)
+    try:
+        plate.compare_entities(golf_py.Part.empty())
+    except golf_py.AlignmentError as error:
+        assert error.kind == "Alignment" and error.operation
+    else:
+        raise AssertionError("an automatic alignment with an empty part succeeded")
+    nothing = plate.compare_entities(golf_py.Part.empty(), golf_py.Location.IDENTITY)
+    assert nothing.complete() and len(nothing.forward_faces(plate.faces())) == 0
+    assert stable_ids(nothing.unmatched_before().faces()) == stable_ids(plate.faces())
+    assert len(nothing.unmatched_after().faces()) == 0
+
+
+entity_comparison_errors_are_golf_errors()
+
+
+def an_undecided_sliver_raises_incomplete_match_with_its_issues():
+    block = golf_py.Part.cuboid(10, 10, 10)
+    shifted = golf_py.Part.cuboid(10, 10, 10, golf_py.Location.translation(10 - 5e-4, 0, 0))
+    sliver = block.compare_entities(shifted, golf_py.Location.IDENTITY, 1e-3)
+    (top,) = block.faces().highest(block, golf_py.Axis.Z)
+    try:
+        sliver.forward_faces(top)
+    except golf_py.IncompleteMatchError as error:
+        assert isinstance(error, LookupError)
+        assert (error.kind, error.operation, error.entities) == ("IncompleteMatch", "forward_faces", [top])
+        assert error.operand_indices == [0] and error.debug_record_keys == [top.debug_record_key()]
+    else:
+        raise AssertionError("an undecided sliver was looked up")
+    assert not sliver.complete()
+    issues = sliver.issues()
+    assert sorted(issue.side() for issue in issues) == ["after", "before"]
+    for issue in issues:
+        side = block if issue.side() == "before" else shifted
+        assert issue.code() == "sliver" and side.faces().highest(side, golf_py.Axis.Z)[0] in issue.faces()
+        assert all(len(face.resolve(side)) == 1 for face in issue.faces())
+        assert len(issue.edges()) == 4 and len(issue.vertices()) == 0
+    # A face the sliver cannot reach is still decided.
+    (left,) = block.faces().lowest(block, golf_py.Axis.X)
+    assert len(sliver.forward_faces(left)) == 0 and left in sliver.unmatched_before().faces()
+
+
+an_undecided_sliver_raises_incomplete_match_with_its_issues()
+
+
+def only_products_are_compared_unless_every_owner_is_asked_for():
+    import warnings
+
+    def box_and_pin():
+        part = golf_py.Part.union(
+            [golf_py.Part.cuboid(20, 20, 10), golf_py.Part.cylinder(2, 10, golf_py.Location.translation(30, 0, 0))]
+        )
+        part.set_product([part.bodies()[0]], [], [])
+        return part
+
+    before, after = box_and_pin(), box_and_pin()
+    pin = [face for face in before.faces() if face.kind(before) == golf_py.SurfaceKind.Cylinder]
+    products = before.compare_entities(after, golf_py.Location.IDENTITY)
+    try:
+        products.forward_faces(pin)
+    except golf_py.InvalidArgumentError:
+        pass
+    else:
+        raise AssertionError("a face outside the product was looked up")
+    assert len(products.unmatched_after().faces()) == 0
+    every = before.compare_entities(after, golf_py.Location.IDENTITY, all_owners=True)
+    assert stable_ids(every.forward_faces(pin)) == stable_ids(
+        face for face in after.faces() if face.kind(after) == golf_py.SurfaceKind.Cylinder
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        fitted = before.compare_entities(after, None, golf_py.Tolerance.DEFAULT, True)
+    assert len(fitted.forward_faces(pin)) == 1
+
+
+only_products_are_compared_unless_every_owner_is_asked_for()
+
+
+def entity_comparison_fits_after_into_before():
+    def stepped(at):
+        part = golf_py.Part.cuboid(40, 30, 10, at)
+        part.fuse(golf_py.Part.cuboid(10, 10, 10, at * golf_py.Location.translation(15, 10, 10)))
+        return part
+
+    placed = golf_py.Location.translation(100, 50, -20) * golf_py.Location.rotation(0, 0, 30)
+    before, after = stepped(golf_py.Location.IDENTITY), stepped(placed)
+    matches = before.compare_entities(after)
+    full = before.compare_entities(after, include_freeform=True)
+    assert not full.ambiguous() and full.complete()
+    assert not matches.ambiguous() and matches.complete()
+    for p in [(0, 0, 0), (20, 15, 5), (15, 10, 15)]:
+        moved = matches.transform().point(placed.point(p))
+        fitted = full.transform().point(placed.point(p))
+        assert all(math.isclose(a, b, abs_tol=1e-6) for a, b in zip(fitted, p))
+        assert all(math.isclose(a, b, abs_tol=1e-6) for a, b in zip(moved, p)), (moved, p)
+    assert len(matches.unmatched_before().faces()) == 0 and len(matches.unmatched_after().faces()) == 0
+
+
+entity_comparison_fits_after_into_before()
+
+
+def an_ambiguous_alignment_warns_once_where_it_is_made():
+    import warnings
+
+    plate = golf_py.Part.cuboid(40, 30, 10)
+    copy = golf_py.Part.cuboid(40, 30, 10)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        matches = plate.compare_entities(copy)
+        matches.issues(), matches.ambiguous(), matches.forward_faces(plate.faces())
+        pickle.loads(pickle.dumps(matches))
+        plate.compare_entities(copy, golf_py.Location.IDENTITY)
+    assert [w.category for w in caught] == [UserWarning], caught
+    assert caught[0].filename == __file__
+    assert matches.ambiguous() and matches.complete()
+    codes = [issue.code() for issue in matches.issues()]
+    assert codes == ["ambiguous_alignment"], codes
+    (issue,) = matches.issues()
+    assert isinstance(issue, golf_py.MatchIssue) and issue.message() == str(caught[0].message)
+    assert issue.side() in ("before", "after", "both")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        try:
+            plate.compare_entities(copy)
+        except UserWarning:
+            pass
+        else:
+            raise AssertionError("a warning filter's error was lost")
+
+
+an_ambiguous_alignment_warns_once_where_it_is_made()
+
+
+def an_entity_comparison_keeps_the_handles_it_recorded():
+    """Edits after a comparison leave its lookups unchanged; resolve follows them."""
+    plate = golf_py.Part.cuboid(40, 30, 10)
+    copy = golf_py.Part.cuboid(40, 30, 10)
+    z = golf_py.Axis.Z
+    (top,) = plate.faces().highest(plate, z)
+    matches = plate.compare_entities(copy, golf_py.Location.IDENTITY)
+    (matched,) = matches.forward_faces(top)
+    copy.cut(golf_py.Part.cuboid(4, 40, 2, golf_py.Location.translation(0, 0, 5)))
+    assert list(matches.forward_faces(top)) == [matched]
+    assert len(matched.resolve(copy)) == 2
+    assert stable_ids(matches.reverse_faces(matched)) == [top.stable_id()]
+    plate.cut(golf_py.Part.cuboid(50, 40, 4, golf_py.Location.translation(0, 0, 5)))
+    assert matched.resolve(copy) and top.resolve(plate) == []
+    assert list(matches.forward_faces(top)) == [matched]
+
+
+an_entity_comparison_keeps_the_handles_it_recorded()
+
+
+def an_entity_comparison_holds_no_part():
+    def compare():
+        plate, grooved = plate_and_grooved()
+        (top,) = plate.faces().highest(plate, golf_py.Axis.Z)
+        ambiguous = plate.compare_entities(golf_py.Part.cuboid(40, 30, 10))
+        matches = plate.compare_entities(grooved, golf_py.Location.IDENTITY)
+        kept = (
+            matches,
+            top,
+            matches.forward_faces(top),
+            matches.unmatched_after(),
+            matches.unmatched_before(),
+            ambiguous.issues(),
+        )
+        return (weakref.ref(plate), weakref.ref(grooved)), kept
+
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        parts, (matches, top, forward, unmatched, _, issues) = compare()
+    assert all(part() is None for part in parts)
+    assert stable_ids(matches.forward_faces(top)) == stable_ids(forward) and len(unmatched.faces()) == 3
+    assert [issue.code() for issue in issues] == ["ambiguous_alignment"]
+
+
+an_entity_comparison_holds_no_part()
+
+
+def an_entity_comparison_pickles_without_its_parts():
+    import warnings
+
+    plate, grooved = plate_and_grooved()
+    z = golf_py.Axis.Z
+    (top,) = plate.faces().highest(plate, z)
+    matches = plate.compare_entities(grooved, golf_py.Location.IDENTITY)
+    forward = matches.forward_faces(top)
+    alone = pickle.dumps((matches, top, forward), protocol=5)
+    assert b"_restore_part" not in alone
+    loaded, loaded_top, loaded_forward = pickle.loads(pickle.dumps(pickle.loads(alone)))
+    assert loaded.complete() and not loaded.ambiguous() and loaded.issues() == []
+    assert loaded.transform().position() == (0, 0, 0)
+    assert stable_ids(loaded.forward_faces(loaded_top)) == stable_ids(forward)
+    assert stable_ids(loaded.reverse_faces(loaded_forward)) == [top.stable_id()]
+    assert stable_ids(loaded.unmatched_after().faces()) == stable_ids(matches.unmatched_after().faces())
+    for face in loaded.forward_faces(loaded_top):
+        assert len(face.resolve(grooved)) == 1
+    # A saved comparison names the build that wrote it, and another build refuses it.
+    restore, (frame,) = copyreg.dispatch_table[type(matches)](matches)
+    assert frame[32:36] == bytes.fromhex("28 b5 2f fd")
+    assert stable_ids(restore(frame).forward_faces(loaded_top)) == stable_ids(forward)
+    try:
+        restore(b"!" + frame[1:])
+    except OSError as error:
+        assert "Rebuild" in str(error)
+    else:
+        raise AssertionError("a comparison saved by another build was restored")
+    try:
+        restore(frame[:-1])
+    except OSError:
+        pass
+    else:
+        raise AssertionError("a truncated comparison was restored")
+    # A detached comparison takes only handles detached from the same saved part.
+    try:
+        loaded.forward_faces(top)
+    except golf_py.WrongPartError:
+        pass
+    else:
+        raise AssertionError("a detached comparison looked up a handle bound to a live part")
+
+    # Each plain load restores its own detached parts and handles.
+    first, second = (pickle.loads(pickle.dumps((matches, plate, grooved, top))) for _ in range(2))
+    for again, before, after, handle in (first, second):
+        faces = again.forward_faces(handle)
+        assert len(faces) == 2
+        resolved = [face for f in faces for face in f.resolve(after)]
+        assert stable_ids(resolved) == stable_ids(after.faces().highest(after, z))
+        assert stable_ids(again.reverse_faces(faces)) == [handle.stable_id()]
+        assert sum(face.area(after) for face in resolved) == 1200 - 4 * 30
+    assert first[1] is not second[1]
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        ambiguous = plate.compare_entities(golf_py.Part.cuboid(40, 30, 10))
+    restored = pickle.loads(pickle.dumps(ambiguous))
+    assert restored.ambiguous() and [i.code() for i in restored.issues()] == ["ambiguous_alignment"]
+    assert restored.transform().position() == ambiguous.transform().position()
+
+
+an_entity_comparison_pickles_without_its_parts()
+
+
+def unmatched_entities_and_match_issues_pickle_alone():
+    import warnings
+
+    plate, grooved = plate_and_grooved()
+    matches = plate.compare_entities(grooved, golf_py.Location.IDENTITY)
+    unmatched = matches.unmatched_after()
+    payload = pickle.dumps(unmatched, protocol=5)
+    assert b"_restore_part" not in payload
+    loaded = pickle.loads(pickle.dumps(pickle.loads(payload)))
+    assert isinstance(loaded, golf_py.UnmatchedEntities)
+    assert stable_ids(loaded.faces()) == stable_ids(unmatched.faces()) and len(loaded.faces()) == 3
+    assert stable_ids(loaded.edges()) == stable_ids(unmatched.edges())
+    assert stable_ids(loaded.vertices()) == stable_ids(unmatched.vertices())
+    assert all(len(face.resolve(grooved)) == 1 for face in loaded.faces())
+    empty = pickle.loads(pickle.dumps(matches.unmatched_before()))
+    assert len(empty.faces()) == len(empty.edges()) == len(empty.vertices()) == 0
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        (issue,) = plate.compare_entities(golf_py.Part.cuboid(40, 30, 10)).issues()
+    again = pickle.loads(pickle.dumps(pickle.loads(pickle.dumps(issue))))
+    assert isinstance(again, golf_py.MatchIssue)
+    assert (again.code(), again.message(), again.side()) == (issue.code(), issue.message(), issue.side())
+    assert stable_ids(again.faces()) == stable_ids(issue.faces()) and stable_ids(again.edges()) == stable_ids(
+        issue.edges()
+    )
+    assert stable_ids(again.vertices()) == stable_ids(issue.vertices())
+    nested = pickle.loads(pickle.dumps({"issues": [issue], "unmatched": unmatched}))
+    assert nested["issues"][0].code() == issue.code() and len(nested["unmatched"].faces()) == 3
+
+
+unmatched_entities_and_match_issues_pickle_alone()

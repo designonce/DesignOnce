@@ -31,7 +31,8 @@ test('an edit changes its own faces and the faces next to them', () => {
   const result = changedFaces(box, next);
   assert.ok(!result.whole);
   const record = next.record();
-  for (const id of [...(record?.made() ?? []), ...(record?.changed() ?? [])]) {
+  for (const key of [...(record?.made() ?? []), ...(record?.changed() ?? [])]) {
+    const id = key.text();
     if (id.startsWith('Face')) {
       assert.ok(result.faces.has(id), id);
     }
@@ -41,15 +42,22 @@ test('an edit changes its own faces and the faces next to them', () => {
     box
       .faces()
       .to_array()
-      .map((f) => f.id()),
+      .map((f) => f.debug_record_key().text()),
   );
-  const changed = record?.changed().filter((id) => id.startsWith('Face')) ?? [];
+  const changed =
+    record
+      ?.changed()
+      .map((k) => k.text())
+      .filter((id) => id.startsWith('Face')) ?? [];
   assert.ok(changed.length > 0 && changed.every((id) => !before.has(id)));
   const kept = next
     .faces()
     .to_array()
-    .filter((f) => before.has(f.id()));
-  assert.ok(kept.length > 0 && kept.every((f) => !result.whole && !result.removed.has(f.id())));
+    .filter((f) => before.has(f.debug_record_key().text()));
+  assert.ok(
+    kept.length > 0 &&
+      kept.every((f) => !result.whole && !result.removed.has(f.debug_record_key().text())),
+  );
 });
 
 test('a rebuilt part is replaced whole and a rigid move keeps all local mesh records', () => {
@@ -98,7 +106,7 @@ test('recolouring and clearing a face sends just its unchanged id', () => {
     part.set_face_colour(face, colour);
     assert.deepEqual(changedFaces(before, part), {
       whole: false,
-      faces: new Set([face.id()]),
+      faces: new Set([face.debug_record_key().text()]),
       edges: new Set(),
       removed: new Set(),
     });
@@ -108,11 +116,11 @@ test('recolouring and clearing a face sends just its unchanged id', () => {
 
 test('editing a free edge and a point updates the draw, picks and bounds beside a kept box', () => {
   const solid = golf.Part.cuboid(1, 1, 1);
-  const list = <T>(items: T[]) => ({ to_array: () => items });
+  const list = <T>(items: T[]) => ({ to_array: () => items, free: () => {} });
   const empty = () => list([]);
   const revision = (version: number, x?: number): typeof solid => {
     const edge = {
-      id: () => `Edge(40v${version})`,
+      debug_record_key: () => golf.VolatileRecordKey.parse(`Edge(40v${version})`),
       kind: () => 0,
       length: () => 2,
       radius: () => undefined,
@@ -121,12 +129,12 @@ test('editing a free edge and a point updates the draw, picks and bounds beside 
       point_at: (_: unknown, t: number) => [x, 2 * t, 0],
     };
     const point = {
-      id: () => `Vertex(50v${version})`,
+      debug_record_key: () => golf.VolatileRecordKey.parse(`Vertex(50v${version})`),
       edges: empty,
       point: () => [(x ?? 0) + 5, 0, 0],
     };
     return Object.assign(Object.create(solid), {
-      part_key: () =>
+      revision_id: () =>
         `${'0'.repeat(47)}1.${'0'.repeat(15)}1.${version.toString(16).padStart(16, '0')}`,
       part_stream: () => `${'0'.repeat(47)}1.${'0'.repeat(15)}1`,
       edges: () => list([...solid.edges().to_array(), ...(x === undefined ? [] : [edge])]),
@@ -242,7 +250,7 @@ test('moving one of two bodies updates both live occurrences without a mesh payl
   const keys = host
     .model('m')
     ?.definition('pair')
-    ?.bodies?.map((b) => b.part.part_key());
+    ?.bodies?.map((b) => b.part.revision_id());
   assert.equal(keys?.length, 2);
   assert.equal(keys?.[0], keys?.[1], 'both meshes read the same local part');
   const leaves = () =>
@@ -293,7 +301,7 @@ test('moving one of two bodies updates both live occurrences without a mesh payl
     host
       .model('m')
       ?.definition('pair')
-      ?.bodies?.map((b) => b.part.part_key()),
+      ?.bodies?.map((b) => b.part.revision_id()),
     keys,
   );
   assert.deepEqual(

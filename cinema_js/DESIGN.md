@@ -115,8 +115,8 @@ These are the methods that worked, and the mistakes that this design avoids.
   part's name. `Group` collects parts and groups by name, but its JavaScript binding cannot be read
   back (it has `name`, `with_part` and `with_group` only), and `export_group` writes each member as
   its own STEP part.
-- `Inspection` already places parts at `Location`s as separate occurrences, so measuring between two
-  instances of one part works once the viewer gives it the instances.
+- `measure` takes parts at `Location`s as separate inputs, so measuring between two instances of one
+  part works once the viewer gives it the instances.
 
 ### 4.2 What the viewer does with it
 
@@ -685,8 +685,8 @@ error requesting format 5.
   comparisons also require two current instances shown in this viewer. Neither operation uses a
   removed or foreign instance, even if a new model takes its name and path. `values` maps field
   names (`minimumDistance`, `angle`, `radius`) to numbers. `report` is the full `golf_inspect`
-  report, which the measurement drawings use. golf's own `Inspection` class is reached through a
-  script or in page mode, outside the documented API.
+  report, which the measurement drawings use. golf's `measure` function is reached through a script
+  or in page mode, outside the documented API.
 - `model.remove()` is Cinema's `model.drop`. The library uses `remove()` on every object.
 
 ### 5.9 Built-in tools
@@ -768,7 +768,7 @@ draw the same things meanwhile.
   3. **Anything else.** A rebuilt part or explicit fork has a different stream and replaces its
      whole GPU body. A rigid move versions all its faces, also producing a whole-body replace. A
      change of body colour replaces the whole body so every face gets the new colour.
-- `Part.part_key()` gives the build, part and version as hex fields joined by dots, and
+- `Part.revision_id()` gives the build, part and version as hex fields joined by dots, and
   `Part.part_stream()` the build and part. Versioned entity keys prove reuse only within one stream;
   matching raw keys across rebuilt bodies or forks prove nothing.
 - Face and edge ids keep styles, notes and sections on the records they name. A changed record's new
@@ -834,6 +834,15 @@ draw the same things meanwhile.
 - Face ids are the keys golf gives the faces on import. They are the same for the same file on every
   run, but are not the ids the script that wrote the file printed, unless golf's STEP writer and
   reader keep face names (section 9).
+- Transfer version 19 carries an assembly root identity and the ordered placement identities for
+  each part occurrence. Drawing and picking read them directly from the transfer tree.
+  `hit.occurrenceRef` and `Instance.occurrenceRef` expose the same portable value, including when
+  several rendered owners share the placement. `sameOccurrence(a, b)` compares those values.
+  `model.resolveOccurrence(ref)` finds the rendered owners in the model the caller supplies.
+- `viewer.selectionFromHit(hit)` checks the viewer, model owner and revision of a hit. A geometry or
+  tree commit invalidates that hit and its resulting live selection. An explicit record selection
+  from `instance.faces(ids)` remains usable across commits while the instance still identifies the
+  same occurrence at its path.
 - It reads two optional files beside the model, `model.json` and `features.json`. Their names are
   the model file's name with these endings: `bracket.step` has `bracket.model.json` and
   `bracket.features.json`.

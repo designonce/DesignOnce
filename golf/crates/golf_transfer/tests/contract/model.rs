@@ -109,10 +109,7 @@ fn native_transfer_keeps_the_second_owners_face_ids_at_each_use() -> Result {
         .to_bytes()?,
     )?;
     assert_eq!(restored.model.parts.len(), 1);
-    let Definition::Assembly(root) = restored.model.layout.roots[0].target else {
-        panic!("expected a native assembly root");
-    };
-    let [first, second_use] = restored.model.layout.assemblies[root].children.as_slice() else {
+    let [first, second_use] = restored.model.layout.roots.as_slice() else {
         panic!("expected both uses of the second owner");
     };
     let expected = second
@@ -128,22 +125,26 @@ fn native_transfer_keeps_the_second_owners_face_ids_at_each_use() -> Result {
         assert_eq!(index, 0);
         assert_eq!(placement.name.as_deref(), Some(name));
         let selected = &restored.model.parts[index];
-        assert_eq!(selected.bounding_box()?, second.bounding_box()?);
-        let faces = restored.ids[index]
+        let bodies = placement
+            .bodies
+            .as_ref()
+            .expect("native owners are explicit")
             .iter()
-            .filter(|(id, _)| id.starts_with("Face("))
-            .collect::<Vec<_>>();
-        assert_eq!(faces.len(), 6);
-        assert_eq!(
-            faces
-                .iter()
-                .map(|(id, _)| id.clone())
-                .collect::<BTreeSet<_>>(),
-            expected
-        );
-        for (_, key) in faces {
-            selected.face(key)?;
-        }
+            .map(|&row| api::ModellingBody::from_chosen_in(row, selected))
+            .collect::<api::Result<Vec<_>>>()?;
+        let placed = selected.with_only_bodies(&bodies)?;
+        assert_eq!(placed.bounding_box()?, second.bounding_box()?);
+        let faces = restored.entities[index]
+            .iter()
+            .filter_map(|row| match row.entity {
+                api::EntityHandle::Face(face) if placed.face(&face.id()).is_ok() => {
+                    Some(&row.file_id)
+                }
+                _ => None,
+            })
+            .cloned()
+            .collect::<BTreeSet<_>>();
+        assert_eq!(faces, expected);
     }
     assert_ne!(first.location, second_use.location);
     Ok(())
@@ -233,6 +234,7 @@ fn model_and_display_fields_keep_their_positions() -> Result {
     let bytes = File::Model {
         model: Box::new(Model {
             display: Some(Box::new(display)),
+            assembly: assembly.clone(),
             ..Default::default()
         }),
     }
@@ -259,7 +261,10 @@ fn model_and_display_fields_keep_their_positions() -> Result {
     );
     assert_eq!(&bytes[10..], rmp_serde::to_vec(&expected)?);
     let absent = File::Model {
-        model: Box::new(Model::default()),
+        model: Box::new(Model {
+            assembly: assembly.clone(),
+            ..Model::default()
+        }),
     }
     .to_bytes()?;
     assert_eq!(

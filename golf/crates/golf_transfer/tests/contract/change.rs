@@ -86,7 +86,10 @@ fn an_applied_change_gives_the_new_model() -> Result {
     };
     let mut applied = model(&before)?;
     applied.apply(&change)?;
-    let want = model(&after)?;
+    let want = Model {
+        assembly: applied.assembly.clone(),
+        ..model(&after)?
+    };
     assert_eq!(applied, want);
     let ids = |m: &Model| {
         let mut ids = m.parts[0].faces.iter().map(|f| f.id).collect::<Vec<_>>();
@@ -243,6 +246,7 @@ fn public_transfer_excludes_detached_definitions() -> Result {
     use golf_transfer::PlacementRecord;
 
     let use_of = |target| PlacementRecord {
+        occurrence_id: Default::default(),
         target,
         location: Default::default(),
         name: None,
@@ -253,6 +257,7 @@ fn public_transfer_excludes_detached_definitions() -> Result {
     let empty_part = golf_core::part::Operation::construction()?.commit()?.0;
     let empty_part = Arc::new(api::Part::from_part(empty_part)?);
     let empty_assembly = AssemblyDefinition {
+        occurrence_id: Default::default(),
         name: "empty assembly".into(),
         children: vec![],
     };
@@ -263,13 +268,17 @@ fn public_transfer_excludes_detached_definitions() -> Result {
             empty_part.clone(),
         ],
         layout: AssemblyLayout {
+            occurrence_id: Default::default(),
+            name: "model".into(),
             assemblies: vec![
                 AssemblyDefinition {
+                    occurrence_id: Default::default(),
                     name: "detached assembly".into(),
                     children: vec![use_of(Definition::Part(1))],
                 },
                 empty_assembly.clone(),
                 AssemblyDefinition {
+                    occurrence_id: Default::default(),
                     name: "module".into(),
                     children: vec![
                         use_of(Definition::Part(2)),
@@ -278,25 +287,22 @@ fn public_transfer_excludes_detached_definitions() -> Result {
                     ],
                 },
             ],
-            roots: vec![use_of(Definition::Assembly(2)); 2],
+            roots: vec![
+                use_of(Definition::Assembly(2)),
+                use_of(Definition::Assembly(2)),
+            ],
         },
     };
+    let mut layout = with_detached.layout.clone();
+    layout.assemblies.remove(0);
+    layout.assemblies[1].children[0].target = Definition::Part(1);
+    layout.assemblies[1].children[2].target = Definition::Assembly(0);
+    for placement in &mut layout.roots {
+        placement.target = Definition::Assembly(1);
+    }
     let reachable = api::AssemblyModel {
         parts: vec![cube, empty_part],
-        layout: AssemblyLayout {
-            assemblies: vec![
-                empty_assembly,
-                AssemblyDefinition {
-                    name: "module".into(),
-                    children: vec![
-                        use_of(Definition::Part(1)),
-                        use_of(Definition::Part(0)),
-                        use_of(Definition::Assembly(0)),
-                    ],
-                },
-            ],
-            roots: vec![use_of(Definition::Assembly(1)); 2],
-        },
+        layout,
     };
 
     for preserve_ids in [true, false] {
@@ -325,6 +331,7 @@ fn an_occurrence_change_that_adds_or_reorders_parts_clears_the_slot_table() -> R
     use golf_transfer::PlacementRecord;
 
     let use_of = |index| PlacementRecord {
+        occurrence_id: Default::default(),
         target: Definition::Part(index),
         location: Default::default(),
         name: None,
@@ -334,6 +341,8 @@ fn an_occurrence_change_that_adds_or_reorders_parts_clears_the_slot_table() -> R
     let mut graph = api::AssemblyModel {
         parts: vec![Arc::new(api::Part::cuboid(1., 2., 3., None)?)],
         layout: AssemblyLayout {
+            occurrence_id: Default::default(),
+            name: "model".into(),
             roots: vec![use_of(0)],
             ..AssemblyLayout::default()
         },
@@ -359,7 +368,8 @@ fn an_occurrence_change_that_adds_or_reorders_parts_clears_the_slot_table() -> R
     let mut reordered = after.clone();
     reordered.parts.reverse();
     let layout = reordered.layout.as_mut().expect("authored snapshot");
-    layout.roots = vec![use_of(1), use_of(0)];
+    layout.roots[0].target = Definition::Part(1);
+    layout.roots[1].target = Definition::Part(0);
 
     for (source, mut target) in [(before, after.clone()), (after, reordered)] {
         let change = Change::between_authored_models(&source, &target)?;

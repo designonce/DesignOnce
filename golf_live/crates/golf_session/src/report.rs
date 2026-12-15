@@ -241,7 +241,11 @@ fn records(issues: &[golf::modelling_api::Issue]) -> Vec<Finding> {
         .map(|i| Finding {
             kind: FindingKind::Part(i.kind),
             message: i.message.clone(),
-            entities: i.entities.iter().map(ToString::to_string).collect(),
+            entities: i
+                .debug_record_keys
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
             position: None,
             ends: None,
         })
@@ -308,7 +312,11 @@ fn mesh_findings(mesh: Result<&Mesh, &ModelError>) -> Vec<Finding> {
         Err(e) => vec![Finding {
             kind: FindingKind::NotMeshed,
             message: e.to_string(),
-            entities: e.entities.iter().map(ToString::to_string).collect(),
+            entities: e
+                .debug_record_keys
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
             position: None,
             ends: None,
         }],
@@ -319,9 +327,9 @@ fn mesh_findings(mesh: Result<&Mesh, &ModelError>) -> Vec<Finding> {
                 kind: FindingKind::Mesh(i.kind),
                 message: i.message.clone(),
                 entities: i
-                    .faces
+                    .debug_face_keys
                     .iter()
-                    .chain(&i.edges)
+                    .chain(&i.debug_edge_keys)
                     .map(ToString::to_string)
                     .collect(),
                 position: i.position.map(|p| p.to_array()),
@@ -477,6 +485,8 @@ mod tests {
         let part = cuboid();
         let mut mesh = part.mesh(0.01, 15.).expect("a box meshes");
         mesh.issues.push(MeshIssue {
+            debug_face_keys: vec![],
+            debug_edge_keys: vec![],
             kind: MeshIssueKind::Side,
             message: "a side is used 2 times one way and 2 times the other".to_owned(),
             position: Some(golf::modelling_api::Point3::new(0.5, 0., 0.)),
@@ -536,6 +546,8 @@ mod tests {
         let part = cuboid();
         let mut mesh = part.mesh(0.01, 15.).expect("a box meshes");
         mesh.issues.push(MeshIssue {
+            debug_face_keys: vec![],
+            debug_edge_keys: vec![],
             kind: MeshIssueKind::FaceNotMeshed,
             message: String::new(),
             position: None,

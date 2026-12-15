@@ -14,10 +14,10 @@ too.
 ## Contract
 
 - Points and vectors are arrays of numbers; several points are one flat array. Lengths are in
-  millimetres and angles in degrees. Entity ids are text such as `"Face(3v1)"`, and files are bytes.
+  millimetres and angles in degrees. Files are bytes. Entity selections are handles.
 - golf_js reads STEP (`import_step`) and STL (`import_stl`) bytes. It has no other CAD import:
   golf_py's `import_cad_file` reads Parasolid, SolidWorks, Solid Edge and NX files from a path.
-- A named part edit changes the receiver and returns `undefined`. Call `part.fork()` before the edit
+- Topology edits change the receiver and return tracked results. Call `part.fork()` before the edit
   to keep two independently editable parts. A failed edit leaves the part usable.
 - Use `fuse`, `cut` or `intersect` for one tool, and `fuse_all` or `cut_all` for several.
   `Part.union`, `Part.difference` and `Part.intersection` return independent results. `a.mul(b)`
@@ -27,12 +27,13 @@ too.
   JavaScript arrays. Sketch, curve, location and selection lists also support `push`.
 - Pass the part to read a handle or filter a selection, as in `edge.length(part)`. Face distance and
   coaxiality take an optional last argument for the other part. For a JavaScript map use the
-  handle's `id()` within one part. A fork can have the same printed ids.
+  handle's `stable_id()` within one history. Use `equals` for equality. A fork can have the same
+  printed ids.
 - Named axes, planes and other values are static properties: `Axis.Z`, `Plane.XY`, `SortBy.AREA`.
 - An error of the API is thrown as an `Error` named `GolfError`, with `kind`, `operation` and
-  `entities` (ids as text). One of kind `Opened`, a result that would leave a body open, also has
-  `part`, that result with each open body turned into sheets, and `sheets`, an array of those
-  `Sheet`s; the part operated on is unchanged.
+  `entities` (optional handles), `debug_record_keys` and `operand_indices`. One of kind `Opened`, a
+  result that would leave a body open, also has `part`, that result with each open body turned into
+  sheets, and `sheets`, an array of those `Sheet`s; the part operated on is unchanged.
 - `part.bodies()`, `part.sheets()` and `part.wireframes()` give a `BodyList`, `SheetList` and
   `WireframeList` of handles (`length`, `get(i)`, `to_array()`).
   `part.set_product(bodies, sheets, wireframes)` takes those lists to choose the owners that make up
@@ -55,7 +56,7 @@ too.
 - Every value is a method, `part.name()` and `box.min()` as much as `part.volume()`. Only named
   values and a list's `length` are properties.
 - `Record.sources()` gives `RecordSource`s, each with `entity()`, the full source version as
-  `part()`, and `from_entity()`. `Part.part_key()` gives the corresponding identity for an input
+  `part()`, and `from_entity()`. `Part.revision_id()` gives the corresponding identity for an input
   part: its build, part and version as hex fields joined by dots. `Part.part_stream()` gives the
   build and part, which edits keep.
 - `part.features()` gives holes and thin walls from the part, with their faces and measurements.

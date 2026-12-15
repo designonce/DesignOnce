@@ -4,7 +4,6 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 //! Distances and contacts between parts, or some of their faces, as `golf_clearance` finds them,
 //! with faces named by their ids.
 
-use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -39,16 +38,25 @@ pub struct Distance {
     /// The nearest point on each side, in the order the sides were given.
     pub points: [Point3; 2],
     /// The face each of [`points`](Self::points) is on.
-    pub faces: [EntityId; 2],
+    pub faces: [ModellingFace; 2],
 }
 
-impl From<golf_clearance::Distance> for Distance {
-    fn from(d: golf_clearance::Distance) -> Self {
-        Self {
+impl Distance {
+    fn from_meshes(d: golf_clearance::Distance, a: &MeshedFaces, b: &MeshedFaces) -> Result<Self> {
+        let mut value = Self::from_parts(d, a.part(), b.part())?;
+        value.faces = [a.original(value.faces[0]), b.original(value.faces[1])];
+        Ok(value)
+    }
+
+    fn from_parts(d: golf_clearance::Distance, a: &Part, b: &Part) -> Result<Self> {
+        Ok(Self {
             distance: d.distance,
             points: d.points,
-            faces: d.faces.map(EntityId::from),
-        }
+            faces: [
+                ModellingFace::new(a.part(), d.faces[0])?,
+                ModellingFace::new(b.part(), d.faces[1])?,
+            ],
+        })
     }
 }
 
@@ -56,6 +64,8 @@ impl From<golf_clearance::Distance> for Distance {
 #[derive(Clone, Debug)]
 pub struct MeshedFaces {
     part: Arc<Part>,
+    // Only populated when product filtering created a different history.
+    source_faces: std::collections::HashMap<FaceKey, ModellingFace>,
     meshed: golf_clearance::MeshedFaces<'static>,
 }
 
@@ -71,28 +81,86 @@ fn product(part: &Part) -> Result<Part> {
 }
 
 impl MeshedFaces {
+    fn capture(
+        source: &Part,
+        part: Arc<Part>,
+        meshed: golf_clearance::MeshedFaces<'static>,
+    ) -> Result<Self> {
+        let mut source_faces = std::collections::HashMap::new();
+        if source.part().key() != part.part().key() {
+            for (key, _) in part.part().faces() {
+                source_faces.insert(key, ModellingFace::new(source.part(), key)?);
+            }
+        }
+        Ok(Self {
+            part,
+            source_faces,
+            meshed,
+        })
+    }
+    fn original(&self, f: ModellingFace) -> ModellingFace {
+        self.source_faces
+            .get(&f.selected_key())
+            .copied()
+            .unwrap_or(f)
+    }
+
     /// The faces of `part`'s product, or those of `only`, as `mesh`, which must be the part's, has
     /// them. A face without triangles is left out.
-    pub fn new(part: &Part, mesh: &Mesh, only: Option<&[EntityId]>) -> Result<Self> {
+    pub fn new(part: &Part, mesh: &Mesh, only: Option<&[ModellingFace]>) -> Result<Self> {
+        Self::from_world_mesh(part, part, mesh, only)
+    }
+
+    /// As [`Self::new`] for a displayed occurrence. The session has transformed the mesh points
+    /// and the world part by the same rigid placement. Face handles still name the definition.
+    ///
+    /// # Errors
+    /// Refuses a stale definition mesh or a face that no longer resolves to a single world face.
+    pub fn from_world_mesh(
+        definition: &Part,
+        part: &Part,
+        mesh: &Mesh,
+        only: Option<&[ModellingFace]>,
+    ) -> Result<Self> {
+        if mesh
+            .unique_faces
+            .iter()
+            .any(|f| f.read_at() != definition.part().key())
+        {
+            return Err(ModelError::invalid(
+                "meshed_faces",
+                "mesh and definition revisions differ",
+            ));
+        }
+        let source = part;
+        let only = only.map(|ids| keys(part, ids)).transpose()?;
         let part = Arc::new(product(part)?);
-        let only = only.map(|ids| keys(&part, ids)).transpose()?;
-        let mut faces = BTreeMap::new();
+        let faces = mesh
+            .unique_faces
+            .iter()
+            .map(|face| {
+                let resolved = face.resolve(source)?;
+                let [selected] = resolved.as_slice() else {
+                    return Err(ModelError::invalid(
+                        "meshed_faces",
+                        "a mesh face no longer identifies one face",
+                    ));
+                };
+                if selected.id() != face.id() {
+                    return Err(ModelError::invalid(
+                        "meshed_faces",
+                        "a mesh face changed since meshing",
+                    ));
+                }
+                part.face(&selected.id()).map(|f| f.selected_key())
+            })
+            .collect::<Result<Vec<_>>>()?;
         let triangles = mesh
             .triangles
             .iter()
-            .zip(&mesh.faces)
-            .map(|(triangle, id)| {
-                let key = match faces.get(id) {
-                    Some(key) => *key,
-                    None => {
-                        let key = part.face(id)?.selected_key();
-                        faces.insert(*id, key);
-                        key
-                    }
-                };
-                Ok((*triangle, key))
-            })
-            .collect::<Result<Vec<_>>>()?;
+            .zip(&mesh.triangle_face_indices)
+            .map(|(triangle, &index)| (*triangle, faces[index as usize]))
+            .collect::<Vec<_>>();
         let meshed = golf_clearance::MeshedFaces::new(
             part.clone(),
             mesh.points.clone(),
@@ -101,18 +169,19 @@ impl MeshedFaces {
             only.as_ref(),
         )
         .map_err(model_error)?;
-        Ok(Self { part, meshed })
+        Self::capture(source, part, meshed)
     }
 
     /// The faces of `part`'s product, or those of `only`, meshed at a chord from the size of its
     /// box.
-    pub fn of_part(part: &Part, only: Option<&[EntityId]>) -> Result<Self> {
+    pub fn of_part(part: &Part, only: Option<&[ModellingFace]>) -> Result<Self> {
+        let source = part;
+        let only = only.map(|ids| keys(part, ids)).transpose()?;
         let part = product(part)?;
-        let only = only.map(|ids| keys(&part, ids)).transpose()?;
         let part = Arc::new(part);
         let meshed = golf_clearance::MeshedFaces::of_part(part.clone(), only.as_ref())
             .map_err(model_error)?;
-        Ok(Self { part, meshed })
+        Self::capture(source, part, meshed)
     }
 
     /// The read-only copy of the part that was meshed.
@@ -136,9 +205,9 @@ impl MeshedFaces {
 }
 
 /// The keys of the faces `ids` names, each of which must be `part`'s.
-fn keys(part: &Part, ids: &[EntityId]) -> Result<BTreeSet<FaceKey>> {
+fn keys(part: &Part, ids: &[ModellingFace]) -> Result<BTreeSet<FaceKey>> {
     ids.iter()
-        .map(|id| part.face(id).map(|f| f.selected_key()))
+        .map(|face| face.key_at(part, "meshed_faces"))
         .collect()
 }
 
@@ -223,15 +292,15 @@ fn warning(warning: Warning) -> String {
 /// the points.
 pub fn distance(a: &MeshedFaces, b: &MeshedFaces) -> Result<Distance> {
     golf_clearance::distance(&a.meshed, &b.meshed)
-        .map(Distance::from)
         .map_err(model_error)
+        .and_then(|d| Distance::from_meshes(d, a, b))
 }
 
 /// Two faces, one of each part, that touch, overlap or are near each other.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FaceContact {
     /// The faces, the first part's first.
-    pub faces: [EntityId; 2],
+    pub faces: [ModellingFace; 2],
     /// The kinds of the faces' surfaces, in the order of [`faces`](Self::faces).
     pub kinds: [SurfaceKind; 2],
     /// The nearest points of the faces.
@@ -248,17 +317,24 @@ pub struct FaceContact {
     pub settled: bool,
 }
 
-impl From<golf_clearance::FaceContact> for FaceContact {
-    fn from(c: golf_clearance::FaceContact) -> Self {
-        Self {
-            faces: c.faces.map(EntityId::from),
+impl FaceContact {
+    fn from_parts(
+        c: golf_clearance::FaceContact,
+        a: &MeshedFaces,
+        b: &MeshedFaces,
+    ) -> Result<Self> {
+        Ok(Self {
+            faces: [
+                a.original(ModellingFace::new(a.part().part(), c.faces[0])?),
+                b.original(ModellingFace::new(b.part().part(), c.faces[1])?),
+            ],
             kinds: c.kinds,
             points: c.points,
             distance: c.distance,
             how: c.how,
             tolerance: c.tolerance,
             settled: c.settled,
-        }
+        })
     }
 }
 
@@ -348,15 +424,19 @@ pub struct Contacts {
     pub warnings: Vec<String>,
 }
 
-impl From<golf_clearance::Contacts> for Contacts {
-    fn from(c: golf_clearance::Contacts) -> Self {
-        Self {
+impl Contacts {
+    fn from_parts(c: golf_clearance::Contacts, a: &MeshedFaces, b: &MeshedFaces) -> Result<Self> {
+        Ok(Self {
             state: c.state,
-            nearest: c.nearest.into(),
+            nearest: Distance::from_meshes(c.nearest, a, b)?,
             overlap: c.overlap.into(),
-            faces: c.faces.into_iter().map(FaceContact::from).collect(),
+            faces: c
+                .faces
+                .into_iter()
+                .map(|c| FaceContact::from_parts(c, a, b))
+                .collect::<Result<_>>()?,
             warnings: c.warnings.into_iter().map(warning).collect(),
-        }
+        })
     }
 }
 
@@ -364,16 +444,17 @@ impl From<golf_clearance::Contacts> for Contacts {
 /// pair of their faces within `within` millimetres of each other.
 pub fn contacts(a: &MeshedFaces, b: &MeshedFaces, within: f64) -> Result<Contacts> {
     golf_clearance::contacts(&a.meshed, &b.meshed, within)
-        .map(Contacts::from)
         .map_err(model_error)
+        .and_then(|c| Contacts::from_parts(c, a, b))
 }
 
 /// [`contacts`] where `a` and `b` touch, overlap or are within `within` of each other, and
 /// `None` where they are further apart.
 pub fn contacts_within(a: &MeshedFaces, b: &MeshedFaces, within: f64) -> Result<Option<Contacts>> {
     golf_clearance::contacts_within(&a.meshed, &b.meshed, within)
-        .map(|c| c.map(Contacts::from))
-        .map_err(model_error)
+        .map_err(model_error)?
+        .map(|c| Contacts::from_parts(c, a, b))
+        .transpose()
 }
 
 /// What two parts enclose together, as [`Part::overlap`] finds it.
@@ -429,7 +510,7 @@ impl Part {
             }
             part.solid_part("overlap").map(Some)
         }
-        let (Some(this), Some(other)) = (solids(self)?, solids(other)?) else {
+        let (Some(this), Some(that)) = (solids(self)?, solids(other)?) else {
             return Ok(Clash {
                 method: DiffMethod::Exact,
                 fallback: None,
@@ -438,10 +519,15 @@ impl Part {
                 uncertainty: 0.,
             });
         };
-        this.overlap_of_products(other, chord)
+        this.overlap_of_products(that, chord, [self, other])
     }
 
-    fn overlap_of_products(&self, other: &Part, chord: Option<f64>) -> Result<Clash> {
+    fn overlap_of_products(
+        &self,
+        other: &Part,
+        chord: Option<f64>,
+        original: [&Part; 2],
+    ) -> Result<Clash> {
         let chord = match chord {
             Some(c) if !(c.is_finite() && c > 0.) => {
                 return Err(ModelError::invalid(
@@ -500,12 +586,18 @@ impl Part {
                     uncertainty: 0.,
                 })
             }
-            Err(error) => mesh_overlap(self, other, chord, error.message),
+            Err(error) => mesh_overlap(self, other, chord, error.message, original),
         }
     }
 }
 
-fn mesh_overlap(a: &Part, b: &Part, chord: f64, fallback: String) -> Result<Clash> {
+fn mesh_overlap(
+    a: &Part,
+    b: &Part,
+    chord: f64,
+    fallback: String,
+    original: [&Part; 2],
+) -> Result<Clash> {
     let sides = [
         golf_clearance::MeshedFaces::borrowed_with_chord(a.part(), chord).map_err(model_error)?,
         golf_clearance::MeshedFaces::borrowed_with_chord(b.part(), chord).map_err(model_error)?,
@@ -529,17 +621,15 @@ fn mesh_overlap(a: &Part, b: &Part, chord: f64, fallback: String) -> Result<Clas
         Err(e) => return Err(failed("overlap", e)),
     };
     // Each face of either part is one group of the regions: the first part's, then the second's.
-    let faces: Arc<[[Vec<EntityId>; 2]]> = sides[0]
-        .faces()
-        .iter()
-        .map(|&f| [vec![EntityId::from(f)], Vec::new()])
-        .chain(
-            sides[1]
-                .faces()
-                .iter()
-                .map(|&f| [Vec::new(), vec![EntityId::from(f)]]),
-        )
-        .collect();
+    let mut groups = Vec::new();
+    for side in 0..2 {
+        for &key in sides[side].faces() {
+            let mut row = [Vec::new(), Vec::new()];
+            row[side].push(ModellingFace::new(original[side].part(), key)?);
+            groups.push(row);
+        }
+    }
+    let faces: Arc<[_]> = Arc::from(groups);
     let mut deviations = golf_clearance::Deviations::new([&sides[0], &sides[1]]);
     let mut uncertainty = 0.;
     let mut regions = Vec::new();
@@ -602,8 +692,8 @@ impl Part {
             golf_clearance::MeshedFaces::borrowed(product.part(), None).map_err(model_error)
         }
         golf_clearance::distance(&meshed(self)?, &meshed(other)?)
-            .map(Distance::from)
             .map_err(model_error)
+            .and_then(|d| Distance::from_parts(d, self, other))
     }
 }
 
@@ -627,7 +717,7 @@ impl ModellingFace {
             &meshed(self, part)?,
             &meshed(other, other_part.unwrap_or(part))?,
         )
-        .map(Distance::from)
         .map_err(model_error)
+        .and_then(|d| Distance::from_parts(d, part, other_part.unwrap_or(part)))
     }
 }

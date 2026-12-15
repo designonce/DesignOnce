@@ -19,8 +19,9 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 //! - Edge and face changes: [`fillet`](fillet()), [`chamfer`], [`offset`](offset()), [`shell`],
 //!   [`draft`], [`remove_faces`] and [`split_faces`].
 //! - Sheets: [`sew`], [`thicken`], [`into_solid`] and [`trim_sheet`].
-//! - Comparisons: [`Mapping`] says what two parts' records are in each other, and
-//!   [`PartMatcher`] finds the rigid alignments that place one part on another.
+//! - Comparisons: [`Mapping`] says what two parts' records are in each other,
+//!   [`PartMatcher`] finds the rigid alignments that place one part on another, and
+//!   [`compare_entities`] lists the faces, edges and vertices two parts share.
 //!
 //! Lengths are in millimetres and angles in radians.
 //!
@@ -35,6 +36,7 @@ mod boolean;
 mod cap;
 mod check;
 mod curves;
+mod entity_comparison;
 mod entity_sweep;
 mod extrude;
 mod face_matching;
@@ -90,6 +92,23 @@ pub use boolean::pieces;
 pub use boolean::query_boolean;
 pub use boolean::reverse_cut;
 pub use cap::EndFaces;
+pub use entity_comparison::AlignmentFailure;
+pub use entity_comparison::CompareError;
+pub use entity_comparison::CompareOptions;
+pub use entity_comparison::ComparePose;
+pub use entity_comparison::ComparisonIssue;
+pub use entity_comparison::ComparisonIssueCode;
+pub use entity_comparison::EdgePair;
+pub use entity_comparison::EdgeSpan;
+pub use entity_comparison::EntityComparison;
+pub use entity_comparison::EntityKey;
+pub use entity_comparison::EntityPairKeys;
+pub use entity_comparison::FacePair;
+pub use entity_comparison::PoseEvidence;
+pub use entity_comparison::UncertainPair;
+pub use entity_comparison::UncertainReason;
+pub use entity_comparison::UnsearchedEntity;
+pub use entity_comparison::compare_entities;
 pub use entity_sweep::Entities;
 pub use entity_sweep::Motion;
 pub use entity_sweep::sweep_entities;

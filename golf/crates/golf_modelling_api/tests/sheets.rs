@@ -7,6 +7,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 
 use golf_modelling_api::Axis;
 use golf_modelling_api::Colour;
+use golf_modelling_api::CompareOptions;
 use golf_modelling_api::ErrorKind;
 use golf_modelling_api::FilletArc;
 use golf_modelling_api::FilletSection;
@@ -46,7 +47,9 @@ fn a_body_turned_into_a_sheet_is_listed_and_measured_as_one()
     let at = Location::translation(10., 0., 0.)?;
     let mut part = Part::cuboid(2., 3., 4., Some(&at))?;
     let body = part.bodies()[0];
-    let sheets = body.into_sheet(&mut part)?;
+    let converted = body.into_sheet(&mut part)?;
+    assert_eq!(converted.changes.removed.bodies, vec![body]);
+    let sheets = converted.sheets;
     assert_eq!(part.sheets(), sheets);
     assert_eq!(
         (part.num_solids(), part.num_sheets(), part.bodies().len()),
@@ -265,7 +268,7 @@ fn a_wireframe_of_an_edge_gives_the_box_round_it_and_moves()
 fn a_sheet_s_queries_name_themselves_in_its_errors() -> Result<(), Box<dyn std::error::Error>> {
     let mut part = Part::cuboid(2., 2., 2., None)?;
     let body = part.bodies()[0];
-    let sheet = body.into_sheet(&mut part)?[0];
+    let sheet = body.into_sheet(&mut part)?.sheets[0];
     let other = Part::cuboid(1., 1., 1., None)?;
     let queries = |part: &Part| {
         [
@@ -278,7 +281,7 @@ fn a_sheet_s_queries_name_themselves_in_its_errors() -> Result<(), Box<dyn std::
             sheet.placement(part).map(|_| ()),
             sheet.colour(part).map(|_| ()),
         ]
-        .map(|found| found.map_err(|e| (e.kind, e.operation, e.entities)))
+        .map(|found| found.map_err(|e| (e.kind, e.operation, e.debug_record_keys)))
     };
     let names = [
         "faces",
@@ -315,7 +318,7 @@ fn handles_read_before_an_unrelated_edit_equal_those_read_after()
     assert!(HashSet::from([body]).contains(&after));
 
     let body = part.bodies()[0];
-    let sheet = body.into_sheet(&mut part)?[0];
+    let sheet = body.into_sheet(&mut part)?.sheets[0];
     let read_at = part.part().key();
     part.set_name("renamed")?;
     assert_ne!(part.part().key(), read_at);
@@ -377,7 +380,7 @@ fn a_closed_sheet_has_a_closed_mesh_and_only_open_sheets_keep_one_from_being_clo
         .closed_mesh(0.1, 15.)
         .expect_err("the open sheet has free edges");
     assert_eq!(
-        (refused.kind, refused.entities),
+        (refused.kind, refused.debug_record_keys),
         (ErrorKind::Failed, vec![sheets.sheets()[1].id()])
     );
     Ok(())
@@ -430,7 +433,7 @@ fn a_closed_sheet_becomes_a_solid_and_an_open_one_is_given_back()
 -> Result<(), Box<dyn std::error::Error>> {
     let faces = box_faces(6)?;
     let mut closed = Part::sew(&faces.iter().collect::<Vec<_>>(), SEWING)?;
-    let body = closed.sheets()[0].into_solid(&mut closed, SEWING)?;
+    let body = closed.sheets()[0].into_solid(&mut closed, SEWING)?.body;
     assert_eq!(closed.bodies(), [body]);
     assert_eq!((closed.num_solids(), closed.num_sheets()), (1, 0));
 
@@ -440,7 +443,7 @@ fn a_closed_sheet_becomes_a_solid_and_an_open_one_is_given_back()
         .into_solid(&mut open, SEWING)
         .expect_err("an open sheet does not close");
     assert_eq!(
-        (error.kind, error.entities.clone()),
+        (error.kind, error.debug_record_keys.clone()),
         (ErrorKind::Opened, vec![sheet.id()])
     );
     let opened = error.opened.expect("an opened result");
@@ -551,7 +554,7 @@ fn sewing_limited_refuses_a_vertex_of_another_part() -> Result<(), Box<dyn std::
     let error = Part::sew_limited(&faces.iter().collect::<Vec<_>>(), SEWING, &[vertex], &[])
         .expect_err("the vertex is of no part sewn");
     assert_eq!(
-        (error.kind, error.entities),
+        (error.kind, error.debug_record_keys),
         (ErrorKind::WrongPart, vec![vertex.id()])
     );
     Ok(())
@@ -588,7 +591,9 @@ fn sewing_to_the_default_tolerance_closes_a_box() -> Result<(), Box<dyn std::err
     assert_eq!((solid.num_solids(), solid.num_sheets()), (1, 0));
     assert!(near(solid.volume()?, 24.));
     let mut closed = Part::sew(&parts, Tolerance::Default)?;
-    let body = closed.sheets()[0].into_solid(&mut closed, Tolerance::Default)?;
+    let body = closed.sheets()[0]
+        .into_solid(&mut closed, Tolerance::Default)?
+        .body;
     assert_eq!(closed.bodies(), [body]);
     Ok(())
 }
@@ -597,7 +602,8 @@ fn sewing_to_the_default_tolerance_closes_a_box() -> Result<(), Box<dyn std::err
 /// raised out of the other's plane.
 #[test]
 fn sheets_in_one_plane_fuse_cut_and_intersect() -> Result<(), Box<dyn std::error::Error>> {
-    type Combine = fn(&mut Part, &Part) -> golf_modelling_api::Result<()>;
+    type Combine =
+        fn(&mut Part, &Part) -> golf_modelling_api::Result<golf_modelling_api::BooleanEdit>;
     let square = || Sketch::rectangle(2., 2.)?.face();
     let other = Sketch::rectangle(2., 2.)?.translated(1., 1.)?.face()?;
     let ops: [(Combine, f64); 3] = [
@@ -662,6 +668,17 @@ fn a_cut_sheet_leads_its_sheet_and_face_to_what_is_left() -> Result<(), Box<dyn 
         );
     };
     untracked(&edge, &part);
+    let matches = part.compare_entities(
+        &plate()?,
+        CompareOptions {
+            transform: Some(Location::IDENTITY),
+            ..CompareOptions::default()
+        },
+    )?;
+    assert_eq!(
+        matches.forward_edges(&[edge]).map_err(|e| e.kind),
+        Err(ErrorKind::Untracked)
+    );
     part.flatten_tracking();
     untracked(&edge, &part);
     assert_eq!(face.resolve(&part)?, part.faces().into_vec());
@@ -735,10 +752,14 @@ fn a_fillet_between_two_faces_is_a_new_part_of_one_sheet_where_the_faces_are_pla
     // Agrees with the top's normal where they touch.
     let normal = face.normal_at(&fillet, Point3::new(10.5, 0., 2.))?;
     assert!((normal - Vector3::Z).length() <= BOX_ROUNDING, "{normal:?}");
+    let other = Part::cuboid(2., 3., 4., None)?;
+    let side = facing(&other, Vector3::Z)?;
+    assert_eq!(top.id(), side.id());
+    assert_ne!(top, side);
     let refused = Part::fillet_between(
         &part,
         &top,
-        &part,
+        &other,
         &side,
         -1.,
         [FilletSide::Back; 2],
@@ -746,8 +767,16 @@ fn a_fillet_between_two_faces_is_a_new_part_of_one_sheet_where_the_faces_are_pla
         FilletArc::Short,
     )
     .expect_err("a negative radius is refused");
+    assert_eq!(&*refused.operand_indices, &[Some(0), Some(1)]);
     assert_eq!(
-        (refused.kind, refused.entities),
+        refused.entities,
+        [
+            Some(golf_modelling_api::EntityHandle::Face(top)),
+            Some(golf_modelling_api::EntityHandle::Face(side))
+        ]
+    );
+    assert_eq!(
+        (refused.kind, refused.debug_record_keys),
         (ErrorKind::InvalidArgument, vec![top.id(), side.id()])
     );
     Ok(())

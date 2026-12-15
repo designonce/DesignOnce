@@ -23,6 +23,52 @@ fn group() -> std::result::Result<api::Group, api::ModelError> {
     })
 }
 
+// A fresh Group export starts a new assembly. Compare its geometry and placement data
+// against replay after substituting the source assembly's independently checked identities.
+fn same_group_export(base: &[u8], replay: &[u8], fresh: &[u8]) -> Result {
+    let read = |bytes| match File::from_bytes(bytes)? {
+        File::Model { model } => Ok(model),
+        _ => Err(golf_transfer::Error::NotTransferFile),
+    };
+    let base = read(base)?;
+    let replay = read(replay)?;
+    let mut expected = read(fresh)?;
+    let base_uses = base.script_uses.as_ref().expect("receiving group uses");
+    let actual_uses = replay.script_uses.as_ref().expect("replayed group uses");
+    let expected_uses = expected.script_uses.as_mut().expect("fresh group uses");
+    assert_eq!(actual_uses.len(), base_uses.len());
+    assert_eq!(actual_uses.len(), expected_uses.len());
+    for ((base, actual), expected) in base_uses
+        .iter()
+        .zip(actual_uses)
+        .zip(expected_uses.iter_mut())
+    {
+        assert_eq!(actual.occurrence_id, base.occurrence_id);
+        assert_ne!(expected.occurrence_id, actual.occurrence_id);
+        expected.occurrence_id = actual.occurrence_id;
+    }
+    assert_eq!(base.assembly.nodes.len(), replay.assembly.nodes.len());
+    assert_eq!(replay.assembly.nodes.len(), expected.assembly.nodes.len());
+    for ((base, actual), expected) in base
+        .assembly
+        .nodes
+        .iter()
+        .zip(&replay.assembly.nodes)
+        .zip(&mut expected.assembly.nodes)
+    {
+        assert_eq!(actual.occurrence_id, base.occurrence_id);
+        expected.occurrence_id = actual.occurrence_id;
+    }
+    for leaf in &mut expected.assembly.leaves {
+        let golf_transfer::LeafId::Script(scope, _) = leaf.id else {
+            panic!("expected a script leaf");
+        };
+        leaf.occurrence_id = expected_uses[scope as usize].occurrence_id;
+    }
+    assert_eq!(replay, expected);
+    Ok(())
+}
+
 #[test]
 fn exported_parts_import_with_their_ids() -> Result {
     let bytes = api::export_transfer(&group()?, 0.1, 15.)?;
@@ -36,10 +82,12 @@ fn exported_parts_import_with_their_ids() -> Result {
     );
     for (i, part) in read.parts.iter().enumerate() {
         let faces = read
-            .part_ids(i)?
+            .entity_rows(i)?
             .iter()
-            .filter(|(id, _)| id.starts_with("Face("))
-            .map(|(_, entity)| part.face(entity))
+            .filter_map(|row| match row.entity {
+                api::EntityHandle::Face(face) => Some(face.area(part)),
+                _ => None,
+            })
             .collect::<std::result::Result<Vec<_>, _>>()?;
         assert_eq!(faces.len(), part.part().faces().count());
     }
@@ -236,7 +284,7 @@ fn repeated_anonymous_and_already_updated_members_match_a_fresh_export() -> Resu
     ] {
         let initial = api::export_transfer(&members, 0.1, 15.)?;
         let replay = api::apply_transfer_change(&initial, &change)?;
-        assert_eq!(replay, fresh);
+        same_group_export(&initial, &replay, &fresh)?;
         assert_eq!(api::import_transfer(&replay)?.parts.len(), 2);
     }
     Ok(())
@@ -270,13 +318,19 @@ fn replaying_cleared_colours_restores_inheritance() -> Result {
             api::apply_transfer_change(&bytes, &api::transfer_change(&before, &part, 0.1, 15.)?)?;
         let read = api::import_transfer(&bytes)?;
         let restored = read.fork_part(0)?;
-        let (_, id) = read
-            .part_ids(0)?
+        let row = read
+            .entity_rows(0)?
             .iter()
-            .find(|(text, _)| *text == face.id().to_string())
+            .find(|row| row.file_id == face.id().to_string())
             .expect("original face id");
+        let api::EntityHandle::Face(face) = row.entity else {
+            panic!("expected the original face");
+        };
+        let resolved = face.resolve(&restored)?;
+        assert_eq!(resolved.len(), 1);
+        let face = resolved[0];
         assert_eq!(restored.colour(), part_colour);
-        assert_eq!(restored.face(id)?.colour(&restored)?, own.or(part_colour));
+        assert_eq!(face.colour(&restored)?, own.or(part_colour));
     }
     Ok(())
 }
@@ -353,7 +407,8 @@ fn part_only_split_and_join_replay_against_each_receiving_group() -> Result {
                     15.,
                 )
             };
-            let File::Model { mut model } = File::from_bytes(&export(from)?)? else {
+            let base = export(from)?;
+            let File::Model { mut model } = File::from_bytes(&base)? else {
                 return Err("expected model".into());
             };
             let map = model.apply(&change)?;
@@ -367,11 +422,7 @@ fn part_only_split_and_join_replay_against_each_receiving_group() -> Result {
             let actual = File::Model { model }.to_bytes()?;
             let expected = export(to)?;
             assert_eq!(actual.len(), expected.len());
-            assert_eq!(
-                actual.iter().zip(&expected).position(|(a, b)| a != b),
-                None,
-                "first differing byte"
-            );
+            same_group_export(&base, &actual, &expected)?;
         }
     }
     Ok(())
@@ -406,7 +457,7 @@ fn empty_script_members_return_to_their_positions_when_a_point_is_added() -> Res
     let change = api::transfer_change(&before, &after, 0.1, 15.)?;
     let actual = api::apply_transfer_change(&base, &change)?;
     assert_eq!(actual.len(), expected.len());
-    assert_eq!(actual.iter().zip(&expected).position(|(a, b)| a != b), None);
+    same_group_export(&base, &actual, &expected)?;
     Ok(())
 }
 
@@ -441,11 +492,10 @@ fn face_mesh_failure_and_repair_replay_the_full_named_warnings() -> Result {
             batch.materialize()?.face(face)
         })?;
         let after = api::Part::from_part(part.snapshot()?)?;
-        let replay = api::apply_transfer_change(
-            &export(&before)?,
-            &api::transfer_change(&before, &after, 0.1, 15.)?,
-        )?;
-        assert_eq!(replay, export(&after)?);
+        let base = export(&before)?;
+        let replay =
+            api::apply_transfer_change(&base, &api::transfer_change(&before, &after, 0.1, 15.)?)?;
+        same_group_export(&base, &replay, &export(&after)?)?;
         let File::Model { model } = File::from_bytes(&replay)? else {
             return Err("expected model".into());
         };
@@ -617,6 +667,7 @@ fn step_preserves_shared_modules_and_multibody_products() -> Result {
     pair.fuse(&other)?;
     pair.set_name("pair")?;
     let placement = |target, name: &str, at: api::Location| PlacementRecord {
+        occurrence_id: Default::default(),
         target,
         name: Some(name.into()),
         location: Transform::from_kernel(at.pose()),
@@ -626,12 +677,16 @@ fn step_preserves_shared_modules_and_multibody_products() -> Result {
     let model = api::AssemblyModel {
         parts: vec![Arc::new(pair)],
         layout: AssemblyLayout {
+            occurrence_id: Default::default(),
+            name: "model".into(),
             assemblies: vec![
                 AssemblyDefinition {
+                    occurrence_id: Default::default(),
                     name: "wheel".into(),
                     children: vec![placement(Definition::Part(0), "axle", spaced)],
                 },
                 AssemblyDefinition {
+                    occurrence_id: Default::default(),
                     name: "frame".into(),
                     children: vec![
                         placement(
@@ -644,6 +699,7 @@ fn step_preserves_shared_modules_and_multibody_products() -> Result {
                 },
             ],
             roots: vec![PlacementRecord {
+                occurrence_id: Default::default(),
                 target: Definition::Assembly(1),
                 location: Transform::default(),
                 name: None,
@@ -703,9 +759,12 @@ fn authored_replay_distinguishes_an_unedited_fork() -> Result {
     let mut graph = api::AssemblyModel {
         parts: vec![Arc::new(part), Arc::new(fork)],
         layout: AssemblyLayout {
+            occurrence_id: Default::default(),
+            name: "model".into(),
             assemblies: Vec::new(),
             roots: (0..2)
                 .map(|index| PlacementRecord {
+                    occurrence_id: Default::default(),
                     target: Definition::Part(index),
                     location: Default::default(),
                     name: None,
@@ -754,6 +813,7 @@ fn authored_changes_move_shared_parts_and_reject_stale_empty_definitions() -> Re
     use golf_transfer::PlacementRecord;
     use golf_transfer::geometry::Transform;
     let placement = |target, location: api::Location| PlacementRecord {
+        occurrence_id: Default::default(),
         target,
         name: None,
         colour: None,
@@ -763,7 +823,10 @@ fn authored_changes_move_shared_parts_and_reject_stale_empty_definitions() -> Re
     let mut graph = api::AssemblyModel {
         parts: vec![Arc::new(api::Part::cuboid(2., 3., 4., None)?)],
         layout: AssemblyLayout {
+            occurrence_id: Default::default(),
+            name: "model".into(),
             assemblies: vec![AssemblyDefinition {
+                occurrence_id: Default::default(),
                 name: "empty".into(),
                 children: vec![],
             }],

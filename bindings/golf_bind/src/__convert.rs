@@ -115,6 +115,25 @@ pub fn points<P>(
     flat.chunks(n).map(|p| make(operation, p)).collect()
 }
 
+/// Warns in the calling language once for each ambiguous alignment issue of a new comparison.
+/// An exception a Python warning filter raises is left set, for `__py::error` to raise.
+pub fn warn_ambiguous(matches: &api::EntityMatches) -> api::Result<()> {
+    matches
+        .issues()
+        .iter()
+        .filter(|issue| issue.code == api::MatchIssueCode::AmbiguousAlignment)
+        .try_for_each(|issue| warn("compare_entities", &issue.message))
+}
+
+#[cfg_attr(not(feature = "python"), allow(unused_variables))]
+fn warn(operation: &'static str, message: &str) -> api::Result<()> {
+    #[cfg(feature = "python")]
+    crate::__py::warn(operation, message)?;
+    #[cfg(feature = "js")]
+    crate::__js::warn(message);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

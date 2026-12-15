@@ -34,6 +34,8 @@ pub struct PlacementRecord {
     /// than the part's product: what each became, possibly none. Only a saved model holds them; a
     /// transfer file gives the owners each use places instead.
     pub bodies: Option<Vec<ChosenBody>>,
+    /// The durable identity of this placement within its assembly.
+    pub occurrence_id: crate::OccurrenceId,
 }
 
 /// A body handle saved with a placement: the part version it was read from, its key there, its
@@ -60,6 +62,8 @@ pub struct AssemblyDefinition {
     pub name: String,
     /// What the assembly places, in order.
     pub children: Vec<PlacementRecord>,
+    /// The assembly identity when this definition is used as an explicit root.
+    pub occurrence_id: crate::OccurrenceId,
 }
 
 /// The assembly definitions of a scripted model, and what its root places. Expanding it gives the
@@ -71,6 +75,10 @@ pub struct AssemblyLayout {
     pub assemblies: Vec<AssemblyDefinition>,
     /// What the root places, in order.
     pub roots: Vec<PlacementRecord>,
+    /// The identity of the root that contains the root placements.
+    pub occurrence_id: crate::OccurrenceId,
+    /// The name of the root assembly.
+    pub name: String,
 }
 
 impl AssemblyLayout {
@@ -118,8 +126,18 @@ impl AssemblyLayout {
                 .ok_or(Error::Tree(TreeError::OccurrenceLimit))?;
             Ok::<_, Error>(())
         };
+        let check_siblings = |placements: &[PlacementRecord]| {
+            let mut seen = std::collections::HashSet::new();
+            if placements.iter().all(|row| seen.insert(row.occurrence_id)) {
+                Ok(())
+            } else {
+                Err(Error::Tree(TreeError::OccurrenceIdentity))
+            }
+        };
+        check_siblings(&self.roots)?;
         let mut edges = 0;
         for (index, assembly) in self.assemblies.iter().enumerate() {
+            check_siblings(&assembly.children)?;
             add(&mut edges, assembly.children.len())?;
             for child in &assembly.children {
                 validate(child)?;
@@ -213,6 +231,8 @@ impl crate::Model {
         use crate::LeafId;
 
         self.validate_chosen_owners()?;
+        self.assembly
+            .validate_occurrences(self.script_uses.as_deref())?;
         let Some(layout) = &self.layout else {
             return Ok(());
         };
@@ -253,7 +273,11 @@ impl crate::Model {
             return Err(invalid());
         }
         let root = nodes.get(&self.assembly.root).ok_or_else(invalid)?;
-        if root.placement != Transform::default() || root.colour.is_some() {
+        if root.placement != Transform::default()
+            || root.colour.is_some()
+            || root.occurrence_id != layout.occurrence_id
+            || root.name != layout.name
+        {
             return Err(invalid());
         }
         let mut seen = HashSet::new();
@@ -273,7 +297,8 @@ impl crate::Model {
                         };
                         let node = nodes.get(child).ok_or_else(invalid)?;
                         let definition = &layout.assemblies[index];
-                        if node.name != *row.name.as_ref().unwrap_or(&definition.name)
+                        if node.occurrence_id != row.occurrence_id
+                            || node.name != *row.name.as_ref().unwrap_or(&definition.name)
                             || node.placement != row.location
                             || node.colour != row.colour
                         {
@@ -286,7 +311,8 @@ impl crate::Model {
                             .get(&(id, u32::try_from(position)?))
                             .ok_or_else(invalid)?;
                         let part = &self.parts[index];
-                        if member.part != part.ownership.part
+                        if member.occurrence_id != row.occurrence_id
+                            || member.part != part.ownership.part
                             || member.location != row.location
                             || member.name != row.name
                             || member.colour != row.colour
@@ -309,7 +335,8 @@ impl crate::Model {
                                 return Err(invalid());
                             }
                             let leaf = leaves.get(&leaf_id).ok_or_else(invalid)?;
-                            if leaf.owner != owner
+                            if leaf.occurrence_id != member.occurrence_id
+                                || leaf.owner != owner
                                 || leaf.part != member.part
                                 || leaf.name != *name
                                 || leaf.placement != member.location

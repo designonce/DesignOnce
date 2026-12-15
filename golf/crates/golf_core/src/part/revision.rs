@@ -104,6 +104,87 @@ pub fn current_build() -> Result<BuildId, BuildError> {
     Ok(*BUILD.get_or_init(|| fresh))
 }
 
+/// An assembly root or placement identity. Its text is portable across Golf readers.
+#[derive(
+    Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize,
+)]
+#[serde(try_from = "String", into = "String")]
+pub struct OccurrenceId {
+    build: BuildId,
+    number: u64,
+}
+
+impl OccurrenceId {
+    /// Allocates a new identity in the current build.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the build cannot get system entropy or has exhausted the identity space.
+    pub fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self {
+            build: current_build().unwrap_or_else(|error| panic!("{error}")),
+            number: NEXT
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |number| {
+                    number.checked_add(1)
+                })
+                .unwrap_or_else(|_| panic!("assembly occurrence identities exhausted")),
+        }
+    }
+}
+
+impl Default for OccurrenceId {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl fmt::Display for OccurrenceId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}{:016x}", self.build, self.number)
+    }
+}
+
+impl std::str::FromStr for OccurrenceId {
+    type Err = BuildError;
+
+    fn from_str(text: &str) -> Result<Self, BuildError> {
+        if text.len() != 64 || !text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+            return Err(BuildError::Text);
+        }
+        let (build, number) = text.split_at(48);
+        let build: BuildId = build.parse()?;
+        let number = u64::from_str_radix(number, 16).map_err(|_| BuildError::Text)?;
+        if build.epoch == 0 || number == 0 {
+            return Err(BuildError::Text);
+        }
+        Ok(Self { build, number })
+    }
+}
+
+impl TryFrom<String> for OccurrenceId {
+    type Error = &'static str;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        text.parse().map_err(|_| "invalid occurrence identity")
+    }
+}
+
+impl From<OccurrenceId> for String {
+    fn from(id: OccurrenceId) -> Self {
+        id.to_string()
+    }
+}
+
+/// The identity of a part placement from an assembly root, including every parent hop.
+#[derive(Clone, Debug, Eq, Hash, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct OccurrenceRef {
+    /// The assembly root identity.
+    pub root: OccurrenceId,
+    /// The ordered placement identities from the root to the part.
+    pub path: Vec<OccurrenceId>,
+}
+
 /// One history of a part: the build it was started in, and its number among that build's.
 ///
 /// Holds its build interned: each distinct build is kept once for the life of the process, so a key

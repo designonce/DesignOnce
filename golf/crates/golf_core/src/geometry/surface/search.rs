@@ -57,6 +57,18 @@ const NEARER_SHARE: f64 = 1e-12;
 /// tolerance it is searched to, and could otherwise run for hours.
 pub const SEARCH_LIMIT: usize = 100_000;
 
+impl NurbsSurface {
+    /// Whether the bounded search used by [`Surface::comes_within`] rules out every
+    /// point within `distance` of `p`. A point in range, an inconclusive search or an
+    /// invalid query all leave the surface eligible for projection.
+    pub fn excludes_ball(&self, p: &Point3, distance: f64) -> bool {
+        p.is_finite()
+            && distance.is_finite()
+            && distance >= 0.
+            && nurbs_comes_within(self, p, distance) == Some(false)
+    }
+}
+
 impl Surface {
     /// Whether some point of the surface is within `distance` of `p`: `true` where a point within
     /// it is found, and `false` where the leaves of a hierarchy with proven bounds show none could
@@ -1430,8 +1442,14 @@ mod tests {
                 );
                 let point = offset + Point3::new(0.5, 0.5, 2.);
                 assert_eq!(nurbs_comes_within(&surface, &point, 1.), Some(false));
+                assert!(surface.excludes_ball(&point, 1.));
+                assert!(!surface.excludes_ball(&point, -1.));
+                assert!(!surface.excludes_ball(&point, f64::NAN));
+                assert!(!surface.excludes_ball(&Point3::NAN, 1.));
                 assert!(surface.built_hierarchy().is_none());
                 assert_eq!(nurbs_comes_within(&surface, &point, 3.), Some(true));
+                assert!(!surface.excludes_ball(&point, 2.));
+                assert!(!surface.excludes_ball(&point, 3.));
             }
         }
     }

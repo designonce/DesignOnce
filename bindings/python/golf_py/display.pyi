@@ -19,7 +19,7 @@ def render(
     views: list[str | list[float]] | None = None,
     size: tuple[int, int] = (800, 600),
     sheet: bool | None = None,
-    highlight: Sequence[str] = (),
+    highlight: Sequence[Face | Edge | str] = (),
     faint: Sequence[str] = (),
     hidden: Sequence[str] = (),
     opaque: Sequence[str] = (),

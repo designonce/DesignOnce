@@ -247,6 +247,7 @@ fn free_name(base: &str, free: impl Fn(&str) -> bool) -> String {
 /// The parts one run of a script showed, in order. Nothing a run does changes the session.
 #[derive(Clone, Debug, Default)]
 pub struct Run {
+    pub(crate) transfer_occurrences: golf::modelling_api::GroupTransferOccurrences,
     pub(crate) shown: Vec<Shown>,
     pub(crate) diffs: Vec<ShownDiff>,
     display: Display,
@@ -513,6 +514,7 @@ impl Run {
         if let Some((base, suffix)) = next_suffix {
             self.next_suffix.insert(base, suffix);
         }
+        self.transfer_occurrences = Default::default();
         self.shown.push(Shown {
             location: golf::modelling_api::Location::IDENTITY,
             occurrence_path: None,

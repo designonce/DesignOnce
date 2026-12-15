@@ -219,7 +219,12 @@ pub struct FeatureFaces {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FeatureSkipped {
     /// The source record the diagnostic names.
-    pub entity: EntityId,
+    pub debug_record_key: EntityId,
+    /// A selection on the original definition, when the record exists.
+    #[serde(skip)]
+    pub entity: Option<crate::EntityHandle>,
+    /// Whether the saved role table includes this record.
+    pub tracked: bool,
     /// The error, as text.
     pub message: String,
 }
@@ -245,7 +250,12 @@ pub struct FeatureDiagnostic {
     /// The stage that could not judge it.
     pub stage: FeatureStage,
     /// The source record the diagnostic names.
-    pub entity: EntityId,
+    pub debug_record_key: EntityId,
+    /// A selection on the original definition, when the record exists.
+    #[serde(skip)]
+    pub entity: Option<crate::EntityHandle>,
+    /// Whether the saved role table includes this record.
+    pub tracked: bool,
     /// The error, as text.
     pub message: String,
 }
@@ -356,7 +366,16 @@ impl Part {
                 }
             }
         }
-        Ok(result.project(&machined, &groups))
+        let mut details = result.project(&machined, &groups);
+        for row in &mut details.preparation_skipped {
+            row.entity = self.entity_handle(row.debug_record_key);
+            row.tracked = row.entity.is_some();
+        }
+        for row in &mut details.skipped {
+            row.entity = self.entity_handle(row.debug_record_key);
+            row.tracked = row.entity.is_some();
+        }
+        Ok(details)
     }
 }
 
@@ -418,7 +437,9 @@ impl FeatureDetails {
                 .push(format!("{:?}: {}", record.entity, record.error));
             self.preparation_skipped.push(FeatureDiagnostic {
                 stage,
-                entity: skipped.entity,
+                debug_record_key: skipped.debug_record_key,
+                entity: None,
+                tracked: false,
                 message: skipped.message,
             });
         }
@@ -439,7 +460,9 @@ impl FeatureDetails {
             ));
             self.preparation_skipped.push(FeatureDiagnostic {
                 stage: FeatureStage::VisibilityMesh,
-                entity,
+                debug_record_key: entity,
+                entity: None,
+                tracked: false,
                 message,
             });
         }
@@ -592,7 +615,9 @@ impl FeatureDetails {
 impl From<&golf_features::Skipped> for FeatureSkipped {
     fn from(skipped: &golf_features::Skipped) -> Self {
         Self {
-            entity: skipped.entity.into(),
+            debug_record_key: skipped.entity.into(),
+            entity: None,
+            tracked: false,
             message: skipped.error.to_string(),
         }
     }
@@ -799,7 +824,9 @@ mod tests {
                 found.preparation_skipped,
                 [FeatureDiagnostic {
                     stage,
-                    entity: missing.into(),
+                    debug_record_key: missing.into(),
+                    entity: combined.entity_handle(missing.into()),
+                    tracked: true,
                     message
                 }]
             );
@@ -849,7 +876,7 @@ mod tests {
             assert_eq!((bore.entry_occluded, bore.exit_occluded), (None, None));
             assert_eq!(found.skipped.len(), 2);
             for skip in &found.skipped {
-                assert!(bore.faces.contains(&skip.entity));
+                assert!(bore.faces.contains(&skip.debug_record_key));
                 assert!(
                     skip.message
                         .contains("remained indeterminate at every offset")
@@ -877,10 +904,10 @@ mod tests {
         let found = found.project(&machined, &groups);
         assert_eq!(found.status, FeatureStatus::Partial);
         assert_eq!(
-            found.preparation_skipped[0].entity,
+            found.preparation_skipped[0].debug_record_key,
             diagnostic.entity.into()
         );
-        assert_eq!(found.skipped[0].entity, diagnostic.entity.into());
+        assert_eq!(found.skipped[0].debug_record_key, diagnostic.entity.into());
         Ok(())
     }
 
@@ -1270,7 +1297,7 @@ mod tests {
             projected
                 .skipped
                 .iter()
-                .map(|s| (s.entity, s.message.clone()))
+                .map(|s| (s.debug_record_key, s.message.clone()))
                 .collect::<Vec<_>>(),
             vec![
                 (faces[3].into(), skipped[0].error.to_string()),
@@ -1300,7 +1327,7 @@ mod tests {
             projected
                 .preparation_skipped
                 .iter()
-                .map(|s| (s.stage, s.entity, s.message.clone()))
+                .map(|s| (s.stage, s.debug_record_key, s.message.clone()))
                 .collect::<Vec<_>>(),
             expected
         );

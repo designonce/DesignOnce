@@ -28,6 +28,9 @@ pub enum Ty {
     P2,
     Colour,
     Id,
+    MeasurementPairs,
+    OccurrenceRef,
+    EntityHandle,
     Bytes,
     /// A wrapped class or enumeration, by its binding name. By reference it is a class, by value
     /// an enumeration.
@@ -131,6 +134,9 @@ pub fn classify(ty: &Type) -> syn::Result<Ty> {
                 "Point2" | "Vector2" => Ty::P2,
                 "Colour" => Ty::Colour,
                 "EntityId" => Ty::Id,
+                "MeasurementPairs" => Ty::MeasurementPairs,
+                "OccurrenceRef" => Ty::OccurrenceRef,
+                "EntityHandle" => Ty::EntityHandle,
                 "Tolerance" if p.path.segments.len() == 1 => Ty::Tolerance,
                 "Vec" => match first_generic(segment)? {
                     Type::Path(inner) if inner.path.is_ident("u8") => Ty::Bytes,
@@ -195,6 +201,16 @@ pub fn classify(ty: &Type) -> syn::Result<Ty> {
 }
 
 impl Ty {
+    /// The TypeScript type of a number, Boolean or string argument.
+    pub fn ts_scalar(&self) -> Option<&'static str> {
+        match self {
+            Ty::F64 | Ty::Usize | Ty::U32 => Some("number"),
+            Ty::Bool => Some("boolean"),
+            Ty::Str => Some("string"),
+            _ => None,
+        }
+    }
+
     pub fn is_part(&self) -> bool {
         matches!(self, Ty::Class { name, .. } if name == "Part")
     }
@@ -218,6 +234,7 @@ impl Ty {
             Ty::P3 | Ty::P2 => quote!(::std::vec::Vec<f64>),
             Ty::Colour => quote!(::std::vec::Vec<::core::option::Option<f64>>),
             Ty::Bytes => quote!(&[u8]),
+            Ty::MeasurementPairs => quote!(crate::inspection::MeasurementPairs),
             Ty::PartRefs => quote!(crate::__py::PartTools<'_>),
             Ty::Tolerance => quote!(crate::__py::ToleranceArg),
             Ty::Class { name, by_ref: true } => quote!(&crate::py::#name),
@@ -229,6 +246,10 @@ impl Ty {
             Ty::Events => quote!(::core::option::Option<::pyo3::Py<::pyo3::PyAny>>),
             Ty::Selector(_) => quote!(crate::__py::FilterOrFunction),
             Ty::Vec(inner) => match &**inner {
+                Ty::EntityHandle => quote!(::std::vec::Vec<crate::__py::ReturnedEntity>),
+                Ty::Class { name, .. } if name == "MeasurementSelection" => {
+                    quote!(::std::vec::Vec<crate::__py::measurement::SelectionArg>)
+                }
                 Ty::Class { name, .. } => {
                     quote!(<crate::py::#name as crate::__py::HasMany>::Many)
                 }
@@ -241,7 +262,12 @@ impl Ty {
                 let inner = inner.py_arg()?;
                 quote!(::core::option::Option<#inner>)
             }
-            Ty::Unit | Ty::Tuple(_) | Ty::Array(..) | Ty::Result(_) => {
+            Ty::Unit
+            | Ty::Tuple(_)
+            | Ty::Array(..)
+            | Ty::Result(_)
+            | Ty::OccurrenceRef
+            | Ty::EntityHandle => {
                 return Err(unsupported("a Python argument"));
             }
         })
@@ -281,6 +307,10 @@ impl Ty {
             Ty::Events => quote!(&mut crate::__py::Callback(#e)),
             Ty::Selector(item) => quote!(#e.selector::<_, crate::py::#item>(#name)),
             Ty::Vec(inner) => match &**inner {
+                Ty::EntityHandle => quote!(#e.into_iter().map(|h|h.0).collect::<Vec<_>>()),
+                Ty::Class { name, .. } if name == "MeasurementSelection" => {
+                    quote!(#e.into_iter().map(crate::__py::measurement::SelectionArg::selection).collect())
+                }
                 Ty::Class { .. } => quote!(#e.into_api()),
                 Ty::Id => quote!(
                     #e.iter()
@@ -316,6 +346,7 @@ impl Ty {
 
     pub fn py_ret(&self) -> syn::Result<TokenStream> {
         Ok(match self {
+            Ty::EntityHandle => quote!(crate::__py::ReturnedEntity),
             Ty::Unit => quote!(()),
             Ty::F64 => quote!(f64),
             Ty::Bool => quote!(bool),
@@ -325,6 +356,7 @@ impl Ty {
             Ty::P3 => quote!((f64, f64, f64)),
             Ty::P2 => quote!((f64, f64)),
             Ty::Colour => quote!(crate::__py::ColourTuple),
+            Ty::OccurrenceRef => quote!(crate::__py::OccurrenceRef),
             Ty::Bytes => quote!(::std::borrow::Cow<'static, [u8]>),
             Ty::Class { name, .. } => quote!(crate::py::#name),
             Ty::Vec(inner) => {
@@ -347,7 +379,12 @@ impl Ty {
                 quote!([#inner; #n])
             }
             Ty::Result(_) => return Err(unsupported("a nested result")),
-            Ty::ClassMut(_) | Ty::Events | Ty::Selector(_) | Ty::PartRefs | Ty::Tolerance => {
+            Ty::ClassMut(_)
+            | Ty::Events
+            | Ty::Selector(_)
+            | Ty::PartRefs
+            | Ty::Tolerance
+            | Ty::MeasurementPairs => {
                 return Err(unsupported("a result"));
             }
         })
@@ -356,9 +393,11 @@ impl Ty {
     /// Converts the description's result `e` for Python. Never uses `?`.
     pub fn py_into(&self, e: &TokenStream) -> TokenStream {
         match self {
+            Ty::EntityHandle => quote!(crate::__py::ReturnedEntity(#e)),
             Ty::P3 => quote!({ let __p = #e; (__p.x, __p.y, __p.z) }),
             Ty::P2 => quote!({ let __p = #e; (__p.x, __p.y) }),
             Ty::Colour => quote!(crate::__py::colour_tuple(#e)),
+            Ty::OccurrenceRef => quote!(crate::__py::OccurrenceRef(#e)),
             Ty::Id => quote!(::std::string::ToString::to_string(&#e)),
             Ty::Bytes => quote!(::std::borrow::Cow::Owned(#e)),
             Ty::Class { name, .. } => {
@@ -401,6 +440,7 @@ impl Ty {
             Ty::PartRefs => quote!(&<crate::js::Part as crate::__js::HasList>::List),
             Ty::Tolerance => quote!(::wasm_bindgen::JsValue),
             Ty::Bytes => quote!(::std::vec::Vec<u8>),
+            Ty::MeasurementPairs => quote!(::js_sys::Array),
             Ty::Class { name, by_ref: true } => quote!(&crate::js::#name),
             Ty::Class {
                 name,
@@ -410,6 +450,8 @@ impl Ty {
             Ty::Events => quote!(::core::option::Option<::js_sys::Function>),
             Ty::Selector(_) => quote!(&crate::js::Filter),
             Ty::Vec(inner) => match &**inner {
+                Ty::EntityHandle => quote!(::js_sys::Array),
+                Ty::Class { name, .. } if name == "MeasurementSelection" => quote!(::js_sys::Array),
                 Ty::Class { name, .. } => quote!(&<crate::js::#name as crate::__js::HasList>::List),
                 Ty::P3 | Ty::P2 => quote!(::std::vec::Vec<f64>),
                 Ty::Id | Ty::Str => quote!(::std::vec::Vec<::std::string::String>),
@@ -423,7 +465,12 @@ impl Ty {
                 let inner = inner.js_arg()?;
                 quote!(::core::option::Option<#inner>)
             }
-            Ty::Unit | Ty::Tuple(_) | Ty::Array(..) | Ty::Result(_) => {
+            Ty::Unit
+            | Ty::Tuple(_)
+            | Ty::Array(..)
+            | Ty::Result(_)
+            | Ty::OccurrenceRef
+            | Ty::EntityHandle => {
                 return Err(unsupported("a JavaScript argument"));
             }
         })
@@ -432,6 +479,7 @@ impl Ty {
     /// Converts the JavaScript argument `e`, named `name`, to the description's type. May use `?`.
     pub fn js_from(&self, e: &TokenStream, name: &str) -> TokenStream {
         match self {
+            Ty::MeasurementPairs => quote!(crate::inspection::js_pairs(&#e)?),
             Ty::PartRefs => quote!(#e.0.iter().collect()),
             Ty::Usize => quote!(crate::__convert::count(#name, #e).map_err(crate::__js::error)?),
             Ty::P3 => quote!(crate::__convert::vector3(#name, &#e).map_err(crate::__js::error)?),
@@ -446,6 +494,10 @@ impl Ty {
             Ty::Selector(_) => quote!(crate::Selector::Filter(#e.0)),
             Ty::Class { by_ref: false, .. } => quote!(::core::convert::Into::into(#e)),
             Ty::Vec(inner) => match &**inner {
+                Ty::EntityHandle => quote!(crate::inspection_js::entities(&#e)?),
+                Ty::Class { name, .. } if name == "MeasurementSelection" => {
+                    quote!(crate::inspection_js::selections(&#e, 1)?)
+                }
                 Ty::Class { .. } => quote!(crate::__js::JsItems::items(#e)),
                 Ty::P3 => quote!(
                     crate::__convert::points(#name, &#e, 3, crate::__convert::vector3)
@@ -476,7 +528,9 @@ impl Ty {
 
     pub fn js_ret(&self) -> syn::Result<TokenStream> {
         Ok(match self {
+            Ty::EntityHandle => quote!(::wasm_bindgen::JsValue),
             Ty::Unit => quote!(()),
+            Ty::OccurrenceRef => quote!(::wasm_bindgen::JsValue),
             Ty::F64 => quote!(f64),
             Ty::Bool => quote!(bool),
             Ty::Str | Ty::Id => quote!(::std::string::String),
@@ -486,6 +540,8 @@ impl Ty {
             Ty::Bytes => quote!(::std::vec::Vec<u8>),
             Ty::Class { name, .. } => quote!(crate::js::#name),
             Ty::Vec(inner) => match &**inner {
+                Ty::EntityHandle => quote!(::js_sys::Array),
+                Ty::Opt(item) if matches!(**item, Ty::EntityHandle) => quote!(::js_sys::Array),
                 Ty::Class { name, .. } => quote!(<crate::js::#name as crate::__js::VecOut>::Out),
                 Ty::P3 | Ty::P2 | Ty::F64 | Ty::Usize => quote!(::std::vec::Vec<f64>),
                 Ty::Array(item, _) if matches!(**item, Ty::U32) => quote!(::std::vec::Vec<u32>),
@@ -508,7 +564,12 @@ impl Ty {
             }
             Ty::Tuple(_) | Ty::Array(..) => return Err(unsupported("a JavaScript result")),
             Ty::Result(_) => return Err(unsupported("a nested result")),
-            Ty::ClassMut(_) | Ty::Events | Ty::Selector(_) | Ty::PartRefs | Ty::Tolerance => {
+            Ty::ClassMut(_)
+            | Ty::Events
+            | Ty::Selector(_)
+            | Ty::PartRefs
+            | Ty::Tolerance
+            | Ty::MeasurementPairs => {
                 return Err(unsupported("a result"));
             }
         })
@@ -517,6 +578,8 @@ impl Ty {
     /// Converts the description's result `e` for JavaScript. Never uses `?`.
     pub fn js_into(&self, e: &TokenStream) -> TokenStream {
         match self {
+            Ty::OccurrenceRef => quote!(crate::__js::occurrence_ref(&#e)),
+            Ty::EntityHandle => quote!(crate::__js::entity(#e)),
             Ty::P3 => quote!(#e.to_array().to_vec()),
             Ty::P2 => quote!(#e.to_array().to_vec()),
             Ty::Colour => quote!(crate::__js::colour_array(#e)),
@@ -525,6 +588,12 @@ impl Ty {
                 quote!(<crate::js::#name as ::core::convert::From<_>>::from(#e))
             }
             Ty::Vec(inner) => match &**inner {
+                Ty::EntityHandle => {
+                    quote!(#e.into_iter().map(crate::__js::entity).collect::<::js_sys::Array>())
+                }
+                Ty::Opt(item) if matches!(**item, Ty::EntityHandle) => {
+                    quote!(#e.into_iter().map(|v| v.map(crate::__js::entity).unwrap_or(::wasm_bindgen::JsValue::NULL)).collect::<::js_sys::Array>())
+                }
                 Ty::Class { name, .. } => {
                     quote!(<crate::js::#name as crate::__js::VecOut>::wrap(#e))
                 }
@@ -572,7 +641,12 @@ impl Ty {
 
     pub fn py_stub_arg(&self) -> String {
         match self {
+            Ty::MeasurementPairs => "Sequence[tuple[int, int]]".into(),
+            Ty::OccurrenceRef => "OccurrenceRef".into(),
             Ty::Vec(inner) => match &**inner {
+                Ty::Class { name, .. } if name == "MeasurementSelection" => {
+                    "Sequence[MeasurementSelection | Face | Edge | Vertex]".into()
+                }
                 Ty::Class { name, .. } => format!("{name} | Sequence[{name}]"),
                 other => format!("Sequence[{}]", other.py_stub_arg()),
             },
@@ -588,10 +662,15 @@ impl Ty {
 
     pub fn py_stub_ret(&self) -> String {
         match self {
+            Ty::OccurrenceRef => "OccurrenceRef".into(),
+            Ty::MeasurementPairs => "list[tuple[int, int]]".into(),
             Ty::Unit => "None".into(),
             Ty::F64 => "float".into(),
             Ty::Bool => "bool".into(),
             Ty::Str | Ty::Id => "str".into(),
+            Ty::EntityHandle => {
+                "Face | Edge | Vertex | Body | Sheet | Wireframe | Sketch | Chain | Mark".into()
+            }
             Ty::Usize | Ty::U32 => "int".into(),
             Ty::P3 => "tuple[float, float, float]".into(),
             Ty::P2 => "tuple[float, float]".into(),

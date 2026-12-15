@@ -5,7 +5,6 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use golf::modelling_api::Group;
 use golf::modelling_api::Member;
-use golf::modelling_api::export_transfer;
 use serde_json::Value;
 use serde_json::json;
 
@@ -192,8 +191,12 @@ impl Simulation {
                     name: name.clone(),
                     members: vec![Member::Part(std::sync::Arc::new(part.part.snapshot()))],
                 };
-                let transfer =
-                    export_transfer(&group, self.settings.chord_mm, self.settings.angle_degrees)?;
+                let transfer = part.transfer_occurrences.export(
+                    &group,
+                    self.settings.chord_mm,
+                    self.settings.angle_degrees,
+                    None,
+                )?;
                 let body = &self.world.bodies[part.handle];
                 Ok(json!({"name": name, "transfer": STANDARD.encode(transfer),
                     "body": if body.is_dynamic() { "dynamic" } else { "fixed" },

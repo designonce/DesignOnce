@@ -1478,7 +1478,10 @@ fn face_run(
                 "a blend too large for the edges beside it",
             ));
         }
-        return segment(p, q).map(Some);
+        return Ok(Some(Run {
+            source: Some(c.edge_key()),
+            ..segment(p, q)?
+        }));
     }
     Ok(Some(Run::along(e, c)))
 }

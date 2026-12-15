@@ -1,17 +1,44 @@
 # golf_modelling_api contract
 
+## Migrating analysis and selections
+
+In Python and Golf JS, keep a typed handle and pass its part when reading geometry. Use
+`part.resolve(handles)` to expand splits, deduplicate merged successors in input order and drop
+deletions. A fork needs explicit resolution. Unknown lineage remains an error.
+
+| Previous call                            | Current API                                                                                |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `face.id()`, `faces.ids()`               | Compare handles directly. For labels within one history use `stable_id()`, `stable_ids()`. |
+| `part.part_key()`                        | `part.revision_id()`                                                                       |
+| `part.face(text)`                        | For exact debugging only, `part.debug_face_by_record_key(VolatileRecordKey.parse(text))`.  |
+| `mesh.faces()[i]`                        | `mesh.face(i)`, or index `mesh.unique_faces()` with `mesh.triangle_face_indices()`.        |
+| `region.sources()`                       | Get `v = region.part_with_sources()` once. Use `v.sources()` with `v.part()`.              |
+| `Inspection`                             | `part.measure(selections)`, `assembly.measure(...)` or `measure(selections, options)`.     |
+| Highlight record strings                 | Pass face and edge handles to `run.show(part, highlight=...)`. Resolve on forks first.     |
+| `GolfError.entities`, `issue.entities()` | Optional handles aligned with `debug_record_keys` or `debug_record_keys()`.                |
+| `MeshIssue.faces()`, `edges()`           | Optional handles alongside `debug_face_keys()` and `debug_edge_keys()`.                    |
+| Geometry edits returning nothing         | Use the returned `Changes` or the operation result's `changes()`.                          |
+| Extruded regions, converted solid        | Read `extrude(...).regions()` and `into_solid(...).body()`.                                |
+| Parallel transfer ID arrays              | `entity_rows` pairs each literal file ID with the imported handle.                         |
+
+Distances, contacts and matches carry face handles in operand order. A region source row belongs to
+the generated part and names the contributing handles on each input. Exact regions have no mesh
+attribution. Repeated materialisations have distinct histories.
+
 ## Values and errors
 
-- A part owns its kernel part. Named edits change it in place and return `Result<(), ModelError>`. A
+- A part owns its kernel part. Topology edits update it in place and return tracked results. A
   failed edit leaves the last accepted geometry usable. Call `fork()` to edit a second part
   independently. Select faces and edges from the fork. A saved group keeps its original geometry
   when the source part advances. `Part::from_part` takes ownership of a committed part.
 - Every operation that can fail returns `Result<T, ModelError>`. A `ModelError` has a kind, the
-  operation's name, a message and the ids of the entities it is about: those the kernel names, or
-  else those the operation was given.
+  operation's name and a message. Its `entities`, `debug_record_keys` and `operand_indices` have one
+  slot per diagnostic record. A rejected selection can include the handle the caller supplied, even
+  on `WrongPart`. Otherwise only proven inputs supply handles. Unknown sources and provisional
+  geometry preserve their exact keys without borrowing identities from the target.
 - A kernel error that a case is not supported, from the operation or from the geometry or surfacing
   under it, is `Unsupported`; invalid input to them is `InvalidArgument`; anything else is `Failed`.
-  A face the kernel names on another operand is not named.
+  An open region on the first tool has operand index 1, even if the target has the same key.
 - A result that would leave a body open is an `Opened` error, naming the entities the operation was
   given. Its `opened` holds the whole result as an independent part, with each such body turned into
   sheets and the operation's record, and those sheets' handles, read from that part. The part
@@ -132,14 +159,36 @@
 - A part keeps its profiles through moves, mirrors, scaling, forks and pickles; a fork of some of
   its owners keeps none.
 - `make` adds the bodies and sheets a builder makes from the profile to the part; the profile stays.
-  `extrude` adds a body for each region and returns, for each in the order of the regions, the body
-  with its faces from the extrusion: the start faces on the sketch's plane, the end faces at the
-  distance along its normal, and the walls the curves swept.
+  `extrude` adds a body for each region. The `Extrusion` result carries one `Changes` and a list of
+  region bodies in region order, with their faces from the extrusion: the start faces on the
+  sketch's plane, the end faces at the distance along its normal, and the walls the curves swept.
 - `extrude_add` and `extrude_cut` fuse the extrusion to, or cut it from, one target body in one
   edit, and return the bodies made with their faces from the extrusion; other bodies do not change.
   A region of `extrude_add` that would make a body apart from the target, and a region of
   `extrude_cut` that would remove no material, is an `InvalidArgument` naming the region by its
   index; the part is then unchanged.
+
+## Edit results
+
+- In-place Booleans, edge treatments, offsets, shells, thickening, healing, face removal,
+  projection, drafting, splitting, drilling and explicit owner or profile removal return tracked
+  `Changes` directly or together with operation-specific selections.
+- `Changes::created` contains current entities with no same-kind predecessor on the input part.
+  `modified` contains current entities continuing affected input entities, including split and merge
+  successors. `continuations` pairs each affected input handle with its proven successors.
+- `removed` names input entities that resolve to an empty collection on the edited part.
+  `unresolved` names input entities whose successors the edit could not establish. Neither
+  collection borrows entities from the tools. Each `EntitySet` groups the handles by kind.
+- A failed edit leaves the part unchanged. A no-op gives empty `Changes`. Later edits do not change
+  the earlier result. Whole-part transforms and metadata setters retain their unit return.
+- Extrusion, construction, imprint, cookie cuts and conversions carry one `Changes` for the whole
+  operation. Their role-specific selections point at the committed result. A Boolean's tool faces
+  and intersection edges come from the recorded operands. A drilling result groups surviving tool
+  faces in input location order. A split by a plane reports both known sides.
+- An edit result owns only handles and value collections. Pickling it alone adds no geometry
+  definitions. A handle saved with a matching worker definition can bind to that definition on
+  restoration. Historical predecessors retain their original record keys and identities after either
+  pickle path. Detached and explicitly forked definitions require explicit resolution.
 
 ## Parts
 
@@ -183,9 +232,10 @@
   Older formats are refused.
 - `Part::from_part` wraps an already accepted kernel part without another publication or rekey. It
   takes ownership of the supplied part and its cache.
-- A part owns its kernel part. Named edits update the part in place and return nothing. A failed
-  edit leaves the last accepted geometry and its handles usable. Fork a part to edit an independent
-  branch. A snapshot keeps the original state and shares its geometry and cached values.
+- A part owns its kernel part. Named geometry edits update the part in place and return tracked
+  results. A failed edit leaves the last accepted geometry and its handles usable. Fork a part to
+  edit an independent branch. A snapshot keeps the original state and shares its geometry and cached
+  values.
 - `fuse`, `cut`, `intersect`, `exclusive_or`, `pieces`, `fuse_all`, `cut_all`, `union`,
   `difference`, `intersection`, `difference_at` and `intersection_at` keep a result whose only issue
   is that shells touch, cross or have the wrong containment, as where a void touches the outside of
@@ -214,9 +264,9 @@
   it, as `golf_ops::split_faces` does. Each curve must lie on the face's surface within the base
   tolerance (`InvalidArgument` otherwise); a sketch's closed loops may run outside the face. A part
   of a curve that bounds no piece, as one that ends inside the face, becomes a mark of the piece it
-  lies in, and `split_face` returns the marks made; the face's marks are cut with the curves, a part
-  that bounds a piece becoming an edge. A cut that ends near the face's boundary or near another cut
-  without meeting it is `Unsupported`.
+  lies in. `split_face` returns `Imprinted` with its edges, faces, marks and changes. The face's
+  marks are cut with the curves, a part that bounds a piece becoming an edge. A cut that ends near
+  the face's boundary or near another cut without meeting it is `Unsupported`.
 - `imprint(other)` cuts the part's faces where `other`'s faces cross them and along `other`'s edges
   on them, as `golf_ops::imprint` does, and returns `Imprinted`: the new edges and the pieces of the
   faces cut, as entities of the edited part. `heal` joins the pieces again. Either part may hold
@@ -241,11 +291,11 @@
   distances are invalid as for `chamfer_two_distances`.
 - Colours are kept on the part and on each face: a face shows its own colour, or else the part's.
 - `mesh` gives triangles within the chord tolerance of the faces, plus how far the faces' boundaries
-  are off them, each triangle's face by id, the sides of triangles that leave it open, and what
-  keeps it from being a closed surface (`MeshIssue`: a side not used once each way, a point whose
-  triangles form more than one fan, a collapsed or bad triangle, a point that is not finite; and,
-  for a mesh closed by its indices, two points that are one in single precision, as STL and GLB
-  files hold them, zero and minus zero being one, where the mesh with them joined, less the
+  are off them, each triangle's index into `unique_faces`, the sides of triangles that leave it
+  open, and what keeps it from being a closed surface (`MeshIssue`: a side not used once each way, a
+  point whose triangles form more than one fan, a collapsed or bad triangle, a point that is not
+  finite; and, for a mesh closed by its indices, two points that are one in single precision, as STL
+  and GLB files hold them, zero and minus zero being one, where the mesh with them joined, less the
   triangles that become lines, has an issue by the same rules), each with the faces whose triangles
   it is in and, but for a bad triangle or a point that is not finite, where it is. The issues are
   those the mesher lists for each body and sheet, by its kind: a body's mesh is expected closed, so
@@ -477,6 +527,62 @@
   part's faces alone, then the second's. The tolerance is a `Tolerance` or a number of millimetres;
   `Tolerance::Default` is `BASE_TOLERANCE`, or the rounding of both parts' largest coordinate where
   that is larger. Zero, a negative tolerance and one that is not finite are `InvalidArgument`.
+
+## Comparing entities
+
+- `Part::compare_entities(after, options)` says which faces, edges and vertices of this part and
+  `after` correspond. Faces correspond where they lie on one surface, face the same way and share
+  positive area; edges where they lie on one curve and share positive length, either way along it;
+  vertices where they are at one position. Contact along a boundary alone is no match. Neither part
+  changes.
+- `CompareOptions::transform` maps points of `after` into this part's frame. `None` fits a rigid
+  alignment; `Location::IDENTITY` compares the parts where they are. `EntityMatches::transform` is
+  the transform used. Where several alignments fit equally well, or the best is free to move,
+  fitting uses the first ranked: `ambiguous()` is true and `issues()` has one `AmbiguousAlignment`.
+  Fitting uses vertices and analytic curves and surfaces by default. Set `include_freeform` to
+  include freeform geometry when fitting. Both modes compare all geometry in scope. A given
+  transform is never refitted and never ambiguous. Where fitting finds no usable alignment,
+  including where a part has nothing to compare, the error is `Alignment`, never matches at the
+  identity.
+- `CompareOptions::tolerance` is how far apart two records may be and still coincide, for fitting
+  and for the comparison: `Tolerance::Default` is 1e-6 mm, or the rounding of both parts' largest
+  coordinate where that is larger.
+- Each part's product is compared: the faces, edges and vertices of its owners. `all_owners`
+  compares every body, sheet and wireframe of both parts. A handle that names only records outside
+  those compared is `InvalidArgument`; one that names some inside uses those.
+- `forward_faces`, `forward_edges` and `forward_vertices` take handles of the first part and give
+  the second part's matches; `reverse_faces`, `reverse_edges` and `reverse_vertices` the other way.
+  A lookup gives the union of its handles' matches, each once in key order. A handle names what its
+  identity led to when the parts were compared, so a handle selected before and edited since looks
+  up the same. A handle of a record removed by then gives nothing. A result is the handle the other
+  part gave out when compared, also after later edits of either part: `resolve(part)` follows it to
+  what it became. A loaded handle looks up what it was selected as, even where the load gave it the
+  one piece an edit since left: two handles that compare equal after a load can still name different
+  records compared, and each looks up its own. Handles selected on a part restored from a save of a
+  compared part look up as that part's own, also after later saves and loads. `from_saved_in`
+  refuses with `WrongPart` a part restored from a save older than the version compared.
+- A handle of the other part, of a fork, or of a separately loaded copy is `WrongPart`. A handle
+  given out after the comparison, such as a piece of a later split, is `InvalidArgument`. A handle
+  whose record an edit could not follow is `Untracked`. Lookup errors keep the supplied handles in
+  `entities`, including their original histories. Only `debug_record_keys` exposes the corresponding
+  volatile record identifiers.
+- Where the comparison could not decide whether two records match, a lookup of either is
+  `IncompleteMatch`, naming its handles that could gain a match, rather than a partial result. A
+  lookup whose other matches already include the undecided partner answers. This holds also for a
+  record that could not be read, whose possible counterparts are each undecided. `issues()` lists
+  each side's undecided records by reason, one `MatchIssue` for each side, whose selections hold
+  that side's records; comparison-wide diagnostics are on side `Both` with empty selections.
+  `complete()` is true where no record is undecided. Lookups of decided records still answer.
+- `unmatched_before()` and `unmatched_after()` list each side's faces, edges and vertices compared,
+  searched completely and matching nothing, in key order. A record that matches something may still
+  have changed.
+- An `EntityMatches` holds no part and no geometry: each side's identities when compared, the
+  matches and the diagnostics. `saved()` writes it. `from_saved(bytes)` reads it back with neither
+  side bound: lookups take and give handles read back without a part.
+  `from_saved_in(bytes, before, after)` binds each side given a part restored from that side's part;
+  a side given none stays detached, and `saved_histories()` keeps its last binding for the next
+  save. A part that was not restored from its side's part is `WrongPart`. Reading back compares and
+  fits nothing again.
 
 ## Distances and contacts
 
@@ -733,11 +839,11 @@
   or point in `other`, and sheets beside solids in `other` are `Unsupported`.
 - `cookie_cut(tool, op)` keeps the part's faces that the Boolean `op` (`Combine::Fuse`, `Cut` or
   `Intersect`) with `tool` keeps, cut where `tool`'s faces cross them, without `tool`'s faces, as
-  sheets in place of the part's solids (`golf_ops::cookie_cut`), and returns the sheets. No part of
-  a face of `tool` is kept, where the Boolean joins it with one of the part's faces too. Where the
-  Boolean keeps none of the part's faces, the part is left empty. The part keeps its product choice:
-  an automatic product is every sheet, and an explicit one holds what its owners became, which for a
-  chosen body is nothing. What the Booleans refuse is refused.
+  sheets in place of the part's solids (`golf_ops::cookie_cut`). `CookieCut` returns the sheets and
+  changes. No part of a face of `tool` is kept, where the Boolean joins it with one of the part's
+  faces too. Where the Boolean keeps none of the part's faces, the part is left empty. The part
+  keeps its product choice: an automatic product is every sheet, and an explicit one holds what its
+  owners became, which for a chosen body is nothing. What the Booleans refuse is refused.
 - `extrude_entities(faces, edges, vertices, direction, distance)` and
   `revolve_entities(faces, edges, vertices, axis, angle)` return `Pieces` from
   `golf_ops::sweep_entities`: a new `part` of this part with each face swept into a solid, each edge
@@ -745,14 +851,15 @@
   plane gives the sheet of the area it covers, a line, or a point. `pieces` lists the solids, each
   face's solid a piece of its own, split against the others' and this part's as `pieces(other)`
   splits two parts, with `in_target` for those inside this part and `in_tool` for those inside a
-  face's solid, and `shared` the pairs of their faces on each other. The angle is in degrees,
-  anticlockwise looking against the axis. The part does not change. A selection of another part is
-  `WrongPart`; the kernel's refusals keep their kinds: faces must be planar, and their edges lines,
-  arcs of circles or ellipses, or splines, and an arc across an axis through its centre, turned more
-  than 180 degrees, is `Unsupported`. A helix edge sweeps exactly where it is extruded (an extrusion
-  of its projection, or its cylinder along its axis) or revolved about its own axis (its cylinder),
-  as are the corner edges of a sketch swept along a helix by a Frenet frame. An edge of any other
-  kind, and a helix revolved about another axis, sweeps a spline fitted within its tolerance.
+  face's solid, and `shared` the pairs of their faces on each other. `sheets` holds handles to the
+  sheets made by the sweep, excluding retained input sheets. The angle is in degrees, anticlockwise
+  looking against the axis. The part does not change. A selection of another part is `WrongPart`;
+  the kernel's refusals keep their kinds: faces must be planar, and their edges lines, arcs of
+  circles or ellipses, or splines, and an arc across an axis through its centre, turned more than
+  180 degrees, is `Unsupported`. A helix edge sweeps exactly where it is extruded (an extrusion of
+  its projection, or its cylinder along its axis) or revolved about its own axis (its cylinder), as
+  are the corner edges of a sketch swept along a helix by a Frenet frame. An edge of any other kind,
+  and a helix revolved about another axis, sweeps a spline fitted within its tolerance.
 - `split` keeps the part's solids above or below a plane, above being the side its normal points to:
   each solid whole, or none of it, where the plane does not cross it. `Keep::Both` keeps both, each
   side a solid of its own in the one part. It slices by a sheet on the plane, as
@@ -851,12 +958,19 @@
 - `export_group` writes a `Group` of parts and groups, nested to any depth, as nested assemblies
   named by the groups' names. A part is named by its name, or else `part<i>` by its place among its
   group's members.
-- `Group::write_view_transfer` writes a public transfer with part IDs local to the file. Restoring
-  the same model in a different process of the same build does not change the transfer bytes.
+- `RestoredGroup::write_view_transfer` and `AssemblyModel::write_view_transfer` write public
+  transfers with part revision IDs local to the file. Restoring a saved assembly in another process
+  of the same build preserves its transfer bytes, including occurrence identities.
+- `AssemblyTransferImport::read` keeps shared part definitions and returns rows pairing each literal
+  file ID with a handle in the imported definition. Multiple rows can share a file ID.
+- An occurrence reference holds a root identity and the durable placement IDs along its path. Python
+  assemblies keep the identities through saves, reordering and forks. A retarget keeps its placement
+  ID. Resolve the occurrence and its definition-local geometry separately.
 - `Part::pickle_bytes` and `Group::pickle_bytes` write private, versioned snapshots without
   compression. A snapshot keeps exact geometry, vertex, edge and face IDs, and populated query
   caches. A group snapshot keeps the member order, nested groups, labels and colours. Repeated uses
-  of one part snapshot share a part again after restore. The readers reject unknown versions.
+  of one part snapshot share a part again after restore. A restored display tree keeps its
+  occurrence IDs on re-export and resave. The readers reject unknown versions.
 - Python assemblies use `AssemblyModel` at the native boundary. Its private snapshot stores each
   part and assembly definition once and records the display roots. Placements reference their target
   by index and carry their local transform, name and colour. A placement of a part can carry the
@@ -890,18 +1004,26 @@
 - `import_stl` reads an STL file as a part made of mesh faces, grouping triangles that meet at edges
   turning by less than the angle given.
 
-## Inspection
+## Measurements
 
-- `Inspection` places parts at `Location`s, and selects whole parts, entities by ID, points at edge
-  and face parameters, free points, axes and planes, and paths: a `Path`'s pieces as curves that are
-  no part's edges, measured as edges are. `run` returns the selections' properties, totals, the
-  measurements between pairs, witnesses in the part's coordinates and the report's, and diagnostics.
-  It does not move or copy a part's geometry. Explicit pairs replace the default pair of a
-  two-selection request.
-- Inspection angles, and its angular tolerance, are in degrees. Values keep full floating-point
-  precision; the precision options set how hard estimates work. General distances, extremes and
-  lengths are estimates. A spent work limit gives a partial report; invalid options fail. Inspecting
-  curves and surfaces does not make body meshes.
-- `trust_solid` states that a part is closed and outward; it is not checked. Without it, a part's
-  volume is an unchecked signed boundary integral. The clearance and contact methods are separate
-  from inspection.
+- `measure` reads ordered targets and optional input slots. Each input borrows a part and supplies
+  its location, optional occurrence identity, body selection and solid assertion. A datum without a
+  slot uses the report's coordinate frame. `Part::measure` uses the part's product in local
+  coordinates. `AssemblyModel::measure` resolves each supplied occurrence against the assembly and
+  applies its selected product.
+- Entity targets are tracked handles. A selection must resolve to one entity of the supplied
+  definition and be included by the input's product or body subset. A removed selection reports
+  `NotFound`, a split reports `Ambiguous`, and a handle from another definition reports `WrongPart`.
+  Resolve a handle explicitly before using it on a fork.
+- The report keeps selection properties, totals, ordered pair measurements, diagnostics and work
+  counts. Two selections default to one pair unless explicit pairs are supplied. Witnesses keep
+  report and local coordinates, the input slot, its optional occurrence identity and a tracked
+  handle when the entity is known. Reports own no parts.
+- Convenience accessors require exactly one pair and an available value of the requested field.
+  Several pairs or matching fields produce `Ambiguous`. A missing value, pair or witness set
+  produces `NotFound`.
+- Angles and their tolerance are in degrees. Values keep full floating-point precision. Accuracy
+  targets control estimation work. A spent work limit gives a partial report. Invalid settings fail.
+  Measuring curves and surfaces requires no body meshes.
+- `trusted_solid` asserts that the input is closed, outward and correctly nested. Other inputs can
+  report an unchecked signed boundary integral.

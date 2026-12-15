@@ -50,7 +50,7 @@ fn an_automatic_product_is_the_bodies_then_the_sheets() -> golf_modelling_api::R
     assert!(near(part.volume()?, 25.));
 
     let [bracket, tool]: [_; 2] = part.bodies().try_into().expect("two bodies");
-    let sheets = tool.into_sheet(&mut part)?;
+    let sheets = tool.into_sheet(&mut part)?.sheets;
     assert_eq!(part.product_bodies()?, [bracket]);
     assert_eq!(part.product_sheets()?, []);
     assert!(near(part.area()?, 52.));
@@ -386,7 +386,7 @@ fn face_ids<'a>(faces: impl IntoIterator<Item = &'a ModellingFace>) -> BTreeSet<
 
 /// The faces the part's mesh, as a renderer draws it, has triangles of.
 fn meshed_faces(part: &Part) -> golf_modelling_api::Result<BTreeSet<EntityId>> {
-    Ok(part.mesh(0.1, 15.)?.faces.into_iter().collect())
+    Ok(part.mesh(0.1, 15.)?.triangle_record_keys().collect())
 }
 
 /// A part of one 60 mm² sheet: a 10 + 5 mm open chain swept 4 mm, and the chain.
@@ -647,7 +647,9 @@ fn a_trim_reaches_a_sheet_outside_the_product() -> golf_modelling_api::Result<()
     };
     part.set_product(&[], &[small], &[])?;
     let sketch = Sketch::rectangle(4., 40.)?.moved(&Location::translation(0., 0., 40.)?)?;
-    let kept = wide.trim(&mut part, &sketch, Point3::new(0., 0., 15.))?;
+    let kept = wide
+        .trim(&mut part, &sketch, Point3::new(0., 0., 15.))?
+        .sheets;
     assert_eq!(kept.len(), 1);
     assert!(near(kept[0].area(&part)?, 80.));
     assert_eq!(part.product_sheets()?, vec![small]);
@@ -689,7 +691,7 @@ fn the_product_mesh_and_a_body_s_mesh_leave_a_sheet_outside_the_product_unmeshed
 
     let own = sheet.mesh(&part, 0.1, 15.)?;
     assert_eq!(
-        own.faces.iter().copied().collect::<BTreeSet<_>>(),
+        own.triangle_record_keys().collect::<BTreeSet<_>>(),
         face_ids(sheet.faces(&part)?.iter())
     );
     assert_eq!(own.issues, []);
@@ -735,7 +737,15 @@ fn a_closed_mesh_names_only_the_open_sheets_of_the_product() -> golf_modelling_a
                 "the mesh is not a closed surface: sheets have free edges"
             )
         );
-        error.entities
+        assert_eq!(error.entities.len(), error.debug_record_keys.len());
+        assert_eq!(&*error.operand_indices, vec![Some(0); error.entities.len()]);
+        for (key, handle) in error.debug_record_keys.iter().zip(&error.entities) {
+            assert_eq!(
+                handle.expect("open sheet has a handle").debug_record_key(),
+                *key
+            );
+        }
+        error.debug_record_keys
     };
 
     let named = free_edges(

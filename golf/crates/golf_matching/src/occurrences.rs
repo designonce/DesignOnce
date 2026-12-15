@@ -682,7 +682,7 @@ impl<'a> OccurrenceMatcher<'a> {
                 let distance = self.new.occurrences()[b]
                     .placement
                     .rigid()
-                    .compose(alignment.source_to_target)
+                    .compose(alignment.fitted_transform())
                     .map_or(f64::INFINITY, |pose| {
                         self.options
                             .pose
@@ -723,7 +723,7 @@ impl<'a> OccurrenceMatcher<'a> {
             .map(|pair| {
                 pair.tied_alignments()
                     .into_iter()
-                    .map(|(i, a)| (Some(i), a.source_to_target))
+                    .map(|(i, a)| (Some(i), a.fitted_transform()))
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
@@ -872,13 +872,13 @@ impl<'a> OccurrenceMatcher<'a> {
         };
         let mut selected = baseline;
         for (_, alignment) in &tied {
-            let delta = world_delta(alignment.source_to_target);
+            let delta = world_delta(alignment.fitted_transform());
             if delta.is_ok_and(|d| self.options.pose.same_delta(d)) {
                 selected = alignment;
                 break;
             }
         }
-        let mut transform = selected.source_to_target;
+        let mut transform = selected.fitted_transform();
         let mut delta = world_delta(transform);
         let movement = if !selected.complete || delta.is_err() {
             Movement::Unresolved
@@ -938,5 +938,9 @@ pub(crate) fn consistent(alignment: &Alignment, baseline: &Alignment) -> bool {
             .coverage
             .iter()
             .zip(&baseline.coverage)
-            .all(|(a, b)| a.edges.matched >= b.edges.matched && a.faces.matched >= b.faces.matched)
+            .all(|(a, b)| {
+                a.edges.matched >= b.edges.matched && a.faces.matched >= b.faces.matched
+                    // A free rotation can move the seam vertices of a cylinder.
+                    && (baseline.underconstrained || a.vertices.matched >= b.vertices.matched)
+            })
 }

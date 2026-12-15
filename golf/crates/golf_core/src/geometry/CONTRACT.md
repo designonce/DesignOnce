@@ -842,7 +842,9 @@ parameter-space values and refreshes their boundary bindings.
   NURBS, loft, sweep or offset answers from the leaves of its hierarchy that could hold such a
   point, to rounding: yes where Newton steps from the seed of one of the eight nearest reach one,
   and no where none could and the leaves' bounds are proven. Otherwise, and for other surfaces, the
-  nearest point `project` finds says.
+  nearest point `project` finds says. `NurbsSurface::excludes_ball` uses only the bounded search. It
+  returns true only when the search rules out every point in the closed ball. Invalid inputs and
+  inconclusive searches return false.
 
 - `singularities(tolerance)` gives the value of a parameter at each side where the surface collapses
   to a point: a sphere's poles, a cone's apex, the ends of a revolution's profile on its axis, and

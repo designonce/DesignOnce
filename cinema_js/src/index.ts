@@ -217,6 +217,7 @@ export {
 } from './core/camera.ts';
 export { ViewerError, type ViewerErrorCode } from './core/errors.ts';
 export { look } from './core/look.ts';
+export { type OccurrenceRef, sameOccurrence } from './core/occurrence.ts';
 export type { ViewerConfiguration, ViewerOptions } from './core/options.ts';
 export type { Shape, ShapeStyle } from './core/shapes.ts';
 export type { StyleOptions, StyleRead } from './core/style.ts';

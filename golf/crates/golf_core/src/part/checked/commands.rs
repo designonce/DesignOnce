@@ -116,7 +116,8 @@ impl Batch<'_> {
         target: BatchEntity,
         source: SourceEntity,
     ) -> Result<(), OperationError> {
-        self.add_origin(target, source, true)
+        let continues = !source.contribution_only;
+        self.add_origin(target, source, continues)
     }
 
     fn add_origin(

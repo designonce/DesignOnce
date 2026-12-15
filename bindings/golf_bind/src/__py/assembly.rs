@@ -3,6 +3,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 
 use std::collections::HashSet;
 
+use golf::part::OccurrenceId;
 use golf::spaces::Isometry3;
 use golf::spaces::Rotation3;
 use golf::spaces::Vector3;
@@ -25,6 +26,7 @@ use crate::py;
 
 #[pyclass(module = "golf_py", weakref)]
 pub struct Assembly {
+    occurrence_id: OccurrenceId,
     #[pyo3(get, set)]
     name: String,
     children: Vec<Py<Placement>>,
@@ -32,6 +34,7 @@ pub struct Assembly {
 
 #[pyclass(module = "golf_py", weakref)]
 pub struct Placement {
+    occurrence_id: OccurrenceId,
     target: Option<Py<PyAny>>,
     location: api::Location,
     #[pyo3(get, set)]
@@ -41,14 +44,64 @@ pub struct Placement {
     bodies: Option<Vec<api::Body>>,
 }
 
+#[pyclass(module = "golf_py", frozen, eq, hash)]
+#[derive(Clone, Eq, Hash, PartialEq)]
+pub(crate) struct OccurrenceRef(pub(crate) api::OccurrenceRef);
+
+type OccurrenceArgs<'py> = (String, Bound<'py, PyTuple>);
+type OccurrenceReduction<'py> = (Bound<'py, pyo3::types::PyType>, OccurrenceArgs<'py>);
+type AssemblyReduction<'py> = (
+    Bound<'py, pyo3::types::PyType>,
+    (String,),
+    OccurrenceArgs<'py>,
+);
+
+fn occurrence_id(text: &str) -> PyResult<OccurrenceId> {
+    text.parse()
+        .map_err(|_| PyValueError::new_err("invalid occurrence identity"))
+}
+
+#[pymethods]
+impl OccurrenceRef {
+    #[new]
+    fn new(root: &str, path: Vec<String>) -> PyResult<Self> {
+        if path.is_empty() || path.len() > AssemblyLayout::MAX_DEPTH {
+            return Err(PyValueError::new_err("invalid occurrence path length"));
+        }
+        Ok(Self(api::OccurrenceRef {
+            root: occurrence_id(root)?,
+            path: path
+                .iter()
+                .map(|id| occurrence_id(id))
+                .collect::<PyResult<_>>()?,
+        }))
+    }
+
+    #[getter]
+    fn root(&self) -> String {
+        self.0.root.to_string()
+    }
+
+    #[getter]
+    fn path<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
+        PyTuple::new(py, self.0.path.iter().map(ToString::to_string))
+    }
+
+    fn __reduce__<'py>(&self, py: Python<'py>) -> PyResult<OccurrenceReduction<'py>> {
+        Ok((py.get_type::<Self>(), (self.root(), self.path(py)?)))
+    }
+}
+
 #[pyclass(module = "golf_py", frozen)]
-struct PlacedPart {
+pub(super) struct PlacedPart {
     #[pyo3(get)]
-    part: Py<py::Part>,
+    pub(super) part: Py<py::Part>,
     #[pyo3(get)]
     path: Py<PyTuple>,
-    location: api::Location,
-    bodies: Option<Vec<api::Body>>,
+    #[pyo3(get)]
+    pub(super) occurrence_ref: OccurrenceRef,
+    pub(super) location: api::Location,
+    pub(super) bodies: Option<Vec<api::Body>>,
 }
 
 #[pymethods]
@@ -89,6 +142,7 @@ impl PlacedPart {
         let args = (
             self.part.bind(py),
             self.path.bind(py),
+            self.occurrence_ref.clone(),
             self.location.position().to_array(),
             self.location.pose().rotation().to_array(),
             self.bodies(),
@@ -116,6 +170,7 @@ fn _restore_placed_part(
     py: Python<'_>,
     part: Py<py::Part>,
     path: Py<PyTuple>,
+    occurrence_ref: PyRef<'_, OccurrenceRef>,
     position: [f64; 3],
     rotation: [f64; 4],
     bodies: Option<Vec<PyRef<'_, py::Body>>>,
@@ -128,6 +183,7 @@ fn _restore_placed_part(
     Ok(PlacedPart {
         part,
         path,
+        occurrence_ref: (*occurrence_ref).clone(),
         location: location_from_arrays(position, rotation)?,
         bodies,
     })
@@ -225,6 +281,7 @@ impl Placement {
 
     fn duplicate(&self, py: Python<'_>) -> PyResult<Self> {
         Ok(Self {
+            occurrence_id: self.occurrence_id,
             target: Some(self.target_ref()?.clone_ref(py)),
             location: self.location,
             name: self.name.clone(),
@@ -300,6 +357,7 @@ impl Placement {
         let restore = py.import("golf_py")?.getattr("_restore_placement")?;
         let args = (
             self.target_ref()?.bind(py),
+            self.occurrence_id.to_string(),
             self.location.position().to_array(),
             self.location.pose().rotation().to_array(),
             self.name.as_deref(),
@@ -333,6 +391,7 @@ impl Placement {
 #[pyfunction]
 fn _restore_placement(
     target: Bound<'_, PyAny>,
+    identity: &str,
     position: [f64; 3],
     rotation: [f64; 4],
     name: Option<String>,
@@ -350,6 +409,7 @@ fn _restore_placement(
         })
         .transpose()?;
     Ok(Placement {
+        occurrence_id: occurrence_id(identity)?,
         bodies: chosen_bodies(&target, bodies)?,
         target: Some(target.unbind()),
         location: location_from_arrays(position, rotation)?,
@@ -366,6 +426,7 @@ impl Assembly {
     #[pyo3(signature = (name=String::new()))]
     fn new(name: String) -> Self {
         Self {
+            occurrence_id: OccurrenceId::new(),
             name,
             children: Vec::new(),
         }
@@ -389,6 +450,7 @@ impl Assembly {
         let child = Py::new(
             slf.py(),
             Placement {
+                occurrence_id: OccurrenceId::new(),
                 bodies: chosen_bodies(&target, api_bodies(bodies))?,
                 target: Some(target.unbind()),
                 location: location.map_or(api::Location::IDENTITY, |loc| loc.0),
@@ -422,6 +484,7 @@ impl Assembly {
 
     fn fork(&self, py: Python<'_>) -> PyResult<Self> {
         Ok(Self {
+            occurrence_id: self.occurrence_id,
             name: self.name.clone(),
             children: self
                 .children
@@ -443,23 +506,102 @@ impl Assembly {
         PartIterator::new(slf, false)
     }
 
-    fn __reduce__<'py>(
+    /// Measures selections in the explicitly supplied part occurrences.
+    #[pyo3(signature = (selections, occurrences, settings = None, pairs = None))]
+    fn measure(
         &self,
-        py: Python<'py>,
-    ) -> PyResult<(
-        Bound<'py, pyo3::types::PyType>,
-        (String,),
-        Bound<'py, PyTuple>,
-    )> {
+        py: Python<'_>,
+        selections: Vec<super::measurement::SelectionArg>,
+        occurrences: Vec<PyRef<'_, OccurrenceRef>>,
+        settings: Option<&py::MeasurementSettings>,
+        pairs: Option<crate::inspection::MeasurementPairs>,
+    ) -> PyResult<py::MeasurementReport> {
+        super::measurement::measure_assembly(self, py, selections, occurrences, settings, pairs)
+    }
+
+    /// Resolves a saved part occurrence against this assembly.
+    pub(super) fn resolve_occurrence(
+        &self,
+        py: Python<'_>,
+        reference: &OccurrenceRef,
+    ) -> PyResult<PlacedPart> {
+        const OP: &str = "resolve_occurrence";
+        let missing = |message| error(api::ModelError::new(api::ErrorKind::NotFound, OP, message));
+        if reference.0.root != self.occurrence_id {
+            return Err(error(api::ModelError::new(
+                api::ErrorKind::WrongPart,
+                OP,
+                "occurrence belongs to a different assembly root",
+            )));
+        }
+        let mut path = Vec::new();
+        let mut location = api::Location::IDENTITY;
+        let mut target: Option<Py<PyAny>> = None;
+        for &id in &reference.0.path {
+            let nested = target
+                .as_ref()
+                .map(|target| target.bind(py).cast::<Self>())
+                .transpose()
+                .map_err(|_| missing("occurrence path continues past a part"))?;
+            let nested = nested.map(Bound::try_borrow).transpose()?;
+            let assembly = nested.as_deref().unwrap_or(self);
+            let mut found = None;
+            for (index, child) in assembly.children.iter().enumerate() {
+                let child = child.bind(py).try_borrow()?;
+                if child.occurrence_id == id {
+                    found = Some((index, child));
+                    break;
+                }
+            }
+            let (index, child) = found.ok_or_else(|| missing("missing occurrence placement"))?;
+            path.push(index);
+            location = (location * child.location).map_err(error)?;
+            let next = child.target_ref()?.clone_ref(py);
+            if path.len() == reference.0.path.len() {
+                let part = next
+                    .bind(py)
+                    .cast::<py::Part>()
+                    .map_err(|_| missing("occurrence path ends at an assembly"))?;
+                let bodies = child
+                    .bodies
+                    .as_deref()
+                    .map(|chosen| current_bodies(chosen, &part.try_borrow()?.0))
+                    .transpose()?;
+                return Ok(PlacedPart {
+                    part: part.clone().unbind(),
+                    path: PyTuple::new(py, path)?.unbind(),
+                    occurrence_ref: reference.clone(),
+                    location,
+                    bodies,
+                });
+            }
+            drop(child);
+            drop(nested);
+            target = Some(next);
+        }
+        Err(error(api::ModelError::new(
+            api::ErrorKind::InvalidArgument,
+            OP,
+            "invalid occurrence path length",
+        )))
+    }
+
+    fn __reduce__<'py>(&self, py: Python<'py>) -> PyResult<AssemblyReduction<'py>> {
         Ok((
             py.get_type::<Self>(),
             (self.name.clone(),),
-            self.placements(py)?,
+            (self.occurrence_id.to_string(), self.placements(py)?),
         ))
     }
 
-    fn __setstate__(slf: &Bound<'_, Self>, children: Vec<Py<Placement>>) -> PyResult<()> {
+    fn __setstate__(slf: &Bound<'_, Self>, state: (String, Vec<Py<Placement>>)) -> PyResult<()> {
+        let (identity, children) = state;
+        let identity = occurrence_id(&identity)?;
+        let mut seen = HashSet::new();
         for child in &children {
+            if !seen.insert(child.bind(slf.py()).try_borrow()?.occurrence_id) {
+                return Err(PyValueError::new_err("repeated placement identity"));
+            }
             Placement::validate(
                 child
                     .bind(slf.py())
@@ -469,7 +611,9 @@ impl Assembly {
                 slf.as_ptr() as usize,
             )?;
         }
-        slf.try_borrow_mut()?.children = children;
+        let mut assembly = slf.try_borrow_mut()?;
+        assembly.occurrence_id = identity;
+        assembly.children = children;
         Ok(())
     }
 
@@ -507,6 +651,7 @@ struct Pending {
     next: usize,
     end: usize,
     location: api::Location,
+    occurrence_id: Option<OccurrenceId>,
 }
 
 #[pyclass(module = "golf_py")]
@@ -527,6 +672,7 @@ impl PartIterator {
                 next: 0,
                 end: usize::MAX,
                 location: api::Location::IDENTITY,
+                occurrence_id: None,
             }],
             visited: unique.then(Default::default),
         }
@@ -669,6 +815,7 @@ impl PartIterator {
                     next: 0,
                     end: usize::MAX,
                     location,
+                    occurrence_id: Some(placement.occurrence_id),
                 });
                 continue;
             }
@@ -682,7 +829,22 @@ impl PartIterator {
                 .as_deref()
                 .map(|chosen| current_bodies(chosen, &part.try_borrow()?.0))
                 .transpose()?;
+            let root = self.pending[0]
+                .assembly
+                .assembly(py)?
+                .try_borrow()?
+                .occurrence_id;
+            let occurrence_ref = OccurrenceRef(api::OccurrenceRef {
+                root,
+                path: self
+                    .pending
+                    .iter()
+                    .filter_map(|node| node.occurrence_id)
+                    .chain(std::iter::once(placement.occurrence_id))
+                    .collect(),
+            });
             let placed = PlacedPart {
+                occurrence_ref,
                 part: part.clone().unbind(),
                 path: PyTuple::new(py, self.pending.iter().map(|node| node.next - 1))?.unbind(),
                 location,
@@ -731,6 +893,7 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Assembly>()?;
     m.add_class::<Placement>()?;
     m.add_class::<PlacedPart>()?;
+    m.add_class::<OccurrenceRef>()?;
     m.add_function(pyo3::wrap_pyfunction!(_restore_placed_part, m)?)?;
     m.add_function(pyo3::wrap_pyfunction!(_pickle_assembly, m)?)?;
     m.add_class::<AssemblySnapshot>()?;
@@ -783,6 +946,7 @@ impl Definitions {
             .iter()
             .map(|(obj, name)| {
                 Ok(PlacementRecord {
+                    occurrence_id: OccurrenceId::new(),
                     target: definitions.index(obj.bind(py))?,
                     name: name.clone(),
                     location: Transform::default(),
@@ -817,6 +981,7 @@ impl Definitions {
                         _ => None,
                     };
                     Ok(PlacementRecord {
+                        occurrence_id: child.occurrence_id,
                         target,
                         location: Transform::from_kernel(child.location.pose()),
                         name: child.name.clone(),
@@ -826,6 +991,7 @@ impl Definitions {
                 })
                 .collect::<PyResult<_>>()?;
             assemblies.push(AssemblyDefinition {
+                occurrence_id: assembly.occurrence_id,
                 name: assembly.name.clone(),
                 children,
             });
@@ -847,7 +1013,12 @@ impl Definitions {
         }
         // Repeated aliases retain the first candidate name and one display placement.
         roots.retain(|row| nested.insert(row.target));
-        let layout = AssemblyLayout { assemblies, roots };
+        let layout = AssemblyLayout {
+            assemblies,
+            roots,
+            name: "model".into(),
+            ..Default::default()
+        };
         layout
             .validate(definitions.parts.len())
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
@@ -882,7 +1053,16 @@ fn restore(py: Python<'_>, model: &api::AssemblyModel) -> PyResult<Restored> {
         .layout
         .assemblies
         .iter()
-        .map(|row| Py::new(py, Assembly::new(row.name.clone())))
+        .map(|row| {
+            Py::new(
+                py,
+                Assembly {
+                    occurrence_id: row.occurrence_id,
+                    name: row.name.clone(),
+                    children: Vec::new(),
+                },
+            )
+        })
         .collect::<PyResult<Vec<_>>>()?;
     let children = |rows: &[PlacementRecord]| {
         rows.iter()
@@ -913,6 +1093,7 @@ fn restore(py: Python<'_>, model: &api::AssemblyModel) -> PyResult<Restored> {
                 Py::new(
                     py,
                     Placement {
+                        occurrence_id: row.occurrence_id,
                         target: Some(target),
                         location: api::Location::from_pose(
                             *row.location
@@ -939,7 +1120,8 @@ fn restore(py: Python<'_>, model: &api::AssemblyModel) -> PyResult<Restored> {
     let root = Py::new(
         py,
         Assembly {
-            name: "model".into(),
+            occurrence_id: model.layout.occurrence_id,
+            name: model.layout.name.clone(),
             children: children(&model.layout.roots)?,
         },
     )?;
@@ -1169,7 +1351,12 @@ fn export_transfer<'py>(
     preserve_ids: bool,
 ) -> PyResult<Bound<'py, pyo3::types::PyBytes>> {
     let py = assembly.py();
-    let model = Definitions::capture(py, vec![(assembly.into_any().unbind(), None)], Vec::new())?;
+    let mut model =
+        Definitions::capture(py, vec![(assembly.into_any().unbind(), None)], Vec::new())?;
+    let root = &model.layout.assemblies[0];
+    model.layout.occurrence_id = root.occurrence_id;
+    model.layout.name = root.name.clone();
+    model.layout.roots = root.children.clone();
     let data = model
         .export_transfer(chord, angle, preserve_ids)
         .map_err(error)?;
@@ -1229,7 +1416,7 @@ fn sole_assembly(layout: &AssemblyLayout) -> Option<usize> {
     .then_some(index)
 }
 
-type ImportedPartIds = Vec<(String, api::EntityId)>;
+type ImportedPartIds = Vec<api::TransferEntity>;
 
 #[pyclass(module = "golf_py")]
 struct TransferImport {
@@ -1242,7 +1429,7 @@ struct TransferImport {
 }
 
 impl TransferImport {
-    fn ids_at(&self, py: Python<'_>, path: &[usize]) -> PyResult<&[(String, api::EntityId)]> {
+    fn ids_at(&self, py: Python<'_>, path: &[usize]) -> PyResult<&[api::TransferEntity]> {
         let mut target = self.assembly.clone_ref(py).into_any();
         for &index in path {
             let node = target
@@ -1271,19 +1458,12 @@ impl TransferImport {
 
 #[pymethods]
 impl TransferImport {
-    fn file_ids(&self, py: Python<'_>, path: Vec<usize>) -> PyResult<Vec<String>> {
-        Ok(self
-            .ids_at(py, &path)?
+    /// Returns every file ID and its imported handle at this index path.
+    fn entity_rows(&self, py: Python<'_>, path: Vec<usize>) -> PyResult<Vec<(String, Py<PyAny>)>> {
+        self.ids_at(py, &path)?
             .iter()
-            .map(|(file, _)| file.clone())
-            .collect())
-    }
-    fn entity_ids(&self, py: Python<'_>, path: Vec<usize>) -> PyResult<Vec<String>> {
-        Ok(self
-            .ids_at(py, &path)?
-            .iter()
-            .map(|(_, entity)| entity.to_string())
-            .collect())
+            .map(|row| Ok((row.file_id.clone(), super::entity(py, row.entity)?)))
+            .collect()
     }
     fn warnings(&self) -> Vec<String> {
         self.warnings.clone()
@@ -1296,25 +1476,30 @@ impl TransferImport {
 #[pyfunction]
 fn import_transfer(py: Python<'_>, data: &[u8]) -> PyResult<TransferImport> {
     let result = api::AssemblyTransferImport::read(data).map_err(error)?;
-    let top = sole_assembly(&result.model.layout);
     let display = result
         .display
         .map(|d| serde_json::to_string(&d))
         .transpose()
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
-    let (parts, assemblies, root) = restore(py, &result.model)?;
+    let (parts, _, root) = restore(py, &result.model)?;
     let imported_parts = parts
         .into_iter()
-        .zip(result.ids)
+        .zip(result.entities)
         .map(|(part, ids)| {
             let stream = part.bind(py).try_borrow()?.0.part().key().stream();
             Ok((stream, ids))
         })
         .collect::<PyResult<_>>()?;
     Ok(TransferImport {
-        assembly: top.map_or(root, |i| assemblies[i].clone_ref(py)),
+        assembly: root,
         imported_parts,
         warnings: result.warnings,
         display,
     })
+}
+
+impl From<api::OccurrenceRef> for OccurrenceRef {
+    fn from(reference: api::OccurrenceRef) -> Self {
+        Self(reference)
+    }
 }

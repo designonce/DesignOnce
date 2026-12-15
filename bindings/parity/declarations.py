@@ -30,9 +30,8 @@ PYTHON_ONLY_FUNCTIONS = {
     "recorded_parts",
 }
 PYTHON_ONLY_CLASSES = {
-    "Assembly",
     "Placement",
-    "PlacedPart",
+    "OccurrenceRef",  # JavaScript exposes a structured-cloneable interface.
     "GolfError",
     "InvalidArgumentError",
     "UnsupportedError",
@@ -47,6 +46,8 @@ PYTHON_ONLY_CLASSES = {
     "FeatureUnavailableError",
     "WrongBaseError",
     "RefreshRequiredError",
+    "AlignmentError",
+    "IncompleteMatchError",
     "IoError",
     "OpenedError",
     "Image",
@@ -54,6 +55,9 @@ PYTHON_ONLY_CLASSES = {
     "Renderer",
     "Rendered",
     "RenderedView",
+    # The JavaScript measurement options and inputs are interfaces for plain objects.
+    "MeasurementInput",
+    "MeasurementOptions",
     "SimulationSettings",
     "SimulationBody",
     "SimulationJoint",
@@ -73,11 +77,16 @@ PYTHON_ONLY_CLASSES = {
 }
 # Members golf_bind marks `python_only`.
 PYTHON_ONLY_MEMBERS = {
+    # JavaScript reads assemblies but does not author or edit placements.
+    "Assembly": {"name", "new", "placements", "place", "remove", "reorder", "fork", "iter_unique_parts"},
+    "PlacedPart": {"path", "placed"},
     "Run": {"render", "render_with_features"},
     "StepImport": {"assembly"},
     "TransferImport": {"assembly"},
 }
 JS_CLASS_MEMBERS = {
+    "Assembly": {"subassembly_at"},
+    "PlacedPart": {"definition_index"},
     "Run": {"show_group"},
     "StepImport": {"group", "num_parts", "fork_parts", "fork_part"},
     "TransferImport": {"num_parts", "fork_parts", "fork_part"},
@@ -89,8 +98,8 @@ LANGUAGE_ARGUMENTS = {
         ["assembly", "chord", "angle", "preserve_ids"],
         ["group", "chord", "angle", "preserve_ids"],
     ),
-    "TransferImport.file_ids": (["path"], ["part"]),
-    "TransferImport.entity_ids": (["path"], ["part"]),
+    "Assembly.resolve_occurrence": (["ref"], ["reference"]),
+    "TransferImport.entity_rows": (["path"], ["part"]),
     "Session.check_run": (["run", "renderer", "preview", "events"], ["run", "events"]),
     "Session.handle": (["request", "renderer", "events"], ["request", "events"]),
 }
@@ -180,13 +189,17 @@ def javascript(text):
         )
         if name in {"Face", "Edge", "Vertex"}:
             drop = drop | {"toString"}  # Python exposes the same text through __repr__.
+        if name == "PlacedPart":
+            for accessor in ("part", "location", "bodies", "occurrence_ref"):
+                if members.get(accessor) == []:
+                    members[accessor] = None
         classes[name] = {m: a for m, a in members.items() if m not in drop}
     functions = {
         m.group(1): js_arguments(argument_text(text, m.end(1))) for m in re.finditer(r"export function (\w+)\(", text)
     }
     # wasm-bindgen's own exports.
     classes.pop("Group", None)
-    for name in ("initSync", "__wbg_init", "export_group"):
+    for name in ("initSync", "__wbg_init", "export_group", "import_assembly", "same_occurrence"):
         functions.pop(name, None)
     enums = set(re.findall(r"export enum (\w+) \{", text))
     return classes, functions, enums

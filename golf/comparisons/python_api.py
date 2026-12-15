@@ -176,20 +176,34 @@ def errors_ids_and_records():
     if e is not None:
         check("error kind", e.kind, "Unsupported")
         check("error operation", e.operation, "fillet")
-        check("error entities", e.entities, ends.ids())
+        check("error entities", e.debug_record_keys, ends.debug_record_keys())
         check("unsupported is NotImplementedError", isinstance(e, NotImplementedError), True)
     top = plate.faces().highest(plate, golf_py.Axis.Z)[0]
-    check("face by id", plate.face(top.id()) == top, True)
-    e = raises("missing id", golf_py.NotFoundError, lambda: plate.face("Face(999v1)"))
+    check("face by id", plate.debug_face_by_record_key(top.debug_record_key()) == top, True)
+    e = raises(
+        "missing id",
+        golf_py.NotFoundError,
+        lambda: plate.debug_face_by_record_key(golf_py.VolatileRecordKey.parse("Face(999v1)")),
+    )
     if e is not None:
-        check("missing id entities", e.entities, ["Face(999v1)"])
-    e = raises("bad id", golf_py.InvalidArgumentError, lambda: plate.face("a face"))
+        check("missing id entities", [k.text() for k in e.debug_record_keys], ["Face(999v1)"])
+    e = raises("bad id", golf_py.InvalidArgumentError, lambda: golf_py.VolatileRecordKey.parse("a face"))
     if e is not None:
         check("bad id is ValueError", isinstance(e, ValueError), True)
-    raises("even version", golf_py.NotFoundError, lambda: plate.face(top.id().rsplit("v", 1)[0] + "v2)"))
+    raises(
+        "even version",
+        golf_py.NotFoundError,
+        lambda: plate.debug_face_by_record_key(
+            golf_py.VolatileRecordKey.parse(top.debug_record_key().text().rsplit("v", 1)[0] + "v2)")
+        ),
+    )
     wall = plate.faces().of_kind(plate, golf_py.SurfaceKind.Cylinder)[0]
     sources = plate.record().sources()
-    check("wall from the tool", any(s.entity() == wall.id() and s.part() == tool.part_key() for s in sources), True)
+    check(
+        "wall from the tool",
+        any(s.entity() == wall.debug_record_key() and s.part() == tool.revision_id() for s in sources),
+        True,
+    )
 
 
 def selections():

@@ -6,6 +6,7 @@
 
 import { type ColorInput, parseColor } from '../core/color.ts';
 import { invalid, ViewerError } from '../core/errors.ts';
+import { type OccurrenceRef, sameOccurrence } from '../core/occurrence.ts';
 import { checkStyle, type StyleOptions, type StyleRead, type StyleTable } from '../core/style.ts';
 import { Vec3 } from '../core/vec3.ts';
 import type { Box } from '../core/views.ts';
@@ -20,6 +21,7 @@ export interface ModelHost {
   readonly styles: StyleTable;
   ownerToken(model: string): ModelOwnerToken;
   assertCurrentOwner(model: string, token: ModelOwnerToken): void;
+  geometryRevision(model: string): number | undefined;
   /** The tree of a model as the kernel last sent it. */
   nodes(model: string): TreeNodeData[];
   /**
@@ -299,6 +301,8 @@ function styleProperties(target: { prototype: Styled }): void {
 /** Faces, edges, marks or vertices of one instance. */
 export class Selection extends Styled {
   readonly instance: Instance;
+  readonly occurrenceRef: OccurrenceRef | undefined;
+  private readonly revision: number | undefined;
   private readonly entityIds: string[];
   get ids(): string[] {
     this.assertCurrent();
@@ -308,13 +312,29 @@ export class Selection extends Styled {
   protected readonly modelName: string;
   protected readonly token: ModelOwnerToken;
 
-  constructor(instance: Instance, ids: string[]) {
+  constructor(instance: Instance, ids: string[], revision?: number) {
     super();
     this.instance = instance;
     this.entityIds = [...ids];
     this.owner = instance.model.owner;
     this.modelName = instance.model.name;
     this.token = instance.model.tokenValue;
+    this.occurrenceRef = instance.occurrenceRef;
+    this.revision = revision;
+  }
+
+  override assertCurrent(): void {
+    super.assertCurrent();
+    if (
+      this.revision !== undefined &&
+      this.owner.geometryRevision(this.modelName) !== this.revision
+    )
+      throw new ViewerError('NotFound', 'selection belongs to an earlier geometry revision');
+    if (this.occurrenceRef) {
+      const current = this.instance.occurrenceRef;
+      if (!current || !sameOccurrence(current, this.occurrenceRef))
+        throw new ViewerError('NotFound', 'selection occurrence has changed');
+    }
   }
 
   protected targets() {
@@ -526,6 +546,12 @@ export class Instance extends Node {
     return this.data().groupRefs ?? [];
   }
 
+  /** The portable reference to this part placement, when the model has one. */
+  get occurrenceRef(): OccurrenceRef | undefined {
+    this.assertCurrent();
+    return this.data().occurrenceRef;
+  }
+
   /** The shared body index within a transfer model. */
   get body(): number | undefined {
     return this.data().body;
@@ -630,6 +656,15 @@ export class Model extends Styled {
   readonly owner: ModelHost;
   protected readonly modelName: string;
   protected readonly token: ModelOwnerToken;
+  /** Finds all rendered owners of a saved part placement in this model. */
+  resolveOccurrence(reference: OccurrenceRef): Instance[] {
+    this.assertCurrent();
+    return this.owner
+      .nodes(this.name)
+      .filter((node) => node.occurrenceRef && sameOccurrence(node.occurrenceRef, reference))
+      .map((node) => this.instance(node.path));
+  }
+
   get tokenValue(): ModelOwnerToken {
     return this.token;
   }

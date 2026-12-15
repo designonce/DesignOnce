@@ -705,12 +705,16 @@ pub(crate) fn tied_alignments(
         .enumerate()
         .filter(move |(_, alignment)| {
             first.is_some_and(|first| {
-                alignment.complete == first.complete
-                    && alignment
-                        .coverage
-                        .iter()
-                        .zip(&first.coverage)
-                        .all(|(a, b)| a.edges == b.edges && a.faces == b.faces)
+                // A turn about a free axis moves the seam vertices of a cylinder.
+                // Keep a verified unmoved frame eligible for occurrence placement.
+                first.tied_with(alignment)
+                    || (first.underconstrained
+                        && first.complete == alignment.complete
+                        && first
+                            .coverage
+                            .iter()
+                            .zip(alignment.coverage)
+                            .all(|(a, b)| a.edges == b.edges && a.faces == b.faces))
             })
         })
 }

@@ -7,10 +7,10 @@ the rules for how values are passed; the API's
 
 ## Contract
 
-- Points and vectors are tuples, lengths are in millimetres and angles in degrees. Entity ids are
-  text such as `"Face(3v1)"`; `Part.face(id)`, `edge(id)` and `vertex(id)` find them again.
-- Named Part edits update the receiver and return `None`. All aliases see a successful edit. Use
-  `part.fork()` to start an independent branch.
+- Points and vectors are tuples, lengths are in millimetres and angles in degrees. Use handles to
+  select entities. Resolve saved handles on the definition being edited.
+- Topology edits update the receiver and return tracked results. All aliases see a successful edit.
+  Use `part.fork()` to start an independent branch.
 - `fuse`, `cut` and `intersect` take one tool. Use `fuse_all` or `cut_all` for a list of tools.
   `Part.union`, `Part.difference` and `Part.intersection` return independent results. Sketches
   support `+`, `-` and `&`. `Location * Location` is `Location.mul`.
@@ -22,11 +22,12 @@ the rules for how values are passed; the API's
   another. Faces, edges and vertices are equal, and hash alike, when they are the same entity of the
   same part.
 - An error of the API is raised as the subclass of `GolfError` of its kind, with `kind`, `operation`
-  and `entities` (ids as text): `InvalidArgumentError` and `WrongPartError` are also `ValueError`s,
-  `UnsupportedError` a `NotImplementedError`, `FailedError` a `RuntimeError`, `NotFoundError` a
-  `LookupError` and `IoError` an `OSError`. An `OpenedError`, a `FailedError`, says the result would
-  have left a body open: its `part` is that result, with each such body turned into sheets, and its
-  `sheets` are those sheets of it; the part operated on is unchanged.
+  and `entities` (optional handles), `debug_record_keys` and `operand_indices`:
+  `InvalidArgumentError` and `WrongPartError` are also `ValueError`s, `UnsupportedError` a
+  `NotImplementedError`, `FailedError` a `RuntimeError`, `NotFoundError` a `LookupError` and
+  `IoError` an `OSError`. An `OpenedError`, a `FailedError`, says the result would have left a body
+  open: its `part` is that result, with each such body turned into sheets, and its `sheets` are
+  those sheets of it; the part operated on is unchanged.
 - `part.sheets()` and `part.wireframes()` give `Sheet` and `Wireframe` handles beside
   `part.bodies()`. `Body.into_sheet(part)` turns a body into sheets in its part, and
   `Sheet.from_faces(part, faces)` gives a new part with copies of faces as sheets.
@@ -44,10 +45,10 @@ the rules for how values are passed; the API's
 - Every value is a method, `part.name()` and `box.min()` as much as `part.volume()`. Only named
   values, such as `Axis.Z`, are class attributes.
 - `Record.sources()` gives `RecordSource`s, each with `entity()`, the full source version as
-  `part()`, and `from_entity()`. `Part.part_key()` gives the corresponding identity for an input
+  `part()`, and `from_entity()`. `Part.revision_id()` gives the corresponding identity for an input
   part: its build, part and version as hex fields joined by dots. `Part.part_stream()` gives the
-  build and part, which edits keep. Each call of a `Mesh`'s `points()`, `triangles()`, `faces()` or
-  `open_edges()` makes a new list.
+  build and part, which edits keep. Each call of a `Mesh`'s `points()`, `triangles()`,
+  `unique_faces()`, `triangle_face_indices()` or `open_edges()` makes a new list.
 - `render(parts, *, views=None, size=(800, 600), sheet=None, highlight=(), faint=(), hidden=(), frame=None, frame_box=None, show_hidden_edges=False, section=None, section_ghost=False, show_features=(), renderer=None, path=None)`
   draws one part, a list, or a named dictionary as a PNG `Image`. `Part.render` does not exist.
   Without views or display options, it draws iso. With `sheet=True` and no views, it draws top,

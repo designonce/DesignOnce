@@ -24,7 +24,9 @@ pub struct Issue {
     /// What disagrees, naming the entities by id.
     pub message: String,
     /// The entities the issue is about.
-    pub entities: Vec<EntityId>,
+    pub entities: Vec<Option<crate::EntityHandle>>,
+    /// Exact keys, including internal and missing records.
+    pub debug_record_keys: Vec<EntityId>,
 }
 
 /// What kind of disagreement an [`Issue`] is.
@@ -334,7 +336,8 @@ impl Issue {
         Self {
             kind,
             message,
-            entities: crate::error::issue_entities(issue),
+            entities: Vec::new(),
+            debug_record_keys: crate::error::issue_entities(issue),
         }
     }
 }
@@ -350,9 +353,13 @@ pub struct MeshIssue {
     /// Where it is, where that is known.
     pub position: Option<Point3>,
     /// The faces whose triangles the defect is in.
-    pub faces: Vec<EntityId>,
+    pub faces: Vec<Option<crate::EntityHandle>>,
+    /// Exact face keys corresponding to the diagnostic entries.
+    pub debug_face_keys: Vec<EntityId>,
     /// The edge the defect is on, where it is on one.
-    pub edges: Vec<EntityId>,
+    pub edges: Vec<Option<crate::EntityHandle>>,
+    /// Exact edge keys corresponding to the diagnostic entries.
+    pub debug_edge_keys: Vec<EntityId>,
 }
 
 /// What kind of defect a [`MeshIssue`] is.
@@ -390,8 +397,10 @@ pub(crate) fn meshing_issues(part: &golf_core::part::Part, meshed: &PartMesh) ->
                 why(error)
             ),
             position: None,
-            faces: vec![face],
+            faces: Vec::new(),
+            debug_face_keys: vec![face],
             edges: Vec::new(),
+            debug_edge_keys: Vec::new(),
         }
     });
     let not_joined = meshed.not_joined.iter().map(|n| {
@@ -407,8 +416,10 @@ pub(crate) fn meshing_issues(part: &golf_core::part::Part, meshed: &PartMesh) ->
                 .edge(n.edge)
                 .ok()
                 .and_then(|e| e.curve().ok().map(|curve| curve.point(Umm(n.t)))),
-            faces: vec![face],
-            edges: vec![edge],
+            faces: Vec::new(),
+            debug_face_keys: vec![face],
+            edges: Vec::new(),
+            debug_edge_keys: vec![edge],
         }
     });
     failed.chain(not_joined).collect()
@@ -483,22 +494,28 @@ pub(crate) fn mesh_issues(
                 kind: MeshIssueKind::BadTriangle,
                 message: format!("triangle {t} names a point twice or one the mesh does not have"),
                 position: None,
-                faces: triangle(t).map(|t| vec![t.face.into()]).unwrap_or_default(),
+                faces: Vec::new(),
+                debug_face_keys: triangle(t).map(|t| vec![t.face.into()]).unwrap_or_default(),
                 edges: Vec::new(),
+                debug_edge_keys: Vec::new(),
             },
             I::NotFinite { point: p } => MeshIssue {
                 kind: MeshIssueKind::NotFinite,
                 message: format!("point {p} has a coordinate that is not a finite number"),
                 position: None,
-                faces: faces_of(p, &|_| true),
+                faces: Vec::new(),
+                debug_face_keys: faces_of(p, &|_| true),
                 edges: Vec::new(),
+                debug_edge_keys: Vec::new(),
             },
             I::Collapsed { triangle: t } => MeshIssue {
                 kind: MeshIssueKind::Collapsed,
                 message: format!("the corners of triangle {t} lie on one line"),
                 position: centre(t),
-                faces: triangle(t).map(|t| vec![t.face.into()]).unwrap_or_default(),
+                faces: Vec::new(),
+                debug_face_keys: triangle(t).map(|t| vec![t.face.into()]).unwrap_or_default(),
                 edges: Vec::new(),
+                debug_edge_keys: Vec::new(),
             },
             I::Side {
                 side: [a, b],
@@ -511,15 +528,19 @@ pub(crate) fn mesh_issues(
                      once each way"
                 ),
                 position: point(a).zip(point(b)).map(|(a, b)| (a + b) / 2.),
-                faces: faces_of(a, &|v| v.contains(&b)),
+                faces: Vec::new(),
+                debug_face_keys: faces_of(a, &|v| v.contains(&b)),
                 edges: Vec::new(),
+                debug_edge_keys: Vec::new(),
             },
             I::Fans { point: p, fans } => MeshIssue {
                 kind: MeshIssueKind::Fans,
                 message: format!("the triangles round a point form {fans} fans, not one"),
                 position: point(p),
-                faces: faces_of(p, &|_| true),
+                faces: Vec::new(),
+                debug_face_keys: faces_of(p, &|_| true),
                 edges: Vec::new(),
+                debug_edge_keys: Vec::new(),
             },
         })
         .collect()
@@ -617,8 +638,10 @@ pub(crate) fn single_precision_issues(
                  them, and the mesh is not closed there"
             ),
             position: mesh.positions.get(p as usize).copied(),
-            faces: faces_of(p).union(&faces_of(q)).copied().collect(),
+            faces: Vec::new(),
+            debug_face_keys: faces_of(p).union(&faces_of(q)).copied().collect(),
             edges: Vec::new(),
+            debug_edge_keys: Vec::new(),
         })
         .collect()
 }
@@ -682,8 +705,10 @@ mod tests {
                      mesh has a gap there: {reason}"
                 ),
                 position: Some(at.pose() * original),
-                faces: vec![face],
-                edges: vec![edge_id],
+                faces: Vec::new(),
+                debug_face_keys: vec![face],
+                edges: Vec::new(),
+                debug_edge_keys: vec![edge_id],
             }]
         );
     }
@@ -758,7 +783,7 @@ mod tests {
         let sides = mesh_issues(&mesh, mesh.issues())
             .into_iter()
             .filter(|i| i.kind == MeshIssueKind::Side)
-            .map(|i| (i.position, i.faces))
+            .map(|i| (i.position, i.debug_face_keys))
             .collect::<Vec<_>>();
         let both = vec![EntityId::from(a), EntityId::from(b)];
         assert_eq!(
@@ -855,7 +880,8 @@ mod tests {
         let written = crate::Mesh {
             points: split.positions.clone(),
             triangles: split.triangles.iter().map(|t| t.vertices).collect(),
-            faces: vec![EntityId::from(key::<golf_core::geometry::Face>(1)); split.triangles.len()],
+            unique_faces: vec![crate::Part::cuboid(1., 1., 1., None).expect("box").faces()[0]],
+            triangle_face_indices: vec![0; split.triangles.len()],
             deviation: None,
             open_edges: Vec::new(),
             issues: Vec::new(),
@@ -1140,8 +1166,10 @@ mod tests {
                 kind: MeshIssueKind::Collapsed,
                 message: "the corners of triangle 2 lie on one line".to_owned(),
                 position: Some(Point3::new(1., 0., 2.)),
-                faces: vec![EntityId::from(second_face)],
+                faces: Vec::new(),
+                debug_face_keys: vec![EntityId::from(second_face)],
                 edges: Vec::new(),
+                debug_edge_keys: Vec::new(),
             }]
         );
     }

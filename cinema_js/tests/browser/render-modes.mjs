@@ -580,7 +580,8 @@ try {
           .faces()
           .to_array()
           .find((f) => f.centre(box)[1] < -9)
-          .id(),
+          .debug_record_key()
+          .text(),
     ),
     edges: [],
     closed: false,
@@ -787,7 +788,8 @@ try {
     .faces()
     .to_array()
     .find((f) => f.kind(bored) === golf.SurfaceKind.Cylinder)
-    .id();
+    .debug_record_key()
+    .text();
   for (const x of [1, -1]) {
     const canvas = document.createElement('canvas');
     canvas.style.cssText = `width:${W}px;height:${H}px;display:block`;
@@ -830,7 +832,8 @@ try {
       .faces()
       .to_array()
       .find((f) => f.centre(box)[axis] * sign > 9)
-      .id();
+      .debug_record_key()
+      .text();
   const near = faceAt(1, -1);
   const far = faceAt(1, 1);
   const top = faceAt(2, 1);

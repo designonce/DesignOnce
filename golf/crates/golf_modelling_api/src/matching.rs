@@ -3,8 +3,8 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 
 pub use golf_ops::FaceChange;
 
-use crate::EntityId;
 use crate::ModelError;
+use crate::ModellingFace;
 use crate::Part;
 use crate::Result;
 
@@ -15,7 +15,7 @@ pub struct FaceMatch {
     /// How the faces of the first part became those of the second.
     pub change: FaceChange,
     /// First this part, then the other, each in face-key order.
-    pub faces: [Vec<EntityId>; 2],
+    pub faces: [Vec<ModellingFace>; 2],
 }
 
 impl Part {
@@ -58,17 +58,22 @@ impl Part {
             .map_err(|error| crate::topology::failed("match_faces", error))?;
         mapping
             .match_faces(parts.map(golf_core::part::Part::view))
-            .map(|matches| {
-                matches
-                    .into_iter()
-                    .map(|m| FaceMatch {
-                        change: m.change,
-                        faces: m
-                            .faces
-                            .map(|faces| faces.into_iter().map(EntityId::from).collect()),
-                    })
-                    .collect()
+            .map_err(|e| crate::topology::failed("match_faces", e))?
+            .into_iter()
+            .map(|m| {
+                let [a, b] = m.faces;
+                Ok(FaceMatch {
+                    change: m.change,
+                    faces: [
+                        a.into_iter()
+                            .map(|key| ModellingFace::new(parts[0], key))
+                            .collect::<Result<_>>()?,
+                        b.into_iter()
+                            .map(|key| ModellingFace::new(parts[1], key))
+                            .collect::<Result<_>>()?,
+                    ],
+                })
             })
-            .map_err(|e| crate::topology::failed("match_faces", e))
+            .collect()
     }
 }

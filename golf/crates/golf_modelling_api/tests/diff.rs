@@ -512,11 +512,16 @@ fn a_mesh_region_face_on_a_surface_of_both_parts_is_one_face_from_both() {
         DiffMethod::Mesh,
         0.01,
     );
-    let sources = d.common[0].sources().expect("the common region's faces");
-    let part = d.common[0].part().expect("a closed region");
+    let (part, sources) = d.common[0]
+        .part_with_sources()
+        .expect("the common region's faces");
+    let (other, _) = d.common[0]
+        .part_with_sources()
+        .expect("another materialization");
+    assert!(sources[0].face.normal(&other).is_err());
     assert_eq!(
         sources.iter().map(|f| f.face).collect::<Vec<_>>(),
-        part.faces().iter().map(|f| f.id()).collect::<Vec<_>>()
+        part.faces().into_vec()
     );
     // The top, bottom and four sides lie on both plates' faces, the wide hole's wall on the
     // second plate's alone.
@@ -539,7 +544,7 @@ fn an_exact_region_has_no_sources() {
         DiffMethod::Exact,
         0.01,
     );
-    assert_eq!(d.common[0].sources().expect("no sources"), []);
+    assert_eq!(d.common[0].part_with_sources().expect("no sources").1, []);
 }
 
 #[test]

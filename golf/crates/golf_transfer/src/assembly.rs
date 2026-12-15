@@ -43,6 +43,7 @@ impl Assembly {
                             name: leaf.name.clone(),
                             placement: Transform::from_kernel(leaf.placement.rigid()),
                             colour: leaf.colour.map(Colour::from_kernel).transpose()?,
+                            occurrence_id: assembly.leaf_occurrence(key)?,
                         });
                         Ok(Child::Leaf(key.into()))
                     }
@@ -58,6 +59,7 @@ impl Assembly {
                 placement: Transform::from_kernel(node.placement.rigid()),
                 colour: node.colour.map(Colour::from_kernel).transpose()?,
                 children,
+                occurrence_id: node.occurrence_id,
             });
         }
         nodes.sort_by_key(|row| row.id);
@@ -116,6 +118,9 @@ impl Assembly {
                             root
                         }
                     };
+                    result
+                        .assembly
+                        .set_node_occurrence(key, row.occurrence_id)?;
                     pending.extend(row.children.iter().rev().map(|child| (Some(key), *child)));
                 }
                 Child::Leaf(id) => {
@@ -143,6 +148,9 @@ impl Assembly {
                         }
                         LeafId::Script(..) => result.assembly.place_body(parent, row)?,
                     };
+                    result
+                        .assembly
+                        .set_leaf_occurrence(key, leaf.occurrence_id)?;
                     result.maps.insert(key, part.owner_map(owner)?);
                     result.leaves.insert(id, key);
                 }
@@ -410,6 +418,129 @@ impl Assembly {
         Ok(replacements)
     }
 
+    pub(crate) fn validate_occurrences(
+        &self,
+        uses: Option<&[crate::ScriptUse]>,
+    ) -> Result<(), Error> {
+        let invalid = || Error::Tree(TreeError::OccurrenceIdentity);
+        let nodes: HashMap<_, _> = self.nodes.iter().map(|node| (node.id, node)).collect();
+        let leaves: HashMap<_, _> = self.leaves.iter().map(|leaf| (leaf.id, leaf)).collect();
+        let mut uses_by_parent = HashMap::<_, HashSet<_>>::new();
+        for row in uses.into_iter().flatten() {
+            if !nodes.contains_key(&row.parent)
+                || !uses_by_parent
+                    .entry(row.parent)
+                    .or_default()
+                    .insert(row.occurrence_id)
+            {
+                return Err(invalid());
+            }
+        }
+        for node in &self.nodes {
+            let mut siblings = uses_by_parent.remove(&node.id).unwrap_or_default();
+            let mut groups: HashMap<_, (&Leaf, HashSet<_>)> = HashMap::new();
+            for child in &node.children {
+                match *child {
+                    Child::Node(id) => {
+                        if let Some(child) = nodes.get(&id)
+                            && !siblings.insert(child.occurrence_id)
+                        {
+                            return Err(invalid());
+                        }
+                    }
+                    Child::Leaf(id) => {
+                        let Some(leaf) = leaves.get(&id) else {
+                            continue;
+                        };
+                        let scope = match id {
+                            LeafId::Script(scope, _) => Some(scope as usize),
+                            LeafId::Assembly(_) => None,
+                        };
+                        if let Some(scope) = scope {
+                            let row = uses.and_then(|rows| rows.get(scope)).ok_or_else(invalid)?;
+                            if row.occurrence_id != leaf.occurrence_id
+                                || row.parent != node.id
+                                || row.part != leaf.part
+                            {
+                                return Err(invalid());
+                            }
+                        } else if siblings.contains(&leaf.occurrence_id) {
+                            return Err(invalid());
+                        }
+                        let (first, owners) = groups
+                            .entry(leaf.occurrence_id)
+                            .or_insert_with(|| (leaf, HashSet::new()));
+                        if first.part != leaf.part
+                            || first.placement != leaf.placement
+                            || first.name != leaf.name
+                            || first.colour != leaf.colour
+                            || (scope.is_some() && !owners.insert(leaf.owner))
+                        {
+                            return Err(invalid());
+                        }
+                    }
+                }
+            }
+            if uses.is_none() && groups.keys().any(|id| siblings.contains(id)) {
+                return Err(invalid());
+            }
+        }
+        Ok(())
+    }
+
+    fn root_identity(&self) -> Result<crate::OccurrenceId, Error> {
+        self.nodes
+            .iter()
+            .find(|node| node.id == self.root)
+            .map(|node| node.occurrence_id)
+            .ok_or(Error::Tree(TreeError::Node))
+    }
+
+    fn validate_occurrence_interval(&self, before: &Self) -> Result<(), Error> {
+        let invalid = || Error::Tree(TreeError::OccurrenceIdentity);
+        if self.root_identity()? != before.root_identity()? {
+            return Err(invalid());
+        }
+        let old_nodes: HashMap<_, _> = before
+            .nodes
+            .iter()
+            .map(|n| (n.id, n.occurrence_id))
+            .collect();
+        let old_leaves: HashMap<_, _> = before
+            .leaves
+            .iter()
+            .map(|l| (l.id, l.occurrence_id))
+            .collect();
+        if self.nodes.iter().any(|n| {
+            old_nodes
+                .get(&n.id)
+                .is_some_and(|id| *id != n.occurrence_id)
+        }) || self.leaves.iter().any(|l| {
+            old_leaves
+                .get(&l.id)
+                .is_some_and(|id| *id != l.occurrence_id)
+        }) {
+            return Err(invalid());
+        }
+        let current: HashMap<_, _> = self
+            .leaves
+            .iter()
+            .map(|l| (l.id, l.occurrence_id))
+            .collect();
+        let mut carried = old_leaves;
+        for (retired, replacements) in &self.retired {
+            if let Some(id) = carried.remove(retired) {
+                for replacement in replacements {
+                    if current.get(replacement).is_some_and(|other| *other != id) {
+                        return Err(invalid());
+                    }
+                    carried.insert(*replacement, id);
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn validate_tables(&self, parts: &[Part], before: Option<&Self>) -> Result<(), Error> {
         indexed(self.nodes.iter().map(|node| (node.id, ())))?;
         self.names_since(before)?;
@@ -592,6 +723,7 @@ impl crate::Change {
         };
         let authoring = [tables(before)?, tables(after)?];
         if before.assembly.root != after.assembly.root
+            || before.assembly.root_identity()? != after.assembly.root_identity()?
             || !before.assembly.retired.is_empty()
             || !after.assembly.retired.is_empty()
         {
@@ -601,6 +733,7 @@ impl crate::Change {
         let known: HashSet<_> = source_parts.iter().copied().collect();
         Ok(Self {
             occurrences: Some(crate::OccurrenceChange {
+                source_root: before.assembly.root_identity()?,
                 source_parts,
                 target_parts: after.parts.iter().map(|p| p.ownership.part).collect(),
                 added_parts: after
@@ -629,6 +762,8 @@ impl crate::Change {
         let old = Assembly::from_kernel(before)?;
         let new = Assembly::from_kernel(after)?;
         new.names_since(Some(&old))?;
+        new.validate_occurrence_interval(&old)?;
+        new.validate_occurrences(None)?;
         let added_parts = after
             .parts()
             .filter(|(id, _)| before.part(*id).is_none())
@@ -670,6 +805,7 @@ impl crate::Change {
         Ok(Self {
             occurrences: Some(crate::OccurrenceChange {
                 authoring: None,
+                source_root: old.root_identity()?,
                 source_parts: before.parts().map(|(id, _)| id.into()).collect(),
                 target_parts: after.parts().map(|(id, _)| id.into()).collect(),
                 added_parts,
@@ -841,6 +977,9 @@ fn edit_rows<T: Clone + PartialEq, K: Ord + Copy + std::hash::Hash>(
 
 impl crate::OccurrenceChange {
     pub(crate) fn apply(&self, before: &crate::Model) -> Result<(Vec<Part>, Assembly), Error> {
+        if self.source_root != before.assembly.root_identity()? {
+            return Err(Error::Change(ChangeError::ChangedRoot));
+        }
         let source = before
             .parts
             .iter()
@@ -906,6 +1045,13 @@ impl crate::OccurrenceChange {
                 |row| &mut row.placement,
             )?,
         };
+        if tree.root_identity()? != self.source_root {
+            return Err(Error::Change(ChangeError::ChangedRoot));
+        }
+        if self.authoring.is_none() {
+            tree.validate_occurrences(None)?;
+            tree.validate_occurrence_interval(old)?;
+        }
         tree.validate_tables(&parts, self.authoring.is_none().then_some(old))?;
         Ok((parts, tree))
     }
@@ -942,6 +1088,7 @@ impl crate::Model {
             let id = LeafId::Script(scope, first);
             remap.insert(leaf.id, id);
             leaf.id = id;
+            leaf.occurrence_id = uses[scope as usize].0.occurrence_id;
         }
         for node in &mut tree.nodes {
             for child in &mut node.children {
@@ -1027,6 +1174,7 @@ impl Assembly {
                         name: String::new(),
                         placement: member.location.clone(),
                         colour: None,
+                        occurrence_id: member.occurrence_id,
                     });
                     leaf.name = name;
                     leaf.colour = member.colour;

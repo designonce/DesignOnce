@@ -15,7 +15,7 @@ const faceFacing = (part: ReturnType<typeof golf.Part.cuboid>, axis: number, sig
     .to_array()
     .find((f) => Math.sign(f.centre(part)[axis]) === sign && Math.abs(f.centre(part)[axis]) > 4);
   assert.ok(face);
-  return face.id();
+  return face.debug_record_key().text();
 };
 
 test('distance between facing faces of two instances, radius, and volume', () => {
@@ -43,7 +43,7 @@ test('distance between facing faces of two instances, radius, and volume', () =>
     .to_array()
     .find((f) => f.kind(cylinder) === golf.SurfaceKind.Cylinder);
   assert.ok(side);
-  const round = inspect(host, { model: 'c', path: '/0', ids: [side.id()] });
+  const round = inspect(host, { model: 'c', path: '/0', ids: [side.debug_record_key().text()] });
   assert.ok(Math.abs(round.values.radius - 5) < 1e-6, JSON.stringify(round));
 
   const values = info(host, { model: 'm', path: '/0/0', ids: [] });
@@ -65,6 +65,13 @@ test("inspectFaces gives the measurement tool golf's report, with the points it 
   assert.ok(gap && Math.abs((gap.value ?? 0) - 10) < 1e-6, JSON.stringify(report.pairs));
   const nearest = report.pairs[0].measurements.find((m) => m.field === 'MinimumDistance');
   assert.equal(nearest?.witnesses.length, 2);
+  assert.deepEqual(
+    nearest?.witnesses.map(({ model, path, occurrence }) => [model, path, occurrence]),
+    [
+      ['m', '/0/0', 0],
+      ['m', '/0/1', 1],
+    ],
+  );
   // The second instance's witness is in the world, where that instance is.
   assert.ok(Math.abs((nearest?.witnesses[1].point[0] ?? 0) - 15) < 1e-6);
 });
@@ -79,7 +86,7 @@ test('inspectFaces gives angles in radians, as the measurement tool reads them',
     .find((f) => f.centre(box)[2] > 4);
   assert.ok(top);
   const report = inspectFaces(host, [
-    { model: 'm', path: '/0', faceId: top.id() },
+    { model: 'm', path: '/0', faceId: top.debug_record_key().text() },
     { model: 'm', path: '/0', faceId: faceFacing(box, 0, 1) },
   ]) as InspectReport;
   const angle = report.pairs[0].measurements.find((m) => m.field === 'Angle');

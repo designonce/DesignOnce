@@ -2,7 +2,6 @@
 SPDX-License-Identifier: MIT OR Apache-2.0 */
 
 use golf::modelling_api::Colour;
-use golf::modelling_api::EntityId;
 use golf::modelling_api::Point3;
 use golf::modelling_api::ShapeList;
 use golf::modelling_api::Tolerance;
@@ -55,6 +54,20 @@ impl JsPart {
 #[cfg(feature = "js")]
 #[wasm_bindgen::prelude::wasm_bindgen(js_class = Part)]
 impl JsPart {
+    /// Read a key from this very snapshot's display scope.
+    #[wasm_bindgen(skip_typescript, js_name = __hostEntity)]
+    pub fn display_entity(
+        &self,
+        text: &str,
+    ) -> Result<wasm_bindgen::JsValue, wasm_bindgen::JsValue> {
+        let id = crate::__convert::entity_id("display_entity", text).map_err(crate::__js::error)?;
+        self.0
+            .borrow()
+            .entity_handle(id)
+            .map(crate::__js::entity)
+            .ok_or_else(|| wasm_bindgen::JsValue::from_str("missing display entity"))
+    }
+
     #[wasm_bindgen(skip_typescript, js_name = __hostSnapshot)]
     pub fn snapshot(&self) -> JsPart {
         self.0.borrow().snapshot().into()
@@ -193,6 +206,7 @@ fn display_owner(part: &api::Part, key: golf::part::Owner) -> api::Result<wasm_b
 
 #[cfg(feature = "js")]
 fn display_scope(members: &golf::part::Members) -> Result<js_sys::Object, wasm_bindgen::JsValue> {
+    use golf::modelling_api::EntityId;
     use wasm_bindgen::JsValue;
     let scope = js_sys::Object::new();
     let faces = members.faces.iter().copied().map(EntityId::from);
@@ -216,6 +230,34 @@ fn display_scope(members: &golf::part::Members) -> Result<js_sys::Object, wasm_b
 /// A solid with its name and the record of the operation that produced it.
 #[class(wraps = api::Part, list, snapshot)]
 impl Part {
+    /// Resolve handles on this definition in order. Expand splits and omit deleted or duplicate entities.
+    fn resolve(&self, handles: Vec<api::EntityHandle>) -> api::Result<Vec<api::EntityHandle>> {
+        self.resolve(&handles)
+    }
+    /// Measures selections in the part's own coordinates, using its product.
+    fn measure(
+        &self,
+        selections: Vec<api::MeasurementSelection>,
+        settings: Option<&api::MeasurementSettings>,
+        pairs: Option<crate::inspection::MeasurementPairs>,
+    ) -> api::Result<api::MeasurementReport> {
+        if selections
+            .iter()
+            .any(|selection| selection.occurrence.is_some_and(|slot| slot != 0))
+        {
+            return Err(crate::__convert::invalid(
+                "measure",
+                "Part.measure has only input slot 0",
+            ));
+        }
+        let targets = selections
+            .into_iter()
+            .map(|selection| selection.target)
+            .collect::<Vec<_>>();
+        let settings = crate::inspection::measurement_settings(settings, pairs);
+        self.measure(&targets, Some(&settings))
+    }
+
     /// A part with nothing in it, to add sketches and bodies to.
     fn empty() -> api::Result<api::Part> {
         api::Part::empty()
@@ -272,10 +314,10 @@ impl Part {
         sections: Vec<api::Sketch>,
         #[bind(default = false)] match_curves: bool,
         #[bind(default = false)] ruled: bool,
-    ) -> api::Result<Vec<api::Body>> {
+    ) -> api::Result<api::Made> {
         let geometry = section_geometry(self, &sections)?;
         let made = api::Part::loft_with(&geometry, loft_matching(match_curves), loft_path(ruled))?;
-        Ok(self.add_made("loft", &ids(&sections), &made)?.bodies)
+        self.add_made("loft", &ids(&sections), &made)
     }
 
     /// The solid through closed loops of paths in space, in order, matched and joined as `loft`
@@ -306,10 +348,10 @@ impl Part {
         &mut self,
         sections: Vec<api::Sketch>,
         #[bind(default = false)] match_curves: bool,
-    ) -> api::Result<Vec<api::Sheet>> {
+    ) -> api::Result<api::Made> {
         let geometry = section_geometry(self, &sections)?;
         let made = api::Part::loft_open(&geometry, loft_matching(match_curves))?;
-        Ok(self.add_made("loft_open", &ids(&sections), &made)?.sheets)
+        self.add_made("loft_open", &ids(&sections), &made)
     }
 
     /// The sheet through the part's chains in order, matched end to end, added to the part; each
@@ -319,14 +361,14 @@ impl Part {
         &mut self,
         sections: Vec<api::Chain>,
         #[bind(default = false)] match_curves: bool,
-    ) -> api::Result<Vec<api::Sheet>> {
+    ) -> api::Result<api::Made> {
         let geometry = sections
             .iter()
             .map(|c| c.chain(self))
             .collect::<api::Result<Vec<_>>>()?;
         let made = api::Part::loft_open_chains(&geometry, loft_matching(match_curves))?;
         let inputs = sections.iter().map(api::Chain::id).collect::<Vec<_>>();
-        Ok(self.add_made("loft_open_chains", &inputs, &made)?.sheets)
+        self.add_made("loft_open_chains", &inputs, &made)
     }
 
     /// The sketches the part keeps, in the order they were added.
@@ -341,30 +383,30 @@ impl Part {
 
     /// Removes `body`, a body of the part, with its faces, edges and vertices.
     #[bind(edit)]
-    fn remove_body(&mut self, body: &api::Body) -> api::Result<()> {
+    fn remove_body(&mut self, body: &api::Body) -> api::Result<api::Changes> {
         body.remove(self)
     }
 
     /// Removes `sketch`, a sketch of the part.
     #[bind(edit)]
-    fn remove_sketch(&mut self, sketch: &api::Sketch) -> api::Result<()> {
+    fn remove_sketch(&mut self, sketch: &api::Sketch) -> api::Result<api::Changes> {
         sketch.remove(self)
     }
 
     /// Removes `chain`, a chain of the part.
     #[bind(edit)]
-    fn remove_chain(&mut self, chain: &api::Chain) -> api::Result<()> {
+    fn remove_chain(&mut self, chain: &api::Chain) -> api::Result<api::Changes> {
         chain.remove(self)
     }
 
     /// The part's version: its build, part and version numbers as 48, 16 and 16 hex digits
     /// joined by dots. Record sources name their part by it.
-    fn part_key(&self) -> String {
+    fn revision_id(&self) -> String {
         self.part().key().to_string()
     }
 
     /// The part's history, which its edits keep and a fork or load leaves: the first two fields
-    /// of `part_key`.
+    /// of `revision_id`.
     fn part_stream(&self) -> String {
         self.part().key().stream().to_string()
     }
@@ -476,6 +518,32 @@ impl Part {
         self.match_faces(other, tolerance)
     }
 
+    /// Which faces, edges and vertices of this part and `other` cover the same geometry. By default
+    /// it fits a rigid transform moving `other` onto this part; a `transform`, such as
+    /// `Location.IDENTITY`, is used instead of fitting. The tolerance is a number of millimetres
+    /// above zero or a `Tolerance`. It compares each part's product, or every owner where
+    /// `all_owners`. The error is `Alignment` where no transform fits. An ambiguous fit warns once.
+    /// Automatic fitting uses vertices and analytic curves and surfaces. Set `include_freeform`
+    /// to use freeform geometry for fitting too. Both modes compare all geometry at the chosen pose.
+    fn compare_entities(
+        &self,
+        other: &api::Part,
+        transform: Option<&api::Location>,
+        #[bind(default = api::Tolerance::Default)] tolerance: Tolerance,
+        #[bind(default = false)] all_owners: bool,
+        #[bind(default = false)] include_freeform: bool,
+    ) -> api::Result<api::EntityMatches> {
+        let options = api::CompareOptions {
+            transform: transform.cloned(),
+            tolerance,
+            all_owners,
+            include_freeform,
+        };
+        let matches = self.compare_entities(other, options)?;
+        crate::__convert::warn_ambiguous(&matches)?;
+        Ok(matches)
+    }
+
     /// What is wrong with the part: none for a valid part.
     fn validate(&self) -> Vec<api::Issue> {
         self.validate()
@@ -500,8 +568,8 @@ impl Part {
         self.bodies()
     }
 
-    fn body(&self, id: EntityId) -> api::Result<api::Body> {
-        self.body(&id)
+    fn debug_body_by_record_key(&self, id: &api::VolatileRecordKey) -> api::Result<api::Body> {
+        self.body(id)
     }
 
     /// How many sheets the part holds: connected face shells, open or closed, with no inside.
@@ -514,8 +582,8 @@ impl Part {
         self.sheets()
     }
 
-    fn sheet(&self, id: EntityId) -> api::Result<api::Sheet> {
-        self.sheet(&id)
+    fn debug_sheet_by_record_key(&self, id: &api::VolatileRecordKey) -> api::Result<api::Sheet> {
+        self.sheet(id)
     }
 
     /// How many wireframes the part holds: wires and lone points.
@@ -528,8 +596,11 @@ impl Part {
         self.wireframes()
     }
 
-    fn wireframe(&self, id: EntityId) -> api::Result<api::Wireframe> {
-        self.wireframe(&id)
+    fn debug_wireframe_by_record_key(
+        &self,
+        id: &api::VolatileRecordKey,
+    ) -> api::Result<api::Wireframe> {
+        self.wireframe(id)
     }
 
     fn num_faces(&self) -> usize {
@@ -570,16 +641,16 @@ impl Part {
     }
 
     /// The face with this id, such as `"Face(3v1)"`.
-    fn face(&self, id: EntityId) -> api::Result<api::Face> {
-        self.face(&id)
+    fn debug_face_by_record_key(&self, id: &api::VolatileRecordKey) -> api::Result<api::Face> {
+        self.face(id)
     }
 
-    fn edge(&self, id: EntityId) -> api::Result<api::Edge> {
-        self.edge(&id)
+    fn debug_edge_by_record_key(&self, id: &api::VolatileRecordKey) -> api::Result<api::Edge> {
+        self.edge(id)
     }
 
-    fn vertex(&self, id: EntityId) -> api::Result<api::Vertex> {
-        self.vertex(&id)
+    fn debug_vertex_by_record_key(&self, id: &api::VolatileRecordKey) -> api::Result<api::Vertex> {
+        self.vertex(id)
     }
 
     /// The accepted operation's made, changed and removed entities and qualified sources.
@@ -661,22 +732,22 @@ impl Part {
     }
 
     #[bind(edit)]
-    fn fuse(&mut self, other: &api::Part) -> api::Result<()> {
+    fn fuse(&mut self, other: &api::Part) -> api::Result<api::BooleanEdit> {
         self.fuse(other)
     }
 
     #[bind(edit)]
-    fn cut(&mut self, other: &api::Part) -> api::Result<()> {
+    fn cut(&mut self, other: &api::Part) -> api::Result<api::BooleanEdit> {
         self.cut(other)
     }
 
     #[bind(edit)]
-    fn intersect(&mut self, other: &api::Part) -> api::Result<()> {
+    fn intersect(&mut self, other: &api::Part) -> api::Result<api::BooleanEdit> {
         self.intersect(other)
     }
 
     #[bind(edit)]
-    fn exclusive_or(&mut self, other: &api::Part) -> api::Result<()> {
+    fn exclusive_or(&mut self, other: &api::Part) -> api::Result<api::BooleanEdit> {
         self.exclusive_or(other)
     }
 
@@ -729,26 +800,26 @@ impl Part {
     /// keeps no face of the part, which leaves it empty. No part of a face of `tool` is kept, where
     /// `op` joins it with one of the part's faces too.
     #[bind(edit)]
-    fn cookie_cut(&mut self, tool: &api::Part, op: api::Combine) -> api::Result<Vec<api::Sheet>> {
+    fn cookie_cut(&mut self, tool: &api::Part, op: api::Combine) -> api::Result<api::CookieCut> {
         self.cookie_cut(tool, op)
     }
 
     /// The area inside either part's sheets, as sheets in their plane. Every face of both parts'
     /// sheets must lie in one plane. The part's solids are kept as they are.
     #[bind(edit)]
-    fn fuse_sheets(&mut self, other: &api::Part) -> api::Result<()> {
+    fn fuse_sheets(&mut self, other: &api::Part) -> api::Result<api::BooleanEdit> {
         self.fuse_sheets(other)
     }
 
     /// The area inside this part's sheets and outside `other`'s, in one plane.
     #[bind(edit)]
-    fn cut_sheets(&mut self, other: &api::Part) -> api::Result<()> {
+    fn cut_sheets(&mut self, other: &api::Part) -> api::Result<api::BooleanEdit> {
         self.cut_sheets(other)
     }
 
     /// The area inside both parts' sheets, in one plane.
     #[bind(edit)]
-    fn intersect_sheets(&mut self, other: &api::Part) -> api::Result<()> {
+    fn intersect_sheets(&mut self, other: &api::Part) -> api::Result<api::BooleanEdit> {
         self.intersect_sheets(other)
     }
 
@@ -823,12 +894,12 @@ impl Part {
     }
 
     #[bind(edit)]
-    fn fuse_all(&mut self, others: Vec<&api::Part>) -> api::Result<()> {
+    fn fuse_all(&mut self, others: Vec<&api::Part>) -> api::Result<api::BooleanEdit> {
         self.fuse_all(others)
     }
 
     #[bind(edit)]
-    fn cut_all(&mut self, others: Vec<&api::Part>) -> api::Result<()> {
+    fn cut_all(&mut self, others: Vec<&api::Part>) -> api::Result<api::BooleanEdit> {
         self.cut_all(others)
     }
 
@@ -844,7 +915,7 @@ impl Part {
     /// the corner with a sphere. A whole circle's fillet must not reach its axis. Raises
     /// `UnsupportedError` for those; try `fillet_cut` then.
     #[bind(edit)]
-    fn fillet(&mut self, edges: Vec<api::Edge>, radius: f64) -> api::Result<()> {
+    fn fillet(&mut self, edges: Vec<api::Edge>, radius: f64) -> api::Result<api::EdgeTreatment> {
         self.fillet(&edges, radius)
     }
 
@@ -859,7 +930,7 @@ impl Part {
         edges: Vec<api::Edge>,
         start_radius: f64,
         end_radius: f64,
-    ) -> api::Result<()> {
+    ) -> api::Result<api::EdgeTreatment> {
         self.fillet_varying(&edges, start_radius, end_radius)
     }
 
@@ -878,7 +949,7 @@ impl Part {
         edges: Vec<api::Edge>,
         knots: Vec<f64>,
         radii: Vec<f64>,
-    ) -> api::Result<()> {
+    ) -> api::Result<api::EdgeTreatment> {
         self.fillet_law(&edges, &knots, &radii)
     }
 
@@ -894,7 +965,7 @@ impl Part {
         edges: Vec<api::Edge>,
         knots: Vec<f64>,
         distances: Vec<f64>,
-    ) -> api::Result<()> {
+    ) -> api::Result<api::EdgeTreatment> {
         self.chamfer_law(&edges, &knots, &distances)
     }
 
@@ -928,14 +999,18 @@ impl Part {
     /// than two blends at a vertex, concave blends meeting at a vertex, and convex and concave
     /// edges in one call.
     #[bind(edit)]
-    fn fillet_cut(&mut self, edges: Vec<api::Edge>, radius: f64) -> api::Result<()> {
+    fn fillet_cut(
+        &mut self,
+        edges: Vec<api::Edge>,
+        radius: f64,
+    ) -> api::Result<api::EdgeTreatment> {
         self.fillet_cut(&edges, radius)
     }
 
     /// The edges bevelled `distance` back along each face: lines between planes and chains of
     /// lines and arcs on a plane. Use `chamfer_offsets` for other pairs of faces and sheets.
     #[bind(edit)]
-    fn chamfer(&mut self, edges: Vec<api::Edge>, distance: f64) -> api::Result<()> {
+    fn chamfer(&mut self, edges: Vec<api::Edge>, distance: f64) -> api::Result<api::EdgeTreatment> {
         self.chamfer(&edges, distance)
     }
 
@@ -948,7 +1023,7 @@ impl Part {
         first: f64,
         second: f64,
         reference: &api::Face,
-    ) -> api::Result<()> {
+    ) -> api::Result<api::EdgeTreatment> {
         self.chamfer_two_distances(&edges, first, second, Some(reference))
     }
 
@@ -962,7 +1037,7 @@ impl Part {
         first: f64,
         second: f64,
         reference: Option<&api::Face>,
-    ) -> api::Result<()> {
+    ) -> api::Result<api::EdgeTreatment> {
         self.chamfer_offsets(&edges, first, second, reference)
     }
 
@@ -973,7 +1048,7 @@ impl Part {
     /// and sweep faces, and other vertices of more than three faces. Each sheet moves `distance`
     /// along its normals and stays a sheet, as `thicken` moves it.
     #[bind(edit)]
-    fn offset(&mut self, distance: f64) -> api::Result<()> {
+    fn offset(&mut self, distance: f64) -> api::Result<api::Changes> {
         self.offset(distance)
     }
 
@@ -983,7 +1058,7 @@ impl Part {
     /// meet in one point. Refused: a face moved to nothing or past a neighbour, and a sheet crease
     /// whose faces move apart.
     #[bind(edit)]
-    fn offset_sharp(&mut self, distance: f64) -> api::Result<()> {
+    fn offset_sharp(&mut self, distance: f64) -> api::Result<api::Changes> {
         self.offset_sharp(distance)
     }
 
@@ -994,7 +1069,7 @@ impl Part {
     /// planes, and creases that are lines or circles. Not supported: a corner where a crease that
     /// opens meets one that closes. A part with no sheets is refused.
     #[bind(edit)]
-    fn thicken(&mut self, distance: f64) -> api::Result<()> {
+    fn thicken(&mut self, distance: f64) -> api::Result<api::Changes> {
         self.thicken(distance)
     }
 
@@ -1003,7 +1078,7 @@ impl Part {
     /// With openings, only their solid owners are shelled. Without openings, every solid is
     /// shelled. Sheets stay unchanged. Any failure rolls back the entire edit.
     #[bind(edit)]
-    fn shell(&mut self, thickness: f64, openings: Vec<api::Face>) -> api::Result<()> {
+    fn shell(&mut self, thickness: f64, openings: Vec<api::Face>) -> api::Result<api::Changes> {
         self.shell(thickness, &openings)
     }
 
@@ -1014,7 +1089,11 @@ impl Part {
     /// where the moved faces still meet in one point and the wall rounds no edge there.
     /// Selection, sheets and rollback are as for `shell`.
     #[bind(edit)]
-    fn shell_outward(&mut self, thickness: f64, openings: Vec<api::Face>) -> api::Result<()> {
+    fn shell_outward(
+        &mut self,
+        thickness: f64,
+        openings: Vec<api::Face>,
+    ) -> api::Result<api::Changes> {
         self.shell_outward(thickness, &openings)
     }
 
@@ -1022,14 +1101,18 @@ impl Part {
     /// solid becomes the cavity. The wall's outside is the part's `offset_sharp`, with its limits:
     /// its edges and corners stay sharp. Selection, sheets and rollback are as for `shell`.
     #[bind(edit)]
-    fn shell_outward_sharp(&mut self, thickness: f64, openings: Vec<api::Face>) -> api::Result<()> {
+    fn shell_outward_sharp(
+        &mut self,
+        thickness: f64,
+        openings: Vec<api::Face>,
+    ) -> api::Result<api::Changes> {
         self.shell_outward_sharp(thickness, &openings)
     }
 
     /// The same shape with faces on one surface, and edges along one curve, joined, and seams
     /// taken out, as an imported part often needs before other operations accept it.
     #[bind(edit)]
-    fn heal(&mut self) -> api::Result<()> {
+    fn heal(&mut self) -> api::Result<api::Changes> {
         self.heal()
     }
 
@@ -1037,7 +1120,7 @@ impl Part {
     /// it closes over where it was. The faces must meet the rest of the part only along whole inner
     /// loops of the faces beside them, as a hole's or a boss's do.
     #[bind(edit)]
-    fn remove_faces(&mut self, faces: Vec<api::Face>) -> api::Result<()> {
+    fn remove_faces(&mut self, faces: Vec<api::Face>) -> api::Result<api::Changes> {
         self.remove_faces(&faces)
     }
 
@@ -1052,7 +1135,7 @@ impl Part {
         &mut self,
         face: &api::Face,
         sketch: &api::Sketch,
-    ) -> api::Result<Vec<api::Mark>> {
+    ) -> api::Result<api::Imprinted> {
         let sketch = sketch.sketch(self)?;
         self.split_face(face, &sketch)
     }
@@ -1072,7 +1155,7 @@ impl Part {
     /// sheet and a solid stays closed. A projection that lands on no face raises
     /// `InvalidArgumentError`; one that ends inside a face becomes a mark there.
     #[bind(edit)]
-    fn project(&mut self, sketch: &api::Sketch) -> api::Result<()> {
+    fn project(&mut self, sketch: &api::Sketch) -> api::Result<api::Imprinted> {
         let sketch = sketch.sketch(self)?;
         self.project(&sketch)
     }
@@ -1087,7 +1170,7 @@ impl Part {
         faces: Vec<api::Face>,
         neutral: &api::Plane,
         angle: f64,
-    ) -> api::Result<()> {
+    ) -> api::Result<api::Changes> {
         self.draft(&faces, neutral, angle)
     }
 
@@ -1106,7 +1189,7 @@ impl Part {
     /// The part's solids cut by the plane, keeping the side asked for; `Keep.Both` keeps each side
     /// as a solid of its own in the one part. Sheets and wires stay as they are.
     #[bind(edit)]
-    fn split(&mut self, plane: &api::Plane, keep: api::Keep) -> api::Result<()> {
+    fn split(&mut self, plane: &api::Plane, keep: api::Keep) -> api::Result<api::Split> {
         self.split(plane, keep)
     }
 
@@ -1119,7 +1202,7 @@ impl Part {
     /// tool face whose surface, extended past the face's edges, is nearest it. Sheets and wires in
     /// the part stay as they are.
     #[bind(edit)]
-    fn split_by(&mut self, tool: &api::Part, keep: api::Keep) -> api::Result<()> {
+    fn split_by(&mut self, tool: &api::Part, keep: api::Keep) -> api::Result<api::Split> {
         self.split_by(tool, keep)
     }
 
@@ -1130,7 +1213,7 @@ impl Part {
         locations: Vec<api::Location>,
         radius: f64,
         depth: Option<f64>,
-    ) -> api::Result<()> {
+    ) -> api::Result<api::Drilled> {
         self.hole(&locations, radius, depth)
     }
 
@@ -1143,7 +1226,7 @@ impl Part {
         bore_radius: f64,
         bore_depth: f64,
         depth: Option<f64>,
-    ) -> api::Result<()> {
+    ) -> api::Result<api::Drilled> {
         self.counter_bore_hole(&locations, radius, bore_radius, bore_depth, depth)
     }
 
@@ -1157,7 +1240,7 @@ impl Part {
         sink_radius: f64,
         depth: Option<f64>,
         #[bind(default = 90.0)] angle: f64,
-    ) -> api::Result<()> {
+    ) -> api::Result<api::Drilled> {
         self.counter_sink_hole(&locations, radius, sink_radius, depth, angle)
     }
 

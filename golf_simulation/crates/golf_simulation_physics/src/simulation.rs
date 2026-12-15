@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
 use golf::geometry::Axis;
+use golf::modelling_api::GroupTransferOccurrences;
 use golf::modelling_api::Location;
 use golf::modelling_api::Part;
 use rapier3d_f64::prelude::*;
@@ -124,6 +125,8 @@ pub(crate) struct Component {
     pub shape: SharedShape,
     pub surface: SharedShape,
     pub part: Part,
+    // Each component has its own one-part display tree across recording exports.
+    pub transfer_occurrences: GroupTransferOccurrences,
 }
 
 pub(crate) struct Connection {
@@ -269,6 +272,7 @@ impl Simulation {
                 shape,
                 surface,
                 part: part.snapshot(),
+                transfer_occurrences: GroupTransferOccurrences::default(),
             },
         );
         Ok(())

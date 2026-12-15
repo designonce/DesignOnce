@@ -85,4 +85,4 @@ pub use snapshot::SnapshotId;
 mod tests;
 
 /// Compatibility version of matching policy, indexing and geometric evidence reuse.
-pub const MATCHING_VERSION: u32 = 1;
+pub const MATCHING_VERSION: u32 = 2;

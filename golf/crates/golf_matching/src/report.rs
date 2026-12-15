@@ -836,7 +836,7 @@ fn candidate(
         alignment.and_then(|alignment| {
             let source = golf_core::part::PlacedPart::in_frame(
                 old.definition(pair.old)?.part.as_ref(),
-                alignment.source_to_target,
+                alignment.fitted_transform(),
             )
             .ok()?;
             let target = &new.definition(pair.new)?.part;
@@ -868,7 +868,7 @@ fn candidate(
         geometry,
         exact_geometry: pair.exact_geometry,
         coverage: alignment.map(|a| a.coverage.map(Counts::from)),
-        source_to_target: alignment.map(|a| a.source_to_target.into()),
+        source_to_target: alignment.map(|a| a.fitted_transform().into()),
         alignment_alternatives: pair
             .comparison
             .as_ref()

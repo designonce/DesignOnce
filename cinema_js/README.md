@@ -10,8 +10,8 @@ and [THREE-COMPARISON.md](THREE-COMPARISON.md) compares its API with Three.js.
 
 `createViewer(element, options)` gives a viewer of golf models in a web page. It can:
 
-- load transfer files (`.golf-transfer`, version 18 only; an older file asks for its script to run
-  again) and draw their meshes without waiting for golf WASM, each body, sheet and wireframe as an
+- load transfer files (`.golf-transfer`, version 19 only; re-export older files with the current
+  Golf) and draw their meshes without waiting for golf WASM, each body, sheet and wireframe as an
   instance of its own; by default the kernel reads them in the background, and requests wait for
   that read. Set `preloadKernel: false` to defer it until the first kernel request.
   `model.applyChange` updates both the drawing and the saved file state, or leaves both unchanged
@@ -32,8 +32,8 @@ and [THREE-COMPARISON.md](THREE-COMPARISON.md) compares its API with Three.js.
 - turn, pan and zoom with the mouse, touch and the keyboard, with Cinema's controls written out in
   TypeScript (`src/core/navigation.ts`) and 27 named views, and experiment-JS's view cube, dark
   mode, hidden-edge and measure tools;
-- pick faces, edges, marks and vertices with golf ids, measure with golf's inspection
-  (`viewer.inspect`), capture PNGs, show one model in two viewers and link their cameras;
+- pick faces, edges, marks and vertices with golf ids, measure with golf (`viewer.inspect`), capture
+  PNGs, show one model in two viewers and link their cameras;
 - cut models with section planes (`viewer.addSection`), with caps on closed bodies, outlines round
   the cut, a drawn plane and a drag handle. An optional name is unique in its viewer and cannot be
   changed with `section.set`; `sectionchange` reports additions, updates and removals;
@@ -66,6 +66,14 @@ retain other selections without changing the active group. `viewer.select(null)`
 active group. `viewer.hovered` returns a copied public face hit, independent of the face highlight.
 Subscribed `hover` events work while the reference tool is on. `pick` and `hover` events carry typed
 hit arrays; `selectionchange` carries the selection, active group and all three groups.
+
+For transfer models, a hit from `pickAt` or `pickRay` and its `Instance` expose an `occurrenceRef`
+before the kernel loads. The reference carries the assembly root and the ordered placement IDs.
+Compare references by value with `sameOccurrence(a, b)`. Use `model.resolveOccurrence(ref)` on your
+chosen model to find the rendered owners of the saved placement. Use `viewer.selectionFromHit(hit)`
+to turn a current hit into a selection for highlighting or `viewer.inspect`. A geometry or tree
+commit ends the lifetime of those hits and their selections. A selection created with
+`instance.faces(ids)` keeps targeting its records while that instance remains at its path.
 
 Curve styles: use `instance.faces('Face(1v1)').style({ borderCurves: true })` to target one face's
 CAD boundary edges and its contour. The contour is the surface's outline as seen from the camera,

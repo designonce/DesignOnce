@@ -54,21 +54,24 @@ test('a face golf cannot mesh is left out with a warning', () => {
   const box = golf.Part.cuboid(10, 10, 10);
   const real = box.mesh(0.12, 15);
   const failing = 'Face(9v9)';
-  const stub = {
+  const stub = Object.assign(Object.create(box), {
     mesh: () => ({
+      free: () => {},
       points: () => real.points(),
       triangles: () => real.triangles(),
-      faces: () => real.faces(),
+      unique_faces: () => real.unique_faces(),
+      triangle_face_indices: () => real.triangle_face_indices(),
       open_edges: () => new Uint32Array(0),
       issues: () => [
         {
           kind: () => golf.MeshIssueKind.FaceNotMeshed,
           message: () => 'no domain',
-          faces: () => [failing],
+          debug_face_keys: () => [golf.VolatileRecordKey.parse(failing)],
+          free: () => {},
         },
       ],
     }),
-  } as unknown as GolfPart;
+  }) as GolfPart;
   const result = meshByFace(stub, 0.12, 15);
   assert.equal(result.faces.length, 6);
   assert.equal(result.warnings.length, 1);

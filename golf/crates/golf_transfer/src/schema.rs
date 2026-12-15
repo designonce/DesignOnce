@@ -80,6 +80,7 @@ impl Default for Model {
                     placement: Transform::default(),
                     colour: None,
                     children: Vec::new(),
+                    occurrence_id: crate::OccurrenceId::new(),
                 }],
                 leaves: Vec::new(),
                 retired: Vec::new(),
@@ -108,6 +109,8 @@ pub struct ScriptUse {
     /// The owners this use places, in the order of the part's owners: `None` for the part's
     /// product, possibly an empty list.
     pub owners: Option<Vec<OwnerId>>,
+    /// The durable identity of this placement.
+    pub occurrence_id: crate::OccurrenceId,
 }
 
 /// An assembly tree: nodes that place their children, and leaves that each place one body, sheet
@@ -137,6 +140,8 @@ pub struct AssemblyNode {
     pub colour: Option<Colour>,
     /// The node's children, in order.
     pub children: Vec<Child>,
+    /// The durable identity of this placement, or of the root assembly.
+    pub occurrence_id: crate::OccurrenceId,
 }
 
 /// One child of an [`AssemblyNode`].
@@ -182,6 +187,8 @@ pub struct Leaf {
     pub placement: Transform,
     /// The leaf's own colour, where it has one.
     pub colour: Option<Colour>,
+    /// The durable part placement shared by this use's owners.
+    pub occurrence_id: crate::OccurrenceId,
 }
 
 /// How a viewer draws a model. Golf's live page and renderer read it; the kernel does not.
@@ -703,6 +710,8 @@ pub struct Change {
 /// A change to an assembly tree and to the parts its leaves use.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct OccurrenceChange {
+    /// The durable identity of the assembly root to which this change applies.
+    pub source_root: crate::OccurrenceId,
     /// The ids of the model's parts before the change, in order.
     pub source_parts: Vec<PartRevision>,
     /// The ids of the model's parts after the change, in order.

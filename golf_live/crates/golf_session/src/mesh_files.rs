@@ -139,7 +139,7 @@ fn points_by_face(mesh: &Mesh) -> FaceMesh {
         };
         // Its length is twice the triangle's area, so larger triangles count for more.
         let normal = (at[1] - at[0]).cross(at[2] - at[0]);
-        let face = mesh.faces.get(t);
+        let face = mesh.face(t).map(|f| f.id());
         let triangle = [0, 1, 2].map(|k| {
             let copy = *copies.entry((face, corners[k])).or_insert_with(|| {
                 points.push(at[k]);
@@ -150,7 +150,7 @@ fn points_by_face(mesh: &Mesh) -> FaceMesh {
             copy
         });
         triangles.push(triangle);
-        faces.push(face.map(ToString::to_string));
+        faces.push(face.map(|id| id.to_string()));
     }
     let normals = sums
         .into_iter()

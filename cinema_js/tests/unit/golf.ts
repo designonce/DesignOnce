@@ -26,15 +26,20 @@ export function wireAndPoint(x: number, colour: number[]) {
   const pointed = box
     .revolve_entities(new golf.FaceList(), new golf.EdgeList(), only(corner), axis, 90)
     .part();
+  const corners = pointed.vertices().highest(pointed, golf.Axis.Z);
+  const peak = corners.get(0);
+  if (!peak) throw new Error('expected a vertex on the revolved point');
   const part = pointed
     .extrude_entities(
       new golf.FaceList(),
       new golf.EdgeList(),
-      only(pointed.vertex(corner.id())),
+      only(peak),
       Float64Array.of(0, 1, 0),
       10,
     )
     .part();
+  peak.free();
+  corners.free();
   for (const wireframe of part.wireframes().to_array()) {
     const line = wireframe.edges(part).length > 0;
     wireframe.move_by(

@@ -9,6 +9,8 @@ use core::f64::consts::SQRT_2;
 use golf_modelling_api::Axis;
 use golf_modelling_api::Chain;
 use golf_modelling_api::CurveKind;
+use golf_modelling_api::EdgeTreatment;
+use golf_modelling_api::ErrorKind;
 use golf_modelling_api::Filter;
 use golf_modelling_api::FrameMode;
 use golf_modelling_api::Keep;
@@ -407,6 +409,7 @@ fn a_spline_edge_is_extruded() {
         .expect("a spline edge extrudes");
     assert_valid(&pieces.part, "extruded edge");
     assert_eq!(pieces.part.num_sheets(), 1);
+    assert_eq!(pieces.sheets, pieces.part.sheets());
 }
 
 #[test]
@@ -420,6 +423,19 @@ fn a_face_with_a_spline_edge_is_revolved() {
     assert_valid(&pieces.part, "revolved face");
 }
 
+fn assert_treatment(part: &Part, edges: &[ModellingEdge], edit: &EdgeTreatment) {
+    assert!(!edit.treatment_faces.is_empty());
+    assert_eq!(edit.treatment_faces, edit.changes.created.faces);
+    assert_eq!(edit.changes.removed.edges.len(), edges.len());
+    for edge in edges {
+        assert!(edit.changes.removed.edges.contains(edge));
+        assert_eq!(edge.resolve(part).expect("treated edge"), []);
+    }
+    for face in edit.treatment_faces.iter() {
+        assert_eq!(face.resolve(part).expect("treatment face"), [*face]);
+    }
+}
+
 #[test]
 fn a_fillet_law_follows_lines_and_arcs() {
     let mut part = Sketch::rounded_rectangle(40., 20., 5.)
@@ -427,8 +443,10 @@ fn a_fillet_law_follows_lines_and_arcs() {
         .expect("a rounded block");
     let rim = edges_at(&part, 10.);
     assert_eq!(rim.len(), 8, "four lines and four arcs round the top");
-    part.fillet_law(&rim, &[0., 0., 0., 1., 1., 1.], &[1., 2., 1.])
+    let edit = part
+        .fillet_law(&rim, &[0., 0., 0., 1., 1., 1.], &[1., 2., 1.])
         .expect("a law fillet round lines and arcs");
+    assert_treatment(&part, &rim, &edit);
     assert_one_solid(&part, "fillet_law");
 }
 
@@ -438,8 +456,10 @@ fn a_chamfer_law_follows_lines_and_arcs() {
         .and_then(|s| s.extrude(10.))
         .expect("a rounded block");
     let rim = edges_at(&part, 10.);
-    part.chamfer_law(&rim, &[0., 0., 0., 1., 1., 1.], &[1., 1.5, 1.])
+    let edit = part
+        .chamfer_law(&rim, &[0., 0., 0., 1., 1., 1.], &[1., 1.5, 1.])
         .expect("a law chamfer round lines and arcs");
+    assert_treatment(&part, &rim, &edit);
     assert_one_solid(&part, "chamfer_law");
 }
 
@@ -447,8 +467,10 @@ fn a_chamfer_law_follows_lines_and_arcs() {
 fn a_varying_fillet_rounds_an_arc() {
     let mut part = half_disc().extrude(5.).expect("a half cylinder");
     let arc = top_edges(&part, CurveKind::Circle);
-    part.fillet_varying(&arc, 1., 2.)
+    let edit = part
+        .fillet_varying(&arc, 1., 2.)
         .expect("a varying fillet on an arc");
+    assert_treatment(&part, &arc, &edit);
     assert_one_solid(&part, "fillet_varying");
 }
 
@@ -456,8 +478,10 @@ fn a_varying_fillet_rounds_an_arc() {
 fn a_fillet_law_rounds_an_arc() {
     let mut part = half_disc().extrude(5.).expect("a half cylinder");
     let arc = top_edges(&part, CurveKind::Circle);
-    part.fillet_law(&arc, &[0., 0., 1., 1.], &[1., 2.])
+    let edit = part
+        .fillet_law(&arc, &[0., 0., 1., 1.], &[1., 2.])
         .expect("a law fillet on an arc");
+    assert_treatment(&part, &arc, &edit);
     assert_one_solid(&part, "fillet_law on an arc");
 }
 
@@ -466,8 +490,10 @@ fn an_edge_beside_a_face_swept_from_a_spline_is_chamfered_by_two_distances() {
     let mut part = d_sketch().extrude(5.).expect("a D prism");
     let spline = top_edges(&part, CurveKind::Nurbs);
     let top = top_face(&part);
-    part.chamfer_two_distances(&spline, 1., 2., Some(&top))
+    let edit = part
+        .chamfer_two_distances(&spline, 1., 2., Some(&top))
         .expect("a chamfer by two distances beside a face swept from a spline");
+    assert_treatment(&part, &spline, &edit);
     assert_one_solid(&part, "chamfer_two_distances");
 }
 
@@ -475,8 +501,18 @@ fn an_edge_beside_a_face_swept_from_a_spline_is_chamfered_by_two_distances() {
 fn a_spline_edge_is_rounded_by_cutting() {
     let mut part = d_sketch().extrude(5.).expect("a D prism");
     let spline = top_edges(&part, CurveKind::Nurbs);
-    part.fillet_cut(&spline, 1.)
+    let edit = part
+        .fillet_cut(&spline, 1.)
         .expect("a spline edge rounded by cutting");
+    assert!(!edit.treatment_faces.is_empty());
+    assert_eq!(edit.treatment_faces, edit.changes.created.faces);
+    // The cutter attributes its new edges to the spline without proving a continuation.
+    assert!(edit.changes.unresolved.edges.contains(&spline[0]));
+    assert!(!edit.changes.removed.edges.contains(&spline[0]));
+    assert_eq!(
+        spline[0].resolve(&part).map_err(|e| e.kind),
+        Err(ErrorKind::Untracked)
+    );
     assert_one_solid(&part, "fillet_cut");
 }
 
@@ -484,7 +520,8 @@ fn a_spline_edge_is_rounded_by_cutting() {
 fn a_spline_edge_is_filleted() {
     let mut part = d_sketch().extrude(5.).expect("a D prism");
     let spline = top_edges(&part, CurveKind::Nurbs);
-    part.fillet(&spline, 1.).expect("a spline edge filleted");
+    let edit = part.fillet(&spline, 1.).expect("a spline edge filleted");
+    assert_treatment(&part, &spline, &edit);
     assert_one_solid(&part, "fillet");
     assert_z_range(&part, [0., 5.], "fillet");
 }
@@ -574,8 +611,10 @@ fn law_fillets_whose_sizes_differ_where_they_meet_are_joined() {
         .expect("a rounded block");
     let rim = edges_at(&part, 10.);
     // Each edge's radius rises from 1 to 2, so at every corner a radius of 2 meets one of 1.
-    part.fillet_law(&rim, &[0., 0., 1., 1.], &[1., 2.])
+    let edit = part
+        .fillet_law(&rim, &[0., 0., 1., 1.], &[1., 2.])
         .expect("law fillets whose radii differ where they meet");
+    assert_treatment(&part, &rim, &edit);
     assert_one_solid(&part, "fillet_law with differing radii at the corners");
 }
 
@@ -639,6 +678,7 @@ fn a_helical_edge_is_extruded() {
         .expect("a helical edge extrudes");
     assert_valid(&pieces.part, "extruded helical edge");
     assert_eq!(pieces.part.num_sheets(), 1);
+    assert_eq!(pieces.sheets, pieces.part.sheets());
     // The extrusion of the helix's projection across x, a sine wave.
     assert_eq!(swept_kinds(&pieces.part), [1, 0, 0]);
 }
@@ -652,6 +692,7 @@ fn a_helical_edge_is_extruded_along_its_axis() {
         .expect("a helical edge extrudes");
     assert_valid(&pieces.part, "helical edge extruded along its axis");
     assert_eq!(pieces.part.num_sheets(), 1);
+    assert_eq!(pieces.sheets, pieces.part.sheets());
     assert_eq!(swept_kinds(&pieces.part), [0, 1, 0]);
 }
 
@@ -664,6 +705,7 @@ fn a_helical_edge_is_revolved_about_its_axis() {
         .expect("a helical edge revolves");
     assert_valid(&pieces.part, "helical edge revolved about its axis");
     assert_eq!(pieces.part.num_sheets(), 1);
+    assert_eq!(pieces.sheets, pieces.part.sheets());
     assert_eq!(swept_kinds(&pieces.part), [0, 1, 0]);
 }
 
@@ -677,6 +719,7 @@ fn a_helical_edge_is_revolved() {
         .expect("a helical edge revolves");
     assert_valid(&pieces.part, "revolved helical edge");
     assert_eq!(pieces.part.num_sheets(), 1);
+    assert_eq!(pieces.sheets, pieces.part.sheets());
     // About an axis across the helix's, its meridian has no exact curve kind: a fitted spline
     // sweeps a NURBS surface.
     assert_eq!(swept_kinds(&pieces.part), [0, 0, 1]);
@@ -691,6 +734,7 @@ fn an_edge_of_a_bar_swept_without_turning_is_extruded_by_a_fit() {
         .expect("the bar's long edge extrudes");
     assert_valid(&pieces.part, "extruded edge of a bar swept without turning");
     assert_eq!(pieces.part.num_sheets(), 1);
+    assert_eq!(pieces.sheets, pieces.part.sheets());
     assert_eq!(swept_kinds(&pieces.part), [0, 0, 1]);
 }
 

@@ -37,7 +37,7 @@ pub enum Error {
     /// with the current tool.
     #[error(
         "transfer version {0} came from an older golf-live; \
-         rerun the script with the current tool"
+         rerun the script or re-export the model with the current tool"
     )]
     OlderVersion(u16),
     /// The file is of a version this reader does not read, other than an older one.
@@ -240,6 +240,10 @@ pub enum RecordError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum TreeError {
+    /// An occurrence identity is repeated or groups inconsistent owner rows.
+    #[error("inconsistent assembly occurrence identity")]
+    OccurrenceIdentity,
+
     /// A node or part id has index `u32::MAX` or an even version, or two have the same id.
     #[error("invalid or repeated assembly id")]
     AssemblyId,

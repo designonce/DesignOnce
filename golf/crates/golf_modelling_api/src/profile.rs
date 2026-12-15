@@ -47,9 +47,20 @@ pub struct Extruded {
     pub walls: Vec<ModellingFace>,
 }
 
+/// One extrusion edit with its per-body face selections.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Extrusion {
+    /// The changes to the part across every region of the sketch.
+    pub changes: crate::Changes,
+    /// The resulting bodies with their start, end and wall faces.
+    pub regions: Vec<Extruded>,
+}
+
 /// The chains and sketches [`ModellingChain::offset`] added to a part.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OffsetChains {
+    /// The changes to the part.
+    pub changes: crate::Changes,
     /// The open runs, in the order of their first parts; each runs the chain's way.
     pub chains: Vec<ModellingChain>,
     /// A sketch for each closed loop, in the order of their first parts.
@@ -59,6 +70,8 @@ pub struct OffsetChains {
 /// The bodies and sheets an edit added to a part, in key order.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Made {
+    /// The changes to the part.
+    pub changes: crate::Changes,
     /// The bodies.
     pub bodies: Vec<ModellingBody>,
     /// The sheets.
@@ -152,7 +165,7 @@ impl Part {
         made: &Part,
     ) -> Result<Made> {
         let mut owners = Vec::new();
-        self.edit_session(operation, inputs, |op| {
+        let changes = self.edit_tracked(operation, inputs, |op| {
             golf_ops::apply_gather(op, &[made.part()])?;
             owners = op
                 .report()?
@@ -164,7 +177,10 @@ impl Part {
         })?;
         owners.sort();
         let part = self.part();
-        let mut result = Made::default();
+        let mut result = Made {
+            changes,
+            ..Made::default()
+        };
         for owner in owners {
             match owner {
                 Owner::Body(key) => result.bodies.push(ModellingBody::new(part, key)?),
@@ -184,8 +200,7 @@ impl ModellingSketch {
     ) -> Result<(ProfileKey, &'a Profile)> {
         let key = self.key_at(part, operation)?;
         let profile = part.part().profile(key).map_err(|error| {
-            ModelError::new(ErrorKind::Failed, operation, error.to_string())
-                .with_entities([self.id()])
+            ModelError::new(ErrorKind::Failed, operation, error.to_string()).selection(*self)
         })?;
         Ok((key, profile))
     }
@@ -244,9 +259,9 @@ impl ModellingSketch {
     /// # Errors
     ///
     /// Those of [`sketch`](Self::sketch).
-    pub fn remove(&self, part: &mut Part) -> Result<()> {
+    pub fn remove(&self, part: &mut Part) -> Result<crate::Changes> {
         let (key, _) = self.record(part, "remove")?;
-        part.edit_session("remove", &[self.id()], |op| {
+        part.edit_tracked("remove", &[self.id()], |op| {
             let mut batch = op.batch()?;
             batch.remove_profile(key)?;
             batch.materialize().map(|_| ())?;
@@ -278,16 +293,19 @@ impl ModellingSketch {
     ///
     /// [`InvalidArgument`](ErrorKind::InvalidArgument) where the sketch bounds no area or
     /// `distance` is zero, and those of [`sketch`](Self::sketch).
-    pub fn extrude(&self, part: &mut Part, distance: f64) -> Result<Vec<Extruded>> {
+    pub fn extrude(&self, part: &mut Part, distance: f64) -> Result<Extrusion> {
         let operation = "extrude";
         let tools = self.tools(part, operation, distance)?;
         let mut groups = Vec::new();
-        part.edit_session(operation, &[self.id()], |op| {
+        let changes = part.edit_tracked(operation, &[self.id()], |op| {
             golf_ops::apply_gather(op, &tools.iter().map(|(t, _)| t).collect::<Vec<_>>())?;
             groups = grouped(op, &tools)?;
             Ok(())
         })?;
-        extruded(part, groups)
+        Ok(Extrusion {
+            changes,
+            regions: extruded(part, groups)?,
+        })
     }
 
     /// Fuses to the body `target` of `part` the solid [`extrude`](Self::extrude) would make, in one
@@ -303,7 +321,7 @@ impl ModellingSketch {
         part: &mut Part,
         target: &ModellingBody,
         distance: f64,
-    ) -> Result<Vec<Extruded>> {
+    ) -> Result<Extrusion> {
         self.extrude_onto(part, target, distance, BooleanOp::Fuse, "extrude_add")
     }
 
@@ -321,7 +339,7 @@ impl ModellingSketch {
         part: &mut Part,
         target: &ModellingBody,
         distance: f64,
-    ) -> Result<Vec<Extruded>> {
+    ) -> Result<Extrusion> {
         self.extrude_onto(part, target, distance, BooleanOp::Cut, "extrude_cut")
     }
 
@@ -332,7 +350,7 @@ impl ModellingSketch {
         distance: f64,
         op: BooleanOp,
         operation: &'static str,
-    ) -> Result<Vec<Extruded>> {
+    ) -> Result<Extrusion> {
         let inputs = [self.id(), target.id()];
         let tools = self.tools(part, operation, distance)?;
         let key = single_body(target, part, operation)?;
@@ -343,7 +361,7 @@ impl ModellingSketch {
             let mut groups = Vec::new();
             let mut refused = Vec::new();
             let mut faceless = Vec::new();
-            let result = part.edit_session(operation, &inputs, |edit| {
+            let result = part.edit_tracked(operation, &inputs, |edit| {
                 let refs = tools.iter().map(|(t, _)| t).collect::<Vec<_>>();
                 edit.with_bodies(&[key], |edit| golf_ops::apply_booleans(edit, &refs, op))?;
                 groups = grouped(edit, &tools)?;
@@ -390,13 +408,15 @@ impl ModellingSketch {
                     operation,
                     format!("region {regions} of the sketch {what}; nothing was changed"),
                 )
-                .with_entities(inputs));
+                .input_records(part, inputs));
             }
             // Where every faceless region removed material alone, the edit runs again accepting
             // them.
             if !retry {
-                result?;
-                return extruded(part, groups);
+                return Ok(Extrusion {
+                    changes: result?,
+                    regions: extruded(part, groups)?,
+                });
             }
         }
     }
@@ -555,8 +575,7 @@ impl ModellingChain {
     ) -> Result<(ProfileKey, &'a Profile)> {
         let key = self.key_at(part, operation)?;
         let profile = part.part().profile(key).map_err(|error| {
-            ModelError::new(ErrorKind::Failed, operation, error.to_string())
-                .with_entities([self.id()])
+            ModelError::new(ErrorKind::Failed, operation, error.to_string()).selection(*self)
         })?;
         Ok((key, profile))
     }
@@ -617,9 +636,9 @@ impl ModellingChain {
     /// # Errors
     ///
     /// Those of [`chain`](Self::chain).
-    pub fn remove(&self, part: &mut Part) -> Result<()> {
+    pub fn remove(&self, part: &mut Part) -> Result<crate::Changes> {
         let (key, _) = self.record(part, "remove")?;
-        part.edit_session("remove", &[self.id()], |op| {
+        part.edit_tracked("remove", &[self.id()], |op| {
             let mut batch = op.batch()?;
             batch.remove_profile(key)?;
             batch.materialize().map(|_| ())?;
@@ -662,14 +681,37 @@ impl ModellingChain {
             true => chain.offset_both(distance, corners)?,
             false => chain.offset(distance, corners)?,
         };
+        let profiles = chains
+            .iter()
+            .map(|chain| chain.sketch.profile(ProfileKind::Chain))
+            .chain(
+                loops
+                    .iter()
+                    .map(|sketch| sketch.profile(ProfileKind::Sketch)),
+            )
+            .collect::<Result<Vec<_>>>()?;
+        let mut keys = Vec::new();
+        let changes = part.edit_tracked("offset", &[self.id()], |op| {
+            let mut batch = op.batch()?;
+            for profile in profiles {
+                batch.add_profile(profile)?;
+            }
+            keys = batch.materialize()?.profiles().to_vec();
+            Ok(())
+        })?;
+        let (chains, loops) = keys.split_at(chains.len());
         let chains = chains
             .iter()
-            .map(|c| part.add_chain(c))
-            .collect::<Result<Vec<_>>>()?;
+            .map(|&key| ModellingChain::new(part.part(), key))
+            .collect::<Result<_>>()?;
         let loops = loops
             .iter()
-            .map(|s| part.add_sketch(s))
-            .collect::<Result<Vec<_>>>()?;
-        Ok(OffsetChains { chains, loops })
+            .map(|&key| ModellingSketch::new(part.part(), key))
+            .collect::<Result<_>>()?;
+        Ok(OffsetChains {
+            changes,
+            chains,
+            loops,
+        })
     }
 }

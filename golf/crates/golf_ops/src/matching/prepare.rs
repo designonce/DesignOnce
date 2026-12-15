@@ -39,6 +39,8 @@ pub(super) struct Conic {
     pub centre: Point3,
     pub x: Vector3,
     pub normal: Vector3,
+    /// Whether increasing parameter turns about the positive frame normal.
+    pub positive: bool,
     pub radii: [f64; 2],
 }
 
@@ -80,6 +82,7 @@ pub(super) struct Neighborhood {
 }
 
 pub(super) struct Prepared<'a> {
+    pub analytic: bool,
     pub part: &'a Part,
     pub edges: Vec<PreparedEdge>,
     pub neighborhoods: BTreeMap<VertexKey, Neighborhood>,
@@ -88,6 +91,10 @@ pub(super) struct Prepared<'a> {
 
 impl<'a> Prepared<'a> {
     pub fn new(part: &'a Part) -> Self {
+        Self::prepare(part, false)
+    }
+
+    pub(super) fn prepare(part: &'a Part, analytic: bool) -> Self {
         let mut report = PreparationReport {
             vertices: part.vertices().count(),
             faces: part.faces().count(),
@@ -127,6 +134,16 @@ impl<'a> Prepared<'a> {
                     continue;
                 }
             };
+            if analytic
+                && !curve.as_free().is_some_and(|(c, _)| {
+                    matches!(
+                        c.as_ref(),
+                        Curve::Line(_) | Curve::Circle(_) | Curve::Ellipse(_)
+                    )
+                })
+            {
+                continue;
+            }
             let point_at = |share| curve.point_at_share(edge.range(), share);
             let points = [0., MIDDLE, 1.].map(point_at);
             let span = edge.range().1.0 - edge.range().0.0;
@@ -161,6 +178,7 @@ impl<'a> Prepared<'a> {
                             centre: placement.translation(),
                             x: placement.rotation() * Vector3::X,
                             normal: placement.rotation() * Vector3::Z,
+                            positive: c.arc().is_sign_positive(),
                             radii: [c.radius(); 2],
                         });
                         Some(Family::Circle)
@@ -175,6 +193,7 @@ impl<'a> Prepared<'a> {
                             centre: placement.translation(),
                             x: placement.rotation() * x,
                             normal: placement.rotation() * Vector3::Z,
+                            positive: e.arc().is_sign_positive(),
                             radii: [major, minor],
                         });
                         Some(if major == minor {
@@ -292,6 +311,7 @@ impl<'a> Prepared<'a> {
             }
         }
         Self {
+            analytic,
             part,
             edges,
             neighborhoods,

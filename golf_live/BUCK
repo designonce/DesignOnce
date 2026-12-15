@@ -164,7 +164,7 @@ binary_wheels(
 filegroup(
     name = "plugin-skill-markdown",
     srcs = {path[len("plugins/design-once/skills/"):]: path for path in glob(["plugins/design-once/skills/**/*.md"])},
-    visibility = ["oss//golf_live/crates/golf_guidance:"],
+    visibility = ["oss//golf_live/crates/golf_guidance:", "oss//golf_live/tests:test-server"],
 )
 
 filegroup(

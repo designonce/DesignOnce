@@ -249,9 +249,9 @@ fn assert_matches(part: &Part, chord: f64, angle: f64) {
         .iter()
         .zip(&expected.skipped)
         .for_each(|(a, e)| {
-            assert_eq!(a.entity, entity_id(e.entity));
+            assert_eq!(a.debug_record_key, entity_id(e.entity));
             assert_eq!(a.message, e.error.to_string());
-            all_ids.push(a.entity);
+            all_ids.push(a.debug_record_key);
         });
     let preparation = [
         (FeatureStage::Hints, &hints.skipped),
@@ -269,11 +269,16 @@ fn assert_matches(part: &Part, chord: f64, angle: f64) {
         actual
             .preparation_skipped
             .iter()
-            .map(|s| (s.stage, s.entity, s.message.clone()))
+            .map(|s| (s.stage, s.debug_record_key, s.message.clone()))
             .collect::<Vec<_>>(),
         preparation
     );
-    all_ids.extend(actual.preparation_skipped.iter().map(|s| s.entity));
+    all_ids.extend(
+        actual
+            .preparation_skipped
+            .iter()
+            .map(|s| s.debug_record_key),
+    );
     all_ids.iter().for_each(|id| match id.kind {
         EntityKind::Face => assert_eq!(
             part.face(id)

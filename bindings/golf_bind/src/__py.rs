@@ -20,6 +20,8 @@ use pyo3::types::PyType;
 use crate::api;
 
 mod assembly;
+pub(crate) mod measurement;
+pub(crate) use assembly::OccurrenceRef;
 mod reports;
 
 pub fn incomplete(message: &str) -> PyResult<()> {
@@ -92,7 +94,7 @@ impl<'py> PartTools<'py> {
 
 create_exception!(golf_py, GolfError, PyException);
 
-const KINDS: [api::ErrorKind; 12] = [
+const KINDS: [api::ErrorKind; 14] = [
     api::ErrorKind::InvalidArgument,
     api::ErrorKind::Unsupported,
     api::ErrorKind::Failed,
@@ -105,6 +107,8 @@ const KINDS: [api::ErrorKind; 12] = [
     api::ErrorKind::Opened,
     api::ErrorKind::WrongBase,
     api::ErrorKind::RefreshRequired,
+    api::ErrorKind::Alignment,
+    api::ErrorKind::IncompleteMatch,
 ];
 
 fn class_name(kind: api::ErrorKind) -> &'static str {
@@ -121,6 +125,8 @@ fn class_name(kind: api::ErrorKind) -> &'static str {
         api::ErrorKind::RefreshRequired => "RefreshRequiredError",
         api::ErrorKind::Io => "IoError",
         api::ErrorKind::Opened => "OpenedError",
+        api::ErrorKind::Alignment => "AlignmentError",
+        api::ErrorKind::IncompleteMatch => "IncompleteMatchError",
     }
 }
 
@@ -148,10 +154,12 @@ fn error_types(py: Python<'_>) -> PyResult<&Vec<Py<PyType>>> {
                 api::ErrorKind::Unsupported => py.get_type::<PyNotImplementedError>(),
                 api::ErrorKind::Failed
                 | api::ErrorKind::FeatureUnavailable
+                | api::ErrorKind::Alignment
                 | api::ErrorKind::Opened => py.get_type::<PyRuntimeError>(),
                 api::ErrorKind::NotFound
                 | api::ErrorKind::Ambiguous
-                | api::ErrorKind::Untracked => py.get_type::<PyLookupError>(),
+                | api::ErrorKind::Untracked
+                | api::ErrorKind::IncompleteMatch => py.get_type::<PyLookupError>(),
                 api::ErrorKind::Io => py.get_type::<PyOSError>(),
             };
             PyTuple::new(py, [py.get_type::<GolfError>(), builtin])
@@ -179,9 +187,10 @@ fn error_types(py: Python<'_>) -> PyResult<&Vec<Py<PyType>>> {
 /// exception that ended the operation, that exception.
 pub fn error(e: api::ModelError) -> PyErr {
     Python::attach(|py| {
-        // Only a selection's function leaves an exception set, for the operation it ended; other
-        // calls into Python, as `Callback`'s, report theirs with `write_unraisable`. One left set
-        // anywhere else would be raised here in place of the operation's error.
+        // Only a selection's function and a warning filter, through `warn`, leave an exception
+        // set, for the operation it ended; other calls into Python, as `Callback`'s, report theirs
+        // with `write_unraisable`. One left set anywhere else would be raised here in place of the
+        // operation's error.
         if let Some(raised) = PyErr::take(py) {
             return raised;
         }
@@ -198,9 +207,16 @@ pub fn error(e: api::ModelError) -> PyErr {
         let value = err.value(py);
         let entities = e
             .entities
-            .iter()
-            .map(ToString::to_string)
+            .into_iter()
+            .map(|h| h.map(ReturnedEntity))
             .collect::<Vec<_>>();
+        let keys = e
+            .debug_record_keys
+            .into_iter()
+            .map(crate::py::VolatileRecordKey::from)
+            .collect::<Vec<_>>();
+        let _ = value.setattr("debug_record_keys", keys);
+        let _ = value.setattr("operand_indices", e.operand_indices.into_vec());
         // Setting attributes on a new exception instance does not fail.
         let _ = value.setattr("kind", format!("{:?}", e.kind));
         let _ = value.setattr("operation", e.operation);
@@ -275,6 +291,28 @@ fn _part_build() -> PyResult<String> {
     golf::part::current_build()
         .map(|build| build.to_string())
         .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))
+}
+
+/// Issues a `UserWarning` at the Python code that called into golf. Where a warning filter turns
+/// it into an exception, the exception is left set and the error ends `operation`, so
+/// [`error`] raises the exception.
+pub fn warn(operation: &'static str, message: &str) -> api::Result<()> {
+    Python::attach(|py| {
+        let warned = py.import("warnings").and_then(|warnings| {
+            warnings.call_method1(
+                "warn",
+                (message, py.get_type::<pyo3::exceptions::PyUserWarning>(), 1),
+            )
+        });
+        warned.map(drop).map_err(|raised| {
+            raised.restore(py);
+            api::ModelError::new(
+                api::ErrorKind::Failed,
+                operation,
+                "a warning filter raised an exception",
+            )
+        })
+    })
 }
 
 /// The error for a part that a call takes twice where one of them edits it, such as the same
@@ -369,6 +407,7 @@ macro_rules! pickled_groups {
         |$value:ident| ($($field:expr),* $(,)?), |$($arg:ident: $ty:ty),*| $build:expr;)*) => {
         $(
             #[pyfunction]
+            #[allow(clippy::too_many_arguments, reason = "one argument per saved field in the pickle tuple")]
             fn $restore($($arg: $ty),*) -> crate::py::$class {
                 crate::py::$class::from($build)
             }
@@ -399,6 +438,8 @@ macro_rules! pickled_groups {
     };
 }
 
+mod edits;
+
 fn py_handles<A: Copy, P>(handles: &[A], class: fn(A) -> P) -> Vec<P> {
     handles.iter().copied().map(class).collect()
 }
@@ -422,23 +463,28 @@ pickled_groups! {
         };
     ChainOffset, _reduce_chain_offset, _restore_chain_offset,
         |o| (
+            crate::py::Changes(o.changes.clone()),
             py_handles(&o.chains, crate::py::Chain),
             py_handles(&o.loops, crate::py::Sketch)
         ),
-        |chains: Vec<PyRef<'_, crate::py::Chain>>, loops: Vec<PyRef<'_, crate::py::Sketch>>|
-            api::ChainOffset {
+        |changes: crate::py::Changes, chains: Vec<PyRef<'_, crate::py::Chain>>,
+         loops: Vec<PyRef<'_, crate::py::Sketch>>| api::ChainOffset {
+                changes: changes.0,
                 chains: chains.iter().map(|c| c.0).collect(),
                 loops: loops.iter().map(|s| s.0).collect(),
             };
     Imprinted, _reduce_imprinted, _restore_imprinted,
         |i| (
+            crate::py::Changes(i.changes.clone()),
             py_handles(&i.edges, crate::py::Edge),
             py_handles(&i.faces, crate::py::Face),
             py_handles(&i.marks, crate::py::Mark)
         ),
-        |edges: Vec<PyRef<'_, crate::py::Edge>>,
+        |changes: crate::py::Changes,
+         edges: Vec<PyRef<'_, crate::py::Edge>>,
          faces: Vec<PyRef<'_, crate::py::Face>>,
          marks: Vec<PyRef<'_, crate::py::Mark>>| api::Imprinted {
+            changes: changes.0,
             edges: edges.iter().map(|e| e.0).collect::<Vec<_>>().into(),
             faces: faces.iter().map(|f| f.0).collect::<Vec<_>>().into(),
             marks: marks.iter().map(|m| m.0).collect(),
@@ -451,14 +497,135 @@ pickled_groups! {
         |l| (py_handles(l, crate::py::Edge),),
         |edges: Vec<PyRef<'_, crate::py::Edge>>|
             golf::modelling_api::ShapeList::from(edges.iter().map(|e| e.0).collect::<Vec<_>>());
+    UnmatchedEntities, _reduce_unmatched_entities, _restore_unmatched_entities,
+        |u| (
+            py_handles(&u.faces, crate::py::Face),
+            py_handles(&u.edges, crate::py::Edge),
+            py_handles(&u.vertices, crate::py::Vertex)
+        ),
+        |faces: Vec<PyRef<'_, crate::py::Face>>,
+         edges: Vec<PyRef<'_, crate::py::Edge>>,
+         vertices: Vec<PyRef<'_, crate::py::Vertex>>| api::UnmatchedEntities {
+            faces: faces.iter().map(|f| f.0).collect::<Vec<_>>().into(),
+            edges: edges.iter().map(|e| e.0).collect::<Vec<_>>().into(),
+            vertices: vertices.iter().map(|v| v.0).collect::<Vec<_>>().into(),
+        };
     VertexList, _reduce_vertex_list, _restore_vertex_list,
         |l| (py_handles(l, crate::py::Vertex),),
         |vertices: Vec<PyRef<'_, crate::py::Vertex>>|
             golf::modelling_api::ShapeList::from(vertices.iter().map(|v| v.0).collect::<Vec<_>>());
 }
 
+/// A comparison saved without its parts, by this build of golf_py. A model reader supplies each
+/// side's part where the model holds it independently; a side without one stays detached until a
+/// later save binds it.
+#[pyfunction]
+#[pyo3(signature = (frame, before=None, after=None))]
+fn _restore_entity_matches(
+    py: Python<'_>,
+    frame: &[u8],
+    before: Option<Bound<'_, crate::py::Part>>,
+    after: Option<Bound<'_, crate::py::Part>>,
+) -> PyResult<crate::py::EntityMatches> {
+    let before = before.as_ref().map(Bound::try_borrow).transpose()?;
+    let after = after.as_ref().map(Bound::try_borrow).transpose()?;
+    api::EntityMatches::from_saved_in(
+        &golf_pickle::decompress(frame, pickle_build(py)?)?,
+        before.as_deref().map(|part| &part.0),
+        after.as_deref().map(|part| &part.0),
+    )
+    .map(crate::py::EntityMatches::from)
+    .map_err(error)
+}
+
+#[pyfunction]
+fn _reduce_entity_matches<'py>(
+    py: Python<'py>,
+    matches: &crate::py::EntityMatches,
+) -> PyResult<Bound<'py, PyTuple>> {
+    let restore = py.import("golf_py")?.getattr("_restore_entity_matches")?;
+    let args = PyTuple::new(py, [compressed_snapshot(py, matches.0.saved())?])?;
+    PyTuple::new(py, [restore, args.into_any()])
+}
+
+/// The histories a comparison's `before` and `after` sides were last bound to, which a model
+/// reader matches to the parts it restores.
+#[pyfunction]
+fn _entity_matches_streams(matches: &crate::py::EntityMatches) -> (String, String) {
+    let [before, after] = matches.0.saved_history_tokens();
+    (before, after)
+}
+
+fn register_comparisons(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(pyo3::wrap_pyfunction!(_restore_entity_matches, m)?)?;
+    m.add_function(pyo3::wrap_pyfunction!(_entity_matches_streams, m)?)?;
+    m.add_function(pyo3::wrap_pyfunction!(_restore_match_issue, m)?)?;
+    let register = m.py().import("copyreg")?.getattr("pickle")?;
+    register.call1((
+        m.getattr("EntityMatches")?,
+        pyo3::wrap_pyfunction!(_reduce_entity_matches, m)?,
+    ))?;
+    register.call1((
+        m.getattr("MatchIssue")?,
+        pyo3::wrap_pyfunction!(_reduce_match_issue, m)?,
+    ))?;
+    Ok(())
+}
+
+/// A match issue saved as its code, message and side, and its entities as handles, each pickled
+/// as a handle is.
+#[pyfunction]
+fn _restore_match_issue(
+    code: &str,
+    message: String,
+    side: &str,
+    faces: Vec<PyRef<'_, crate::py::Face>>,
+    edges: Vec<PyRef<'_, crate::py::Edge>>,
+    vertices: Vec<PyRef<'_, crate::py::Vertex>>,
+) -> PyResult<crate::py::MatchIssue> {
+    Ok(crate::py::MatchIssue::from(api::MatchIssue {
+        code: saved_text(code)?,
+        message,
+        side: saved_text(side)?,
+        faces: faces.iter().map(|f| f.0).collect::<Vec<_>>().into(),
+        edges: edges.iter().map(|e| e.0).collect::<Vec<_>>().into(),
+        vertices: vertices.iter().map(|v| v.0).collect::<Vec<_>>().into(),
+    }))
+}
+
+#[pyfunction]
+fn _reduce_match_issue<'py>(
+    py: Python<'py>,
+    issue: &crate::py::MatchIssue,
+) -> PyResult<Bound<'py, PyTuple>> {
+    let restore = py.import("golf_py")?.getattr("_restore_match_issue")?;
+    let issue = &issue.0;
+    let args = (
+        issue.code.as_str(),
+        issue.message.as_str(),
+        issue.side.as_str(),
+        py_handles(&issue.faces, crate::py::Face),
+        py_handles(&issue.edges, crate::py::Edge),
+        py_handles(&issue.vertices, crate::py::Vertex),
+    )
+        .into_pyobject(py)?;
+    PyTuple::new(py, [restore, args.into_any()])
+}
+
+/// The text a `MatchIssue` field was saved as, read back.
+fn saved_text<T: std::str::FromStr>(text: &str) -> PyResult<T> {
+    text.parse().map_err(|_| {
+        error(api::ModelError::new(
+            api::ErrorKind::Io,
+            "load",
+            format!("{text:?} is not a saved match issue field"),
+        ))
+    })
+}
+
 pub fn register_pickle(m: &Bound<'_, PyModule>) -> PyResult<()> {
     assembly::register(m)?;
+    measurement::register(m)?;
     reports::register(m)?;
     m.add_function(pyo3::wrap_pyfunction!(_restore_part, m)?)?;
     m.add_function(pyo3::wrap_pyfunction!(_install_part_build, m)?)?;
@@ -466,7 +633,9 @@ pub fn register_pickle(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let register = m.py().import("copyreg")?.getattr("pickle")?;
     register.call1((m.getattr("Part")?, pyo3::wrap_pyfunction!(_reduce_part, m)?))?;
     register_handles(m)?;
-    register_groups(m)
+    edits::register(m)?;
+    register_groups(m)?;
+    register_comparisons(m)
 }
 
 /// Adds `GolfError` and the class of each error kind to the module.
@@ -595,5 +764,65 @@ impl golf_session::Events for Callback {
                 }
             });
         }
+    }
+}
+
+pub fn entity(py: Python<'_>, value: api::EntityHandle) -> PyResult<Py<PyAny>> {
+    match value {
+        api::EntityHandle::Face(v) => Py::new(py, crate::py::Face(v)).map(Py::into_any),
+        api::EntityHandle::Edge(v) => Py::new(py, crate::py::Edge(v)).map(Py::into_any),
+        api::EntityHandle::Vertex(v) => Py::new(py, crate::py::Vertex(v)).map(Py::into_any),
+        api::EntityHandle::Body(v) => Py::new(py, crate::py::Body(v)).map(Py::into_any),
+        api::EntityHandle::Sheet(v) => Py::new(py, crate::py::Sheet(v)).map(Py::into_any),
+        api::EntityHandle::Wireframe(v) => Py::new(py, crate::py::Wireframe(v)).map(Py::into_any),
+        api::EntityHandle::Sketch(v) => Py::new(py, crate::py::Sketch(v)).map(Py::into_any),
+        api::EntityHandle::Chain(v) => Py::new(py, crate::py::Chain(v)).map(Py::into_any),
+        api::EntityHandle::Mark(v) => Py::new(py, crate::py::Mark(v)).map(Py::into_any),
+    }
+}
+
+pub struct ReturnedEntity(pub api::EntityHandle);
+
+impl<'py> IntoPyObject<'py> for ReturnedEntity {
+    type Target = PyAny;
+    type Output = Bound<'py, PyAny>;
+    type Error = PyErr;
+    fn into_pyobject(self, py: Python<'py>) -> PyResult<Self::Output> {
+        Ok(entity(py, self.0)?.into_bound(py))
+    }
+}
+
+impl<'a, 'py> FromPyObject<'a, 'py> for ReturnedEntity {
+    type Error = PyErr;
+    fn extract(obj: Borrowed<'a, 'py, PyAny>) -> PyResult<Self> {
+        if let Ok(item) = obj.cast::<crate::py::Face>() {
+            return Ok(Self(api::EntityHandle::Face(item.try_borrow()?.0)));
+        }
+        if let Ok(item) = obj.cast::<crate::py::Edge>() {
+            return Ok(Self(api::EntityHandle::Edge(item.try_borrow()?.0)));
+        }
+        if let Ok(item) = obj.cast::<crate::py::Vertex>() {
+            return Ok(Self(api::EntityHandle::Vertex(item.try_borrow()?.0)));
+        }
+        if let Ok(item) = obj.cast::<crate::py::Body>() {
+            return Ok(Self(api::EntityHandle::Body(item.try_borrow()?.0)));
+        }
+        if let Ok(item) = obj.cast::<crate::py::Sheet>() {
+            return Ok(Self(api::EntityHandle::Sheet(item.try_borrow()?.0)));
+        }
+        if let Ok(item) = obj.cast::<crate::py::Wireframe>() {
+            return Ok(Self(api::EntityHandle::Wireframe(item.try_borrow()?.0)));
+        }
+        if let Ok(item) = obj.cast::<crate::py::Sketch>() {
+            return Ok(Self(api::EntityHandle::Sketch(item.try_borrow()?.0)));
+        }
+        if let Ok(item) = obj.cast::<crate::py::Chain>() {
+            return Ok(Self(api::EntityHandle::Chain(item.try_borrow()?.0)));
+        }
+        if let Ok(item) = obj.cast::<crate::py::Mark>() {
+            return Ok(Self(api::EntityHandle::Mark(item.try_borrow()?.0)));
+        }
+
+        Err(PyTypeError::new_err("expected a Golf handle"))
     }
 }

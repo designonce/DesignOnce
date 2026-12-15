@@ -177,6 +177,7 @@ const SCRIPT_CHORD_MM: f64 = 0.1;
 fn transfer_file<'a>(
     shown: impl IntoIterator<Item = &'a Shown> + Clone,
     run_display: &protocol::Display,
+    occurrences: &api::GroupTransferOccurrences,
     warnings: &mut Vec<String>,
 ) -> api::Result<Vec<u8>> {
     let chord = measure::scene_chord(shown.clone());
@@ -223,9 +224,7 @@ fn transfer_file<'a>(
         }),
     };
     let group = group(shown)?;
-    let export = |chord| {
-        api::export_transfer_with_display(&group, chord, measure::MESH_ANGLE, display.clone())
-    };
+    let export = |chord| occurrences.export(&group, chord, measure::MESH_ANGLE, display.clone());
     export_at_scene_or_script_chord(chord, export, warnings)
 }
 
@@ -299,7 +298,12 @@ impl Session {
             return Reply::ok(json!({ "names": [] }), Vec::new());
         }
         let mut warnings = Vec::new();
-        let transfer = match transfer_file(&run.shown, run.display(), &mut warnings) {
+        let transfer = match transfer_file(
+            &run.shown,
+            run.display(),
+            &run.transfer_occurrences,
+            &mut warnings,
+        ) {
             Ok(bytes) => bytes,
             Err(e) => {
                 return Reply::ok(
@@ -395,7 +399,12 @@ impl Session {
         };
         events.progress(Phase::Step);
         let mut warnings = Vec::new();
-        let transfer = match transfer_file(&run.shown, run.display(), &mut warnings) {
+        let transfer = match transfer_file(
+            &run.shown,
+            run.display(),
+            &run.transfer_occurrences,
+            &mut warnings,
+        ) {
             Ok(bytes) => {
                 outputs.push(Output {
                     name: MODEL_TRANSFER.to_owned(),
@@ -655,7 +664,17 @@ impl Session {
                 .map_err(|e| Reply::error(ErrorReply::new(ErrorKind::Golf, e.to_string())))?;
             shown
                 .world_part()
-                .and_then(|part| api::MeshedFaces::new(&part, mesh, ids.as_deref()))
+                .and_then(|part| {
+                    let only = ids
+                        .as_ref()
+                        .map(|ids| {
+                            ids.iter()
+                                .map(|id| part.face(id))
+                                .collect::<api::Result<Vec<_>>>()
+                        })
+                        .transpose()?;
+                    api::MeshedFaces::from_world_mesh(&shown.part, &part, mesh, only.as_deref())
+                })
                 .map_err(|e| match e.kind {
                     api::ErrorKind::NotFound => not_found(e.to_string()),
                     _ => Reply::error(ErrorReply::new(ErrorKind::Golf, e.to_string())),
@@ -684,8 +703,18 @@ impl Session {
         if params.format == Format::Transfer {
             let name = format!("assembly.{}", Format::Transfer.extension());
             let mut warnings = Vec::new();
-            return match transfer_file(chosen.iter().copied(), self.parts.display(), &mut warnings)
-            {
+            let selected_occurrences = api::GroupTransferOccurrences::default();
+            let occurrences = if params.parts.is_none() {
+                &self.parts.transfer_occurrences
+            } else {
+                &selected_occurrences
+            };
+            return match transfer_file(
+                chosen.iter().copied(),
+                self.parts.display(),
+                occurrences,
+                &mut warnings,
+            ) {
                 Err(e) => Reply::ok(
                     json!({"format": params.format, "files": [{"error": e.to_string()}]}),
                     Vec::new(),

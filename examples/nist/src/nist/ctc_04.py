@@ -173,9 +173,8 @@ def build():
     # Boss, rounded where it meets the plate: along the edges its fuse made.
     body = prism(lambda p: outline(p, boss_margin), face, 0.0)
     round_corners(body, boss_corner_radius)
-    part.fuse(body)
-    joined = set(part.record().made())
-    part.fillet([e for e in edges_at(part, 0.0) if e.id() in joined], boss_base_fillet)
+    joined = part.fuse(body).changes().created().edges()
+    part.fillet([edge for edge in joined if level(part, edge, 0.0)], boss_base_fillet)
     part.fillet(list(edges_at(part, face)), boss_edge_fillet)
 
     # Pockets in the top.
@@ -189,9 +188,9 @@ def build():
     for sx in sides:
         points = [(x_in, y0), (x_out, y0), (x_out, ya), (x_neck, yb), (x_neck, y1), (x_in, y1)]
         corners = [(sx * x, y) for x, y in points]
-        part.cut(prism(lambda p, corners=corners: Sketch.polygon(p, corners), floor, top))
-        created = set(part.record().made())
-        part.fillet([e for e in part.edges() if e.id() in created and not level(part, e, top)], pocket_radius)
+        pocket = part.cut(prism(lambda p, corners=corners: Sketch.polygon(p, corners), floor, top))
+        walls_and_floor = [edge for edge in pocket.changes().created().edges() if not level(part, edge, top)]
+        part.fillet(walls_and_floor, pocket_radius)
 
     # Rim holes, each a through hole with a countersink.
     row = [rim_row_first_x + i * rim_pitch for i in range(3)]
@@ -238,9 +237,9 @@ def build():
             (cx - half_end, y1),
             (cx - half, ys),
         ]
-        part.cut(prism(lambda p, points=points: Sketch.polygon(p, points), face, floor))
-        created = set(part.record().made())
-        part.fillet([e for e in part.edges() if e.id() in created and not level(part, e, face)], tpocket_radius)
+        pocket = part.cut(prism(lambda p, points=points: Sketch.polygon(p, points), face, floor))
+        walls_and_floor = [edge for edge in pocket.changes().created().edges() if not level(part, edge, face)]
+        part.fillet(walls_and_floor, tpocket_radius)
         part.chamfer(list(edges_at(part, face, within(cx - half, cx + half, y0, y1, 1.0))), tpocket_chamfer)
 
     # Blocks.
@@ -298,9 +297,8 @@ def build():
                 )
             )
         )
-        part.fuse(lug)
-        created = set(part.record().made())
-        part.fillet([e for e in edges_at(part, face) if e.id() in created], lug_base_fillet)
+        joined = part.fuse(lug).changes().created().edges()
+        part.fillet([edge for edge in joined if level(part, edge, face)], lug_base_fillet)
 
         def on_slope(along):
             """A location on the slope, `along` it from the round end's axis, for a hole square to it."""

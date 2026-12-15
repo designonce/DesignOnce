@@ -414,9 +414,16 @@ impl PartReuse {
     pub fn alignment(&self, target: &Self, alignment: &Alignment) -> Result<Alignment, OpError> {
         let missing = || OpError::Invalid("reuse correspondence does not cover an evidence entity");
         let operands = [self, target];
+        let rebase = |at| {
+            target
+                .representative_to_member
+                .compose(at)?
+                .compose(self.representative_to_member.inverse()?)
+        };
         let mut result = Alignment {
             same_bodies: alignment.same_bodies,
-            source_to_target: alignment.source_to_target,
+            source_to_target: rebase(alignment.source_to_target)?,
+            refined: alignment.refined.map(rebase).transpose()?,
             mapping: Mapping::new(),
             faces: alignment.faces.clone(),
             coverage: alignment.coverage,
@@ -426,10 +433,6 @@ impl PartReuse {
             complete: alignment.complete,
             issues: alignment.issues.clone(),
         };
-        result.source_to_target = target
-            .representative_to_member
-            .compose(alignment.source_to_target)?
-            .compose(self.representative_to_member.inverse()?)?;
         let mut mapping = Mapping::new();
         for (side, own) in operands.iter().enumerate() {
             let other = operands[1 - side];

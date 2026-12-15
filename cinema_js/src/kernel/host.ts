@@ -5,6 +5,7 @@
 // (DESIGN.md §7.1, §7.5). It runs in a worker, or on the page in page mode.
 
 import { invalid, ViewerError } from '../core/errors.ts';
+import type { OccurrenceRef } from '../core/occurrence.ts';
 import { bodyChanges } from './changes.ts';
 import {
   type GolfLocation,
@@ -70,7 +71,18 @@ export class KernelHost {
    * For parts read from a transfer file, the file's id of each of the kernel's ids, by model and
    * part, so the scene and callers keep the file's ids.
    */
-  private readonly fileIds = new Map<string, Map<string, Map<string, string>>>();
+  private readonly fileIds = new Map<
+    string,
+    Map<
+      string,
+      {
+        fromFile: Map<string, string[]>;
+        toFile: Map<string, string>;
+        occurrence?: OccurrenceRef;
+        partToWorld?: number[];
+      }
+    >
+  >();
   /** Receives the events the kernel sends after a request's result. */
   emit: (event: KernelEvent) => void = () => {};
   /**
@@ -208,7 +220,17 @@ export class KernelHost {
 
   /** The tree of a model as plain data. */
   treeOf(model: string): { model: string; nodes: ReturnType<Tree['nodes']> } {
-    return { model, nodes: this.models.get(model)?.nodes() ?? [] };
+    const nodes = this.models.get(model)?.nodes() ?? [];
+    const entries = this.fileIds.get(model);
+    return {
+      model,
+      nodes: entries
+        ? nodes.map((node) => ({
+            ...node,
+            occurrenceRef: entries.get(node.name)?.occurrence,
+          }))
+        : nodes,
+    };
   }
 
   /** Answers a request, after every request before it. */
@@ -323,6 +345,7 @@ export class KernelHost {
     }
     this.models.set(model, tree);
     if (record) {
+      this.fileIds.get(model)?.delete(name);
       const previous = tree.definition(name)?.previous;
       this.noteChange({
         model,
@@ -357,30 +380,67 @@ export class KernelHost {
     }
   }
 
-  /** Names a part's records by a transfer file's ids: `ids[i]` is the file's id of `kernel[i]`. */
-  setFileIds(model: string, part: string, files: string[], kernel: string[]): void {
-    const parts = this.fileIds.get(model) ?? new Map<string, Map<string, string>>();
-    parts.set(part, new Map(kernel.map((id, i) => [id, files[i]])));
+  /** Records all literal file IDs and their imported kernel records. */
+  setFileIds(
+    model: string,
+    part: string,
+    rows: Array<{ file: string; kernel: string }>,
+    occurrence?: OccurrenceRef,
+    partToWorld?: number[],
+  ): void {
+    const parts = this.fileIds.get(model) ?? new Map();
+    const toFile = new Map<string, string>();
+    const fromFile = new Map<string, string[]>();
+    for (const row of rows) {
+      if (!toFile.has(row.kernel)) toFile.set(row.kernel, row.file);
+      const keys = fromFile.get(row.file) ?? [];
+      if (!keys.includes(row.kernel)) keys.push(row.kernel);
+      fromFile.set(row.file, keys);
+    }
+    parts.set(part, { fromFile, toFile, occurrence, partToWorld });
     this.fileIds.set(model, parts);
   }
 
-  /** The kernel's id of an id a caller gives for the part at `path`. */
+  /** The kernel records a file ID names at a displayed occurrence, in mapping order. */
+  kernelIds(model: string, path: string, id: string): string[] {
+    return this.transferAt(model, path)?.fromFile.get(id) ?? [id];
+  }
+
   kernelId(model: string, path: string, id: string): string {
-    const part = this.models
+    const ids = this.kernelIds(model, path, id);
+    if (ids.length !== 1)
+      throw invalid('selection', 'point selection has multiple imported records');
+    return ids[0];
+  }
+
+  fileId(model: string, path: string, key: string): string {
+    return this.transferAt(model, path)?.toFile.get(key) ?? key;
+  }
+
+  occurrenceRef(model: string, path: string): OccurrenceRef | undefined {
+    return this.transferAt(model, path)?.occurrence;
+  }
+
+  /** Undo the rigid placement baked into each imported transfer leaf. */
+  definitionPoint(model: string, path: string, point: number[]): number[] {
+    const m = this.transferAt(model, path)?.partToWorld;
+    if (!m) return point;
+    const x = point[0] - m[12];
+    const y = point[1] - m[13];
+    const z = point[2] - m[14];
+    return [0, 4, 8].map((i) => x * m[i] + y * m[i + 1] + z * m[i + 2]);
+  }
+
+  private transferAt(model: string, path: string) {
+    const name = this.models
       .get(model)
       ?.nodes()
-      .find((n) => n.path === path)?.part;
-    const ids = part === undefined ? undefined : this.fileIds.get(model)?.get(part);
-    for (const [kernel, file] of ids ?? []) {
-      if (file === id) {
-        return kernel;
-      }
-    }
-    return id;
+      .find((node) => node.path === path)?.name;
+    return name === undefined ? undefined : this.fileIds.get(model)?.get(name);
   }
 
   private withFileIds<T extends { model: string; body: string }>(changes: T): T {
-    const ids = this.fileIds.get(changes.model)?.get(changes.body);
+    const ids = this.fileIds.get(changes.model)?.get(changes.body)?.toFile;
     if (!ids) {
       return changes;
     }
@@ -403,6 +463,7 @@ export class KernelHost {
       throw new ViewerError('NotFound', `model ${model} has no part ${name}`);
     }
     const effect = tree.remove(name);
+    this.fileIds.get(model)?.delete(name);
     this.noteChange({ model, effect, changedParts: [name] });
     return { effect };
   }

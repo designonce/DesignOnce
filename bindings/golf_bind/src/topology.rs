@@ -2,7 +2,6 @@
 SPDX-License-Identifier: MIT OR Apache-2.0 */
 
 use golf::modelling_api::Colour;
-use golf::modelling_api::EntityId;
 use golf::modelling_api::Point3;
 use golf::modelling_api::ShapeList;
 use golf::modelling_api::Tolerance;
@@ -12,14 +11,33 @@ use golf_bind_macro::enumeration;
 
 use crate::api;
 
+/// A revision-local record key. Only use it for diagnostics or file interchange.
+#[class(wraps = api::VolatileRecordKey, eq, hash, identity_copy)]
+impl VolatileRecordKey {
+    /// Parse an exact key for a single revision.
+    fn parse(text: String) -> api::Result<api::VolatileRecordKey> {
+        crate::__convert::entity_id("parse", &text)
+    }
+
+    /// The wire spelling, for example Face(3v1).
+    fn text(&self) -> String {
+        self.to_string()
+    }
+
+    #[bind(repr)]
+    fn repr(&self) -> String {
+        format!("VolatileRecordKey({})", self)
+    }
+}
+
 #[class(wraps = api::Body, identity_copy, eq, hash, list)]
 impl Body {
-    fn id(&self) -> EntityId {
+    fn debug_record_key(&self) -> api::VolatileRecordKey {
         self.id()
     }
 
     /// Its identity in its part's history: its kind, `#`, a number, `@` and the history's key.
-    /// Edits that continue it, such as a move or a mirror, keep it, where they may change `id()`.
+    /// Edits that continue it, such as a move or a mirror, keep it, where they may change `debug_record_key()`.
     fn stable_id(&self) -> String {
         self.stable_entity_id().to_string()
     }
@@ -56,7 +74,7 @@ impl Body {
 
     /// Turns this body into sheets in its part, one for each shell, or for each set of a shell's
     /// faces that join, and returns them.
-    fn into_sheet(&self, part: &mut api::Part) -> api::Result<Vec<api::Sheet>> {
+    fn into_sheet(&self, part: &mut api::Part) -> api::Result<api::SheetsEdit> {
         self.into_sheet(part)
     }
 }
@@ -65,12 +83,12 @@ impl Body {
 /// equal when they are the same entity of the same part.
 #[class(wraps = api::Sheet, identity_copy, eq, hash, list)]
 impl Sheet {
-    fn id(&self) -> EntityId {
+    fn debug_record_key(&self) -> api::VolatileRecordKey {
         self.id()
     }
 
     /// Its identity in its part's history: its kind, `#`, a number, `@` and the history's key.
-    /// Edits that continue it, such as a move or a mirror, keep it, where they may change `id()`.
+    /// Edits that continue it, such as a move or a mirror, keep it, where they may change `debug_record_key()`.
     fn stable_id(&self) -> String {
         self.stable_entity_id().to_string()
     }
@@ -149,7 +167,7 @@ impl Sheet {
         &self,
         part: &mut api::Part,
         #[bind(default = api::Tolerance::Default)] tolerance: Tolerance,
-    ) -> api::Result<api::Body> {
+    ) -> api::Result<api::SolidEdit> {
         self.into_solid(part, tolerance)
     }
 
@@ -161,7 +179,7 @@ impl Sheet {
         part: &mut api::Part,
         sketch: &api::Sketch,
         keep: Point3,
-    ) -> api::Result<Vec<api::Sheet>> {
+    ) -> api::Result<api::SheetsEdit> {
         let sketch = sketch.sketch(part)?;
         self.trim(part, &sketch, keep)
     }
@@ -179,12 +197,12 @@ impl Sheet {
 /// are the same entity of the same part.
 #[class(wraps = api::Wireframe, identity_copy, eq, hash, list)]
 impl Wireframe {
-    fn id(&self) -> EntityId {
+    fn debug_record_key(&self) -> api::VolatileRecordKey {
         self.id()
     }
 
     /// Its identity in its part's history: its kind, `#`, a number, `@` and the history's key.
-    /// Edits that continue it, such as a move or a mirror, keep it, where they may change `id()`.
+    /// Edits that continue it, such as a move or a mirror, keep it, where they may change `debug_record_key()`.
     fn stable_id(&self) -> String {
         self.stable_entity_id().to_string()
     }
@@ -261,12 +279,12 @@ host_owner!(JsBody => Body, JsSheet => Sheet, JsWireframe => Wireframe);
 /// A face of a part. Two faces are equal when they are the same entity of the same part.
 #[class(wraps = api::Face, identity_copy, eq, hash, selection = FaceList)]
 impl Face {
-    fn id(&self) -> EntityId {
+    fn debug_record_key(&self) -> api::VolatileRecordKey {
         self.id()
     }
 
     /// Its identity in its part's history: its kind, `#`, a number, `@` and the history's key.
-    /// Edits that continue it, such as a move or a mirror, keep it, where they may change `id()`.
+    /// Edits that continue it, such as a move or a mirror, keep it, where they may change `debug_record_key()`.
     fn stable_id(&self) -> String {
         self.stable_entity_id().to_string()
     }
@@ -400,12 +418,12 @@ impl Face {
 #[class(wraps = api::Mark, identity_copy, eq, hash)]
 impl Mark {
     /// Its id, such as `Mark(2v1)`.
-    fn id(&self) -> EntityId {
+    fn debug_record_key(&self) -> api::VolatileRecordKey {
         self.id()
     }
 
     /// Its identity in its part's history: its kind, `#`, a number, `@` and the history's key.
-    /// Edits that continue it, such as a move or a mirror, keep it, where they may change `id()`.
+    /// Edits that continue it, such as a move or a mirror, keep it, where they may change `debug_record_key()`.
     fn stable_id(&self) -> String {
         self.stable_entity_id().to_string()
     }
@@ -446,12 +464,12 @@ impl Mark {
 /// An edge of a part. Two edges are equal when they are the same entity of the same part.
 #[class(wraps = api::Edge, identity_copy, eq, hash, selection = EdgeList)]
 impl Edge {
-    fn id(&self) -> EntityId {
+    fn debug_record_key(&self) -> api::VolatileRecordKey {
         self.id()
     }
 
     /// Its identity in its part's history: its kind, `#`, a number, `@` and the history's key.
-    /// Edits that continue it, such as a move or a mirror, keep it, where they may change `id()`.
+    /// Edits that continue it, such as a move or a mirror, keep it, where they may change `debug_record_key()`.
     fn stable_id(&self) -> String {
         self.stable_entity_id().to_string()
     }
@@ -550,12 +568,12 @@ impl Edge {
 /// A vertex of a part. Two vertices are equal when they are the same entity of the same part.
 #[class(wraps = api::Vertex, identity_copy, eq, hash, selection = VertexList)]
 impl Vertex {
-    fn id(&self) -> EntityId {
+    fn debug_record_key(&self) -> api::VolatileRecordKey {
         self.id()
     }
 
     /// Its identity in its part's history: its kind, `#`, a number, `@` and the history's key.
-    /// Edits that continue it, such as a move or a mirror, keep it, where they may change `id()`.
+    /// Edits that continue it, such as a move or a mirror, keep it, where they may change `debug_record_key()`.
     fn stable_id(&self) -> String {
         self.stable_entity_id().to_string()
     }
@@ -711,8 +729,22 @@ macro_rules! selection {
         $(#[$doc])*
         #[class(wraps = ShapeList<api::$item>, sequence(item = api::$item), eq, identity_copy)]
         impl $list {
-            fn ids(&self) -> Vec<EntityId> {
+            fn stable_ids(&self) -> Vec<String> {
+                self.iter().map(|h| h.stable_entity_id().to_string()).collect()
+            }
+
+            fn debug_record_keys(&self) -> Vec<api::VolatileRecordKey> {
                 self.ids()
+            }
+
+            /// Resolve in first-seen order, expanding splits and deduplicating merges.
+            fn resolve(&self, part: &api::Part) -> api::Result<ShapeList<api::$item>> {
+                let mut seen = std::collections::HashSet::new();
+                let mut current = Vec::new();
+                for handle in self.iter() {
+                    current.extend(handle.resolve(part)?.into_iter().filter(|h| seen.insert(*h)));
+                }
+                Ok(current.into())
             }
 
             /// The shapes the filter matches, in order. In Python the filter may be a function

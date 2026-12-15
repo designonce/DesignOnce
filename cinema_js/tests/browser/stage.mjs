@@ -1447,9 +1447,9 @@ export async function run(page) {
       viewer,
       large: model.find('large'),
       small: model.find('small'),
-      largeTop: large.faces().highest(large, golf.Axis.Z).to_array()[0].id(),
-      largeBottom: large.faces().lowest(large, golf.Axis.Z).to_array()[0].id(),
-      smallTop: small.faces().highest(small, golf.Axis.Z).to_array()[0].id(),
+      largeTop: large.faces().highest(large, golf.Axis.Z).to_array()[0].debug_record_key().text(),
+      largeBottom: large.faces().lowest(large, golf.Axis.Z).to_array()[0].debug_record_key().text(),
+      smallTop: small.faces().highest(small, golf.Axis.Z).to_array()[0].debug_record_key().text(),
     };
   });
   // Exercise real WebGL frame failures, including the redraw requested by restoration.

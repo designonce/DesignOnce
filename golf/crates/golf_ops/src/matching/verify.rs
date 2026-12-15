@@ -73,10 +73,7 @@ fn coverage(mapping: &Mapping, part: PartView<'_>, side: usize) -> Coverage {
         .vertices()
         .fold(MatchCount::default(), |mut counts, (key, _)| {
             counts.total += 1;
-            if mapping
-                .vertex(side, key)
-                .is_some_and(|m| m != VertexMatch::New)
-            {
+            if matches!(mapping.vertex(side, key), Some(VertexMatch::Vertex(_))) {
                 counts.matched += 1;
             }
             counts
@@ -112,25 +109,40 @@ fn coverage(mapping: &Mapping, part: PartView<'_>, side: usize) -> Coverage {
     }
 }
 
-fn score(alignment: &Alignment) -> f64 {
-    alignment
-        .coverage
-        .iter()
-        .flat_map(|c| [c.edges, c.faces])
-        .map(|MatchCount { matched, total }| {
-            if total == 0 {
-                0.
-            } else {
-                matched as f64 / total as f64
-            }
-        })
-        .sum()
+fn score(alignment: &Alignment) -> [f64; 2] {
+    let mut topology = 0.;
+    let mut vertices = 0.;
+    let share = |MatchCount { matched, total }| {
+        if total == 0 {
+            0.
+        } else {
+            matched as f64 / total as f64
+        }
+    };
+    for c in alignment.coverage {
+        topology += share(c.edges) + share(c.faces);
+        vertices += share(c.vertices);
+    }
+    // A full circle can start anywhere. When the sums tie, prefer both circles to
+    // one circle whose start vertex happens to match.
+    [topology + vertices, topology]
+}
+
+impl Alignment {
+    /// Whether both candidates have the same completeness and geometric score,
+    /// before breaking ties by support and proximity to identity.
+    pub fn tied_with(&self, other: &Self) -> bool {
+        self.complete == other.complete && score(self) == score(other)
+    }
 }
 
 fn order(a: &Alignment, b: &Alignment) -> std::cmp::Ordering {
+    let [a_total, a_shape] = score(a);
+    let [b_total, b_shape] = score(b);
     b.complete
         .cmp(&a.complete)
-        .then_with(|| score(b).total_cmp(&score(a)))
+        .then_with(|| b_total.total_cmp(&a_total))
+        .then(b_shape.total_cmp(&a_shape))
         .then(b.support.len().cmp(&a.support.len()))
         .then_with(|| voting::transform_order(a.source_to_target, b.source_to_target))
 }
@@ -245,6 +257,7 @@ pub(super) fn classify(
     Alignment {
         same_bodies: same_bodies(parts.map(PartView::part), &mapping),
         source_to_target: transform,
+        refined: None,
         mapping,
         faces,
         coverage,
@@ -323,48 +336,60 @@ pub(super) fn alignments(
             result.work.verification_limited = true;
             break;
         }
-        let mut complete = preparation_complete;
-        let mut issues: [Vec<MatchIssue>; 2] = Default::default();
-        for side in [0, 1] {
-            let from = &prepared[side].edges[pair[side]];
-            let onto = &prepared[1 - side].edges[pair[1 - side]];
-            let by = if side == 0 {
-                cluster.transform
-            } else {
-                cluster.transform.inverse()?
-            };
-            let edge = (prepared[1 - side].part).edge(onto.key)?;
-            let curve = edge.curve()?;
-            for point in from.points {
-                if result.work.witness_checks == options.max_witness_checks {
-                    result.work.witnesses_limited = true;
-                    break;
-                }
-                result.work.witness_checks += 1;
-                if let Err(error) = curve.project(&(by * point), None) {
-                    complete = false;
-                    issues[1 - side].push(MatchIssue {
-                        kind: MatchIssueKind::Projection,
-                        edge: Some(onto.key),
-                        face: None,
-                        detail: Some(error.to_string()),
-                    });
-                }
-            }
-        }
-        if result.work.witnesses_limited {
-            break;
-        }
         let moved = PlacedPart::in_frame(prepared[0].part, cluster.transform)?;
         let target = PlacedPart::in_frame(prepared[1].part, golf_spaces::Rigid::IDENTITY)?;
-        let classified = classify(
-            [moved.view(), target.view()],
-            cluster.transform,
-            options.position_slack,
-            complete,
-            issues,
-            false,
-        );
+        let views = [moved.view(), target.view()];
+        debug_assert_eq!(prepared[0].analytic, prepared[1].analytic);
+        let classified = if prepared[0].analytic {
+            super::analytic::classify(
+                prepared,
+                views,
+                cluster.transform,
+                options,
+                preparation_complete,
+            )?
+        } else {
+            let mut complete = preparation_complete;
+            let mut issues: [Vec<MatchIssue>; 2] = Default::default();
+            for side in [0, 1] {
+                let from = &prepared[side].edges[pair[side]];
+                let onto = &prepared[1 - side].edges[pair[1 - side]];
+                let by = if side == 0 {
+                    cluster.transform
+                } else {
+                    cluster.transform.inverse()?
+                };
+                let edge = (prepared[1 - side].part).edge(onto.key)?;
+                let curve = edge.curve()?;
+                for point in from.points {
+                    if result.work.witness_checks == options.max_witness_checks {
+                        result.work.witnesses_limited = true;
+                        break;
+                    }
+                    result.work.witness_checks += 1;
+                    if let Err(error) = curve.project(&(by * point), None) {
+                        complete = false;
+                        issues[1 - side].push(MatchIssue {
+                            kind: MatchIssueKind::Projection,
+                            edge: Some(onto.key),
+                            face: None,
+                            detail: Some(error.to_string()),
+                        });
+                    }
+                }
+            }
+            if result.work.witnesses_limited {
+                break;
+            }
+            classify(
+                views,
+                cluster.transform,
+                options.position_slack,
+                complete,
+                issues,
+                false,
+            )
+        };
         result.work.verified += 1;
         let Alignment {
             same_bodies,
@@ -519,6 +544,7 @@ pub(super) fn alignments(
         let alignment = Alignment {
             same_bodies,
             source_to_target: cluster.transform,
+            refined: None,
             mapping,
             faces,
             coverage,
@@ -545,13 +571,7 @@ pub(super) fn alignments(
     }
     result.alignments.sort_by(order);
     if let Some(first) = result.alignments.first() {
-        result.status = if first.underconstrained
-            || result
-                .alignments
-                .iter()
-                .skip(1)
-                .any(|a| a.complete == first.complete && score(a) == score(first))
-        {
+        result.status = if first.underconstrained || result.tied() {
             MatchStatus::Ambiguous
         } else {
             MatchStatus::Supported

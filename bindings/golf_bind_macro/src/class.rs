@@ -120,6 +120,8 @@ pub enum Kind {
     Constant,
     /// Python `__repr__` only.
     Repr,
+    /// A read-only property of an instance.
+    Getter,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -245,14 +247,15 @@ fn parse_method_options(attrs: &mut Vec<Attribute>) -> syn::Result<MethodOptions
             ("constructor", Kind::Constructor),
             ("constant", Kind::Constant),
             ("repr", Kind::Repr),
+            ("getter", Kind::Getter),
         ]
         .into_iter()
         .find_map(|(name, kind)| meta.path.is_ident(name).then_some(kind));
         if let Some(kind) = kind {
             if out.kind.is_some() {
-                return Err(
-                    meta.error("a method is at most one of `constructor`, `constant` and `repr`")
-                );
+                return Err(meta.error(
+                    "a method has at most one of `constructor`, `constant`, `repr` and `getter`",
+                ));
             }
             out.kind = Some(kind);
         } else if meta.path.is_ident("edit") {
@@ -375,6 +378,8 @@ pub fn read_method(f: &mut syn::ImplItemFn) -> syn::Result<Method> {
     let kind = options.kind.unwrap_or(Kind::Method);
     let wrong = match (kind, receiver, args.len()) {
         (Kind::Repr, Receiver::Ref, 0) | (Kind::Constant, Receiver::None, 0) => None,
+        (Kind::Getter, Receiver::Ref, 0) => None,
+        (Kind::Getter, ..) => Some("a getter takes only `&self`"),
         (Kind::Repr, ..) => Some("a `repr` takes `&self` and nothing else"),
         (Kind::Constant, ..) => Some("a constant takes no `self` and no arguments"),
         (Kind::Constructor, Receiver::None, _) => None,
@@ -661,10 +666,16 @@ struct Wrapper {
 
 fn wrapper(m: &Method, bodies: &Ident, lang: &Language, snapshot: bool) -> syn::Result<Wrapper> {
     let edit_receiver = lang.records && m.edit;
+    // wasm-bindgen needs a declared optional type on every argument after the first that has one.
+    let first_declared = m.args.iter().position(|a| {
+        optional_borrow(&a.ty).is_some() || (matches!(a.ty, Ty::Tolerance) && a.default.is_some())
+    });
     let args = m
         .args
         .iter()
-        .map(|a| {
+        .enumerate()
+        .map(|(i, a)| {
+            let after_declared = first_declared.is_some_and(|first| i > first);
             let n = &a.name;
             let t = match &a.ty {
                 // A Boolean may take its own receiver as the read-only tool.
@@ -683,6 +694,27 @@ fn wrapper(m: &Method, bodies: &Ident, lang: &Language, snapshot: bool) -> syn::
                 let ty = class.to_string();
                 return Ok(quote!(#[wasm_bindgen(unchecked_optional_param_type = #ty)] #n: #t));
             }
+            if !lang.records {
+                match &a.ty {
+                    Ty::Vec(inner) if matches!(&**inner, Ty::EntityHandle) => {
+                        return Ok(quote!(#[wasm_bindgen(unchecked_param_type = "readonly EntityHandle[]")] #n: #t));
+                    }
+                    Ty::Opt(inner) if matches!(&**inner,Ty::Vec(item) if matches!(&**item,Ty::EntityHandle)) => {
+                        if a.name == "highlight" {
+                            // The following opaque flag is positional, so spell out undefined.
+                            return Ok(quote!(#[wasm_bindgen(unchecked_param_type = "readonly (Face | Edge)[] | undefined")] #n: #t));
+                        }
+                        return Ok(quote!(#[wasm_bindgen(unchecked_optional_param_type = "readonly EntityHandle[]")] #n: #t));
+                    }
+                    Ty::Vec(inner) if matches!(&**inner, Ty::Class { name, .. } if name == "MeasurementSelection") => {
+                        return Ok(quote!(#[wasm_bindgen(unchecked_param_type = "readonly MeasuredSelection[]")] #n: #t));
+                    }
+                    Ty::Opt(inner) if matches!(&**inner, Ty::MeasurementPairs) => {
+                        return Ok(quote!(#[wasm_bindgen(unchecked_optional_param_type = "readonly (readonly [number, number])[]")] #n: #t));
+                    }
+                    _ => {}
+                }
+            }
             if !lang.records && matches!(a.ty, Ty::Tolerance) {
                 return Ok(match a.default {
                     Some(_) => quote!(
@@ -693,6 +725,26 @@ fn wrapper(m: &Method, bodies: &Ident, lang: &Language, snapshot: bool) -> syn::
                         #[wasm_bindgen(unchecked_param_type = "number | Tolerance")] #n: #t
                     ),
                 });
+            }
+            let optional_scalar = match (&a.default, &a.ty) {
+                (Some(_), ty) => Some((ty, quote!(::core::option::Option<#t>))),
+                (None, Ty::Opt(inner)) => Some((&**inner, quote!(#t))),
+                _ => None,
+            };
+            if lang.defaults_as_options
+                && after_declared
+                && let Some((ty, optional)) = optional_scalar
+            {
+                let ts = ty.ts_scalar().ok_or_else(|| {
+                    syn::Error::new(
+                        a.desc.span(),
+                        "a JavaScript default or `Option` after an optional class or tolerance \
+                         needs a number, Boolean or string",
+                    )
+                })?;
+                return Ok(quote!(
+                    #[wasm_bindgen(unchecked_optional_param_type = #ts)] #n: #optional
+                ));
             }
             Ok(match (lang.defaults_as_options, &a.default) {
                 (true, Some(_)) => quote!(#n: ::core::option::Option<#t>),
@@ -956,6 +1008,9 @@ fn summary(ty: &Ty, v: &TokenStream) -> TokenStream {
         Ty::Unit
         | Ty::Colour
         | Ty::Id
+        | Ty::EntityHandle
+        | Ty::OccurrenceRef
+        | Ty::MeasurementPairs
         | Ty::Events
         | Ty::Tuple(_)
         | Ty::Array(..)
@@ -991,6 +1046,7 @@ pub fn py_method(
             quote!(#[classattr] #[pyo3(name = #python_name)])
         }
         (Kind::Repr, _) => quote!(),
+        (Kind::Getter, _) => quote!(#[getter]),
         (Kind::Method, Receiver::None) => quote!(#[staticmethod]),
         (Kind::Method, _) => quote!(),
     };
@@ -1113,11 +1169,28 @@ pub fn js_method(
             format_ident!("js_{}", name),
         ),
         Kind::Constructor => (quote!(#[wasm_bindgen(constructor)]), name.clone()),
+        Kind::Getter => (quote!(#[wasm_bindgen(getter)]), name.clone()),
         Kind::Constant => (
             quote!(#[wasm_bindgen(getter = #name)]),
             format_ident!("__constant_{}", name),
         ),
-        _ => (quote!(), name.clone()),
+        _ => {
+            let annotation = match &m.ret {
+                Ty::EntityHandle => quote!(#[wasm_bindgen(unchecked_return_type = "EntityHandle")]),
+                Ty::Opt(inner) if matches!(&**inner, Ty::EntityHandle) => {
+                    quote!(#[wasm_bindgen(unchecked_return_type = "EntityHandle | undefined")])
+                }
+                Ty::Vec(inner) if matches!(&**inner, Ty::EntityHandle) => {
+                    quote!(#[wasm_bindgen(unchecked_return_type = "EntityHandle[]")])
+                }
+                Ty::Vec(inner) if matches!(&**inner,Ty::Opt(item) if matches!(&**item,Ty::EntityHandle)) =>
+                {
+                    quote!(#[wasm_bindgen(unchecked_return_type = "(EntityHandle | null)[]")])
+                }
+                _ => quote!(),
+            };
+            (annotation, name.clone())
+        }
     };
     Ok(quote! {
         #(#docs)*
@@ -1751,7 +1824,10 @@ mod tests {
         };
         assert_eq!(
             error(quote!(wraps = api::Axis), item),
-            Some("a method is at most one of `constructor`, `constant` and `repr`".to_owned())
+            Some(
+                "a method has at most one of `constructor`, `constant`, `repr` and `getter`"
+                    .to_owned()
+            )
         );
     }
 
@@ -1784,6 +1860,75 @@ mod tests {
         assert_eq!(
             error(quote!(wraps = api::Renderer, python_only), item),
             Some("a Python-only class has no `js_only` method".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_javascript_default_after_an_optional_class_declares_its_type() {
+        let item = quote! {
+            impl Part {
+                fn compare(
+                    &self,
+                    at: Option<&api::Location>,
+                    #[bind(default = false)] all: bool,
+                ) -> api::Part {
+                    self.compare(at, all)
+                }
+            }
+        };
+        let out = expand(quote!(wraps = api::Part), item)
+            .expect("a default after an optional class")
+            .to_string()
+            .replace(' ', "");
+        assert!(
+            out.contains(
+                "unchecked_optional_param_type=\"boolean\")]all:::core::option::Option<bool>"
+            ),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_javascript_option_after_an_optional_class_declares_its_type() {
+        let item = quote! {
+            impl Part {
+                fn compare(&self, at: Option<&api::Location>, limit: Option<u32>) -> api::Part {
+                    self.compare(at, limit)
+                }
+            }
+        };
+        let out = expand(quote!(wraps = api::Part), item)
+            .expect("an `Option` after an optional class")
+            .to_string()
+            .replace(' ', "");
+        assert!(
+            out.contains(
+                "unchecked_optional_param_type=\"number\")]limit:::core::option::Option<u32>"
+            ),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_javascript_default_after_an_optional_class_is_a_number_boolean_or_string() {
+        let item = quote! {
+            impl Part {
+                fn compare(
+                    &self,
+                    at: Option<&api::Location>,
+                    #[bind(default = Point3::ZERO)] centre: Point3,
+                ) -> api::Part {
+                    self.compare(at, centre)
+                }
+            }
+        };
+        assert_eq!(
+            error(quote!(wraps = api::Part), item),
+            Some(
+                "a JavaScript default or `Option` after an optional class or tolerance needs a \
+                 number, Boolean or string"
+                    .to_owned()
+            )
         );
     }
 

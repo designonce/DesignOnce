@@ -24,7 +24,7 @@ use crate::Part;
 use crate::Result;
 use crate::topology::Loaded;
 use crate::topology::failed;
-use crate::topology::home;
+use crate::topology::identity_scope;
 use crate::topology::single;
 use crate::topology::tracked_keys;
 use crate::topology::tracking_error;
@@ -33,6 +33,7 @@ use crate::topology::tracking_error;
 pub(crate) trait OwnerKey: Copy + std::fmt::Debug + Into<Owner> + Into<EntityId> {
     /// The owner's record type.
     type Record: Tracked;
+    fn selection(handle: OwnerHandle<Self>) -> crate::EntityHandle;
 
     fn replacement(changes: &ChangeMap, key: Self) -> Result<Option<Self>, OperationError>;
     fn record_key(self) -> Key<Self::Record>;
@@ -41,6 +42,9 @@ pub(crate) trait OwnerKey: Copy + std::fmt::Debug + Into<Owner> + Into<EntityId>
 
 impl OwnerKey for BodyKey {
     type Record = golf_core::part::Body;
+    fn selection(handle: OwnerHandle<Self>) -> crate::EntityHandle {
+        crate::ModellingBody(handle).into()
+    }
 
     fn replacement(changes: &ChangeMap, key: Self) -> Result<Option<Self>, OperationError> {
         changes.body(key)
@@ -57,6 +61,9 @@ impl OwnerKey for BodyKey {
 
 impl OwnerKey for SheetKey {
     type Record = golf_core::part::Sheet;
+    fn selection(handle: OwnerHandle<Self>) -> crate::EntityHandle {
+        crate::ModellingSheet(handle).into()
+    }
 
     fn replacement(changes: &ChangeMap, key: Self) -> Result<Option<Self>, OperationError> {
         changes.sheet(key)
@@ -73,6 +80,9 @@ impl OwnerKey for SheetKey {
 
 impl OwnerKey for WireframeKey {
     type Record = golf_core::part::Wireframe;
+    fn selection(handle: OwnerHandle<Self>) -> crate::EntityHandle {
+        crate::ModellingWireframe(handle).into()
+    }
 
     fn replacement(changes: &ChangeMap, key: Self) -> Result<Option<Self>, OperationError> {
         changes.wireframe(key)
@@ -108,8 +118,7 @@ impl<K: OwnerKey> Copy for OwnerHandle<K> {}
 
 impl<K: OwnerKey> PartialEq for OwnerHandle<K> {
     fn eq(&self, other: &Self) -> bool {
-        self.read_at.stream() == other.read_at.stream()
-            && home(self.read_at, self.loaded) == home(other.read_at, other.loaded)
+        identity_scope(self.read_at, self.loaded) == identity_scope(other.read_at, other.loaded)
             && self.tracked == other.tracked
     }
 }
@@ -118,8 +127,7 @@ impl<K: OwnerKey> Eq for OwnerHandle<K> {}
 
 impl<K: OwnerKey> std::hash::Hash for OwnerHandle<K> {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.read_at.stream().hash(state);
-        home(self.read_at, self.loaded).hash(state);
+        identity_scope(self.read_at, self.loaded).hash(state);
         self.tracked.hash(state);
     }
 }
@@ -147,6 +155,11 @@ where
             tracked,
             loaded: None,
         }
+    }
+
+    pub(crate) fn historical(mut self) -> Self {
+        self.loaded = Some(Loaded::historical(self.loaded, self.read_at, self.tracked));
+        self
     }
 
     pub(crate) fn id(&self) -> EntityId {
@@ -180,6 +193,7 @@ where
 
     pub(crate) fn from_saved(bytes: &[u8]) -> Result<Self> {
         let crate::topology::SavedSelection {
+            historical,
             read_at,
             key,
             tracked,
@@ -190,7 +204,7 @@ where
             read_at,
             key: K::from_record_key(key),
             tracked,
-            loaded: crate::topology::unbound(origin, binding),
+            loaded: crate::topology::unbound(origin, binding, historical),
         })
     }
 
@@ -222,7 +236,8 @@ where
             (self.tracked, self.loaded),
             explicit,
             operation,
-        )?
+        )
+        .map_err(|error| error.selection(K::selection(*self)))?
         .into_iter()
         .map(K::from_record_key)
         .collect())
@@ -230,6 +245,7 @@ where
 
     pub(crate) fn key_at(&self, part: &Part, operation: &'static str) -> Result<K> {
         single(&self.keys_at(part, false, operation)?, self.id(), operation)
+            .map_err(|error| error.selection(K::selection(*self)))
     }
 
     pub(crate) fn resolve(&self, part: &Part) -> Result<Vec<Self>> {

@@ -54,6 +54,8 @@ The tests in `golf_core/tests/` whose names start with `part_` check this contra
 - `add_source` records additional origins independently of revision mappings. Reports trace final
   outputs to original input/operand identities through batches, preserving split and merge origins.
   Removed intermediate outputs do not appear as final records. Reporting computes no geometry.
+  `SourceEntity::contribution_only` keeps this attribution even through a copy that calls
+  `add_continuation`, without granting the new record the source's tracking identity.
 - An `Entity::Mark(key)` names a mark record, as other entities name theirs; it is a valid source
   while the part has the mark.
 - An explicit face colour change includes the surviving face in `command_targets()`, even when
@@ -115,6 +117,10 @@ See [Writing checked operations](editing.md) for the batch/query cycle and failu
   them the product, in place of any a batch set, and fails with `OperationError::Access` where the
   part no longer has one. Forks keep the choice, and `tracking_snapshot` and `restore_tracking`
   carry it.
+- `tracking_table(kinds)` keeps a version's identities of `kinds` and its forks, without its
+  records. Its `resolve` gives what `Part::resolve` gave at that version, after any later edit of
+  the part; an identity given out later, or of a kind it does not keep, is
+  `TrackingError::ForeignPart`. It saves and reads back with serde, refusing an inconsistent table.
 - `successors_since(before)` follows each owner of `before` through committed revisions to its
   current keys. A successor can be of another kind than the owner it replaces.
 - `Operation::with_owners` and `Part::fork_owners` take any bodies, sheets and wireframes, as

@@ -569,8 +569,11 @@ def main(argv=None):
             print(json.dumps({"result": result}, allow_nan=False), file=reply)
         except Exception as error:
             traceback.print_exception(error, file=sys.stderr)
-            if all(hasattr(error, field) for field in ("kind", "operation", "entities")):
-                print(f"Golf {error.kind}, operation {error.operation}, entities {error.entities}", file=sys.stderr)
+            if all(hasattr(error, field) for field in ("kind", "operation", "debug_record_keys")):
+                print(
+                    f"Golf {error.kind}, operation {error.operation}, entities {[key.text() for key in error.debug_record_keys]}",
+                    file=sys.stderr,
+                )
             if args.job:
                 print(json.dumps({"result": {"error": f"{type(error).__name__}: {error}"}}), file=reply)
             else:

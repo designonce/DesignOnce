@@ -105,6 +105,8 @@ _HANDLES = (
     golf_py.Thread,
     golf_py.SharpCorner,
     golf_py.FeatureFaces,
+    golf_py.FeatureSkipped,
+    golf_py.FeatureDiagnostic,
 )
 
 
@@ -133,13 +135,20 @@ class _ModelPickler(pickle.Pickler):
         self.handle_streams = {}
 
     def reducer_override(self, obj):
+        # A comparison binds each side to its own history, which may hold no handle at all.
+        if isinstance(obj, golf_py.EntityMatches):
+            restore, (saved,) = copyreg.dispatch_table[type(obj)](obj)
+            before, after = golf_py._entity_matches_streams(obj)
+            return restore, (saved, self._history(before), self._history(after))
         if not isinstance(obj, _HANDLES):
             return NotImplemented
         restore, (identity,) = copyreg.dispatch_table[type(obj)](obj)
-        stream = golf_py._handle_stream(obj)
+        return restore, (identity, self._history(golf_py._handle_stream(obj)))
+
+    def _history(self, stream):
         if stream not in self.handle_streams:
             self.handle_streams[stream] = _HandleStream(stream)
-        return restore, (identity, self.handle_streams[stream])
+        return self.handle_streams[stream]
 
     def persistent_id(self, obj):
         if isinstance(obj, _HandleStream):

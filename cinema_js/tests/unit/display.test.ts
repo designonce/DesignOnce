@@ -186,11 +186,37 @@ test('display frames named parts without selecting only those parts', async () =
 
 test('a styled run transfer loads and applies its sparse styles without loading the kernel', async () => {
   const run = new golf.Run();
-  run.show(golf.Part.cuboid(10, 10, 10), 'a', undefined, undefined, undefined, false, false, [
-    'Face(1v1)',
-  ]);
-  run.show(golf.Part.cuboid(10, 10, 10), 'b', undefined, undefined, undefined, true);
-  run.show(golf.Part.cuboid(10, 10, 10), 'c');
+  const part = golf.Part.cuboid(10, 10, 10);
+  const faces = part.faces();
+  const face = faces.to_array()[0];
+  run.show(part, 'a', undefined, undefined, undefined, false, false, [face], false, undefined);
+  face.free();
+  faces.free();
+  part.free();
+  run.show(
+    golf.Part.cuboid(10, 10, 10),
+    'b',
+    undefined,
+    undefined,
+    undefined,
+    true,
+    false,
+    undefined,
+    false,
+    undefined,
+  );
+  run.show(
+    golf.Part.cuboid(10, 10, 10),
+    'c',
+    undefined,
+    undefined,
+    undefined,
+    false,
+    false,
+    undefined,
+    false,
+    undefined,
+  );
   run.set_display(JSON.stringify({ view: [1, 0, 0], frame_box: [100, 100, 100, 101, 101, 101] }));
   const reply = new golf.Session().check_run(run, undefined);
   const output = reply.outputs().find((file) => file.name() === 'model.golf-transfer');
@@ -478,8 +504,30 @@ test("golf-live's cut list decides which parts a section cuts, not their boxes",
 
 test('drawRender captures each view of a model, then removes the model and its styles', async () => {
   const run = new golf.Run();
-  run.show(golf.Part.cuboid(10, 10, 10), 'a');
-  run.show(golf.Part.cuboid(10, 10, 10), 'b');
+  run.show(
+    golf.Part.cuboid(10, 10, 10),
+    'a',
+    undefined,
+    undefined,
+    undefined,
+    false,
+    false,
+    undefined,
+    false,
+    undefined,
+  );
+  run.show(
+    golf.Part.cuboid(10, 10, 10),
+    'b',
+    undefined,
+    undefined,
+    undefined,
+    false,
+    false,
+    undefined,
+    false,
+    undefined,
+  );
   const output = new golf.Session()
     .check_run(run, undefined)
     .outputs()

@@ -25,10 +25,14 @@ pub mod __py;
 
 mod api;
 mod assembly_compare;
+mod comparison;
+mod edits;
 mod features;
 mod features_extra;
 mod files;
 mod inspection;
+#[cfg(feature = "js")]
+mod inspection_js;
 mod part;
 mod path;
 mod placement;
@@ -84,6 +88,18 @@ golf_bind_macro::module! {
         sketch::SketchCurve,
         sketch::Sketch,
         sketch::Extruded,
+        sketch::Extrusion,
+        edits::BooleanEdit,
+        edits::Changes,
+        edits::Continuation,
+        edits::CookieCut,
+        edits::Drilled,
+        edits::EdgeTreatment,
+        edits::EntitySet,
+        edits::Made,
+        edits::SheetsEdit,
+        edits::SolidEdit,
+        edits::Split,
         sketch::Chain,
         sketch::ChainOffset,
         sketch::Corners,
@@ -105,6 +121,7 @@ golf_bind_macro::module! {
         features::Hole,
         features::HoleStep,
         features::ThinWall,
+        topology::VolatileRecordKey,
         topology::SurfaceKind,
         topology::CurveKind,
         topology::Curvature,
@@ -120,21 +137,23 @@ golf_bind_macro::module! {
         topology::FaceList,
         topology::EdgeList,
         topology::VertexList,
-        inspection::Inspection,
-        inspection::InspectionReport,
-        inspection::InspectionItem,
-        inspection::InspectionPair,
-        inspection::InspectionMeasurement,
-        inspection::InspectionWitness,
-        inspection::InspectionDiagnostic,
-        inspection::InspectionStatus,
-        inspection::InspectionField,
-        inspection::InspectionShapeKind,
-        inspection::InspectionDiagnosticKind,
+        inspection::MeasurementSelection,
+        inspection::MeasurementSettings,
+        inspection::MeasurementReport,
+        inspection::MeasurementItem,
+        inspection::MeasurementPair,
+        inspection::Measurement,
+        inspection::MeasurementWitness,
+        inspection::MeasurementDiagnostic,
+        inspection::MeasurementStatus,
+        inspection::MeasurementField,
+        inspection::MeasurementShapeKind,
+        inspection::MeasurementDiagnosticKind,
         features_extra::Thread,
         features_extra::Pocket,
         features_extra::SharpCorner,
         features_extra::FeatureFaces,
+        features_extra::FeatureSkipped,
         features_extra::FeatureDiagnostic,
         features_extra::FeatureStage,
         features_extra::FeatureStageFailure,
@@ -156,10 +175,14 @@ golf_bind_macro::module! {
         results::Imprinted,
         results::Piece,
         results::SharedFaces,
+        results::MaterializedRegion,
         results::RegionFace,
         results::MeshIssue,
         results::MeshIssueKind,
         results::IssueKind,
+        comparison::EntityMatches,
+        comparison::UnmatchedEntities,
+        comparison::MatchIssue,
         #[js_only]
         results::StepImport,
         #[js_only]
@@ -185,7 +208,7 @@ golf_bind_macro::module! {
         results::diff,
         sketch::trim_offsets,
     ],
-    js_only: [files::import_transfer, files::import_step, files::export_step, files::export_group, files::export_transfer],
+    js_only: [inspection_js::measure, files::import_transfer, files::import_step, files::export_step, files::export_group, files::export_transfer],
     python_only: [
         assembly_compare::compare_assemblies_json,
         files::import_stl_file,
@@ -205,13 +228,36 @@ pub const PY_STUB_HEADER: &str = r#"# Copyright (C) 2026 Admix Pty. Ltd.
 from collections.abc import Callable, Iterator, Sequence
 from typing import ClassVar, overload
 
+def measure(selections: Sequence[MeasurementSelection | Face | Edge | Vertex], options: MeasurementOptions | None = None) -> MeasurementReport: ...
+
+class MeasurementInput:
+    def __init__(self, part: Part, location: Location | None = None, occurrence_ref: OccurrenceRef | None = None, bodies: Sequence[Body] | None = None, trusted_solid: bool = False) -> None: ...
+    @property
+    def part(self) -> Part: ...
+    @property
+    def location(self) -> Location: ...
+    @property
+    def occurrence_ref(self) -> OccurrenceRef | None: ...
+    @property
+    def bodies(self) -> list[Body] | None: ...
+    @property
+    def trusted_solid(self) -> bool: ...
+
+class MeasurementOptions:
+    def __init__(self, inputs: Sequence[MeasurementInput] = (), settings: MeasurementSettings | None = None, pairs: Sequence[tuple[int, int]] | None = None) -> None: ...
+    @property
+    def inputs(self) -> list[MeasurementInput]: ...
+    @property
+    def settings(self) -> MeasurementSettings: ...
+    @property
+    def pairs(self) -> list[tuple[int, int]] | None: ...
+
 def import_transfer(data: bytes) -> TransferImport: ...
 
 class TransferImport:
     @property
     def assembly(self) -> Assembly: ...
-    def file_ids(self, path: Sequence[int]) -> list[str]: ...
-    def entity_ids(self, path: Sequence[int]) -> list[str]: ...
+    def entity_rows(self, path: Sequence[int]) -> list[tuple[str, Face | Edge | Vertex | Body | Sheet | Wireframe | Mark | Sketch | Chain]]: ...
     def warnings(self) -> list[str]: ...
     def display(self) -> str | None: ...
 
@@ -267,6 +313,8 @@ class Assembly:
     def fork(self) -> Assembly: ...
     def iter_unique_parts(self) -> Iterator[Part]: ...
     def iter_placed_parts(self) -> Iterator[PlacedPart]: ...
+    def resolve_occurrence(self, ref: OccurrenceRef) -> PlacedPart: ...
+    def measure(self, selections: Sequence[MeasurementSelection | Face | Edge | Vertex], occurrences: Sequence[OccurrenceRef], settings: MeasurementSettings | None = None, pairs: Sequence[tuple[int, int]] | None = None) -> MeasurementReport: ...
 
 class Placement:
     target: Part | Assembly
@@ -278,7 +326,17 @@ class Placement:
     def colour(self, value: Sequence[float | None] | None) -> None: ...
     bodies: list[Body] | None
 
+class OccurrenceRef:
+    """A portable assembly root and placement path."""
+    def __init__(self, root: str, path: Sequence[str]) -> None: ...
+    @property
+    def root(self) -> str: ...
+    @property
+    def path(self) -> tuple[str, ...]: ...
+
 class PlacedPart:
+    @property
+    def occurrence_ref(self) -> OccurrenceRef: ...
     @property
     def part(self) -> Part: ...
     @property
@@ -292,7 +350,9 @@ class PlacedPart:
 class GolfError(Exception):
     kind: str
     operation: str
-    entities: list[str]
+    entities: list[Face | Edge | Vertex | Body | Sheet | Wireframe | Sketch | Chain | Mark | None]
+    debug_record_keys: list[VolatileRecordKey]
+    operand_indices: list[int | None]
 
 class InvalidArgumentError(GolfError, ValueError): ...
 class UnsupportedError(GolfError, NotImplementedError): ...
@@ -307,6 +367,8 @@ class UntrackedError(GolfError, LookupError): ...
 class WrongBaseError(GolfError, ValueError): ...
 class RefreshRequiredError(GolfError, ValueError): ...
 class IoError(GolfError, OSError): ...
+class AlignmentError(GolfError, RuntimeError): ...
+class IncompleteMatchError(GolfError, LookupError): ...
 class OpenedError(FailedError):
     part: Part
     sheets: list[Sheet]

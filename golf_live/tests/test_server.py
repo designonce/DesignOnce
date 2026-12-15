@@ -9,6 +9,7 @@ fail, and restoring the session afterwards.
 
 import hashlib
 import json
+import math
 import os
 import signal
 import shutil
@@ -16,6 +17,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import textwrap
 import time
 import tomllib
 import unittest
@@ -66,6 +68,7 @@ class Project:
             timeout=timeout,
             env=environment,
         )
+        self.last_stderr = done.stderr
         try:
             return json.loads(done.stdout), done.returncode
         except ValueError:
@@ -904,7 +907,7 @@ save_model("build/" + workflow, entries["build"](), {})
 model = ModelArtifact("build/" + workflow).load()
 result = entries["analyse"](model)
 b = model["parts"]["bodyB"]
-visual = entries["measured"](b, [f.id() for f in b.faces().parallel_to(b, Axis.Z)], "minimumDistance")
+visual = entries["measured"](b, list(b.faces().parallel_to(b, Axis.Z)), "minimumDistance")
 print(json.dumps([result["evidence"], result["page"], visual]))
 """
             result = subprocess.run(
@@ -1109,6 +1112,103 @@ class SavedInputs(InitializedProject):
         self.assertEqual(result["inputs"], {"model": built["fingerprint"]})
         self.assertAlmostEqual(result["result"]["volume"], volume, places=5)
         self.assertEqual(result["result"]["tag"], tag)
+
+    def test_comparison_recipes_in_the_public_skills(self):
+        skills = Path(os.environ["GOLF_SKILL_MARKDOWN"])
+        config = self.root / "pyproject.toml"
+        for document in ["golf-cad/SKILL.md", "golf-review/reference/compare.md"]:
+            markdown = (skills / document).read_text()
+            for snippet in markdown.split("```")[1::2]:
+                language, _, body = snippet.partition("\n")
+                code = textwrap.dedent(body).strip() + "\n"
+                if language == "python" and code.startswith("# src/"):
+                    filename = code.splitlines()[0].removeprefix("# src/")
+                    (self.root / "src" / filename).write_text(code)
+                if language == "toml" and code.startswith(
+                    (
+                        "[tool.golf.models.plate]",
+                        "[tool.golf.models.small-boss]",
+                        "[tool.golf.models.plate-v1]",
+                        "[tool.golf.analyses.boss-change]",
+                    )
+                ):
+                    with config.open("a") as stream:
+                        stream.write("\n" + code)
+
+        # Count native matcher calls inside the recipes without changing the binding.
+        for filename, function in [("check_boss.py", "analyse"), ("compare_plate.py", "build")]:
+            with (self.root / "src" / filename).open("a") as stream:
+                stream.write(f"""
+import functools
+import sys
+
+recipe = {function}
+
+@functools.wraps(recipe)
+def {function}(*args, **inputs):
+    def count(frame, event, arg):
+        if event == "c_call" and getattr(arg, "__name__", None) == "compare_entities":
+            with open("comparison-calls", "a") as log:
+                log.write("x")
+
+    previous = sys.getprofile()
+    sys.setprofile(count)
+    try:
+        return recipe(*args, **inputs)
+    finally:
+        sys.setprofile(previous)
+""")
+        calls = self.root / "comparison-calls"
+        runtime = {"GOLF_LAUNCHER_PYTHON": str(self.sdk / "bin/python")}
+        change = self.command("analyse", "boss-change", env=runtime)["result"]
+        self.assertAlmostEqual(change["before_mm2"], 1200)
+        self.assertAlmostEqual(change["covered_mm2"], 16 * math.pi)
+        self.assertFalse(calls.exists())
+
+        # A shallow slot splits the top into two patches. Both belong to one definition.
+        (self.root / "assets").mkdir(exist_ok=True)
+        (self.root / "make_inputs.py").write_text("""
+import golf_py as g
+
+plate = g.Part.cuboid(40, 30, 5)
+g.export_step_file(plate, "assets/before.step")
+plate.cut(g.Part.cuboid(4, 40, 3, at=g.Location.translation(0, 0, 2.5)))
+g.export_step_file(plate, "assets/after.step")
+""")
+        subprocess.run([sys.executable, "make_inputs.py"], cwd=self.root, check=True)
+        (self.root / "src/unmatched.py").write_text(
+            "def analyse(model):\n    return {'added': len(model.matches.unmatched_after().faces())}\n"
+        )
+        with config.open("a") as stream:
+            stream.write("""
+[tool.golf.analyses.unmatched]
+entry = "unmatched:analyse"
+inputs = { model = "plate_comparison" }
+""")
+        first = self.command("analyse", "matched-area", env=runtime)
+        self.assertEqual(first["targets"]["plate_comparison"]["status"], "built")
+        area = first["result"]
+        self.assertEqual(area["matched_faces"], 2, area)
+        self.assertTrue(area["ambiguous"])
+        self.assertEqual(self.project.last_stderr.count("UserWarning:"), 1, self.project.last_stderr)
+        self.assertEqual(area["source_faces"], 1)
+        self.assertAlmostEqual(area["matched_area_mm2"], 1080)
+        second = self.command("analyse", "unmatched", env=runtime)
+        self.assertEqual(second["targets"]["plate_comparison"]["status"], "hit")
+        self.assertEqual(second["result"]["added"], 3)
+        self.assertNotIn("UserWarning:", self.project.last_stderr)
+        self.assertEqual(calls.read_text(), "x")
+        shutil.copyfile(self.root / "assets/before.step", self.root / "assets/after.step")
+        changed = self.command("analyse", "matched-area", env=runtime)
+        self.assertEqual(changed["targets"]["plate_comparison"]["status"], "built")
+        self.assertEqual(changed["result"]["matched_faces"], 1)
+        self.assertAlmostEqual(changed["result"]["matched_area_mm2"], 1200)
+        self.assertEqual(calls.read_text(), "xx")
+        before = self.root / "assets/before.step"
+        before.write_bytes(before.read_bytes() + b"\n")
+        rebuilt = self.command("analyse", "matched-area", env=runtime)
+        self.assertEqual(rebuilt["targets"]["plate_comparison"]["status"], "built")
+        self.assertEqual(calls.read_text(), "xxx")
 
     def test_named_revision_catalog_keeps_published_source_identities(self):
         (self.root / "revision.py").write_text(
@@ -1942,7 +2042,7 @@ class SavedInputs(InitializedProject):
         # The plate is made when the module is imported; its key names the build that made it.
         source.write_text(
             "import golf_py\n\nPLATE = golf_py.Part.cuboid(4, 5, 6)\n\n\n"
-            "def build():\n    return {'part': PLATE, 'key': PLATE.part_key()}\n"
+            "def build():\n    return {'part': PLATE, 'key': PLATE.revision_id()}\n"
         )
         entry = f"{package}.plate:build"
         config.write_text(config.read_text() + f'\n[tool.golf.models.plate]\nentry = "{entry}"\n')

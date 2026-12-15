@@ -213,7 +213,7 @@ class PartBuild(unittest.TestCase):
             "from golf_live_worker.__main__ import load_modules\n"
             "load_modules()\n"
             "import golf_py\n"
-            "print(golf_py.Part.cuboid(1, 1, 1).part_key())\n"
+            "print(golf_py.Part.cuboid(1, 1, 1).revision_id())\n"
         )
         done = self.run_python(code, self.BUILD)
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -500,8 +500,11 @@ class SavedModelWorker(unittest.TestCase):
         from golf_live_worker.artifact import save_model
 
         part = golf_py.Part.cuboid(2, 3, 4)
+        part.fuse(golf_py.Part.cuboid(1, 1, 1, at=golf_py.Location.translation(8, 0, 0)))
+        first, second = part.bodies()
         assembly = golf_py.Assembly("frame")
-        assembly.place(part)
+        assembly.place(part, bodies=[first])
+        assembly.place(part, location=golf_py.Location.translation(0, 6, 0), bodies=[second])
         folder = self.folder / "saved"
         manifest = save_model(folder, {"frame": assembly}, {})
         image = self.folder / "stills" / "model.png"

@@ -297,7 +297,7 @@ test('a face style on a face a live edit removed goes, with one warning', async 
     .to_array()
     .find((f) => f.centre(box)[2] > 4);
   assert.ok(top);
-  instance.faces(top.id()).style({ color: '#00f' });
+  instance.faces(top.debug_record_key().text()).style({ color: '#00f' });
   const warnings: string[] = [];
   viewer.on('warning', (e) => warnings.push(String(e.message)));
   const tool = golf.Part.cuboid(20, 20, 10, golf.Location.translation(0, 0, 5));
@@ -305,7 +305,7 @@ test('a face style on a face a live edit removed goes, with one warning', async 
   await viewer.show(box, 'box');
   assert.deepEqual(warnings.length, 1, warnings.join('; '));
   assert.ok(warnings[0].includes('shown') && warnings[0].includes('/0'));
-  assert.ok(warnings[0].includes(top.id()));
+  assert.ok(warnings[0].includes(top.debug_record_key().text()));
   assert.deepEqual(viewer.styles.entityTargets('shown'), []);
 });
 
@@ -1310,10 +1310,10 @@ test('a rename distinguishes shown definitions on the same stream', async () => 
   const box = golf.Part.cuboid(4, 5, 6);
   box.set_name('rough');
   const model = await viewer.show(box, 'first');
-  const key = box.part_key();
+  const key = box.revision_id();
   box.set_name('finished');
   await viewer.show(box, 'second');
-  assert.notEqual(box.part_key(), key);
+  assert.notEqual(box.revision_id(), key);
   assert.deepEqual(
     model.instancesOf(box).map((i) => i.path),
     ['/1'],

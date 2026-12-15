@@ -216,14 +216,16 @@ fn a_removed_record_resolves_to_nothing_and_an_unknown_successor_fails() {
     let face_id = part.tracked_id(face).expect("face identity");
     let edge_id = part.tracked_id(edges[1]).expect("edge identity");
     let sheet_id = part.tracked_id(sheet).expect("sheet identity");
-    part.edit(|operation| {
-        operation.record_unresolved(Entity::Face(face))?;
-        let mut batch = operation.batch()?;
-        let face = batch.face(face)?;
-        batch.set_face_tolerance(face, TOLERANCE * 2., false)?;
-        batch.materialize()
-    })
-    .expect("the edit commits");
+    let before = part.snapshot().expect("the input snapshot");
+    let report = part
+        .edit_with_report(|operation| {
+            operation.record_unresolved(Entity::Face(face))?;
+            let mut batch = operation.batch()?;
+            let face = batch.face(face)?;
+            batch.set_face_tolerance(face, TOLERANCE * 2., false)?;
+            batch.materialize().map(drop)
+        })
+        .expect("the edit commits");
     assert_eq!(
         part.resolve(face_id),
         Err(TrackingError::Unresolved {
@@ -236,6 +238,12 @@ fn a_removed_record_resolves_to_nothing_and_an_unknown_successor_fails() {
     let sheet = part.bodies().next().expect("the revised sheet").0;
     assert_eq!(resolved(&part, sheet_id), vec![sheet]);
     let current = part.faces().next().expect("the square").0;
+    let changes = report
+        .tracked_changes(&before, &part)
+        .expect("the committed changes");
+    assert_eq!(changes.unresolved, vec![Entity::Face(face)]);
+    assert!(!changes.removed.contains(&Entity::Face(face)));
+    assert!(!changes.created.contains(&Entity::Face(current)));
     let fresh = part.tracked_id(current).expect("new identity");
     assert_ne!(fresh.id, face_id.id);
     part.edit(|operation| {
@@ -372,6 +380,54 @@ fn a_fork_resolves_inherited_identities_and_refuses_ones_its_source_made_later()
         unrelated.resolve(saved),
         Err(TrackingError::ForeignPart { .. })
     ));
+}
+
+#[test]
+fn a_tracking_table_resolves_as_its_version_did_after_later_edits() {
+    let Square {
+        mut part,
+        face,
+        edges,
+        vertices,
+        ..
+    } = square();
+    let saved = part.tracked_id(face).expect("face identity");
+    let side = part.tracked_id(edges[0]).expect("edge identity");
+    let table = part.tracking_table(&[TrackedKind::Face]);
+    let (fork, _) = part.fork().expect("fork");
+    let split = split_diagonally(&mut part, face, vertices);
+    let made = part.tracked_id(split.made).expect("a new piece");
+
+    assert_eq!(table.revision(), saved.issuer);
+    assert_eq!(table.resolve(saved), Ok(vec![face]));
+    assert_eq!(resolved(&part, saved).len(), 2);
+    assert_eq!(
+        table.tracked::<Face>().collect::<Vec<_>>(),
+        [(face, saved.id)]
+    );
+    assert_eq!(table.stable_id(face), Some(saved.id));
+    assert!(matches!(
+        table.resolve(made),
+        Err(TrackingError::ForeignPart { .. })
+    ));
+    assert!(matches!(
+        table.resolve(side),
+        Err(TrackingError::ForeignPart { .. })
+    ));
+    assert_eq!(table.given_out(TrackedKind::Face), 1);
+    assert_eq!(table.given_out(TrackedKind::Edge), 0);
+    let forked = fork.tracking_table(&[TrackedKind::Face]);
+    assert_eq!(forked.resolve(saved), Ok(vec![face]));
+    assert_eq!(
+        forked.resolve(side),
+        Err(TrackingError::ForeignPart {
+            issuer: side.issuer,
+            part: fork.key(),
+            kind: TrackedKind::Edge,
+            id: side.id.value(),
+        })
+    );
+    assert_eq!(forked.ancestry(), fork.ancestry());
 }
 
 /// The corners of the square in `part`, which may have been edited since it was made.

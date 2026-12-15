@@ -1,12 +1,14 @@
 /* Copyright (C) 2026 Admix Pty. Ltd.
 SPDX-License-Identifier: MIT OR Apache-2.0 */
 
+mod analytic;
 mod candidates;
 mod descriptors;
 mod frames;
 mod index;
 mod part_index;
 mod prepare;
+mod refine;
 mod reuse;
 mod verify;
 mod voting;
@@ -33,7 +35,7 @@ const LENGTH_SLACK: f64 = 1e-6;
 /// The default angle slack, in radians.
 const ANGLE_SLACK: f64 = 1e-6;
 /// Extra candidate slack relative to witness acceptance.
-const CANDIDATE_SHARE: f64 = 4.;
+pub(crate) const CANDIDATE_SHARE: f64 = 4.;
 /// The smallest default frame baseline or altitude, in millimetres.
 const FRAME_LENGTH: f64 = 1e-8;
 /// The smallest sine between a frame's defining directions.
@@ -325,7 +327,7 @@ impl MatchCount {
 /// How much of one part an alignment matches.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Coverage {
-    /// The vertices matched.
+    /// Vertices matched to a vertex on the other part, including coincident records.
     pub vertices: MatchCount,
     /// The edges matched along their whole length. Edges matched only in part are counted in
     /// [`partial_edges`](Self::partial_edges), not here.
@@ -341,8 +343,10 @@ pub struct Coverage {
 pub struct Alignment {
     /// Whether both operands group mapped topology into the same bodies and voids.
     pub same_bodies: Option<bool>,
-    /// Maps points from the source part's coordinates into the target part's coordinates.
+    /// The source-to-target transform at which the evidence below was classified.
+    /// For placement use [`Self::fitted_transform`].
     pub source_to_target: Rigid<Isometry3>,
+    refined: Option<Rigid<Isometry3>>,
     /// The vertices and edges of each part matched with those of the other at this alignment.
     pub mapping: Mapping,
     /// The faces matched at this alignment.
@@ -363,6 +367,12 @@ pub struct Alignment {
 }
 
 impl Alignment {
+    /// Maps the source into the target, including any vertex fit of the winning
+    /// automatic alignment. Explicit placements and alternative poses are unchanged.
+    pub fn fitted_transform(&self) -> Rigid<Isometry3> {
+        self.refined.unwrap_or(self.source_to_target)
+    }
+
     /// Whether the alignment is [`complete`](Self::complete) and matches at least one edge or
     /// face of each part.
     pub fn has_verified_overlap(&self) -> bool {
@@ -375,7 +385,11 @@ impl Alignment {
     }
 
     fn full_coverage(&self) -> bool {
-        self.complete && self.coverage.iter().all(|c| c.edges.all() && c.faces.all())
+        self.complete
+            && self
+                .coverage
+                .iter()
+                .all(|c| c.vertices.all() && c.edges.all() && c.faces.all())
     }
 }
 
@@ -441,6 +455,15 @@ pub struct PartComparison {
     pub work: MatchWork,
 }
 
+impl PartComparison {
+    /// Whether another alignment is as complete as the first and scores the same.
+    pub fn tied(&self) -> bool {
+        self.alignments
+            .split_first()
+            .is_some_and(|(first, rest)| rest.iter().any(|other| first.tied_with(other)))
+    }
+}
+
 /// Prepared edge evidence borrowing the precise immutable part that supplied it.
 pub struct PartMatcher<'a> {
     prepared: Prepared<'a>,
@@ -452,6 +475,14 @@ impl<'a> PartMatcher<'a> {
     pub fn new(part: &'a Part) -> Self {
         Self {
             prepared: Prepared::new(part),
+        }
+    }
+
+    /// Only for fitting a pose. Its sparse evidence must never be returned as a
+    /// detailed part comparison.
+    pub(crate) fn for_pose(part: &'a Part, include_freeform: bool) -> Self {
+        Self {
+            prepared: Prepared::prepare(part, !include_freeform),
         }
     }
 
@@ -580,6 +611,24 @@ impl<'a> PartMatcher<'a> {
         target: &PartMatcher<'_>,
         options: MatchOptions,
     ) -> Result<PartComparison, OpError> {
+        let mut result = self.search(target, options)?;
+        if let Some(best) = result.alignments.first_mut() {
+            let fit = refine::refine(
+                target.prepared.part,
+                self.prepared.part,
+                best,
+                options.position_slack,
+            )?;
+            best.refined = (fit != best.source_to_target).then_some(fit);
+        }
+        Ok(result)
+    }
+
+    fn search(
+        &self,
+        target: &PartMatcher<'_>,
+        options: MatchOptions,
+    ) -> Result<PartComparison, OpError> {
         options.validate()?;
         let prepared = [&self.prepared, &target.prepared];
         self.validate_geometry(target)?;
@@ -603,6 +652,9 @@ impl<'a> PartMatcher<'a> {
             }
         }
         for (side, part) in prepared.iter().enumerate() {
+            if part.analytic {
+                continue;
+            }
             for (face, _) in part.part.faces() {
                 if let Err(error) = part
                     .part

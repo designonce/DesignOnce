@@ -3177,3 +3177,22 @@ fn matching_uses_the_placed_body_and_keeps_unplaced_definitions() {
         );
     }
 }
+
+#[test]
+fn a_weaker_vertex_match_is_not_an_alternative_assembly_frame() {
+    let part = golf_ops::cuboid(2., 3., 4.).expect("box").0;
+    let matcher = golf_ops::PartMatcher::new(&part);
+    let mut comparison = matcher
+        .compare(&matcher, Default::default())
+        .expect("box matches itself");
+    let mut weaker = comparison.alignments[0].clone();
+    weaker.coverage[0].vertices.matched -= 1;
+    comparison.alignments.truncate(1);
+    let mut baseline = comparison.alignments[0].clone();
+    assert!(!crate::occurrences::consistent(&weaker, &baseline));
+    baseline.underconstrained = true;
+    assert!(crate::occurrences::consistent(&weaker, &baseline));
+    comparison.alignments.push(weaker);
+    assert!(!comparison.tied());
+    assert_eq!(crate::geometry::tied_alignments(&comparison).count(), 1);
+}

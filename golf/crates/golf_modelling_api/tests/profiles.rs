@@ -160,7 +160,10 @@ fn a_cut_into_islands_keeps_one_sketch_and_extrudes_a_body_each() {
     assert_eq!(sketch.resolve(&part).expect("it resolves"), vec![sketch]);
     assert_eq!(part.sketches().expect("its sketches"), vec![sketch]);
 
-    let made = sketch.extrude(&mut part, 5.).expect("both islands extrude");
+    let made = sketch
+        .extrude(&mut part, 5.)
+        .expect("both islands extrude")
+        .regions;
     assert_eq!(made.len(), 2);
     assert_ne!(made[0].body.id(), made[1].body.id());
     for entry in &made {
@@ -197,6 +200,12 @@ fn a_chain_edit_reaches_its_aliases_and_a_saved_chain_sweeps_again() {
     ])
     .expect("a chain");
     let chain = part.add_chain(&line).expect("added");
+    let record = part.record().expect("adding the chain was recorded");
+    assert_eq!(record.made, [chain.id()]);
+    assert_eq!(
+        record.made_handles,
+        [Some(golf_modelling_api::EntityHandle::Chain(chain))]
+    );
     let alias = chain;
     let copy = chain.copy(&mut part).expect("a copy");
     assert_eq!(chain.id().to_string(), "Chain(1v1)");
@@ -269,7 +278,8 @@ fn a_boss_and_a_pocket_on_one_body_leave_its_sibling() {
         .expect("fused");
     let added = boss_handle
         .extrude_add(&mut part, &target, 4.)
-        .expect("the boss is added");
+        .expect("the boss is added")
+        .regions;
     assert_eq!(added.len(), 1);
     assert_eq!(
         [
@@ -293,7 +303,8 @@ fn a_boss_and_a_pocket_on_one_body_leave_its_sibling() {
         .expect("added");
     let cut = pocket
         .extrude_cut(&mut part, &target, -3.)
-        .expect("a blind pocket");
+        .expect("a blind pocket")
+        .regions;
     assert_eq!(cut.len(), 1);
     assert_eq!(
         [
@@ -329,7 +340,8 @@ fn a_boss_and_a_pocket_on_one_body_leave_its_sibling() {
         .expect("on the top");
     let through = hole
         .extrude_cut(&mut part, &cut[0].body, -12.)
-        .expect("a hole through");
+        .expect("a hole through")
+        .regions;
     assert_eq!(
         [
             through[0].start_faces.len(),
@@ -357,7 +369,7 @@ fn a_saved_sketch_extrudes_again_and_each_extrusion_keeps_its_faces() {
     let sketch = part
         .add_sketch(&Sketch::rectangle(30., 20.).expect("a rectangle"))
         .expect("added");
-    let plate = sketch.extrude(&mut part, 4.).expect("a plate");
+    let plate = sketch.extrude(&mut part, 4.).expect("a plate").regions;
     assert_eq!(plate.len(), 1);
     let top = plate[0].end_faces[0];
     let walls = plate[0].walls.clone();
@@ -394,7 +406,8 @@ fn a_saved_sketch_extrudes_again_and_each_extrusion_keeps_its_faces() {
 
     let below = sketch
         .extrude(&mut loaded, -4.)
-        .expect("it extrudes the other way");
+        .expect("it extrudes the other way")
+        .regions;
     assert_eq!(below.len(), 1);
     assert_ne!(below[0].body.id(), plate[0].body.id());
     assert!(near(
@@ -434,7 +447,8 @@ fn regions_beyond(part: &Part, sketch: &ModellingSketch, x: f64) -> Vec<usize> {
     let made = sketch
         .copy_to(part, &mut probe)
         .and_then(|copy| copy.extrude(&mut probe, 1.))
-        .expect("the regions extruded");
+        .expect("the regions extruded")
+        .regions;
     (0..made.len())
         .filter(|&i| {
             probe
@@ -487,6 +501,7 @@ fn a_notch_across_the_edge_cuts_and_a_pattern_with_a_hole_off_the_plate_cuts_non
     let [cut]: [_; 1] = notch
         .extrude_cut(&mut part, &target, -4.)
         .expect("the notch cuts")
+        .regions
         .try_into()
         .expect("one body");
     let notched = volume_of(&part, &cut.body);
@@ -553,7 +568,8 @@ fn a_square_round_the_box_cuts_it_away_and_a_circle_off_it_cuts_nothing() {
     let left = square
         .extrude_cut(&mut part, &target, 4.)
         .expect("the square takes the box away");
-    assert!(left.is_empty());
+    assert!(left.regions.is_empty());
+    assert_eq!(left.changes.removed.bodies, vec![target]);
     assert!(part.bodies().is_empty());
     assert_eq!(target.resolve(&part).expect("the box"), vec![]);
 
@@ -583,6 +599,7 @@ fn a_square_round_the_box_adds_to_it_and_a_circle_off_it_adds_nothing() {
     let [grown]: [_; 1] = square
         .extrude_add(&mut part, &target, 4.)
         .expect("the square takes in the box")
+        .regions
         .try_into()
         .expect("one body");
     assert_eq!(part.bodies(), vec![grown.body]);

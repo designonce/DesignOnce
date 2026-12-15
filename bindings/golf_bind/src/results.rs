@@ -1,7 +1,6 @@
 /* Copyright (C) 2026 Admix Pty. Ltd.
 SPDX-License-Identifier: MIT OR Apache-2.0 */
 
-use golf::modelling_api::EntityId;
 use golf::modelling_api::Point3;
 use golf::modelling_api::ShapeList;
 use golf::modelling_api::Vector3;
@@ -91,8 +90,8 @@ impl Distance {
         self.points.to_vec()
     }
 
-    /// The ids of the faces the points are on, in the same order.
-    fn faces(&self) -> Vec<EntityId> {
+    /// The faces the points are on, in the same order.
+    fn faces(&self) -> Vec<api::Face> {
         self.faces.to_vec()
     }
 
@@ -100,7 +99,9 @@ impl Distance {
     fn repr(&self) -> String {
         format!(
             "Distance({}, {} to {})",
-            self.distance, self.faces[0], self.faces[1]
+            self.distance,
+            self.faces[0].id(),
+            self.faces[1].id()
         )
     }
 }
@@ -112,9 +113,9 @@ impl FaceMatch {
         self.change
     }
 
-    /// The ids of the faces of the first part, the one `match_faces` was called on, for 0, or of
+    /// The faces of the first part, the one `match_faces` was called on, for 0, or of
     /// the second for 1, each in key order.
-    fn faces(&self, part: usize) -> api::Result<Vec<EntityId>> {
+    fn faces(&self, part: usize) -> api::Result<Vec<api::Face>> {
         self.faces.get(part).cloned().ok_or_else(|| {
             crate::__convert::invalid(
                 "faces",
@@ -125,9 +126,9 @@ impl FaceMatch {
 
     #[bind(repr)]
     fn repr(&self) -> String {
-        let list = |ids: &[EntityId]| {
+        let list = |ids: &[api::Face]| {
             ids.iter()
-                .map(ToString::to_string)
+                .map(|f| f.id().to_string())
                 .collect::<Vec<_>>()
                 .join(", ")
         };
@@ -173,7 +174,10 @@ impl Issue {
         self.message.clone()
     }
 
-    fn entities(&self) -> Vec<EntityId> {
+    fn debug_record_keys(&self) -> Vec<api::VolatileRecordKey> {
+        self.debug_record_keys.clone()
+    }
+    fn entities(&self) -> Vec<Option<api::EntityHandle>> {
         self.entities.clone()
     }
 
@@ -186,15 +190,27 @@ impl Issue {
 /// What an operation made, changed and removed, by entity id.
 #[class(wraps = api::Record)]
 impl Record {
-    fn made(&self) -> Vec<EntityId> {
+    fn input_revision_id(&self) -> String {
+        self.input.to_string()
+    }
+    fn output_revision_id(&self) -> String {
+        self.output.to_string()
+    }
+    fn made_handles(&self) -> Vec<Option<api::EntityHandle>> {
+        self.made_handles.clone()
+    }
+    fn changed_handles(&self) -> Vec<Option<api::EntityHandle>> {
+        self.changed_handles.clone()
+    }
+    fn made(&self) -> Vec<api::VolatileRecordKey> {
         self.made.clone()
     }
 
-    fn changed(&self) -> Vec<EntityId> {
+    fn changed(&self) -> Vec<api::VolatileRecordKey> {
         self.changed.clone()
     }
 
-    fn removed(&self) -> Vec<EntityId> {
+    fn removed(&self) -> Vec<api::VolatileRecordKey> {
         self.removed.clone()
     }
 
@@ -229,7 +245,16 @@ impl Record {
 /// A made or changed entity, its source part version, and the source entity.
 #[class(wraps = api::RecordSource)]
 impl RecordSource {
-    fn entity(&self) -> EntityId {
+    /// The source handle only on the exact operand revision.
+    fn source_handle(&self, part: &api::Part) -> Option<api::EntityHandle> {
+        if part.part().key() == self.part {
+            part.entity_handle(self.from)
+        } else {
+            None
+        }
+    }
+
+    fn entity(&self) -> api::VolatileRecordKey {
         self.entity
     }
 
@@ -239,12 +264,12 @@ impl RecordSource {
     }
 
     /// The entity it came from, in its source part version.
-    fn from_entity(&self) -> EntityId {
+    fn from_entity(&self) -> api::VolatileRecordKey {
         self.from
     }
 }
 
-/// Triangles of a part's faces. Each call of `points`, `triangles`, `faces` or `open_edges`
+/// Triangles of a part's faces. Each call of `points`, `triangles`, `unique_faces` or `open_edges`
 /// gives a new list, so keep the list to use it many times.
 #[class(wraps = api::Mesh)]
 impl Mesh {
@@ -258,9 +283,21 @@ impl Mesh {
         self.triangles.clone()
     }
 
-    /// The id of each triangle's face.
-    fn faces(&self) -> Vec<EntityId> {
-        self.faces.clone()
+    /// The distinct faces of this mesh, in first triangle order.
+    fn unique_faces(&self) -> Vec<api::Face> {
+        self.unique_faces.clone()
+    }
+
+    /// One index into unique_faces per triangle.
+    fn triangle_face_indices(&self) -> Vec<u32> {
+        self.triangle_face_indices.clone()
+    }
+
+    /// The face a triangle belongs to.
+    fn face(&self, triangle_index: usize) -> api::Result<api::Face> {
+        self.face(triangle_index).ok_or_else(|| {
+            crate::__convert::invalid("face", "triangle index out of range".to_string())
+        })
     }
 
     /// How far the triangles may be from the faces, where a bound was found.
@@ -423,8 +460,7 @@ impl Diff {
 /// second less the first, with the pairs of their faces that lie on each other.
 #[class(wraps = api::Pieces)]
 impl Pieces {
-    /// The part holding every piece as a solid of its own: a new fork on each call, to edit, whose
-    /// entities the pieces' bodies and shared faces name until it is edited.
+    /// A new editable fork on each call. Resolve the result's handles on the fork you keep.
     fn part(&self) -> api::Result<api::Part> {
         self.part.fork()
     }
@@ -440,8 +476,8 @@ impl Pieces {
         self.shared.clone()
     }
 
-    /// Where the other part holds only sheets, the parts of its sheets outside the part `pieces`
-    /// was called on, as sheets of `part()`; otherwise none.
+    /// For an entity sweep, the sheets it added. For a sheet tool, the portions outside the
+    /// target. Resolve these handles on the fork returned by `part()`.
     fn sheets(&self) -> Vec<api::Sheet> {
         self.sheets.clone()
     }
@@ -460,6 +496,10 @@ impl Pieces {
 /// What `imprint` made, as entities of the imprinted part.
 #[class(wraps = api::Imprinted, identity_copy)]
 impl Imprinted {
+    fn changes(&self) -> api::Changes {
+        self.changes.clone()
+    }
+
     /// The edges along the other part's faces and edges.
     fn edges(&self) -> ShapeList<api::Edge> {
         self.edges.clone()
@@ -592,8 +632,9 @@ impl DiffRegion {
 
     /// Each mesh-region face with its source faces, grouping faces of both parts on one surface.
     /// Empty for an exact region.
-    fn sources(&self) -> api::Result<Vec<api::RegionFace>> {
-        self.sources()
+    fn part_with_sources(&self) -> api::Result<api::MaterializedRegion> {
+        let (part, rows) = self.part_with_sources()?;
+        Ok(api::MaterializedRegion(std::sync::Arc::new(part), rows))
     }
 
     /// The region's volume, depth, centre and box, in one line.
@@ -607,15 +648,26 @@ impl DiffRegion {
     }
 }
 
+/// An explicit read-only part and its corresponding source map.
+#[class(wraps = api::MaterializedRegion)]
+impl MaterializedRegion {
+    fn part(&self) -> api::Part {
+        self.0.snapshot()
+    }
+    fn sources(&self) -> Vec<api::RegionFace> {
+        self.1.clone()
+    }
+}
+
 /// A face of a mesh region's part and the faces of the two parts it lies on.
 #[class(wraps = api::RegionFace)]
 impl RegionFace {
-    fn face(&self) -> EntityId {
+    fn face(&self) -> api::Face {
         self.face
     }
 
-    /// Source face ids in key order: the first operand's for 0, the second's for 1.
-    fn sources(&self, part: usize) -> api::Result<Vec<EntityId>> {
+    /// Source faces in key order: the first operand's for 0, the second's for 1.
+    fn sources(&self, part: usize) -> api::Result<Vec<api::Face>> {
         self.sources.get(part).cloned().ok_or_else(|| {
             crate::__convert::invalid(
                 "sources",
@@ -626,15 +678,15 @@ impl RegionFace {
 
     #[bind(repr)]
     fn repr(&self) -> String {
-        let list = |ids: &[EntityId]| {
+        let list = |ids: &[api::Face]| {
             ids.iter()
-                .map(ToString::to_string)
+                .map(|f| f.id().to_string())
                 .collect::<Vec<_>>()
                 .join(", ")
         };
         format!(
             "RegionFace({}: [{}], [{}])",
-            self.face,
+            self.face.id(),
             list(&self.sources[0]),
             list(&self.sources[1])
         )
@@ -657,11 +709,17 @@ impl MeshIssue {
         self.position
     }
 
-    fn faces(&self) -> Vec<EntityId> {
+    fn debug_face_keys(&self) -> Vec<api::VolatileRecordKey> {
+        self.debug_face_keys.clone()
+    }
+    fn faces(&self) -> Vec<Option<api::EntityHandle>> {
         self.faces.clone()
     }
 
-    fn edges(&self) -> Vec<EntityId> {
+    fn debug_edge_keys(&self) -> Vec<api::VolatileRecordKey> {
+        self.debug_edge_keys.clone()
+    }
+    fn edges(&self) -> Vec<Option<api::EntityHandle>> {
         self.edges.clone()
     }
 
@@ -752,18 +810,6 @@ impl TransferImport {
 
     fn num_parts(&self) -> usize {
         self.num_parts()
-    }
-
-    /// The ids the file names in part `part`, such as `Face(3v1)`, in the order of `entity_ids`.
-    fn file_ids(&self, part: usize) -> api::Result<Vec<String>> {
-        self.part_ids(part)
-            .map(|ids| ids.iter().map(|(id, _)| id.clone()).collect())
-    }
-
-    /// The entity id in part `part` of each of `file_ids`.
-    fn entity_ids(&self, part: usize) -> api::Result<Vec<EntityId>> {
-        self.part_ids(part)
-            .map(|ids| ids.iter().map(|&(_, entity)| entity).collect())
     }
 
     fn warnings(&self) -> Vec<String> {

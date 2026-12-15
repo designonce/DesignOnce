@@ -252,6 +252,61 @@ fn full_circles_support_cylinders_without_seams_and_report_axial_freedom() {
 }
 
 #[test]
+fn analytic_scoring_distinguishes_complementary_arcs_and_accepts_reversal() {
+    let circle = Circle::full(4.).expect("circle");
+    let half = circle.period() / 2.;
+    let first = single_curve(circle.into(), (0., half), Isometry3::IDENTITY);
+    let other = single_curve(circle.into(), (half, 2. * half), Isometry3::IDENTITY);
+    let score = |by| {
+        let moved = golf_core::part::PlacedPart::in_frame(&first, by).expect("arc");
+        super::analytic::classify(
+            [
+                &Prepared::prepare(&first, true),
+                &Prepared::prepare(&other, true),
+            ],
+            [moved.view(), other.view()],
+            by,
+            MatchOptions::default(),
+            true,
+        )
+        .expect("analytic evidence")
+        .coverage[0]
+    };
+    let apart = score(golf_spaces::Rigid::IDENTITY);
+    assert_eq!(apart.vertices, count(2, 2));
+    assert_eq!(apart.edges, count(0, 1));
+    let flip = Isometry3::from_rotation(Rotation3::from_axis_angle(
+        Vector3::X,
+        core::f64::consts::PI,
+    ));
+    assert_eq!(score(rigid(flip)).edges, count(1, 1));
+}
+
+#[test]
+fn signed_sweeps_distinguish_a_reversed_arc_from_its_complement() {
+    use core::f64::consts::PI;
+
+    let half = Ellipse::full(4., 2.).expect("ellipse").period() / 2.;
+    let arc = |start, span| {
+        let curve = Ellipse::new(4., 2., start, span).expect("half ellipse");
+        single_curve(curve.into(), (0., half), Isometry3::IDENTITY)
+    };
+    let first = arc(0., half);
+    let reversed = arc(PI, -half);
+    let complementary = arc(0., -half);
+    let fit = |other: &Part| {
+        PartMatcher::for_pose(&first, false)
+            .compare(
+                &PartMatcher::for_pose(other, false),
+                MatchOptions::default(),
+            )
+            .expect("fit signed arcs")
+    };
+    assert!(has_transform(&fit(&reversed), Isometry3::IDENTITY));
+    assert!(!has_transform(&fit(&complementary), Isometry3::IDENTITY));
+}
+
+#[test]
 fn a_changed_circle_phase_does_not_destroy_loop_correspondence() {
     let c = Circle::full(3.).expect("positive radius");
     let period = c.period();
@@ -297,6 +352,15 @@ fn full_ellipses_keep_four_discrete_axis_sign_choices() {
         .expect("the ellipse compares");
     assert_eq!(result.status, MatchStatus::Ambiguous);
     assert!(has_transform(&result, motion()));
+    let analytic = PartMatcher::for_pose(&source, false)
+        .compare(
+            &PartMatcher::for_pose(&target, false),
+            MatchOptions::default(),
+        )
+        .expect("analytic fit of the ellipse");
+    assert_eq!(analytic.status, result.status);
+    assert_eq!(analytic.alignments.len(), result.alignments.len());
+    assert!(has_transform(&analytic, motion()));
 }
 
 #[test]
@@ -328,6 +392,24 @@ fn nurbs_samples_recover_motion_without_requiring_matching_knot_hints() {
         .compare(&PartMatcher::new(&target), MatchOptions::default())
         .expect("the NURBS compares");
     assert!(has_transform(&result, motion()));
+
+    let compare = |pose| {
+        crate::compare_entities(
+            &target,
+            &source,
+            crate::CompareOptions {
+                pose,
+                tolerance: golf_spaces::Tolerance::Default,
+            },
+        )
+    };
+    let Err(crate::CompareError::Alignment(error)) = compare(crate::ComparePose::Fit) else {
+        panic!("a spline alone has no analytic edge frame");
+    };
+    assert!(error.reason.contains("include_freeform"));
+    let full = compare(crate::ComparePose::FitFreeform).expect("the spline supplies a frame");
+    assert_eq!(full.edges.len(), 1);
+    assert_eq!(full.vertices.len(), 2);
 }
 
 #[test]
@@ -2115,12 +2197,22 @@ fn exact_reuse_remaps_independent_part_keys_and_local_origins() {
         .exact_reuse(&PartMatcher::new(&right), options)
         .expect("valid options")
         .expect("exact translated inputs");
-    let original = a.compare(&b, options).expect("representatives compare");
+    let mut original = a.compare(&b, options).expect("representatives compare");
+    // Give the placement a known correction independent of the classified pose.
+    original.alignments[0].refined = Some(
+        Isometry3::translation(0.125, 0., 0.)
+            .try_into()
+            .expect("rigid"),
+    );
     let mapped = left_reuse
         .comparison(&right_reuse, &original)
         .expect("keys remap");
     assert_eq!(mapped.parts, [left.key(), right.key()]);
     let first = &mapped.alignments[0];
+    assert_eq!(
+        first.fitted_transform().translation(),
+        Vector3::new(20.125, 0., 0.)
+    );
     assert_eq!(
         first.source_to_target.translation(),
         Vector3::new(20., 0., 0.)
@@ -2262,4 +2354,152 @@ fn classification_in_another_frame_reads_a_snapshot_of_a_source_edited_since() {
     assert_eq!(alignment.coverage[1].edges, count(12, 12));
     assert_eq!(alignment.faces.len(), 6);
     assert_ne!(live_source.key(), source.key());
+}
+
+#[test]
+fn a_vertex_on_one_side_breaks_an_edge_coverage_tie() {
+    // The fifth point lies on an edge under every symmetry, but only one symmetry
+    // maps it onto the other part's fifth point.
+    let p = Point3::new;
+    let square = |x| {
+        wire(
+            &[
+                p(0., 0., 0.),
+                p(10., 0., 0.),
+                p(10., 10., 0.),
+                p(0., 10., 0.),
+                p(x, 0., 0.),
+            ],
+            &[[0, 1], [1, 2], [2, 3], [3, 0]],
+        )
+    };
+    let source = square(3.);
+    let target = square(7.);
+    let found = PartMatcher::new(&source)
+        .compare(&PartMatcher::new(&target), MatchOptions::default())
+        .expect("the square wires compare");
+    assert_eq!(found.status, MatchStatus::Supported);
+    let best = &found.alignments[0];
+    assert!((best.source_to_target * p(3., 0., 0.) - p(7., 0., 0.)).length() < POINT_ROUNDING);
+    assert!(best.coverage.iter().all(|c| c.vertices == count(5, 5)));
+    assert!(found.alignments.iter().any(|a| {
+        a.coverage
+            .iter()
+            .all(|c| c.edges == count(4, 4) && c.vertices == count(4, 5))
+    }));
+}
+
+#[test]
+fn a_noisy_point_cannot_move_the_other_vertices_or_hide_its_error() {
+    use crate::CompareOptions;
+    use crate::ComparePose;
+    use crate::PoseEvidence;
+    use crate::compare_entities;
+    let tolerance = 1e-3;
+    let offset = 6. * tolerance;
+    let fixture = |error| {
+        let p = Point3::new;
+        wire(
+            &[
+                p(0., 0., 0.),
+                p(10., 0., 0.),
+                p(10., 4., 0.),
+                p(10., 4., 3.),
+                p(8., 4., 3.),
+                p(8., 9., 3.),
+                p(3., 6. + error, 2.),
+            ],
+            &[[0, 1], [1, 2], [2, 3], [3, 4], [4, 5]],
+        )
+    };
+    let before = fixture(0.);
+    let after = placed(&fixture(offset), &motion());
+    let comparison = compare_entities(
+        &before,
+        &after,
+        CompareOptions {
+            pose: ComparePose::Fit,
+            tolerance: golf_spaces::Tolerance::given(tolerance).expect("positive tolerance"),
+        },
+    )
+    .expect("the unchanged wire fits");
+    let PoseEvidence::Fitted {
+        residual: Some(error),
+        ..
+    } = comparison.pose
+    else {
+        panic!("a fitted pose with a residual")
+    };
+    assert!((error - offset).abs() < POINT_ROUNDING);
+    assert_eq!(comparison.vertices.len(), 6);
+    assert!(
+        comparison
+            .uncertain
+            .iter()
+            .any(|pair| matches!(pair.keys, crate::EntityPairKeys::Vertex(_)))
+    );
+    assert!(
+        comparison
+            .after_to_before
+            .translation()
+            .distance(motion().inverse().translation)
+            < POINT_ROUNDING
+    );
+}
+
+#[test]
+fn an_omitted_spline_still_contributes_to_pose_uncertainty() {
+    let fixture = |shift| {
+        let mut op = Operation::new(Arc::try_unwrap(asymmetric_wire()).expect("unique wire"))
+            .expect("start fixture");
+        let mut batch = op.batch().expect("add spline");
+        let curve = golf_core::nurbs::Spline::bezier(vec![
+            Point3::new(10., 0., 0.),
+            Point3::new(12., 2., shift),
+            Point3::new(14., 0., 0.),
+        ])
+        .expect("Bezier arc");
+        let curve = SpaceCurve::free(
+            Curve::Nurbs(NurbsCurve::new(curve).expect("valid curve")),
+            golf_spaces::Rigid::IDENTITY,
+        );
+        let ends = [0., 1.].map(|t| {
+            batch
+                .add_vertex(curve.point(Umm(t)), INPUT_TOLERANCE)
+                .expect("endpoint")
+        });
+        let edge = batch
+            .add_placed_edge(&curve, (Umm(0.), Umm(1.)), ends, INPUT_TOLERANCE)
+            .expect("spline edge");
+        let wire = batch
+            .add_shell_contents(golf_core::part::ShellContents::Wire(vec![edge]))
+            .expect("spline wire");
+        batch.add_body(wire, vec![], None).expect("wire owner");
+        batch.materialize().expect("valid wire");
+        op.commit().expect("fixture").0
+    };
+    let tolerance = 1e-3;
+    let before = fixture(0.);
+    let after = fixture(tolerance);
+    for pose in [crate::ComparePose::Fit, crate::ComparePose::FitFreeform] {
+        let result = crate::compare_entities(
+            &before,
+            &after,
+            crate::CompareOptions {
+                pose,
+                tolerance: golf_spaces::Tolerance::given(tolerance).expect("positive distance"),
+            },
+        )
+        .expect("unchanged straight edges fix the pose");
+        assert_eq!(result.after_to_before, golf_spaces::Rigid::IDENTITY);
+        let crate::PoseEvidence::Fitted {
+            residual: Some(error),
+            ..
+        } = result.pose
+        else {
+            panic!("fitted pose with a residual")
+        };
+        // At the midpoint the quadratic's middle control point has weight 1/2.
+        assert!((error - tolerance * 0.5).abs() < POINT_ROUNDING, "{error}");
+    }
 }

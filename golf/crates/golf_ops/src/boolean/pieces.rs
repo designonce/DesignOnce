@@ -41,6 +41,7 @@ pub struct Pieces {
     pub shared: Vec<SharedFaces>,
     /// With a sheet tool, the parts of its sheets outside the target, in the order of their first
     /// faces.
+    /// For an entity sweep, only the sheets made by the sweep.
     pub sheets: Vec<SheetKey>,
 }
 

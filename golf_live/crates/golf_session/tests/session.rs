@@ -1351,7 +1351,16 @@ fn a_run_without_styles_writes_no_display() {
     };
     let expected = api::export_transfer(&group, chord, 15.).expect("the plain transfer exports");
 
-    assert_eq!(file.bytes, expected);
+    assert_eq!(transfer_tree(&file.bytes), transfer_tree(&expected));
+    let read = |bytes| {
+        let golf::transfer::File::Model { model } =
+            golf::transfer::File::from_bytes(bytes).expect("transfer decodes")
+        else {
+            panic!("expected a complete model");
+        };
+        model
+    };
+    assert_eq!(read(&file.bytes).parts, read(&expected).parts);
     assert_eq!(
         api::import_transfer(&file.bytes)
             .expect("the file reads back")
@@ -1366,14 +1375,18 @@ fn a_run_without_styles_writes_no_display() {
     else {
         panic!("expected change");
     };
-    let golf::transfer::File::Model { mut model } =
-        golf::transfer::File::from_bytes(&file.bytes).expect("run file")
-    else {
-        panic!("expected model");
-    };
+    let mut model = read(&file.bytes);
+    let source_root = model.assembly.nodes[0].occurrence_id;
+    let source_use = model.script_uses.as_ref().expect("script uses")[0].occurrence_id;
     model
         .apply(&change)
         .expect("the shown source version is present");
+    assert_eq!(model.assembly.nodes[0].occurrence_id, source_root);
+    assert_eq!(model.assembly.leaves[0].occurrence_id, source_use);
+    assert_eq!(
+        model.script_uses.as_ref().expect("script uses")[0].occurrence_id,
+        source_use
+    );
     let fresh = session.check_run_without_preview(&mut run_of(&[("box", &part)]), &mut NoEvents);
     let bytes = &fresh
         .outputs
@@ -1381,12 +1394,12 @@ fn a_run_without_styles_writes_no_display() {
         .find(|out| out.name == "model.golf-transfer")
         .expect("fresh run file")
         .bytes;
-    assert_eq!(
-        &(golf::transfer::File::Model { model })
-            .to_bytes()
-            .expect("replayed file"),
-        bytes
-    );
+    let replayed = golf::transfer::File::Model { model }
+        .to_bytes()
+        .expect("replayed file");
+    assert_eq!(transfer_tree(&replayed), transfer_tree(bytes));
+    assert_eq!(read(&replayed).parts, read(bytes).parts);
+    assert_ne!(read(bytes).assembly.nodes[0].occurrence_id, source_root);
 }
 
 #[test]
@@ -1727,7 +1740,8 @@ fn from_triangles(points: &[[f64; 3]], triangles: &[[u32; 3]]) -> Part {
     let mesh = api::Mesh {
         points: points.iter().map(|&p| Point3::from_array(p)).collect(),
         triangles: triangles.to_vec(),
-        faces: Vec::new(),
+        unique_faces: Vec::new(),
+        triangle_face_indices: Vec::new(),
         deviation: None,
         open_edges: Vec::new(),
         issues: Vec::new(),
@@ -2100,9 +2114,8 @@ fn a_glb_file_names_its_nodes_and_holds_their_triangles() {
     assert_eq!(
         document["meshes"][0]["primitives"][0]["extras"]["golf_faces"],
         json!(
-            mesh.faces
-                .iter()
-                .map(ToString::to_string)
+            mesh.triangle_record_keys()
+                .map(|id| id.to_string())
                 .collect::<Vec<_>>()
         )
     );
@@ -3083,7 +3096,7 @@ fn a_glb_index_past_its_positions_is_refused() {
     let points = mesh
         .triangles
         .iter()
-        .zip(&mesh.faces)
+        .zip(mesh.triangle_record_keys())
         .flat_map(|(t, face)| t.map(|i| (face, i)))
         .collect::<std::collections::HashSet<_>>()
         .len() as u32;
@@ -3942,6 +3955,7 @@ fn a_saved_placement_of_chosen_bodies_shows_only_what_they_became() {
         panic!("boxes apart stay two bodies");
     };
     let placement = |name: &str, bodies| PlacementRecord {
+        occurrence_id: Default::default(),
         name: Some(name.to_owned()),
         target: Definition::Part(0),
         colour: None,
@@ -3951,6 +3965,8 @@ fn a_saved_placement_of_chosen_bodies_shows_only_what_they_became() {
     let model = api::AssemblyModel {
         parts: vec![std::sync::Arc::new(pair)],
         layout: AssemblyLayout {
+            occurrence_id: Default::default(),
+            name: "model".into(),
             assemblies: Vec::new(),
             roots: vec![
                 placement("whole", None),
@@ -3990,6 +4006,7 @@ fn a_placed_part_is_shown_measured_and_checked_as_its_product() {
     let neighbour_at = Location::translation(55., 0., 0.).expect("finite");
     let neighbour = Part::cuboid(10., 20., 30., Some(&neighbour_at)).expect("a box");
     let placement = |name: &str, target, bodies| PlacementRecord {
+        occurrence_id: Default::default(),
         name: Some(name.to_owned()),
         target: Definition::Part(target),
         colour: None,
@@ -3999,6 +4016,8 @@ fn a_placed_part_is_shown_measured_and_checked_as_its_product() {
     let model = api::AssemblyModel {
         parts: vec![std::sync::Arc::new(pair), std::sync::Arc::new(neighbour)],
         layout: AssemblyLayout {
+            occurrence_id: Default::default(),
+            name: "model".into(),
             assemblies: Vec::new(),
             roots: vec![
                 placement("whole", 0, None),
@@ -4037,6 +4056,7 @@ fn saved_placements_report_world_vertices_normals_and_contact_witnesses() {
     use golf::transfer::geometry::Transform;
 
     let placement = |name: &str, at: Location| PlacementRecord {
+        occurrence_id: Default::default(),
         name: Some(name.to_owned()),
         target: Definition::Part(0),
         colour: None,
@@ -4056,6 +4076,8 @@ fn saved_placements_report_world_vertices_normals_and_contact_witnesses() {
     let model = api::AssemblyModel {
         parts: vec![std::sync::Arc::new(part)],
         layout: AssemblyLayout {
+            occurrence_id: Default::default(),
+            name: "model".into(),
             assemblies: Vec::new(),
             roots: vec![
                 placement("left", Location::IDENTITY),
@@ -4126,8 +4148,11 @@ fn saved_rotated_bounds_are_tight_around_the_geometry() {
             Part::cylinder(2., 3., None).expect("cylinder of positive size"),
         )],
         layout: AssemblyLayout {
+            occurrence_id: Default::default(),
+            name: "model".into(),
             assemblies: Vec::new(),
             roots: vec![PlacementRecord {
+                occurrence_id: Default::default(),
                 target: Definition::Part(0),
                 name: Some("cylinder".into()),
                 colour: None,

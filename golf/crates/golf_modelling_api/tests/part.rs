@@ -370,7 +370,7 @@ fn an_id_the_part_has_no_entity_for_is_not_found() {
     let id: EntityId = "Face(999v1)".parse().expect("an id");
     let error = part.face(&id).expect_err("no such face");
     assert_eq!(
-        (error.kind, error.entities),
+        (error.kind, error.debug_record_keys),
         (ErrorKind::NotFound, vec![id])
     );
     let edge: EntityId = part.edges()[0].id();
@@ -396,7 +396,7 @@ fn entities_of_another_part_are_refused() {
         .fillet(&b.edges()[..1], 1.)
         .expect_err("another part's edge");
     assert_eq!(error.kind, ErrorKind::WrongPart);
-    assert_eq!(error.entities, vec![b.edges()[0].id()]);
+    assert_eq!(error.debug_record_keys, vec![b.edges()[0].id()]);
 }
 
 #[test]
@@ -416,7 +416,7 @@ fn what_the_kernel_does_not_handle_names_the_entities_given() {
         .fillet_varying(&ends, 0.5, 0.3)
         .expect_err("a varying fillet of a curved edge");
     assert_eq!(error.kind, ErrorKind::Unsupported, "{error}");
-    assert_eq!(error.entities, ends.ids());
+    assert_eq!(error.debug_record_keys, ends.ids());
     assert_eq!(error.operation, "fillet_varying");
 }
 
@@ -431,7 +431,7 @@ fn the_rims_of_a_hole_round_into_tori() {
     let version = part.part().key();
     let error = part.fillet(&rims, 0.).expect_err("zero radius");
     assert_eq!(
-        (error.kind, error.entities),
+        (error.kind, error.debug_record_keys),
         (ErrorKind::InvalidArgument, rims.ids())
     );
     assert_eq!(part.part().key(), version);
@@ -622,8 +622,8 @@ fn fillets_chamfers_shells_offsets_and_drafts_give_their_closed_form_volumes() {
             .filter_out(&part, &Filter::Parallel(Axis::Z))
             .expect("the branch has side faces");
         match what {
-            "fillet" => part.fillet(&vertical, 1.),
-            "chamfer" => part.chamfer(&vertical, 1.),
+            "fillet" => part.fillet(&vertical, 1.).map(|edit| edit.changes),
+            "chamfer" => part.chamfer(&vertical, 1.).map(|edit| edit.changes),
             "shell" => part.shell(1., core::slice::from_ref(&top_face)),
             "shell_outward" => part.shell_outward(1., core::slice::from_ref(&top_face)),
             "offset" => part.offset(1.),
@@ -743,9 +743,10 @@ fn a_mesh_follows_the_faces_within_the_chord() {
     let mesh = part.mesh(CHORD, 17.).expect("a mesh");
     let deviation = mesh.deviation.expect("every face meshed to the chord");
     assert!(deviation <= CHORD + OFF_FACES, "{deviation}");
-    assert_eq!(mesh.faces.len(), mesh.triangles.len());
-    let faces = part.faces().ids();
-    assert!(mesh.faces.iter().all(|f| faces.contains(f)));
+    assert_eq!(mesh.triangle_face_indices.len(), mesh.triangles.len());
+    let faces = part.faces();
+    assert_eq!(mesh.unique_faces.len(), faces.len());
+    assert!(mesh.unique_faces.iter().all(|face| faces.contains(face)));
     // A closed part's triangles meet side to side.
     assert_eq!(mesh.open_edges, Vec::<[u32; 2]>::new());
     assert!(part.converged().expect("measured"));
@@ -1731,7 +1732,10 @@ fn a_cookie_cut_keeps_the_parts_faces_its_boolean_keeps_as_sheets() {
     ];
     for (op, expected) in cases {
         let mut part = Part::cuboid(2., 2., 2., None).expect("a cube");
-        let sheets = part.cookie_cut(&tool, op).expect("the cubes overlap");
+        let cut = part.cookie_cut(&tool, op).expect("the cubes overlap");
+        let sheets = cut.sheets;
+        assert_eq!(cut.changes.created.sheets, sheets);
+        assert_eq!(cut.changes.removed.bodies.len(), 1);
         assert_eq!(sheets.len(), 1);
         assert_eq!((part.num_solids(), part.num_sheets()), (0, 1));
         assert!(!sheets[0].is_closed(&part).expect("a sheet of the part"));
@@ -1912,7 +1916,8 @@ fn a_sheet_trimmed_by_a_sketch_keeps_the_side_with_the_point() {
         let sheet = part.sheets()[0];
         let kept = sheet
             .trim(&mut part, &sketch, keep)
-            .expect("the sheet trims");
+            .expect("the sheet trims")
+            .sheets;
         assert!(part.is_valid());
         assert_eq!(kept.len(), 1);
         assert_eq!(part.num_sheets(), 1);

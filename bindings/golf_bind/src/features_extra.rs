@@ -1,7 +1,6 @@
 /* Copyright (C) 2026 Admix Pty. Ltd.
 SPDX-License-Identifier: MIT OR Apache-2.0 */
 
-use golf::modelling_api::EntityId;
 use golf::modelling_api::Vector3;
 use golf_bind_macro::class;
 use golf_bind_macro::enumeration;
@@ -90,16 +89,63 @@ impl FeatureFaces {
     }
 }
 
-#[class(wraps = api::FeatureDiagnostic)]
-impl FeatureDiagnostic {
-    fn stage(&self) -> api::FeatureStage {
-        self.stage
+fn diagnostic_entity(
+    handles: &crate::features::Handles,
+    tracked: bool,
+    k: &api::EntityId,
+) -> Option<api::EntityHandle> {
+    if !tracked {
+        return None;
     }
-    fn entity(&self) -> EntityId {
-        self.entity
+    handles
+        .faces
+        .get(k)
+        .copied()
+        .map(api::EntityHandle::Face)
+        .or_else(|| handles.edges.get(k).copied().map(api::EntityHandle::Edge))
+        .or_else(|| {
+            handles
+                .vertices
+                .get(k)
+                .copied()
+                .map(api::EntityHandle::Vertex)
+        })
+}
+
+#[class(wraps = api::FeatureSkipped, identity_copy)]
+impl FeatureSkipped {
+    fn debug_record_key(&self) -> api::VolatileRecordKey {
+        self.info.debug_record_key
+    }
+    fn entity(&self) -> Option<api::EntityHandle> {
+        diagnostic_entity(
+            &self.handles,
+            self.info.tracked,
+            &self.info.debug_record_key,
+        )
     }
     fn message(&self) -> String {
-        self.message.clone()
+        self.info.message.clone()
+    }
+}
+
+#[class(wraps = api::FeatureDiagnostic, identity_copy)]
+impl FeatureDiagnostic {
+    fn stage(&self) -> api::FeatureStage {
+        self.info.stage
+    }
+    fn debug_record_key(&self) -> api::VolatileRecordKey {
+        self.info.debug_record_key
+    }
+    fn entity(&self) -> Option<api::EntityHandle> {
+        diagnostic_entity(
+            &self.handles,
+            self.info.tracked,
+            &self.info.debug_record_key,
+        )
+    }
+    fn message(&self) -> String {
+        self.info.message.clone()
     }
 }
 

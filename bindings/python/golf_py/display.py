@@ -87,7 +87,18 @@ def render(
         raise golf_py.InvalidArgumentError(
             "sheet=False draws one view; leave sheet unset to tile several views, or call render() once per view"
         )
+    names = []
+    selections = {}
+    for item in highlight:
+        if isinstance(item, str):
+            names.append(item)
+        elif isinstance(item, (golf_py.Face, golf_py.Edge)):
+            selections.setdefault(golf_py._handle_stream(item), []).append(item)
+        else:
+            raise TypeError("highlight expects faces, edges or part names")
     if isinstance(parts, golf_py.Run):
+        if selections:
+            raise golf_py.InvalidArgumentError("supply handle highlights when calling run.show(part, highlight=...)")
         run = parts
     else:
         run = golf_py.Run()
@@ -98,15 +109,19 @@ def render(
         else:
             named = [(None, parts)]
         for name, part in named:
-            run.show(getattr(part, "inner", part), name=name, colour=None, group=None, solids=None)
+            definition = getattr(part, "inner", part)
+            selected = selections.pop(definition.part_stream(), None) if selections else None
+            run.show(definition, name=name, colour=None, group=None, solids=None, highlight=selected)
+        if selections:
+            raise golf_py.WrongPartError("resolve the highlighted handles on the part being drawn")
 
     request = {"size": size}
     if sheet is not None:
         request["sheet"] = sheet
     if views is not None:
         request["views"] = views
-    if highlight:
-        request["highlight"] = highlight
+    if names:
+        request["highlight"] = names
     if faint:
         request["faint"] = faint
     if hidden:

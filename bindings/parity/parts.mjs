@@ -30,7 +30,7 @@ function measured(part) {
     area: part.area(),
     centre: nums(part.centre()),
     box: nums(box.min()).concat(nums(box.max())),
-    faces: part.faces().ids(),
+    faces: part.faces().debug_record_keys().map((key) => key.text()),
     kinds,
     edges: part.edges().length,
     issues: part.validate().map((i) => [g.IssueKind[i.kind()], i.message()]),
@@ -44,7 +44,7 @@ function error(make) {
     make();
   } catch (e) {
     if (e.name !== "GolfError") throw e;
-    return [e.kind, e.operation, Array.from(e.entities)];
+    return [e.kind, e.operation, Array.from(e.debug_record_keys.map(key => key.text()))];
   }
   return null;
 }
@@ -66,7 +66,7 @@ function sewnValues() {
   const sheet = g.Part.sew(facesApart(6), 1e-3);
   const solid = g.Part.sew_solid(facesApart(6), 1e-3);
   const closed = g.Part.sew(facesApart(6), 1e-3);
-  const body = closed.sheets().get(0).into_solid(closed, 1e-3);
+  const body = closed.sheets().get(0).into_solid(closed, 1e-3).body();
   const defaulted = g.Part.sew_solid(facesApart(6));
   const given = g.Part.sew(facesApart(6), g.Tolerance.given(1e-3));
   const picked = g.Part.sew(facesApart(6), g.Tolerance.DEFAULT);
@@ -82,10 +82,78 @@ function sewnValues() {
   return [
     sheetValues(sheet, sheet.sheets().to_array()),
     [solid.num_solids(), solid.num_sheets(), solid.volume(), solid.faces().length],
-    [body.id(), closed.num_solids(), closed.num_sheets()],
+    [body.debug_record_key().text(), closed.num_solids(), closed.num_sheets()],
     [defaulted.num_solids(), defaulted.volume(), given.num_sheets(), picked.num_solids()],
     box.match_faces(box.fork()).length,
     [limited.num_sheets(), limited.edges().length, limited.vertices().length],
+  ];
+}
+
+// Entity lookups between a plate and an independent copy with a groove across its top, and the
+// issues of an ambiguous automatic alignment.
+function comparisonValues() {
+  const plate = g.Part.cuboid(40, 30, 10);
+  const grooved = g.Part.cuboid(40, 30, 10);
+  grooved.cut(g.Part.cuboid(4, 40, 2, g.Location.translation(0, 0, 5)));
+  const top = plate.faces().highest(plate, g.Axis.Z);
+  const matches = plate.compare_entities(grooved, g.Location.IDENTITY);
+  const forward = matches.forward_faces(top);
+  const edges = matches.forward_edges(top.get(0).edges(plate));
+  const vertices = matches.forward_vertices(top.get(0).vertices(plate));
+  const sides = [matches.unmatched_before(), matches.unmatched_after()];
+  const ambiguous = plate.compare_entities(g.Part.cuboid(40, 30, 10));
+  return [
+    [matches.complete(), matches.ambiguous(), matches.issues().length],
+    nums(matches.transform().position()),
+    forward.debug_record_keys().map((key) => key.text()),
+    matches.reverse_faces(forward).debug_record_keys().map((key) => key.text()),
+    [edges.debug_record_keys().map((key) => key.text()), matches.reverse_edges(edges).debug_record_keys().map((key) => key.text())],
+    [vertices.debug_record_keys().map((key) => key.text()), matches.reverse_vertices(vertices).debug_record_keys().map((key) => key.text())],
+    sides.map((u) => [u.faces().debug_record_keys().map((key) => key.text()), u.edges().debug_record_keys().map((key) => key.text()), u.vertices().debug_record_keys().map((key) => key.text())]),
+    error(() => matches.forward_faces(grooved.faces())),
+    [ambiguous.ambiguous(), ambiguous.complete(), nums(ambiguous.transform().position())],
+    ambiguous.issues().map((i) => [i.code(), i.side(), i.message(), i.faces().debug_record_keys().map((key) => key.text())]),
+  ];
+}
+
+// A box with a pin beside it as a second body, the box alone its product.
+function boxAndPin() {
+  const part = g.Part.union(
+    list(g.PartList, [g.Part.cuboid(20, 20, 10), g.Part.cylinder(2, 10, g.Location.translation(30, 0, 0))]),
+  );
+  part.set_product(list(g.BodyList, [part.bodies().get(0)]), new g.SheetList(), new g.WireframeList());
+  return part;
+}
+
+// Lookups of a body outside the product, without and with `all_owners`, and of a sliver the
+// tolerance cannot decide.
+function productComparisonValues() {
+  const [before, after] = [boxAndPin(), boxAndPin()];
+  const pin = list(
+    g.FaceList,
+    before
+      .faces()
+      .to_array()
+      .filter((face) => face.kind(before) === g.SurfaceKind.Cylinder),
+  );
+  const products = before.compare_entities(after, g.Location.IDENTITY);
+  const every = before.compare_entities(after, g.Location.IDENTITY, g.Tolerance.DEFAULT, true);
+  const fitted = before.compare_entities(after, undefined, undefined, true);
+  const block = g.Part.cuboid(10, 10, 10);
+  const shifted = g.Part.cuboid(10, 10, 10, g.Location.translation(10 - 5e-4, 0, 0));
+  const sliver = block.compare_entities(shifted, g.Location.IDENTITY, 1e-3);
+  return [
+    [before.bodies().length, before.product_bodies().length],
+    error(() => products.forward_faces(pin)),
+    products.unmatched_after().faces().debug_record_keys().map((key) => key.text()),
+    every.forward_faces(pin).debug_record_keys().map((key) => key.text()),
+    [fitted.ambiguous(), fitted.forward_faces(pin).debug_record_keys().map((key) => key.text())],
+    sliver.complete(),
+    sliver
+      .issues()
+      .map((i) => [i.code(), i.side(), i.faces().debug_record_keys().map((key) => key.text()), i.edges().debug_record_keys().map((key) => key.text()), i.vertices().debug_record_keys().map((key) => key.text())]),
+    error(() => sliver.forward_faces(block.faces().highest(block, g.Axis.Z))),
+    sliver.forward_faces(block.faces().lowest(block, g.Axis.X)).debug_record_keys().map((key) => key.text()),
   ];
 }
 
@@ -131,8 +199,8 @@ function ownerMeshValues() {
   const part = bracketAndSheet();
   // A mesh's open edges are one flat list of their ends.
   const counted = (m) => [
-    [...new Set(m.faces())].sort(),
-    m.faces().length,
+    [...new Set(m.unique_faces().to_array().map(f=>f.debug_record_key().text()))].sort(),
+    m.triangle_face_indices().length,
     m.issues().length,
     m.open_edges().length / 2,
   ];
@@ -152,14 +220,14 @@ function splitBracketMesh() {
 function sheetBoolean(name) {
   const part = squareFace();
   part[name](built((p) => g.Sketch.rectangle(p, 2, 2).translate(p, 1, 1).face(p)));
-  return [part.num_sheets(), part.area(), part.faces().ids(), part.edges().length];
+  return [part.num_sheets(), part.area(), part.faces().debug_record_keys().map((key) => key.text()), part.edges().length];
 }
 
 function sheetValues(part, sheets) {
   const one = (s) => {
     const box = s.bounding_box(part);
     return [
-      s.id(),
+      s.debug_record_key().text(),
       s.faces(part).length,
       s.edges(part).length,
       s.vertices(part).length,
@@ -170,7 +238,7 @@ function sheetValues(part, sheets) {
     ];
   };
   return [
-    part.sheets().to_array().map((s) => s.id()),
+    part.sheets().to_array().map((s) => s.debug_record_key().text()),
     [part.num_solids(), part.num_sheets(), part.num_wireframes(), part.wireframes().length],
     sheets.map(one),
   ];
@@ -191,7 +259,7 @@ function featureValues(part) {
   const found = part.features();
   if (found.occlusion_status() !== g.FeatureStatus.Complete) throw new Error(found.skipped().join("; "));
   const axis = (a) => [nums(a.origin()), nums(a.direction())];
-  const faces = (handles) => handles.to_array().map((face) => [face.id(), face.area(part)]);
+  const faces = (handles) => handles.to_array().map((face) => [face.debug_record_key().text(), face.area(part)]);
   return {
     thin_walls: found
       .thin_walls()
@@ -200,7 +268,7 @@ function featureValues(part) {
         w
           .faces()
           .to_array()
-          .map((f) => f.id()),
+          .map((f) => f.debug_record_key().text()),
         w.thickness(),
         nums(w.nearest_points()),
       ]),
@@ -215,7 +283,7 @@ function featureValues(part) {
         h
           .faces()
           .to_array()
-          .map((f) => f.id()),
+          .map((f) => f.debug_record_key().text()),
         h.entry_occluded(),
         h.exit_occluded(),
         h.steps().map((s) => [
@@ -223,7 +291,7 @@ function featureValues(part) {
           s
             .faces()
             .to_array()
-            .map((f) => f.id()),
+            .map((f) => f.debug_record_key().text()),
           s.min_radius() ?? null,
           s.max_radius() ?? null,
           s.depth() ?? null,
@@ -250,17 +318,17 @@ function featureValues(part) {
       c
         .vertices()
         .to_array()
-        .map((v) => [v.id(), nums(v.point(part))]),
+        .map((v) => [v.debug_record_key().text(), nums(v.point(part))]),
       faces(c.faces()),
       c
         .edges()
         .to_array()
-        .map((e) => [e.id(), e.length(part)]),
+        .map((e) => [e.debug_record_key().text(), e.length(part)]),
     ]),
     skipped: found.skipped(),
     preparation_skipped: found
       .preparation_skipped()
-      .map((s) => [g.FeatureStage[s.stage()], s.entity() ?? null, s.message()]),
+      .map((s) => [g.FeatureStage[s.stage()], s.debug_record_key().text(), s.message()]),
   };
 }
 
@@ -377,38 +445,97 @@ function featureCoverageValues() {
 
 function inspectionValues() {
   const part = g.Part.cuboid(2, 2, 2);
-  const inspect = new g.Inspection();
-  const a = inspect.add_part(part, g.Location.IDENTITY);
-  const b = inspect.add_part(part, g.Location.translation(10, 0, 0));
-  inspect.part(a);
-  inspect.part(b);
-  inspect.properties(false, false);
-  const report = inspect.run();
+  const location = g.Location.translation(10, 0, 0);
+  const inputs = [{ part }, { part, location }];
+  const options = {
+    inputs,
+    settings: new g.MeasurementSettings(
+      undefined, undefined, undefined, undefined, undefined, undefined,
+      undefined, undefined, false, false,
+    ),
+  };
+  const report = g.measure([g.MeasurementSelection.part(0), g.MeasurementSelection.part(1)], options);
+  const vertices = part.vertices();
+  const a = vertices.get(0);
+  const b = vertices.get(1);
+  vertices.free();
+  const first = g.MeasurementSelection.vertex(a, 0);
+  const second = g.MeasurementSelection.vertex(a, 1);
+  if (error(() => g.measure([first, a], options))?.[0] !== "InvalidArgument") {
+    throw new Error("a bare vertex was accepted with two input placements");
+  }
+  const withSlots = g.measure([first, second], options);
+  if (withSlots.minimum_distance !== 10) throw new Error("explicit input slots lost the placement");
+  withSlots.free();
+  first.free();
+  second.free();
+  options.settings.free();
+  location.free();
+
+  const selected = g.MeasurementSelection.vertex(b);
+  const picked = part.measure([a, selected]);
+  if (picked.minimum_distance <= 0) throw new Error("mixed typed selections lost the vertex pair");
+  if (error(() => part.measure([{}]))?.[0] !== "InvalidArgument") {
+    throw new Error("a measurement accepted an object of the wrong kind");
+  }
+  picked.free();
+  a.free();
+  b.free();
+  selected.free();
+  assemblyMeasurementRequiresSlots(part);
+  if (report.minimum_distance !== 8) throw new Error("whole-part minimum distance was not 8");
   const minimum = report
     .pairs()[0]
     .measurements()
-    .find((m) => m.field() === g.InspectionField.MinimumDistance);
+    .find((m) => m.field() === g.MeasurementField.MinimumDistance);
   return [
     minimum.value(),
     minimum.unit(),
-    g.InspectionStatus[minimum.status()],
+    g.MeasurementStatus[minimum.status()],
     nums(minimum.sources()),
-    minimum.witnesses().map((w) => [w.occurrence(), w.entity() ?? null, nums(w.point()), nums(w.local())]),
+    minimum.witnesses().map((w) => [
+      w.occurrence(), w.entity()?.debug_record_key().text() ?? null, nums(w.point()), nums(w.local()),
+    ]),
     report.diagnostics().length,
   ];
+}
+
+function assemblyMeasurementRequiresSlots(part) {
+  const group = new g.Group("box");
+  const contained = group.with_part(part);
+  const assembly = g.import_assembly(g.export_transfer(contained));
+  const [occurrence] = assembly.iter_placed_parts();
+  const definition = occurrence.part();
+  const vertices = definition.vertices();
+  const vertex = vertices.get(0);
+  const ref = occurrence.occurrence_ref();
+  const failure = error(() => assembly.measure([vertex, vertex], [ref, ref]));
+  vertex.free();
+  vertices.free();
+  definition.free();
+  occurrence.free();
+  assembly.free();
+  contained.free();
+  group.free();
+  if (failure?.[0] !== "InvalidArgument") {
+    throw new Error("a bare vertex was accepted with two assembly inputs");
+  }
 }
 
 function inspectionPrecisionValues() {
   const rounding = 1e-12;
   const part = g.Part.cuboid(1, 1, 1);
-  const tool = new g.Inspection();
-  const occurrence = tool.add_part(part, g.Location.translation(1e15, 1e15, 1e15));
-  tool.point([0, 0, 0], occurrence);
-  tool.point([0.01, 0, 0], occurrence);
-  tool.properties(false, false);
-  const fields = tool.run().pairs()[0].measurements();
-  const minimum = fields.find((m) => m.field() === g.InspectionField.MinimumDistance);
-  const delta = fields.find((m) => m.field() === g.InspectionField.DeltaX);
+  const settings = new g.MeasurementSettings(
+    undefined, undefined, undefined, undefined, undefined, undefined,
+    undefined, undefined, false, false,
+  );
+  const tool = g.measure([
+    g.MeasurementSelection.point([0, 0, 0], 0),
+    g.MeasurementSelection.point([0.01, 0, 0], 0),
+  ], { inputs: [{ part, location: g.Location.translation(1e15, 1e15, 1e15) }], settings });
+  const fields = tool.pairs()[0].measurements();
+  const minimum = fields.find((m) => m.field() === g.MeasurementField.MinimumDistance);
+  const delta = fields.find((m) => m.field() === g.MeasurementField.DeltaX);
   const points = minimum.witnesses().map((w) => nums(w.local()));
   if (
     Math.abs(minimum.value() - 0.01) > rounding ||
@@ -421,16 +548,20 @@ function inspectionPrecisionValues() {
   ) {
     throw new Error("inspection lost the small local separation under a large placement");
   }
-  const planes = new g.Inspection();
-  planes.plane(g.Plane.XY, undefined);
-  planes.plane(new g.Plane([1e6, 0, 0], [1, 0, 0], [1e-7, 0, 1]), undefined);
-  planes.properties(false, false);
-  planes.pair(0, 1);
-  planes.pair(1, 0);
-  const gaps = planes
-    .run()
-    .pairs()
-    .map((p) => p.measurements().find((m) => m.field() === g.InspectionField.PlaneSeparation));
+  const planes = g.measure([
+    g.MeasurementSelection.plane(g.Plane.XY),
+    g.MeasurementSelection.plane(new g.Plane([1e6, 0, 0], [1, 0, 0], [1e-7, 0, 1])),
+  ], { settings, pairs: [[0, 1], [1, 0]] });
+  if (error(() => planes.minimum_distance)?.[0] !== "Ambiguous") {
+    throw new Error("multi-pair report returned an ambiguous convenience value");
+  }
+  const pairs = planes.pairs();
+  if (JSON.stringify(pairs.map((pair) => nums(pair.selections()))) !== "[[0,1],[1,0]]") {
+    throw new Error("measurement did not preserve pair order");
+  }
+  const gaps = pairs.map((p) =>
+    p.measurements().find((m) => m.field() === g.MeasurementField.PlaneSeparation),
+  );
   if (
     Math.abs(gaps[0].value() - 0.05) > rounding ||
     gaps[0].value() !== gaps[1].value() ||
@@ -505,11 +636,10 @@ function taperedHelixValues() {
     g.Path.helix_tapered_about(g.Axis.Z, [1, 0, 0], 3, 4, 2, 6),
   ];
   const ends = paths.map((p) => closePoint(p.start(), [3, 0, 0]).concat(closePoint(p.end(), [4, 0, 6])));
-  const inspect = new g.Inspection();
-  inspect.path(paths[0], undefined);
-  const kind = inspect.run().items()[0].kind();
-  if (kind !== g.InspectionShapeKind.Helix) throw new Error(`a tapered helix inspects as ${kind}`);
-  return [ends, g.InspectionShapeKind[kind]];
+  const report = g.measure([g.MeasurementSelection.path(paths[0])]);
+  const kind = report.items()[0].kind();
+  if (kind !== g.MeasurementShapeKind.Helix) throw new Error(`a tapered helix inspects as ${kind}`);
+  return [ends, g.MeasurementShapeKind[kind]];
 }
 
 function varyingFilletValues() {
@@ -649,7 +779,7 @@ function marksValues() {
     [mark.is_closed(part), part.faces().length, part.edges().length, part.is_valid()],
     [split.num_solids(), split.marks().length, mark.resolve(split).length, split.is_valid()],
     [circle.length, circle[0].is_closed(ring), close(ring.area(), 2 * (200 + 300 + 600))],
-    [grown.marks().length, record.dropped_marks().map((s) => s.from_entity()), nums(record.dropped_mark_counts())],
+    [grown.marks().length, record.dropped_marks().map((s) => s.from_entity().text()), nums(record.dropped_mark_counts())],
   ];
 }
 
@@ -816,8 +946,8 @@ const slot = () => built((p) => g.Sketch.slot(p, 8, 2).extrude(p, 1));
 const errors = {
   "negative box": () => g.Part.cuboid(-1, 1, 1),
   "large sketch fillet": () => built((p) => g.Sketch.rectangle(p, 2, 2).fillet_corners(p, 1.5)),
-  "missing id": () => box.face("Face(999v1)"),
-  "bad id": () => box.face("a face"),
+  "missing id": () => box.debug_face_by_record_key(g.VolatileRecordKey.parse("Face(999v1)")),
+  "bad id": () => box.debug_face_by_record_key(g.VolatileRecordKey.parse("a face")),
   "two sides": () => g.Sketch.regular_polygon(g.Part.empty(), 1, 2),
   "outer face removed": () => box.remove_faces(box.faces().highest(box, z)),
   "three tangents": () => g.Path.spline([0, 0, 0, 1, 1, 0], [1, 0, 0, 1, 0, 0, 1, 0, 0]),
@@ -862,6 +992,8 @@ const errors = {
     return part.sheets().get(0).into_solid(part, NaN);
   },
   "matching tolerance of zero": () => box.match_faces(box.fork(), 0),
+  "comparison tolerance of zero": () => box.compare_entities(box.fork(), g.Location.IDENTITY, 0),
+  "automatic alignment with an empty part": () => box.compare_entities(g.Part.empty()),
   "tolerance that is a string": () => box.match_faces(box.fork(), "1e-3"),
   "tolerance that is a part": () => g.Part.sew(facesApart(2), box),
   "given tolerance of zero": () => g.Tolerance.given(0),
@@ -922,7 +1054,29 @@ const defaults = {
   },
 };
 
+function splitChangeValues() {
+  const part = g.Part.cuboid(12, 8, 4);
+  const before = part.bodies().get(0);
+  const split = part.split(g.Plane.YZ, g.Keep.Both);
+  const change = split.changes();
+  const row = change.continuations().to_array().find((row) => {
+    const source = row.before();
+    return source instanceof g.Body && source.equals(before);
+  });
+  const removed = part.remove_body(split.below().get(0)).removed().bodies().get(0);
+  return [
+    split.above().length,
+    split.below().length,
+    change.created().faces().length,
+    change.modified().bodies().length,
+    row.after().bodies().length,
+    change.unresolved().bodies().length,
+    removed.resolve(part).length,
+  ];
+}
+
 const values = {
+  "split changes": splitChangeValues,
   "owner meshes": ownerMeshValues,
   sweep_translated: translatedSweepValues,
   extrude_tapered_rounded: roundedTaperValues,
@@ -951,7 +1105,7 @@ const values = {
     box
       .faces()
       .group_along(box, z)
-      .map((group) => group.ids()),
+      .map((group) => group.debug_record_keys().map((key) => key.text())),
   "colour ends": () => {
     const coloured = box.fork();
     coloured.set_colour([1, 1, 1, 1]);
@@ -962,7 +1116,7 @@ const values = {
   sources: () => {
     const target = box.fork();
     const tool = g.Part.cylinder(2, 40);
-    const origins = [target.part_key(), tool.part_key()];
+    const origins = [target.revision_id(), tool.revision_id()];
     if (origins[0] === origins[1]) throw new Error("independent inputs share a part key");
     target.cut(tool);
     return target
@@ -971,7 +1125,7 @@ const values = {
       .map((source) => {
         const origin = origins.indexOf(source.part());
         if (origin < 0) throw new Error("source does not name an input part version");
-        return [source.entity(), origin, source.from_entity()];
+        return [source.entity().text(), origin, source.from_entity().text()];
       });
   },
   step: () => {
@@ -985,11 +1139,11 @@ const values = {
   distance: () => {
     const placed = box.fork();
     placed.move_by(at(20, 0, 0));
-    return ((d) => [d.distance(), nums(d.points()), d.faces()])(box.distance_to(placed));
+    return ((d) => [d.distance(), nums(d.points()), d.faces().to_array().map(f=>f.debug_record_key().text())])(box.distance_to(placed));
   },
   "face distance": () => box.faces().get(0).distance_to(box, box.faces().get(1)).distance(),
   "sketch face": () =>
-    ((part) => [part.area(), part.num_solids(), part.faces().ids(), part.edges().length])(
+    ((part) => [part.area(), part.num_solids(), part.faces().debug_record_keys().map((key) => key.text()), part.edges().length])(
       built((p) =>
         g.Sketch.rectangle(p, 4, 4)
           .cut(p, g.Sketch.circle(p, 1))
@@ -1011,7 +1165,7 @@ const values = {
           list(g.SketchList, [g.Sketch.circle(p, 4), g.Sketch.rectangle(p, 6, 6).move_by(p, at(0, 0, 10))]),
         ),
       ),
-    ].map((part) => [part.area(), part.num_solids(), part.num_sheets(), part.faces().ids(), part.edges().length]),
+    ].map((part) => [part.area(), part.num_solids(), part.num_sheets(), part.faces().debug_record_keys().map((key) => key.text()), part.edges().length]),
   "open chains": () =>
     [
       built((p) => g.Chain.polyline(p, [0, 0, 3, 0, 3, 2]).extrude_open(p, 5)),
@@ -1033,13 +1187,13 @@ const values = {
           ]),
         ),
       ),
-    ].map((part) => [part.area(), part.num_solids(), part.num_sheets(), part.faces().ids(), part.edges().length]),
+    ].map((part) => [part.area(), part.num_solids(), part.num_sheets(), part.faces().debug_record_keys().map((key) => key.text()), part.edges().length]),
   "chain offsets": () => {
     const part = g.Part.empty();
     const l = g.Chain.polyline(part, [0, 0, 2, 0, 2, 1]);
     const all = (found) => (Array.isArray(found) ? found : found.to_array());
     const sheetArea = (c) =>
-      all(c.extrude_open(part, 1)).reduce((total, s) => total + s.area(part), 0);
+      all(c.extrude_open(part, 1).sheets()).reduce((total, s) => total + s.area(part), 0);
     const loops = g.Chain.polyline(part, [-0.5, 4, -0.5, 2, -2, 2, -2, 0, 2, 0, 2, 2, 0.5, 2, 0.5, 4]).offset_both(
       part,
       0.6,
@@ -1070,7 +1224,7 @@ const values = {
     nums(new g.Axis([1, 2, 3], [0, 0, 1]).closest_point([5, 6, 7])),
     g.Axis.X.angle_to(new g.Axis([0, 0, 0], [1, 1, 0])),
   ],
-  difference: () => box.edges().difference(box.edges().parallel_to(box, z)).ids(),
+  difference: () => box.edges().difference(box.edges().parallel_to(box, z)).debug_record_keys().map((key) => key.text()),
   overlap: () => {
     const placed = box.fork();
     placed.move_by(at(5, 0, 0));
@@ -1083,9 +1237,9 @@ const values = {
     placed.move_by(at(5, 0, 0));
     return box
       .diff(placed, 1.0, 15.0, "mesh")
-      .removed()[0]
+      .removed()[0].part_with_sources()
       .sources()
-      .map((f) => [f.face(), f.sources(0), f.sources(1)]);
+      .map((f) => [f.face().debug_record_key().text(), ...[0,1].map(i=>f.sources(i).to_array().map(h=>h.debug_record_key().text()))]);
   },
   "step placements": () => {
     const placed = box.fork();
@@ -1110,18 +1264,18 @@ const values = {
       .map((f) => round.is_coaxial(plate, f))
       .concat([rims.get(0).is_coaxial(plate, rims.get(1))]);
   },
-  sheets: () => sheetValues(box, box.bodies().get(0).into_sheet(box).to_array()),
+  sheets: () => sheetValues(box, box.bodies().get(0).into_sheet(box).sheets().to_array()),
   "trimmed sheet": () => {
     const part = built((p) => g.Sketch.rectangle(p, 10, 20).face(p));
     const tool = g.Sketch.rectangle(part, 4, 40).move_by(part, at(0, 0, 5));
-    return sheetValues(part, part.sheets().get(0).trim(part, tool, [3, 0, 0]).to_array());
+    return sheetValues(part, part.sheets().get(0).trim(part, tool, [3, 0, 0]).sheets().to_array());
   },
   "sheet from faces": () => {
     const part = g.Sheet.from_faces(box, list(g.FaceList, box.faces().to_array().slice(0, 5)));
     return [
       part.num_solids(),
-      part.faces().ids(),
-      part.sheets().to_array().map((s) => [s.id(), s.is_closed(part), s.area(part)]),
+      part.faces().debug_record_keys().map((key) => key.text()),
+      part.sheets().to_array().map((s) => [s.debug_record_key().text(), s.is_closed(part), s.area(part)]),
       part
         .edges()
         .to_array()
@@ -1130,6 +1284,8 @@ const values = {
   },
   sewn: sewnValues,
   thickened: thickenedValues,
+  "entity comparison": comparisonValues,
+  "entity comparison of products": productComparisonValues,
   "sheet booleans": () => ["fuse_sheets", "cut_sheets", "intersect_sheets"].map(sheetBoolean),
   pieces: () =>
     ((pieces) => [
@@ -1139,15 +1295,15 @@ const values = {
         part.cut(g.Part.cuboid(2, 2, 2));
         return part.volume();
       })(pieces.part()),
-      pieces.pieces().map((p) => [p.body().id(), p.in_target(), p.in_tool()]),
-      pieces.shared().map((s) => [s.a().id(), s.b().id()]),
+      pieces.pieces().map((p) => [p.body().debug_record_key().text(), p.in_target(), p.in_tool()]),
+      pieces.shared().map((s) => [s.a().debug_record_key().text(), s.b().debug_record_key().text()]),
     ])(box.pieces(g.Part.cuboid(10, 20, 30, at(5, 5, 5)))),
   "entities swept": () => [
     ((pieces) => [
       pieces.part().num_solids(),
       pieces.part().volume(),
-      pieces.pieces().map((p) => [p.body().id(), p.in_target(), p.in_tool()]),
-      pieces.shared().map((s) => [s.a().id(), s.b().id()]),
+      pieces.pieces().map((p) => [p.body().debug_record_key().text(), p.in_target(), p.in_tool()]),
+      pieces.shared().map((s) => [s.a().debug_record_key().text(), s.b().debug_record_key().text()]),
     ])(
       box.extrude_entities(
         box.faces().highest(box, z),
@@ -1177,26 +1333,26 @@ const values = {
     ),
   ],
   imprinted: () =>
-    ((made) => [made.edges().ids(), made.faces().ids(), box.num_faces()])(
+    ((made) => [made.edges().debug_record_keys().map((key) => key.text()), made.faces().debug_record_keys().map((key) => key.text()), box.num_faces()])(
       box.imprint(g.Part.cuboid(10, 20, 30, at(5, 5, 5))),
     ),
   "imprinted by a sheet": () =>
-    ((part) => [part.imprint(sheetAt(0)).edges().ids(), part.num_faces()])(box.fork()),
+    ((part) => [part.imprint(sheetAt(0)).edges().debug_record_keys().map((key) => key.text()), part.num_faces()])(box.fork()),
   "pieces by a sheet": () =>
     ((pieces) => [
       pieces.part().num_solids(),
       pieces.part().volume(),
-      pieces.pieces().map((p) => [p.body().id(), p.in_target(), p.in_tool()]),
-      pieces.shared().map((s) => [s.a().id(), s.b().id()]),
-      pieces.sheets().to_array().map((s) => s.id()),
+      pieces.pieces().map((p) => [p.body().debug_record_key().text(), p.in_target(), p.in_tool()]),
+      pieces.shared().map((s) => [s.a().debug_record_key().text(), s.b().debug_record_key().text()]),
+      pieces.sheets().to_array().map((s) => s.debug_record_key().text()),
       pieces.part().area(),
     ])(box.pieces(sheetAt(0))),
   "cookie cut": () =>
     [g.Combine.Fuse, g.Combine.Cut, g.Combine.Intersect].map((op) =>
       ((part) => [
-        part.cookie_cut(g.Part.cuboid(10, 20, 30, at(5, 5, 5)), op).to_array().map((s) => s.id()),
+        part.cookie_cut(g.Part.cuboid(10, 20, 30, at(5, 5, 5)), op).sheets().to_array().map((s) => s.debug_record_key().text()),
         part.num_solids(),
-        part.faces().ids(),
+        part.faces().debug_record_keys().map((key) => key.text()),
         part.area(),
       ])(box.fork()),
     ),
@@ -1221,7 +1377,7 @@ for (const [name, make] of Object.entries(parts)) {
     console.log(JSON.stringify({ part: name, ...measured(part) }));
   } catch (e) {
     if (typeof e.kind !== "string") throw e;
-    console.log(JSON.stringify({ part: name, raised: [e.kind, e.operation, e.entities] }));
+    console.log(JSON.stringify({ part: name, raised: [e.kind, e.operation, e.debug_record_keys.map(key => key.text())] }));
   }
 }
 for (const [name, make] of Object.entries(errors)) {

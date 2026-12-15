@@ -344,7 +344,7 @@ class ArtifactTest(unittest.TestCase):
                 g.Part.cylinder(2, 2, at=g.Location.translation(0, 0, 4)),
             ],
         )
-        expected_faces = {face.id(): face for face in drilled.faces()}
+        expected_faces = {face.debug_record_key().text(): face for face in drilled.faces()}
         (hole,) = drilled.features().holes()
         volume = drilled.volume()
         with tempfile.TemporaryDirectory() as temp:
@@ -360,17 +360,39 @@ class ArtifactTest(unittest.TestCase):
         self.assertAlmostEqual(restored.volume(), volume)
         self.assertAlmostEqual(again.volume(), volume)
         (again_hole,) = again.features().holes()
-        self.assertEqual([face.id() for face in again_hole.faces()], [face.id() for face in hole.faces()])
-        self.assertEqual({face.id() for face in restored.faces()}, set(expected_faces))
+        self.assertEqual(
+            [face.debug_record_key().text() for face in again_hole.faces()],
+            [face.debug_record_key().text() for face in hole.faces()],
+        )
+        self.assertEqual({face.debug_record_key().text() for face in restored.faces()}, set(expected_faces))
         for face_id, face in expected_faces.items():
-            other = restored.face(face_id)
+            (other,) = face.resolve(restored)
+            self.assertEqual(other.debug_record_key().text(), face_id)
             self.assertAlmostEqual(face.area(drilled), other.area(restored))
             for original, loaded in zip(face.centre(drilled), other.centre(restored), strict=True):
                 self.assertAlmostEqual(original, loaded)
         (restored_hole,) = restored.features().holes()
         self.assertEqual(restored_hole.kind(), hole.kind())
-        self.assertEqual([face.id() for face in restored_hole.faces()], [face.id() for face in hole.faces()])
+        self.assertEqual(
+            [face.debug_record_key().text() for face in restored_hole.faces()],
+            [face.debug_record_key().text() for face in hole.faces()],
+        )
         self.assertEqual([step.kind() for step in restored_hole.steps()], [step.kind() for step in hole.steps()])
+
+    def test_analysis_handles_stay_with_the_correct_operands_after_two_saves(self):
+        a = g.Part.cuboid(2, 2, 2)
+        b = g.Part.cuboid(2, 2, 2, at=g.Location.translation(4, 0, 0))
+        faces = a.distance_to(b).faces()
+        hit = a.mesh(0.1, 15).face(0)
+        left, right, pair, triangle = self._saved_twice((a, b, faces, hit))
+        self.assertEqual(left.resolve([pair[0], triangle, triangle]), list(dict.fromkeys([pair[0], triangle])))
+        self.assertEqual(right.resolve([pair[1]]), [pair[1]])
+        with self.assertRaises(g.WrongPartError):
+            pair[0].area(right)
+        with self.assertRaises(g.WrongPartError):
+            triangle.area(a)
+        detached = self._saved_twice(hit)
+        self.assertEqual(detached.resolve(a), [hit])
 
     def test_handles_saved_with_their_part_name_its_entities_in_each_load(self):
         block = g.Part.cuboid(4, 4, 4)
@@ -425,11 +447,133 @@ class ArtifactTest(unittest.TestCase):
         self.assertIs(loaded["again"], loaded["outline"])
         self.assertEqual(part.sketches(), [loaded["outline"]])
         self.assertEqual(part.chains(), [loaded["path"]])
-        (made,) = loaded["feature"]
+        (made,) = loaded["feature"].regions()
         self.assertEqual(made.body(), part.bodies()[0])
-        self.assertEqual(len(loaded["outline"].extrude(part, -4)), 1)
-        self.assertEqual(len(loaded["path"].extrude_open(part, 4)), 1)
+        self.assertEqual(len(loaded["outline"].extrude(part, -4).regions()), 1)
+        self.assertEqual(len(loaded["path"].extrude_open(part, 4).sheets()), 1)
         self.assertEqual(len(part.bodies()), 2)
+
+    def test_split_successors_match_merge_predecessors_after_each_save(self):
+        plate = g.Part.cuboid(12, 8, 4)
+        (top,) = plate.faces().highest(plate, g.Axis.Z)
+        strip = g.Sketch.rectangle(plate, 2, 20)
+        strip = strip.move_by(plate, g.Location.translation(0, 0, 2))
+        split = plate.split_face(top, strip)
+        pieces = top.resolve(plate)
+        self.assertEqual(len(pieces), 3)
+        keys = {face.debug_record_key() for face in pieces}
+        stable_ids = {face.stable_id() for face in pieces}
+
+        paired = (plate, top, split)
+        with tempfile.TemporaryDirectory() as temp:
+            for directory in ("first", "second"):
+                folder = Path(temp) / directory
+                save_model(folder, paired, {})
+                paired = ModelArtifact(folder).load()
+                owner, selected, result = paired
+                rows = {row.before(): row.after() for row in result.changes().continuations()}
+                self.assertEqual(list(rows[selected].faces()), selected.resolve(owner))
+                self.assertEqual(len(rows[selected].faces()), 3)
+
+        healed = plate.heal()
+
+        def check(value, bound):
+            part, split, changes, prior = value
+            (current,) = part.faces().highest(part, g.Axis.Z)
+            rows = [
+                row
+                for row in changes.continuations()
+                if isinstance(row.before(), g.Face) and row.before().debug_record_key() in keys
+            ]
+            predecessors = {row.before(): row.after() for row in rows}
+            self.assertEqual(len(predecessors), 3)
+            self.assertEqual({face.debug_record_key() for face in predecessors}, keys)
+            self.assertEqual({face.stable_id() for face in predecessors}, stable_ids)
+            self.assertNotIn(current, predecessors)
+
+            split_row = next(
+                row for row in split.changes().continuations() if row.before().stable_id() == top.stable_id()
+            )
+            outputs = set(split_row.after().faces())
+            self.assertEqual(len(outputs), 3)
+            self.assertEqual(outputs, predecessors.keys())
+            modified = set(split.changes().modified().faces())
+            self.assertTrue(outputs.issubset(modified))
+            self.assertEqual({face.debug_record_key() for face in outputs}, keys)
+            for face in outputs:
+                self.assertEqual(face.resolve(part), [current])
+
+            for face, successors in predecessors.items():
+                self.assertEqual(face.resolve(part), [current])
+                self.assertEqual(successors.faces()[0].resolve(part), [current])
+                if bound:
+                    self.assertEqual(face.area(part), current.area(part))
+            self.assertEqual(prior.resolve(part), [current])
+            if bound:
+                self.assertEqual(prior, current)
+
+        value = (plate, split, healed, pieces[0])
+        check(value, bound=False)
+        ordinary = value
+        for _ in range(2):
+            ordinary = pickle.loads(pickle.dumps(ordinary))
+            check(ordinary, bound=False)
+
+        with tempfile.TemporaryDirectory() as temp:
+            for directory in ("first", "second"):
+                folder = Path(temp) / directory
+                save_model(folder, value, {})
+                value = ModelArtifact(folder).load()
+                check(value, bound=True)
+
+    def test_created_bodies_keep_their_identities_when_a_later_fuse_merges_them(self):
+        part = g.Part.empty()
+        left = g.Sketch.rectangle(part, 4, 4)
+        right = g.Sketch.rectangle(part, 4, 4).translate(part, 8, 0)
+        extrusion = left.fuse(part, right).extrude(part, 4)
+        created = extrusion.changes().created().bodies()
+        self.assertEqual(len(created), 2)
+        keys = {body.debug_record_key() for body in created}
+        fused = part.fuse(g.Part.cuboid(8, 2, 2, at=g.Location.translation(4, 0, 2)))
+
+        part, extrusion, fused = self._saved_twice((part, extrusion, fused))
+        (current,) = part.bodies()
+        created = set(extrusion.changes().created().bodies())
+        self.assertEqual(len(created), 2)
+        self.assertEqual({body.debug_record_key() for body in created}, keys)
+        inputs = {row.before() for row in fused.changes().continuations() if isinstance(row.before(), g.Body)}
+        self.assertEqual(created, inputs)
+        for body in created:
+            self.assertEqual(body.resolve(part), [current])
+
+    def test_edit_results_bind_to_the_explicit_part_and_save_detached(self):
+        part = g.Part.cuboid(12, 8, 4)
+        original = part.bodies()[0]
+        split = part.split(g.Plane.YZ, g.Keep.Both)
+        removed_body = split.below()[0]
+        removed = part.remove_body(removed_body)
+        part.set_name("one half")
+        loaded, split_out, removed_out, removed_body = self._saved_twice((part, split, removed, removed_body))
+        self.assertEqual(split_out.above(), loaded.bodies())
+        self.assertIn(loaded.bodies()[0], split_out.changes().modified().bodies())
+        self.assertIn(removed_body, set(removed_out.removed().bodies()))
+        self.assertEqual(removed_out.removed().bodies()[0].resolve(loaded), [])
+        self.assertEqual(len(split_out.changes().created().faces()), 2)
+        rows = [row for row in split_out.changes().continuations() if isinstance(row.before(), g.Body)]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(len(rows[0].after().bodies()), 2)
+
+        detached = split
+        with tempfile.TemporaryDirectory() as temp:
+            for name in ("first", "second"):
+                folder = Path(temp) / name
+                save_model(folder, detached, {})
+                artifact = ModelArtifact(folder)
+                definitions, _, _ = artifact.geometry.restore()
+                self.assertEqual(len(definitions), 0)
+                detached = artifact.load()
+        self.assertEqual(detached.above()[0].resolve(part), part.bodies())
+        self.assertEqual(original.resolve(part), part.bodies())
 
     def test_a_sketch_does_not_save_its_part(self):
         plate = g.Part.empty()
@@ -444,7 +588,7 @@ class ArtifactTest(unittest.TestCase):
             self.assertEqual(len(artifact.geometry.restore()[0]), 1)
             loaded = artifact.load()
         self.assertEqual([placement.name for placement in display.placements], ["shown"])
-        self.assertEqual(loaded["outline"].id(), outline.id())
+        self.assertEqual(loaded["outline"].debug_record_key().text(), outline.debug_record_key().text())
         with self.assertRaises(g.WrongPartError):
             loaded["outline"].extrude(loaded["shown"], 1)
 
@@ -645,6 +789,25 @@ class ArtifactTest(unittest.TestCase):
         self.assertTrue(fresh.is_current(part))
         self.assertEqual(fresh.thin_walls(), [])
 
+    def test_recognition_skips_keep_handle_and_key_after_two_saves(self):
+        bore = g.Part.cuboid(10, 10, 10)
+        bore.counter_bore_hole(g.Location.translation(0, 0, 5), 1, 2, 1)
+        covers = [g.Part.cuboid(10, 10, 1, g.Location.translation(5, 0, z)) for z in (-10, 10)]
+        part = g.Part.union([bore, *covers])
+        with self.assertWarns(g.IncompleteFeatureWarning):
+            features = part.features(occlusion=False)
+        skipped = features.recognition_skipped()
+        self.assertEqual(len(skipped), 2)
+        loaded, report, rows = self._saved_twice((part, features, skipped))
+        for source in (report.recognition_skipped(), rows):
+            self.assertEqual(len(source), 2)
+            for row in source:
+                self.assertEqual(row.entity().debug_record_key(), row.debug_record_key())
+                self.assertGreater(row.entity().area(loaded), 0)
+        detached = pickle.loads(pickle.dumps(pickle.loads(pickle.dumps(skipped))))
+        for row in detached:
+            self.assertEqual(len(row.entity().resolve(part)), 1)
+
     def test_recognition_artifact_keeps_occluded_faces_and_failed_check_diagnostics(self):
         part = g.Part.cuboid(6, 6, 6)
         part.cut(g.Part.cuboid(2, 2, 2))
@@ -700,7 +863,7 @@ class ArtifactTest(unittest.TestCase):
 
     def test_feature_dataclass_survives_edits_and_repeated_saves(self):
         part = g.Part.empty()
-        (blank,) = g.Sketch.rectangle(part, 4, 4).extrude(part, 4)
+        (blank,) = g.Sketch.rectangle(part, 4, 4).extrude(part, 4).regions()
         plate = self._saved_twice(Plate(part, PlateFeatures(blank.end_faces()[0])))
         self.assertAlmostEqual(plate.features.top.area(plate.part), 16)
         plate.part.cut(g.Part.cuboid(1, 8, 16))
@@ -712,6 +875,26 @@ class ArtifactTest(unittest.TestCase):
             plate.part.remove_body(body)
         plate = self._saved_twice(plate)
         self.assertEqual(plate.features.top.resolve(plate.part), [])
+
+    def test_occurrence_references_survive_worker_saves_without_owning_geometry(self):
+        part = g.Part.cuboid(2, 3, 4)
+        joint = g.Assembly("joint")
+        joint.place(part, bodies=part.bodies())
+        frame = g.Assembly("frame")
+        frame.place(joint, "same")
+        frame.place(joint, "same", g.Location.translation(10, 0, 0))
+        near, far = (use.occurrence_ref for use in frame.iter_placed_parts())
+        self.assertNotEqual(near, far)
+        self.assertEqual(near.path[-1], far.path[-1])
+        self.assertEqual(self._saved_twice(far), far)
+        loaded, saved = self._saved_twice((frame, far))
+        self.assertEqual(saved, far)
+        self.assertEqual(loaded.resolve_occurrence(far).location.position(), (10, 0, 0))
+        self.assertIs(loaded.resolve_occurrence(near).part, loaded.resolve_occurrence(far).part)
+        self.assertIsNot(loaded.resolve_occurrence(near).part, part)
+        loaded.reorder(1, 0)
+        self.assertEqual(loaded.resolve_occurrence(far).path, (0, 0))
+        self.assertEqual(frame.resolve_occurrence(far).path, (1, 0))
 
     def test_retargeted_selectors_and_feature_handles_do_not_keep_the_source(self):
         part = g.Part.cuboid(4, 4, 4)
@@ -768,6 +951,199 @@ class ArtifactTest(unittest.TestCase):
                         self.assertIs(loaded, value["assembly"].placements[0])
                     self.assertEqual(loaded.bodies[0].resolve(loaded.target), loaded.target.bodies())
                     self.assertEqual(loaded.bodies[0].colour(loaded.target), None)
+
+    @staticmethod
+    def _current_faces(faces, part):
+        # Comparisons keep the original issuing history, even through a later merge.
+        return {current for face in faces for current in face.resolve(part)}
+
+    def test_matches_only_bind_to_definitions_returned_with_them(self):
+        before = g.Part.cuboid(8, 4, 2)
+        after = g.Part.cuboid(8, 4, 2)
+        after.cut(g.Part.cuboid(2, 6, 6))
+        matches = before.compare_entities(after, transform=g.Location.IDENTITY)
+        (top,) = before.faces().highest(before, g.Axis.Z)
+        fork = after.fork()
+        fork.move_by(g.Location.translation(1, 0, 0))
+        for model, count in [
+            (matches, 0),
+            ((matches, top, matches.unmatched_after()), 0),
+            ((matches, top, fork), 1),
+            ((matches, top, after), 1),
+            ((matches, top, before, after), 2),
+            ((before, after, top, matches), 2),
+            ((before, before.compare_entities(before, transform=g.Location.IDENTITY)), 1),
+        ]:
+            with self.subTest(definitions=count), tempfile.TemporaryDirectory() as temp:
+                for name in ("first", "second"):
+                    path = Path(temp) / name
+                    save_model(path, model, {})
+                    artifact = ModelArtifact(path)
+                    parts, _, _ = artifact.geometry.restore()
+                    self.assertEqual(len(parts), count)
+                    if count == 0:
+                        display, _ = read_geometry(path)
+                        self.assertFalse(display.placements)
+                    model = artifact.load()
+
+        detached, source, unmatched = self._saved_twice((matches, top, matches.unmatched_after()))
+        self.assertEqual(len(unmatched.faces()), 2)
+        pieces = detached.forward_faces(source)
+        self.assertEqual(len(pieces), 2)
+        for piece in pieces:
+            with self.assertRaises(g.WrongPartError):
+                piece.area(after)
+            (current,) = piece.resolve(after)
+            self.assertAlmostEqual(current.area(after), 12)
+
+        report, source, edited = self._saved_twice((matches, top, fork))
+        for piece in report.forward_faces(source):
+            with self.assertRaises(g.WrongPartError):
+                piece.area(edited)
+            (current,) = piece.resolve(edited)
+            self.assertAlmostEqual(current.area(edited), 12)
+
+        report, source, target = self._saved_twice((matches, top, after))
+        self.assertAlmostEqual(sum(face.area(target) for face in report.forward_faces(source)), 24)
+
+    def test_matches_save_diagnostics_and_pose_even_when_neither_part_is_returned(self):
+        before = g.Part.cuboid(2, 2, 2)
+        after = g.Part.cuboid(2, 2, 2, at=g.Location.translation(5, 2, 1))
+        with self.assertWarns(UserWarning):
+            report = before.compare_entities(after)
+        loaded, issues = self._saved_twice((report, report.issues()))
+        self.assertTrue(loaded.ambiguous())
+        self.assertEqual(loaded.transform().matrix(), report.transform().matrix())
+        self.assertEqual(loaded.transform().position(), report.transform().position())
+        self.assertEqual([i.code() for i in issues].count("ambiguous_alignment"), 1)
+        self.assertEqual([i.message() for i in loaded.issues()], [i.message() for i in issues])
+
+        after.set_product([], [], [])
+        empty = before.compare_entities(after, transform=g.Location.IDENTITY)
+        both, a, b = self._saved_twice((empty, before, after))
+        self.assertFalse(both.forward_faces(a.faces()))
+        self.assertEqual(self._current_faces(both.unmatched_before().faces(), a), set(a.faces()))
+        self.assertFalse(both.unmatched_after().faces())
+        with self.assertRaises(g.InvalidArgumentError):
+            both.reverse_faces(b.faces())
+
+    def test_matches_bind_each_side_in_nested_assemblies_and_release_targets(self):
+        source = g.Part.cuboid(8, 4, 2)
+        target = g.Part.cuboid(8, 4, 2)
+        source.set_name("plate")
+        target.set_name("plate")
+        matches = source.compare_entities(target, transform=g.Location.IDENTITY)
+        module = g.Assembly()
+        module.place(source, "before")
+        module.place(target, "after")
+        root = g.Assembly()
+        root.place(module, "first")
+        root.place(module, "second")
+        report, assembly = self._saved_twice((matches, root))
+        first, second = assembly.placements
+        self.assertIs(first.target, second.target)
+        old, new = first.target.placements
+        faces = report.forward_faces(old.target.faces())
+        self.assertEqual(set(faces), set(new.target.faces()))
+        self.assertEqual(set(report.reverse_faces(faces)), set(old.target.faces()))
+        ref = weakref.ref(new.target)
+        new.target = g.Part.cuboid(3, 2, 1)
+        self.assertIsNone(ref())
+        with self.assertRaises(g.WrongPartError):
+            faces[0].area(new.target)
+
+    def test_matches_reject_the_opposite_load_even_with_the_same_origin(self):
+        part = g.Part.cuboid(8, 4, 2)
+        face = part.faces()[0]
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "plate"
+            save_model(path, Plate(part, PlateFeatures(face)), {})
+            artifact = ModelArtifact(path)
+            a, b = artifact.load(), artifact.load()
+        pairs = a.part.compare_entities(b.part, transform=g.Location.IDENTITY)
+        a, b, pairs = self._saved_twice((a, b, pairs))
+        self.assertEqual(self._current_faces(pairs.forward_faces(a.features.top), b.part), {b.features.top})
+        self.assertEqual(self._current_faces(pairs.reverse_faces(b.features.top), a.part), {a.features.top})
+        with self.assertRaises(g.WrongPartError):
+            pairs.forward_faces(b.features.top)
+        with self.assertRaises(g.WrongPartError):
+            pairs.reverse_faces(a.features.top)
+
+    def test_a_saved_comparison_preserves_the_original_face_after_a_split(self):
+        before = g.Part.cuboid(8, 4, 2)
+        after = g.Part.cuboid(8, 4, 2)
+        matches = before.compare_entities(after, transform=g.Location.IDENTITY)
+        (top,) = before.faces().highest(before, g.Axis.Z)
+        after.cut(g.Part.cuboid(2, 6, 6))
+        matches, before, after, top = self._saved_twice((matches, before, after, top))
+        (original,) = matches.forward_faces(top)
+        self.assertEqual(set(original.resolve(after)), set(after.faces().highest(after, g.Axis.Z)))
+        self.assertEqual(len(original.resolve(after)), 2)
+        self.assertEqual(self._current_faces(matches.reverse_faces(original), before), {top})
+
+    def test_matches_distinguish_a_split_from_its_last_survivor(self):
+        source = g.Part.cuboid(8, 4, 2)
+        (top,) = source.faces().highest(source, g.Axis.Z)
+        source.cut(g.Part.cuboid(2, 6, 6))
+        target = source.fork()
+        matches = source.compare_entities(target, transform=g.Location.IDENTITY)
+        removed, _ = source.bodies()
+        source.remove_body(removed)
+        (survivor,) = source.faces().highest(source, g.Axis.Z)
+        self.assertEqual(len(matches.forward_faces(top)), 2)
+        self.assertEqual(len(matches.forward_faces(survivor)), 1)
+        matches, source, target, top, survivor = self._saved_twice((matches, source, target, top, survivor))
+        self.assertEqual(top.resolve(source), survivor.resolve(source))
+        self.assertEqual(len(matches.forward_faces(top)), 2)
+        self.assertEqual(len(matches.forward_faces(survivor)), 1)
+
+    def test_matches_keep_selections_issued_on_an_intermediate_load_before_a_merge(self):
+        a = g.Part.cuboid(8, 4, 2)
+        a.cut(g.Part.cuboid(2, 6, 6))
+        b = a.fork()
+        report = a.compare_entities(b, transform=g.Location.IDENTITY)
+        report, a, b = self._saved_twice((report, a, b))
+        left, right = a.faces().highest(a, g.Axis.Z).sort_along(a, g.Axis.X)
+        self.assertEqual(len(report.forward_faces([left, right])), 2)
+        a.fuse(g.Part.cuboid(4, 4, 2))
+        report, a, b, left, right = self._saved_twice((report, a, b, left, right))
+        first, second = b.faces().highest(b, g.Axis.Z).sort_along(b, g.Axis.X)
+        self.assertEqual(left.resolve(a), right.resolve(a))
+        self.assertEqual(self._current_faces(report.forward_faces(left), b), {first})
+        self.assertEqual(self._current_faces(report.forward_faces(right), b), {second})
+        self.assertEqual(len(report.forward_faces([left, right])), 2)
+
+    def test_merged_faces_keep_their_distinct_destinations_through_two_saves(self):
+        def slotted():
+            plate = g.Part.cuboid(8, 4, 2)
+            plate.cut(g.Part.cuboid(2, 6, 6))
+            return plate
+
+        before, after = slotted(), slotted()
+        matches = before.compare_entities(after, transform=g.Location.IDENTITY)
+        left, right = before.faces().highest(before, g.Axis.Z).sort_along(before, g.Axis.X)
+        extracted = matches.forward_faces([left, right])
+        before.fuse(g.Part.cuboid(4, 4, 2))
+        self.assertEqual(left.resolve(before), right.resolve(before))
+        report, a, b, x, y, saved = self._saved_twice((matches, before, after, left, right, extracted))
+        self.assertEqual(len(x.resolve(a)), 1)
+        self.assertEqual(x.resolve(a), y.resolve(a))
+        first, second = b.faces().highest(b, g.Axis.Z).sort_along(b, g.Axis.X)
+        self.assertEqual(self._current_faces(report.forward_faces(x), b), {first})
+        self.assertEqual(self._current_faces(report.forward_faces(y), b), {second})
+        self.assertEqual(self._current_faces(report.forward_faces([x, y]), b), {first, second})
+        self.assertEqual(self._current_faces(saved, b), {first, second})
+        self.assertEqual(len(report.reverse_faces(saved)), 2)
+
+        # Keep the destination selection separately through a detached save and
+        # a merge. Each returned face still identifies its own source and fork face.
+        fork = after.fork()
+        detached, selected = self._saved_twice((matches, extracted))
+        after.fuse(g.Part.cuboid(4, 4, 2))
+        report, selected, merged, original = self._saved_twice((detached, selected, after, fork))
+        self.assertEqual(selected[0].resolve(merged), selected[1].resolve(merged))
+        self.assertEqual(len(report.reverse_faces(selected)), 2)
+        self.assertEqual(len({face.resolve(original)[0] for face in selected}), 2)
 
     def _saved_twice(self, value):
         with tempfile.TemporaryDirectory() as temp:
@@ -848,8 +1224,8 @@ class ArtifactTest(unittest.TestCase):
                         self.assertEqual(placed.bodies, list(part.bodies()))
                 placement.target = before
                 self.assertEqual(
-                    sorted(b.id() for s in placement.bodies for b in s.resolve(before)),
-                    sorted(b.id() for b in before.bodies()),
+                    sorted(b.debug_record_key().text() for s in placement.bodies for b in s.resolve(before)),
+                    sorted(b.debug_record_key().text() for b in before.bodies()),
                 )
                 if attached:
                     (placed,) = held.iter_placed_parts()

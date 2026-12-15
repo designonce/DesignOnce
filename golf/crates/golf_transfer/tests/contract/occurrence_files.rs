@@ -317,6 +317,7 @@ fn occurrence_writer_bytes() -> Result {
     after.replace_part(source, std::sync::Arc::new(sheet), &record.revisions)?;
     pin!("sheet-moved", bytes(diff(&before, &after)?)?);
     let placement = |name: &str| golf_transfer::PlacementRecord {
+        occurrence_id: Default::default(),
         target: golf_transfer::Definition::Part(0),
         name: Some(name.to_owned()),
         colour: None,
@@ -326,6 +327,8 @@ fn occurrence_writer_bytes() -> Result {
     let mut graph = api::AssemblyModel {
         parts: vec![std::sync::Arc::new(api::Part::cuboid(2., 3., 4., None)?)],
         layout: golf_transfer::AssemblyLayout {
+            occurrence_id: Default::default(),
+            name: "model".into(),
             assemblies: Vec::new(),
             roots: vec![placement("left"), placement("right")],
         },
@@ -369,6 +372,7 @@ fn occurrence_writer_bytes() -> Result {
     let [first_cube, second_cube]: [_; 2] = cubes.bodies().try_into().expect("two cubes");
     let chosen = |name: &str, y: f64, bodies: &[api::ModellingBody]| {
         Ok::<_, Box<dyn std::error::Error>>(golf_transfer::PlacementRecord {
+            occurrence_id: Default::default(),
             location: golf_transfer::geometry::Transform::from_kernel(
                 api::Location::translation(0., y, 0.)?.pose(),
             ),
@@ -379,6 +383,8 @@ fn occurrence_writer_bytes() -> Result {
     let mut subsets = api::AssemblyModel {
         parts: vec![cubes],
         layout: golf_transfer::AssemblyLayout {
+            occurrence_id: Default::default(),
+            name: "model".into(),
             assemblies: Vec::new(),
             roots: vec![
                 chosen("near", 0., &[first_cube])?,
@@ -396,13 +402,13 @@ fn occurrence_writer_bytes() -> Result {
         };
     let (written, placed_cubes) = models(&subsets)?;
     pin!("subsets", written);
-    subsets.layout.roots[1] = chosen("far", 8., &[first_cube])?;
+    subsets.layout.roots[1].bodies = Some(vec![first_cube.chosen()]);
     let (_, replaced) = models(&subsets)?;
     pin!(
         "subsets-replaced",
         bytes(Change::between_authored_models(&placed_cubes, &replaced)?)?
     );
-    subsets.layout.roots[0] = chosen("near", 0., &[])?;
+    subsets.layout.roots[0].bodies = Some(Vec::new());
     let (_, emptied) = models(&subsets)?;
     pin!(
         "subsets-emptied",
@@ -419,8 +425,11 @@ fn occurrence_writer_bytes() -> Result {
         let model = api::AssemblyModel {
             parts: vec![std::sync::Arc::new(part.snapshot())],
             layout: golf_transfer::AssemblyLayout {
+                occurrence_id: Default::default(),
+                name: "model".into(),
                 assemblies: Vec::new(),
                 roots: vec![golf_transfer::PlacementRecord {
+                    occurrence_id: Default::default(),
                     target: golf_transfer::Definition::Part(0),
                     name: Some("first".to_owned()),
                     colour: None,
@@ -452,6 +461,24 @@ fn occurrence_writer_bytes() -> Result {
     let full = uses(&export(&cubes)?)?;
     assert_eq!(full, (vec![Some(Vec::new())], 0));
     assert_eq!(uses(&api::apply_transfer_change(&before, &change)?)?, full);
+    graph.layout.roots.swap(0, 1);
+    let (_, reordered) = models(&graph)?;
+    pin!(
+        "authored-reorder",
+        bytes(Change::between_authored_models(&final_model, &reordered)?)?
+    );
+    graph.layout.roots.remove(1);
+    let (_, remaining) = models(&graph)?;
+    pin!(
+        "authored-remove-left",
+        bytes(Change::between_authored_models(&reordered, &remaining)?)?
+    );
+    graph.layout.roots.clear();
+    let (_, empty) = models(&graph)?;
+    pin!(
+        "authored-empty",
+        bytes(Change::between_authored_models(&final_model, &empty)?)?
+    );
     Ok(())
 }
 
@@ -469,6 +496,7 @@ fn a_flattened_import_places_each_parts_product_and_each_uses_chosen_bodies() ->
     cubes.set_product(&[first], &[], &[])?;
     let placement =
         |name: &str, bodies: Option<&[api::ModellingBody]>| golf_transfer::PlacementRecord {
+            occurrence_id: Default::default(),
             target: golf_transfer::Definition::Part(0),
             name: Some(name.to_owned()),
             colour: None,
@@ -478,6 +506,8 @@ fn a_flattened_import_places_each_parts_product_and_each_uses_chosen_bodies() ->
     let model = api::AssemblyModel {
         parts: vec![std::sync::Arc::new(cubes)],
         layout: golf_transfer::AssemblyLayout {
+            occurrence_id: Default::default(),
+            name: "model".into(),
             assemblies: Vec::new(),
             roots: vec![
                 placement("whole", None),
@@ -526,9 +556,10 @@ fn a_flattened_import_keeps_a_mixed_product_and_shares_a_part_between_identical_
         &api::Part::cuboid(1., 1., 1., Some(&api::Location::translation(-5., 0., 0.)?))?,
     ])?;
     let [first, _, small]: [_; 3] = part.bodies().try_into().expect("three cubes");
-    let sheet = small.into_sheet(&mut part)?;
+    let sheet = small.into_sheet(&mut part)?.sheets;
     part.set_product(&[first], &sheet, &[])?;
     let place = |name: &str| golf_transfer::PlacementRecord {
+        occurrence_id: Default::default(),
         target: golf_transfer::Definition::Part(0),
         name: Some(name.to_owned()),
         colour: None,
@@ -538,6 +569,8 @@ fn a_flattened_import_keeps_a_mixed_product_and_shares_a_part_between_identical_
     let model = api::AssemblyModel {
         parts: vec![std::sync::Arc::new(part)],
         layout: golf_transfer::AssemblyLayout {
+            occurrence_id: Default::default(),
+            name: "model".into(),
             assemblies: Vec::new(),
             roots: vec![place("one"), place("two")],
         },
@@ -579,6 +612,7 @@ fn a_placement_of_the_bodies_of_a_parts_product_shares_its_step_definition() -> 
     cubes.set_product(&[first], &[], &[])?;
     let place =
         |name: &str, bodies: Option<&[api::ModellingBody]>| golf_transfer::PlacementRecord {
+            occurrence_id: Default::default(),
             target: golf_transfer::Definition::Part(0),
             name: Some(name.to_owned()),
             colour: None,
@@ -588,6 +622,8 @@ fn a_placement_of_the_bodies_of_a_parts_product_shares_its_step_definition() -> 
     let model = |roots| api::AssemblyModel {
         parts: vec![std::sync::Arc::new(cubes.snapshot())],
         layout: golf_transfer::AssemblyLayout {
+            occurrence_id: Default::default(),
+            name: "model".into(),
             assemblies: Vec::new(),
             roots,
         },

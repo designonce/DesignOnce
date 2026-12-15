@@ -760,7 +760,10 @@ with _locked(folder, shared=True):
     assert stills["schema"] == 1
     assert stills["models"][catalog["default"]]["fingerprint"] == built["fingerprint"]
     image = stills["models"][catalog["default"]]["image"]
-    assert Path(manifest["files"][image]).read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+    png = Path(manifest["files"][image]).read_bytes()
+    assert png.startswith(b"\x89PNG\r\n\x1a\n")
+    assert png[12:16] == b"IHDR" and all(int.from_bytes(png[i : i + 4], "big") > 0 for i in (16, 20))
+    assert png.endswith(b"IEND\xaeB`\x82")
     assert prepared["stills"]["count"] == 1, prepared["stills"]
     assert prepared["stills"]["omitted"] == [], prepared["stills"]
     assert not any("pickle" in path for path in manifest["files"].values())
@@ -1751,7 +1754,7 @@ def exercise_install(installed_python, binary, root, environment, provenance, ou
         "for r, h, z in [(1, 4, 3), (2, 2, 4)]]\n"
         "    part = g.Part.difference(block, cutters)\n"
         "    part.set_name('drilled')\n"
-        "    Path(__file__).with_suffix('.json').write_text(json.dumps([f.id() for f in part.faces()]))\n"
+        "    Path(__file__).with_suffix('.json').write_text(json.dumps([f.debug_record_key().text() for f in part.faces()]))\n"
         "    return part\n"
     )
     saved_drill = project / "saved-drill"
@@ -1811,16 +1814,16 @@ assert {'frame', 'bracket'} <= set(names(frame))
 pair = golf_py.Assembly("pair")
 pair.place(frame)
 pair.place(frame, location=golf_py.Location.translation(9, 0, 0))
-source_faces = set(next(frame.iter_unique_parts()).faces().ids())
+source_faces = set([key.text() for key in next(frame.iter_unique_parts()).faces().debug_record_keys()])
 for preserve_ids in (False, True):
     restored = golf_py.import_transfer(golf_py.export_transfer(pair, preserve_ids=preserve_ids))
     left, right = restored.assembly.iter_placed_parts()
     assert left.part is right.part and left.path != right.path
     centres = [use.location.point(use.part.centre())[0] for use in (left, right)]
     assert all(abs(x - expected) < 1e-6 for x, expected in zip(centres, (12, 21)))
-    face_ids = set(left.part.faces().ids())
+    face_ids = set([key.text() for key in left.part.faces().debug_record_keys()])
     mappings = [
-        dict(zip(restored.file_ids(use.path), restored.entity_ids(use.path), strict=True))
+        {file_id: handle.debug_record_key().text() for file_id, handle in restored.entity_rows(use.path)}
         for use in (left, right)
     ]
     assert mappings[0] == mappings[1] and face_ids <= set(mappings[0].values())

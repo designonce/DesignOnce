@@ -33,11 +33,13 @@ fn main() -> Result<(), Box<dyn Error>> {
     for step in 0..20 {
         let top = part.faces().highest(&part, &Axis::Z)?;
         match step {
-            0 => part.shell(2., &top)?,
+            0 => {
+                part.shell(2., &top)?;
+            }
             3 | 6 => {
                 let x = if step == 3 { -6. } else { 6. };
                 let tool = Part::cylinder(2., 20., Some(&Location::translation(x, 0., 0.)?))?;
-                part.cut(&tool)?
+                part.cut(&tool)?;
             }
             4 | 7 => {
                 let rings = part
@@ -45,7 +47,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                     .filter_by(&part, &Filter::Curve(CurveKind::Circle))?;
                 let rings = rings.highest(&part, &Axis::X)?.lowest(&part, &Axis::Z)?;
                 assert_eq!(rings.len(), 1);
-                part.fillet(&rings, 0.25)?
+                part.fillet(&rings, 0.25)?;
             }
             _ => part.move_by(&Location::translation(0., 0.125, 0.)?)?,
         };

@@ -4,7 +4,7 @@
 """Starter structured review for a part or an assembly, in two STEP revisions or one with separate build and analyse entries."""
 
 from collections import Counter
-from golf_py import GolfError, Inspection, Location, diff, import_step_file
+from golf_py import GolfError, diff, import_step_file
 import math
 import re
 
@@ -113,6 +113,7 @@ def build():
                 parts[carried] = named_part(part, carried, (0.71, 0.32, 0.32))
                 output_files.add(file_name(carried))
                 revisions["before"][carried] = revisions["after"][carried] = part
+        a, b = parts["bodyA"], parts["bodyB"]
         changes = [
             {"change": str(m.change()), "before": m.faces(0), "after": m.faces(1)} for m in a.match_faces(b, 0.01)
         ]
@@ -132,14 +133,16 @@ def build():
             suffix += 1
             diff_name = f"delta_{suffix}"
         compared = {"bodyA": a, "bodyB": b}
-        region_faces = diff_faces(delta, diff_name, compared)
+        region_faces = {}
         colours = {"removed": (0.86, 0.16, 0.14), "added": (0.18, 0.72, 0.26), "common": (0.62, 0.68, 0.75)}
         volumes = {role: [] for role in colours}
         region_names = []
         for role in volumes:
             for i, region in enumerate(getattr(delta, role)()):
                 name = f"{diff_name}/{role}[{i}]"
-                parts[name] = named_part(region.part(), name, colours[role])
+                materialized = region.part_with_sources()
+                parts[name] = named_part(materialized.part(), name, colours[role])
+                region_faces[name] = diff_faces(parts[name], materialized.sources(), compared)
                 volumes[role].append(region.volume())
                 region_names.append(name)
         difference = {
@@ -176,42 +179,48 @@ def build():
     }
 
 
-def diff_faces(d, name, parts, tolerance=1e-3):
-    """Where each face of the diff's regions lies on the revisions, `{region: {face: {part: [faces]}}}`,
-    so the page styles a revision face and the same surface on the regions together. A mesh
-    region's faces come from the run's `sources()`, a face on both revisions' faces of one surface
-    standing for all of them; an exact region's are found by where they lie."""
-    if d.method() != "exact":
+def record_key(entity):
+    """Encode a selected entity for the page's transfer file."""
+    return entity.debug_record_key().text()
+
+
+def diff_faces(region_part, sources, parts, tolerance=1e-3):
+    """Map the region's displayed faces to tracked faces of the revision parts."""
+    if sources:
         return {
-            f"{name}/{role}[{i}]": {
-                f.face(): {key: f.sources(k) for k, key in enumerate(parts) if f.sources(k)} for f in region.sources()
-            }
-            for role in ("removed", "added", "common")
-            for i, region in enumerate(getattr(d, role)())
+            record_key(face): {key: row.sources(i) for i, key in enumerate(parts) if row.sources(i)}
+            for row in sources
+            for face in row.face().resolve(region_part)
         }
     candidates = {key: [(f, f.kind(part), f.bounding_box(part)) for f in part.faces()] for key, part in parts.items()}
     found = {}
-    for role in ("removed", "added", "common"):
-        for i, region in enumerate(getattr(d, role)()):
-            faces = {}
-            region_part = region.part()
-            for face in region_part.faces():
-                p = face.closest_point(region_part, face.centre(region_part))
-                on = {}
-                for key, listed in candidates.items():
-                    for candidate, kind, box in listed:
-                        near = all(box.min()[k] - tolerance <= p[k] <= box.max()[k] + tolerance for k in range(3))
-                        if (
-                            kind == face.kind(region_part)
-                            and near
-                            and math.dist(candidate.closest_point(parts[key], p), p) < tolerance
-                        ):
-                            on[key] = [candidate.id()]
-                            break
-                if on:
-                    faces[face.id()] = on
-            found[f"{name}/{role}[{i}]"] = faces
+    for face in region_part.faces():
+        p = face.closest_point(region_part, face.centre(region_part))
+        on = {}
+        for key, listed in candidates.items():
+            for candidate, kind, box in listed:
+                near = all(box.min()[k] - tolerance <= p[k] <= box.max()[k] + tolerance for k in range(3))
+                if (
+                    kind == face.kind(region_part)
+                    and near
+                    and math.dist(candidate.closest_point(parts[key], p), p) < tolerance
+                ):
+                    on[key] = [candidate]
+                    break
+        if on:
+            found[record_key(face)] = on
     return found
+
+
+def page_diff_faces(regions):
+    """Encode the revision faces while constructing the page payload."""
+    return {
+        name: {
+            key: {part: [record_key(face) for face in faces] for part, faces in matches.items()}
+            for key, matches in region.items()
+        }
+        for name, region in regions.items()
+    }
 
 
 def volume(*regions):
@@ -222,61 +231,58 @@ def volume(*regions):
 
 def measured(part, faces, field):
     """A `measure` visual carrying the value golf measures in this run, which the page shows at once."""
-    check = Inspection()
-    at = check.add_part(part, Location.IDENTITY)
-    for face in faces:
-        check.entity(at, face)
-    report = check.run()
+    report = part.measure(faces)
     found = report.pairs()[0].measurements() if len(faces) == 2 else report.items()[0].measurements()
     name = field[0].upper() + field[1:]
     m = next(m for m in found if str(m.field()).split(".")[-1] == name and m.value() is not None)
-    return {"kind": "measure", "faces": faces, "field": field, "value": m.value(), "unit": m.unit()}
+    record_keys = [record_key(face) for face in faces]
+    return {"kind": "measure", "faces": record_keys, "field": field, "value": m.value(), "unit": m.unit()}
 
 
-def walls(part, face_ids, reach):
-    """The thinnest wall at each face of `face_ids`, up to `reach` mm: `{face: [thickness, opposite
+def walls(part, selected_faces, reach):
+    """The thinnest wall at each selected face, up to `reach` mm: `{face: [thickness, opposite
     face]}`, measured from the face's centre and the middle of each of its edges to the nearest
     point, straight through the material, of a face that shares no edge with it and faces the other
     way; a face with none is left out."""
-    faces = {f.id(): f for f in part.faces()}
-    boxes = {fid: (f.bounding_box(part).min(), f.bounding_box(part).max()) for fid, f in faces.items()}
-    edges = {fid: f.edges(part) for fid, f in faces.items()}
-    edge_ids = {fid: set(e.ids()) for fid, e in edges.items()}
+    faces = part.faces()
+    boxes = {face: (face.bounding_box(part).min(), face.bounding_box(part).max()) for face in faces}
+    edges = {face: face.edges(part) for face in faces}
+    adjacent = {face: set(edges[face]) for face in faces}
     found = {}
-    for fid in face_ids:
-        face, (low, high) = faces[fid], boxes[fid]
+    for face in selected_faces:
+        low, high = boxes[face]
         near = [
-            gid
-            for gid, (glow, ghigh) in boxes.items()
-            if gid != fid
-            and not edge_ids[fid] & edge_ids[gid]
+            other
+            for other, (glow, ghigh) in boxes.items()
+            if other != face
+            and not adjacent[face] & adjacent[other]
             and all(glow[k] <= high[k] + reach and ghigh[k] >= low[k] - reach for k in range(3))
         ]
-        for p in [face.closest_point(part, face.centre(part)), *(edge.point_at(part, 0.5) for edge in edges[fid])]:
+        for p in [face.closest_point(part, face.centre(part)), *(edge.point_at(part, 0.5) for edge in edges[face])]:
             try:
                 n = face.normal_at(part, p)
             except GolfError:  # a point with no normal, such as a cone's tip
                 continue
-            for gid in near:
-                q = faces[gid].closest_point(part, p)
+            for other in near:
+                q = other.closest_point(part, p)
                 step = [y - x for x, y in zip(p, q)]
                 t = math.sqrt(sum(s * s for s in step))
-                if t <= 1e-6 or t > reach or (fid in found and t >= found[fid][0]):
+                if t <= 1e-6 or t > reach or (face in found and t >= found[face][0]):
                     continue
                 if -sum(s * z for s, z in zip(step, n)) / t < 0.9:
                     continue
                 try:
-                    facing = sum(x * y for x, y in zip(n, faces[gid].normal_at(part, q)))
+                    facing = sum(x * y for x, y in zip(n, other.normal_at(part, q)))
                 except GolfError:
                     continue
                 if facing < -0.5:
-                    found[fid] = [t, gid]
+                    found[face] = [t, other]
     return found
 
 
 def neighbours(part):
-    """Each face's id, with the ids of the faces that share an edge with it and its own."""
-    faces = {f.id(): f.edges(part).ids() for f in part.faces()}
+    """For each face, the faces that share an edge with it and the face itself."""
+    faces = {face: face.edges(part) for face in part.faces()}
     by_edge = {}
     for fid, edges in faces.items():
         for e in edges:
@@ -290,20 +296,18 @@ def bores(part):
     found = []
     for face in part.faces():
         if str(face.kind(part)).endswith("Cylinder") and str(face.curvature(part)).endswith("Concave"):
-            same = (
-                b for b in found if abs(b[0] - face.radius(part)) < 1e-6 and part.face(b[1][0]).is_coaxial(part, face)
-            )
+            same = (b for b in found if abs(b[0] - face.radius(part)) < 1e-6 and b[1][0].is_coaxial(part, face))
             bore = next(same, None)
             if bore:
-                bore[1].append(face.id())
+                bore[1].append(face)
             else:
-                found.append([face.radius(part), [face.id()]])
-    return [b for b in found if sum(part.face(i).angular_range(part) or 0 for i in b[1]) >= 270]
+                found.append([face.radius(part), [face]])
+    return [b for b in found if sum(face.angular_range(part) or 0 for face in b[1]) >= 270]
 
 
-def extent(part, face_ids, axis):
+def extent(part, faces, axis):
     """How far the faces reach along `axis`, `[lowest, highest]`."""
-    spans = [part.face(i).extent_along(part, axis) for i in face_ids]
+    spans = [face.extent_along(part, axis) for face in faces]
     return [min(s[0] for s in spans), max(s[1] for s in spans)]
 
 
@@ -322,7 +326,7 @@ def sweep(parts, d, name, faces, changes, model, reach=10.0):
     else:
         entries = []
         for key, part in later.items():
-            found = walls(part, [f.id() for f in part.faces()], reach)
+            found = walls(part, part.faces(), reach)
             if found:
                 face, (thickness, opposite) = min(found.items(), key=lambda x: x[1][0])
                 entries.append(
@@ -330,8 +334,8 @@ def sweep(parts, d, name, faces, changes, model, reach=10.0):
                         "id": ("wall", key),
                         "check": "walls",
                         "what": f"thinnest wall of {key}",
-                        "wall": [thickness, face, opposite],
-                        "faces": {key: [face, opposite]},
+                        "wall": [thickness, record_key(face), record_key(opposite)],
+                        "faces": {key: [record_key(face), record_key(opposite)]},
                     }
                 )
     entries += model["contacts"]
@@ -482,38 +486,48 @@ def changed_entries(parts, d, name, faces, changes, reach):
         key = kb if g["faces"][kb] else ka
         entries.append(
             {
-                "id": ("region", g["regions"][0]) if g["regions"] else ("face", key, min(g["faces"][key])),
+                "id": ("region", g["regions"][0])
+                if g["regions"]
+                else ("face", key, min(record_key(face) for face in g["faces"][key])),
                 "check": "changes",
                 "what": what,
                 "regions": g["regions"],
                 "volume": g["volume"],
-                "faces": {k: sorted(g["faces"][k]) for k in parts},
+                "faces": {k: sorted(g["faces"][k], key=record_key) for k in parts},
             }
         )
-    thinnest = walls(b, sorted({f for e in entries for f in e["faces"][kb]}), reach)
+    selected = sorted({f for e in entries for f in e["faces"][kb]}, key=record_key)
+    thinnest = walls(b, selected, reach)
     for entry in entries:
-        at = [[thinnest[f][0], f, thinnest[f][1]] for f in entry["faces"][kb] if f in thinnest]
+        at = [[thinnest[f][0], record_key(f), record_key(thinnest[f][1])] for f in entry["faces"][kb] if f in thinnest]
         entry["wall"] = min(at, default=None)
+        entry["faces"] = {key: [record_key(face) for face in faces] for key, faces in entry["faces"].items()}
     before, after = bores(a), bores(b)
-    for radius, ids in after:
-        old = [o for o in before if a.face(o[1][0]).is_coaxial(a, b.face(ids[0]), b)]
+    for radius, faces in after:
+        old = [o for o in before if o[1][0].is_coaxial(a, faces[0], b)]
         same = next((o for o in old if abs(o[0] - radius) < 1e-6), None)
-        axis = b.face(ids[0]).axis(b)
-        if same and all(abs(x - y) < 1e-3 for x, y in zip(extent(a, same[1], axis), extent(b, ids, axis))):
+        axis = faces[0].axis(b)
+        if same and all(abs(x - y) < 1e-3 for x, y in zip(extent(a, same[1], axis), extent(b, faces, axis))):
             continue
         what = "bore of a new length" if same else "resized bore" if old else "added bore"
         entries.append(
-            {"id": ("bore", kb, ids[0]), "check": "holes", "what": what, "radius": radius, "faces": {kb: ids}}
+            {
+                "id": ("bore", kb, record_key(faces[0])),
+                "check": "holes",
+                "what": what,
+                "radius": radius,
+                "faces": {kb: [record_key(face) for face in faces]},
+            }
         )
-    for radius, ids in before:
-        if not any(b.face(n[1][0]).is_coaxial(b, a.face(ids[0]), a) for n in after):
+    for radius, faces in before:
+        if not any(n[1][0].is_coaxial(b, faces[0], a) for n in after):
             entries.append(
                 {
-                    "id": ("bore", ka, ids[0]),
+                    "id": ("bore", ka, record_key(faces[0])),
                     "check": "holes",
                     "what": "removed bore",
                     "radius": radius,
-                    "faces": {ka: ids},
+                    "faces": {ka: [record_key(face) for face in faces]},
                 }
             )
     return entries
@@ -534,7 +548,7 @@ def analyse(model):
         "parts": {"after": "bodyB"} if a is None else {"before": "bodyA", "after": "bodyB"},
         "labels": labels,
         "brief": brief,
-        **({} if delta is None else {"diff": {"name": diff_name, "faces": region_faces}}),
+        **({} if delta is None else {"diff": {"name": diff_name, "faces": page_diff_faces(region_faces)}}),
         "downloads": model["downloads"],
         "sweep": swept,
         "questions": [],

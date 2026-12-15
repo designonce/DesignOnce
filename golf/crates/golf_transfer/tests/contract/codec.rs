@@ -21,18 +21,19 @@ fn header(version: u16) -> Vec<u8> {
 #[test]
 fn header_and_version_are_written() {
     let bytes = empty().to_bytes().expect("encode");
-    assert_eq!(bytes[..10], header(18));
+    assert_eq!(bytes[..10], header(19));
 }
 
 #[test]
 fn empty_model_round_trips() {
-    let bytes = empty().to_bytes().expect("encode");
-    assert_eq!(File::from_bytes(&bytes).expect("decode"), empty());
+    let file = empty();
+    let bytes = file.to_bytes().expect("encode");
+    assert_eq!(File::from_bytes(&bytes).expect("decode"), file);
 }
 
 #[test]
 fn older_versions_require_a_rerun() {
-    for version in 2..=17 {
+    for version in 2..=18 {
         let error = File::from_bytes(&header(version))
             .expect_err("old headers are refused before decoding");
         assert!(matches!(error, Error::OlderVersion(v) if v == version));
@@ -40,7 +41,7 @@ fn older_versions_require_a_rerun() {
             error.to_string(),
             format!(
                 "transfer version {version} came from an older golf-live; \
-                 rerun the script with the current tool"
+                 rerun the script or re-export the model with the current tool"
             )
         );
     }
@@ -48,7 +49,7 @@ fn older_versions_require_a_rerun() {
 
 #[test]
 fn unsupported_versions_are_rejected() {
-    for version in [0, 1, 19, u16::MAX] {
+    for version in [0, 1, 20, u16::MAX] {
         assert!(
             matches!(File::from_bytes(&header(version)), Err(Error::Version(v)) if v == version)
         );

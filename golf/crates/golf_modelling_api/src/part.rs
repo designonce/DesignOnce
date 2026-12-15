@@ -136,6 +136,7 @@ pub struct Pieces {
     /// The pairs of faces of two pieces that lie on each other.
     pub shared: Vec<SharedFaces>,
     /// With a sheet as the second part, the parts of its sheets outside the first.
+    /// For an entity sweep, only the sheets made by the sweep.
     pub sheets: Vec<ModellingSheet>,
 }
 
@@ -176,6 +177,8 @@ pub struct Piece {
 /// What [`Part::imprint`] made.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Imprinted {
+    /// The changes to the part.
+    pub changes: crate::Changes,
     /// The edges along the other part's faces and edges, in key order.
     pub edges: ShapeList<ModellingEdge>,
     /// The pieces of each face cut, in key order.
@@ -196,6 +199,14 @@ pub struct SharedFaces {
 /// What the operation that made a part did, by entity id.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Record {
+    /// Revision before this edit.
+    pub input: golf_core::part::PartKey,
+    /// Revision in which made and changed records can be read.
+    pub output: golf_core::part::PartKey,
+    /// Public handles in made-key order. Internal records have no handle.
+    pub made_handles: Vec<Option<crate::EntityHandle>>,
+    /// Public handles in changed-key order.
+    pub changed_handles: Vec<Option<crate::EntityHandle>>,
     /// The entities the operation made.
     pub made: Vec<EntityId>,
     /// The entities the operation kept with a changed record, under the same id.
@@ -230,8 +241,10 @@ pub struct Mesh {
     pub points: Vec<Point3>,
     /// Each triangle as three indices into [`points`](Self::points).
     pub triangles: Vec<[u32; 3]>,
-    /// The face each triangle is of.
-    pub faces: Vec<EntityId>,
+    /// Each meshed face once, in first triangle order.
+    pub unique_faces: Vec<ModellingFace>,
+    /// One index into unique_faces per triangle.
+    pub triangle_face_indices: Vec<u32>,
     /// How far the triangles may be from the faces, or `None` where the chord is 0, some face was
     /// left with sides longer than the chord tolerance allows, or no bound was found.
     pub deviation: Option<f64>,
@@ -243,6 +256,20 @@ pub struct Mesh {
 }
 
 impl Mesh {
+    /// The tracked face owning the triangle, if present.
+    pub fn face(&self, triangle: usize) -> Option<ModellingFace> {
+        self.unique_faces
+            .get(*self.triangle_face_indices.get(triangle)? as usize)
+            .copied()
+    }
+
+    /// Exact record IDs per triangle for file and display consumers.
+    pub fn triangle_record_keys(&self) -> impl Iterator<Item = EntityId> + '_ {
+        self.triangle_face_indices
+            .iter()
+            .map(|&i| self.unique_faces[i as usize].id())
+    }
+
     /// The counts of `issues` by kind in the order the kinds first appear, such as
     /// `1 FaceNotMeshed, 4 Side`, or `None` where there are none.
     pub fn counted_issues(&self) -> Option<String> {
@@ -267,17 +294,17 @@ impl Mesh {
     /// become lines left out. The points are kept, so the other indices are unchanged.
     pub fn single_precision(&self) -> Mesh {
         let one = one_in_f32(&self.points);
-        let (triangles, faces) = joined(
+        let (triangles, triangle_face_indices) = joined(
             &one,
             self.triangles
                 .iter()
                 .copied()
-                .zip(self.faces.iter().copied()),
+                .zip(self.triangle_face_indices.iter().copied()),
         )
         .unzip();
         Mesh {
             triangles,
-            faces,
+            triangle_face_indices,
             ..self.clone()
         }
     }
@@ -299,7 +326,7 @@ pub enum Keep {
 /// this version.
 ///
 /// A part owns a kernel [`Part`](golf_core::part::Part). Edits such as [`fuse`](Self::fuse) and
-/// [`fillet`](Self::fillet) replace its geometry in place and return `Result<()>`. A failed edit
+/// [`fillet`](Self::fillet) replace its geometry in place and return tracked results. A failed edit
 /// leaves the last accepted geometry, and the handles that name it, usable. [`fork`](Self::fork)
 /// gives an independent part to edit, and [`snapshot`](Self::snapshot) a read-only copy of this
 /// version. [`record`](Self::record) says what the last edit made, changed and removed.
@@ -917,7 +944,19 @@ impl Part {
     pub fn validate(&self) -> Vec<Issue> {
         let issues = self.part.validate();
         let marks = self.part.validate_marks();
-        issues.iter().chain(&marks).map(Issue::of).collect()
+        issues
+            .iter()
+            .chain(&marks)
+            .map(|i| {
+                let mut issue = Issue::of(i);
+                issue.entities = issue
+                    .debug_record_keys
+                    .iter()
+                    .map(|&key| self.entity_handle(key))
+                    .collect();
+                issue
+            })
+            .collect()
     }
 
     /// Every issue [`validate`](Self::validate) gives, with a warning for each check that could not
@@ -927,7 +966,18 @@ impl Part {
         let (mut issues, shells) = self.part.validate_with_warnings();
         issues.extend(self.part.validate_marks());
         (
-            issues.iter().map(Issue::of).collect(),
+            issues
+                .iter()
+                .map(|i| {
+                    let mut issue = Issue::of(i);
+                    issue.entities = issue
+                        .debug_record_keys
+                        .iter()
+                        .map(|&key| self.entity_handle(key))
+                        .collect();
+                    issue
+                })
+                .collect(),
             shells
                 .into_iter()
                 .map(|warning| match warning {
@@ -1197,23 +1247,55 @@ impl Part {
     /// [`mirror_by`](Self::mirror_by). A colour edit records the face it changes under its own id.
     pub fn record(&self) -> Option<Record> {
         let r = self.operation_record()?;
-        let ids = |v: &[golf_core::part::Entity]| v.iter().map(|&e| e.into()).collect();
+        let record_id = |revision, entity| match entity {
+            golf_core::part::Entity::Profile(key)
+                if if revision == r.output {
+                    self.part()
+                        .profile(key)
+                        .is_ok_and(|profile| profile.kind == golf_core::part::ProfileKind::Chain)
+                } else {
+                    r.chain_inputs.contains(&golf_core::part::EntityIdentity {
+                        part: revision,
+                        key: entity,
+                    })
+                } =>
+            {
+                EntityId::of(EntityKind::Chain, key)
+            }
+            _ => entity.into(),
+        };
+        let ids = |revision, records: &[golf_core::part::Entity]| {
+            records
+                .iter()
+                .map(|&entity| record_id(revision, entity))
+                .collect()
+        };
+        let handles = |records: &[golf_core::part::Entity]| {
+            records
+                .iter()
+                .map(|&record| crate::edits::edit_handle(self, record))
+                .collect()
+        };
         Some(Record {
+            input: r.input,
+            output: r.output,
+            made_handles: handles(&r.made),
+            changed_handles: handles(&r.changed),
             body_operands: r.body_operands(|result, part, from| RecordSource {
                 entity: golf_core::part::Entity::Body(result).into(),
                 part,
                 from: golf_core::part::Entity::Body(from).into(),
             }),
-            made: ids(&r.made),
-            changed: ids(&r.changed),
-            removed: ids(&r.removed),
+            made: ids(r.output, &r.made),
+            changed: ids(r.output, &r.changed),
+            removed: ids(r.input, &r.removed),
             sources: r
                 .sources
                 .iter()
                 .map(|(entity, s)| RecordSource {
-                    entity: (*entity).into(),
+                    entity: record_id(r.output, *entity),
                     part: s.part,
-                    from: s.key.into(),
+                    from: record_id(s.part, s.key),
                 })
                 .collect(),
             dropped_marks: r
@@ -1316,14 +1398,14 @@ impl Part {
     }
 
     /// Edits an independent branch and attributes its input entities to this part.
-    pub(crate) fn edit_fork(&self, edit: impl FnOnce(&mut Self) -> Result<()>) -> Result<Self> {
+    pub(crate) fn edit_fork<T>(&self, edit: impl FnOnce(&mut Self) -> Result<T>) -> Result<Self> {
         let (part, mut revisions) = self
             .part
             .fork()
             .map_err(|error| ModelError::kernel("fork", error.into(), &[]))?;
         let fork_key = part.key();
         let mut result = Self::of(part, None)?;
-        edit(&mut result)?;
+        edit(&mut result).map_err(|error| error.on_operand(0, self.part()))?;
         if let Some(report) = result.record.as_mut().map(Arc::make_mut) {
             revisions
                 .then(&report.revisions)
@@ -1336,6 +1418,25 @@ impl Part {
                 .iter_mut()
                 .filter(|(_, source)| source.part == fork_key)
                 .for_each(|(_, source)| source.part = input);
+            for row in &mut report.dropped_marks {
+                if row.face.part == fork_key {
+                    row.face.part = input;
+                }
+            }
+            for tolerance in &mut report.tolerances {
+                if tolerance.target.part == fork_key {
+                    tolerance.target.part = input;
+                }
+            }
+            report.chain_inputs = std::mem::take(&mut report.chain_inputs)
+                .into_iter()
+                .map(|mut source| {
+                    if source.part == fork_key {
+                        source.part = input;
+                    }
+                    source
+                })
+                .collect();
             report.sources.sort();
             report.sources.dedup();
             for row in report.body_sources.values_mut() {
@@ -1398,13 +1499,22 @@ impl Part {
         operation: &'static str,
         tools: &[&golf_core::part::Part],
         op: BooleanOp,
-    ) -> Result<()> {
+    ) -> Result<crate::BooleanEdit> {
         if tools.is_empty() {
-            return Ok(());
+            return Ok(crate::BooleanEdit::default());
         }
-        self.edit_session(operation, &[], |edit| {
-            golf_ops::apply_booleans(edit, tools, op)
-        })
+        let changes = self
+            .edit_tracked(operation, &[], |edit| {
+                golf_ops::apply_booleans(edit, tools, op)
+            })
+            .map_err(|e| {
+                tools
+                    .iter()
+                    .enumerate()
+                    .fold(e, |e, (i, tool)| e.on_operand(i + 1, tool))
+            })?;
+        let sources = tools.iter().map(|part| part.key()).collect();
+        Ok(crate::BooleanEdit::new(self, changes, &sources))
     }
 
     pub(crate) fn edit_session(
@@ -1428,7 +1538,9 @@ impl Part {
                     None => golf_ops::settle_marks(op, &[]),
                 }
             })
-            .map_err(|error| ModelError::kernel(operation, error, inputs))?;
+            .map_err(|error| {
+                ModelError::kernel(operation, error, inputs).on_operand(0, self.part())
+            })?;
         if record.input != record.output {
             self.reads = Arc::default();
         }
@@ -1446,7 +1558,7 @@ impl Part {
     /// - [`Unsupported`](ErrorKind::Unsupported) where the kernel does not handle the input, such
     ///   as mesh faces.
     /// - [`Failed`](ErrorKind::Failed) where the result fails the kernel's checks.
-    pub fn fuse(&mut self, other: &Part) -> Result<()> {
+    pub fn fuse(&mut self, other: &Part) -> Result<crate::BooleanEdit> {
         self.boolean("fuse", &[other.part()], BooleanOp::Fuse)
     }
 
@@ -1455,7 +1567,7 @@ impl Part {
     /// # Errors
     ///
     /// The errors of [`fuse`](Self::fuse).
-    pub fn cut(&mut self, other: &Part) -> Result<()> {
+    pub fn cut(&mut self, other: &Part) -> Result<crate::BooleanEdit> {
         self.boolean("cut", &[other.part()], BooleanOp::Cut)
     }
 
@@ -1464,7 +1576,7 @@ impl Part {
     /// # Errors
     ///
     /// The errors of [`fuse`](Self::fuse).
-    pub fn intersect(&mut self, other: &Part) -> Result<()> {
+    pub fn intersect(&mut self, other: &Part) -> Result<crate::BooleanEdit> {
         self.boolean("intersect", &[other.part()], BooleanOp::Common)
     }
 
@@ -1474,12 +1586,17 @@ impl Part {
     /// # Errors
     ///
     /// The errors of [`fuse`](Self::fuse).
-    pub fn exclusive_or(&mut self, other: &Part) -> Result<()> {
+    pub fn exclusive_or(&mut self, other: &Part) -> Result<crate::BooleanEdit> {
         let (reverse, cut) = golf_ops::reverse_cut(self.part(), other.part())
             .map_err(|error| ModelError::kernel("exclusive_or", error, &[]))?;
-        self.edit_session("exclusive_or", &[], |edit| {
+        let changes = self.edit_tracked("exclusive_or", &[], |edit| {
             golf_ops::apply_exclusive_or(edit, other.part(), &reverse, &cut)
-        })
+        })?;
+        Ok(crate::BooleanEdit::new(
+            self,
+            changes,
+            &[other.part().key()].into(),
+        ))
     }
 
     /// Replaces this part's solids with sheets of its faces that the Boolean `op` with `tool`
@@ -1492,21 +1609,22 @@ impl Part {
     ///
     /// [`Unsupported`](ErrorKind::Unsupported) where either part holds sheets, wires or mesh faces,
     /// and the errors of [`fuse`](Self::fuse).
-    pub fn cookie_cut(&mut self, tool: &Part, op: Combine) -> Result<Vec<ModellingSheet>> {
+    pub fn cookie_cut(&mut self, tool: &Part, op: Combine) -> Result<crate::CookieCut> {
         let op = match op {
             Combine::Fuse => BooleanOp::Fuse,
             Combine::Cut => BooleanOp::Cut,
             Combine::Intersect => BooleanOp::Common,
         };
         let mut sheets = Vec::new();
-        self.edit_session("cookie_cut", &[], |edit| {
+        let changes = self.edit_tracked("cookie_cut", &[], |edit| {
             sheets = golf_ops::apply_cookie_cut(edit, tool.part(), op)?;
             Ok(())
         })?;
-        sheets
+        let sheets = sheets
             .into_iter()
             .map(|key| ModellingSheet::new(&self.part, key))
-            .collect()
+            .collect::<Result<_>>()?;
+        Ok(crate::CookieCut { changes, sheets })
     }
 
     /// A new part of this part less `other`, what they share, and `other` less this part, each a
@@ -1683,7 +1801,7 @@ impl Part {
     /// - [`Unsupported`](ErrorKind::Unsupported) where the faces of both parts' sheets do not all
     ///   lie in one plane.
     /// - [`InvalidArgument`](ErrorKind::InvalidArgument) where either part has no sheet.
-    pub fn fuse_sheets(&mut self, other: &Part) -> Result<()> {
+    pub fn fuse_sheets(&mut self, other: &Part) -> Result<crate::BooleanEdit> {
         self.combine_sheets("fuse_sheets", other, golf_sketch::Combine::Fuse)
     }
 
@@ -1693,7 +1811,7 @@ impl Part {
     /// # Errors
     ///
     /// The errors of [`fuse_sheets`](Self::fuse_sheets).
-    pub fn cut_sheets(&mut self, other: &Part) -> Result<()> {
+    pub fn cut_sheets(&mut self, other: &Part) -> Result<crate::BooleanEdit> {
         self.combine_sheets("cut_sheets", other, golf_sketch::Combine::Cut)
     }
 
@@ -1703,7 +1821,7 @@ impl Part {
     /// # Errors
     ///
     /// The errors of [`fuse_sheets`](Self::fuse_sheets).
-    pub fn intersect_sheets(&mut self, other: &Part) -> Result<()> {
+    pub fn intersect_sheets(&mut self, other: &Part) -> Result<crate::BooleanEdit> {
         self.combine_sheets("intersect_sheets", other, golf_sketch::Combine::Intersect)
     }
 
@@ -1712,10 +1830,15 @@ impl Part {
         operation: &'static str,
         other: &Part,
         op: golf_sketch::Combine,
-    ) -> Result<()> {
-        self.edit_session(operation, &[], |edit| {
+    ) -> Result<crate::BooleanEdit> {
+        let changes = self.edit_tracked(operation, &[], |edit| {
             golf_ops::apply_combine_sheets(edit, other.part(), op, crate::sketch::JOIN)
-        })
+        })?;
+        Ok(crate::BooleanEdit::new(
+            self,
+            changes,
+            &[other.part().key()].into(),
+        ))
     }
 
     /// A new part of the space inside this part placed at `location` and outside `other` placed at
@@ -1785,7 +1908,7 @@ impl Part {
         operation: &'static str,
         others: impl IntoIterator<Item = &'a Part>,
         op: BooleanOp,
-    ) -> Result<()> {
+    ) -> Result<crate::BooleanEdit> {
         let tools = others.into_iter().map(Part::part).collect::<Vec<_>>();
         self.boolean(operation, &tools, op)
     }
@@ -1795,7 +1918,10 @@ impl Part {
     /// # Errors
     ///
     /// The errors of [`fuse`](Self::fuse).
-    pub fn fuse_all<'a>(&mut self, others: impl IntoIterator<Item = &'a Part>) -> Result<()> {
+    pub fn fuse_all<'a>(
+        &mut self,
+        others: impl IntoIterator<Item = &'a Part>,
+    ) -> Result<crate::BooleanEdit> {
         self.booleans("fuse_all", others, BooleanOp::Fuse)
     }
 
@@ -1804,7 +1930,10 @@ impl Part {
     /// # Errors
     ///
     /// The errors of [`cut`](Self::cut).
-    pub fn cut_all<'a>(&mut self, others: impl IntoIterator<Item = &'a Part>) -> Result<()> {
+    pub fn cut_all<'a>(
+        &mut self,
+        others: impl IntoIterator<Item = &'a Part>,
+    ) -> Result<crate::BooleanEdit> {
         self.booleans("cut_all", others, BooleanOp::Cut)
     }
 
@@ -1980,9 +2109,9 @@ impl Part {
     /// - [`Unsupported`](ErrorKind::Unsupported) where the kernel cannot round the faces at an
     ///   edge.
     /// - [`Failed`](ErrorKind::Failed) where the result fails the kernel's checks.
-    pub fn fillet(&mut self, edges: &[ModellingEdge], radius: f64) -> Result<()> {
+    pub fn fillet(&mut self, edges: &[ModellingEdge], radius: f64) -> Result<crate::EdgeTreatment> {
         let (keys, ids) = self.edge_keys("fillet", edges)?;
-        self.edit_session("fillet", &ids, |b| golf_ops::apply_fillet(b, &keys, radius))
+        self.edge_treatment("fillet", &ids, |b| golf_ops::apply_fillet(b, &keys, radius))
     }
 
     /// Replaces this part with one whose `edges` are rounded by a radius that changes linearly from
@@ -2001,13 +2130,13 @@ impl Part {
         edges: &[ModellingEdge],
         start_radius: f64,
         end_radius: f64,
-    ) -> Result<()> {
+    ) -> Result<crate::EdgeTreatment> {
         let (keys, ids) = self.edge_keys("fillet_varying", edges)?;
         let pairs = keys
             .into_iter()
             .map(|k| (k, [start_radius, end_radius]))
             .collect::<Vec<_>>();
-        self.edit_session("fillet_varying", &ids, |b| {
+        self.edge_treatment("fillet_varying", &ids, |b| {
             golf_ops::apply_fillet_linear(b, &pairs)
         })
     }
@@ -2036,13 +2165,13 @@ impl Part {
         edges: &[ModellingEdge],
         knots: &[f64],
         radii: &[f64],
-    ) -> Result<()> {
+    ) -> Result<crate::EdgeTreatment> {
         let (keys, ids) = self.edge_keys("fillet_law", edges)?;
         let law = golf_ops::RadiusLaw {
             knots: knots.to_vec(),
             radii: radii.to_vec(),
         };
-        self.edit_session("fillet_law", &ids, |b| {
+        self.edge_treatment("fillet_law", &ids, |b| {
             golf_ops::apply_fillet_law(b, &keys, &law)
         })
     }
@@ -2065,13 +2194,13 @@ impl Part {
         edges: &[ModellingEdge],
         knots: &[f64],
         distances: &[f64],
-    ) -> Result<()> {
+    ) -> Result<crate::EdgeTreatment> {
         let (keys, ids) = self.edge_keys("chamfer_law", edges)?;
         let law = golf_ops::RadiusLaw {
             knots: knots.to_vec(),
             radii: distances.to_vec(),
         };
-        self.edit_session("chamfer_law", &ids, |b| {
+        self.edge_treatment("chamfer_law", &ids, |b| {
             golf_ops::apply_chamfer_law(b, &keys, &law)
         })
     }
@@ -2082,9 +2211,13 @@ impl Part {
     /// # Errors
     ///
     /// The errors of [`fillet`](Self::fillet).
-    pub fn fillet_cut(&mut self, edges: &[ModellingEdge], radius: f64) -> Result<()> {
+    pub fn fillet_cut(
+        &mut self,
+        edges: &[ModellingEdge],
+        radius: f64,
+    ) -> Result<crate::EdgeTreatment> {
         let (keys, ids) = self.edge_keys("fillet_cut", edges)?;
-        self.edit_session("fillet_cut", &ids, |part| {
+        self.edge_treatment("fillet_cut", &ids, |part| {
             golf_ops::apply_fillet_cut(part, &keys, radius)
         })
     }
@@ -2095,9 +2228,13 @@ impl Part {
     /// # Errors
     ///
     /// The errors of [`fillet`](Self::fillet).
-    pub fn chamfer(&mut self, edges: &[ModellingEdge], distance: f64) -> Result<()> {
+    pub fn chamfer(
+        &mut self,
+        edges: &[ModellingEdge],
+        distance: f64,
+    ) -> Result<crate::EdgeTreatment> {
         let (keys, ids) = self.edge_keys("chamfer", edges)?;
-        self.edit_session("chamfer", &ids, |b| {
+        self.edge_treatment("chamfer", &ids, |b| {
             golf_ops::apply_chamfer(b, &keys, distance)
         })
     }
@@ -2120,7 +2257,7 @@ impl Part {
         first: f64,
         second: f64,
         reference: Option<&ModellingFace>,
-    ) -> Result<()> {
+    ) -> Result<crate::EdgeTreatment> {
         let operation = "chamfer_two_distances";
         let (keys, mut ids) = self.edge_keys(operation, edges)?;
         let reference = match reference {
@@ -2131,7 +2268,7 @@ impl Part {
             }
             None => None,
         };
-        self.edit_session(operation, &ids, |b| {
+        self.edge_treatment(operation, &ids, |b| {
             golf_ops::apply_chamfer_two_distances(b, &keys, [first, second], reference)
         })
     }
@@ -2151,7 +2288,7 @@ impl Part {
         first: f64,
         second: f64,
         reference: Option<&ModellingFace>,
-    ) -> Result<()> {
+    ) -> Result<crate::EdgeTreatment> {
         let operation = "chamfer_offsets";
         let (keys, mut ids) = self.edge_keys(operation, edges)?;
         let reference = match reference {
@@ -2162,7 +2299,7 @@ impl Part {
             }
             None => None,
         };
-        self.edit_session(operation, &ids, |b| {
+        self.edge_treatment(operation, &ids, |b| {
             golf_ops::apply_chamfer_offsets(b, &keys, [first, second], reference)
         })
     }
@@ -2176,8 +2313,8 @@ impl Part {
     /// # Errors
     ///
     /// [`Failed`](ErrorKind::Failed) where the result fails the kernel's checks.
-    pub fn heal(&mut self) -> Result<()> {
-        self.edit_session("heal", &[], golf_ops::apply_heal)
+    pub fn heal(&mut self) -> Result<crate::Changes> {
+        self.edit_tracked("heal", &[], golf_ops::apply_heal)
     }
 
     /// Replaces this part with one without the feature that `faces` make: each face beside it
@@ -2193,13 +2330,13 @@ impl Part {
     ///   not of this part.
     /// - [`Unsupported`](ErrorKind::Unsupported) where the faces meet the rest of the part
     ///   otherwise.
-    pub fn remove_faces(&mut self, faces: &[ModellingFace]) -> Result<()> {
+    pub fn remove_faces(&mut self, faces: &[ModellingFace]) -> Result<crate::Changes> {
         let operation = "remove_faces";
         if faces.is_empty() {
             return Err(ModelError::invalid(operation, "no faces given"));
         }
         let (keys, ids) = self.face_keys(operation, faces)?;
-        self.edit_session(operation, &ids, |b| golf_ops::apply_remove_faces(b, &keys))
+        self.edit_tracked(operation, &ids, |b| golf_ops::apply_remove_faces(b, &keys))
     }
 
     /// Splits `face` along the curves of the placed `sketch` where they are inside it, keeping
@@ -2222,12 +2359,13 @@ impl Part {
         &mut self,
         face: &ModellingFace,
         sketch: &crate::Sketch,
-    ) -> Result<Vec<crate::ModellingMark>> {
+    ) -> Result<Imprinted> {
         let operation = "split_face";
         let (keys, ids) = self.face_keys(operation, std::slice::from_ref(face))?;
         let curves = sketch.space_curves()?;
         let before = self.part.read_part();
-        self.edit_session(operation, &ids, |op| {
+        let mut splits = golf_ops::Splits::default();
+        let changes = self.edit_tracked(operation, &ids, |op| {
             let part = op.part()?;
             let cuts = curves
                 .iter()
@@ -2241,9 +2379,10 @@ impl Part {
                     )
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            golf_ops::apply_split_faces(op, &cuts, golf_core::part::BASE_TOLERANCE).map(|_| ())
+            splits = golf_ops::apply_split_faces(op, &cuts, golf_core::part::BASE_TOLERANCE)?;
+            Ok(())
         })?;
-        self.marks_since(&before)
+        self.imprinted(splits, changes, &before)
     }
 
     /// The marks of the part made since `before`, as [`new_marks`](golf_ops::new_marks) finds them.
@@ -2271,12 +2410,22 @@ impl Part {
     pub fn imprint(&mut self, other: &Part) -> Result<Imprinted> {
         let mut splits = golf_ops::Splits::default();
         let before = self.part.read_part();
-        self.edit_session("imprint", &[], |op| {
+        let changes = self.edit_tracked("imprint", &[], |op| {
             splits = golf_ops::apply_imprint(op, other.part())?;
             Ok(())
         })?;
+        self.imprinted(splits, changes, &before)
+    }
+
+    fn imprinted(
+        &self,
+        splits: golf_ops::Splits,
+        changes: crate::Changes,
+        before: &golf_core::part::Part,
+    ) -> Result<Imprinted> {
         let at = &self.part;
         Ok(Imprinted {
+            changes,
             edges: splits
                 .edges
                 .iter()
@@ -2290,7 +2439,7 @@ impl Part {
                 .into_iter()
                 .map(|&f| ModellingFace::new(at, f))
                 .collect::<Result<_>>()?,
-            marks: self.marks_since(&before)?,
+            marks: self.marks_since(before)?,
         })
     }
 
@@ -2305,16 +2454,20 @@ impl Part {
     ///
     /// [`InvalidArgument`](ErrorKind::InvalidArgument) where the part has no faces, or the
     /// projection lands on no face.
-    pub fn project(&mut self, sketch: &crate::Sketch) -> Result<()> {
+    pub fn project(&mut self, sketch: &crate::Sketch) -> Result<Imprinted> {
         let operation = "project";
         let all = self.faces().iter().copied().collect::<Vec<_>>();
         let (faces, ids) = self.face_keys(operation, &all)?;
         let projection = self.projection_of(operation, sketch)?;
         let curves = sketch.free_curves()?;
-        self.edit_session(operation, &ids, |op| {
+        let before = self.part.read_part();
+        let mut splits = golf_ops::Splits::default();
+        let changes = self.edit_tracked(operation, &ids, |op| {
             let cuts = projected_cuts(op.part()?, &faces, &curves, projection)?;
-            golf_ops::apply_split_faces(op, &cuts, golf_core::part::BASE_TOLERANCE).map(|_| ())
-        })
+            splits = golf_ops::apply_split_faces(op, &cuts, golf_core::part::BASE_TOLERANCE)?;
+            Ok(())
+        })?;
+        self.imprinted(splits, changes, &before)
     }
 
     /// The projection along the normal of `sketch`'s plane, reaching from any point of the plane
@@ -2348,8 +2501,8 @@ impl Part {
     ///
     /// Where any solid or sheet cannot be moved, the part does not change and the error is
     /// [`Unsupported`](ErrorKind::Unsupported) or [`Failed`](ErrorKind::Failed).
-    pub fn offset(&mut self, distance: f64) -> Result<()> {
-        self.edit_session("offset", &[], |op| golf_ops::apply_offset(op, distance))
+    pub fn offset(&mut self, distance: f64) -> Result<crate::Changes> {
+        self.edit_tracked("offset", &[], |op| golf_ops::apply_offset(op, distance))
     }
 
     /// Grows each solid of this part by `distance` millimetres on every face, or shrinks it where
@@ -2363,8 +2516,8 @@ impl Part {
     /// Where any solid or sheet cannot be moved, the part does not change. Such cases are a face
     /// moved to nothing or past a neighbour, a corner whose moved faces do not meet in one point,
     /// and a sheet's crease whose faces move apart.
-    pub fn offset_sharp(&mut self, distance: f64) -> Result<()> {
-        self.edit_session("offset_sharp", &[], |op| {
+    pub fn offset_sharp(&mut self, distance: f64) -> Result<crate::Changes> {
+        self.edit_tracked("offset_sharp", &[], |op| {
             golf_ops::apply_offset_sharp(op, distance)
         })
     }
@@ -2378,7 +2531,7 @@ impl Part {
     /// # Errors
     ///
     /// [`InvalidArgument`](ErrorKind::InvalidArgument) where the part has no sheets.
-    pub fn thicken(&mut self, distance: f64) -> Result<()> {
+    pub fn thicken(&mut self, distance: f64) -> Result<crate::Changes> {
         let sheets = self.part.sheets().map(|(key, _)| key).collect::<Vec<_>>();
         if sheets.is_empty() {
             return Err(ModelError::invalid(
@@ -2386,7 +2539,7 @@ impl Part {
                 "thicken acts on sheets, and the part has none",
             ));
         }
-        self.edit_session("thicken", &[], |op| {
+        self.edit_tracked("thicken", &[], |op| {
             golf_ops::apply_thicken(op, &sheets, distance).map(|_| ())
         })
     }
@@ -2399,7 +2552,7 @@ impl Part {
     ///
     /// [`WrongPart`](ErrorKind::WrongPart) or [`NotFound`](ErrorKind::NotFound) where an opening is
     /// not of this part, and the errors of [`offset`](Self::offset).
-    pub fn shell(&mut self, thickness: f64, openings: &[ModellingFace]) -> Result<()> {
+    pub fn shell(&mut self, thickness: f64, openings: &[ModellingFace]) -> Result<crate::Changes> {
         self.shell_on("shell", openings, |op, copy, keys| {
             golf_ops::build_shell(op, copy, golf_ops::ShellSide::Inside, thickness, keys)
         })
@@ -2411,7 +2564,11 @@ impl Part {
     /// # Errors
     ///
     /// The errors of [`shell`](Self::shell).
-    pub fn shell_outward(&mut self, thickness: f64, openings: &[ModellingFace]) -> Result<()> {
+    pub fn shell_outward(
+        &mut self,
+        thickness: f64,
+        openings: &[ModellingFace],
+    ) -> Result<crate::Changes> {
         self.shell_on("shell_outward", openings, |op, copy, keys| {
             golf_ops::build_shell(op, copy, golf_ops::ShellSide::Outside, thickness, keys)
         })
@@ -2428,7 +2585,7 @@ impl Part {
         &mut self,
         thickness: f64,
         openings: &[ModellingFace],
-    ) -> Result<()> {
+    ) -> Result<crate::Changes> {
         self.shell_on("shell_outward_sharp", openings, |op, copy, keys| {
             golf_ops::build_shell_outward_sharp(op, copy, thickness, keys)
         })
@@ -2440,13 +2597,13 @@ impl Part {
         operation: &'static str,
         openings: &[ModellingFace],
         build: impl FnOnce(&mut Operation, golf_core::part::Part, &[FaceKey]) -> Result<(), OpError>,
-    ) -> Result<()> {
+    ) -> Result<crate::Changes> {
         let (keys, ids) = self.face_keys(operation, openings)?;
         let (copy, _) = self
             .part
             .fork()
             .map_err(|error| ModelError::kernel(operation, error.into(), &ids))?;
-        self.edit_session(operation, &ids, |op| build(op, copy, &keys))
+        self.edit_tracked(operation, &ids, |op| build(op, copy, &keys))
     }
 
     /// Turns `faces` by `angle` degrees about the lines where they meet `neutral`. A positive angle
@@ -2458,7 +2615,12 @@ impl Part {
     /// - [`WrongPart`](ErrorKind::WrongPart) or [`NotFound`](ErrorKind::NotFound) where a face is
     ///   not of this part.
     /// - [`Unsupported`](ErrorKind::Unsupported) where the kernel cannot turn a face.
-    pub fn draft(&mut self, faces: &[ModellingFace], neutral: &Plane, angle: f64) -> Result<()> {
+    pub fn draft(
+        &mut self,
+        faces: &[ModellingFace],
+        neutral: &Plane,
+        angle: f64,
+    ) -> Result<crate::Changes> {
         if faces.is_empty() {
             return Err(ModelError::invalid("draft", "no faces given"));
         }
@@ -2467,7 +2629,7 @@ impl Part {
             point: neutral.origin,
             direction: neutral.z_dir,
         };
-        self.edit_session("draft", &ids, |op| {
+        self.edit_tracked("draft", &ids, |op| {
             golf_ops::apply_draft(op, &keys, &through, angle.to_radians())
         })
     }
@@ -2542,10 +2704,10 @@ impl Part {
         });
         let meshed = golf_core::mesh::join_owners(owners, &tolerance)
             .map_err(|e| ModelError::new(ErrorKind::Failed, "mesh", e.to_string()))?;
-        Ok(self.mesh_result(meshed))
+        self.mesh_result(meshed)
     }
 
-    fn mesh_result(&self, meshed: golf_core::mesh::PartMesh) -> Mesh {
+    fn mesh_result(&self, meshed: golf_core::mesh::PartMesh) -> Result<Mesh> {
         let mut issues = meshing_issues(&self.part, &meshed);
         let golf_core::mesh::PartMesh {
             mesh,
@@ -2559,19 +2721,44 @@ impl Part {
         if issues.is_empty() {
             issues.extend(single_precision_issues(&mesh, &rule));
         }
-        let (triangles, faces) = mesh
-            .triangles
-            .iter()
-            .map(|t| (t.vertices, EntityId::from(t.face)))
-            .unzip();
-        Mesh {
+        for issue in &mut issues {
+            issue.faces = issue
+                .debug_face_keys
+                .iter()
+                .map(|&key| self.entity_handle(key))
+                .collect();
+            issue.edges = issue
+                .debug_edge_keys
+                .iter()
+                .map(|&key| self.entity_handle(key))
+                .collect();
+        }
+        let mut indices = std::collections::HashMap::new();
+        let mut unique_faces = Vec::new();
+        let mut triangle_face_indices = Vec::with_capacity(mesh.triangles.len());
+        let mut triangles = Vec::with_capacity(mesh.triangles.len());
+        for t in &mesh.triangles {
+            let index = match indices.entry(t.face) {
+                std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    let index = u32::try_from(unique_faces.len())
+                        .map_err(|_| ModelError::invalid("mesh", "too many faces"))?;
+                    unique_faces.push(ModellingFace::new(self.part(), t.face)?);
+                    *entry.insert(index)
+                }
+            };
+            triangle_face_indices.push(index);
+            triangles.push(t.vertices);
+        }
+        Ok(Mesh {
             open_edges: mesh.open_edges(),
             triangles,
-            faces,
+            unique_faces,
+            triangle_face_indices,
             deviation: deviation.map(|d| d.bound()),
             points: mesh.positions,
             issues,
-        }
+        })
     }
 
     /// The mesh of [`mesh`](Self::mesh) where it is a closed surface, as
@@ -2612,19 +2799,19 @@ impl Part {
                 "closed_mesh",
                 "the mesh is not a closed surface: sheets have free edges",
             )
-            .with_entities(open));
+            .input_records(self, open));
         };
         let entities = mesh
             .issues
             .iter()
-            .flat_map(|i| i.faces.iter().chain(&i.edges).copied())
+            .flat_map(|i| i.debug_face_keys.iter().chain(&i.debug_edge_keys).copied())
             .collect::<BTreeSet<_>>();
         Err(ModelError::new(
             ErrorKind::Failed,
             "closed_mesh",
             format!("the mesh is not a closed surface: {counted}"),
         )
-        .with_entities(entities))
+        .input_records(self, entities))
     }
 }
 
@@ -2680,6 +2867,10 @@ pub(crate) fn expanded<K: Copy + Ord>(
             (Ok(found), _) => keys.extend(found.into_iter().filter(|key| seen.insert(*key))),
             (Err(error), Some(first)) if first.kind == error.kind => {
                 first.entities.extend(error.entities);
+                first.debug_record_keys.extend(error.debug_record_keys);
+                let mut operands = std::mem::take(&mut first.operand_indices).into_vec();
+                operands.extend(error.operand_indices.into_vec());
+                first.operand_indices = operands.into_boxed_slice();
             }
             (Err(_), Some(_)) => {}
             (Err(error), None) => failure = Some(error),

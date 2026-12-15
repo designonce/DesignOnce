@@ -541,3 +541,28 @@ fn a_split_cuts_only_solids_and_leaves_sheets_and_wires_as_they_are() {
         }
     }
 }
+
+#[test]
+fn drilling_groups_faces_by_the_locations_that_cut_them() -> golf_modelling_api::Result<()> {
+    let mut plate = Part::cuboid(20., 10., 4., None)?;
+    let locations = [
+        Location::translation(-4., 0., 2.)?,
+        Location::translation(50., 0., 2.)?,
+        Location::translation(4., 0., 2.)?,
+    ];
+    let before = plate
+        .faces()
+        .highest(&plate, &golf_modelling_api::Axis::Z)?[0];
+    let edit = plate.hole(&locations, 1., None)?;
+    assert_eq!(
+        edit.holes
+            .iter()
+            .map(|faces| faces.len())
+            .collect::<Vec<_>>(),
+        [1, 0, 1]
+    );
+    assert_ne!(edit.holes[0][0], edit.holes[2][0]);
+    assert_eq!(edit.changes.created.faces.len(), 2);
+    assert!(edit.changes.modified.faces.contains(&before));
+    Ok(())
+}

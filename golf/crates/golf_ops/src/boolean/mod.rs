@@ -28,6 +28,7 @@ pub(crate) use slice::Contact;
 pub(crate) use slice::slice_body;
 pub(crate) use split::split_faces;
 mod mapping;
+pub(crate) use mapping::Coincidence;
 mod pieces;
 mod poles;
 pub(crate) mod rays;

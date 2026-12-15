@@ -6,6 +6,7 @@
 // the later children of its group lower indices.
 
 import { ViewerError } from '../core/errors.ts';
+import type { OccurrenceRef } from '../core/occurrence.ts';
 import {
   type GolfLocation,
   type GolfPart,
@@ -30,6 +31,8 @@ export type TreeNodeData = {
   groups?: string[];
   groupRefs?: string[];
   leaf?: string;
+  occurrenceRef?: OccurrenceRef;
+  ownerKey?: string;
   body?: number;
   definition?: string;
   partToWorld?: number[];
@@ -117,7 +120,7 @@ export class ModelTree {
   }
 
   nameOf(part: GolfPart): string {
-    const key = part.part_key();
+    const key = part.revision_id();
     const stream = part.part_stream();
     const candidates = this.allDefinitions().filter((d) => d.part.part_stream() === stream);
     if (candidates.length === 1) return candidates[0].name;
@@ -127,7 +130,7 @@ export class ModelTree {
     } else {
       const name = part.name();
       const exact = candidates.filter(
-        (d) => d.part.part_key() === key && (name === undefined || d.part.name() === name),
+        (d) => d.part.revision_id() === key && (name === undefined || d.part.name() === name),
       );
       if (exact.length === 1) return exact[0].name;
     }

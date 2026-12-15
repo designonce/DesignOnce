@@ -19,7 +19,12 @@ impl Part {
     /// Cuts a hole of `radius` millimetres at each location, along the location's -z, `depth` deep
     /// or through the whole part where `None`. Each hole is also open above its location, as far as
     /// it goes below.
-    pub fn hole(&mut self, locations: &[Location], radius: f64, depth: Option<f64>) -> Result<()> {
+    pub fn hole(
+        &mut self,
+        locations: &[Location],
+        radius: f64,
+        depth: Option<f64>,
+    ) -> Result<crate::Drilled> {
         let operation = "hole";
         positive(operation, &[radius])?;
         let h = self.hole_depth(operation, locations, depth)?;
@@ -36,7 +41,7 @@ impl Part {
         bore_radius: f64,
         bore_depth: f64,
         depth: Option<f64>,
-    ) -> Result<()> {
+    ) -> Result<crate::Drilled> {
         let operation = "counter_bore_hole";
         positive(operation, &[radius, bore_radius, bore_depth])?;
         let h = self.hole_depth(operation, locations, depth)?;
@@ -76,7 +81,7 @@ impl Part {
         sink_radius: f64,
         depth: Option<f64>,
         angle: f64,
-    ) -> Result<()> {
+    ) -> Result<crate::Drilled> {
         let operation = "counter_sink_hole";
         positive(operation, &[radius, sink_radius])?;
         if !(angle > 0. && angle < 180.) {
@@ -115,14 +120,13 @@ impl Part {
     ///
     /// [`Keep::Both`] keeps each side as solids of their own in the one part. A plane that only
     /// touches a solid leaves it whole. Sheets and wires stay as they are.
-    pub fn split(&mut self, plane: &Plane, keep: Keep) -> Result<()> {
+    pub fn split(&mut self, plane: &Plane, keep: Keep) -> Result<crate::Split> {
         let surface = golf_core::geometry::Placed::new(
             golf_core::geometry::Surface::Plane(golf_core::geometry::Plane),
             plane.isometry()?,
         );
-        self.edit_session("split", &[], |op| {
-            let sides = golf_ops::apply_slice_by_surface(op, surface, true)?;
-            keep_side(op, &sides, keep)
+        self.split_on("split", keep, |op| {
+            golf_ops::apply_slice_by_surface(op, surface, true)
         })
     }
 
@@ -140,8 +144,8 @@ impl Part {
     /// - `tool` holds solids or wires, or cuts no solid;
     /// - with [`Keep::Above`] or [`Keep::Below`], a solid lies between two sheets that face the
     ///   same way, so it is on both sides of the tool.
-    pub fn split_by(&mut self, tool: &Part, keep: Keep) -> Result<()> {
-        self.edit_session("split_by", &[], |op| {
+    pub fn split_by(&mut self, tool: &Part, keep: Keep) -> Result<crate::Split> {
+        self.split_on("split_by", keep, |op| {
             let solids = op.part()?.bodies().count();
             // Keeping both sides needs no sides, so a body between sheets that face the same
             // way is taken.
@@ -156,7 +160,40 @@ impl Part {
             if op.part()?.bodies().count() == solids {
                 return Err(golf_ops::OpError::Unsupported("a tool that cuts no solid"));
             }
+            Ok(sides)
+        })
+    }
+
+    fn split_on(
+        &mut self,
+        operation: &'static str,
+        keep: Keep,
+        slice: impl FnOnce(
+            &mut golf_core::part::Operation,
+        ) -> Result<golf_ops::Sides, golf_ops::OpError>,
+    ) -> Result<crate::Split> {
+        let mut sides = golf_ops::Sides::default();
+        let changes = self.edit_tracked(operation, &[], |op| {
+            sides = slice(op)?;
             keep_side(op, &sides, keep)
+        })?;
+        let bodies = |keys: Vec<_>| {
+            keys.into_iter()
+                .map(|key| crate::ModellingBody::new(self.part(), key))
+                .collect::<Result<Vec<_>>>()
+        };
+        Ok(crate::Split {
+            changes,
+            above: if matches!(keep, Keep::Below) {
+                Vec::new()
+            } else {
+                bodies(sides.above)?
+            },
+            below: if matches!(keep, Keep::Above) {
+                Vec::new()
+            } else {
+                bodies(sides.below)?
+            },
         })
     }
 
@@ -190,7 +227,7 @@ impl Part {
         operation: &'static str,
         locations: &[Location],
         profile: &[(f64, f64)],
-    ) -> Result<()> {
+    ) -> Result<crate::Drilled> {
         let points = profile
             .iter()
             .map(|&(x, y)| Point2::new(x, y))
@@ -199,7 +236,19 @@ impl Part {
             .and_then(|s| s.placed_on(&Plane::XZ)?.revolve(&Axis::Z, 360.))
             .map_err(|e| e.during(operation))?;
         let tools = tool.placed_at(locations)?;
-        self.cut_all(&tools).map_err(|e| e.during(operation))
+        let cut = self.cut_all(&tools).map_err(|e| e.during(operation))?;
+        let holes = tools
+            .iter()
+            .map(|tool| {
+                crate::edits::source_faces(self, |part, entity| {
+                    part == tool.part().key() && matches!(entity, golf_core::part::Entity::Face(_))
+                })
+            })
+            .collect();
+        Ok(crate::Drilled {
+            changes: cut.changes,
+            holes,
+        })
     }
 }
 

@@ -7,6 +7,7 @@
 import { parseColor } from '../core/color.ts';
 import { CSS_COLORS } from '../core/css-colors.ts';
 import { invalid } from '../core/errors.ts';
+import type { OccurrenceRef } from '../core/occurrence.ts';
 import type { ViewName } from '../core/views.ts';
 import type { BodyChanges, EdgeLine, FaceMesh } from '../kernel/mesh.ts';
 import type { TreeNodeData } from '../kernel/tree.ts';
@@ -23,7 +24,7 @@ import {
 
 const MAGIC = 'GOLFTRNS';
 /** The one version this reader takes. */
-export const TRANSFER_VERSION = 18;
+export const TRANSFER_VERSION = 19;
 
 export type Id = { index: number; version: number };
 /** An index into this body's table in the file, or the id of a record the model already has. */
@@ -68,6 +69,8 @@ export type TransferBody = {
 /** A part as the file stores it, with its bodies, sheets and wireframes. */
 export type TransferPart = TransferBody & { ownership: Ownership };
 export type TransferNode = {
+  occurrenceId?: string;
+  ownerKey?: string;
   leaf?: string;
   name: string;
   placement: Transform;
@@ -94,6 +97,7 @@ export type DisplayRecord = {
 
 export type FaceIdentity = Readonly<{
   path: string;
+  occurrenceRef?: OccurrenceRef;
   face: string;
   leaf: string;
   part: string;
@@ -110,6 +114,7 @@ export type TransferModel = {
 };
 /** A change to the assembly's leaves and nodes, with the parts it adds. */
 export type OccurrenceChange = {
+  sourceRoot: string;
   sourceParts: unknown;
   targetParts: unknown;
   added: TransferPart[];
@@ -173,6 +178,18 @@ const indices = (value: unknown): Uint32Array => {
 /** A part version: its build, part and version as 48, 16 and 16 hex digits, joined by dots. */
 export type PartRevision = string;
 const REVISION_DIGITS = [48, 16, 16];
+export function asOccurrenceId(value: unknown): string {
+  if (
+    typeof value !== 'string' ||
+    !/^[0-9a-f]{64}$/.test(value) ||
+    /^0{32}/.test(value) ||
+    /0{16}$/.test(value)
+  ) {
+    throw invalid('transfer', 'invalid occurrence identity');
+  }
+  return value;
+}
+
 export const asPartRevision = (value: unknown): PartRevision => {
   const fields = row(value, 'a part revision', 3, 3);
   if (
@@ -327,13 +344,14 @@ const asModel = (value: unknown): TransferModel => {
 };
 const asOccurrences = (value: unknown): OccurrenceChange | null => {
   if (value == null) return null;
-  const [sourceParts, targetParts, added, leaves, nodes, steps, authoring] = row(
+  const [root, sourceParts, targetParts, added, leaves, nodes, steps, authoring] = row(
     value,
     'assembly change',
+    8,
     7,
-    6,
   );
   return {
+    sourceRoot: asOccurrenceId(root),
     sourceParts,
     targetParts,
     added: row(added, 'added parts').map(asBody),
@@ -384,7 +402,7 @@ export function readTransfer(bytes: Uint8Array): TransferFile {
   if (version >= 2 && version < TRANSFER_VERSION) {
     throw invalid(
       'transfer',
-      `version ${version} came from an older golf-live; rerun the script with the current tool`,
+      `version ${version} came from an older golf-live; rerun the script or re-export the model with the current tool`,
     );
   }
   if (version !== TRANSFER_VERSION) {
@@ -484,6 +502,8 @@ export function markLines(rows: TransferFaceMarks[], faces: TransferFace[]): Edg
 
 /** A placed use of a part, named as the kernel names it when it loads the file. */
 export type TransferInstance = {
+  occurrenceRef?: OccurrenceRef;
+  ownerKey?: string;
   leaf?: string;
   part: number;
   occurrence?: Colour | null;
@@ -525,11 +545,16 @@ export function instances(model: TransferModel): TransferInstance[] {
     groups: string[],
     groupRefs: string[],
     path: string,
+    occurrencePath: readonly string[],
     inherited?: Colour | null,
   ) => {
     const ancestor = node.colour ?? inherited;
     const location = multiply(frame, placementMatrix(node.placement), path);
     const part = node.part === null || node.part === undefined ? undefined : model.parts[node.part];
+    const hops =
+      node !== model.root && node.occurrenceId !== undefined
+        ? [...occurrencePath, node.occurrenceId]
+        : occurrencePath;
     if (part) {
       const bodyPlacement = model.bodies[part.body]?.placement;
       const bodyToPart = bodyPlacement && placementMatrix(bodyPlacement);
@@ -537,6 +562,11 @@ export function instances(model: TransferModel): TransferInstance[] {
       names.push(unique);
       out.push({
         leaf: node.leaf,
+        ownerKey: node.ownerKey,
+        occurrenceRef:
+          model.root.occurrenceId === undefined
+            ? undefined
+            : Object.freeze({ root: model.root.occurrenceId, path: Object.freeze(hops) }),
         name: unique,
         part: node.part as number,
         occurrence: part.colour,
@@ -554,11 +584,31 @@ export function instances(model: TransferModel): TransferInstance[] {
     const inner = !part && node !== model.root ? [...groups, node.name] : groups;
     const refs = !part && node !== model.root ? [...groupRefs, path] : groupRefs;
     (node.children ?? []).forEach((child, index) => {
-      walk(child, location, inner, refs, `${path}/${index}`, ancestor);
+      walk(child, location, inner, refs, `${path}/${index}`, hops, ancestor);
     });
   };
-  walk(model.root, placementMatrix({ translation: [0, 0, 0], rotation: [0, 0, 0, 1] }), [], [], '');
+  walk(
+    model.root,
+    placementMatrix({ translation: [0, 0, 0], rotation: [0, 0, 0, 1] }),
+    [],
+    [],
+    '',
+    [],
+  );
   return out;
+}
+
+/** Identifies one drawn owner of a part occurrence across an assembly change. */
+export function transferOwnerKey(
+  instance: Pick<TransferInstance, 'occurrenceRef' | 'ownerKey' | 'leaf'>,
+): string | undefined {
+  const reference = instance.occurrenceRef;
+  if (!reference) return instance.leaf;
+  if (instance.ownerKey === undefined) return undefined;
+  // Native trees can explicitly repeat one owner within a placement. Native leaf keys
+  // distinguish those rows and survive a one-to-one owner update.
+  const key = instance.leaf && /^\[\d+,\d+\]$/.test(instance.leaf) ? instance.leaf : undefined;
+  return JSON.stringify([reference.root, reference.path, instance.ownerKey, key]);
 }
 
 function faceMesh(face: TransferFace, edges: TransferEdge[]): FaceMesh | undefined {
@@ -634,6 +684,7 @@ export function faceIdentity(file: TransferModel, path: string, face: string): F
     path,
     face,
     leaf: use.leaf,
+    occurrenceRef: use.occurrenceRef,
     part: part.ownership.part,
     body: leaf.body,
   };
@@ -666,6 +717,8 @@ export function modelEvents(
       groups: instance.groups,
       groupRefs: instance.groupRefs,
       leaf: instance.leaf,
+      occurrenceRef: instance.occurrenceRef,
+      ownerKey: instance.ownerKey,
       body: instance.body,
     }),
   );

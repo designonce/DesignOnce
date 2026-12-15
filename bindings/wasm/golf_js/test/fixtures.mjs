@@ -23,7 +23,7 @@ const g = require(join(packageDir, "golf_js.js"));
   delete require.cache[modulePath];
   const second = require(modulePath);
   delete require.cache[modulePath];
-  const [first, other] = [g, second].map((m) => m.Part.cuboid(1, 1, 1).part_key().split("."));
+  const [first, other] = [g, second].map((m) => m.Part.cuboid(1, 1, 1).revision_id().split("."));
   if (!/^[0-9a-f]{48}$/.test(first[0]) || first[0] === other[0]) {
     throw new Error(`two instances share a build: ${first[0]} ${other[0]}`);
   }
@@ -59,12 +59,12 @@ const firstBox = g.Part.cuboid(1, 1, 1);
 const secondBox = g.Part.cuboid(1, 1, 1);
 const block = g.Part.cuboid(4, 4, 4);
 const [originalBody] = block.bodies().to_array();
-if (!originalBody.id().startsWith("Body(")) throw new Error("missing body id");
+if (!originalBody.debug_record_key().text().startsWith("Body(")) throw new Error("missing body id");
 function refusedBody(part, kind) {
   try {
     originalBody.colour(part);
   } catch (error) {
-    if (error.kind === kind && error.entities.includes(originalBody.id())) return;
+    if (error.kind === kind && error.debug_record_keys.map(key => key.text()).includes(originalBody.debug_record_key().text())) return;
     throw error;
   }
   throw new Error("a split or foreign body was accepted as one body");
@@ -72,7 +72,7 @@ function refusedBody(part, kind) {
 refusedBody(block.fork(), "WrongPart");
 block.cut(g.Part.cuboid(1, 8, 8));
 const bodies = block.bodies().to_array();
-if (bodies.length !== 2 || bodies[0].id() === bodies[1].id()) throw new Error("split lost a body");
+if (bodies.length !== 2 || bodies[0].debug_record_key().text() === bodies[1].debug_record_key().text()) throw new Error("split lost a body");
 if (originalBody.resolve(block).length !== 2) throw new Error("the split body lost a piece");
 const chosen = block.fork();
 const chosenBodies = new g.BodyList();
@@ -90,9 +90,9 @@ refusedBody(block, "Ambiguous");
 const firstFace = firstBox.faces().get(0);
 const secondFace = secondBox.faces().get(0);
 for (const handle of [firstFace, firstBox.edges().get(0), firstBox.vertices().get(0)]) {
-  if (String(handle) !== handle.id()) throw new Error("handle text differs from its id");
+  if (String(handle) !== handle.debug_record_key().text()) throw new Error("handle text differs from its id");
 }
-if (firstFace.equals(secondFace) || !firstFace.equals(firstBox.face(firstFace.id()))) {
+if (firstFace.equals(secondFace) || !firstFace.equals(firstBox.debug_face_by_record_key(firstFace.debug_record_key()))) {
   throw new Error("handle equality lost its stream or entity");
 }
 firstFace.distance_to(firstBox, secondFace, secondBox);
@@ -604,11 +604,11 @@ const missing = Object.keys(reference).filter((n) => !(n in fixtures));
 if (missing.length > 0) failures.push(`fixtures of reference.json not here: ${missing}`);
 
 const unpainted = cuboid(1, 2, 3);
-const oldKey = unpainted.part_key();
+const oldKey = unpainted.revision_id();
 const oldFace = unpainted.faces().get(0);
 const result = unpainted.set_face_colour(oldFace, [1, 0, 0]);
-if (result !== undefined || unpainted.part_key() === oldKey || !unpainted.faces().ids().includes(oldFace.id())
-    || JSON.stringify(unpainted.record().changed()) !== JSON.stringify([oldFace.id()])) {
+if (result !== undefined || unpainted.revision_id() === oldKey || !unpainted.faces().debug_record_keys().map((key) => key.text()).includes(oldFace.debug_record_key().text())
+    || JSON.stringify(unpainted.record().changed().map(k=>k.text())) !== JSON.stringify([oldFace.debug_record_key().text()])) {
   failures.push("recolouring must advance the part and report the selected face under its existing id");
 }
 
@@ -619,15 +619,15 @@ try {
   invalidFillet.fillet(filletEdges, -1);
   failures.push("a fillet with a negative radius was accepted");
 } catch (e) {
-  const got = JSON.stringify([e.name, e.kind, e.operation, e.entities]);
-  const expected = JSON.stringify(["GolfError", "InvalidArgument", "fillet", filletEdges.ids()]);
+  const got = JSON.stringify([e.name, e.kind, e.operation, e.debug_record_keys.map(key => key.text())]);
+  const expected = JSON.stringify(["GolfError", "InvalidArgument", "fillet", filletEdges.debug_record_keys().map((key) => key.text())]);
   if (got !== expected) failures.push(`error ${got}, expected ${expected}`);
 }
 
 const selfTool = cuboid(2, 2, 2);
 const volume = selfTool.volume();
 const selfResult = selfTool.intersect(selfTool);
-if (selfResult !== undefined || selfTool.volume() !== volume) {
+if (!(selfResult instanceof g.BooleanEdit) || selfTool.volume() !== volume) {
   failures.push("intersecting a part with itself must preserve its volume");
 }
 
@@ -682,8 +682,8 @@ if (!drilled.features().holes().get(0)) {
     }
   }
   const closed = g.Part.sew(list(g.PartList, apart), 1e-3);
-  const body = closed.sheets().get(0).into_solid(closed, 1e-3);
-  if (closed.bodies().get(0).id() !== body.id() || closed.num_sheets() !== 0) {
+  const body = closed.sheets().get(0).into_solid(closed, 1e-3).body();
+  if (closed.bodies().get(0).debug_record_key().text() !== body.debug_record_key().text() || closed.num_sheets() !== 0) {
     failures.push("a closed sheet did not become a solid");
   }
   const openPart = g.Part.sew(list(g.PartList, apart.slice(0, 5)), 1e-3);
@@ -693,10 +693,10 @@ if (!drilled.features().holes().get(0)) {
     failures.push("an open sheet was made a solid");
   } catch (e) {
     const sheets = e.sheets ?? [];
-    if (e.kind !== "Opened" || JSON.stringify(e.entities) !== JSON.stringify([openSheet.id()])
-        || sheets.length !== 1 || sheets[0].id() !== openSheet.id()
+    if (e.kind !== "Opened" || JSON.stringify(e.debug_record_keys.map(key => key.text())) !== JSON.stringify([openSheet.debug_record_key().text()])
+        || sheets.length !== 1 || sheets[0].debug_record_key().text() !== openSheet.debug_record_key().text()
         || sheets[0].faces(e.part).length !== 5 || openPart.num_sheets() !== 1) {
-      failures.push(`an open sheet into a solid gave ${JSON.stringify([e.kind, e.entities])}`);
+      failures.push(`an open sheet into a solid gave ${JSON.stringify([e.kind, e.debug_record_keys.map(key => key.text())])}`);
     }
   }
 }
@@ -714,6 +714,82 @@ for (const [what, make] of [
     const got = JSON.stringify([e.name, e.kind, e.operation]);
     const expected = JSON.stringify(["GolfError", "InvalidArgument", what]);
     if (got !== expected) failures.push(`error ${got}, expected ${expected}`);
+  }
+}
+
+// An ambiguous automatic alignment warns once, where the comparison is made, and keeps the same
+// issue; reading it, an explicit transform and errors of the new kinds do not warn.
+{
+  const warned = [];
+  const warn = console.warn;
+  console.warn = (...args) => warned.push(args.join(" "));
+  let matches;
+  try {
+    const plate = g.Part.cuboid(40, 30, 10);
+    matches = plate.compare_entities(g.Part.cuboid(40, 30, 10));
+    matches.issues();
+    matches.ambiguous();
+    plate.compare_entities(g.Part.cuboid(40, 30, 10), g.Location.IDENTITY);
+    const full = plate.compare_entities(g.Part.cuboid(40, 30, 10), undefined, undefined, false, true);
+    if (!full.ambiguous() || warned.pop() !== full.issues()[0].message()) {
+      failures.push("freeform alignment did not preserve box symmetry");
+    }
+    try {
+      plate.compare_entities(g.Part.empty());
+      failures.push("an automatic alignment with an empty part succeeded");
+    } catch (e) {
+      if (e.name !== "GolfError" || e.kind !== "Alignment") {
+        failures.push(`an empty alignment gave ${JSON.stringify([e.name, e.kind])}`);
+      }
+    }
+  } finally {
+    console.warn = warn;
+  }
+  const issues = matches.issues().map((i) => [i.code(), i.message()]);
+  if (!matches.ambiguous() || issues.length !== 1 || issues[0][0] !== "ambiguous_alignment"
+      || JSON.stringify(warned) !== JSON.stringify([issues[0][1]])) {
+    failures.push(`an ambiguous alignment warned ${JSON.stringify(warned)} with ${JSON.stringify(issues)}`);
+  }
+}
+
+// `undefined` takes the transform's and tolerance's defaults before `all_owners`; a sliver the
+// tolerance cannot decide throws an `IncompleteMatch` error naming the looked-up face.
+{
+  const pinned = () => {
+    const parts = new g.PartList();
+    parts.push(g.Part.cuboid(20, 20, 10));
+    parts.push(g.Part.cylinder(2, 10, g.Location.translation(30, 0, 0)));
+    return g.Part.union(parts);
+  };
+  const [before, after] = [pinned(), pinned()];
+  const pins = new g.FaceList();
+  for (const face of before.faces().to_array()) {
+    if (face.kind(before) === g.SurfaceKind.Cylinder) pins.push(face);
+  }
+  const warn = console.warn;
+  console.warn = () => {};
+  let every;
+  try {
+    every = before.compare_entities(after, undefined, undefined, true);
+  } finally {
+    console.warn = warn;
+  }
+  if (every.forward_faces(pins).length !== 1) failures.push("all_owners after undefined defaults was lost");
+  const block = g.Part.cuboid(10, 10, 10);
+  const shifted = g.Part.cuboid(10, 10, 10, g.Location.translation(10 - 5e-4, 0, 0));
+  const sliver = block.compare_entities(shifted, g.Location.IDENTITY, 1e-3);
+  const top = block.faces().highest(block, g.Axis.Z);
+  try {
+    sliver.forward_faces(top);
+    failures.push("an undecided sliver was looked up");
+  } catch (e) {
+    const got = JSON.stringify([e.name, e.kind, e.operation, Array.from(e.entities, (face) => face.stable_id())]);
+    const expected = JSON.stringify(["GolfError", "IncompleteMatch", "forward_faces", top.stable_ids()]);
+    if (got !== expected) failures.push(`sliver lookup gave ${got}, expected ${expected}`);
+  }
+  const issues = sliver.issues();
+  if (sliver.complete() || issues.length !== 2 || issues.some((i) => i.code() !== "sliver" || i.faces().length === 0)) {
+    failures.push(`a sliver gave ${JSON.stringify(issues.map((i) => [i.code(), i.side(), i.faces().stable_ids()]))}`);
   }
 }
 

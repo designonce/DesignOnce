@@ -622,7 +622,7 @@ impl DefinitionIndex {
                 .as_ref()
                 .map(|comparison| {
                     crate::geometry::tied_alignments(comparison)
-                        .map(|(_, a)| a.source_to_target)
+                        .map(|(_, a)| a.fitted_transform())
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default();

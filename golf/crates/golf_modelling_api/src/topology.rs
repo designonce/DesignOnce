@@ -61,10 +61,14 @@ struct SavedHandle {
     binding: Option<PartStreamKey>,
 }
 
+// The low bits hold TrackedKind. The high bit preserves a historical edit selection.
+const HISTORICAL_SELECTION: u8 = 1 << 7;
+
 const SAVED_HANDLE_HEADER: &[u8] = b"GOLFHANDLE\x03";
 
 /// A handle read back from its saved bytes.
 pub(crate) struct SavedSelection<T: Tracked> {
+    pub(crate) historical: bool,
     pub(crate) binding: PartStreamKey,
     pub(crate) read_at: PartKey,
     pub(crate) key: Key<T>,
@@ -97,7 +101,12 @@ pub(crate) fn save_handle<T: Tracked>(
     crate::pickle::encode(
         SAVED_HANDLE_HEADER,
         &SavedHandle {
-            kind: T::KIND as u8,
+            kind: T::KIND as u8
+                | if loaded.is_some_and(|loaded| loaded.historical) {
+                    HISTORICAL_SELECTION
+                } else {
+                    0
+                },
             read_at,
             key: key.to_bits(),
             tracked: tracked.value(),
@@ -113,9 +122,10 @@ pub(crate) fn save_handle<T: Tracked>(
 pub(crate) fn read_handle<T: Tracked>(bytes: &[u8]) -> Result<SavedSelection<T>> {
     let saved: SavedHandle = crate::pickle::decode(SAVED_HANDLE_HEADER, bytes)?;
     let key = Key::from_bits(saved.key)
-        .filter(|_| saved.kind == T::KIND as u8)
+        .filter(|_| saved.kind & !HISTORICAL_SELECTION == T::KIND as u8)
         .ok_or_else(|| crate::pickle::decode_error("a saved handle of another kind"))?;
     Ok(SavedSelection {
+        historical: saved.kind & HISTORICAL_SELECTION != 0,
         binding: saved.binding.unwrap_or_else(|| saved.read_at.stream()),
         read_at: saved.read_at,
         key,
@@ -137,6 +147,8 @@ pub(crate) struct Loaded<T: Tracked> {
     /// Keep the last binding for a later save even when this load is detached.
     pub(crate) stream: PartStreamKey,
     pub(crate) bound: bool,
+    historical: bool,
+    compare_in_binding: bool,
 }
 
 impl<T: Tracked> Clone for Loaded<T> {
@@ -146,6 +158,33 @@ impl<T: Tracked> Clone for Loaded<T> {
 }
 
 impl<T: Tracked> Copy for Loaded<T> {}
+
+impl<T: Tracked> Loaded<T> {
+    /// Comparisons name the selection at comparison time, even if only one
+    /// descendant survives when a later save is read.
+    pub(crate) fn compared(saved: TrackedId<T>, stream: PartStreamKey, bound: bool) -> Self {
+        Self {
+            saved,
+            stream,
+            bound,
+            historical: true,
+            compare_in_binding: bound,
+        }
+    }
+
+    pub(crate) fn historical(loaded: Option<Self>, issuer: PartKey, id: StableId<T>) -> Self {
+        Self {
+            historical: true,
+            ..loaded.unwrap_or(Self {
+                saved: TrackedId { issuer, id },
+                stream: issuer.stream(),
+                bound: true,
+                historical: true,
+                compare_in_binding: false,
+            })
+        }
+    }
+}
 
 /// The history a handle belongs to: the part it was restored with, or else the one it was read
 /// from. Handles of one history and identity are equal.
@@ -158,16 +197,31 @@ pub(crate) fn home<T: Tracked>(
     })
 }
 
+// Stable numbers are inherited through restores. A bound handle can compare within its
+// current history even when it keeps the record key from the revision that issued it.
+pub(crate) fn identity_scope<T: Tracked>(
+    read_at: PartKey,
+    loaded: Option<Loaded<T>>,
+) -> (PartStreamKey, Option<PartStreamKey>) {
+    let issuer = loaded
+        .filter(|loaded| loaded.compare_in_binding)
+        .map_or(read_at.stream(), |loaded| loaded.stream);
+    (issuer, home(read_at, loaded))
+}
+
 /// A handle read from saved bytes without a part: it keeps the identity it was first given out
 /// as, for `resolve`, and is used on no part without it.
 pub(crate) fn unbound<T: Tracked>(
     origin: TrackedId<T>,
     stream: PartStreamKey,
+    historical: bool,
 ) -> Option<Loaded<T>> {
     Some(Loaded {
         saved: origin,
         stream,
         bound: false,
+        historical,
+        compare_in_binding: false,
     })
 }
 
@@ -180,7 +234,11 @@ pub(crate) struct LoadedHandle<T: Tracked> {
 }
 
 /// Whether `current` is of the history of `read_at` or was restored from a save of it.
-fn saved_with(current: &golf_core::part::Part, read_at: PartKey, binding: PartStreamKey) -> bool {
+pub(crate) fn saved_with(
+    current: &golf_core::part::Part,
+    read_at: PartKey,
+    binding: PartStreamKey,
+) -> bool {
     let stream = current.key().stream();
     (stream == read_at.stream() || current.restored_from(read_at))
         && (binding == read_at.stream()
@@ -195,6 +253,7 @@ fn chosen_selection(
     let key = Key::from_parts(body.key.index, body.key.version)
         .ok_or_else(|| ModelError::invalid("from_chosen", "a placement's body has no valid key"))?;
     Ok(SavedSelection {
+        historical: false,
         binding: body.read_at.0.stream(),
         read_at: body.read_at.0,
         key,
@@ -206,9 +265,8 @@ fn chosen_selection(
     })
 }
 
-/// A handle that `saved` wrote, read back with `part`, the part restored with it from the same
-/// save: `part`'s own handle of the entity where the saved handle names one entity of `part`,
-/// and otherwise the saved handle, bound to `part`.
+/// A handle bound to its restored part. Edit handles retain their recorded identity. Ordinary
+/// handles that resolve to one entity take its current identity.
 ///
 /// # Errors
 ///
@@ -221,6 +279,7 @@ pub(crate) fn load_handle<T: Tracked>(bytes: &[u8], part: &Part) -> Result<Loade
 /// `selection`, read back with `part`, as [`load_handle`] reads a saved handle.
 fn load_selection<T: Tracked>(
     SavedSelection {
+        historical,
         read_at,
         key,
         tracked,
@@ -234,11 +293,6 @@ fn load_selection<T: Tracked>(
         issuer: read_at,
         id: tracked,
     };
-    let loaded = Loaded {
-        saved: origin,
-        stream: current.key().stream(),
-        bound: true,
-    };
     if !saved_with(current, read_at, binding) {
         return Err(ModelError::new(
             ErrorKind::WrongPart,
@@ -246,7 +300,24 @@ fn load_selection<T: Tracked>(
             "a saved handle was restored with a part it was not saved with",
         ));
     }
-    match current.resolve(saved).as_deref() {
+    let resolved = current.resolve(saved);
+    let stream = current.key().stream();
+    let loaded = Loaded {
+        saved: origin,
+        stream,
+        bound: true,
+        historical,
+        compare_in_binding: matches!(resolved, Ok(_) | Err(TrackingError::Unresolved { .. })),
+    };
+    if historical {
+        return Ok(LoadedHandle {
+            read_at,
+            key,
+            tracked,
+            loaded,
+        });
+    }
+    match resolved.as_deref() {
         Ok(&[one]) => {
             let id = current
                 .stable_id(one)
@@ -391,6 +462,11 @@ macro_rules! handle {
         }
 
         impl $name {
+            pub(crate) fn historical(mut self) -> Self {
+                self.loaded = Some(Loaded::historical(self.loaded, self.read_at, self.tracked));
+                self
+            }
+
             pub(crate) fn new(
                 part: &golf_core::part::Part,
                 key: Key<$record>,
@@ -447,17 +523,16 @@ macro_rules! handle {
             ///
             /// [`Io`](ErrorKind::Io) where `bytes` is not a saved handle of this kind.
             pub fn from_saved(bytes: &[u8]) -> Result<Self> {
-                let SavedSelection { read_at, key, tracked, origin, binding } = read_handle(bytes)?;
+                let SavedSelection { historical, read_at, key, tracked, origin, binding } = read_handle(bytes)?;
                 Ok(Self {
-                    loaded: unbound(origin, binding),
+                    loaded: unbound(origin, binding, historical),
                     ..Self::restored(read_at, key, tracked)
                 })
             }
 
-            /// The handle [`saved`](Self::saved) wrote, read back with `part`, the part restored
-            /// from the same save: `part`'s own handle of the entity where it names one entity of
-            /// `part`. Other parts restored from that save take it only through
-            /// [`resolve`](Self::resolve).
+            /// Binds a saved handle to the part restored with it. Ordinary handles that resolve to
+            /// one entity take its current identity. Handles in [`Changes`](crate::Changes) preserve
+            /// the recorded identity. Use [`resolve`](Self::resolve) for current entities.
             ///
             /// # Errors
             ///
@@ -508,7 +583,7 @@ macro_rules! handle {
 
             pub(crate) fn key_at(&self, part: &Part, operation: &'static str) -> Result<Key<$record>> {
                 let keys = self.keys_at(part, operation)?;
-                single(&keys, self.id(), operation)
+                single(&keys, self.id(), operation).map_err(|error| error.selection(*self))
             }
 
             pub(crate) fn keys_at(
@@ -516,7 +591,7 @@ macro_rules! handle {
                 part: &Part,
                 operation: &'static str,
             ) -> Result<Vec<Key<$record>>> {
-                tracked_keys(part, self.read_at, (self.key, self.id()), (self.tracked, self.loaded), false, operation)
+                tracked_keys(part, self.read_at, (self.key, self.id()), (self.tracked, self.loaded), false, operation).map_err(|error| error.selection(*self))
             }
 
             /// The entities of `part` this one became: itself where `part` keeps it, its pieces
@@ -529,7 +604,7 @@ macro_rules! handle {
             /// [`Untracked`](ErrorKind::Untracked) where an edit could not say what the entity
             /// became.
             pub fn resolve(&self, part: &Part) -> Result<Vec<Self>> {
-                tracked_keys(part, self.read_at, (self.key, self.id()), (self.tracked, self.loaded), true, "resolve")?
+                tracked_keys(part, self.read_at, (self.key, self.id()), (self.tracked, self.loaded), true, "resolve").map_err(|error| error.selection(*self))?
                     .into_iter()
                     .map(|key| Self::new(part.part(), key))
                     .collect()
@@ -539,8 +614,8 @@ macro_rules! handle {
 
         impl PartialEq for $name {
             fn eq(&self, other: &Self) -> bool {
-                self.read_at.stream() == other.read_at.stream()
-                    && home(self.read_at, self.loaded) == home(other.read_at, other.loaded)
+                identity_scope(self.read_at, self.loaded)
+                    == identity_scope(other.read_at, other.loaded)
                     && self.tracked == other.tracked
             }
         }
@@ -549,17 +624,77 @@ macro_rules! handle {
 
         impl Hash for $name {
             fn hash<H: Hasher>(&self, state: &mut H) {
-                self.read_at.stream().hash(state);
-                home(self.read_at, self.loaded).hash(state);
+                identity_scope(self.read_at, self.loaded).hash(state);
                 self.tracked.hash(state);
             }
         }
     };
 }
 
+/// A face, edge or vertex handle, as [`EntityMatches`](crate::EntityMatches) reads and makes
+/// them.
+pub(crate) trait TrackedHandle: Copy + Into<crate::EntityHandle> {
+    type Record: Tracked;
+
+    /// A handle of the record `key` at `read_at`, used on the part `loaded` names.
+    fn bound_as(
+        read_at: PartKey,
+        key: Key<Self::Record>,
+        tracked: StableId<Self::Record>,
+        loaded: Option<Loaded<Self::Record>>,
+    ) -> Self;
+
+    fn identity(&self) -> HandleIdentity<Self::Record>;
+}
+
+/// The version a handle was read at, its identity there, and where it was loaded.
+pub(crate) struct HandleIdentity<T: Tracked> {
+    pub(crate) read_at: PartKey,
+    pub(crate) tracked: StableId<T>,
+    pub(crate) loaded: Option<Loaded<T>>,
+}
+
+macro_rules! tracked_handle {
+    ($($name:ident: $record:ty),*) => {$(
+        impl TrackedHandle for $name {
+            type Record = $record;
+
+            fn bound_as(
+                read_at: PartKey,
+                key: Key<$record>,
+                tracked: StableId<$record>,
+                loaded: Option<Loaded<$record>>,
+            ) -> Self {
+                Self {
+                    read_at,
+                    key,
+                    tracked,
+                    loaded,
+                }
+            }
+
+            fn identity(&self) -> HandleIdentity<$record> {
+                HandleIdentity {
+                    read_at: self.read_at,
+                    tracked: self.tracked,
+                    loaded: self.loaded,
+                }
+            }
+
+
+        }
+    )*};
+}
+
+tracked_handle!(
+    ModellingFace: golf_core::part::Face,
+    ModellingEdge: golf_core::part::Edge,
+    ModellingVertex: golf_core::part::Vertex
+);
+
 /// A body of one retained part version.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct ModellingBody(OwnerHandle<golf_core::part::BodyKey>);
+pub struct ModellingBody(pub(crate) OwnerHandle<golf_core::part::BodyKey>);
 
 impl ModellingBody {
     pub(crate) fn new(part: &golf_core::part::Part, key: golf_core::part::BodyKey) -> Result<Self> {
@@ -594,9 +729,9 @@ impl ModellingBody {
         OwnerHandle::from_saved(bytes).map(Self)
     }
 
-    /// The handle [`saved`](Self::saved) wrote, read back with `part`, the part restored from the
-    /// same save: `part`'s own handle where it names one owner of `part`. Other parts restored from
-    /// that save take it only through `resolve`.
+    /// Binds a saved body to the part restored with it. An ordinary handle with one successor
+    /// takes its current identity. Handles in [`Changes`](crate::Changes) keep their recorded
+    /// identities. Use [`resolve`](Self::resolve) for current bodies.
     ///
     /// # Errors
     ///
@@ -605,6 +740,10 @@ impl ModellingBody {
     /// part.
     pub fn from_saved_in(bytes: &[u8], part: &Part) -> Result<Self> {
         OwnerHandle::from_saved_in(bytes, part).map(Self)
+    }
+
+    pub(crate) fn historical(self) -> Self {
+        Self(self.0.historical())
     }
 
     pub(crate) fn restored(
@@ -641,6 +780,7 @@ impl ModellingBody {
     /// [`InvalidArgument`](ErrorKind::InvalidArgument) where the record's key is not a key.
     pub fn from_chosen(body: golf_transfer::ChosenBody) -> Result<Self> {
         let SavedSelection {
+            historical,
             read_at,
             key,
             tracked,
@@ -651,7 +791,7 @@ impl ModellingBody {
             read_at,
             key,
             tracked,
-            loaded: unbound(origin, binding),
+            loaded: unbound(origin, binding, historical),
         }))
     }
 
@@ -681,6 +821,7 @@ impl ModellingBody {
 
     fn selection_in(
         SavedSelection {
+            historical,
             read_at,
             key,
             tracked,
@@ -698,6 +839,8 @@ impl ModellingBody {
                 saved: origin,
                 stream: load.unwrap_or(binding),
                 bound: load.is_some(),
+                historical,
+                compare_in_binding: false,
             }),
         })
     }
@@ -800,24 +943,25 @@ impl ModellingBody {
 
     /// Turns this body into sheets in its part, with its placement and colour, and returns them.
     /// Each sheet is one shell, or one set of a shell's joined faces, in the order of the shells.
-    pub fn into_sheet(&self, part: &mut Part) -> Result<Vec<crate::ModellingSheet>> {
+    pub fn into_sheet(&self, part: &mut Part) -> Result<crate::SheetsEdit> {
         let key = self.0.key_at(part, "into_sheet")?;
         let mut sheets = Vec::new();
-        part.edit_session("into_sheet", &[self.id()], |op| {
+        let changes = part.edit_tracked("into_sheet", &[self.id()], |op| {
             sheets = golf_ops::apply_into_sheet(op, key)?;
             Ok(())
         })?;
-        sheets
+        let sheets = sheets
             .into_iter()
             .map(|key| crate::ModellingSheet::new(part.part(), key))
-            .collect()
+            .collect::<Result<_>>()?;
+        Ok(crate::SheetsEdit { changes, sheets })
     }
 
     /// Removes this body, with its faces, edges and vertices, from its part. Its handle then
     /// resolves to nothing; the part's other owners do not change.
-    pub fn remove(&self, part: &mut Part) -> Result<()> {
+    pub fn remove(&self, part: &mut Part) -> Result<crate::Changes> {
         let key = self.0.key_at(part, "remove")?;
-        part.edit_session("remove", &[self.id()], |op| {
+        part.edit_tracked("remove", &[self.id()], |op| {
             let read = op.part()?;
             let body = read.body(key)?;
             let gone = std::iter::once(body.bounding)
@@ -960,9 +1104,7 @@ impl ModellingFace {
             .plane_frame()
             .map_err(|e| ModelError::face("plane", e))?
         else {
-            return Err(
-                ModelError::invalid("plane", "the face is not flat").with_entities([self.id()])
-            );
+            return Err(ModelError::invalid("plane", "the face is not flat").selection(*self));
         };
         Plane::new(frame.origin.raw(), frame.x_dir.raw(), frame.z_dir.raw())
             .map_err(|e| e.during("plane"))

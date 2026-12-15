@@ -37,7 +37,8 @@ const front = box
   .faces()
   .to_array()
   .find((f) => f.centre(box)[1] < -9)
-  .id();
+  .debug_record_key()
+  .text();
 
 /** A fresh scene with the box at the given x positions. */
 const sceneWith = (xs) => {

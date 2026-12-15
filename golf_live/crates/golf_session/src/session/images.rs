@@ -484,7 +484,8 @@ pub(crate) fn scene(
     // face has no triangles.
     let drawn_as = |i: usize, id: &EntityId| -> Option<Vec<EntityId>> {
         let p = &parts[i];
-        if p.mesh.faces.contains(id) || p.edges.iter().any(|(e, _)| e == id) {
+        if p.mesh.unique_faces.iter().any(|f| f.id() == *id) || p.edges.iter().any(|(e, _)| e == id)
+        {
             return Some(vec![*id]);
         }
         let face = shown[i].part.face(id).ok()?;
@@ -524,7 +525,7 @@ fn left_out(name: &str, mesh: &api::Mesh) -> Option<String> {
         .issues
         .iter()
         .filter(|i| i.kind == api::MeshIssueKind::FaceNotMeshed)
-        .flat_map(|i| i.faces.iter().map(ToString::to_string))
+        .flat_map(|i| i.debug_face_keys.iter().map(ToString::to_string))
         .collect::<Vec<_>>();
     let points = mesh
         .issues
@@ -553,7 +554,8 @@ fn edges_alone(edges: &[(EntityId, Vec<api::Point3>)]) -> api::Mesh {
     api::Mesh {
         points: edges.iter().flat_map(|(_, p)| p.iter().copied()).collect(),
         triangles: Vec::new(),
-        faces: Vec::new(),
+        unique_faces: Vec::new(),
+        triangle_face_indices: Vec::new(),
         deviation: None,
         open_edges: Vec::new(),
         issues: Vec::new(),
@@ -583,7 +585,9 @@ mod tests {
             kind,
             message: String::new(),
             position: None,
-            faces: vec![face.parse().expect("a face id")],
+            faces: vec![None],
+            debug_face_keys: vec![face.parse().expect("a face id")],
+            debug_edge_keys: vec![],
             edges: Vec::new(),
         }
     }

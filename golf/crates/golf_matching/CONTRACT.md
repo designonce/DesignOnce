@@ -16,5 +16,7 @@
   correction can establish identity while geometry or movement remains unavailable.
 - Reports contain both `automatic` and `effective` outcomes, complete decision tables, bounded
   evidence/alternatives, review reasons, original paths, transforms and work/omission counts.
-  Missing evidence is distinct from completed zero correspondence. New/removal conclusions become
+  Placement and movement use `Alignment::fitted_transform()`. Coverage describes the evidence used
+  to rank the original candidates, before the winning transform's optional vertex fit. Missing
+  evidence is distinct from completed zero correspondence. New/removal conclusions become
   provisional when relevant search or import evidence is incomplete.

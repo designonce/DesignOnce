@@ -501,19 +501,32 @@
   witness-pair budget and a spatial index of endpoint and conic-centre anchors. Only nearby
   candidates consume that budget. `identity_limited` reports unfinished candidate checks, including
   for independently constructed parts with different keys.
-- Verified alternatives are ordered by complete classification, directional edge/face coverage,
-  distinct supporting edges and proximity to identity. Equal best coverage or continuous freedom
-  gives `Ambiguous`. After a complete full-coverage result, indexed analytic checks can reject
-  candidates that cannot match all edges. Unknown bounds stay eligible. Equally good candidates
-  remain, independently of their proposal vote counts.
+- Complete classifications rank first. The score adds the fractions of vertices, whole edges and
+  faces matched on each side. Equal sums favour greater combined edge and face coverage, since a
+  full circle can start at any point. If those scores also tie, distinct supporting edges and then
+  proximity to identity decide the order. A tie on both scores or continuous freedom gives
+  `Ambiguous`. After a complete full-coverage result, indexed analytic checks can reject candidates
+  that cannot match all edges. Unknown bounds stay eligible. Equally good candidates remain,
+  independently of their proposal vote counts.
+- `Alignment::source_to_target` is the placement used for classification and ranking.
+  `Alignment::fitted_transform()` gives the placement for use after ranking. Only the winning
+  complete automatic alignment can move. Identity and alignments free to turn stay as chosen.
+  Explicit transforms pass through unchanged. Reuse carries both placements into the member frames.
+- Least squares uses a fixed set of reciprocal vertex pairs. A pair with another vertex in reach at
+  either end is excluded. With at least six pairs, discard errors above both the position slack and
+  four times the upper median error, provided that removes at most a quarter of the pairs. These are
+  fitting heuristics. With fewer than three remaining pairs or a largest error within the position
+  slack, keep the original transform. Otherwise take up to eight steps, stopping if the system is
+  ill-conditioned or the largest retained error does not decrease.
 - A mapping is approximate: sampled curve and surface checks do not prove arbitrary solid equality.
   Partial edge matches and split/merged face groups are retained within verified alignments.
   `Mapping::match_faces` groups faces of its original operands, in the same order and placements.
   Shared supporting surfaces and overlapping boxes need not mean equal trimmed regions.
-- `Coverage` stores a `MatchCount` of matched and total records for each entity kind and operand.
-  Edge coverage counts whole matches; partial-only edges are counted separately. An empty category
-  supplies no evidence. `Alignment::complete` describes classification, independently of the work
-  limits in `MatchWork`.
+- `Coverage` stores a `MatchCount` of matched and total records for each entity kind and operand. A
+  vertex counts if it maps to another vertex. Landing on an edge or face alone does not count. Edge
+  coverage counts whole matches. Partial edges are counted separately. An empty category supplies no
+  evidence. `Alignment::complete` describes classification, independently of the work limits in
+  `MatchWork`.
 - Limits bound candidate pairs, retained proposals, additional frame attempts, identity checks,
   voting checks, witness checks and full classifications. They do not bound time inside geometry
   queries. Optional analytic rejection has a separate budget; `screen_limited` falls back to full
@@ -534,6 +547,62 @@
 - Edge discovery cannot recover movement without usable edges, resolve a changed periodic NURBS
   phase, or guarantee analytic/NURBS equivalence. Isolated lines retain rotational freedom. Assembly
   assignment, names and correction input belong above this comparison.
+
+## Comparing entities
+
+`compare_entities(before, after, options)` lists the faces, edges and vertices of two parts that
+share area, length or position at one placement of `after` in `before`'s frame. It reads both parts
+and changes neither. Tests: `tests/entity_comparison.rs`.
+
+- `ComparePose::Given` places `after` by the transform given, which the result returns unchanged.
+  `ComparePose::Fit` proposes frames from lines, circles and ellipses. It scores all vertices, whole
+  analytic edges and analytic surface records with overlapping boxes (planes, cylinders, cones,
+  spheres and tori). It compares segment endpoints, conic frames and radii, with oriented endpoints
+  for arcs. A full conic can start anywhere. This evidence ranks poses only.
+  `ComparePose::FitFreeform` uses the detailed `PartMatcher::compare` search, including spline
+  proposals. Both use the same ranking and vertex refinement. Identity and alignments free to turn
+  stay as chosen. Neither mode filters the geometry compared at the chosen pose.
+- The reported residual still measures the largest discrepancy at the returned transform across the
+  vertex matches and whole or supporting edges from both the original and refined poses. A point
+  excluded from the fit can still raise the residual. Entity comparison checks all records.
+- Fitting fails with `CompareError::Alignment` when the matcher finds no alignment, when the best
+  one could not be checked in full, and when either part is empty. The reason says how to give a
+  transform. A fitted result never falls back to the identity. A given transform compares an empty
+  part with nothing matched.
+- `Tolerance::Default` is 1e-6 mm, or the rounding of the largest coordinate of both parts in
+  `before`'s frame where larger. Each pair decides within the larger of that distance and the two
+  records' own tolerances. The matcher's slacks derive from the same distance.
+- Faces match where they lie on one surface, their outward normals point the same way, and their
+  trimmed regions share area: a point more than the distance inside both, or a proven containment of
+  one in the other, however narrow. Holes, disjoint islands, seams and period limits are respected.
+  Boundary contact alone, and faces facing opposite ways, never match. An overlap no wider than the
+  pair's distance, but deeper than a tenth of it, is uncertain; one shallower is contact.
+- Edges match where they lie on one curve and share a stretch longer than twice the distance, or
+  where each runs along all of the other. A shorter shared stretch longer than a tenth of the
+  distance is uncertain; one shorter still is contact. Direction never gates a match; each stretch
+  records it where known. Vertices match within the distance, every coincident pair.
+- After placement, matching analytic surface records establish support and orientation only. The
+  trims must still share area. Equal placed NURBS surfaces require equal splines for this shortcut,
+  including knots and weights. Equal placed curves with equal ranges, lines whose endpoints agree,
+  and circular or elliptical arcs whose centre, axes and sweep bound the error over the whole arc
+  can match directly. Other pairs still go through geometric comparison, including partial edges.
+- Other surfaces without a closed form use the coincidence predicates, asked from a point of each
+  face. Where those find two faces apart, the pair is still uncertain when a point inside one face
+  lies on the other's surface inside its trim, or a boundary point of one does and so does the point
+  beside it furthest inside both faces, with their normals pointing the same way. A face whose edge
+  only lies on the other surface, as where it stands on it, stays decided. When testing a sample
+  against a NURBS surface, skip projection only if the surface bounds exclude the whole ball around
+  the sample at the comparison distance plus rounding. Otherwise use the projected parameters for
+  both distance and trim checks.
+- With a fitted residual above rounding, records that coincide only within the distance grown by the
+  residual are uncertain, and so are face overlaps and edge stretches that are shared at the
+  distance but not at the distance grown by the residual. A residual above the distance, an
+  ambiguous alignment and a search limit each add one comparison issue. Ambiguity alone leaves every
+  pair decided.
+- A face whose geometry cannot be read, such as a mesh face, is listed as unsearched, and is
+  uncertain with every face of the other part whose box, grown by the distance and the residual,
+  meets its own. A face with no such face is neither. Pairs are sorted and distinct; swapping the
+  parts with the inverse transform swaps every pair, uncertain ones included.
 
 ## Construction
 
@@ -656,7 +725,8 @@ torus |
   other where they overlap, then against the part's solids, as `pieces` splits a target and a tool,
   the part the target; `in_tool` marks a piece inside one or more faces' solids. Where the part is
   sheets, what a face sweeps takes the face's place, and its other faces stay sheets.
-  `Pieces::shared` lists the faces of the pieces on each other, among them the face two faces'
+  `Pieces::sheets` lists only the sheets the sweep added. Sheets kept from the input remain in the
+  part. `Pieces::shared` lists the faces of the pieces on each other, among them the face two faces'
   solids share where the edge between the faces sweeps it. The edges of a face swept, and the
   vertices of a face or edge swept, add nothing. Faces are planar, with lines, arcs of circles or
   ellipses, or NURBS curves for edges: a translated face is `extrude` where the motion is along its
@@ -1057,17 +1127,19 @@ torus |
   higher of the two blends: the part both tools take, each run on past the corner, is taken too. At
   an end where no other chosen edge meets it, a tool runs on four radii past it, so that the blend
   ends where it leaves the part, which every other edge at that vertex must close round convexly.
-  Each blend face, and each edge and vertex the tools make, has its edge as its source. A spline
-  edge in the plane of one of its faces has a tool swept along its curve, carried on past its ends,
-  in the frame whose x axis is the plane's normal. Chamfers are not cut. Cutting fillets return
-  their own refusal reason: edges that are neither a line, an arc nor a spline in the plane of one
-  of their faces; an end where the other edges do not all meet convexly; blends meeting at a corner
-  the part turns more than half way round other than three quarters, at a vertex where their edges
-  share no face, or more than two at a vertex; a ball that cannot be placed, or that touches a face
-  outside it at the middle of the edge; faces whose surfaces do not carry the ball's contact along
-  the edge; and a cut that leaves a face of a tool other than its blend, or cuts a face other than
-  the chosen edges' faces and those round their ends. The cut's invalid errors, such as a tool whose
-  profile bounds no region, are given as they are.
+  Each blend face, and each edge and vertex the tools make, has its edge as its source. The cutter's
+  boundary edges do not continue the selected edge. Where only that attribution remains, the
+  selected edge is unresolved. A spline edge in the plane of one of its faces has a tool swept along
+  its curve, carried on past its ends, in the frame whose x axis is the plane's normal. Chamfers are
+  not cut. Cutting fillets return their own refusal reason: edges that are neither a line, an arc
+  nor a spline in the plane of one of their faces; an end where the other edges do not all meet
+  convexly; blends meeting at a corner the part turns more than half way round other than three
+  quarters, at a vertex where their edges share no face, or more than two at a vertex; a ball that
+  cannot be placed, or that touches a face outside it at the middle of the edge; faces whose
+  surfaces do not carry the ball's contact along the edge; and a cut that leaves a face of a tool
+  other than its blend, or cuts a face other than the chosen edges' faces and those round their
+  ends. The cut's invalid errors, such as a tool whose profile bounds no region, are given as they
+  are.
 - The tool path also fillets isolated concave lines and arcs by fusing material onto the part. The
   ball lies outside both faces, with its contacts on their surfaces along the whole edge. Open ends
   terminate on planes, or on cylinders for straight selected edges. The entire selected edge must

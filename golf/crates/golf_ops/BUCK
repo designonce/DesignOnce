@@ -38,6 +38,7 @@ rust_library(
         "combine_sheets",
         "chamfer_offsets",
         "contract",
+        "entity_comparison",
         "face_from_region",
         "fillet",
         "fillet_between",

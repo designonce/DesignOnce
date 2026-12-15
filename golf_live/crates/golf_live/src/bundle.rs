@@ -537,6 +537,7 @@ mod tests {
             part.set_name(name).expect("name");
             model.parts.push(std::sync::Arc::new(part));
             model.layout.roots.push(golf::transfer::PlacementRecord {
+                occurrence_id: Default::default(),
                 target: golf::transfer::Definition::Part(index),
                 name: None,
                 colour: None,

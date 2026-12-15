@@ -149,16 +149,14 @@ is a compile error.
 | Files                                                    | bytes; also `*_file` functions that take a path                                                                                                                                                                                                                                                                                             | bytes                                                                                                                                                  |
 | Errors                                                   | a `GolfError` subclass per kind, also the built-in exception                                                                                                                                                                                                                                                                                | an `Error` named `GolfError`                                                                                                                           |
 
-Both carry `kind`, `operation` and `entities` (ids as text) on an error. An error of kind `Opened`
-(Python's `OpenedError`, a `FailedError`) also carries `part`, the result the operation would have
-given with each open body turned into sheets, and `sheets`, those sheets' `Sheet` handles. A point,
-colour, count or id of the wrong length or range (a colour's numbers are from 0 to 1), or a number
-that is not finite, is an `InvalidArgument` error in both, naming the method it was given to
-(`golf_bind/src/__convert.rs`).
+Both carry `kind`, `operation` and `entities` (optional handles), `debug_record_keys` and
+`operand_indices` on an error. An error of kind `Opened` (Python's `OpenedError`, a `FailedError`)
+also carries `part`, the result the operation would have given with each open body turned into
+sheets, and `sheets`, those sheets' `Sheet` handles. A point, colour, count or id of the wrong
+length or range (a colour's numbers are from 0 to 1), or a number that is not finite, is an
+`InvalidArgument` error in both, naming the method it was given to (`golf_bind/src/__convert.rs`).
 
-`Inspection` exposes the same placed selections, reports, statuses and limits in Python and
-JavaScript. Register a part with `add_part(part, location)`, select its `part(occurrence)` or
-`entity(occurrence, id)`, then call `run()`. `pair(first, second)` starts an explicit pair list;
-`clear_pairs()` disables pairing. Edge-point parameters are native parameters, not fractions.
-Inspection angles, and the angular tolerance of `relations`, are in degrees. Increments left out of
-`precision` keep their current values.
+`measure(selections, options)` reads typed selections and explicit part inputs. Python uses
+`MeasurementOptions` and `MeasurementInput` classes. JavaScript uses objects with the same fields.
+Measurement reports share their contents, statuses and convenience properties across the bindings.
+Angles and their tolerance are in degrees. Precision settings control estimation work.

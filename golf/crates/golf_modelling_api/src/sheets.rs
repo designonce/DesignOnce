@@ -46,9 +46,13 @@ macro_rules! owner_handle {
     ($(#[$doc:meta])* $name:ident, $key:ty, $record:ty) => {
         $(#[$doc])*
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-        pub struct $name(OwnerHandle<$key>);
+        pub struct $name(pub(crate) OwnerHandle<$key>);
 
         impl $name {
+            pub(crate) fn historical(self) -> Self {
+                Self(self.0.historical())
+            }
+
             pub(crate) fn new(part: &golf_core::part::Part, key: $key) -> Result<Self> {
                 OwnerHandle::new(part, key).map(Self)
             }
@@ -77,9 +81,9 @@ macro_rules! owner_handle {
                 OwnerHandle::from_saved(bytes).map(Self)
             }
 
-            /// The handle [`saved`](Self::saved) wrote, read back with `part`, the part restored from the
-            /// same save: `part`'s own handle where it names one owner of `part`. Other parts restored from
-            /// that save take it only through `resolve`.
+            /// Binds a saved handle to the part restored with it. Ordinary handles that resolve to
+            /// one owner take its current identity. Handles in [`Changes`](crate::Changes) keep their
+            /// recorded identities. Use [`resolve`](Self::resolve) for current owners.
             ///
             /// # Errors
             ///
@@ -307,18 +311,19 @@ impl ModellingSheet {
         &self,
         part: &mut Part,
         tolerance: impl golf_spaces::IntoTolerance,
-    ) -> Result<crate::ModellingBody> {
+    ) -> Result<crate::SolidEdit> {
         let key = self.0.key_at(part, "into_solid")?;
         let tolerance = tolerance
             .into_tolerance()
             .map_err(|e| crate::ModelError::invalid("into_solid", e.to_string()))?;
         let mut body = None;
-        part.edit_session("into_solid", &[self.id()], |op| {
+        let changes = part.edit_tracked("into_solid", &[self.id()], |op| {
             body = Some(golf_ops::apply_into_solid(op, key, tolerance)?);
             Ok(())
         })?;
         let body = body.ok_or_else(|| failed("into_solid", "no solid was made"))?;
-        crate::ModellingBody::new(part.part(), body)
+        let body = crate::ModellingBody::new(part.part(), body)?;
+        Ok(crate::SolidEdit { changes, body })
     }
 
     /// Trims this sheet along the placed sketch's curves, where they land first on its faces,
@@ -338,7 +343,7 @@ impl ModellingSheet {
         part: &mut Part,
         sketch: &crate::Sketch,
         keep: golf_spaces::Point3,
-    ) -> Result<Vec<ModellingSheet>> {
+    ) -> Result<crate::SheetsEdit> {
         let operation = "trim";
         let faces = self
             .faces_for(part, operation)?
@@ -350,16 +355,17 @@ impl ModellingSheet {
         let projection = part.projection_of(operation, sketch)?;
         let curves = sketch.free_curves()?;
         let mut sheets = Vec::new();
-        part.edit_session(operation, &[self.id()], |op| {
+        let changes = part.edit_tracked(operation, &[self.id()], |op| {
             let cuts = crate::part::projected_cuts(op.part()?, &keys, &curves, projection)?;
             sheets =
                 golf_ops::apply_trim_sheet(op, sheet, &cuts, golf_ops::TrimKeep::Containing(keep))?;
             Ok(())
         })?;
-        sheets
+        let sheets = sheets
             .into_iter()
             .map(|key| ModellingSheet::new(part.part(), key))
-            .collect()
+            .collect::<Result<_>>()?;
+        Ok(crate::SheetsEdit { changes, sheets })
     }
 
     /// A new part holding copies of `faces`, all of `part`, as sheets, with the automatic product.
@@ -441,7 +447,18 @@ impl Part {
             arc,
         };
         golf_ops::fillet_between(first.part(), a_key, second.part(), b_key, &options)
-            .map_err(|error| ModelError::kernel(operation, error, &ids))
+            .map_err(|error| {
+                let mut failure = ModelError::kernel(operation, error, &[]);
+                if failure.debug_record_keys.is_empty() {
+                    failure.debug_record_keys = ids.to_vec();
+                    failure.entities = vec![
+                        Some(crate::EntityHandle::Face(*a)),
+                        Some(crate::EntityHandle::Face(*b)),
+                    ];
+                    failure.operand_indices = Box::new([Some(0), Some(1)]);
+                }
+                failure
+            })
             .and_then(|(part, record)| Part::of(part, Some(record)))
     }
 }
@@ -538,7 +555,7 @@ mod tests {
         let (opened, input, sheets, _) = opened_box();
         let error = ModelError::kernel("remove_faces", opened, &[input]);
         assert_eq!(
-            (error.kind, error.operation, error.entities.clone()),
+            (error.kind, error.operation, error.debug_record_keys.clone()),
             (ErrorKind::Opened, "remove_faces", vec![input])
         );
         let opened = error.opened.expect("the result it would have given");
@@ -567,7 +584,7 @@ mod tests {
         };
         let error = ModelError::kernel("remove_faces", wrapped, &[input]);
         assert_eq!(
-            (error.kind, error.entities.clone()),
+            (error.kind, error.debug_record_keys.clone()),
             (ErrorKind::Opened, vec![input])
         );
         let opened = error.opened.expect("the result under the context");

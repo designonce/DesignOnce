@@ -1469,12 +1469,14 @@ test('box ignores faces a section cuts away', async () => {
     .faces()
     .to_array()
     .find((face) => face.centre(part)[2] > 4)
-    ?.id();
+    ?.debug_record_key()
+    .text();
   const retained = part
     .faces()
     .to_array()
     .find((face) => face.centre(part)[2] < -4)
-    ?.id();
+    ?.debug_record_key()
+    .text();
   assert.ok(cut && retained);
   assert.deepEqual(before, [cut], 'only the cut-away face is visible before the section');
   viewer.setSection([0, 0, -1, 0]);

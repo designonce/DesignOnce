@@ -30,6 +30,20 @@ record and can change when an edit preserves the feature. Expose one when caller
 use for that exact record, such as inspecting a transfer or debugging a single revision. Document
 its scope and lifetime. Never ask users to hard-code a record key to find a feature after an edit.
 
+Use `==` and set membership in Python, `equals` in JavaScript. For current membership resolve
+both sides on one definition. `part.resolve(handles)` expands splits, deduplicates merges in
+order and drops deletions. Preserve the input groups to retain feature roles. An empty result
+cannot identify a common face. Propagate unknown provenance and wrong-part errors.
+
+Keep handles on their issuing operands. A generated region must provide its definition and
+face map together. A mesh hit uses `mesh.face(i)`. A repeated placement also needs its
+occurrence reference. Never reconstruct a selection by parsing a label or guessing an operand.
+
+Use `stable_id()` within a history and `revision_id()` for an exact version. Keep
+`VolatileRecordKey`, `debug_record_key()` and `debug_face_by_record_key()` in diagnostic
+examples only. Error handles, volatile keys and operand indices align even when a handle is
+unavailable.
+
 ## Builder return values
 
 Use two module-level dataclasses in generated projects and examples. Return the part alongside a
@@ -60,7 +74,7 @@ class Bracket:
 def build() -> Bracket:
     part = g.Part.empty()
     profile = g.Sketch.rectangle(part, 40, 20)
-    (blank,) = profile.extrude(part, 4)
+    (blank,) = profile.extrude(part, 4).regions()
     (mounting_face,) = blank.start_faces()
     (top_face,) = blank.end_faces()
     return Bracket(part, BracketFeatures(mounting_face, top_face, blank.walls()))
@@ -70,9 +84,22 @@ Capture handles when the operation returns them. Name them for their engineering
 analysis can call `bracket.features.mounting_face.area(bracket.part)`. Nest related selections,
 such as the faces of each mounting hole, when that makes the next edit easier to express.
 
+Keep the operation's role-specific handles when you know their purpose. An extrusion groups its
+bodies and cap or wall handles in `regions()`. A Boolean returns `tool_faces()` and
+`intersection_edges()` where it identifies them. For other topology affected by the edit, read its
+`changes()`. A `Changes` value groups the created, modified, removed and unresolved handles by
+kind. Read `continuations()` to map each affected input handle to its current successors. Save the
+original handles alongside named selections when a later stage needs to resolve the groups
+separately.
+
 Choose handles useful for editing, analysis or presentation. Compute measurements from the
 supplied part when needed. The builder already knows which faces form each feature. Use recognition
 for imported geometry where that construction knowledge is missing.
+
+Use `part.measure([face_a, face_b])` to relate selections from one part. Use `assembly.measure`
+with explicit occurrence references when placement matters. The module-level `measure` takes
+inputs that supply their parts and transforms for the call. A report records historical
+measurements and witness handles. Measure the edited part again for current values.
 
 ## Builders, modifiers and analyses
 
@@ -227,6 +254,12 @@ Use `carriage.axle.target` with `carriage.features.module.axle` for the shared a
 geometry out of feature records. The module is already reachable from each roller placement.
 Use `iter_unique_parts()` for checks on each definition and `iter_placed_parts()` for checks
 in position.
+
+Save `occurrence.occurrence_ref` to identify a particular placement, including through reused
+modules. It carries only the root and placement identities. Resolve it with
+`assembly.resolve_occurrence(ref)` on the assembly you intend to measure or edit. Resolve a
+separate geometry handle against the returned part and respect its body selection. The
+occurrence reference survives reordering, placement transforms, saves and assembly forks.
 
 Keep the features and the part they describe together through the same model input. A separately
 loaded axle and the axle inside a loaded carriage have different histories, even if they share a

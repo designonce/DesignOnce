@@ -1278,9 +1278,13 @@ pub(crate) mod fixture {
         api::AssemblyModel {
             parts: vec![Arc::new(part)],
             layout: golf::transfer::AssemblyLayout {
+                occurrence_id: Default::default(),
+                name: "model".into(),
                 assemblies: vec![golf::transfer::AssemblyDefinition {
+                    occurrence_id: Default::default(),
                     name: name.into(),
                     children: vec![golf::transfer::PlacementRecord {
+                        occurrence_id: Default::default(),
                         target: golf::transfer::Definition::Part(0),
                         name: None,
                         colour: None,
@@ -1289,6 +1293,7 @@ pub(crate) mod fixture {
                     }],
                 }],
                 roots: vec![golf::transfer::PlacementRecord {
+                    occurrence_id: Default::default(),
                     target: golf::transfer::Definition::Assembly(0),
                     name: None,
                     colour: None,

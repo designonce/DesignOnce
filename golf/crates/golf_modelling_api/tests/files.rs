@@ -444,6 +444,16 @@ fn view_transfer_bytes_do_not_depend_on_restore_order() {
     let first = restore_and_export();
     Part::sphere(1., None).expect("allocate another kernel part before the next restore");
     assert_eq!(first, restore_and_export());
+    let second = Group::from_pickle_bytes(&snapshot)
+        .expect("restore")
+        .pickle_bytes()
+        .expect("resave");
+    let mut after_resave = Vec::new();
+    Group::from_pickle_bytes(&second)
+        .expect("restore again")
+        .write_view_transfer(&mut after_resave, 0.1, 15.)
+        .expect("export again");
+    assert_eq!(first, after_resave);
 
     let group = golf_modelling_api::import_group_transfer(&first).expect("read public transfer");
     let [Member::Part(outer), Member::Group(nested)] = group.members.as_slice() else {

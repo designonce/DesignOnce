@@ -110,8 +110,44 @@ impl Roles for model::SharpCorner {
     }
 }
 
+impl Roles for model::FeatureSkipped {
+    fn collect_ids(&self, ids: &mut Ids) {
+        collect_diagnostic(ids, self.tracked, self.debug_record_key);
+    }
+}
+
+impl Roles for model::FeatureDiagnostic {
+    fn collect_ids(&self, ids: &mut Ids) {
+        collect_diagnostic(ids, self.tracked, self.debug_record_key);
+    }
+}
+
+fn collect_diagnostic(ids: &mut Ids, tracked: bool, key: api::EntityId) {
+    if !tracked {
+        return;
+    }
+    match key.kind {
+        model::EntityKind::Face => {
+            ids.faces.insert(key);
+        }
+        model::EntityKind::Edge => {
+            ids.edges.insert(key);
+        }
+        model::EntityKind::Vertex => {
+            ids.vertices.insert(key);
+        }
+        _ => {}
+    }
+}
+
 impl Roles for model::FeatureDetails {
     fn collect_ids(&self, ids: &mut Ids) {
+        for d in &self.skipped {
+            d.collect_ids(ids);
+        }
+        for d in &self.preparation_skipped {
+            d.collect_ids(ids);
+        }
         for h in &self.holes {
             h.collect_ids(ids);
         }
@@ -281,8 +317,12 @@ impl Features {
     fn occluded(&self) -> api::Result<Vec<api::FeatureFaces>> {
         self.verified_regions()
     }
+    /// Records skipped during recognition. Preparation diagnostics are reported separately.
+    fn recognition_skipped(&self) -> Vec<api::FeatureSkipped> {
+        self.children(&self.info.skipped)
+    }
     fn preparation_skipped(&self) -> Vec<api::FeatureDiagnostic> {
-        self.info.preparation_skipped.clone()
+        self.children(&self.info.preparation_skipped)
     }
     fn stage_failures(&self) -> Vec<api::FeatureStageFailure> {
         self.info.stage_failures.clone()

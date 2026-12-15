@@ -37,6 +37,10 @@ Read saved feature findings from `model.report.for_part(part)` on the generated 
 coverage before reporting absence, and use fresh findings after an edit. See
 [feature measurements](../golf-cad/reference/api.md#features).
 
+For a modifier and its input, follow the saved feature handles with `resolve(part)`. Skip geometric
+matching. To find corresponding entities in independent STEP parts, use `compare_entities`. See
+[how to choose and run each comparison](reference/compare.md#choose-how-to-find-a-feature).
+
 After the initial stage, for two **STEP assembly files**, establish identity and placement with
 `golf compare-assemblies OLD NEW` using project-local copies of the originals; report movement
 separately. For saved golf versions, establish identity and shared coordinates from their saved

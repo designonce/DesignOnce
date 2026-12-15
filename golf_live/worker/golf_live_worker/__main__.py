@@ -210,7 +210,11 @@ class Worker:
             except ValueError as error:
                 return self.error("bad_request", f"invalid corrections hash: {error}")
             except self.golf.GolfError as error:
-                detail = {"kind": error.kind, "operation": error.operation, "entities": list(error.entities)}
+                detail = {
+                    "kind": error.kind,
+                    "operation": error.operation,
+                    "entities": [key.text() for key in error.debug_record_keys],
+                }
                 kind = "bad_request" if isinstance(error, self.golf.InvalidArgumentError) else "golf"
                 return self.error(kind, str(error), golf=detail)
 

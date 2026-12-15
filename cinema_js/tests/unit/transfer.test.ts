@@ -52,7 +52,7 @@ test('transfer history proves an unchanged face but not its removal and re-addit
   const before = plate.fork();
   const source = model(golf.export_transfer(new golf.Group('').with_part(plate), 0.1, 15));
   const face = plate.faces().to_array()[0];
-  const id = face.id();
+  const id = face.debug_record_key().text();
   const original = faceIdentity(source, '/0', id);
   assert.ok(original);
   plate.set_face_colour(face, Float64Array.of(1, 0, 0));
@@ -108,7 +108,7 @@ test('transfer history proves an unchanged face but not its removal and re-addit
     },
   };
   assert.equal(faceSuccessors(source, occurrence, change)(original), null);
-  const otherRevision = golf.Part.cuboid(1, 1, 1).part_key();
+  const otherRevision = golf.Part.cuboid(1, 1, 1).revision_id();
   const part = {
     ...next.source.parts[0],
     ownership: { ...next.source.parts[0].ownership, part: otherRevision },
@@ -162,7 +162,7 @@ test('committed transfer recolour keeps proven attachments, while kernel rebuild
     const changed = plate
       .faces()
       .to_array()
-      .find((f) => f.id() === face);
+      .find((f) => f.debug_record_key().text() === face);
     assert.ok(changed);
     plate.set_face_colour(changed, Float64Array.of(1, 0, 0));
     await loaded.applyChange(golf.transfer_change(before, plate, 0.1, 15));
@@ -222,7 +222,7 @@ test('a transfer change that re-adds the same face ID removes its attached handl
     const changed = plate
       .faces()
       .to_array()
-      .find((row) => row.id() === face);
+      .find((row) => row.debug_record_key().text() === face);
     assert.ok(changed);
     plate.set_face_colour(changed, Float64Array.of(1, 0, 0));
     const [kind, record] = decodeFile(golf.transfer_change(before, plate, 0.1, 15));
@@ -412,6 +412,42 @@ test('repeated part names agree between the transfer reader and kernel loader', 
   assert.deepEqual((reply.payload as { parts: string[] }).parts, names);
 });
 
+test('a transfer with fewer imported parts leaves the kernel model unchanged', async () => {
+  const badGolf: typeof golf = {
+    ...golf,
+    import_transfer(bytes) {
+      const imported = golf.import_transfer(bytes);
+      const forkParts = imported.fork_parts.bind(imported);
+      imported.fork_parts = () => {
+        const parts = forkParts();
+        parts.pop()?.free();
+        return parts;
+      };
+      return imported;
+    },
+  };
+  const host = new KernelHost(badGolf, 'page');
+  registerLoad(host);
+  host.showPart('m', 'existing', golf.Part.cuboid(1, 1, 1));
+  const reply = await host.handle({
+    v: 1,
+    id: 1,
+    kind: 'load',
+    payload: {
+      model: 'm',
+      name: 'assembly.golf-transfer',
+      bytes: golf.export_transfer(assembly(), 0.1, 15),
+    },
+  });
+  assert.equal(reply.kind, 'error');
+  assert.match((reply.payload as { message: string }).message, /transfer placement count differs/);
+  assert.deepEqual(
+    host.treeOf('m').nodes.map((node) => node.name),
+    ['existing'],
+  );
+  host.close();
+});
+
 test('unnamed transfer parts and explicit fallback names stay addressable in the kernel', async () => {
   const group = ['', 'part-1', 'part-1_2', 'part-5', '', 'part-5_2'].reduce((group, name) => {
     const part = golf.Part.cuboid(1, 2, 3);
@@ -481,8 +517,16 @@ test('the ids are the ones the kernel names after import', () => {
   const bytes = golf.export_transfer(assembly(), 0.1, 15);
   const read = golf.import_transfer(bytes);
   const { bodies } = modelEvents('m', model(bytes));
-  const fileIds = read.file_ids(0).filter((id: string) => id.startsWith('Face('));
-  assert.deepEqual(new Set(fileIds), new Set(bodies[0].faces.map((f) => f.id)));
+  const rows = read.entity_rows(0);
+  try {
+    const fileIds = rows
+      .filter(({ entity }) => entity instanceof golf.Face)
+      .map(({ file_id }) => file_id);
+    assert.deepEqual(new Set(fileIds), new Set(bodies[0].faces.map((f) => f.id)));
+  } finally {
+    for (const { entity } of rows) entity.free();
+    read.free();
+  }
 });
 
 /** MessagePack for the values `decode` gives, so a test can write a file or change a written one. */
@@ -514,7 +558,7 @@ function encodeValue(value: unknown, out: number[] = []): number[] {
   } else throw new Error('unsupported test value');
   return out;
 }
-const fileBytes = (value: unknown, version = 18) =>
+const fileBytes = (value: unknown, version = 19) =>
   new Uint8Array([
     ...new TextEncoder().encode('GOLFTRNS'),
     version & 255,
@@ -528,7 +572,8 @@ const pose = [
   [0, 0, 0, 1],
 ];
 /** An assembly of one root node and no leaves. */
-const emptyAssembly = [[1, 1], [[[1, 1], '', pose, null, []]], [], []];
+const occurrenceId = '1'.padStart(32, '0') + '0'.repeat(16) + '1'.padStart(16, '0');
+const emptyAssembly = [[1, 1], [[[1, 1], '', pose, null, [], occurrenceId]], [], []];
 /** A part revision as the file writes it: build 1, part 1, version 1. */
 const revision = ['1'.padStart(48, '0'), '1'.padStart(16, '0'), '1'.padStart(16, '0')];
 /** An ownership table of the part version `revision`. */
@@ -578,30 +623,35 @@ test('display slots default and preserve styles, named and directional views', (
 test('a saved model draws the same occurrences as its ordinary export', () => {
   const group = assembly();
   const snapshot = golf.export_transfer(group, 0.1, 15, true);
-  assert.equal(snapshot[8], 18);
-  assert.deepEqual(model(snapshot), model(golf.export_transfer(group, 0.1, 15)));
+  assert.equal(snapshot[8], 19);
+  const regular = model(golf.export_transfer(group, 0.1, 15));
+  const saved = model(snapshot);
+  const geometry = (file: TransferModel) =>
+    instances(file).map(({ occurrenceRef: _, ...instance }) => instance);
+  assert.deepEqual(geometry(saved), geometry(regular));
+  assert.deepEqual(saved.bodies, regular.bodies);
 });
 
 test('older versions ask for a rerun, and other versions and malformed files are refused', () => {
   const bytes = fileBytes(['model', [[], [], null, emptyAssembly]]);
   assert.equal(readTransfer(bytes).kind, 'model');
-  for (const version of [2, 5, 6, 13, 14, 15, 16, 17]) {
+  for (const version of [2, 5, 6, 13, 14, 15, 16, 17, 18]) {
     bytes[8] = version;
     assert.throws(
       () => readTransfer(bytes),
       new RegExp(`version ${version} came from an older golf-live; rerun the script`),
     );
   }
-  for (const version of [0, 1, 19]) {
+  for (const version of [0, 1, 20]) {
     bytes[8] = version;
     assert.throws(
       () => readTransfer(bytes),
-      new RegExp(`version ${version}; this viewer reads version 18$`),
+      new RegExp(`version ${version}; this viewer reads version 19$`),
     );
   }
   assert.throws(() => readTransfer(new Uint8Array([1, 2, 3])), /not a transfer file/);
   // The final field carries the shared assembly definitions and display roots.
-  const record = [[], [], null, emptyAssembly, [], [], [[], []]];
+  const record = [[], [], null, emptyAssembly, [], [], [[], [], occurrenceId, '']];
   assert.equal(readTransfer(fileBytes(['model', record])).kind, 'model');
   assert.throws(() => readTransfer(fileBytes(['model', [...record, null]])), /extra fields/);
   assert.throws(() => readTransfer(fileBytes(['model', record.slice(0, 3)])), /missing fields/);
@@ -670,8 +720,8 @@ test("a face's marks are lines named by the face, and a change replaces them", (
     modelEvents('m', file).bodies[0].edges.filter((e) => e.face);
   const [first, ...others] = lines(marked);
   assert.deepEqual(others, []);
-  assert.equal(first.face, top().id());
-  assert.equal(first.id, made.id());
+  assert.equal(first.face, top().debug_record_key().text());
+  assert.equal(first.id, made.debug_record_key().text());
   assert.deepEqual(first.vertices, []);
   // A line is drawn with one segment, from end to end, in the body's frame.
   assert.equal(first.points.length, 6);
@@ -684,7 +734,7 @@ test("a face's marks are lines named by the face, and a change replaces them", (
   if (changed.kind !== 'change') return;
   assert.deepEqual(
     lines(replayOwned(marked, changed.change)).map((e) => e.id),
-    [made.id(), second.id()],
+    [made.debug_record_key().text(), second.debug_record_key().text()],
   );
 });
 
@@ -968,7 +1018,7 @@ for (const kernel of ['before', 'after'] as const)
       if (change.kind !== 'change') return;
       assert.deepEqual(
         change.change.bodies[0].faceColours.map(([id]) => idText('Face', id)),
-        [face.id()],
+        [face.debug_record_key().text()],
       );
       assert.deepEqual(
         change.change.record?.changed.map((id) => id.replace(/\(.*/, '')),
@@ -987,12 +1037,59 @@ for (const kernel of ['before', 'after'] as const)
       const rows = port.of('setStyles').at(-1)?.[2] as Array<{
         faces: Array<{ id: string; style: { color: string } }>;
       }>;
-      assert.equal(rows[0].faces.find((f) => f.id === face.id())?.style.color, '#ff0000');
+      assert.equal(
+        rows[0].faces.find((f) => f.id === face.debug_record_key().text())?.style.color,
+        '#ff0000',
+      );
       assert.deepEqual(loads, kernel === 'after' ? [0, 1] : []);
     } finally {
       viewer.dispose();
     }
   });
+
+test('a geometry edit keeps unchanged face selections and sends an incremental mesh', async () => {
+  const part = golf.Part.cuboid(8, 8, 8);
+  const before = part.fork();
+  const bytes = golf.export_transfer(new golf.Group('').with_part(part), 0.1, 15);
+  const original = model(bytes);
+  const edge = part.edges().to_array()[0];
+  const edges = new golf.EdgeList();
+  edges.push(edge);
+  part.fillet(edges, 0.5);
+  edges.free();
+  edge.free();
+  const delta = golf.transfer_change(before, part, 0.1, 15);
+  const file = readTransfer(delta);
+  assert.equal(file.kind, 'change');
+  const replayed = replayOwned(original, file.change);
+  assert.notEqual(original.source.tree.leaves[0].body, replayed.source.tree.leaves[0].body);
+  const after = new Set(replayed.bodies[0].faces?.map((face) => idText('Face', face.id)));
+  const prior = original.bodies[0].faces?.map((face) => idText('Face', face.id)) ?? [];
+  const kept = prior.find((id) => after.has(id));
+  const removed = prior.find((id) => !after.has(id));
+  assert.ok(kept && removed);
+  const { viewer, port } = await transferViewer(false);
+  try {
+    const display = await viewer.load(bytes);
+    const instance = display.instance('/0');
+    const selected = instance.faces(kept);
+    viewer.select(selected);
+    const originalColour = instance.faces(removed).color;
+    instance.faces(removed).color = 'red';
+    port.calls.length = 0;
+    await display.applyChange(delta);
+    assert.equal(viewer.selectionGroupOf(selected), 'orange');
+    assert.deepEqual(selected.ids, [kept]);
+    assert.equal(display.instance('/0').faces(removed).color, originalColour);
+    const updates = port.of('applyChanges') as [BodyChanges][];
+    assert.ok(updates.some(([change]) => !change.whole && change.removedFaces.includes(removed)));
+    assert.ok(updates.every(([change]) => !change.whole));
+  } finally {
+    viewer.dispose();
+    part.free();
+    before.free();
+  }
+});
 
 test('default transfer preload fits the full model but does not refit a moved camera on recovery', async () => {
   const { viewer, loads, crash } = await transferViewer();
@@ -1102,7 +1199,7 @@ test('loaded colours, page styles, reset and modelColours option', async () => {
       await loaded.applyChange(golf.transfer_change(saved, changed, 0.1, 15));
       await new Promise<void>(queueMicrotask);
       assert.equal(
-        drawn(port).faces.find((f) => f.id === target.id()),
+        drawn(port).faces.find((f) => f.id === target.debug_record_key().text()),
         undefined,
       );
       assert.equal(drawn(port).face.color, '#00ff00');
@@ -1430,7 +1527,7 @@ test('a colour change keeps an unmeshed face in the file and the mesh open', asy
       const face = plate
         .faces()
         .to_array()
-        .find((f) => f.id() === id);
+        .find((f) => f.debug_record_key().text() === id);
       assert.ok(face, `the part has ${id}`);
       plate.set_face_colour(face, Float64Array.of(1, 0, 0));
       await loaded.applyChange(golf.transfer_change(before, plate, 0.1, 15));
@@ -1533,14 +1630,22 @@ test('a native placement keeps an empty scripted group unchanged', () => {
   const [, , [scriptedLeaf]] = filled[3] as [unknown, unknown, unknown[][]];
   const leafId = [1, 1];
   const leaf = [leafId, ...scriptedLeaf.slice(1)];
-  const afterRoot = [...beforeRoot.slice(0, 4), [{ leaf: leafId }]];
+  const afterRoot = [...beforeRoot.slice(0, 4), [{ leaf: leafId }], beforeRoot[5]];
   const delta = readTransfer(
     fileBytes([
       'change',
       [
         [],
         null,
-        [[], [leaf[1]], filled[0], [[null, leaf]], [[beforeRoot, afterRoot]], [[[leafId], []]]],
+        [
+          beforeRoot[5],
+          [],
+          [leaf[1]],
+          filled[0],
+          [[null, leaf]],
+          [[beforeRoot, afterRoot]],
+          [[[leafId], []]],
+        ],
       ],
     ]),
   );
@@ -1657,6 +1762,41 @@ test('two uses of one part show the cube each chose, after one choice changes an
   const { viewer } = await transferViewer(false);
   try {
     const model = await viewer.load(fixture('subsets'));
+    const twin = await viewer.load(fixture('subsets'));
+    const near = asInstance(model.children[0]).occurrenceRef;
+    const far = asInstance(model.children[1]).occurrenceRef;
+    assert.ok(near && far);
+    assert.notDeepEqual(near, far);
+    assert.deepEqual(asInstance(twin.children[0]).occurrenceRef, near);
+    assert.equal(model.resolveOccurrence(near)[0]?.name, 'near');
+    assert.equal(twin.resolveOccurrence(near)[0]?.name, 'near');
+    const { report } = await viewer.inspect(
+      asInstance(model.children[0]),
+      asInstance(model.children[1]),
+    );
+    const farWitnesses = report.pairs
+      .flatMap((pair) => pair.measurements)
+      .flatMap((measurement) => measurement.witnesses)
+      .filter((w) => w.occurrence === 1);
+    assert.ok(farWitnesses.length > 0);
+    for (const witness of farWitnesses) {
+      assert.deepEqual(witness.occurrenceRef, far);
+      assert.ok(Math.abs(witness.point[1] - witness.local[1] - 8) < 1e-8);
+    }
+    const local = golf.import_assembly(fixture('subsets'));
+    let placements: ReturnType<typeof local.iter_placed_parts> = [];
+    try {
+      placements = local.iter_placed_parts();
+      assert.deepEqual(
+        placements.map((placement) => placement.occurrence_ref()),
+        [near, far],
+      );
+      assert.equal(placements[0].definition_index(), placements[1].definition_index());
+      assert.ok(golf.same_occurrence(placements[1].occurrence_ref(), far));
+    } finally {
+      for (const placement of placements) placement.free();
+      local.free();
+    }
     /** Each use's name, with the middle of what it draws, rounded to the millimetre. */
     const shown = () => {
       const rows: [string, number[] | undefined][] = [];
@@ -1677,8 +1817,148 @@ test('two uses of one part show the cube each chose, after one choice changes an
     ]);
     await model.applyChange(fixture('subsets-emptied'));
     assert.deepEqual(shown(), [['far', [0, 8, 0]]]);
+    assert.equal(model.resolveOccurrence(near).length, 0);
+    assert.equal(model.resolveOccurrence(far)[0]?.name, 'far');
+    assert.equal(twin.resolveOccurrence(near)[0]?.name, 'near');
   } finally {
     viewer.dispose();
+  }
+});
+
+const authoredFixture = (name: string) =>
+  new Uint8Array(
+    readFileSync(new URL(`../data/occurrences/authored-${name}.golf`, import.meta.url)),
+  );
+
+test('authored reorder and deletion follow occurrences for selection, style and tree state', async () => {
+  const { viewer } = await transferViewer(false);
+  try {
+    const display = await viewer.load(authoredFixture('moved'));
+    const left = display.instance('/0');
+    const right = display.instance('/1');
+    const a = left.occurrenceRef;
+    const b = right.occurrenceRef;
+    assert.ok(a && b);
+    const face = left.faceIds[0];
+    viewer.select(left.faces(face));
+    left.color = 'red';
+    right.color = 'blue';
+    viewer.tree.select({ model: display.name, path: left.path });
+
+    await display.applyChange(authoredFixture('reorder'));
+    const [movedLeft] = display.resolveOccurrence(a);
+    const [movedRight] = display.resolveOccurrence(b);
+    assert.equal(movedLeft.path, '/1');
+    assert.equal(movedRight.path, '/0');
+    assert.equal(movedLeft.color, '#ff0000');
+    assert.equal(movedRight.color, '#0000ff');
+    assert.equal(viewer.selectionGroupOf(movedLeft.faces(face)), 'orange');
+    assert.equal(viewer.selectionGroupOf(movedRight.faces(face)), undefined);
+    assert.equal(viewer.tree.state.selected?.path, movedLeft.path);
+
+    viewer.select(movedRight.faces(face), { add: true });
+    await display.applyChange(authoredFixture('remove-left'));
+    assert.equal(display.resolveOccurrence(a).length, 0);
+    const [remaining] = display.resolveOccurrence(b);
+    assert.equal(remaining.color, '#0000ff');
+    assert.equal(viewer.selectionGroupOf(remaining.faces(face)), 'orange');
+    assert.equal(viewer.selection.length, 1);
+    assert.equal(viewer.tree.state.selected, null);
+  } finally {
+    viewer.dispose();
+  }
+});
+
+test('an empty replay does not block inspection on another model', async () => {
+  const { viewer, loads } = await transferViewer(false);
+  try {
+    const emptied = await viewer.load(authoredFixture('moved'));
+    const other = await viewer.load(authoredFixture('moved'));
+    await emptied.instance('/0').info();
+    await emptied.applyChange(authoredFixture('empty'));
+    assert.deepEqual(emptied.children, []);
+    const { report } = await viewer.inspect(other.instance('/0'));
+    assert.ok(report.items.length > 0);
+    assert.ok(loads.includes(1));
+  } finally {
+    viewer.dispose();
+  }
+});
+
+test('Golf JS distinguishes missing occurrences, incomplete paths and foreign roots', () => {
+  const initial = authoredFixture('moved');
+  const reordered = golf.apply_transfer_change(initial, authoredFixture('reorder'));
+  const remaining = golf.apply_transfer_change(reordered, authoredFixture('remove-left'));
+  const [left, right] = instances(model(initial));
+  assert.ok(left.occurrenceRef && right.occurrenceRef);
+  const selected = golf.import_assembly(remaining);
+  const foreign = golf.import_assembly(golf.export_transfer(assembly(), 0.1, 15));
+  const exact = (kind: string, detail: string) => ({
+    kind,
+    operation: 'resolve_occurrence',
+    message: `resolve_occurrence: ${detail}`,
+  });
+  try {
+    const leftRef = left.occurrenceRef;
+    assert.throws(
+      () => selected.resolve_occurrence(leftRef),
+      exact('NotFound', 'missing occurrence placement'),
+    );
+    const rightRef = right.occurrenceRef;
+    assert.throws(
+      () =>
+        selected.resolve_occurrence({ ...rightRef, path: [...rightRef.path, rightRef.path[0]] }),
+      exact('NotFound', 'occurrence path continues past a part'),
+    );
+    assert.throws(
+      () => foreign.resolve_occurrence(rightRef),
+      exact('WrongPart', 'occurrence belongs to a different assembly root'),
+    );
+  } finally {
+    selected.free();
+    foreign.free();
+  }
+});
+
+test('a transfer hit selects its occurrence, and a replay makes the live selection stale', async () => {
+  const fixture = (name: string) =>
+    new Uint8Array(readFileSync(new URL(`../data/occurrences/${name}.golf`, import.meta.url)));
+  const { viewer, loads } = await transferViewer(false);
+  try {
+    const model = await viewer.load(fixture('authored-model'));
+    await model.applyChange(fixture('authored-change'));
+    const [hit] = viewer.pickRay([12, 0, 10], [0, 0, -1]);
+    assert.ok(hit?.occurrenceRef);
+    assert.equal(loads.length, 0);
+    const [, expected] = instances(modelOfFixture('authored-moved'));
+    assert.deepEqual(hit.occurrenceRef, expected.occurrenceRef);
+    const selected = viewer.selectionFromHit(hit);
+    const byId = selected.instance.faces(selected.ids);
+    assert.equal(selected.instance.name, 'right');
+    assert.deepEqual(selected.occurrenceRef, hit.occurrenceRef);
+    assert.ok((await viewer.inspect(selected)).report.items.length > 0);
+    const point = hit.point.toArray();
+    const replayed = await viewer.load(authoredFixture('moved'));
+    const replayHit = viewer
+      .pickRay([12, 0, 10], [0, 0, -1])
+      .find((h) => h.model === replayed.name);
+    assert.ok(replayHit);
+    const replaySelection = viewer.selectionFromHit(replayHit);
+    await replayed.applyChange(authoredFixture('reorder'));
+    assert.throws(() => replaySelection.ids, { code: 'NotFound' });
+    assert.deepEqual(byId.ids, selected.ids);
+    await model.remove();
+    const fresh = await viewer.load(fixture('authored-model'));
+    assert.ok(fresh.resolveOccurrence(hit.occurrenceRef).length > 0);
+    assert.throws(() => viewer.selectionFromHit(hit), { code: 'NotFound' });
+    assert.throws(() => selected.ids, { code: 'NotFound' });
+    assert.deepEqual(hit.point.toArray(), point);
+  } finally {
+    viewer.dispose();
+  }
+
+  function modelOfFixture(name: string): TransferModel {
+    return model(fixture(name));
   }
 });
 
@@ -1737,9 +2017,9 @@ test('a body whose bounding shell is open, a wire or a point is refused', () => 
   const [, occurrenceChange] = decodeFile(placed);
   const occurrences = occurrenceChange[2] as unknown[];
   const withAdded = (added: unknown[]) => [
-    ...occurrences.slice(0, 2),
+    ...occurrences.slice(0, 3),
     added,
-    ...occurrences.slice(3),
+    ...occurrences.slice(4),
   ];
   const [sheet] = decodeFile(sheetAndPoint)[1][0] as unknown[][];
   assert.equal(readTransfer(fileBytes(['change', [[], null, withAdded([sheet])]])).kind, 'change');
@@ -1872,7 +2152,18 @@ test('a split preserves the transform and colour of each authored body occurrenc
   leaf.colour = use.colour;
   start.source.layout = {
     assemblies: [],
-    roots: [{ kind: 'part', index: 0, name: use.name, location: use.location, colour: use.colour }],
+    occurrenceId: start.source.tree.nodes[0].occurrenceId,
+    name: start.source.tree.nodes[0].name,
+    roots: [
+      {
+        kind: 'part',
+        index: 0,
+        name: use.name,
+        location: use.location,
+        colour: use.colour,
+        occurrenceId: use.occurrenceId,
+      },
+    ],
   };
   beam.cut(golf.Part.cuboid(1, 8, 8));
   const delta = readTransfer(golf.transfer_change(old, beam, 0.1, 15));

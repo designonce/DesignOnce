@@ -61,7 +61,7 @@ test('show requests sent together apply in order, and the last one wins', async 
     replies.map((r) => r.id),
     [1, 2],
   );
-  assert.equal(host.model('m')?.definition('plate')?.part.part_key(), second.part_key());
+  assert.equal(host.model('m')?.definition('plate')?.part.revision_id(), second.revision_id());
 });
 
 test('failed shows identify the leaf and preserve the previous drawing', () => {
@@ -95,7 +95,7 @@ test('a retained row has its own owner, so released and failed shows leave every
   assert.ok(second);
   assert.equal(second.scope, first.scope);
   assert.notEqual(second.owner, first.owner);
-  assert.throws(() => first.owner.id());
+  assert.throws(() => first.owner.debug_record_key().text());
   assert.ok(second.isolated);
   assert.notEqual(second.isolated, isolatedFirst);
   assert.ok(hasMesh(second.owner));
@@ -109,8 +109,8 @@ test('a retained row has its own owner, so released and failed shows leave every
     isolated
       .product_bodies()
       .to_array()
-      .map((body) => body.id()),
-    [owner.id()],
+      .map((body) => body.debug_record_key().text()),
+    [owner.debug_record_key().text()],
   );
 
   const far = golf.Location.translation(1e308, 0, 0);

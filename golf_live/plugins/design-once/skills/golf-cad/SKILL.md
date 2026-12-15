@@ -21,6 +21,7 @@ analysis.
    `src/plate.py`:
 
    ```python
+   # src/plate.py
    from dataclasses import dataclass
 
    import golf_py as g
@@ -41,7 +42,7 @@ analysis.
        part = g.Part.empty()
        part.set_name("plate")
        profile = g.Sketch.rectangle(part, 40, 30)
-       (blank,) = profile.extrude(part, thickness)
+       (blank,) = profile.extrude(part, thickness).regions()
        (top,) = blank.end_faces()
        return Plate(part, PlateFeatures(top))
    ```
@@ -69,7 +70,9 @@ analysis.
 
 In `src/checks.py`, measure the saved top face on the supplied part. The same handle follows the
 face when a hole changes its area. If an edit splits or removes it, use `top.resolve(model.part)` to
-get the remaining faces.
+get the remaining faces. Use `part.measure([face_a, face_b])` for relations between saved selections
+and `assembly.measure` for geometry in place. See the
+[measurement examples](reference/api.md#measurements).
 
 ```python
 from plate import Plate
@@ -127,6 +130,7 @@ redesign, introduce a new feature class alongside the old one.
 In `src/boss.py`, keep the plate's features and group the new handles separately.
 
 ```python
+# src/boss.py
 from dataclasses import dataclass
 
 import golf_py as g
@@ -149,10 +153,14 @@ def build(model: Plate, radius: float) -> BossedPlate:
     (body,) = part.bodies()
     plane = model.features.top.plane(part)
     profile = g.Sketch.circle(part, radius).place_on(part, plane)
-    (boss,) = profile.extrude_add(part, body, 3)
+    (boss,) = profile.extrude_add(part, body, 3).regions()
     (cap,) = boss.end_faces()
     return BossedPlate(part, model.features, BossFeatures(cap, boss.walls()))
 ```
+
+Edits return handles for the geometry they identify. Use the result's `changes()` to find other
+affected topology and retain input handles when a later stage needs to resolve their successors. See
+[edit results](reference/api.md#edit-results).
 
 Register both options in `pyproject.toml`. Run `golf build small-boss` and `golf build large-boss`.
 The named `top-area` analysis still measures the plain plate. To measure the exposed plate area on
@@ -170,6 +178,15 @@ entry = "boss:build"
 inputs = { model = "plate" }
 params = { radius = 6 }
 ```
+
+### Compare the result with the original
+
+- Bind `plate` and `small-boss` to one analysis. Resolve the saved top face on each input's own
+  part. This follows the edit even when it splits the face. Skip alignment and geometric matching.
+- For independent STEP imports, use `before.compare_entities(after)` to find corresponding faces,
+  edges or vertices. If both builders already name the feature you need, measure it directly.
+- Follow the
+  [two comparison recipes](../golf-review/reference/compare.md#choose-how-to-find-a-feature).
 
 ## Build an assembly
 

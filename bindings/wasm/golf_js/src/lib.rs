@@ -8,4 +8,5 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 
 mod panic;
 
+pub use golf_bind::__js::assembly::*;
 pub use golf_bind::js::*;

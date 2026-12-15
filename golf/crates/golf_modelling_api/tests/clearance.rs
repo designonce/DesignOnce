@@ -230,10 +230,7 @@ fn parts_apart_are_their_gap_apart_on_the_faces_across_it() {
     assert!((d.distance - 1.).abs() <= ROUNDING);
     assert!((d.points[0].x - 1.).abs() <= ROUNDING);
     assert!((d.points[1].x - 2.).abs() <= ROUNDING);
-    assert_eq!(
-        d.faces,
-        [facing(&a, Vector3::X).id(), facing(&b, -Vector3::X).id()]
-    );
+    assert_eq!(d.faces, [facing(&a, Vector3::X), facing(&b, -Vector3::X)]);
     let faces = facing(&a, Vector3::Z)
         .distance_to(&a, &facing(&a, -Vector3::Z), None)
         .expect("the faces are measured");
@@ -317,7 +314,7 @@ fn a_block_on_another_faces_it_and_one_beside_it_meets_it_at_an_edge() {
     let [seat] = seated.as_slice() else {
         panic!("one pair of faces is seated: {seated:?}");
     };
-    assert_eq!(seat.faces, top);
+    assert_eq!(seat.faces.map(|f| f.id()), top);
     assert_eq!(
         seat.how,
         How::Facing {
@@ -531,7 +528,7 @@ fn a_small_patch_where_one_block_sits_on_another_faces_it() {
         .find(|f| matches!(f.how, How::Facing { .. }))
         .expect("the patch faces the block below");
     assert_eq!(
-        seat.faces,
+        seat.faces.map(|f| f.id()),
         [
             facing(&a, Vector3::Z).id(),
             facing(&corner, -Vector3::Z).id()
@@ -578,7 +575,9 @@ fn an_overlap_whose_intersection_fails_is_the_meshes_with_each_face_from_its_par
     assert!((c.volume - 125.).abs() <= ROUNDING * 125., "{}", c.volume);
     assert_eq!(c.uncertainty, 0.);
     // Three faces of each cube bound the overlap.
-    let sources = c.regions[0].sources().expect("the region's faces");
+    let (_, sources) = c.regions[0]
+        .part_with_sources()
+        .expect("the region's faces");
     let from = |side: usize| {
         sources
             .iter()
@@ -666,7 +665,7 @@ fn contacts_of_a_moved_copy_of_a_chosen_product_name_the_faces_of_its_source() {
     let source = pair.with_only_bodies(&[first]).expect("the first cube");
     let ids = source.faces().ids();
     assert!(
-        c.faces.iter().all(|f| ids.contains(&f.faces[0])),
+        c.faces.iter().all(|f| ids.contains(&f.faces[0].id())),
         "{:?}",
         c.faces
     );
@@ -674,5 +673,27 @@ fn contacts_of_a_moved_copy_of_a_chosen_product_name_the_faces_of_its_source() {
         facing(&source, Vector3::Z).id(),
         facing(&plate, -Vector3::Z).id(),
     ];
-    assert!(c.faces.iter().any(|f| f.faces == pair_ids), "{:?}", c.faces);
+    assert!(
+        c.faces.iter().any(|f| f.faces.map(|f| f.id()) == pair_ids),
+        "{:?}",
+        c.faces
+    );
+}
+
+#[test]
+fn a_move_invalidates_the_mesh_even_when_the_faces_keep_their_keys()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut cube = Part::cuboid(1., 1., 1., None)?;
+    let other = MeshedFaces::of_part(&cube, None)?;
+    let old = cube.mesh(0.01, 15.)?;
+    cube.move_by(&Location::translation(100., 0., 0.)?)?;
+    assert_eq!(
+        MeshedFaces::new(&cube, &old, None)
+            .expect_err("stale points")
+            .kind,
+        ErrorKind::InvalidArgument
+    );
+    let current = MeshedFaces::new(&cube, &cube.mesh(0.01, 15.)?, None)?;
+    assert!(!current.may_be_within(&other, 1.));
+    Ok(())
 }

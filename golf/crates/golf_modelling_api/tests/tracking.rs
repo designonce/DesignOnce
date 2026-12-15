@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 
 use golf_modelling_api::Axis;
 use golf_modelling_api::Colour;
+use golf_modelling_api::EntityHandle;
 use golf_modelling_api::ErrorKind;
 use golf_modelling_api::Location;
 use golf_modelling_api::ModellingBody;
@@ -67,9 +68,20 @@ fn a_moved_part_keeps_every_face_s_identity() {
 #[test]
 fn a_split_face_resolves_to_its_pieces_and_a_single_face_edit_gives_the_count() {
     let (mut part, top) = box_and_top();
-    part.split_face(&top, &across_top())
+    let split = part
+        .split_face(&top, &across_top())
         .expect("the top splits");
     let pieces = top.resolve(&part).expect("the top resolves");
+    let continuation = split
+        .changes
+        .continuations
+        .iter()
+        .find(|row| row.before == EntityHandle::Face(top))
+        .expect("a continuation for the split face");
+    assert_eq!(&continuation.after.faces[..], pieces);
+    assert!(split.changes.created.faces.is_empty());
+    assert!(split.changes.removed.faces.is_empty());
+    assert!(split.changes.unresolved.faces.is_empty());
     let highest = part.faces().highest(&part, &Axis::Z).expect("the pieces");
     assert_eq!(pieces.len(), 3);
     assert_eq!(stable_ids(&pieces), stable_ids(&highest));
@@ -80,7 +92,7 @@ fn a_split_face_resolves_to_its_pieces_and_a_single_face_edit_gives_the_count() 
         .set_face_colour(&top, Some(RED))
         .expect_err("three faces for one");
     assert_eq!(
-        (error.kind, error.entities),
+        (error.kind, error.debug_record_keys),
         (ErrorKind::Ambiguous, vec![top.id()])
     );
     assert!(error.message.contains('3'), "{}", error.message);
@@ -97,8 +109,26 @@ fn healing_merges_the_pieces_into_one_face_that_a_later_split_divides_again() {
     part.split_face(&top, &across_top())
         .expect("the top splits");
     let pieces = top.resolve(&part).expect("the top resolves");
-    part.heal().expect("the pieces join");
+    let changes = part.heal().expect("the pieces join");
     let healed = top.resolve(&part).expect("the top resolves");
+    assert_eq!(
+        &changes
+            .modified
+            .faces
+            .highest(&part, &Axis::Z)
+            .expect("the healed top")[..],
+        healed
+    );
+    assert!(changes.created.faces.is_empty());
+    assert!(changes.removed.faces.is_empty());
+    for piece in &pieces {
+        let continuation = changes
+            .continuations
+            .iter()
+            .find(|row| row.before == EntityHandle::Face(*piece))
+            .expect("a continuation for each input piece");
+        assert_eq!(&continuation.after.faces[..], healed);
+    }
     assert_eq!(healed, [top_of(&part)]);
     for piece in &pieces {
         assert_eq!(piece.resolve(&part).expect("a piece resolves"), healed);
@@ -132,7 +162,10 @@ fn a_fillet_keeps_the_faces_it_trims_and_names_its_round_face_afresh() {
     let (next, opposite) = (next[0], apart[0]);
     let beside = edge.faces(&part).expect("the edge's faces");
     let before = part.faces();
-    part.fillet(&[edge], 1.).expect("the edge rounds");
+    let result = part.fillet(&[edge], 1.).expect("the edge rounds");
+    assert_eq!(result.treatment_faces, result.changes.created.faces);
+    assert_eq!(result.treatment_faces.len(), 1);
+    assert_eq!(&result.changes.removed.edges[..], &[edge]);
 
     for face in beside.iter() {
         assert_eq!(face.resolve(&part).expect("it resolves").len(), 1);
@@ -161,7 +194,7 @@ fn a_fillet_keeps_the_faces_it_trims_and_names_its_round_face_afresh() {
         .fillet(&[opposite, edge], 1.)
         .expect_err("the first edge was rounded away");
     assert_eq!(
-        (error.kind, error.entities),
+        (error.kind, error.debug_record_keys),
         (ErrorKind::NotFound, vec![edge.id()])
     );
     assert_eq!(part.part().key(), version);
@@ -528,33 +561,33 @@ fn a_top_face_resolves_through_each_operation_to_the_faces_that_continue_it()
         ),
         (
             "split",
-            |p, _| p.split(&Plane::YZ, Keep::Both),
+            |p, _| p.split(&Plane::YZ, Keep::Both).map(drop),
             &[Vector3::Z, Vector3::Z],
         ),
         (
             "cut",
-            |p, _| p.cut(&Part::cylinder(1., 40., None)?),
+            |p, _| p.cut(&Part::cylinder(1., 40., None)?).map(drop),
             &[Vector3::Z],
         ),
         (
             "intersect",
-            |p, _| p.intersect(&Part::cuboid(8., 8., 40., None)?),
+            |p, _| p.intersect(&Part::cuboid(8., 8., 40., None)?).map(drop),
             &[Vector3::Z],
         ),
         (
             "chamfer",
             |p, top| {
                 let edge = top.edges(p)?.into_vec()[0];
-                p.chamfer(&[edge], 1.)
+                p.chamfer(&[edge], 1.).map(drop)
             },
             &[Vector3::Z],
         ),
-        ("offset", |p, _| p.offset(1.), &[Vector3::Z]),
+        ("offset", |p, _| p.offset(1.).map(drop), &[Vector3::Z]),
         (
             "shell",
             |p, _| {
                 let bottom = p.faces().lowest(p, &Axis::Z)?.into_vec();
-                p.shell(1., &bottom)
+                p.shell(1., &bottom).map(drop)
             },
             &[Vector3::Z, Vector3::NEG_Z],
         ),
@@ -562,7 +595,7 @@ fn a_top_face_resolves_through_each_operation_to_the_faces_that_continue_it()
             "draft",
             |p, _| {
                 let side = p.faces().highest(p, &Axis::X)?.into_vec();
-                p.draft(&side, &Plane::XY, 5.)
+                p.draft(&side, &Plane::XY, 5.).map(drop)
             },
             &[Vector3::Z],
         ),
@@ -591,5 +624,59 @@ fn a_top_face_resolves_through_each_operation_to_the_faces_that_continue_it()
             );
         }
     }
+    Ok(())
+}
+
+#[test]
+fn a_historical_edit_handle_has_no_identity_in_an_older_restored_snapshot()
+-> golf_modelling_api::Result<()> {
+    let mut part = Part::empty()?;
+    let saved = part.pickle_bytes()?;
+    let sketch = part.add_sketch(&Sketch::rectangle(2., 2.)?)?;
+    let future = sketch.extrude(&mut part, 2.)?.changes.created.bodies[0];
+
+    let mut older = Part::from_pickle_bytes(&saved)?;
+    let restored = ModellingBody::from_saved_in(&future.saved()?, &older)?;
+    let other = older.add_sketch(&Sketch::rectangle(3., 3.)?)?;
+    let other = other.extrude(&mut older, 3.)?.regions[0].body;
+
+    assert_eq!(restored.stable_id(), other.stable_id());
+    assert_ne!(restored, other);
+    assert_eq!(
+        restored
+            .resolve(&older)
+            .expect_err("the older snapshot did not inherit this body")
+            .kind,
+        ErrorKind::WrongPart
+    );
+    Ok(())
+}
+
+#[test]
+fn profile_removal_reports_the_input_kind_and_survives_metadata_edits()
+-> golf_modelling_api::Result<()> {
+    let mut part = Part::empty()?;
+    let sketch = part.add_sketch(&Sketch::rectangle(8., 4.)?)?;
+    let chain = part.add_chain(&golf_modelling_api::Chain::polyline(&[
+        golf_modelling_api::Point2::new(0., 0.),
+        golf_modelling_api::Point2::new(1., 0.),
+    ])?)?;
+    let revision = part.part().key();
+    let noop = part.cut_all([])?;
+    assert_eq!(noop.changes, golf_modelling_api::Changes::default());
+    assert_eq!(part.part().key(), revision);
+
+    let deleted_chain = chain.remove(&mut part)?;
+    let record = part.record().expect("the removal report");
+    assert_eq!(record.removed, vec![chain.id()]);
+    let deleted_sketch = sketch.remove(&mut part)?;
+    part.set_name("updated")?;
+    assert_eq!(deleted_chain.removed.chains, vec![chain]);
+    assert!(deleted_chain.removed.sketches.is_empty());
+    assert_eq!(deleted_sketch.removed.sketches, vec![sketch]);
+    assert!(deleted_sketch.removed.chains.is_empty());
+    let restored = Part::from_pickle_bytes(&part.pickle_bytes()?)?;
+    assert_eq!(chain.resolve(&restored)?, []);
+    assert_eq!(sketch.resolve(&restored)?, []);
     Ok(())
 }

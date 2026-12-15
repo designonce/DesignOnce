@@ -139,7 +139,11 @@ fn arguments(m: &Method) -> String {
     receiver
         .into_iter()
         .chain(m.args.iter().zip(optional).map(|(a, optional)| {
-            let ty = a.ty.py_stub_arg();
+            let ty = if a.name == "highlight" {
+                "Sequence[Face | Edge] | None".to_string()
+            } else {
+                a.ty.py_stub_arg()
+            };
             match (optional, &a.default) {
                 (true, Some(d)) => format!("{}: {ty} = {}", a.name, default_value(&a.ty, &ty, d)),
                 (true, None) => format!("{}: {ty} = None", a.name),
@@ -168,6 +172,7 @@ fn method(m: &Method) -> String {
             format!("    def __init__({args}) -> None:{body}")
         }
         Kind::Repr => "    def __repr__(self) -> str: ...\n".to_owned(),
+        Kind::Getter => format!("    @property\n    def {}(self) -> {ret}:{body}", m.name),
         Kind::Method => match m.receiver {
             Receiver::None => format!(
                 "    @staticmethod\n    def {}({args}) -> {ret}:{body}",

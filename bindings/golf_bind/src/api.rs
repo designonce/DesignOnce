@@ -18,7 +18,10 @@ pub use golf::modelling_api::OffsetChains as ChainOffset;
 /// The curves and plane of a sketch, which a [`Sketch`] handle names in a part.
 pub use golf::modelling_api::Sketch as SketchGeometry;
 pub use golf::modelling_api::*;
+pub type VolatileRecordKey = EntityId;
 
+pub type FeatureSkipped = crate::features::Finding<golf::modelling_api::FeatureSkipped>;
+pub type FeatureDiagnostic = crate::features::Finding<golf::modelling_api::FeatureDiagnostic>;
 pub type Features = crate::features::Finding<golf::modelling_api::FeatureDetails>;
 pub type Hole = crate::features::Finding<golf::modelling_api::Hole>;
 pub type HoleStep = crate::features::Finding<golf::modelling_api::HoleSection>;
@@ -27,3 +30,6 @@ pub type Thread = crate::features::Finding<golf::modelling_api::Thread>;
 pub type Pocket = crate::features::Finding<golf::modelling_api::Pocket>;
 pub type SharpCorner = crate::features::Finding<golf::modelling_api::SharpCorner>;
 pub type FeatureFaces = crate::features::Finding<golf::modelling_api::FeatureFaces>;
+
+#[derive(Clone)]
+pub struct MaterializedRegion(pub std::sync::Arc<Part>, pub Vec<RegionFace>);

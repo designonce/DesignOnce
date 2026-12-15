@@ -1023,6 +1023,10 @@ fn a_parabola_edge_moved_off_its_plane_sweeps_its_length_times_the_distance() ->
     )?;
     assert_eq!(pieces.part.validate(), Vec::<Issue>::new());
     assert_eq!(pieces.part.sheets().count(), 2);
+    assert_eq!(pieces.sheets.len(), 1);
+    let original = sheet.sheets().next().expect("the parabola's sheet").0;
+    assert_ne!(pieces.sheets[0], original);
+    pieces.part.sheet(pieces.sheets[0])?;
     assert!(near(
         sheet_area(&pieces),
         100. / 3. + 3. * parabola_length()

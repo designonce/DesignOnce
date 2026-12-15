@@ -18,10 +18,10 @@ use golf_spaces::Vector3;
 use golf_spaces::rounding;
 
 use crate::BoundingBox;
-use crate::EntityId;
 use crate::ErrorKind;
 use crate::MeshIssueKind;
 use crate::ModelError;
+use crate::ModellingFace;
 use crate::Part;
 use crate::Result;
 
@@ -120,7 +120,7 @@ pub struct Diff {
     pub ignored: usize,
 }
 
-type SourceFaces = Arc<[[Vec<EntityId>; 2]]>;
+type SourceFaces = Arc<[[Vec<ModellingFace>; 2]]>;
 
 /// The volumes of the added, removed and common regions in mm³, and added minus removed.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -166,9 +166,9 @@ pub struct DiffRegion {
 #[derive(Clone, Debug, PartialEq)]
 pub struct RegionFace {
     /// The face of the region's part.
-    pub face: EntityId,
+    pub face: ModellingFace,
     /// The faces of the first part, then of the second, each in key order.
-    pub sources: [Vec<EntityId>; 2],
+    pub sources: [Vec<ModellingFace>; 2],
 }
 
 /// Independent relative accuracy required of each part's volume balance.
@@ -213,10 +213,15 @@ impl Part {
             }
             part.solid_part(OPERATION)
         }
-        solids(self, "first")?.diff_of_products(solids(other, "second")?, options)
+        solids(self, "first")?.diff_of_products(solids(other, "second")?, options, [self, other])
     }
 
-    fn diff_of_products(&self, other: &Part, options: &DiffOptions) -> Result<Diff> {
+    fn diff_of_products(
+        &self,
+        other: &Part,
+        options: &DiffOptions,
+        original: [&Part; 2],
+    ) -> Result<Diff> {
         if !(options.angle.is_finite() && options.angle > 0.) {
             return Err(ModelError::invalid(
                 OPERATION,
@@ -253,14 +258,14 @@ impl Part {
         match options.method {
             DiffMethod::Exact => exact(self, other, chord, angle),
             DiffMethod::Mesh => caught("the mesh Booleans", || {
-                meshed(self, other, chord, angle, None)
+                meshed(self, other, original, chord, angle, None)
             }),
             DiffMethod::Auto => match exact(self, other, chord, angle) {
                 Ok(diff) => Ok(diff),
                 Err(e) => {
                     let why = e.message.clone();
                     caught("the mesh Booleans", || {
-                        meshed(self, other, chord, angle, Some(why))
+                        meshed(self, other, original, chord, angle, Some(why))
                     })
                     .map_err(|m| {
                         ModelError::new(
@@ -455,7 +460,14 @@ const OFFSET_DEVIATIONS: f64 = 2.;
 /// The greatest separation in millimetres for source faces grouped into one mesh-region face.
 const SAME_SURFACE: f64 = 1e-2;
 
-fn meshed(a: &Part, b: &Part, chord: f64, angle: f64, fallback: Option<String>) -> Result<Diff> {
+fn meshed(
+    a: &Part,
+    b: &Part,
+    original: [&Part; 2],
+    chord: f64,
+    angle: f64,
+    fallback: Option<String>,
+) -> Result<Diff> {
     let (faces, face_matching_fallback) =
         DiffRegion::face_groups([a, b], a.match_faces(b, SAME_SURFACE));
     // By part, as the two parts' faces can have the same ids.
@@ -466,6 +478,18 @@ fn meshed(a: &Part, b: &Part, chord: f64, angle: f64, fallback: Option<String>) 
             .flat_map(|(g, sides)| sides[side].iter().map(move |&id| (id, g as u32)))
             .collect::<HashMap<_, _>>()
     });
+    let faces: SourceFaces = faces
+        .iter()
+        .map(|group| {
+            let mut row = [Vec::new(), Vec::new()];
+            for side in 0..2 {
+                for f in &group[side] {
+                    row[side].push(original[side].face(&f.id())?);
+                }
+            }
+            Ok(row)
+        })
+        .collect::<Result<_>>()?;
     let (a, da) = closed_facets("the first part", a, chord, angle, &of_a)?;
     let (b, db) = closed_facets("the second part", b, chord, angle, &of_b)?;
     let deviation = da.max(db);
@@ -573,7 +597,7 @@ fn closed_facets(
     part: &Part,
     chord: f64,
     angle: f64,
-    group_of: &HashMap<EntityId, u32>,
+    group_of: &HashMap<ModellingFace, u32>,
 ) -> Result<(FacetBody, f64)> {
     let mesh = caught(whose, || part.mesh(chord, angle))?;
     // The hole a face without triangles leaves would be filled flat, which is not the part.
@@ -589,9 +613,10 @@ fn closed_facets(
     }
     let deviation = mesh.deviation.unwrap_or(chord);
     let groups = mesh
-        .faces
+        .triangle_face_indices
         .iter()
-        .map(|&face| {
+        .map(|&index| {
+            let face = mesh.unique_faces[index as usize];
             group_of
                 .get(&face)
                 .copied()
@@ -1398,13 +1423,8 @@ impl DiffRegion {
                 parts[0]
                     .faces()
                     .into_iter()
-                    .map(|f| [vec![f.id()], Vec::new()])
-                    .chain(
-                        parts[1]
-                            .faces()
-                            .into_iter()
-                            .map(|f| [Vec::new(), vec![f.id()]]),
-                    )
+                    .map(|f| [vec![f], Vec::new()])
+                    .chain(parts[1].faces().into_iter().map(|f| [Vec::new(), vec![f]]))
                     .collect(),
                 Some(error.to_string()),
             ),
@@ -1432,27 +1452,28 @@ impl DiffRegion {
     /// For a region of the mesh Booleans, each face of [`DiffRegion::part`] with the faces of the
     /// two parts it lies on. Empty for a region of the exact Booleans, or where the faces its
     /// triangles came from are not known.
-    pub fn sources(&self) -> Result<Vec<RegionFace>> {
+    pub fn part_with_sources(&self) -> Result<(Part, Vec<RegionFace>)> {
+        let part = self.part()?;
         let (Some(groups), Some(faces)) = (&self.groups, &self.faces) else {
-            return Ok(Vec::new());
+            return Ok((part, Vec::new()));
         };
         // `part` makes one face for each group, in the order of the groups.
         let order = groups.iter().copied().collect::<BTreeSet<_>>();
-        let part = self.part()?;
         if part.part().faces().count() != order.len() {
             return Err(failed(
                 "the region's part does not have one face for each surface",
             ));
         }
-        Ok(part
-            .part()
+        let rows = part
             .faces()
+            .into_iter()
             .zip(order)
-            .map(|((key, _), g)| RegionFace {
-                face: key.into(),
+            .map(|(face, g)| RegionFace {
+                face,
                 sources: faces[g as usize].clone(),
             })
-            .collect())
+            .collect();
+        Ok((part, rows))
     }
 
     /// The region's volume, depth, centre and box, in one line.
@@ -1681,7 +1702,7 @@ mod tests {
             [&part, &part],
             Err(crate::topology::failed("match_faces", error)),
         );
-        let ids = part.faces().into_iter().map(|f| f.id()).collect::<Vec<_>>();
+        let ids = part.faces().into_iter().collect::<Vec<_>>();
         let expected = ids
             .iter()
             .map(|&f| [vec![f], Vec::new()])

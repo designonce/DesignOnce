@@ -1,7 +1,6 @@
 /* Copyright (C) 2026 Admix Pty. Ltd.
 SPDX-License-Identifier: MIT OR Apache-2.0 */
 
-use golf::modelling_api::EntityId;
 use golf::modelling_api::Point2;
 use golf::modelling_api::Vector2;
 use golf::modelling_api::Vector3;
@@ -166,7 +165,7 @@ impl Sketch {
     }
 
     /// Its id, such as `Sketch(1v1)`.
-    fn id(&self) -> EntityId {
+    fn debug_record_key(&self) -> api::VolatileRecordKey {
         self.id()
     }
 
@@ -329,7 +328,7 @@ impl Sketch {
     /// Adds to `part` the solid each region sweeps carried `distance` along the plane's normal, or
     /// against it where negative, each a body. Returns each body with its faces on the sketch's
     /// plane, at the far end, and swept by its curves. The sketch stays.
-    fn extrude(&self, part: &mut api::Part, distance: f64) -> api::Result<Vec<api::Extruded>> {
+    fn extrude(&self, part: &mut api::Part, distance: f64) -> api::Result<api::Extrusion> {
         self.extrude(part, distance)
     }
 
@@ -341,7 +340,7 @@ impl Sketch {
         part: &mut api::Part,
         target: &api::Body,
         distance: f64,
-    ) -> api::Result<Vec<api::Extruded>> {
+    ) -> api::Result<api::Extrusion> {
         self.extrude_add(part, target, distance)
     }
 
@@ -354,33 +353,25 @@ impl Sketch {
         part: &mut api::Part,
         target: &api::Body,
         distance: f64,
-    ) -> api::Result<Vec<api::Extruded>> {
+    ) -> api::Result<api::Extrusion> {
         self.extrude_cut(part, target, distance)
     }
 
     /// Adds to `part` the sides of `extrude` without its caps, as sheets: one for each loop of
     /// each region.
-    fn extrude_open(&self, part: &mut api::Part, distance: f64) -> api::Result<Vec<api::Sheet>> {
-        Ok(self
-            .make(part, "extrude_open", |s| s.extrude_open(distance))?
-            .sheets)
+    fn extrude_open(&self, part: &mut api::Part, distance: f64) -> api::Result<api::Made> {
+        self.make(part, "extrude_open", |s| s.extrude_open(distance))
     }
 
     /// Adds to `part` a sheet for each region: the face of the plane it bounds, with its holes.
-    fn face(&self, part: &mut api::Part) -> api::Result<Vec<api::Sheet>> {
-        Ok(self.make(part, "face", api::SketchGeometry::face)?.sheets)
+    fn face(&self, part: &mut api::Part) -> api::Result<api::Made> {
+        self.make(part, "face", api::SketchGeometry::face)
     }
 
     /// Adds to `part` the solids of the regions carried `distance` each way along the plane's
     /// normal.
-    fn extrude_both_ways(
-        &self,
-        part: &mut api::Part,
-        distance: f64,
-    ) -> api::Result<Vec<api::Body>> {
-        Ok(self
-            .make(part, "extrude_both_ways", |s| s.extrude_both_ways(distance))?
-            .bodies)
+    fn extrude_both_ways(&self, part: &mut api::Part, distance: f64) -> api::Result<api::Made> {
+        self.make(part, "extrude_both_ways", |s| s.extrude_both_ways(distance))
     }
 
     fn extrude_along(
@@ -388,12 +379,10 @@ impl Sketch {
         part: &mut api::Part,
         direction: Vector3,
         distance: f64,
-    ) -> api::Result<Vec<api::Body>> {
-        Ok(self
-            .make(part, "extrude_along", |s| {
-                s.extrude_along(direction, distance)
-            })?
-            .bodies)
+    ) -> api::Result<api::Made> {
+        self.make(part, "extrude_along", |s| {
+            s.extrude_along(direction, distance)
+        })
     }
 
     /// Adds to `part` the solids of `extrude` with their sides turned in by `angle` degrees about
@@ -403,12 +392,10 @@ impl Sketch {
         part: &mut api::Part,
         distance: f64,
         angle: f64,
-    ) -> api::Result<Vec<api::Body>> {
-        Ok(self
-            .make(part, "extrude_tapered", |s| {
-                s.extrude_tapered(distance, angle)
-            })?
-            .bodies)
+    ) -> api::Result<api::Made> {
+        self.make(part, "extrude_tapered", |s| {
+            s.extrude_tapered(distance, angle)
+        })
     }
 
     /// As `extrude_tapered`, with each corner the sides move apart at filled by a cone about the
@@ -419,12 +406,10 @@ impl Sketch {
         part: &mut api::Part,
         distance: f64,
         angle: f64,
-    ) -> api::Result<Vec<api::Body>> {
-        Ok(self
-            .make(part, "extrude_tapered_rounded", |s| {
-                s.extrude_tapered_rounded(distance, angle)
-            })?
-            .bodies)
+    ) -> api::Result<api::Made> {
+        self.make(part, "extrude_tapered_rounded", |s| {
+            s.extrude_tapered_rounded(distance, angle)
+        })
     }
 
     /// Adds to `part` the solids of the regions turned about the axis by `angle` degrees.
@@ -433,10 +418,8 @@ impl Sketch {
         part: &mut api::Part,
         axis: &api::Axis,
         #[bind(default = 360.)] angle: f64,
-    ) -> api::Result<Vec<api::Body>> {
-        Ok(self
-            .make(part, "revolve", |s| s.revolve(axis, angle))?
-            .bodies)
+    ) -> api::Result<api::Made> {
+        self.make(part, "revolve", |s| s.revolve(axis, angle))
     }
 
     /// Adds to `part` the faces of `revolve` other than the regions at the start and end of the
@@ -446,10 +429,8 @@ impl Sketch {
         part: &mut api::Part,
         axis: &api::Axis,
         #[bind(default = 360.)] angle: f64,
-    ) -> api::Result<Vec<api::Sheet>> {
-        Ok(self
-            .make(part, "revolve_open", |s| s.revolve_open(axis, angle))?
-            .sheets)
+    ) -> api::Result<api::Made> {
+        self.make(part, "revolve_open", |s| s.revolve_open(axis, angle))
     }
 
     /// Adds to `part` the solids of the regions turned by `angle` degrees about an axis anywhere,
@@ -460,12 +441,10 @@ impl Sketch {
         axis: &api::Axis,
         start: Vector3,
         #[bind(default = 360.)] angle: f64,
-    ) -> api::Result<Vec<api::Body>> {
-        Ok(self
-            .make(part, "revolve_about", |s| {
-                s.revolve_about(axis, start, angle)
-            })?
-            .bodies)
+    ) -> api::Result<api::Made> {
+        self.make(part, "revolve_about", |s| {
+            s.revolve_about(axis, start, angle)
+        })
     }
 
     /// Adds to `part` the solids of the regions carried along the path, by a Frenet frame where
@@ -475,10 +454,8 @@ impl Sketch {
         part: &mut api::Part,
         path: &api::Path,
         #[bind(default = false)] frenet: bool,
-    ) -> api::Result<Vec<api::Body>> {
-        Ok(self
-            .make(part, "sweep", |s| s.sweep_with(path, frame_mode(frenet)))?
-            .bodies)
+    ) -> api::Result<api::Made> {
+        self.make(part, "sweep", |s| s.sweep_with(path, frame_mode(frenet)))
     }
 
     /// Adds to `part` the faces of `sweep` other than its caps at the path's start and end, as
@@ -488,25 +465,17 @@ impl Sketch {
         part: &mut api::Part,
         path: &api::Path,
         #[bind(default = false)] frenet: bool,
-    ) -> api::Result<Vec<api::Sheet>> {
-        Ok(self
-            .make(part, "sweep_open", |s| {
-                s.sweep_open_with(path, frame_mode(frenet))
-            })?
-            .sheets)
+    ) -> api::Result<api::Made> {
+        self.make(part, "sweep_open", |s| {
+            s.sweep_open_with(path, frame_mode(frenet))
+        })
     }
 
     /// Adds to `part` the solids of the regions carried along the path without turning: each
     /// point of the sketch follows the path moved to start there. The path must keep rising along
-    /// the sketch's normal, or keep falling; a helix must turn about that normal.
-    fn sweep_translated(
-        &self,
-        part: &mut api::Part,
-        path: &api::Path,
-    ) -> api::Result<Vec<api::Body>> {
-        Ok(self
-            .make(part, "sweep_translated", |s| s.sweep_translated(path))?
-            .bodies)
+    /// the sketch's normal or keep falling, even for a helix with a tilted axis.
+    fn sweep_translated(&self, part: &mut api::Part, path: &api::Path) -> api::Result<api::Made> {
+        self.make(part, "sweep_translated", |s| s.sweep_translated(path))
     }
 
     /// Adds to `part` the faces of `sweep_translated` other than the sketch at the path's start
@@ -515,17 +484,28 @@ impl Sketch {
         &self,
         part: &mut api::Part,
         path: &api::Path,
-    ) -> api::Result<Vec<api::Sheet>> {
-        Ok(self
-            .make(part, "sweep_translated_open", |s| {
-                s.sweep_translated_open(path)
-            })?
-            .sheets)
+    ) -> api::Result<api::Made> {
+        self.make(part, "sweep_translated_open", |s| {
+            s.sweep_translated_open(path)
+        })
     }
 
     #[bind(repr)]
     fn repr(&self) -> String {
         self.id().to_string()
+    }
+}
+
+/// An extrusion edit and its resulting bodies with role-specific faces.
+#[class(wraps = api::Extrusion, identity_copy)]
+impl Extrusion {
+    fn changes(&self) -> api::Changes {
+        self.changes.clone()
+    }
+
+    /// The resulting bodies with their start, end and wall faces.
+    fn regions(&self) -> Vec<api::Extruded> {
+        self.regions.clone()
     }
 }
 
@@ -580,7 +560,7 @@ impl Chain {
     }
 
     /// Its id, such as `Chain(1v1)`.
-    fn id(&self) -> EntityId {
+    fn debug_record_key(&self) -> api::VolatileRecordKey {
         self.id()
     }
 
@@ -660,10 +640,8 @@ impl Chain {
     }
 
     /// Adds to `part` the sheet the chain sweeps carried `distance` along the plane's normal.
-    fn extrude_open(&self, part: &mut api::Part, distance: f64) -> api::Result<Vec<api::Sheet>> {
-        Ok(self
-            .make(part, "extrude_open", |c| c.extrude_open(distance))?
-            .sheets)
+    fn extrude_open(&self, part: &mut api::Part, distance: f64) -> api::Result<api::Made> {
+        self.make(part, "extrude_open", |c| c.extrude_open(distance))
     }
 
     /// Adds to `part` the sheet the chain sweeps turned about the axis by `angle` degrees.
@@ -672,10 +650,8 @@ impl Chain {
         part: &mut api::Part,
         axis: &api::Axis,
         #[bind(default = 360.)] angle: f64,
-    ) -> api::Result<Vec<api::Sheet>> {
-        Ok(self
-            .make(part, "revolve_open", |c| c.revolve_open(axis, angle))?
-            .sheets)
+    ) -> api::Result<api::Made> {
+        self.make(part, "revolve_open", |c| c.revolve_open(axis, angle))
     }
 
     /// Adds to `part` the sheet the chain sweeps carried along the path, by a Frenet frame where
@@ -685,27 +661,23 @@ impl Chain {
         part: &mut api::Part,
         path: &api::Path,
         #[bind(default = false)] frenet: bool,
-    ) -> api::Result<Vec<api::Sheet>> {
-        Ok(self
-            .make(part, "sweep_open", |c| {
-                c.sweep_open_with(path, frame_mode(frenet))
-            })?
-            .sheets)
+    ) -> api::Result<api::Made> {
+        self.make(part, "sweep_open", |c| {
+            c.sweep_open_with(path, frame_mode(frenet))
+        })
     }
 
     /// Adds to `part` the sheet the chain sweeps along the path without turning: each point of
     /// the chain follows the path moved to start there. The path must keep rising along the
-    /// chain's normal, or keep falling; a helix must turn about that normal.
+    /// chain's normal or keep falling, even for a helix with a tilted axis.
     fn sweep_translated_open(
         &self,
         part: &mut api::Part,
         path: &api::Path,
-    ) -> api::Result<Vec<api::Sheet>> {
-        Ok(self
-            .make(part, "sweep_translated_open", |c| {
-                c.sweep_translated_open(path)
-            })?
-            .sheets)
+    ) -> api::Result<api::Made> {
+        self.make(part, "sweep_translated_open", |c| {
+            c.sweep_translated_open(path)
+        })
     }
 
     #[bind(repr)]
@@ -718,6 +690,10 @@ impl Chain {
 /// join into loops.
 #[class(wraps = api::ChainOffset, identity_copy)]
 impl ChainOffset {
+    fn changes(&self) -> api::Changes {
+        self.changes.clone()
+    }
+
     /// The open chains, each running the way the chain offset does.
     fn chains(&self) -> Vec<api::Chain> {
         self.chains.clone()

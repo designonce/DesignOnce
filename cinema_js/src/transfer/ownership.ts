@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 import { invalid, ViewerError } from '../core/errors.ts';
+import { sameOccurrence } from '../core/occurrence.ts';
 import {
   asColour,
   asId,
+  asOccurrenceId,
   asPartRevision,
   asTransform,
   type Colour,
@@ -130,6 +132,7 @@ function ownerId(value: unknown): string {
 }
 type Child = { node: string } | { leaf: string };
 type Node = {
+  occurrenceId: string;
   key: string;
   name: string;
   placement: Transform;
@@ -137,6 +140,7 @@ type Node = {
   children: Child[];
 };
 type Leaf = {
+  occurrenceId: string;
   key: string;
   part: string;
   body: string;
@@ -146,6 +150,7 @@ type Leaf = {
 };
 type Assembly = { root: string; nodes: Node[]; leaves: Leaf[]; retired: Map<string, string[]> };
 type ScriptUse = {
+  occurrenceId: string;
   parent: string;
   position: number;
   part: string;
@@ -164,16 +169,17 @@ export type OwnedModel = {
 export function readScriptUses(value: unknown): ScriptUse[] | undefined {
   if (value == null) return undefined;
   return row(value, 'script part uses').map((use) => {
-    const [parent, position, part, fallback, name, colour, location, owners] = row(
+    const [parent, position, part, fallback, name, colour, location, owners, identity] = row(
       use,
       'script part use',
-      8,
-      8,
+      9,
+      9,
     );
     if (!Number.isSafeInteger(position) || Number(position) < 0 || typeof fallback !== 'string')
       return bad('invalid script part use');
     if (name !== null && typeof name !== 'string') return bad('invalid script use name');
     return {
+      occurrenceId: asOccurrenceId(identity),
       parent: fileKey(parent),
       position: Number(position),
       part: asPartRevision(part),
@@ -187,6 +193,7 @@ export function readScriptUses(value: unknown): ScriptUse[] | undefined {
 }
 
 type PlacementRecord = {
+  occurrenceId: string;
   kind: 'part' | 'assembly';
   index: number;
   location: Transform;
@@ -194,13 +201,16 @@ type PlacementRecord = {
   colour: Colour | null;
 };
 export type AssemblyLayout = {
-  assemblies: { name: string; children: PlacementRecord[] }[];
+  assemblies: { name: string; children: PlacementRecord[]; occurrenceId: string }[];
+  occurrenceId: string;
+  name: string;
   roots: PlacementRecord[];
 };
 
 export function readLayout(value: unknown, parts: number): AssemblyLayout | undefined {
   if (value == null) return undefined;
-  const [definitions, rootRows] = row(value, 'assembly layout', 2, 2);
+  const [definitions, rootRows, identity, name] = row(value, 'assembly layout', 4, 4);
+  if (typeof name !== 'string') return bad('invalid assembly root name');
   const records = row(definitions, 'assembly definitions');
   const limit = 1_000_000;
   let edges = 0;
@@ -209,8 +219,12 @@ export function readLayout(value: unknown, parts: number): AssemblyLayout | unde
     const children = row(value, 'placements');
     edges += children.length;
     if (edges > limit) return bad('too many placements');
+    const seen = new Set<string>();
     return children.map((child) => {
-      const [target, location, name, colour, bodies] = row(child, 'placement', 5, 5);
+      const [target, location, name, colour, bodies, identity] = row(child, 'placement', 6, 6);
+      const occurrenceId = asOccurrenceId(identity);
+      if (seen.has(occurrenceId)) return bad('repeated occurrence identity');
+      seen.add(occurrenceId);
       if (bodies != null) return bad('a transfer placement names saved body handles');
       const [kind, index] = variant(target);
       if (
@@ -223,6 +237,7 @@ export function readLayout(value: unknown, parts: number): AssemblyLayout | unde
       )
         return bad('invalid placement target or name');
       return {
+        occurrenceId,
         kind,
         index,
         location: asTransform(location),
@@ -232,9 +247,9 @@ export function readLayout(value: unknown, parts: number): AssemblyLayout | unde
     });
   };
   const assemblies = records.map((record) => {
-    const [name, children] = row(record, 'assembly definition', 2, 2);
+    const [name, children, identity] = row(record, 'assembly definition', 3, 3);
     if (typeof name !== 'string') return bad('invalid assembly name');
-    return { name, children: placements(children) };
+    return { name, children: placements(children), occurrenceId: asOccurrenceId(identity) };
   });
   edges = 0;
   const roots = placements(rootRows);
@@ -269,7 +284,7 @@ export function readLayout(value: unknown, parts: number): AssemblyLayout | unde
     ) > limit
   )
     return bad('assembly expansion limit exceeded');
-  return { assemblies, roots };
+  return { assemblies, roots, name, occurrenceId: asOccurrenceId(identity) };
 }
 
 function readShell(value: unknown): Shell {
@@ -337,7 +352,7 @@ function occurrenceColour(value: unknown): Colour | null {
   return colour;
 }
 function readNode(value: unknown): Node {
-  const [id, name, pose, colour, children] = row(value, 'assembly node', 5);
+  const [id, name, pose, colour, children, identity] = row(value, 'assembly node', 6, 6);
   const node = asId(id);
   if (
     !Number.isInteger(node.index) ||
@@ -351,6 +366,7 @@ function readNode(value: unknown): Node {
     return bad('invalid assembly node id');
   return {
     key: fileKey(id),
+    occurrenceId: asOccurrenceId(identity),
     name: String(name),
     placement: asTransform(pose),
     colour: occurrenceColour(colour),
@@ -363,9 +379,10 @@ function readNode(value: unknown): Node {
   };
 }
 function readLeaf(value: unknown): Leaf {
-  const [id, part, body, name, pose, colour] = row(value, 'placed body', 6);
+  const [id, part, body, name, pose, colour, identity] = row(value, 'placed body', 7, 7);
   return {
     key: leafKey(id),
+    occurrenceId: asOccurrenceId(identity),
     part: asPartRevision(part),
     body: ownerId(body),
     name: String(name),
@@ -464,6 +481,8 @@ function validateLayout(source: OwnedModel): void {
     count = 0;
   const root = nodes.get(source.tree.root) ?? fail();
   if (
+    root.occurrenceId !== layout.occurrenceId ||
+    root.name !== layout.name ||
     !same(root.placement.translation, [0, 0, 0]) ||
     !same(root.placement.rotation, [0, 0, 0, 1]) ||
     root.colour
@@ -480,6 +499,7 @@ function validateLayout(source: OwnedModel): void {
         const sub = nodes.get(child.node) ?? fail();
         const definition = layout.assemblies[row.index];
         if (
+          sub.occurrenceId !== row.occurrenceId ||
           sub.name !== (row.name ?? definition.name) ||
           !same(row.location, sub.placement) ||
           !same(row.colour, sub.colour)
@@ -491,6 +511,7 @@ function validateLayout(source: OwnedModel): void {
       const { use, i } = slots.get(`${node.key}/${pos}`) ?? fail();
       const part = source.parts[row.index];
       if (
+        use.occurrenceId !== row.occurrenceId ||
         use.part !== part.ownership.part ||
         row.name !== use.name ||
         !same(row.colour, use.colour) ||
@@ -504,6 +525,7 @@ function validateLayout(source: OwnedModel): void {
         if (!child || !('leaf' in child) || child.leaf !== id) fail();
         const leaf = leaves.get(id) ?? fail();
         if (
+          leaf.occurrenceId !== use.occurrenceId ||
           leaf.body !== ownerKey(body) ||
           leaf.part !== use.part ||
           leaf.name !== (use.name ?? part.name ?? use.fallback) ||
@@ -537,14 +559,17 @@ export function project(
   }
   const bodies: TransferBody[] = [],
     parts: TransferModel['parts'] = [];
-  const bodyRows = new Map<string, number>();
+  const bodyRows = new Map<string, { index: number; first: string }>();
   for (const input of source.parts) {
     const part = byId(input),
       own = part.ownership;
     for (const body of own.bodies) {
       const pair = `${own.part}/${ownerKey(body)}`;
       if (bodyRows.has(pair)) return bad('duplicate body');
-      bodyRows.set(pair, bodies.length);
+      bodyRows.set(pair, {
+        index: bodies.length,
+        first: fileKey(ownerValue(body.kind, body.first)),
+      });
       bodies.push(bodyRecords(part, body));
     }
   }
@@ -585,18 +610,66 @@ export function project(
     }
   }
 
-  function walk(id: string): TransferNode {
+  const usesByParent = new Map<string, Set<string>>();
+  for (const use of source.scriptUses ?? []) {
+    const siblings = usesByParent.get(use.parent) ?? new Set<string>();
+    if (!nodes.has(use.parent) || siblings.has(use.occurrenceId))
+      return bad('inconsistent occurrence identity');
+    siblings.add(use.occurrenceId);
+    usesByParent.set(use.parent, siblings);
+  }
+  function walk(id: string, depth = 0): TransferNode {
+    if (depth > 256) return bad('assembly nesting limit exceeded');
     const node = nodes.get(id) ?? bad('missing or repeated node');
     nodes.delete(id);
+    const siblings = usesByParent.get(id) ?? new Set<string>();
+    const groups = new Map<string, { leaf: Leaf; owners: Set<string> }>();
     const children = node.children.map((c) => {
-      if ('node' in c) return walk(c.node);
+      if ('node' in c) {
+        const child = nodes.get(c.node) ?? bad('missing or repeated node');
+        if (siblings.has(child.occurrenceId) || groups.has(child.occurrenceId))
+          return bad('repeated occurrence identity');
+        siblings.add(child.occurrenceId);
+        return walk(c.node, depth + 1);
+      }
       const leaf = leaves.get(c.leaf) ?? bad('missing or repeated leaf');
       leaves.delete(c.leaf);
+      const [scope, owner] = JSON.parse(leaf.key);
+      if (Array.isArray(owner)) {
+        const use = source.scriptUses?.[scope];
+        if (use?.parent !== id || use.occurrenceId !== leaf.occurrenceId || use.part !== leaf.part)
+          return bad('inconsistent script occurrence identity');
+      } else if (siblings.has(leaf.occurrenceId)) return bad('repeated occurrence identity');
+      const group = groups.get(leaf.occurrenceId) ?? { leaf, owners: new Set<string>() };
+      const first = group.leaf;
+      if (
+        (Array.isArray(owner) && group.owners.has(leaf.body)) ||
+        first.part !== leaf.part ||
+        first.name !== leaf.name ||
+        fileKey(first.placement) !== fileKey(leaf.placement) ||
+        fileKey(first.colour) !== fileKey(leaf.colour)
+      )
+        return bad('inconsistent owner occurrence');
+      group.owners.add(leaf.body);
+      groups.set(leaf.occurrenceId, group);
       const body = bodyRows.get(`${leaf.part}/${leaf.body}`) ?? bad('missing leaf body');
-      const index = parts.push({ name: leaf.name, body, colour: leaf.colour }) - 1;
-      return { leaf: leaf.key, name: leaf.name, part: index, placement: leaf.placement };
+      const index = parts.push({ name: leaf.name, body: body.index, colour: leaf.colour }) - 1;
+      return {
+        leaf: leaf.key,
+        ownerKey: body.first,
+        name: leaf.name,
+        part: index,
+        placement: leaf.placement,
+        occurrenceId: leaf.occurrenceId,
+      };
     });
-    return { name: node.name, placement: node.placement, colour: node.colour, children };
+    return {
+      name: node.name,
+      placement: node.placement,
+      colour: node.colour,
+      children,
+      occurrenceId: node.occurrenceId,
+    };
   }
   const root = walk(source.tree.root);
   if (nodes.size || leaves.size) return bad('unreachable node or leaf');
@@ -708,9 +781,9 @@ export function faceSuccessors(
   return (old) => {
     const source = faceIdentity(before, old.path, old.face);
     if (!source || JSON.stringify(source) !== JSON.stringify(old)) return null;
-    if (change.occurrences?.authoring != null) return null;
     if (
       change.occurrences &&
+      change.occurrences.authoring == null &&
       row(change.occurrences.leaves, 'occurrence edits').some((edit) => {
         const [from, to] = row(edit, 'occurrence edit', 2);
         return [from, to].some(
@@ -720,10 +793,21 @@ export function faceSuccessors(
     )
       return null;
     const prior = previous[Number(old.path.slice(1))];
-    const index = current.findIndex((use) => use.leaf === old.leaf);
+    const index = current.findIndex((use) => {
+      if (!old.occurrenceRef || !use.occurrenceRef) return use.leaf === old.leaf;
+      return (
+        sameOccurrence(old.occurrenceRef, use.occurrenceRef) &&
+        after.source.tree.leaves.some((leaf) => leaf.key === use.leaf && leaf.body === old.body)
+      );
+    });
     if (!prior || index < 0) return null;
     const next = faceIdentity(after, `/${index}`, old.face);
-    if (!next || next.leaf !== old.leaf || next.body !== old.body) return null;
+    if (
+      !next ||
+      next.body !== old.body ||
+      (next.leaf !== old.leaf && change.occurrences?.authoring == null)
+    )
+      return null;
     const edits = change.bodies.filter((edit) =>
       [edit.versions[0], edit.versions[2]].some(
         (version) => version != null && asPartRevision(version) === old.part,
@@ -773,7 +857,10 @@ export function replayOwned(model: TransferModel, change: TransferChange): Trans
   let layout = source.layout;
   if (change.occurrences) {
     if (change.bodies.length) return bad('mixed assembly and part changes');
-    const { sourceParts, targetParts, added, leaves, nodes, steps } = change.occurrences;
+    const { sourceRoot, sourceParts, targetParts, added, leaves, nodes, steps } =
+      change.occurrences;
+    if (tree.nodes.find((node) => node.key === tree.root)?.occurrenceId !== sourceRoot)
+      return bad('stale assembly root; refresh the full model');
     const authoring = change.occurrences.authoring;
     if (authoring != null) {
       const [before, after] = row(authoring, 'assembly definitions change', 2, 2);
@@ -809,12 +896,31 @@ export function replayOwned(model: TransferModel, change: TransferChange): Trans
       (v) => versions.get(asPartRevision(v)) ?? bad('missing part version'),
     );
     const edited = editTreeRows(tree.leaves, leaves, readLeaf);
-    tree = {
-      ...tree,
-      retired: authoring == null ? occurrenceHistory(tree, edited, steps) : new Map(),
-      leaves: edited.sort(compareLeaves),
-      nodes: editTreeRows(tree.nodes, nodes, readNode),
-    };
+    const retired = authoring == null ? occurrenceHistory(tree, edited, steps) : new Map();
+    const nextNodes = editTreeRows(tree.nodes, nodes, readNode);
+    if (nextNodes.find((node) => node.key === tree.root)?.occurrenceId !== sourceRoot)
+      return bad('changed assembly root');
+    if (authoring == null) {
+      const oldNodes = new Map(tree.nodes.map((node) => [node.key, node.occurrenceId]));
+      const before = new Map(tree.leaves.map((leaf) => [leaf.key, leaf.occurrenceId]));
+      const after = new Map(edited.map((leaf) => [leaf.key, leaf.occurrenceId]));
+      for (const node of nextNodes) {
+        const identity = oldNodes.get(node.key);
+        if (identity && identity !== node.occurrenceId) return bad('changed node identity');
+      }
+      for (const [id, identity] of before) {
+        if (after.has(id) && after.get(id) !== identity) return bad('changed leaf identity');
+        const pending = [...(retired.get(id) ?? [])];
+        while (pending.length) {
+          const successor = pending.pop();
+          if (successor === undefined) break;
+          if (after.has(successor) && after.get(successor) !== identity)
+            return bad('changed successor identity');
+          pending.push(...(retired.get(successor) ?? []));
+        }
+      }
+    }
+    tree = { ...tree, retired, leaves: edited.sort(compareLeaves), nodes: nextNodes };
   }
   for (const c of change.bodies) {
     const [requestedValue, toValue, originValue, steps] = row(c.versions, 'part versions', 4);
@@ -987,6 +1093,7 @@ export function replayOwned(model: TransferModel, change: TransferChange): Trans
             if (!leaves.has(id))
               leaves.set(id, {
                 key: id,
+                occurrenceId: use.occurrenceId,
                 part: to,
                 body: ownerKey(body),
                 name: use.name ?? parts[index].name ?? use.fallback,

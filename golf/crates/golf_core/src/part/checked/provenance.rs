@@ -14,9 +14,20 @@ pub type EntityIdentity = crate::geometry::Identity<Entity>;
 pub struct SourceEntity {
     pub(super) context: PartContext,
     pub(super) entity: Entity,
+    chain: bool,
+    pub(super) contribution_only: bool,
 }
 
 impl SourceEntity {
+    /// Attribute geometry made from this record without continuing its identity, even when a
+    /// later operation copies or trims that geometry. For example, a cutter's boundary edges
+    /// come from the edge being rounded but do not follow its curve.
+    #[must_use]
+    pub fn contribution_only(mut self) -> Self {
+        self.contribution_only = true;
+        self
+    }
+
     /// The part version and key of the record.
     pub fn identity(&self) -> EntityIdentity {
         EntityIdentity {
@@ -153,6 +164,11 @@ pub struct OperationReport {
     pub changed: Vec<Entity>,
     /// The records of `input` the operation removed.
     pub removed: Vec<Entity>,
+    /// Chain profiles among removed records and recorded origins, with their issuing revisions.
+    pub chain_inputs: BTreeSet<EntityIdentity>,
+    /// Input records whose provenance the operation could not establish.
+    pub unresolved: Vec<Entity>,
+    pub(super) continued_inputs: BTreeSet<Entity>,
     /// Each record of `output` paired with a record of another version it came from.
     pub sources: Vec<(Entity, EntityIdentity)>,
     /// The bodies each result body of a Boolean came from, by the result's key in `output`.
@@ -188,6 +204,8 @@ impl OperationReport {
 }
 
 struct ReportEntities {
+    chain_inputs: BTreeSet<EntityIdentity>,
+    continued_inputs: BTreeSet<Entity>,
     body_sources: BTreeMap<BodyKey, BodySources>,
     made: Vec<Entity>,
     changed: Vec<Entity>,
@@ -201,6 +219,7 @@ impl ReportEntities {
         revisions: ChangeMap,
         tolerances: Vec<ToleranceEvent>,
         dropped_marks: Vec<DroppedMarks>,
+        unresolved: Vec<Entity>,
     ) -> OperationReport {
         OperationReport {
             input: revisions.source(),
@@ -209,6 +228,9 @@ impl ReportEntities {
             made: self.made,
             changed: self.changed,
             removed: self.removed,
+            chain_inputs: self.chain_inputs,
+            unresolved,
+            continued_inputs: self.continued_inputs,
             sources: self.sources,
             body_sources: self.body_sources,
             tolerances,
@@ -259,6 +281,8 @@ impl History {
                     SourceEntity {
                         context: operation.changes.source.clone(),
                         entity: source.entity,
+                        chain: operation.original.is_chain(source.entity),
+                        contribution_only: false,
                     },
                     true,
                 )]);
@@ -294,6 +318,8 @@ impl History {
             let current = SourceEntity {
                 context: part.context().clone(),
                 entity,
+                chain: part.geometry.is_chain(entity),
+                contribution_only: false,
             };
             let origins = self
                 .sources(&current, operation)?
@@ -330,20 +356,40 @@ impl History {
         }
         let made = operation.changes.created.iter().copied().collect();
         let mut sources = Vec::new();
+        let mut continued_inputs = BTreeSet::new();
+        let input = operation.changes.source();
+        let mut chain_inputs = removed
+            .iter()
+            .copied()
+            .filter(|&key| operation.original.is_chain(key))
+            .map(|key| EntityIdentity { part: input, key })
+            .collect::<BTreeSet<_>>();
         for &entity in self.entries.keys() {
             if part.geometry.contains(entity, &part.owners) {
                 let current = SourceEntity {
                     context: part.context().clone(),
                     entity,
+                    chain: part.geometry.is_chain(entity),
+                    contribution_only: false,
                 };
-                sources.extend(
-                    self.sources(&current, operation)?
-                        .into_iter()
-                        .map(|(source, _)| (entity, source.identity())),
-                );
+                for (source, continues) in self.sources(&current, operation)? {
+                    let identity = source.identity();
+                    if continues
+                        && identity.part == input
+                        && std::mem::discriminant(&entity) == std::mem::discriminant(&identity.key)
+                    {
+                        continued_inputs.insert(identity.key);
+                    }
+                    if source.chain {
+                        chain_inputs.insert(identity);
+                    }
+                    sources.push((entity, identity));
+                }
             }
         }
         Ok(ReportEntities {
+            chain_inputs,
+            continued_inputs,
             body_sources: self
                 .bodies
                 .iter()
@@ -359,6 +405,16 @@ impl History {
 }
 
 impl super::Geometry {
+    fn is_chain(&self, entity: Entity) -> bool {
+        match entity {
+            Entity::Profile(key) => self
+                .profiles
+                .get(key)
+                .is_some_and(|profile| profile.kind == crate::geometry::ProfileKind::Chain),
+            _ => false,
+        }
+    }
+
     pub(super) fn contains(&self, entity: Entity, owners: &owners::OwnerTables) -> bool {
         match entity {
             Entity::Vertex(key) => self.vertices.contains_key(key),
@@ -419,6 +475,8 @@ impl Part {
         Ok(SourceEntity {
             context: self.context().clone(),
             entity,
+            chain: self.geometry.is_chain(entity),
+            contribution_only: false,
         })
     }
 
@@ -660,6 +718,7 @@ impl Operation {
             self.changes.clone(),
             self.tolerances.clone(),
             self.dropped_marks.clone(),
+            self.unresolved.iter().copied().collect(),
         ))
     }
 
@@ -673,8 +732,12 @@ impl Operation {
         let entities = self.provenance.report_entities(&self)?;
         let tolerances = std::mem::take(&mut self.tolerances);
         let dropped_marks = std::mem::take(&mut self.dropped_marks);
+        let unresolved = self.unresolved.iter().copied().collect();
         let (part, changes) = self.commit()?;
-        Ok((part, entities.finish(changes, tolerances, dropped_marks)))
+        Ok((
+            part,
+            entities.finish(changes, tolerances, dropped_marks, unresolved),
+        ))
     }
 
     /// Commits the operation, as [`commit_report`](Self::commit_report) does, and also gives a copy
@@ -745,6 +808,8 @@ impl Batch<'_> {
                 let source = SourceEntity {
                     context: result.changes.source.clone(),
                     entity: old,
+                    chain: self.operation.original.is_chain(old),
+                    contribution_only: false,
                 };
                 outputs.insert(
                     new,
@@ -762,6 +827,8 @@ impl Batch<'_> {
                     let old = SourceEntity {
                         context: result.changes.source.clone(),
                         entity,
+                        chain: self.operation.original.is_chain(entity),
+                        contribution_only: false,
                     };
                     let inherited = if self
                         .operation

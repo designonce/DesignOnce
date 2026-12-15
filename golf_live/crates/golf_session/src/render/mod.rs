@@ -286,19 +286,8 @@ pub fn to_screenshot(scene: &Scene) -> golf_render::Scene {
         .parts
         .iter()
         .map(|part| {
-            let mut face_ids = Vec::<EntityId>::new();
-            let triangle_faces = part
-                .mesh
-                .faces
-                .iter()
-                .map(|face| {
-                    let index = face_ids.iter().position(|f| f == face).unwrap_or_else(|| {
-                        face_ids.push(*face);
-                        face_ids.len() - 1
-                    });
-                    index as u32
-                })
-                .collect();
+            let face_ids: Vec<_> = part.mesh.unique_faces.iter().map(|f| f.id()).collect();
+            let triangle_faces = part.mesh.triangle_face_indices.clone();
             let highlighted_faces = (0..)
                 .zip(&face_ids)
                 .filter(|(_, id)| part.highlighted.contains(id))

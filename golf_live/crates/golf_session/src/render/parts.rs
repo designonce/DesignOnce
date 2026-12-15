@@ -538,7 +538,8 @@ mod tests {
             mesh: api::Mesh {
                 points: Vec::new(),
                 triangles: Vec::new(),
-                faces: Vec::new(),
+                unique_faces: Vec::new(),
+                triangle_face_indices: Vec::new(),
                 deviation: None,
                 open_edges: Vec::new(),
                 issues: Vec::new(),

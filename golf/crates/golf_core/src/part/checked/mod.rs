@@ -79,12 +79,14 @@ pub use topology::FaceSplit;
 pub use tracking::ForkLink;
 pub use tracking::StableId;
 pub use tracking::Tracked;
+pub use tracking::TrackedChanges;
 pub use tracking::TrackedId;
 pub use tracking::TrackedKind;
 pub use tracking::TrackedNode;
 pub use tracking::TrackingBounds;
 pub use tracking::TrackingError;
 pub use tracking::TrackingSnapshot;
+pub use tracking::TrackingTable;
 
 /// Why an [`Operation`], one of its batches, or a read of its part failed.
 ///

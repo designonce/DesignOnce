@@ -57,6 +57,7 @@ sh_test(
     ],
     resources = ["test_server.py"],
     env = {
+        "GOLF_SKILL_MARKDOWN": "$(location oss//golf_live:plugin-skill-markdown)",
         "GOLF_PYTEST_WHEELS": "$(location :pytest-wheels)",
         "GOLF_WHEEL_PYPI": "$(location :pypi-wheels)",
         "GOLF_WHEEL_UV": "$(location :uv-linux)/uv",

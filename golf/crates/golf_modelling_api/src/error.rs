@@ -32,8 +32,12 @@ pub struct ModelError {
     /// What went wrong, in words.
     pub message: String,
     /// The entities the error is about: those the kernel names, or else those the operation was
-    /// given. A face of another operand is not named.
-    pub entities: Vec<EntityId>,
+    /// given. Slots without a proven history are empty.
+    pub entities: Vec<Option<crate::EntityHandle>>,
+    /// Exact keys in the diagnostic, in the same order.
+    pub debug_record_keys: Vec<EntityId>,
+    /// Zero-based operand for each key, if known.
+    pub operand_indices: Box<[Option<usize>]>,
     /// Where [`kind`](Self::kind) is [`Opened`](ErrorKind::Opened), the whole result as an
     /// independent part, with each open body turned into sheets; `None` for every other kind.
     pub opened: Option<Arc<crate::Opened>>,
@@ -69,6 +73,12 @@ pub enum ErrorKind {
     RefreshRequired,
     /// A requested feature check was disabled or could not run.
     FeatureUnavailable,
+    /// Fitting found no rigid alignment of one part onto another. Give a known transform, or
+    /// [`Location::IDENTITY`](crate::Location::IDENTITY) for parts in one frame.
+    Alignment,
+    /// A comparison could not decide every match a lookup asked for, so its result could miss
+    /// some.
+    IncompleteMatch,
 }
 
 impl ModelError {
@@ -108,6 +118,8 @@ impl ModelError {
             operation,
             message: message.into(),
             entities: Vec::new(),
+            debug_record_keys: Vec::new(),
+            operand_indices: Box::default(),
             opened: None,
         }
     }
@@ -139,7 +151,57 @@ impl ModelError {
     }
 
     pub(crate) fn with_entities(mut self, entities: impl IntoIterator<Item = EntityId>) -> Self {
-        self.entities.extend(entities);
+        self.debug_record_keys.extend(entities);
+        self.entities.resize(self.debug_record_keys.len(), None);
+        let mut operands = self.operand_indices.into_vec();
+        operands.resize(self.debug_record_keys.len(), None);
+        self.operand_indices = operands.into_boxed_slice();
+        self
+    }
+
+    /// Attach a supplied selection directly, even when it belongs to another history.
+    pub(crate) fn selection(self, handle: impl Into<crate::EntityHandle>) -> Self {
+        self.selections([handle.into()])
+    }
+
+    /// The handles supplied to a single selection argument, in diagnostic order.
+    pub(crate) fn selections(
+        mut self,
+        handles: impl IntoIterator<Item = crate::EntityHandle>,
+    ) -> Self {
+        self.entities = handles.into_iter().map(Some).collect();
+        self.debug_record_keys = self
+            .entities
+            .iter()
+            .flatten()
+            .map(|h| h.debug_record_key())
+            .collect();
+        self.operand_indices = vec![Some(0); self.entities.len()].into_boxed_slice();
+        self
+    }
+
+    /// Keys that are known to name records in the original input, never provisional output keys.
+    pub(crate) fn input_records(
+        mut self,
+        part: &crate::Part,
+        ids: impl IntoIterator<Item = EntityId>,
+    ) -> Self {
+        self = self.with_entities(ids);
+        self.operand_indices.fill(Some(0));
+        self.on_operand(0, part.part())
+    }
+
+    pub(crate) fn on_operand(mut self, index: usize, part: &golf_core::part::Part) -> Self {
+        for ((slot, key), operand) in self
+            .entities
+            .iter_mut()
+            .zip(&self.debug_record_keys)
+            .zip(&self.operand_indices)
+        {
+            if *operand == Some(index) {
+                *slot = crate::EntityHandle::lookup(part, *key);
+            }
+        }
         self
     }
 
@@ -150,7 +212,13 @@ impl ModelError {
             true => inputs.to_vec(),
             false => named,
         };
-        let refused = Self::new(kind, operation, error.to_string()).with_entities(entities);
+        let mut refused = Self::new(kind, operation, error.to_string()).with_entities(entities);
+        let operand = match &error {
+            OpError::OpenRegion(index, _) => Some(*index),
+            OpError::InvalidResult(_) => None,
+            _ => Some(0),
+        };
+        refused.operand_indices.fill(operand);
         match opened(error).map(crate::Opened::of) {
             None => refused,
             Some(Ok(opened)) => Self {
@@ -183,14 +251,7 @@ fn kind_and_named(error: &OpError) -> (ErrorKind, Vec<EntityId>) {
             (geometry_kind(geometry), vec![EntityId::from(*face)])
         }
         OpError::CrossingLoops(face) => (ErrorKind::Failed, vec![EntityId::from(*face)]),
-        // A face of another operand is not an entity of the part operated on.
-        OpError::OpenRegion(operand, face) => (
-            ErrorKind::Failed,
-            match operand {
-                0 => vec![EntityId::from(*face)],
-                _ => Vec::new(),
-            },
-        ),
+        OpError::OpenRegion(_, face) => (ErrorKind::Failed, vec![(*face).into()]),
         OpError::InsideOut(shell) => (ErrorKind::Failed, vec![EntityId::from(*shell)]),
         OpError::EmptyResult | OpError::NotPositive(_) => (ErrorKind::Failed, Vec::new()),
         OpError::Tracking(
@@ -331,9 +392,8 @@ impl EntityKind {
     }
 }
 
-/// An entity of a part, written as its kind and key, such as `Face(3v1)` or `Mark(2v1)`. The same
-/// script gives the same ids on every run, and an operation keeps the ids of the entities it does
-/// not change.
+/// A volatile record key such as `Face(3v1)` or `Mark(2v1)`, meaningful only in the revision that
+/// issued it. Bindings expose this as `VolatileRecordKey`. Use a tracked handle across edits.
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
 )]
@@ -533,15 +593,29 @@ mod tests {
         let input = EntityId::from(
             golf_core::geometry::SlotMap::<golf_core::geometry::Edge, ()>::new().insert(()),
         );
-        let named = |error| ModelError::kernel("fuse", error, &[input]).entities;
+        let named = |error| ModelError::kernel("fuse", error, &[input]).debug_record_keys;
         assert_eq!(named(OpError::OpenRegion(0, face)), vec![face.into()]);
-        assert_eq!(named(OpError::OpenRegion(1, face)), vec![input]);
+        assert_eq!(named(OpError::OpenRegion(1, face)), vec![face.into()]);
         assert_eq!(named(OpError::InsideOut(shell)), vec![shell.into()]);
         assert_eq!(
             named(OpError::FaceNotMoved(face, GeometryError::SurfaceDomain)),
             vec![face.into()]
         );
         assert_eq!(named(OpError::EmptyResult), vec![input]);
+    }
+
+    #[test]
+    fn an_open_tool_face_uses_its_own_operand_even_when_keys_collide() {
+        let target = crate::Part::cuboid(1., 1., 1., None).expect("target");
+        let tool = crate::Part::cuboid(2., 2., 2., None).expect("tool");
+        let face = tool.faces()[0];
+        assert_eq!(target.faces()[0].id(), face.id());
+        let error = ModelError::kernel("cut", OpError::OpenRegion(1, face.selected_key()), &[])
+            .on_operand(0, target.part())
+            .on_operand(1, tool.part());
+        assert_eq!(error.debug_record_keys, [face.id()]);
+        assert_eq!(&*error.operand_indices, &[Some(1)]);
+        assert_eq!(error.entities, [Some(crate::EntityHandle::Face(face))]);
     }
 
     #[test]
@@ -561,7 +635,7 @@ mod tests {
             &[input],
         );
         assert_eq!(error.kind, ErrorKind::Unsupported);
-        assert_eq!(error.entities, vec![input]);
+        assert_eq!(error.debug_record_keys, vec![input]);
         assert_eq!(
             error.message,
             format!(

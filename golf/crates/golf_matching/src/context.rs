@@ -154,7 +154,7 @@ impl OccurrenceIndex {
         let mut tied = pair
             .tied_alignments()
             .into_iter()
-            .map(|(i, a)| (Some(i), Some(a.source_to_target)))
+            .map(|(i, a)| (Some(i), Some(a.fitted_transform())))
             .collect::<Vec<_>>();
         if tied.is_empty() {
             tied.push((None, None));

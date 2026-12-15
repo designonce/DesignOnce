@@ -232,6 +232,7 @@ fn files_with(
     };
     let occurrence = Change {
         occurrences: Some(OccurrenceChange {
+            source_root: model.assembly.nodes[0].occurrence_id,
             authoring: None,
             source_parts: Vec::new(),
             target_parts: Vec::new(),
@@ -378,11 +379,15 @@ fn a_placement_of_an_assembly_that_chooses_bodies_is_refused() {
     let part = api::Part::cuboid(1., 1., 1., None).expect("a cube");
     let [body]: [_; 1] = part.bodies().try_into().expect("one body");
     let layout = golf_transfer::AssemblyLayout {
+        occurrence_id: Default::default(),
+        name: "model".into(),
         assemblies: vec![golf_transfer::AssemblyDefinition {
+            occurrence_id: Default::default(),
             name: "inner".to_owned(),
             children: Vec::new(),
         }],
         roots: vec![golf_transfer::PlacementRecord {
+            occurrence_id: Default::default(),
             target: golf_transfer::Definition::Assembly(0),
             name: None,
             colour: None,
@@ -406,8 +411,11 @@ fn a_use_of_a_part_the_file_lacks_is_refused_without_a_layout() -> Result {
             let model = api::AssemblyModel {
                 parts: vec![Arc::new(part.snapshot())],
                 layout: golf_transfer::AssemblyLayout {
+                    occurrence_id: Default::default(),
+                    name: "model".into(),
                     assemblies: Vec::new(),
                     roots: vec![golf_transfer::PlacementRecord {
+                        occurrence_id: Default::default(),
                         target: golf_transfer::Definition::Part(0),
                         name: None,
                         colour: None,

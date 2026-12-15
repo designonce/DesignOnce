@@ -316,6 +316,8 @@ macro_rules! findings {
 }
 
 findings! {
+    FeatureSkipped, _reduce_skipped, _restore_skipped;
+    FeatureDiagnostic, _reduce_diagnostic, _restore_diagnostic;
     Features, _reduce_features, _restore_features;
     Hole, _reduce_hole, _restore_hole;
     HoleStep, _reduce_step, _restore_step;
@@ -350,6 +352,5 @@ macro_rules! diagnostic_values {
     }
 }
 diagnostic_values! {
-    FeatureDiagnostic, _reduce_diagnostic, _restore_diagnostic;
     FeatureStageFailure, _reduce_stage_failure, _restore_stage_failure;
 }

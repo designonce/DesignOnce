@@ -409,6 +409,143 @@ pub struct TrackingSnapshot {
     pub product: Product,
 }
 
+/// A part version's identities of some kinds, without its records, from
+/// [`Part::tracking_table`]: what each identity led to at that version.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrackingTable {
+    tracking: Tracking,
+    revision: PartKey,
+    kept: [bool; KINDS],
+}
+
+/// A [`TrackingTable`] as it is saved: the nodes of each kind, empty for kinds not kept.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SavedTrackingTable {
+    nodes: Vec<Vec<TrackedNode>>,
+    ancestry: Vec<ForkLink>,
+    revision: PartKey,
+    kinds: Vec<TrackedKind>,
+}
+
+impl TrackingTable {
+    /// The part version the identities are of.
+    pub fn revision(&self) -> PartKey {
+        self.revision
+    }
+
+    /// The records of [`revision`](Self::revision) that `id` leads to, as [`Part::resolve`]
+    /// gave at that version.
+    ///
+    /// # Errors
+    ///
+    /// As [`Part::resolve`]. Every identity of a kind the table does not keep is
+    /// [`TrackingError::ForeignPart`].
+    pub fn resolve<T: Tracked>(&self, id: TrackedId<T>) -> Result<Vec<Key<T>>, TrackingError> {
+        if !self.kept[T::KIND as usize] {
+            return Err(TrackingError::ForeignPart {
+                issuer: id.issuer,
+                part: self.revision,
+                kind: T::KIND,
+                id: id.id.value(),
+            });
+        }
+        self.tracking.resolve(self.revision, id)
+    }
+
+    /// Every record of the type `T` at [`revision`](Self::revision), in key order, with its
+    /// identity.
+    pub fn tracked<T: Tracked>(&self) -> impl Iterator<Item = (Key<T>, StableId<T>)> + '_ {
+        self.tracking
+            .graph(T::KIND)
+            .live
+            .iter()
+            .map(|(&key, &id)| (key.cast(), StableId::new(id)))
+    }
+
+    /// The identity of the record `key` at [`revision`](Self::revision).
+    pub fn stable_id<T: Tracked>(&self, key: Key<T>) -> Option<StableId<T>> {
+        self.tracking
+            .graph(T::KIND)
+            .live
+            .get(&key.cast())
+            .map(|&id| StableId::new(id))
+    }
+
+    /// How many identities of `kind` the history had given out at
+    /// [`revision`](Self::revision).
+    pub fn given_out(&self, kind: TrackedKind) -> u64 {
+        self.tracking.graph(kind).nodes.len() as u64
+    }
+
+    /// The forks the history descends from, oldest first.
+    pub fn ancestry(&self) -> &[ForkLink] {
+        self.tracking.ancestry()
+    }
+}
+
+impl serde::Serialize for TrackingTable {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        SavedTrackingTable {
+            nodes: self
+                .tracking
+                .graphs
+                .iter()
+                .map(|graph| graph.nodes.clone())
+                .collect(),
+            ancestry: self.tracking.ancestry.to_vec(),
+            revision: self.revision,
+            kinds: TrackedKind::ALL
+                .into_iter()
+                .filter(|kind| self.kept[*kind as usize])
+                .collect(),
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for TrackingTable {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        let saved = SavedTrackingTable::deserialize(deserializer)?;
+        let nodes: [Vec<TrackedNode>; KINDS] = saved
+            .nodes
+            .try_into()
+            .map_err(|_| D::Error::custom("a tracking table needs one list per kind"))?;
+        let graphs = nodes
+            .into_iter()
+            .map(|nodes| {
+                let count = nodes.len();
+                let mut live = BTreeMap::new();
+                for (id, node) in nodes.iter().enumerate() {
+                    let valid = match node {
+                        TrackedNode::Live(bits) => Key::from_bits(*bits)
+                            .is_some_and(|key| live.insert(key, id as u64).is_none()),
+                        TrackedNode::Next(next) | TrackedNode::Unresolved(next) => {
+                            next.iter().all(|&n| (n as usize) < count)
+                        }
+                        TrackedNode::Deleted => true,
+                    };
+                    if !valid {
+                        return Err(D::Error::custom("an inconsistent tracking table"));
+                    }
+                }
+                Ok(Arc::new(Graph { nodes, live }))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let graphs: [Arc<Graph>; KINDS] = graphs
+            .try_into()
+            .map_err(|_| D::Error::custom("a tracking table needs one list per kind"))?;
+        Ok(Self {
+            tracking: Tracking {
+                graphs,
+                ancestry: saved.ancestry.into(),
+            },
+            revision: saved.revision,
+            kept: TrackedKind::ALL.map(|kind| saved.kinds.contains(&kind)),
+        })
+    }
+}
+
 /// The changes one committed operation made to the records of one kind.
 struct Transitions {
     successors: BTreeMap<Key<()>, BTreeSet<Key<()>>>,
@@ -440,6 +577,66 @@ impl Tracking {
 
     pub(super) fn ancestry(&self) -> &[ForkLink] {
         &self.ancestry
+    }
+
+    /// The records of the version `revision` of this history that `id` leads to, as
+    /// [`Part::resolve`] gives.
+    fn resolve<T: Tracked>(
+        &self,
+        revision: PartKey,
+        id: TrackedId<T>,
+    ) -> Result<Vec<Key<T>>, TrackingError> {
+        let local = self.local_id(revision, T::KIND, id.issuer, id.id.value())?;
+        self.graph(T::KIND)
+            .resolve(local)
+            .map(|keys| keys.into_iter().map(Key::cast).collect())
+            .map_err(|_| TrackingError::Unresolved {
+                part: revision,
+                kind: T::KIND,
+                id: local,
+            })
+    }
+
+    fn local_id(
+        &self,
+        revision: PartKey,
+        kind: TrackedKind,
+        issuer: PartKey,
+        id: u64,
+    ) -> Result<u64, TrackingError> {
+        let error = |inherited: bool| {
+            let part = revision;
+            if inherited {
+                TrackingError::NotInherited {
+                    issuer,
+                    part,
+                    kind,
+                    id,
+                }
+            } else {
+                TrackingError::ForeignPart {
+                    issuer,
+                    part,
+                    kind,
+                    id,
+                }
+            }
+        };
+        let made = self.graph(kind).nodes.len() as u64;
+        if issuer.stream() == revision.stream() {
+            return if id < made { Ok(id) } else { Err(error(false)) };
+        }
+        let link = self
+            .ancestry
+            .iter()
+            .rev()
+            .find(|link| link.source.stream() == issuer.stream())
+            .ok_or_else(|| error(false))?;
+        if id < link.bounds[kind as usize] {
+            Ok(id)
+        } else {
+            Err(error(true))
+        }
     }
 
     /// Marks every identity whose record `keep` does not hold as removed.
@@ -734,16 +931,7 @@ impl Part {
     /// [`TrackingError::ForeignPart`] and [`TrackingError::NotInherited`] where it does not, and
     /// [`TrackingError::Unresolved`] where an edit could not say what one of its records became.
     pub fn resolve<T: Tracked>(&self, id: TrackedId<T>) -> Result<Vec<Key<T>>, TrackingError> {
-        let local = self.local_id(T::KIND, id.issuer, id.id.value())?;
-        self.tracking
-            .graph(T::KIND)
-            .resolve(local)
-            .map(|keys| keys.into_iter().map(Key::cast).collect())
-            .map_err(|_| TrackingError::Unresolved {
-                part: self.key(),
-                kind: T::KIND,
-                id: local,
-            })
+        self.tracking.resolve(self.key(), id)
     }
 
     /// Whether the part's history has given out identity `id` of `kind`.
@@ -751,40 +939,22 @@ impl Part {
         id < self.tracking.graph(kind).nodes.len() as u64
     }
 
-    fn local_id(&self, kind: TrackedKind, issuer: PartKey, id: u64) -> Result<u64, TrackingError> {
-        let error = |inherited: bool| {
-            let (issuer, part) = (issuer, self.key());
-            if inherited {
-                TrackingError::NotInherited {
-                    issuer,
-                    part,
-                    kind,
-                    id,
-                }
-            } else {
-                TrackingError::ForeignPart {
-                    issuer,
-                    part,
-                    kind,
-                    id,
-                }
-            }
-        };
-        let made = self.tracking.graph(kind).nodes.len() as u64;
-        if issuer.stream() == self.key().stream() {
-            return if id < made { Ok(id) } else { Err(error(false)) };
-        }
-        let link = self
-            .tracking
-            .ancestry
-            .iter()
-            .rev()
-            .find(|link| link.source.stream() == issuer.stream())
-            .ok_or_else(|| error(false))?;
-        if id < link.bounds[kind as usize] {
-            Ok(id)
-        } else {
-            Err(error(true))
+    /// This version's identities of `kinds`, without its records, which resolve identities as
+    /// this version does.
+    pub fn tracking_table(&self, kinds: &[TrackedKind]) -> TrackingTable {
+        TrackingTable {
+            tracking: Tracking {
+                graphs: TrackedKind::ALL.map(|kind| {
+                    if kinds.contains(&kind) {
+                        self.tracking.graphs[kind as usize].clone()
+                    } else {
+                        Arc::default()
+                    }
+                }),
+                ancestry: self.tracking.ancestry.clone(),
+            },
+            revision: self.key(),
+            kept: TrackedKind::ALL.map(|kind| kinds.contains(&kind)),
         }
     }
 
@@ -932,5 +1102,88 @@ impl Part {
         Arc::make_mut(&mut fork.metadata).product = product;
         *self = fork;
         Ok(())
+    }
+}
+
+/// The input and output records of a committed edit, classified by tracking identity.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TrackedChanges {
+    /// New output entities with no same-kind input identity.
+    pub created: Vec<Entity>,
+    /// Each continued input entity with its output entities.
+    pub continued: Vec<(Entity, Vec<Entity>)>,
+    /// Input entities with no successor.
+    pub removed: Vec<Entity>,
+    /// Input entities whose successors could not be fully established.
+    pub unresolved: Vec<Entity>,
+}
+
+impl OperationReport {
+    /// Classifies the affected records using the tracking graphs of the committed revisions.
+    ///
+    /// # Errors
+    ///
+    /// [`OperationError::Context`] where the parts do not match the report's input and output.
+    pub fn tracked_changes(
+        &self,
+        before: &Part,
+        after: &Part,
+    ) -> Result<TrackedChanges, OperationError> {
+        if before.key() != self.input || after.key() != self.output {
+            return Err(ContextError::Inconsistent.into());
+        }
+        let affected = self
+            .revisions
+            .replacements()
+            .map(|(old, _)| old)
+            .chain(self.continued_inputs.iter().copied())
+            .chain(self.body_sources.values().flat_map(|sources| {
+                sources
+                    .targets
+                    .iter()
+                    .chain(&sources.tools)
+                    .filter_map(|&(part, key)| (part == self.input).then_some(Entity::Body(key)))
+            }))
+            .chain(self.unresolved.iter().copied())
+            .collect::<BTreeSet<_>>();
+        let mut result = TrackedChanges::default();
+        let mut successors = BTreeSet::new();
+        for old in affected {
+            let Some((kind, key)) = TrackedKind::of(old) else {
+                continue;
+            };
+            let Some(&id) = before.tracking.graph(kind).live.get(&key) else {
+                continue;
+            };
+            let graph = after.tracking.graph(kind);
+            match graph.resolve(id) {
+                Ok(keys) if keys.is_empty() => result.removed.push(old),
+                Ok(keys) => {
+                    let next: Vec<_> = keys.into_iter().map(|key| kind.entity(key)).collect();
+                    successors.extend(next.iter().copied());
+                    result.continued.push((old, next));
+                }
+                Err(_) => {
+                    if let Some(TrackedNode::Unresolved(next)) = graph.nodes.get(id as usize) {
+                        for &id in next.iter() {
+                            if let Ok(keys) = graph.resolve(id) {
+                                successors.extend(keys.into_iter().map(|key| kind.entity(key)));
+                            }
+                        }
+                    }
+                    result.unresolved.push(old);
+                }
+            }
+        }
+        result.created = self
+            .made
+            .iter()
+            .chain(&self.changed)
+            .copied()
+            .filter(|key| TrackedKind::of(*key).is_some() && !successors.contains(key))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        Ok(result)
     }
 }

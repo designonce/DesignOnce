@@ -21,7 +21,7 @@ use crate::Part;
 use crate::Result;
 use crate::part::PickledPartReads;
 
-const GROUP_PICKLE_HEADER: &[u8] = b"GOLFGROUP\x03";
+const GROUP_PICKLE_HEADER: &[u8] = b"GOLFTREE\x01";
 
 pub(crate) fn encode_error(error: impl Display) -> ModelError {
     ModelError::new(ErrorKind::Failed, "pickle", error.to_string())
@@ -48,6 +48,7 @@ pub(crate) fn decode<T: serde::de::DeserializeOwned>(magic: &[u8], bytes: &[u8])
 
 #[derive(Serialize, Deserialize)]
 struct PickledGroup {
+    occurrences: crate::io::TreeIds,
     geometry: Vec<PartGeometrySnapshot>,
     parts: Vec<PickledGroupPart>,
     events: RecordEventTable,
@@ -198,6 +199,37 @@ impl PickledNode {
     }
 }
 
+/// A restored, immutable display tree. Its occurrence identities belong to the snapshot,
+/// so restoring the same bytes in another process produces the same public view.
+#[derive(Debug)]
+pub struct RestoredGroup {
+    group: Group,
+    pub(crate) occurrences: crate::GroupTransferOccurrences,
+}
+
+impl std::ops::Deref for RestoredGroup {
+    type Target = Group;
+    fn deref(&self) -> &Group {
+        &self.group
+    }
+}
+
+impl RestoredGroup {
+    /// Saves this display tree again, retaining the identities of its occurrences.
+    ///
+    /// # Errors
+    /// As for [`Group::pickle_bytes`].
+    pub fn pickle_bytes(&self) -> Result<Vec<u8>> {
+        self.group.save_tree(
+            self.occurrences
+                .0
+                .get()
+                .ok_or_else(|| decode_error("missing occurrence identities"))?
+                .clone(),
+        )
+    }
+}
+
 impl Group {
     /// The group as bytes that [`from_pickle_bytes`](Self::from_pickle_bytes) reads back: its tree,
     /// and each part's geometry and measured values, a part shared by several members written once.
@@ -208,11 +240,16 @@ impl Group {
     ///
     /// [`Failed`](ErrorKind::Failed) where a part cannot be written.
     pub fn pickle_bytes(&self) -> Result<Vec<u8>> {
+        self.save_tree(crate::GroupTransferOccurrences::capture(self))
+    }
+
+    fn save_tree(&self, occurrences: crate::io::TreeIds) -> Result<Vec<u8>> {
         let mut definitions = PartDefinitions::default();
         let root = PickledNode::capture(self, &mut definitions)?;
         encode(
             GROUP_PICKLE_HEADER,
             &PickledGroup {
+                occurrences,
                 geometry: definitions.geometry,
                 parts: definitions.parts,
                 events: definitions.events.into_table(),
@@ -228,7 +265,7 @@ impl Group {
     ///
     /// [`Io`](ErrorKind::Io) where the bytes are not a group written by this version of the format,
     /// or cannot be read.
-    pub fn from_pickle_bytes(bytes: &[u8]) -> Result<Self> {
+    pub fn from_pickle_bytes(bytes: &[u8]) -> Result<RestoredGroup> {
         let snapshot: PickledGroup = decode(GROUP_PICKLE_HEADER, bytes)?;
         let geometry = snapshot
             .geometry
@@ -240,11 +277,14 @@ impl Group {
             .into_iter()
             .map(|part| part.restore(&geometry, &snapshot.events))
             .collect::<Result<Vec<_>>>()?;
-        snapshot.root.restore(&parts)
+        Ok(RestoredGroup {
+            group: snapshot.root.restore(&parts)?,
+            occurrences: crate::GroupTransferOccurrences(snapshot.occurrences.into()),
+        })
     }
 }
 
-const ASSEMBLY_PICKLE_HEADER: &[u8] = b"GOLFGROUP\x03";
+const ASSEMBLY_PICKLE_HEADER: &[u8] = b"GOLFGROUP\x04";
 
 /// An assembly as part definitions and a layout that places them, each definition held once
 /// however many times it is placed.

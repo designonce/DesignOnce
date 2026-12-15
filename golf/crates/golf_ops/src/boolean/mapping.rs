@@ -277,6 +277,14 @@ impl Mapping {
         self.vertices[operand].get(&vertex).copied()
     }
 
+    /// A vertex pair that the two directions of the mapping agree on.
+    pub(crate) fn reciprocal_vertex(&self, side: usize, key: VertexKey) -> Option<VertexKey> {
+        let VertexMatch::Vertex(other) = self.vertex(side, key)? else {
+            return None;
+        };
+        (self.vertex(1 - side, other) == Some(VertexMatch::Vertex(key))).then_some(other)
+    }
+
     /// Records every face of the other operand on the same surface as `face` of `operand`; none
     /// where `shared` is empty.
     pub fn set_face(&mut self, operand: usize, face: FaceKey, shared: Vec<SharedFace>) {
@@ -358,6 +366,130 @@ impl Mapping {
                 .ok()
                 .and_then(|query| query.edges().ok())
                 .is_some_and(|edges| found.along.iter().any(|a| edges.contains(&a.edge())))
+    }
+}
+
+/// Which records of two operands, in one frame, lie on one surface, curve or point, read the way a
+/// Boolean of them reads it, for a comparison that changes neither.
+pub(crate) struct Coincidence<'b> {
+    builder: Builder<'b>,
+    tolerances: Tolerances,
+}
+
+impl<'b> Coincidence<'b> {
+    /// `tolerance` is the comparison's distance, raised to the kernel's base tolerance.
+    pub(crate) fn new(operands: [PartView<'b>; 2], tolerance: f64) -> Result<Self, crate::OpError> {
+        let tolerances = Tolerances::new(tolerance.max(golf_core::part::BASE_TOLERANCE));
+        Ok(Self {
+            builder: Builder::new(operands, tolerances, Mapping::new())?,
+            tolerances,
+        })
+    }
+
+    /// The pairs of faces, the first operand's and the second's, whose boxes grown by their reach
+    /// overlap, in face order.
+    pub(crate) fn face_pairs(&self) -> Vec<(FaceKey, FaceKey)> {
+        face_pairs(
+            self.builder.operands(),
+            self.tolerances,
+            self.builder.owns(),
+        )
+        .into_iter()
+        .map(|(fa, fb)| (fa.1, fb.1))
+        .collect()
+    }
+
+    /// Whether faces `fa` of the first operand and `fb` of the second lie on one surface and, if
+    /// so, whether their outward normals point the same way. `inside` holds a point inside each
+    /// face where it has one; a sampled test reads one face's points against the other's surface,
+    /// so it is asked from each face that has a point. `None` where neither order shows one
+    /// surface, or where either face cannot be read.
+    pub(crate) fn same_surface(
+        &self,
+        fa: FaceKey,
+        fb: FaceKey,
+        inside: [Option<Point3>; 2],
+    ) -> Result<Option<bool>, crate::OpError> {
+        let operands = self.builder.operands();
+        let (Ok(a), Ok(b)) = (operands[0].face(fa), operands[1].face(fb)) else {
+            return Ok(None);
+        };
+        let (Some(ga), Some(gb)) = (a.ray_geometry_local(), b.ray_geometry_local()) else {
+            return Ok(None);
+        };
+        let tolerance = self.builder.pair_tolerance(FaceId(0, fa), FaceId(1, fb));
+        let reach = self.builder.reach_of(tolerance);
+        let mut found = None;
+        if ga.surface.same_geometry(&gb.surface) {
+            found = inside[0].or(inside[1]);
+        } else {
+            for (p, own, other) in [(inside[0], &ga, &gb), (inside[1], &gb, &ga)] {
+                let Some(p) = p else { continue };
+                if super::sections::on_surface(other.surface, &p, reach)
+                    && golf_core::intersect::on_one_surface(
+                        own.clone(),
+                        other.clone(),
+                        tolerance.bounded(),
+                    )?
+                {
+                    found = Some(p);
+                    break;
+                }
+            }
+        }
+        let Some(p) = found else {
+            return Ok(None);
+        };
+        let (Ok(na), Ok(nb)) = (a.surface_normal_at_local(p), b.surface_normal_at_local(p)) else {
+            return Ok(None);
+        };
+        Ok(Some(na.dot(nb) > 0.))
+    }
+
+    /// Vertex and whole-edge witnesses for measuring a chosen pose. Edge overlap
+    /// uses endpoints in both directions, but needs no edge-on-face classification.
+    pub(crate) fn source_witnesses(&self) -> Result<Mapping, crate::OpError> {
+        let mut mapping = Mapping::new();
+        for side in [0, 1] {
+            self.builder.classify_vertices(&mut mapping, side);
+        }
+        self.builder.classify_edges(&mut mapping, 0, &[])?;
+        Ok(mapping)
+    }
+
+    /// How edge `a` of the first operand runs along edge `b` of the second, where it does.
+    pub(crate) fn along(&self, a: EdgeKey, b: EdgeKey) -> Vec<EdgeAlong> {
+        let operands = self.builder.operands();
+        let (Ok(ra), Ok(rb)) = (operands[0].edge_record(a), operands[1].edge_record(b)) else {
+            return Vec::new();
+        };
+        let (ca, cb) = (ra.curve_local(), rb.curve_local());
+        let range = |r: &golf_core::part::Edge| (r.range().0.0, r.range().1.0);
+        let (ranged_a, ranged_b) = (Ranged::new(&ca, range(ra)), Ranged::new(&cb, range(rb)));
+        self.builder.along(
+            (OperandEdge(0, a), &ranged_a),
+            (OperandEdge(1, b), &ranged_b),
+        )
+    }
+
+    /// The edge's box, grown by its reach; `None` where it has none.
+    pub(crate) fn edge_box(&self, operand: usize, edge: EdgeKey) -> Option<Aabb<Vector3>> {
+        self.builder.edge_box(OperandEdge(operand, edge))
+    }
+
+    /// The face's own tolerance, no more than its maximum.
+    pub(crate) fn face_tolerance(&self, operand: usize, face: FaceKey) -> f64 {
+        self.builder.owns().face(operand, face).bounded()
+    }
+
+    /// The edge's own tolerance, no more than its maximum.
+    pub(crate) fn edge_tolerance(&self, operand: usize, edge: EdgeKey) -> f64 {
+        self.builder.owns().edge(operand, edge).bounded()
+    }
+
+    /// The vertex's own tolerance, no more than its maximum.
+    pub(crate) fn vertex_tolerance(&self, operand: usize, vertex: VertexKey) -> f64 {
+        self.builder.owns().vertex(operand, vertex).bounded()
     }
 }
 

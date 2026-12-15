@@ -97,6 +97,10 @@ fn a_change_that_adds_a_mark_gives_the_marked_model() -> Result {
     };
     let mut applied = model(&before, &Options::default())?;
     applied.apply(&change)?;
-    assert_eq!(applied, model(&after, &Options::default())?);
+    let expected = Model {
+        assembly: applied.assembly.clone(),
+        ..model(&after, &Options::default())?
+    };
+    assert_eq!(applied, expected);
     Ok(())
 }

@@ -873,11 +873,13 @@ export function runtimeAcknowledgement(feed) {
             ...(result.catalog ? { catalog_id: result.catalog, models: result.models } : { version: result.version }),
           };
           const written = await writeIfOwner(runtimeClaim, async () => {
-            const failureDoc = database.doc('golf_context/runtime_failure');
             if (failed) {
               ownFailure = { viewer_id: viewerId, failed_at: Date.now() };
-              await failureDoc.set({ golf_runtime: { ...record, phase: result.phase, ...ownFailure } });
+              await database.doc('golf_context/runtime_failure').set({
+                golf_runtime: { ...record, phase: result.phase, ...ownFailure },
+              });
             } else if (ownFailure) {
+              const failureDoc = database.doc('golf_context/runtime_failure');
               const snapshot = await failureDoc.get();
               const stored = snapshot?.data()?.golf_runtime;
               if (stored?.viewer_id === ownFailure.viewer_id && stored?.failed_at === ownFailure.failed_at)

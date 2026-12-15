@@ -479,6 +479,7 @@ fn place_group(
                 if !name_products {
                     uses.push((
                         golf_transfer::ScriptUse {
+                            occurrence_id: golf_transfer::OccurrenceId::new(),
                             parent: parent.into(),
                             position: u32::try_from(i).map_err(|_| {
                                 ModelError::invalid(operation, "too many group members")
@@ -516,6 +517,15 @@ fn step_error(operation: &'static str, error: golf_step_io::WriteError) -> Model
     ModelError::new(kind, operation, error.to_string())
 }
 
+/// The entity a literal transfer file ID named at import time.
+#[derive(Clone, Debug)]
+pub struct TransferEntity {
+    /// The ID from the file.
+    pub file_id: String,
+    /// The handle in the imported definition.
+    pub entity: crate::EntityHandle,
+}
+
 /// The parts of a transfer file, each placed where its instance is, and for each part the entity
 /// id in it of each id text the file names, such as `Face(3v1)`.
 #[derive(Clone, Debug)]
@@ -525,7 +535,7 @@ pub struct TransferImport {
     pub parts: Vec<Arc<Part>>,
     /// For each part, each id text the file names, such as `Face(3v1)`, with the entity it names in
     /// that part.
-    pub ids: Vec<Vec<(String, EntityId)>>,
+    pub entities: Vec<Vec<TransferEntity>>,
     /// What the writer could not write, such as a face that did not mesh.
     pub warnings: Vec<String>,
     /// How the file says to show the model, where it says.
@@ -537,13 +547,12 @@ pub struct TransferImport {
 pub type TransferDisplay = golf_transfer::Display;
 
 impl TransferImport {
-    /// Part `part`'s ids, each as the file names it and as its entity id.
-    pub fn part_ids(&self, part: usize) -> Result<&[(String, EntityId)]> {
-        self.ids.get(part).map(Vec::as_slice).ok_or_else(|| {
-            ModelError::new(
-                ErrorKind::InvalidArgument,
-                "part_ids",
-                format!("part {part} of {}", self.ids.len()),
+    /// The file IDs and tracked handles for part `part`, preserving all mappings.
+    pub fn entity_rows(&self, part: usize) -> Result<&[TransferEntity]> {
+        self.entities.get(part).map(Vec::as_slice).ok_or_else(|| {
+            ModelError::invalid(
+                "entity_rows",
+                format!("part {part} of {}", self.entities.len()),
             )
         })
     }
@@ -584,7 +593,108 @@ pub fn export_transfer_with_display(
     group_transfer(group, chord, angle, display, TransferIdentity::Live)
 }
 
-impl Group {
+pub(crate) type TreeIds = (
+    Vec<golf_transfer::OccurrenceId>,
+    Vec<golf_transfer::OccurrenceId>,
+);
+
+/// Occurrence identities for repeated exports of one script display tree.
+#[derive(Clone, Debug, Default)]
+pub struct GroupTransferOccurrences(pub(crate) std::sync::OnceLock<TreeIds>);
+
+impl GroupTransferOccurrences {
+    pub(crate) fn capture(group: &Group) -> TreeIds {
+        fn visit(
+            group: &Group,
+            nodes: &mut Vec<golf_transfer::OccurrenceId>,
+            members: &mut Vec<golf_transfer::OccurrenceId>,
+        ) {
+            nodes.push(golf_transfer::OccurrenceId::new());
+            for member in &group.members {
+                match member {
+                    Member::Group(child) => visit(child, nodes, members),
+                    Member::Part(_) | Member::Shown { .. } => {
+                        members.push(golf_transfer::OccurrenceId::new())
+                    }
+                }
+            }
+        }
+        let mut ids = (Vec::new(), Vec::new());
+        visit(group, &mut ids.0, &mut ids.1);
+        ids
+    }
+
+    /// Exports a group and retains its occurrence identities across repeated exports.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`export_transfer_with_display`]. Use a new value when the group tree changes.
+    pub fn export(
+        &self,
+        group: &Group,
+        chord: f64,
+        angle: f64,
+        display: Option<TransferDisplay>,
+    ) -> Result<Vec<u8>> {
+        self.bind(group_transfer_file(
+            group,
+            chord,
+            angle,
+            display,
+            TransferIdentity::Live,
+        )?)?
+        .to_bytes()
+        .map_err(transfer_export_error)
+    }
+
+    fn bind(&self, mut file: golf_transfer::File) -> Result<golf_transfer::File> {
+        let golf_transfer::File::Model { model } = &mut file else {
+            return Err(ModelError::invalid(
+                "export_transfer",
+                "expected a complete model",
+            ));
+        };
+        let uses = model
+            .script_uses
+            .as_mut()
+            .ok_or_else(|| ModelError::invalid("export_transfer", "expected script uses"))?;
+        let (nodes, members) = self.0.get_or_init(|| {
+            (
+                model
+                    .assembly
+                    .nodes
+                    .iter()
+                    .map(|node| node.occurrence_id)
+                    .collect(),
+                uses.iter().map(|row| row.occurrence_id).collect(),
+            )
+        });
+        if nodes.len() != model.assembly.nodes.len() || members.len() != uses.len() {
+            return Err(ModelError::invalid(
+                "export_transfer",
+                "display group structure changed",
+            ));
+        }
+        for (row, &identity) in model.assembly.nodes.iter_mut().zip(nodes) {
+            row.occurrence_id = identity;
+        }
+        for (row, &identity) in uses.iter_mut().zip(members) {
+            row.occurrence_id = identity;
+        }
+        for leaf in &mut model.assembly.leaves {
+            let golf_transfer::LeafId::Script(scope, _) = leaf.id else {
+                return Err(ModelError::invalid(
+                    "export_transfer",
+                    "expected script leaves",
+                ));
+            };
+            leaf.occurrence_id = members[scope as usize];
+        }
+        Ok(file)
+    }
+}
+
+impl crate::RestoredGroup {
     /// Writes a transfer file of the group for viewing to `output`, as
     /// [`export_transfer_snapshot`] writes one, with the parts numbered from 1 in the file's order.
     ///
@@ -598,7 +708,14 @@ impl Group {
         chord: f64,
         angle: f64,
     ) -> Result<()> {
-        group_transfer_file(self, chord, angle, None, TransferIdentity::View)?
+        self.occurrences
+            .bind(group_transfer_file(
+                self,
+                chord,
+                angle,
+                None,
+                TransferIdentity::View,
+            )?)?
             .write_to(output)
             .map_err(transfer_export_error)
     }
@@ -1007,7 +1124,7 @@ pub fn import_transfer(bytes: &[u8]) -> Result<TransferImport> {
     let read = model.read_assembly().map_err(failed)?;
     let assembly = &read.assembly;
     let instances = assembly.body_instances();
-    let (parts, ids) = instances
+    let (parts, entities) = instances
         .into_iter()
         .map(|instance| {
             let map = read
@@ -1072,14 +1189,28 @@ pub fn import_transfer(bytes: &[u8]) -> Result<TransferImport> {
                         }),
                 )
                 .collect::<Result<Vec<_>>>()?;
-            Ok((Arc::new(shared.snapshot()), ids))
+            let mut ids = ids;
+            ids.sort_unstable();
+            let rows = ids
+                .into_iter()
+                .map(|(file_id, key)| {
+                    let entity = shared.entity_handle(key).ok_or_else(|| {
+                        ModelError::invalid(
+                            "import_transfer",
+                            "transfer entity has no tracked identity",
+                        )
+                    })?;
+                    Ok(TransferEntity { file_id, entity })
+                })
+                .collect::<Result<_>>()?;
+            Ok((Arc::new(shared.snapshot()), rows))
         })
         .collect::<Result<Vec<_>>>()?
         .into_iter()
         .unzip();
     Ok(TransferImport {
         parts,
-        ids,
+        entities,
         warnings: model.warnings,
         display: model.display.map(|display| *display),
     })
@@ -1164,12 +1295,20 @@ impl crate::AssemblyModel {
             .zip(used_assemblies)
             .filter(|(_, used)| *used)
             .map(|(definition, _)| golf_transfer::AssemblyDefinition {
+                occurrence_id: definition.occurrence_id,
                 name: definition.name.clone(),
                 children: definition.children.iter().map(remap).collect(),
             })
             .collect();
         let roots = self.layout.roots.iter().map(remap).collect();
-        Ok((parts, AssemblyLayout { assemblies, roots }))
+        Ok((
+            parts,
+            AssemblyLayout {
+                assemblies,
+                roots,
+                ..self.layout.clone()
+            },
+        ))
     }
 
     fn native(&self) -> Result<(Assembly, ScriptUses, golf_transfer::AssemblyLayout)> {
@@ -1195,7 +1334,10 @@ impl crate::AssemblyModel {
         }
         let root = assembly.root_key();
         assembly
-            .set_node_metadata(root, "model".into(), Placement::identity(), None)
+            .set_node_metadata(root, layout.name.clone(), Placement::identity(), None)
+            .map_err(failed)?;
+        assembly
+            .set_node_occurrence(root, layout.occurrence_id)
             .map_err(failed)?;
         let mut uses = Vec::new();
         let mut stack: Vec<(NodeKey, usize, &PlacementRecord)> = layout
@@ -1218,6 +1360,9 @@ impl crate::AssemblyModel {
                     let name = row.name.as_ref().unwrap_or(&child.name).clone();
                     let node = assembly
                         .add_node(parent, name, at, colour)
+                        .map_err(failed)?;
+                    assembly
+                        .set_node_occurrence(node, row.occurrence_id)
                         .map_err(failed)?;
                     stack.extend(
                         child
@@ -1268,6 +1413,7 @@ impl crate::AssemblyModel {
                         .collect::<Result<_>>()?;
                     uses.push((
                         golf_transfer::ScriptUse {
+                            occurrence_id: row.occurrence_id,
                             parent: parent.into(),
                             position: u32::try_from(index)
                                 .map_err(|_| ModelError::invalid(OP, "too many placements"))?,
@@ -1441,7 +1587,7 @@ impl crate::AssemblyModel {
     }
 
     /// Writes a transfer file of the assembly for viewing to `output`, as
-    /// [`Group::write_view_transfer`] writes one.
+    /// [`crate::RestoredGroup::write_view_transfer`] writes one.
     ///
     /// # Errors
     ///

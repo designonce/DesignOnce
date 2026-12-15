@@ -4,7 +4,7 @@
 // Loading STEP and STL files into a model (DESIGN.md §7.2).
 
 import { invalid } from '../core/errors.ts';
-import { instanceName, isTransfer } from '../transfer/read.ts';
+import { instanceName, instances, isTransfer, readTransfer } from '../transfer/read.ts';
 import type { GolfPart } from './golf-types.ts';
 import type { KernelHost } from './host.ts';
 
@@ -58,16 +58,42 @@ function load(
   const base = name.replace(/^.*\//, '').replace(/\.[^.]*$/, '');
   let parts: Array<[string | undefined, GolfPart]>;
   let warnings: string[] = [];
-  let ids: Array<{ files: string[]; kernel: string[] }> = [];
+  let ids: Array<Array<{ file: string; kernel: string }>> = [];
+  let placements: ReturnType<typeof instances> = [];
   const kind = fileKind(name, bytes);
   if (kind === 'transfer') {
+    const file = readTransfer(bytes);
+    if (file.kind !== 'model') throw invalid('source', 'expected a complete transfer model');
+    placements = instances(file.model);
     const imported = host.golf.import_transfer(bytes);
-    parts = imported.fork_parts().map((part: GolfPart) => [part.name(), part]);
-    ids = parts.map((_, i) => ({
-      files: imported.file_ids(i),
-      kernel: imported.entity_ids(i).map(String),
-    }));
-    warnings = imported.warnings();
+    try {
+      parts = imported.fork_parts().map((part: GolfPart) => [part.name(), part]);
+      try {
+        if (parts.length !== placements.length)
+          throw invalid('source', 'transfer placement count differs from the imported part count');
+        ids = parts.map((_, i) => {
+          const rows = imported.entity_rows(i);
+          try {
+            return rows.map(({ file_id, entity }) => {
+              const key = entity.debug_record_key();
+              try {
+                return { file: file_id, kernel: key.text() };
+              } finally {
+                key.free();
+              }
+            });
+          } finally {
+            for (const { entity } of rows) entity.free();
+          }
+        });
+        warnings = imported.warnings();
+      } catch (error) {
+        for (const [, part] of parts) part.free();
+        throw error;
+      }
+    } finally {
+      imported.free();
+    }
   } else if (kind === 'step') {
     const imported = host.golf.import_step(bytes);
     parts = imported.fork_parts().map((part: GolfPart) => [part.name(), part]);
@@ -75,7 +101,7 @@ function load(
   } else {
     parts = [[base, host.golf.import_stl(bytes)]];
   }
-  if (parts.length === 0) {
+  if (parts.length === 0 && (kind !== 'transfer' || changes.length === 0)) {
     throw invalid('source', `${name} holds no part`);
   }
   // Every part is read before any is shown, so a bad file leaves the model as it was.
@@ -89,7 +115,14 @@ function load(
     const unique = names[index];
     const fileIds = ids[index];
     if (fileIds) {
-      host.setFileIds(model, unique, fileIds.files, fileIds.kernel);
+      const placement = placements[index];
+      host.setFileIds(
+        model,
+        unique,
+        fileIds,
+        placement.occurrenceRef,
+        placement.partToWorld ?? placement.location,
+      );
     }
     host.showPart(model, unique, part, {}, kind !== 'transfer');
   }

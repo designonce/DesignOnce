@@ -133,18 +133,30 @@ impl Run {
         solids: Option<usize>,
         #[bind(default = false)] faint: bool,
         #[bind(default = false)] hidden: bool,
-        highlight: Option<Vec<String>>,
+        highlight: Option<Vec<api::EntityHandle>>,
         #[bind(default = false)] opaque: bool,
         sheets: Option<usize>,
     ) -> api::Result<()> {
-        let highlight = highlight
-            .unwrap_or_default()
+        let highlight = highlight.unwrap_or_default();
+        for handle in &highlight {
+            let history = match handle {
+                api::EntityHandle::Face(face) => face.history(),
+                api::EntityHandle::Edge(edge) => edge.history(),
+                _ => return Err(invalid("show", "highlight requires face or edge handles")),
+            };
+            if history != Some(part.part().key().stream()) {
+                return Err(api::ModelError::new(
+                    api::ErrorKind::WrongPart,
+                    "show",
+                    "resolve the highlight on the displayed part first",
+                ));
+            }
+        }
+        let highlight = part
+            .resolve(&highlight)?
             .into_iter()
-            .map(|id| {
-                id.parse()
-                    .map_err(|e: api::ParseEntityIdError| invalid("show", e.to_string()))
-            })
-            .collect::<api::Result<Vec<_>>>()?;
+            .map(api::EntityHandle::debug_record_key)
+            .collect();
         self.show(
             part,
             golf_session::ShowOptions {

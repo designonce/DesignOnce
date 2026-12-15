@@ -3,14 +3,20 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 
 //! The face matching part of the contract in CONTRACT.md.
 
+use golf_modelling_api::Axis;
+use golf_modelling_api::CompareOptions;
 use golf_modelling_api::EntityId;
+use golf_modelling_api::EntityMatches;
 use golf_modelling_api::ErrorKind;
 use golf_modelling_api::FaceChange;
 use golf_modelling_api::FaceMatch;
 use golf_modelling_api::Keep;
 use golf_modelling_api::Location;
+use golf_modelling_api::ModellingFace;
 use golf_modelling_api::Part;
 use golf_modelling_api::Plane;
+use golf_modelling_api::Point3;
+use golf_modelling_api::Sketch;
 use golf_modelling_api::Tolerance;
 use golf_modelling_api::Vector3;
 use golf_modelling_api::export_step;
@@ -18,6 +24,8 @@ use golf_modelling_api::import_step;
 
 /// How far a computed radius or normal may be from its closed form by rounding.
 const ROUNDING: f64 = 1e-9;
+/// The default comparison distance in millimetres, within which a fitted alignment places points.
+const DEFAULT_COMPARISON: f64 = 1e-6;
 
 fn changes(matches: &[FaceMatch]) -> Vec<FaceChange> {
     let mut changes = matches.iter().map(|m| m.change).collect::<Vec<_>>();
@@ -46,7 +54,7 @@ fn a_part_read_back_from_a_step_file_has_every_face_identical_under_other_ids() 
     let side = |i: usize| {
         let mut faces = matches
             .iter()
-            .flat_map(|m| m.faces[i].iter().copied())
+            .flat_map(|m| m.faces[i].iter().map(|f| f.id()))
             .collect::<Vec<EntityId>>();
         faces.sort();
         faces
@@ -82,9 +90,7 @@ fn a_hole_added_reshapes_the_faces_it_goes_through_and_adds_its_wall() {
         .find(|m| m.change == FaceChange::Added)
         .expect("the hole's wall");
     assert!(added.faces[0].is_empty());
-    let wall = holed
-        .face(&added.faces[1][0])
-        .expect("a face of the holed box");
+    let wall = added.faces[1][0];
     let radius = wall
         .radius(&holed)
         .expect("the radius is found")
@@ -195,7 +201,8 @@ fn blocks_end_to_end_have_the_faces_where_they_meet_flipped() {
     let mut next = block();
     next.move_by(&Location::translation(20., 0., 0.).expect("finite location"))
         .expect("the fixture operation accepts");
-    let matches = block()
+    let first = block();
+    let matches = first
         .match_faces(&next, Tolerance::Default)
         .expect("the parts match");
     // The sides meet along x = 10; the far ends are on no surface of the other block.
@@ -212,13 +219,11 @@ fn blocks_end_to_end_have_the_faces_where_they_meet_flipped() {
         .iter()
         .find(|m| m.change == FaceChange::Flipped)
         .expect("the ends that meet");
-    let normal = |part: &Part, id: &EntityId| {
-        part.face(id)
-            .and_then(|f| f.normal(part))
-            .expect("a face of the part has a normal")
+    let normal = |part: &Part, face: &golf_modelling_api::ModellingFace| {
+        face.normal(part).expect("a face of the part has a normal")
     };
     let normals = [
-        normal(&block(), &flipped.faces[0][0]),
+        normal(&first, &flipped.faces[0][0]),
         normal(&next, &flipped.faces[1][0]),
     ];
     assert!(
@@ -286,4 +291,313 @@ fn the_default_tolerance_grows_with_the_parts_size() {
         .match_faces(&b, golf_core::part::BASE_TOLERANCE)
         .expect("the parts match");
     assert_ne!(changes(&by_base), vec![FaceChange::Identical; 6]);
+}
+
+/// Options that compare two parts where they are.
+fn in_place() -> CompareOptions {
+    CompareOptions {
+        transform: Some(Location::IDENTITY),
+        ..CompareOptions::default()
+    }
+}
+
+fn top_of(part: &Part) -> ModellingFace {
+    let tops = part.faces().highest(part, &Axis::Z).expect("its top");
+    assert_eq!(tops.len(), 1);
+    tops[0]
+}
+
+/// A rectangle whose long sides cross the block's top, cutting it in three.
+fn across_top() -> Sketch {
+    Sketch::rectangle(4., 40.)
+        .and_then(|s| s.moved(&Location::translation(0., 0., 5.)?))
+        .expect("a placed rectangle")
+}
+
+#[test]
+fn every_face_edge_and_vertex_of_two_equal_boxes_matches_its_counterpart_both_ways() {
+    let (before, after) = (block(), block());
+    let versions = [before.part().key(), after.part().key()];
+    let matches = before
+        .compare_entities(&after, in_place())
+        .expect("the boxes compare");
+    assert_eq!([before.part().key(), after.part().key()], versions);
+    for (a, b) in before.faces().iter().zip(after.faces().iter()) {
+        assert_eq!(*matches.forward_faces(&[*a]).expect("a face"), [*b]);
+        assert_eq!(*matches.reverse_faces(&[*b]).expect("a face"), [*a]);
+    }
+    for (a, b) in before.edges().iter().zip(after.edges().iter()) {
+        assert_eq!(*matches.forward_edges(&[*a]).expect("an edge"), [*b]);
+    }
+    for (a, b) in before.vertices().iter().zip(after.vertices().iter()) {
+        assert_eq!(*matches.forward_vertices(&[*a]).expect("a vertex"), [*b]);
+    }
+    assert_eq!(matches.transform(), Location::IDENTITY);
+    assert!(!matches.ambiguous());
+    assert!(matches.complete());
+    assert!(matches.issues().is_empty());
+    for unmatched in [matches.unmatched_before(), matches.unmatched_after()] {
+        assert!(unmatched.faces.is_empty() && unmatched.edges.is_empty());
+        assert!(unmatched.vertices.is_empty());
+    }
+}
+
+#[test]
+fn a_hole_leaves_the_top_matched_and_its_wall_unmatched() {
+    let before = block();
+    let mut after = block();
+    after
+        .cut(&Part::cylinder(3., 10., None).expect("a pin"))
+        .expect("a hole through the box");
+    let matches = before
+        .compare_entities(&after, in_place())
+        .expect("the parts compare");
+    let (top, holed_top) = (top_of(&before), top_of(&after));
+    assert_eq!(
+        *matches.forward_faces(&[top]).expect("the top"),
+        [holed_top]
+    );
+    let wall = after
+        .faces()
+        .iter()
+        .copied()
+        .filter(|face| face.radius(&after).expect("a radius").is_some())
+        .collect::<Vec<_>>();
+    assert_eq!(*matches.unmatched_after().faces, wall);
+    assert!(matches.unmatched_before().faces.is_empty());
+    assert!(matches.reverse_faces(&wall).expect("the wall").is_empty());
+}
+
+#[test]
+fn edits_after_the_comparison_change_nothing_it_returns() {
+    let (mut before, mut after) = (block(), block());
+    let (top, other) = (top_of(&before), top_of(&after));
+    let matches = before
+        .compare_entities(&after, in_place())
+        .expect("the boxes compare");
+    after
+        .split_face(&other, &across_top())
+        .expect("the top splits");
+    let found = matches.forward_faces(&[top]).expect("the top");
+    assert_eq!(*found, [other]);
+    assert_eq!(found[0].resolve(&after).expect("its pieces").len(), 3);
+
+    before
+        .split_face(&top, &across_top())
+        .expect("the top splits");
+    let pieces = top.resolve(&before).expect("its pieces");
+    assert_eq!(
+        *matches.reverse_faces(&[other]).expect("the other top"),
+        [top]
+    );
+    assert_eq!(
+        matches
+            .forward_faces(&pieces)
+            .expect_err("pieces made later")
+            .kind,
+        ErrorKind::InvalidArgument
+    );
+    assert_eq!(
+        matches
+            .forward_faces(&[other])
+            .expect_err("the other part")
+            .kind,
+        ErrorKind::WrongPart
+    );
+}
+
+/// A box with a pin beside it as a second body, the box alone its product.
+fn box_and_tool() -> Part {
+    let pin = Part::cylinder(
+        2.,
+        10.,
+        Some(&Location::translation(30., 0., 0.).expect("aside")),
+    )
+    .expect("a pin");
+    let mut part = Part::union(&[&block(), &pin]).expect("two bodies");
+    let boxed = part
+        .bodies()
+        .into_iter()
+        .find(|body| {
+            body.isolated(&part)
+                .and_then(|p| p.bounding_box())
+                .is_ok_and(|b| b.min.x < 0.)
+        })
+        .expect("the box body");
+    part.set_product(&[boxed], &[], &[]).expect("the box alone");
+    part
+}
+
+#[test]
+fn only_each_product_is_compared_unless_every_owner_is_asked_for() {
+    let (before, after) = (box_and_tool(), box_and_tool());
+    let pin_face = |part: &Part| {
+        part.faces()
+            .iter()
+            .copied()
+            .find(|face| face.radius(part).expect("a radius").is_some())
+            .expect("the pin's wall")
+    };
+    let matches = before
+        .compare_entities(&after, in_place())
+        .expect("the products compare");
+    assert_eq!(
+        matches
+            .forward_faces(&[pin_face(&before)])
+            .expect_err("not compared")
+            .kind,
+        ErrorKind::InvalidArgument
+    );
+    assert_eq!(matches.unmatched_after().faces.len(), 0);
+    let every = before
+        .compare_entities(
+            &after,
+            CompareOptions {
+                all_owners: true,
+                ..in_place()
+            },
+        )
+        .expect("every owner compares");
+    assert_eq!(
+        *every.forward_faces(&[pin_face(&before)]).expect("the pin"),
+        [pin_face(&after)]
+    );
+}
+
+#[test]
+fn an_empty_product_compares_in_place_and_cannot_be_fitted() {
+    let mut empty = block();
+    empty.set_product(&[], &[], &[]).expect("nothing chosen");
+    let other = block();
+    let matches = empty
+        .compare_entities(&other, in_place())
+        .expect("an empty product compares in place");
+    assert_eq!(*matches.unmatched_after().faces, *other.faces());
+    assert!(matches.unmatched_before().faces.is_empty());
+    let error = empty
+        .compare_entities(&other, CompareOptions::default())
+        .expect_err("nothing to fit");
+    assert_eq!(error.kind, ErrorKind::Alignment);
+}
+
+#[test]
+fn two_reads_of_one_step_file_match_and_the_result_reads_back_from_its_bytes() {
+    let mut part = block();
+    part.cut(&Part::cylinder(3., 10., None).expect("a pin"))
+        .expect("a hole through the box");
+    let text = export_step(&[&part]).expect("the part writes");
+    let read = || {
+        import_step(text.as_bytes(), &Default::default())
+            .expect("the file reads")
+            .parts
+            .remove(0)
+    };
+    let (first, second) = (read(), read());
+    let matches = first
+        .compare_entities(&second, in_place())
+        .expect("the reads compare");
+    let top = top_of(&first);
+    assert_eq!(
+        *matches.forward_faces(&[top]).expect("the top"),
+        [top_of(&second)]
+    );
+
+    let bytes = matches.saved().expect("the comparison saves");
+    let detached = EntityMatches::from_saved(&bytes).expect("it reads back");
+    let saved_top = ModellingFace::from_saved(&top.saved().expect("saves")).expect("reads");
+    let found = detached.forward_faces(&[saved_top]).expect("the top");
+    assert_eq!(found[0].resolve(&second).expect("found"), [top_of(&second)]);
+    assert_eq!(detached.transform(), matches.transform());
+    assert_eq!(detached.complete(), matches.complete());
+}
+
+#[test]
+fn a_fitted_comparison_gives_the_transform_from_the_second_part_into_the_first() {
+    let mut before = block();
+    before
+        .cut(
+            &Part::cylinder(
+                2.,
+                10.,
+                Some(&Location::translation(5., 3., 0.).expect("aside")),
+            )
+            .expect("a pin"),
+        )
+        .expect("a hole off centre");
+    let moved = (Location::translation(40., -7., 12.).expect("a shift")
+        * Location::rotation(0., 0., 30.).expect("a turn"))
+    .expect("a move");
+    let mut after = before.fork().expect("a copy");
+    after.move_by(&moved).expect("the copy moves");
+    let matches = before
+        .compare_entities(&after, CompareOptions::default())
+        .expect("the parts fit");
+    let point = Point3::new(1., 2., 3.);
+    let back = matches.transform().point(moved.point(point));
+    assert!((back - point).length() < DEFAULT_COMPARISON, "{back:?}");
+    let top = top_of(&before);
+    assert_eq!(matches.forward_faces(&[top]).expect("the top").len(), 1);
+    assert!(!matches.ambiguous());
+}
+
+/// `block` cut through by a slot across its middle into two solids, and the top before the cut.
+fn through_slot() -> (Part, ModellingFace) {
+    let mut part = block();
+    let top = top_of(&part);
+    part.cut(&Part::cuboid(4., 40., 20., None).expect("a slot"))
+        .expect("the slot cuts the block in two");
+    assert_eq!(part.bodies().len(), 2);
+    (part, top)
+}
+
+/// The faces of `part` at its top whose centres have negative x, then positive.
+fn tops_by_side(part: &Part) -> [ModellingFace; 2] {
+    let mut tops = part
+        .faces()
+        .highest(part, &Axis::Z)
+        .expect("the tops")
+        .into_vec();
+    tops.sort_by(|a, b| {
+        let x = |f: &ModellingFace| f.centre(part).expect("a centre").x;
+        x(a).total_cmp(&x(b))
+    });
+    tops.try_into().expect("two pieces of the top")
+}
+
+#[test]
+fn a_handle_split_across_owners_looks_up_only_its_pieces_that_were_compared() {
+    let (mut before, top) = through_slot();
+    let left = before
+        .bodies()
+        .into_iter()
+        .find(|body| {
+            body.isolated(&before)
+                .and_then(|p| p.bounding_box())
+                .is_ok_and(|b| b.max.x < 0.)
+        })
+        .expect("the body at negative x");
+    before.set_product(&[left], &[], &[]).expect("one body");
+    let (after, _) = through_slot();
+    let [after_left, after_right] = tops_by_side(&after);
+
+    let products = before
+        .compare_entities(&after, in_place())
+        .expect("the parts compare");
+    assert_eq!(
+        *products.forward_faces(&[top]).expect("the top"),
+        [after_left]
+    );
+    let every = before
+        .compare_entities(
+            &after,
+            CompareOptions {
+                all_owners: true,
+                ..in_place()
+            },
+        )
+        .expect("every owner compares");
+    assert_eq!(
+        *every.forward_faces(&[top]).expect("the top"),
+        [after_left, after_right]
+    );
 }

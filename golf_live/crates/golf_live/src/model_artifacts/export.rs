@@ -68,7 +68,86 @@ fn encode(group: &api::AssemblyModel, format: Format, parts: &[String]) -> Resul
     if chosen.is_empty() {
         bail!("The selected model has no parts to export");
     }
-    if matches!(format, Format::Step | Format::Transfer) {
+    if format == Format::Transfer {
+        use golf::transfer::AssemblyDefinition;
+        use golf::transfer::Definition;
+        use golf::transfer::PlacementRecord;
+
+        fn retain<'a>(
+            rows: &[PlacementRecord],
+            definitions: &[AssemblyDefinition],
+            paths: &[&'a [usize]],
+            kept: &mut Vec<AssemblyDefinition>,
+            indices: &mut std::collections::HashMap<(usize, Vec<&'a [usize]>), usize>,
+        ) -> Result<Vec<PlacementRecord>> {
+            paths
+                .chunk_by(|a, b| a[0] == b[0])
+                .map(|group| {
+                    let mut row = rows
+                        .get(group[0][0])
+                        .cloned()
+                        .context("missing occurrence placement")?;
+                    if let Definition::Assembly(index) = row.target {
+                        let tails = group.iter().map(|path| &path[1..]).collect::<Vec<_>>();
+                        if tails.iter().any(|tail| tail.is_empty()) {
+                            bail!("The selected path ends at an assembly");
+                        }
+                        let key = (index, tails);
+                        let selected = if let Some(&selected) = indices.get(&key) {
+                            selected
+                        } else {
+                            let definition = &definitions[index];
+                            let children =
+                                retain(&definition.children, definitions, &key.1, kept, indices)?;
+                            let selected = kept.len();
+                            kept.push(AssemblyDefinition {
+                                children,
+                                ..definition.clone()
+                            });
+                            indices.insert(key, selected);
+                            selected
+                        };
+                        row.target = Definition::Assembly(selected);
+                    }
+                    Ok(row)
+                })
+                .collect()
+        }
+
+        let mut paths = chosen
+            .iter()
+            .map(|shown| {
+                shown
+                    .occurrence_path
+                    .as_deref()
+                    .context("missing saved occurrence path")
+            })
+            .collect::<Result<Vec<_>>>()?;
+        paths.sort_unstable();
+        let mut assemblies = Vec::new();
+        let roots = retain(
+            &group.layout.roots,
+            &group.layout.assemblies,
+            &paths,
+            &mut assemblies,
+            &mut std::collections::HashMap::new(),
+        )?;
+        let selected = api::AssemblyModel {
+            parts: group.parts.clone(),
+            layout: golf::transfer::AssemblyLayout {
+                assemblies,
+                roots,
+                occurrence_id: group.layout.occurrence_id,
+                name: group.layout.name.clone(),
+            },
+        };
+        return Ok(selected.export_transfer(
+            golf_session::scene_chord(chosen.iter().copied())?,
+            golf_session::MESH_ANGLE,
+            false,
+        )?);
+    }
+    if format == Format::Step {
         let mut definitions = Vec::new();
         let mut indices = std::collections::HashMap::new();
         let mut assemblies = Vec::new();
@@ -83,6 +162,7 @@ fn encode(group: &api::AssemblyModel, format: Format, parts: &[String]) -> Resul
                         index
                     });
                 let placement = golf::transfer::PlacementRecord {
+                    occurrence_id: Default::default(),
                     target: golf::transfer::Definition::Part(index),
                     name: Some(shown.name.clone()),
                     colour: shown.colour.map(Into::into),
@@ -99,10 +179,12 @@ fn encode(group: &api::AssemblyModel, format: Format, parts: &[String]) -> Resul
                 };
                 let index = assemblies.len();
                 assemblies.push(golf::transfer::AssemblyDefinition {
+                    occurrence_id: Default::default(),
                     name: String::new(),
                     children: vec![placement],
                 });
                 golf::transfer::PlacementRecord {
+                    occurrence_id: Default::default(),
                     target: golf::transfer::Definition::Assembly(index),
                     name: None,
                     location: Default::default(),
@@ -113,16 +195,13 @@ fn encode(group: &api::AssemblyModel, format: Format, parts: &[String]) -> Resul
             .collect();
         let selected = api::AssemblyModel {
             parts: definitions,
-            layout: golf::transfer::AssemblyLayout { assemblies, roots },
+            layout: golf::transfer::AssemblyLayout {
+                assemblies,
+                roots,
+                ..Default::default()
+            },
         };
-        return match format {
-            Format::Step => Ok(selected.export_step()?.into_bytes()),
-            _ => Ok(selected.export_transfer(
-                golf_session::scene_chord(chosen.iter().copied())?,
-                golf_session::MESH_ANGLE,
-                false,
-            )?),
-        };
+        return Ok(selected.export_step()?.into_bytes());
     }
     let meshes = chosen
         .iter()
@@ -181,6 +260,7 @@ mod tests {
         part.set_face_colour(&face, Some(red))?;
 
         let placement = |name: &str, colour: Option<api::Colour>| PlacementRecord {
+            occurrence_id: Default::default(),
             target: Definition::Part(0),
             name: Some(name.into()),
             location: Default::default(),
@@ -190,6 +270,8 @@ mod tests {
         let model = api::AssemblyModel {
             parts: vec![std::sync::Arc::new(part)],
             layout: AssemblyLayout {
+                occurrence_id: Default::default(),
+                name: "model".into(),
                 assemblies: Vec::new(),
                 roots: vec![placement("plain", None), placement("overridden", Some(red))],
             },
@@ -258,6 +340,7 @@ mod tests {
         )?;
         let placement = |target, name: &str, location: api::Location, tint: Option<api::Colour>| {
             PlacementRecord {
+                occurrence_id: Default::default(),
                 target,
                 name: Some(name.into()),
                 colour: tint.map(Into::into),
@@ -268,7 +351,10 @@ mod tests {
         let model = api::AssemblyModel {
             parts: vec![std::sync::Arc::new(api::Part::from_part(part)?)],
             layout: AssemblyLayout {
+                occurrence_id: Default::default(),
+                name: "model".into(),
                 assemblies: vec![AssemblyDefinition {
+                    occurrence_id: Default::default(),
                     name: "module".into(),
                     children: vec![placement(Definition::Part(0), "pair", offset, None)],
                 }],
