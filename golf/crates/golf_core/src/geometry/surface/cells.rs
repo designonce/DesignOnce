@@ -45,8 +45,9 @@ pub(super) trait CellSurface {
     fn derivatives(&self, uv: UVmm) -> [Vector3; 2];
     /// The point, its first derivatives, and `S_uu`, `S_uv` and `S_vv`.
     fn second_derivatives(&self, uv: UVmm) -> (Point3, [Vector3; 2], [Vector3; 3]);
-    /// Proven bounds on `|S_uu|`, `|S_uv|` and `|S_vv|` over the rectangle, where it has them.
-    fn proven_second_bounds(&self) -> Option<[f64; 3]>;
+    /// Proven bounds on `|S_uu|`, `|S_uv|` and `|S_vv|` over the box from `lo` to `hi`, where it
+    /// has them.
+    fn proven_second_bounds(&self, lo: UVmm, hi: UVmm) -> Option<[f64; 3]>;
 }
 
 /// The hierarchy of [`grid_leaves`], proven where the surface's bounds on its second derivatives
@@ -58,15 +59,17 @@ pub(super) fn grid_hierarchy(
 ) -> SurfaceHierarchy {
     SurfaceHierarchy::boxed(
         grid_leaves(surface, rectangle, cells),
-        surface.proven_second_bounds().is_some(),
+        surface
+            .proven_second_bounds(rectangle[0], rectangle[1])
+            .is_some(),
         LeafData::None,
     )
 }
 
 /// The leaves of a grid of `cells` each way, at least one, over the rectangle from `lo` to `hi`:
 /// each straying from its corners by `(M_uu·h_u² + M_vv·h_v²) / 8`, for the surface's proven bounds
-/// on its second derivatives where it has them, and otherwise an estimate from the change of the
-/// derivatives along the leaf's sides. Its normals are estimated from its corners'.
+/// on its second derivatives over the leaf where it has them, and otherwise an estimate from the
+/// change of the derivatives along the leaf's sides. Its normals are estimated from its corners'.
 fn grid_leaves(
     surface: &impl CellSurface,
     [lo, hi]: [UVmm; 2],
@@ -83,21 +86,22 @@ fn grid_leaves(
         })
         .collect::<Vec<_>>();
     let node = |i: usize, j: usize| &nodes[i * (nv + 1) + j];
-    let proven = surface.proven_second_bounds();
     (0..nu)
         .flat_map(|i| (0..nv).map(move |j| (i, j)))
         .map(|(i, j)| {
             let corners = [(i, j), (i + 1, j), (i, j + 1), (i + 1, j + 1)].map(|(a, b)| node(a, b));
             // An estimate where none is proven: the largest change of each derivative along the
             // cell's sides, over the side.
-            let [uu, _, vv] = proven.unwrap_or_else(|| {
-                let change = |a: usize, b: usize, k: usize, step: f64| {
-                    (corners[a].1[k] - corners[b].1[k]).length() / step * ESTIMATE_MARGIN
-                };
-                let uu = change(1, 0, 0, du).max(change(3, 2, 0, du));
-                let vv = change(2, 0, 1, dv).max(change(3, 1, 1, dv));
-                [uu, 0., vv]
-            });
+            let [uu, _, vv] = surface
+                .proven_second_bounds(at(i, j), at(i + 1, j + 1))
+                .unwrap_or_else(|| {
+                    let change = |a: usize, b: usize, k: usize, step: f64| {
+                        (corners[a].1[k] - corners[b].1[k]).length() / step * ESTIMATE_MARGIN
+                    };
+                    let uu = change(1, 0, 0, du).max(change(3, 2, 0, du));
+                    let vv = change(2, 0, 1, dv).max(change(3, 1, 1, dv));
+                    [uu, 0., vv]
+                });
             let (heading, spread) = estimated_normals(corners.map(|c| c.1));
             QuadLeaf {
                 lo: at(i, j).0,

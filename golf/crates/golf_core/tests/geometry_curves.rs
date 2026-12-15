@@ -381,6 +381,71 @@ fn a_curve_on_a_surface_plans_by_the_surfaces_speed_and_is_proven_only_where_tha
 }
 
 #[test]
+fn a_curve_on_a_sweep_is_planned_finely_only_where_its_frame_turns_fast() {
+    /// Steps of the turn, each small enough for the frame's pieces to be bounded.
+    const STEPS: u32 = 9;
+    /// How much of the path's parameter the frame takes to turn a quarter turn.
+    const TURN: f64 = 0.02;
+    // A ribbon 2 wide carried along a straight path 10 long, its frame turning a quarter turn
+    // from the path's middle, and the curve along its side `x = -1`.
+    let path = Placed::new(
+        Curve::Nurbs(
+            NurbsCurve::new(
+                golf_core::nurbs::Spline::bezier(
+                    (0..4)
+                        .map(|i| Point3::new(0., 0., 10. * f64::from(i) / 3.))
+                        .collect(),
+                )
+                .expect("a straight cubic"),
+            )
+            .expect("zero start parameter"),
+        ),
+        golf_spaces::Rigid::IDENTITY,
+    );
+    let x = |k: u32| {
+        let (sin, cos) = golf_spaces::real::sin_cos(FRAC_PI_2 * f64::from(k) / f64::from(STEPS));
+        Vector3::new(cos, sin, 0.)
+    };
+    let samples = std::iter::once((Umm(0.), x(0)))
+        .chain((0..=STEPS).map(|k| (Umm(0.5 + TURN * f64::from(k) / f64::from(STEPS)), x(k))))
+        .chain(std::iter::once((Umm(1.), x(STEPS))))
+        .collect::<Vec<_>>();
+    let frame =
+        golf_core::geometry::HermiteFrame::new(path, &samples).expect("each piece turns little");
+    let profile = Pcurve::new(
+        Curve::Line(Line::new(2.).expect("a positive length")),
+        golf_spaces::Rigid::new(Isometry2::translation(-1., 0.)).expect("a finite placement"),
+    );
+    let sweep = golf_core::geometry::Sweep::new(
+        profile,
+        Arc::new(SweepFrame::interpolated(frame)),
+        [Umm(0.), Umm(1.)],
+    )
+    .expect("the ribbon is regular");
+    let ribbon = Arc::new(Placed::new(
+        Surface::Sweep(Box::new(sweep)),
+        golf_spaces::Rigid::IDENTITY,
+    ));
+    let (line, isometry) =
+        Line::between(&Point2::ZERO, &Point2::new(0., 1.)).expect("the ends are apart");
+    let pcurve = Pcurve::new(
+        Curve::Line(line),
+        golf_spaces::Rigid::new(isometry).expect("a finite placement"),
+    );
+    let side = SpaceCurve::on_surface(ribbon, pcurve).expect("shallow");
+    let tolerance = MeshTolerance::new(0.01, 0.2);
+    let plan = side.plan((Umm(0.), Umm(1.)), &tolerance);
+    assert!(plan.error.bound() <= tolerance.chord, "{:?}", plan.error);
+    // Away from the turn the ribbon is flat, and the plan takes few points there.
+    let away = plan
+        .value
+        .iter()
+        .filter(|&&u| !(0.4..=0.6).contains(&u))
+        .count();
+    assert_eq!((plan.value.len(), away), (3396, 6));
+}
+
+#[test]
 fn a_curve_on_a_surface_plans_within_the_chord_tolerance() {
     // Circles in the parameters of a cylinder of radius 1, where both the pcurve's chords and the
     // surface's bend between them take part of the tolerance.

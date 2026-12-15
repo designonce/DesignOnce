@@ -31,6 +31,7 @@ impl Surface {
             Surface::Nurbs(n) => return Some(n.spline().derivatives(uv.0)),
             Surface::Extrusion(e) => return e.partial_derivatives(uv),
             Surface::Sweep(s) => return s.partial_derivatives(uv),
+            Surface::Helicoid(s) => return s.partial_derivatives(uv),
             Surface::Offset(s) => return s.partial_derivatives(uv),
             Surface::Plane(_) => {
                 return Some(std::array::from_fn(|i| {

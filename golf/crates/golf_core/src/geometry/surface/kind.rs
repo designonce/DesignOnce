@@ -24,6 +24,8 @@ pub enum SurfaceKind {
     Loft,
     /// A [`Surface::Sweep`].
     Sweep,
+    /// A [`Surface::Helicoid`].
+    Helicoid,
     /// A [`Surface::Offset`].
     Offset,
     /// A [`Surface::Nurbs`].
@@ -45,6 +47,7 @@ impl Surface {
             Self::Extrusion(_) => SurfaceKind::Extrusion,
             Self::Loft(_) => SurfaceKind::Loft,
             Self::Sweep(_) => SurfaceKind::Sweep,
+            Self::Helicoid(_) => SurfaceKind::Helicoid,
             Self::Offset(_) => SurfaceKind::Offset,
             Self::Mesh(_) => SurfaceKind::Mesh,
             Self::Nurbs(_) => SurfaceKind::Nurbs,

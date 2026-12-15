@@ -42,7 +42,8 @@ const SECOND_DERIVATIVE_SUMS: f64 = 4.;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FrameMode {
     /// The axes keep their angle to the path's principal normal, so they turn with the path's
-    /// torsion.
+    /// torsion. They are undefined where the path's curvature is zero, and turn without bound
+    /// near there.
     Frenet,
     /// The axes do not turn about the tangent: each one's derivative is along the tangent.
     RotationMinimizing,

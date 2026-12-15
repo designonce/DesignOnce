@@ -23,7 +23,7 @@ use crate::threads::threads;
 /// Features a part's faces make that a machine would cut.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Machined {
-    /// The modelled threads, in the order of their larger chains' first cylinders.
+    /// The modelled threads, in the order of their least face keys.
     pub threads: Vec<Thread>,
     /// In the order of their coaxial groups, then of their lowest points along each group's axis.
     pub holes: Vec<Hole>,

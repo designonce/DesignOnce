@@ -30,6 +30,7 @@ rust_library(
         "oss//golf/crates/golf_step:golf_step",
         "oss//golf/crates/golf_step_io:golf_step_io",
         "oss//golf/crates/golf_surfacing:golf_surfacing",
+        "oss//golf/crates/golf_threads:golf_threads",
         "oss//golf/crates/golf_transfer:golf_transfer",
         "oss//golf/crates/golf_visibility:golf_visibility",
         "oss//golf/crates/golf_xt_io:golf_xt_io",

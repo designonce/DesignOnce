@@ -388,7 +388,14 @@ fn a_modelled_thread_is_two_chains_of_cylinders_between_two_flanks() {
             "{}",
             data.label
         );
-        for flank in thread.flanks {
+        // Nothing exact gives a NURBS flank's pitch, nor what follows from it.
+        assert_eq!(
+            (thread.side, thread.pitch, thread.starts, thread.designation),
+            (golf_threads::Side::Internal, None, None, None),
+            "{}",
+            data.label
+        );
+        for &flank in &thread.flanks {
             assert!(matches!(
                 part.face(flank)
                     .expect("a flank")

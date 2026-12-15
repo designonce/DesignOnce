@@ -1,6 +1,9 @@
 /* Copyright (C) 2026 Admix Pty. Ltd.
 SPDX-License-Identifier: MIT OR Apache-2.0 */
 
+mod helical;
+mod naming;
+
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
@@ -12,9 +15,15 @@ use golf_core::geometry::Surface;
 use golf_core::geometry::Turned;
 use golf_core::part::Part;
 use golf_spaces::Vector3;
+use golf_spaces::rounding;
+use golf_spaces::typed::Vector;
+use golf_threads::Designation;
+use golf_threads::Hand;
+use golf_threads::Side;
 use itertools::Itertools;
 
 use crate::AXIS_TOLERANCE;
+use crate::FeatureError;
 use crate::Skipped;
 use crate::components::components;
 use crate::neighbors_of;
@@ -22,26 +31,60 @@ use crate::neighbors_of;
 /// How far apart, in mm, the radii of the cylinders of one chain may be.
 const RADIUS_TOLERANCE: f64 = 1e-5;
 
-/// A modelled thread: two chains of cylinders about one axis, of different radii, both meeting the
-/// same two NURBS faces, the thread's flanks.
+/// A modelled thread, found one of two ways:
+///
+/// - Helicoid faces about one axis with one lead, with the cylinders or cones about that axis that
+///   neighbour them, as golf makes threads. The pitch, starts, hand, taper and flank angle are
+///   read from the surfaces, and the thread is named by its [`Designation`] where it is a listed
+///   one.
+/// - Two chains of cylinders about one axis, of different radii, both meeting the same two NURBS
+///   faces, as threads in imported files often are. Nothing exact gives their pitch, so it and
+///   what follows from it are `None`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Thread {
-    /// The axis of the larger chain's first cylinder.
+    /// The thread's axis. For a thread of helicoid faces it starts at the end of the flanks where
+    /// the diameters are least, and points along the thread. For one of NURBS flanks it is the
+    /// larger chain's first cylinder's axis.
     pub axis: Axis,
-    /// Twice the larger chain's radius, in mm.
+    /// The diameter of the crests of an outside thread or the roots of an inside one, in mm, at
+    /// the axis's origin.
     pub major_diameter: f64,
-    /// Twice the smaller chain's radius, in mm.
+    /// The diameter of the roots of an outside thread or the crests of an inside one, in mm, at
+    /// the axis's origin.
     pub minor_diameter: f64,
-    /// The larger chain's cylinders, in key order.
+    /// The diameter at which the ridges are half a pitch wide along the axis, in mm, at the axis's
+    /// origin. `None` where the flanks are not straight in a plane through the axis, or the
+    /// ridges' width does not change with the diameter.
+    pub pitch_diameter: Option<f64>,
+    /// The faces at the major diameter, in key order.
     pub major_faces: Vec<FaceKey>,
-    /// The smaller chain's cylinders, in key order.
+    /// The faces at the minor diameter, in key order.
     pub minor_faces: Vec<FaceKey>,
-    /// In key order.
-    pub flanks: [FaceKey; 2],
+    /// The faces between the two diameters, in key order: two for each start, more where a face
+    /// is split.
+    pub flanks: Vec<FaceKey>,
+    /// [`Side::External`] where the outward normals of its faces point away from the axis.
+    pub side: Side,
+    /// Which way the thread turns as it advances.
+    pub hand: Option<Hand>,
+    /// The distance between neighbouring ridges along the axis, in mm.
+    pub pitch: Option<f64>,
+    /// The number of separate ridges that wind side by side.
+    pub starts: Option<u32>,
+    /// The angle between the two flanks of a ridge, in radians, where every flank is straight in
+    /// a plane through the axis and they all make one angle with it.
+    pub flank_angle: Option<f64>,
+    /// How much the diameters grow for each mm along the axis: zero for a parallel thread.
+    pub taper: f64,
+    /// How far the flanks reach along the axis, in mm.
+    pub length: f64,
+    /// The listed thread whose form, pitch, taper and diameters agree with the thread's, with its
+    /// starts and hand but no class.
+    pub designation: Option<Designation>,
 }
 
 impl Thread {
-    /// Its cylinders and flanks.
+    /// Its major faces, then its minor faces, then its flanks.
     pub fn faces(&self) -> impl Iterator<Item = FaceKey> + '_ {
         self.major_faces
             .iter()
@@ -49,6 +92,14 @@ impl Thread {
             .chain(&self.flanks)
             .copied()
     }
+}
+
+/// The threads of `part`, of either kind, in the order of their first faces.
+pub(crate) fn threads(part: &Part, skipped: &mut Vec<Skipped>) -> Vec<Thread> {
+    let mut found = helical::threads(part, skipped);
+    found.extend(chained(part, skipped));
+    found.sort_by_key(|thread| thread.faces().min());
+    found
 }
 
 /// A chain of neighbouring cylinders of one radius about one axis.
@@ -61,8 +112,8 @@ struct Chain {
     nurbs: BTreeSet<FaceKey>,
 }
 
-/// The threads of `part`, in the order of their larger chains' first cylinders.
-pub(crate) fn threads(part: &Part, skipped: &mut Vec<Skipped>) -> Vec<Thread> {
+/// The threads of two chains of cylinders that share two NURBS flanks.
+fn chained(part: &Part, skipped: &mut Vec<Skipped>) -> Vec<Thread> {
     let mut cylinders = BTreeMap::new();
     let mut nurbs = BTreeSet::new();
     for (key, _) in part.faces() {
@@ -137,29 +188,96 @@ pub(crate) fn threads(part: &Part, skipped: &mut Vec<Skipped>) -> Vec<Thread> {
         .collect::<Vec<_>>();
     let mut found = Vec::new();
     for [a, b] in chains.iter().array_combinations() {
+        if (a.radius - b.radius).abs() <= RADIUS_TOLERANCE
+            || !a
+                .axis
+                .coaxial(&b.axis, &a.bounds.union(&b.bounds), AXIS_TOLERANCE)
         {
-            if (a.radius - b.radius).abs() <= RADIUS_TOLERANCE
-                || !a
-                    .axis
-                    .coaxial(&b.axis, &a.bounds.union(&b.bounds), AXIS_TOLERANCE)
-            {
-                continue;
-            }
-            let shared = a.nurbs.intersection(&b.nurbs).copied().collect::<Vec<_>>();
-            let &[first, second] = shared.as_slice() else {
-                continue;
-            };
-            let (major, minor) = if a.radius > b.radius { (a, b) } else { (b, a) };
-            found.push(Thread {
+            continue;
+        }
+        let shared = a.nurbs.intersection(&b.nurbs).copied().collect::<Vec<_>>();
+        let &[first, second] = shared.as_slice() else {
+            continue;
+        };
+        let (major, minor) = if a.radius > b.radius { (a, b) } else { (b, a) };
+        let read = side_of(part, &major.axis, major.faces.iter().copied())
+            .and_then(|side| Ok(side.zip(extent_along(part, &major.axis, [first, second])?)));
+        match read {
+            Ok(Some((side, (from, to)))) => found.push(Thread {
                 axis: major.axis,
                 major_diameter: 2. * major.radius,
                 minor_diameter: 2. * minor.radius,
+                pitch_diameter: None,
                 major_faces: major.faces.clone(),
                 minor_faces: minor.faces.clone(),
-                flanks: [first, second],
-            });
+                flanks: vec![first, second],
+                side,
+                hand: None,
+                pitch: None,
+                starts: None,
+                flank_angle: None,
+                taper: 0.,
+                length: to - from,
+                designation: None,
+            }),
+            Ok(None) => {}
+            Err(skip) => skipped.push(skip.into()),
         }
     }
-    found.sort_by_key(|thread| thread.major_faces[0]);
     found
+}
+
+/// [`Side::External`] where the outward normal at a point inside the first of `faces` that is not
+/// square to the radius there points away from `axis`; `None` where every face is square to it.
+fn side_of(
+    part: &Part,
+    axis: &Axis,
+    faces: impl IntoIterator<Item = FaceKey>,
+) -> Result<Option<Side>, (FaceKey, FeatureError)> {
+    for key in faces {
+        let query = part.face(key).map_err(|e| (key, e.into()))?;
+        let (uv, point) = query
+            .point_inside()
+            .map_err(|e| (key, e.into()))?
+            .ok_or((key, FeatureError::NoPointInside))?;
+        let Some(normal) = query.normal(uv).map_err(|e| (key, e.into()))? else {
+            continue;
+        };
+        let Some(out) = (point.raw() - axis.closest_point(point.raw())).try_normalize() else {
+            continue;
+        };
+        // Both are unit vectors: their product has the rounding of a sum of three terms of 1.
+        let across = normal.raw().dot(out);
+        if across.abs() > rounding::over(3, 1.) {
+            return Ok(Some(match across > 0. {
+                true => Side::External,
+                false => Side::Internal,
+            }));
+        }
+    }
+    Ok(None)
+}
+
+/// The least and greatest distance along `axis` from its origin over `faces`; `None` where no
+/// face has loops.
+fn extent_along(
+    part: &Part,
+    axis: &Axis,
+    faces: impl IntoIterator<Item = FaceKey>,
+) -> Result<Option<(f64, f64)>, (FaceKey, FeatureError)> {
+    let at = axis.origin().dot(axis.direction());
+    faces.into_iter().try_fold(None, |range, key| {
+        let found = part
+            .face(key)
+            .map_err(golf_core::geometry::DomainError::from)
+            .and_then(|query| query.extent_along(Vector::from_raw(axis.direction())))
+            .map_err(|e| (key, FeatureError::from(e)))?;
+        Ok(match (range, found) {
+            (Some((lo, hi)), Some((from, to))) => {
+                Some((f64::min(lo, from - at), f64::max(hi, to - at)))
+            }
+            (None, Some((from, to))) => Some((from - at, to - at)),
+            (range, None) => range,
+        })
+    })
 }

@@ -192,6 +192,7 @@ impl Mirror {
                     UvMap::Same,
                 )
             }
+            Surface::Helicoid(helicoid) => (Surface::from(helicoid.mirrored()?), 1, UvMap::NegateU),
             Surface::Sweep(sweep) => {
                 // The frame reflected across its own z, with its y turned round to stay
                 // right-handed, carries the profile reflected across its x axis.

@@ -182,6 +182,15 @@ def feature_values(part):
                 faces(t.minor_faces()),
                 faces(t.flanks()),
                 faces(t.faces()),
+                t.pitch_diameter(),
+                t.side(),
+                t.hand(),
+                t.pitch(),
+                t.starts(),
+                t.flank_angle(),
+                t.taper(),
+                t.length(),
+                t.designation(),
             ]
             for t in found.threads()
         ],
@@ -564,6 +573,8 @@ PARTS = {
     "project": lambda: box.project(g.Sketch.rectangle(box, 4, 40).move_by(box, at(0, 0, 40))),
     "holes": lambda: box.hole(g.Location.grid(4, 8, 2, 2), 1, None),
     "counter_bore": lambda: box.counter_bore_hole([at(0, 0, 15)], 1, 2, 1, 10),
+    "tapped_hole": lambda: box.tapped_hole([at(0, 0, 15)], "M4", 10, 6),
+    "threaded_rod": lambda: g.Part.threaded_rod(g.ThreadSpec.named("M3", left_handed=True), 6, at(0, 0, 3)),
     "mirrored": mirrored_box,
     "spring": lambda: built(
         lambda p: (
@@ -649,6 +660,8 @@ ERRORS = {
     "tolerance that is a string": lambda: box.match_faces(box.fork(), "1e-3"),
     "tolerance that is a part": lambda: g.Part.sew(faces_apart(2), box),
     "given tolerance of zero": lambda: g.Tolerance.given(0),
+    "unlisted thread": lambda: g.ThreadSpec.named("M6x1.25"),
+    "thread that is a part": lambda: g.Part.threaded_rod(box, 5),
     "mark outside its face": lambda: (
         lambda part: part.add_mark(
             part.faces().highest(part, z)[0], g.Chain.polyline(part, [(20, 0), (30, 0)]).move_by(part, at(0, 0, 15))
@@ -727,6 +740,30 @@ def translated_sweep_values():
         len(prism.faces()),
         [close(tube.area(), 24 * math.pi), tube.num_sheets(), tube.num_solids()],
         [close(strip.area(), 36), strip.num_sheets(), len(strip.faces())],
+    ]
+
+
+def helical_sweep_values():
+    # A 2 by 1 section 4 to 6 out from the z axis, three turns of pitch 2 either way: its area
+    # times the length its centre turns through, 2 * 5 * 6 pi.
+    def section(p):
+        return g.Sketch.rectangle(p, 2, 1).translate(p, 5, 0.5).place_on(p, g.Plane.XZ)
+
+    right = built(lambda p: section(p).sweep_helical(p, z, 2, 6))
+    left = built(lambda p: section(p).sweep_helical(p, z, -2, 6))
+    tapered = built(lambda p: section(p).sweep_helical_tapered(p, z, 2, 6, 5))
+    sides = built(lambda p: section(p).sweep_helical_open(p, z, 2, 6))
+    flank = built(
+        lambda p: g.Chain.polyline(p, [(4, 0), (6, 1)]).place_on(p, g.Plane.XZ).sweep_helical_open(p, z, 2, 6)
+    )
+    return [
+        close(right.volume(), 60 * math.pi),
+        close(left.volume(), 60 * math.pi),
+        [str(f.kind(right)).split(".")[-1] for f in right.faces()],
+        [tapered.volume(), [str(f.kind(tapered)).split(".")[-1] for f in tapered.faces()]],
+        [sides.num_sheets(), sides.num_solids(), len(sides.faces())],
+        [flank.num_sheets(), flank.area()],
+        error(lambda: built(lambda p: section(p).sweep_helical(p, z, 1, 6))),
     ]
 
 
@@ -933,6 +970,7 @@ VALUES = {
     "split changes": split_change_values,
     "owner meshes": owner_mesh_values,
     "sweep_translated": translated_sweep_values,
+    "sweep_helical": helical_sweep_values,
     "extrude_tapered_rounded": rounded_taper_values,
     "helix_tapered": tapered_helix_values,
     "fillet_varying": varying_fillet_values,

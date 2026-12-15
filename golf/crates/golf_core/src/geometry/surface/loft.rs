@@ -904,7 +904,7 @@ impl CellSurface for Loft {
         Loft::second_derivatives(self, uv)
     }
 
-    fn proven_second_bounds(&self) -> Option<[f64; 3]> {
+    fn proven_second_bounds(&self, _: UVmm, _: UVmm) -> Option<[f64; 3]> {
         Loft::proven_second_bounds(self)
     }
 }

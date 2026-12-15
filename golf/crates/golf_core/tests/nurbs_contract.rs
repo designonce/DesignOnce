@@ -18,6 +18,7 @@ use golf_core::nurbs::MIN_DOMAIN_SHARE;
 use golf_core::nurbs::NormalSign;
 use golf_core::nurbs::Spline;
 use golf_core::nurbs::SplineSurface;
+use golf_core::nurbs::Twist;
 use golf_spaces::Point2;
 use golf_spaces::Point3;
 use golf_spaces::Vector3;
@@ -1873,5 +1874,69 @@ fn a_mapped_curve_moves_each_control_point_on_the_same_knots_and_weights() {
     assert_eq!(
         curve.mapped(|p| p / p.x).err(),
         Some(GeometryError::ControlPointNotFinite { index: 2 })
+    );
+}
+
+/// `(t, t², t³)` over `[0, 1]`, whose torsion is `3 / (9t⁴ + 9t² + 1)`: 3 at `t = 0`,
+/// `48 / 61` at `t = 1/2`.
+fn twisted_cubic() -> Spline<Vector3> {
+    Spline::bezier(vec![
+        Point3::ZERO,
+        Point3::new(1. / 3., 0., 0.),
+        Point3::new(2. / 3., 1. / 3., 0.),
+        Point3::new(1., 1., 1.),
+    ])
+    .expect("a regular cubic")
+}
+
+#[test]
+fn a_twisted_cubic_is_proven_within_twice_its_largest_torsion() {
+    assert_eq!(twisted_cubic().torsion_within(6.), Ok(()));
+}
+
+#[test]
+fn a_torsion_past_the_bound_at_the_middle_is_refused() {
+    assert_eq!(
+        twisted_cubic().torsion_within(0.5),
+        Err(Twist {
+            domain: (0., 1.),
+            straightens: false,
+        })
+    );
+}
+
+#[test]
+fn a_plane_curve_bending_one_way_is_proven_within_a_millionth_of_its_curvature() {
+    /// A millionth of the arc's curvature, far past the rounding of its torsion's bound.
+    const MOST: f64 = 1e-6;
+    let arc = Spline::new(
+        KnotVector::bezier(2).expect("valid"),
+        vec![
+            Point3::new(1., 0., 0.),
+            Point3::new(1., 1., 0.),
+            Point3::new(0., 1., 0.),
+        ],
+        Some(vec![1., core::f64::consts::FRAC_1_SQRT_2, 1.]),
+    )
+    .expect("a quarter circle");
+    assert_eq!(arc.torsion_within(MOST), Ok(()));
+}
+
+#[test]
+fn a_curve_straight_at_its_middle_is_refused() {
+    // Symmetric about its middle, the cubic is straight there.
+    let inflected = Spline::bezier(vec![
+        Point3::new(0., -0.5, 0.),
+        Point3::new(4. / 3., 0.5, 0.),
+        Point3::new(8. / 3., -0.5, 0.),
+        Point3::new(4., 0.5, 0.),
+    ])
+    .expect("a regular cubic");
+    assert_eq!(
+        inflected.torsion_within(f64::INFINITY),
+        Err(Twist {
+            domain: (0., 1.),
+            straightens: true,
+        })
     );
 }

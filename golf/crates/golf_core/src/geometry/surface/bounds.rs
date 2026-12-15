@@ -63,6 +63,7 @@ impl Surface {
         let bounds = match (self, bounded) {
             (Surface::Plane(_), _) => [1., 1., 0., 0., 0.],
             (Surface::Sweep(s), _) => joined(s.derivative_bounds(lo, hi)?),
+            (Surface::Helicoid(s), _) => joined(s.derivative_bounds(lo, hi)?),
             (Surface::Offset(s), _) => joined(s.derivative_bounds(lo, hi)?),
             (_, Some(bounded)) => {
                 let b = bounded.bounds([lo, hi])?;
@@ -140,6 +141,10 @@ impl Surface {
                 None => self.sampled(lo, hi),
             },
             Surface::Sweep(s) => match s.derivative_bounds(lo, hi) {
+                Some(bounds) => proven(bounds.second),
+                None => self.sampled(lo, hi),
+            },
+            Surface::Helicoid(s) => match s.derivative_bounds(lo, hi) {
                 Some(bounds) => proven(bounds.second),
                 None => self.sampled(lo, hi),
             },
@@ -225,7 +230,7 @@ impl Surface {
     /// no limit. A flat triangle with corners on the surface strays at most `½·M·R²` from it, so
     /// each step keeps that within the chord tolerance.
     pub fn spacing(&self, lo: UVmm, hi: UVmm, tolerance: &MeshTolerance) -> Toleranced<[f64; 2]> {
-        self.spacing_and_speed(lo, hi, tolerance).0
+        self.spacing_and_speed(lo, hi, tolerance).steps
     }
 
     /// [`Self::spacing`] and [`Self::speed_bound`], sampling the speeds at most once.
@@ -234,7 +239,7 @@ impl Surface {
         lo: UVmm,
         hi: UVmm,
         tolerance: &MeshTolerance,
-    ) -> (Toleranced<[f64; 2]>, Toleranced<f64>) {
+    ) -> Spacing {
         let bounds = self.second_bounds(lo, hi);
         let [uu, uv, vv] = bounds.value;
         let by_speed = tolerance.angle > 0. || tolerance.max_length > 0.;
@@ -300,7 +305,11 @@ impl Surface {
             true => error.max(golf_spaces::Error::new(past, error.is_proven())),
             false => error,
         };
-        (Toleranced::new(steps, error), speed)
+        Spacing {
+            steps: Toleranced::new(steps, error),
+            speed,
+            wanted,
+        }
     }
 
     /// A bound on `|S_u|` and `|S_v|` over the box: proven for planes, cylinders, spheres, cones,
@@ -344,6 +353,9 @@ impl Surface {
             Surface::Sweep(s) => s
                 .derivative_bounds(lo, hi)
                 .map(|bounds| bounds.first[0].max(bounds.first[1])),
+            Surface::Helicoid(s) => s
+                .derivative_bounds(lo, hi)
+                .map(|bounds| bounds.first[0].max(bounds.first[1])),
             Surface::Offset(s) => s
                 .derivative_bounds(lo, hi)
                 .map(|bounds| bounds.first[0].max(bounds.first[1])),
@@ -373,6 +385,17 @@ impl Surface {
         }
         (slowest, fastest, size)
     }
+}
+
+/// What [`Surface::spacing_and_speed`] finds over a box.
+pub(in crate::geometry) struct Spacing {
+    /// [`Surface::spacing`].
+    pub steps: Toleranced<[f64; 2]>,
+    /// [`Surface::speed_bound`].
+    pub speed: Toleranced<f64>,
+    /// The steps the tolerance asks for, before they are made at least the box's span over
+    /// [`MOST_STEPS`](crate::geometry::MOST_STEPS).
+    pub wanted: [f64; 2],
 }
 
 /// The range from `lo` to `hi` of a parameter of `period` whose base period starts at `start`, in

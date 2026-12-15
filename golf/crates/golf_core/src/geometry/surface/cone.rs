@@ -106,7 +106,7 @@ impl Cone {
     }
 
     /// `tan(half_angle)`, the change of radius per unit of height.
-    pub(in crate::geometry) fn slope(&self) -> f64 {
+    pub fn slope(&self) -> f64 {
         self.slope
     }
 

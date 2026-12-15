@@ -42,6 +42,7 @@ mod session;
 mod simulation;
 mod sketch;
 mod system;
+mod threads;
 mod topology;
 
 pub use topology::Selector;
@@ -104,6 +105,7 @@ golf_bind_macro::module! {
         sketch::ChainOffset,
         sketch::Corners,
         sketch::OutlineSide,
+        sketch::FrameMode,
         path::Path,
         path::PathLoop,
         path::PathSplineBuilder,
@@ -117,6 +119,11 @@ golf_bind_macro::module! {
         part::FilletSide,
         part::FilletSection,
         part::FilletArc,
+        threads::ThreadSpec,
+        threads::ThreadEnd,
+        threads::ThreadSide,
+        threads::ThreadHand,
+        threads::ThreadSeries,
         features::Features,
         features::Hole,
         features::HoleStep,

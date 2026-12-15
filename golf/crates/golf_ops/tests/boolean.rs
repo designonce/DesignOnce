@@ -7164,3 +7164,70 @@ fn a_boss_rounded_at_a_sharp_corner_and_its_copy_moved_a_little_along_a_side_cut
         }
     }
 }
+
+/// The region the polygon through `corners` bounds, in a sketch's coordinates.
+fn polygon_region(corners: &[[f64; 2]]) -> golf_sketch::Region {
+    let mut sketch = golf_sketch::Sketch::new(golf_sketch::SketchSurface::XY);
+    sketch.polygon(
+        &corners
+            .iter()
+            .map(|&[x, y]| golf_spaces::Point2::new(x, y))
+            .collect::<Vec<_>>(),
+    );
+    let mut found = golf_sketch::regions(&golf_sketch::wires(&sketch, 1e-9).expect("joined"));
+    assert_eq!(found.len(), 1);
+    found.remove(0)
+}
+
+#[test]
+fn a_thread_groove_then_its_run_out_cut_from_a_shaft_leave_one_solid() {
+    // An M4 thread's groove, cut along a shaft of radius 2 from below its end at z = -10 to
+    // z = -1.006, then the run-out that carries the groove on for a turn as it moves out of the
+    // shaft. The run-out's flanks meet the groove's along its profile's sides; carried on past
+    // the shaft's face, those lines are on neither flank, and are no section of them.
+    let mut shaft = centred_cylinder(2., 20.);
+    let (depth, root, crest) = (0.37888611415569184, 0.0875, 0.30625);
+    let groove = polygon_region(&[[depth, root], [0., crest], [0., -crest], [depth, -root]]);
+    // The sketch's x runs towards the z axis from the shaft's face at `turn` about z, its y along
+    // z from `z`; the axis is its line x = 2.
+    let plane = |z: f64, turn: f64| {
+        let (sin, cos) = turn.sin_cos();
+        let inward = golf_spaces::Vector3::new(-cos, -sin, 0.);
+        let rotation = golf_spaces::Rotation3::from_mat3(&golf_spaces::Matrix3::from_cols(
+            inward,
+            golf_spaces::Vector3::Z,
+            inward.cross(golf_spaces::Vector3::Z),
+        ));
+        Isometry3::from_parts(golf_spaces::Vector3::new(2. * cos, 2. * sin, z), rotation)
+    };
+    let axis = golf_ops::Axis {
+        origin: golf_spaces::Point2::new(2., 0.),
+        direction: golf_spaces::Vector2::Y,
+    };
+    let (pitch, height) = (0.7, 10.74375);
+    let sweep = |z: f64, turn: f64, height: f64, taper: f64| {
+        golf_ops::sweep_helical(
+            &groove,
+            &plane(z, turn),
+            axis,
+            golf_ops::Helical {
+                pitch,
+                height,
+                taper,
+            },
+        )
+        .expect("the groove sweeps")
+        .0
+    };
+    let main = sweep(-11.75, 0., height, 0.);
+    boolean(&mut shaft, &main, BooleanOp::Cut).expect("the groove cuts the shaft");
+    let run_out = sweep(
+        -11.75 + height,
+        2. * PI * height / pitch,
+        pitch,
+        -(depth / pitch).atan(),
+    );
+    boolean(&mut shaft, &run_out, BooleanOp::Cut).expect("the run-out cuts the shaft");
+    assert_eq!(shaft.validate(), Vec::<Issue>::new());
+    assert_eq!((shaft.bodies().count(), shaft.faces().count()), (1, 9));
+}

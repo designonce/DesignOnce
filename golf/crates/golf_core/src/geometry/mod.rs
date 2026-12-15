@@ -287,6 +287,7 @@ pub use surface::Cone;
 pub use surface::Cylinder;
 pub use surface::EXTRUSION_LIMITS;
 pub use surface::Extrusion;
+pub use surface::Helicoid;
 pub use surface::Loft;
 pub use surface::LoftSection;
 pub use surface::LoftSpline;

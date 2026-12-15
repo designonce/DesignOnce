@@ -59,7 +59,7 @@ impl Default for SurfaceFitOptions {
     }
 }
 
-/// A sweep or an offset over `range` of its parameters as a B-spline surface in the same
+/// A sweep, helicoid or offset over `range` of its parameters as a B-spline surface in the same
 /// parameters, of quintic patches meeting with continuous first derivatives, with knots where the
 /// source's derivatives may jump, and the furthest it was found from the source, an estimate
 /// within `options.tolerance`.
@@ -82,6 +82,7 @@ pub fn fit_surface(
     }
     let breaks = match source {
         Surface::Sweep(s) => s.derivative_breaks(),
+        Surface::Helicoid(s) => s.derivative_breaks(),
         Surface::Offset(s) => s.derivative_breaks(),
         _ => {
             return Err(SurfacingError::Unsupported(
@@ -122,6 +123,7 @@ pub fn fit_surface(
                 let high = UVmm::new(us[1], vs[1]);
                 let bounds = match source {
                     Surface::Sweep(s) => s.derivative_bounds(low, high),
+                    Surface::Helicoid(s) => s.derivative_bounds(low, high),
                     Surface::Offset(s) => s.derivative_bounds(low, high),
                     _ => None,
                 }

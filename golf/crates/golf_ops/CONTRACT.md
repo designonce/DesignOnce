@@ -609,6 +609,18 @@ and changes neither. Tests: `tests/entity_comparison.rs`.
 - `extrude` sweeps a sketch region along its plane's normal, either way; `revolve` turns it about an
   axis in its plane, part of the way or all the way round. The result is a closed solid that
   validates with no issues. A region with no curves, or one on both sides of the axis, is invalid.
+- `sweep_helical(region, plane, axis, Helical { pitch, height, taper })` turns a region about an
+  axis in its plane while moving it along the axis by `pitch` each turn, until it has moved
+  `height`; a negative pitch turns it the other way (left-handed), and a taper, in radians, moves
+  every point in towards the axis by its tangent for each unit it advances (out where negative). A
+  line of the region along the direction its points move in the plane sweeps a cylinder, or a cone
+  along a taper; other curves sweep helicoids. The edges a corner sweeps are exact helices, and the
+  end faces are the region at the start and the region moved. A pitch that is zero or not finite, a
+  height that is not positive and finite, a taper not less than a right angle either way, a region
+  as long along the axis as the pitch or longer, on both sides of the axis, or that a taper brings
+  to the axis before the height, is `Invalid`; a region that reaches the axis, within
+  `BASE_TOLERANCE`, is `Unsupported`. `sweep_helical_open` takes a `Profile` and gives the sides
+  alone, as the other open builders do.
 - Every face of an extrusion or a revolution has its pcurves from construction, each along its edge
   with the edge's parameter.
 - A face that goes all the way round has no seam edge; a profile end on the axis, within

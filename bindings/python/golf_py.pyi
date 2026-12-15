@@ -545,11 +545,29 @@ class Sketch:
         """Adds to `part` the solids of the regions turned by `angle` degrees about an axis anywhere,
         as drawn on the XY plane with x out from the axis towards `start` and y along the axis.
         """
-    def sweep(self, part: Part, path: Path, frenet: bool = False) -> Made:
-        """Adds to `part` the solids of the regions carried along the path, by a Frenet frame where
-        `frenet`, and otherwise by one that turns as little as it can.
+    def sweep_helical(self, part: Part, axis: Axis, pitch: float, height: float) -> Made:
+        """Adds to `part` the solids of the regions turned about `axis`, which lies in the sketch's
+        plane, while they advance `pitch` along it each turn, until they have advanced `height`. A
+        negative pitch turns the other way, left-handed. The plane through the axis cuts the solid
+        in the sketch, once each pitch. Each corner sweeps a helix, and each curve a helicoid face,
+        or a cylinder face where it runs along the axis.
         """
-    def sweep_open(self, part: Part, path: Path, frenet: bool = False) -> Made:
+    def sweep_helical_tapered(self, part: Part, axis: Axis, pitch: float, height: float, angle: float) -> Made:
+        """`sweep_helical`, with every point also moving in towards the axis as it advances, along a
+        line `angle` degrees from the axis; out from it where `angle` is negative.
+        """
+    def sweep_helical_open(self, part: Part, axis: Axis, pitch: float, height: float) -> Made:
+        """Adds to `part` the faces of `sweep_helical` other than the sketch at its two ends, as
+        sheets.
+        """
+    def sweep(self, part: Part, path: Path, frame: FrameMode | None = None) -> Made:
+        """Adds to `part` the solids of the regions carried along the path, each piece of it in the
+        frame its kind has: along a helix they keep their angle to its axis, along a tapered helix
+        a Frenet frame carries them, and along a spline one that turns as little as it can. A
+        `frame` carries them along every helix and spline in that frame instead; see `FrameMode`
+        for where a Frenet frame along a spline is refused.
+        """
+    def sweep_open(self, part: Part, path: Path, frame: FrameMode | None = None) -> Made:
         """Adds to `part` the faces of `sweep` other than its caps at the path's start and end, as
         sheets. Along a closed path a region's sheets are closed.
         """
@@ -716,9 +734,13 @@ class Chain:
         """Adds to `part` the sheet the chain sweeps carried `distance` along the plane's normal."""
     def revolve_open(self, part: Part, axis: Axis, angle: float = 360.) -> Made:
         """Adds to `part` the sheet the chain sweeps turned about the axis by `angle` degrees."""
-    def sweep_open(self, part: Part, path: Path, frenet: bool = False) -> Made:
-        """Adds to `part` the sheet the chain sweeps carried along the path, by a Frenet frame where
-        `frenet`, and otherwise by one that turns as little as it can.
+    def sweep_helical_open(self, part: Part, axis: Axis, pitch: float, height: float) -> Made:
+        """Adds to `part` the sheet the chain sweeps turned about `axis`, which lies in the chain's
+        plane, while it advances `pitch` along it each turn, until it has advanced `height`.
+        """
+    def sweep_open(self, part: Part, path: Path, frame: FrameMode | None = None) -> Made:
+        """Adds to `part` the sheet the chain sweeps carried along the path, in the frames
+        `Sketch.sweep` uses, or in `frame` along every helix and spline.
         """
     def sweep_translated_open(self, part: Part, path: Path) -> Made:
         """Adds to `part` the sheet the chain sweeps along the path without turning: each point of
@@ -754,6 +776,15 @@ class OutlineSide:
     Inside: ClassVar[OutlineSide]
     Outside: ClassVar[OutlineSide]
     Both: ClassVar[OutlineSide]
+
+class FrameMode:
+    """How a sweep's frame turns about the path's tangent along a helix or a spline: `Frenet` keeps
+    its angle to the path's principal normal, and `RotationMinimizing` turns as little as it can.
+    A `Frenet` sweep along a spline is refused where the spline may straighten, or where its frame
+    may turn the sketch round the path faster than along it; the error names the place.
+    """
+    Frenet: ClassVar[FrameMode]
+    RotationMinimizing: ClassVar[FrameMode]
 
 class Path:
     """Lines, arcs, a helix or a spline, end to end: what a sketch is swept along."""
@@ -1419,6 +1450,33 @@ class Part:
 
         Changes this part. To keep the original, call `fork()` first and select from the fork.
         """
+    def thread(self, faces: Face | Sequence[Face], spec: ThreadSpec | str, length: float | None = None, start_end: ThreadEnd | None = None, far_end: ThreadEnd | None = None, through: Sequence[float] | None = None, start: Edge | None = None) -> None:
+        """Cuts the thread `spec`, a `ThreadSpec` or a designation such as `"M6"`, into the cylinder
+        the faces make: outside a shaft or inside a hole, as the faces' material is. The faces'
+        diameter must be the thread's. `length` is how far it goes, by default to the other end;
+        `start_end` and `far_end` how it ends, by default on through a chamfer or a fillet into
+        the air at an open end, and `ThreadEnd.RunOut` elsewhere; `through` a point the middle of
+        a ridge passes through; `start` an edge round the end of the cylinder the thread starts
+        from, by default its lowest end along its axis. A taper thread raises
+        `UnsupportedError`; a groove that cuts through a wall is refused and the part is unchanged.
+
+        Changes this part and returns nothing. To keep the original, call `fork()` first and select
+        from the fork.
+        """
+    def tapped_hole(self, locations: Location | Sequence[Location], spec: ThreadSpec | str, depth: float | None = None, thread_depth: float | None = None) -> None:
+        """A hole of the thread's minor diameter at each location, along its -z, `depth` deep or
+        through the part, threaded from the location for `thread_depth` or all of it. The middle of
+        the groove crosses the location's xy plane along its +x, where `threaded_rod` puts the
+        middle of its ridge.
+
+        Changes this part and returns nothing. To keep the original, call `fork()` first and select
+        from the fork.
+        """
+    @staticmethod
+    def threaded_rod(spec: ThreadSpec | str, length: float, at: Location | None = None) -> Part:
+        """A rod of the thread's major diameter, threaded all along: along z, its middle at the origin
+        as `cylinder` places it, the middle of a ridge crossing the xy plane along +x.
+        """
     def counter_bore_hole(self, locations: Location | Sequence[Location], radius: float, bore_radius: float, bore_depth: float, depth: float | None = None) -> Drilled:
         """A hole with a counterbore of `bore_radius`, `bore_depth` deep, at each location.
 
@@ -1487,6 +1545,102 @@ class FilletArc:
     Mirror: ClassVar[FilletArc]
     Complement: ClassVar[FilletArc]
     MirrorComplement: ClassVar[FilletArc]
+
+class ThreadSpec:
+    """A thread to cut: a standard thread a designation names, or a groove of one's own drawn in the
+    plane through the axis. With no class, a standard thread has its standard's basic profile,
+    which an external and an internal thread of one spec share; a class moves its side's profile
+    away from the mating thread by its allowance. Each constructor takes `left_handed` and
+    `starts`, which `left_handed` and `with_starts` also give.
+    """
+    @staticmethod
+    def named(designation: str, left_handed: bool = False, starts: int = 1) -> ThreadSpec:
+        """The thread a designation names: `"M6"`, `"M8x1-6g"`, `"1/4-20 UNC-2A"`, `"G1/2"`, `"Rp1/2"`,
+        `"Tr20x8P4-LH"`. A size or pitch its standard does not list is refused.
+        """
+    @staticmethod
+    def metric(diameter: float, pitch: float, left_handed: bool = False, starts: int = 1) -> ThreadSpec:
+        """The ISO metric thread of `diameter` and `pitch`, a size ISO 261 lists."""
+    @staticmethod
+    def metric_coarse(diameter: float, left_handed: bool = False, starts: int = 1) -> ThreadSpec:
+        """The ISO metric coarse thread of `diameter`."""
+    @staticmethod
+    def unified(diameter_inches: float, threads_per_inch: float, left_handed: bool = False, starts: int = 1) -> ThreadSpec:
+        """The unified inch thread of `diameter_inches` and `threads_per_inch`, a size ASME B1.1 lists."""
+    @staticmethod
+    def trapezoidal(diameter: float, pitch: float, left_handed: bool = False, starts: int = 1) -> ThreadSpec:
+        """The ISO metric trapezoidal thread of `diameter` and `pitch`, a size ISO 2902 lists."""
+    @staticmethod
+    def iso_form(diameter: float, pitch: float, left_handed: bool = False, starts: int = 1) -> ThreadSpec:
+        """A thread of the ISO metric form at any `diameter` and `pitch`, with no tolerance."""
+    @staticmethod
+    def custom(part: Part, groove: Chain, pitch: float, left_handed: bool = False, starts: int = 1) -> ThreadSpec:
+        """A groove of one's own: the chain `groove` of `part`, x its depth into the material and y
+        along the axis, from a point at x = 0 to another at x = 0, never above x = 0 and narrower
+        along y than `pitch`. A line at x = 0 closes it.
+        """
+    def left_handed(self) -> ThreadSpec:
+        """The same thread, left-handed."""
+    def with_starts(self, starts: int) -> ThreadSpec:
+        """The same thread with `starts` starts, its lead `starts` pitches. Pipe threads have one."""
+    def with_class(self, name: str) -> ThreadSpec:
+        """The same thread with the class `name`, such as `"6g"`, `"6H"`, `"2A"` or `"A"`."""
+    def with_allowance(self, on_diameter: float) -> ThreadSpec:
+        """The same thread with its profile moved away from the mating thread by `on_diameter`
+        millimetres on the diameter, in place of its class's allowance: for printed parts.
+        """
+    def with_taper(self, angle: float) -> ThreadSpec:
+        """The same custom groove on a cone `angle` degrees from the axis, narrowing from the end the
+        thread starts at where `angle` is positive. Taper threads are not cut yet.
+        """
+    def designation(self) -> str | None:
+        """Its designation, such as `"M6x1-6g"`; none for a custom groove."""
+    def pitch(self) -> float:
+        """The distance between neighbouring ridges, in millimetres."""
+    def starts(self) -> int: ...
+    def lead(self) -> float:
+        """How far a turn advances it: the pitch times the starts."""
+    def hand(self) -> ThreadHand: ...
+    def side(self) -> ThreadSide | None:
+        """The side its class or designation names: none where neither names one."""
+    def major_diameter(self, side: ThreadSide) -> float | None:
+        """The side's major diameter in millimetres, its class's allowance taken; none for a custom
+        groove.
+        """
+    def pitch_diameter(self, side: ThreadSide) -> float | None: ...
+    def minor_diameter(self, side: ThreadSide) -> float | None: ...
+    @staticmethod
+    def listed(series: ThreadSeries) -> list[str]:
+        """The designations of the series' sizes."""
+    def __repr__(self) -> str: ...
+
+class ThreadEnd:
+    """How a thread ends: `Through` at full depth to the end, on through a chamfer or a fillet into
+    the air at an open end and square elsewhere; `RunOut` rising out of the face over its last
+    pitch; `Chamfer` as `Through` after the open end is chamfered, or keeping its own chamfer.
+    """
+    Through: ClassVar[ThreadEnd]
+    RunOut: ClassVar[ThreadEnd]
+    Chamfer: ClassVar[ThreadEnd]
+
+class ThreadSide:
+    """The side of a thread: `External` outside a shaft, `Internal` inside a hole."""
+    External: ClassVar[ThreadSide]
+    Internal: ClassVar[ThreadSide]
+
+class ThreadHand:
+    """Which way a thread turns: `Right` advances when turned clockwise."""
+    Right: ClassVar[ThreadHand]
+    Left: ClassVar[ThreadHand]
+
+class ThreadSeries:
+    """A family of standard threads, whose sizes `ThreadSpec.listed` gives."""
+    Metric: ClassVar[ThreadSeries]
+    Unified: ClassVar[ThreadSeries]
+    ParallelPipe: ClassVar[ThreadSeries]
+    TaperPipe: ClassVar[ThreadSeries]
+    Npt: ClassVar[ThreadSeries]
+    Trapezoidal: ClassVar[ThreadSeries]
 
 class Features:
     """Historical measurements and tracked geometry for one definition in local coordinates."""
@@ -1566,6 +1720,7 @@ class SurfaceKind:
     Extrusion: ClassVar[SurfaceKind]
     Loft: ClassVar[SurfaceKind]
     Sweep: ClassVar[SurfaceKind]
+    Helicoid: ClassVar[SurfaceKind]
     Offset: ClassVar[SurfaceKind]
     Nurbs: ClassVar[SurfaceKind]
     Mesh: ClassVar[SurfaceKind]
@@ -2173,6 +2328,7 @@ class MeasurementShapeKind:
     Revolution: ClassVar[MeasurementShapeKind]
     Loft: ClassVar[MeasurementShapeKind]
     Sweep: ClassVar[MeasurementShapeKind]
+    Helicoid: ClassVar[MeasurementShapeKind]
     Offset: ClassVar[MeasurementShapeKind]
     Mesh: ClassVar[MeasurementShapeKind]
     Other: ClassVar[MeasurementShapeKind]
@@ -2197,6 +2353,26 @@ class Thread:
     def minor_faces(self) -> list[Face]: ...
     def flanks(self) -> list[Face]: ...
     def faces(self) -> list[Face]: ...
+    def pitch_diameter(self) -> float | None:
+        """The diameter at which the ridges are half a pitch long along the axis, at the axis's
+        origin; None where the flanks are not straight.
+        """
+    def side(self) -> str:
+        """Its side: "External" on a shaft, "Internal" in a hole."""
+    def hand(self) -> str | None:
+        """Which way it turns: "Right" or "Left"; None for a thread of NURBS flanks."""
+    def pitch(self) -> float | None: ...
+    def starts(self) -> int | None: ...
+    def flank_angle(self) -> float | None:
+        """The angle between the two flanks of a ridge, in radians."""
+    def taper(self) -> float:
+        """How much the diameters grow for each millimetre along the axis."""
+    def length(self) -> float:
+        """How far the flanks reach along the axis."""
+    def designation(self) -> str | None:
+        """The standard thread it is, such as "M6" or "1/2-14 NPT"; None where no listed thread
+        agrees with it.
+        """
 
 class Pocket:
     def is_current(self, part: Part) -> bool: ...

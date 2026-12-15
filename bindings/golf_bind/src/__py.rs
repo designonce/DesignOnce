@@ -699,6 +699,30 @@ impl ToleranceArg {
     }
 }
 
+/// What an argument that takes a thread takes: a `ThreadSpec`, or a designation such as `"M6"`.
+#[derive(FromPyObject)]
+pub enum ThreadSpecArg {
+    Spec(crate::py::ThreadSpec),
+    Designation(String),
+    /// Any other value, which [`ThreadSpecArg::spec`] refuses as an invalid argument, as golf_js
+    /// does.
+    Other(Py<PyAny>),
+}
+
+impl ThreadSpecArg {
+    /// The spec; refuses a designation the thread standards do not list.
+    pub fn spec(self, operation: &'static str) -> api::Result<api::ThreadSpec> {
+        match self {
+            Self::Spec(spec) => Ok(spec.0),
+            Self::Designation(designation) => api::ThreadSpec::named(&designation),
+            Self::Other(_) => Err(crate::__convert::invalid(
+                operation,
+                "a thread is a ThreadSpec or a designation such as \"M6\"",
+            )),
+        }
+    }
+}
+
 /// What a selection's `filter_by` and `filter_out` take: a `Filter`, or a callable given each
 /// shape.
 #[derive(FromPyObject)]

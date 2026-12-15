@@ -132,7 +132,7 @@ const helicalSpring = () => {
   return built((p) =>
     g.Sketch.circle(p, 0.4)
       .place_on(p, across(path, [1, 0, 0]))
-      .sweep(p, path, true),
+      .sweep(p, path, g.FrameMode.Frenet),
   );
 };
 // The plane across the path at its start, with its x along `x`, as build123d's
@@ -461,7 +461,7 @@ const fixtures = {
     return built((p) =>
       g.Sketch.rectangle(p, 2, 0.6)
         .place_on(p, across(path, [x, y, 0]))
-        .sweep(p, path, true),
+        .sweep(p, path, g.FrameMode.Frenet),
     );
   },
   spline_blade: () => {

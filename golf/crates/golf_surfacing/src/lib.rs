@@ -92,6 +92,10 @@ pub enum SurfacingError {
     /// [`FrameOptions::max_intervals`].
     #[error("frame regularity or accuracy did not settle within the resource limits")]
     FrameUnsettled,
+    /// [`frenet_frame`] along a NURBS path that may straighten, where a Frenet frame is undefined,
+    /// or whose torsion may turn the profile round the path faster than along it.
+    #[error("{0}")]
+    FrenetTwist(FrenetTwist),
     /// The path may turn more tightly than the profile's reach, so that the sweep meets itself,
     /// or the proof may have run out of steps.
     #[error(
@@ -104,6 +108,52 @@ pub enum SurfacingError {
     #[error("surface fitting did not meet its tolerance within the resource limits")]
     SurfaceFitUnsettled,
 }
+
+/// A stretch of a path along which [`frenet_frame`] does not carry a profile.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FrenetTwist {
+    /// The stretch's first parameter on the path.
+    pub from: f64,
+    /// The stretch's last parameter on the path.
+    pub to: f64,
+    /// The path's point at the stretch's middle, placed.
+    pub at: golf_spaces::Vector3,
+    /// Whether the path's curvature may be zero there; otherwise its torsion may be too high.
+    pub straightens: bool,
+}
+
+impl core::fmt::Display for FrenetTwist {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let Self {
+            from,
+            to,
+            at,
+            straightens,
+        } = self;
+        write!(
+            f,
+            "between u = {from:.4} and u = {to:.4}, near ({:.4}, {:.4}, {:.4}), ",
+            at.x, at.y, at.z
+        )?;
+        match straightens {
+            true => write!(
+                f,
+                "the path may straighten, where a Frenet frame is undefined"
+            )?,
+            false => write!(
+                f,
+                "the path's Frenet frame may turn the profile round the path faster than along \
+                 it, as it does where a path nearly straightens"
+            )?,
+        }
+        write!(
+            f,
+            "; the default frame, which turns as little as it can, carries the profile along it"
+        )
+    }
+}
+
+impl std::error::Error for FrenetTwist {}
 
 /// Why surfacing input cannot give a surface.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]

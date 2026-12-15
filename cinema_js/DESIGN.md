@@ -834,7 +834,7 @@ draw the same things meanwhile.
 - Face ids are the keys golf gives the faces on import. They are the same for the same file on every
   run, but are not the ids the script that wrote the file printed, unless golf's STEP writer and
   reader keep face names (section 9).
-- Transfer version 19 carries an assembly root identity and the ordered placement identities for
+- Transfer version 20 carries an assembly root identity and the ordered placement identities for
   each part occurrence. Drawing and picking read them directly from the transfer tree.
   `hit.occurrenceRef` and `Instance.occurrenceRef` expose the same portable value, including when
   several rendered owners share the placement. `sameOccurrence(a, b)` compares those values.

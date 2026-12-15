@@ -86,6 +86,9 @@ impl Surface {
             Surface::Sweep(s) => from_leaves(s.hierarchy(), p, distance, |seed| {
                 descend_with(s.as_ref(), p, UVmm(seed), Some(request)).map(|(d, _)| d)
             }),
+            Surface::Helicoid(s) => from_leaves(s.hierarchy(), p, distance, |seed| {
+                descend_with(s.as_ref(), p, UVmm(seed), Some(request)).map(|(d, _)| d)
+            }),
             Surface::Offset(s) => from_leaves(s.hierarchy(), p, distance, |seed| {
                 descend_with(s.as_ref(), p, UVmm(seed), Some(request)).map(|(d, _)| d)
             }),
@@ -948,9 +951,24 @@ fn descend_with(
             (None, None) => (0., 0.),
             (None, Some(_)) => return None,
         };
-        // Along an edge the step is in the other parameter alone.
-        let at_v_edge = (v <= lo.v() && dv < 0.) || (v >= hi.v() && dv > 0.);
-        let at_u_edge = !closed && ((u <= lo.u() && du < 0.) || (u >= hi.u() && du > 0.));
+        // The gradient is known only to within the rounding of the points it is measured
+        // between, as the request's ending takes them. Within that of zero, it leaves no edge.
+        let size_here = rounding::size_of([at, *p]);
+        let point_rounding = rounding::floor(size_here);
+        let (eu, ev) = (su.length() * point_rounding, sv.length() * point_rounding);
+        let leaves_u = (u <= lo.u() && gu < -eu) || (u >= hi.u() && gu > eu);
+        let leaves_v = (v <= lo.v() && gv < -ev) || (v >= hi.v() && gv > ev);
+        // Along an edge the step is in the other parameter alone. At a corner, it is along an
+        // edge the gradient points into the rectangle from.
+        let mut at_v_edge = (v <= lo.v() && dv < 0.) || (v >= hi.v() && dv > 0.);
+        let mut at_u_edge = !closed && ((u <= lo.u() && du < 0.) || (u >= hi.u() && du > 0.));
+        if at_u_edge && at_v_edge {
+            if leaves_u {
+                at_u_edge = false;
+            } else if leaves_v {
+                at_v_edge = false;
+            }
+        }
         let along = |g: f64, newton: f64, gauss: f64| match (newton > 0., gauss > 0.) {
             (true, _) => -g / newton,
             (false, true) => -g / gauss,
@@ -971,8 +989,8 @@ fn descend_with(
         }
         if let Some(request) = request
             && full_step.is_some()
-            && (!at_u_edge || (u <= lo.u() && gu >= 0.) || (u >= hi.u() && gu <= 0.))
-            && (!at_v_edge || (v <= lo.v() && gv >= 0.) || (v >= hi.v() && gv <= 0.))
+            && !(at_u_edge && leaves_u)
+            && !(at_v_edge && leaves_v)
         {
             let (a, b, c) = newton;
             let rest = request.surface_ending(
@@ -981,7 +999,7 @@ fn descend_with(
                 [su, sv],
                 [at_u_edge, at_v_edge],
                 r,
-                [rounding::size_of([at, *p]), rounding::size_of([lo.0, hi.0])],
+                [size_here, rounding::size_of([lo.0, hi.0])],
             );
             if let Some(ending) = rest {
                 return ending.settled().then(|| (here.sqrt(), UVmm::new(u, v)));
@@ -1196,9 +1214,9 @@ mod tests {
         }
     }
 
-    /// The loft between the unit line along x and the same line moved by `shift`, from `v = 0` to
-    /// `v = height`.
-    fn ruled(shift: Point3, height: f64) -> Loft {
+    /// The loft between the unit line along x from `at` and the same line moved by `shift`, over
+    /// `v`.
+    fn ruled(at: Point3, shift: Point3, v: [f64; 2]) -> Loft {
         let section = |shift: Point3| {
             let (line, isometry) = Line::between(&shift, &(shift + Point3::X)).expect("unit line");
             LoftSection {
@@ -1208,8 +1226,8 @@ mod tests {
             }
         };
         Loft::new(
-            vec![section(Point3::ZERO), section(shift)],
-            vec![0., height],
+            vec![section(at), section(at + shift)],
+            v.to_vec(),
             1.,
             false,
             None,
@@ -1222,7 +1240,7 @@ mod tests {
         // A thousandth of the need: the foot of a well conditioned correction is found far within it.
         const FOOT_ERROR: f64 = 1e-9;
         let project = |width: f64, request: Option<ProjectionRequest>| {
-            let loft = ruled(Point3::new(1., width, 0.), 1.);
+            let loft = ruled(Point3::ZERO, Point3::new(1., width, 0.), [0., 1.]);
             let foot = UVmm::new(0.25, 0.5);
             let query = loft.point(foot) + Point3::Z;
             descend_with(&loft, &query, UVmm::new(0.5, 0.25), request)
@@ -1235,13 +1253,42 @@ mod tests {
         assert!(project(3e-8, None).is_some());
     }
 
+    #[test]
+    fn a_corner_newton_steps_out_of_is_left_along_an_edge_the_gradient_points_into() {
+        const NEED: f64 = 1e-6;
+        // `v` runs from `V`, where a step of rounding size is lost.
+        const V: f64 = 1e6;
+        // The side `u = 0` leans back from `at` over a query beyond it, so that from the corner
+        // Newton steps out of both sides. The nearest point is `beyond` along the side `u = 0`:
+        // within the rounding of the gradient, the corner is as near.
+        let lean = Point3::new(-1., 1., 0.);
+        for at in [Point3::ZERO, Point3::splat(1e6)] {
+            let loft = ruled(at, lean, [V, V + 1.]);
+            let corner = loft.rectangle()[0];
+            for beyond in [f64::EPSILON, 1e-3] {
+                let foot = at + beyond * lean;
+                let query = foot - Point3::new(1., 1., 0.);
+                for request in [
+                    None,
+                    Some(ProjectionRequest::Foot(NEED)),
+                    Some(ProjectionRequest::Parameter(NEED)),
+                ] {
+                    let (_, uv) =
+                        descend_with(&loft, &query, corner, request).expect("the search settles");
+                    let error = (loft.point(uv) - foot).length();
+                    assert!(error <= NEED, "{at} {beyond} {request:?}: {error}");
+                }
+            }
+        }
+    }
+
     /// A unit square whose `v` runs a hundred million across it: the correction is well
     /// conditioned once `u` and `v` are scaled alike.
     #[test]
     fn a_loft_whose_parameters_differ_in_scale_resolves_a_distance() {
         const HEIGHT: f64 = 1e8;
         const NEED: f64 = 1e-6;
-        let loft = ruled(Point3::Y, HEIGHT);
+        let loft = ruled(Point3::ZERO, Point3::Y, [0., HEIGHT]);
         let query = loft.point(UVmm::new(0.25, HEIGHT / 2.)) + Point3::Z;
         let (distance, _) = descend_with(
             &loft,

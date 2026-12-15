@@ -475,6 +475,7 @@ fn surface_interior_breaks(surface: &Surface) -> [Vec<f64>; 2] {
             Vec::new(),
         ],
         Surface::Sweep(s) => [curve_interior_breaks(s.profile().curve()), Vec::new()],
+        Surface::Helicoid(h) => [Vec::new(), curve_interior_breaks(h.profile().curve())],
         Surface::Offset(o) => surface_interior_breaks(o.base()),
         Surface::Plane(_)
         | Surface::Cylinder(_)
@@ -1957,6 +1958,7 @@ fn exact(
         | Surface::Nurbs(_)
         | Surface::Loft(_)
         | Surface::Sweep(_)
+        | Surface::Helicoid(_)
         | Surface::Offset(_)
         | Surface::Mesh(_) => return None,
         Surface::Cylinder(s) => s.radius(),

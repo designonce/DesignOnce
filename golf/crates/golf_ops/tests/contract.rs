@@ -1168,6 +1168,102 @@ fn a_rectangular_frenet_sweep_preserves_roll_on_a_subrange_of_a_helix() {
     assert!((meshed.mesh.signed_volume() - volume).abs() <= TOLERANCE.chord * area);
 }
 
+/// The length of the path [`square_carried_by_a_frame_that_turns_fast`] runs along.
+const TWISTED_LENGTH: f64 = 40.;
+
+/// A 2 by 2 square carried along z from the origin, `TWISTED_LENGTH` long, by a frame that turns a
+/// quarter turn within `0.02` of the path's middle, as a Frenet frame does where a path nearly
+/// straightens.
+fn square_carried_by_a_frame_that_turns_fast() -> Part {
+    use golf_core::geometry::HermiteFrame;
+    use golf_core::geometry::NurbsCurve;
+    use golf_core::geometry::Placed;
+    use golf_core::geometry::SweepFrame;
+    use golf_core::geometry::Umm;
+    use golf_spaces::Point3;
+    use golf_spaces::Vector3;
+    /// Steps of the turn, each small enough for the frame's pieces to be bounded.
+    const STEPS: u32 = 9;
+    /// How much of the path's parameter the frame takes to turn a quarter turn.
+    const TURN: f64 = 0.02;
+    let knots = golf_core::nurbs::KnotVector::new(
+        [0., 0., 0., 0., 1., 1., 1., 1.]
+            .map(|k| k * TWISTED_LENGTH)
+            .to_vec(),
+        3,
+        false,
+    )
+    .expect("a clamped cubic knot vector");
+    let points = (0..4)
+        .map(|i| Point3::new(0., 0., TWISTED_LENGTH * f64::from(i) / 3.))
+        .collect();
+    let path = Placed::new(
+        NurbsCurve::new(
+            golf_core::nurbs::Spline::new(knots, points, None).expect("a straight cubic"),
+        )
+        .expect("zero start parameter")
+        .into(),
+        golf_spaces::Rigid::IDENTITY,
+    );
+    let x = |k: u32| {
+        let (sin, cos) = golf_spaces::real::sin_cos(FRAC_PI_2 * f64::from(k) / f64::from(STEPS));
+        Vector3::new(cos, sin, 0.)
+    };
+    let middle = TWISTED_LENGTH / 2.;
+    let samples = std::iter::once((Umm(0.), x(0)))
+        .chain((0..=STEPS).map(|k| (Umm(middle + TURN * f64::from(k) / f64::from(STEPS)), x(k))))
+        .chain(std::iter::once((Umm(TWISTED_LENGTH), x(STEPS))))
+        .collect::<Vec<_>>();
+    let frame = std::sync::Arc::new(SweepFrame::interpolated(
+        HermiteFrame::new(path, &samples).expect("each piece turns little"),
+    ));
+    let mut sketch = sketch();
+    sketch.polygon(&[p(-1., -1.), p(1., -1.), p(1., 1.), p(-1., 1.)]);
+    let region = regions(&wires(&sketch, 0.).expect("a square"))
+        .pop()
+        .expect("one profile");
+    let (part, _) = golf_ops::sweep_framed(
+        &region,
+        frame,
+        [Umm(0.), Umm(TWISTED_LENGTH)],
+        &Default::default(),
+    )
+    .expect("the square's sections are apart");
+    part
+}
+
+#[test]
+fn a_square_carried_by_a_frame_that_turns_fast_meshes_within_the_chord() {
+    let part = square_carried_by_a_frame_that_turns_fast();
+    assert_eq!(part.validate(), Vec::<Issue>::new());
+    let tolerance = Tolerance {
+        chord: 0.1,
+        ..TOLERANCE
+    };
+    let owner = part.owners().next().expect("the part has an owner");
+    let meshed =
+        golf_core::mesh::mesh(&part, owner, &tolerance, UvSource::Pcurve).expect("the part meshes");
+    assert_eq!(meshed.whole(), Ok(()));
+    assert_eq!(meshed.over_tolerance, Vec::new());
+    let deviation = meshed.deviation.expect("the mesh is bounded");
+    // A side's pcurve gets its share of the chord over the surface's speed, and its error is
+    // multiplied back by the speed, which rounds past the chord.
+    assert!(
+        !deviation.is_proven()
+            && deviation.bound() <= tolerance.chord + golf_spaces::rounding::of(tolerance.chord),
+        "{deviation:?}"
+    );
+    assert_eq!(meshed.mesh.triangles.len(), 996);
+    assert_eq!(meshed.mesh.open_edges(), Vec::<[u32; 2]>::new());
+    // The square's centre runs along the path and its sections are square to it, so the volume is
+    // its area times the path's length.
+    let off = (meshed.mesh.signed_volume() - 4. * TWISTED_LENGTH).abs();
+    assert!(
+        off <= tolerance.chord * meshed.mesh.area(),
+        "the volume is off by {off}"
+    );
+}
+
 #[test]
 fn a_framed_sweep_makes_its_sides_in_the_wires_order_then_its_start_and_end_caps() {
     use golf_core::geometry::FrameMode;

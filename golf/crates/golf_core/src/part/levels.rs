@@ -149,6 +149,7 @@ pub(in crate::part) fn domain_work(face: &Face) -> u64 {
         | Surface::Revolution(_)
         | Surface::Loft(_)
         | Surface::Sweep(_)
+        | Surface::Helicoid(_)
         | Surface::Offset(_) => Tier::Other,
     };
     let surface = placed.as_ref();

@@ -1,0 +1,35 @@
+# DIN 103 trapezoidal threads: the pitch diameter d2, the external minor diameter d3, the
+# internal minor diameter D1 and the internal major diameter D4, in millimetres, as printed
+# (1 decimal).
+# Source: Wikipedia (de), "Trapezgewinde", table of DIN 103-1, -2, -4 sizes,
+# https://de.wikipedia.org/wiki/Trapezgewinde (accessed 2026-12-15).
+# Left out: Tr70x10, whose d3 the source prints as 59.5 (gewinde-normen.de: 59.000), and Tr46x8,
+# whose d2 it prints as 42.5 (d - P/2 = 42).
+# designation	d2	d3	D1	D4
+Tr8x1.5	7.3	6.2	6.5	8.3
+Tr10x2	9.0	7.5	8.0	10.5
+Tr12x3	10.5	8.5	9.0	12.5
+Tr14x3	12.5	10.5	11.0	14.5
+Tr16x4	14.0	11.5	12.0	16.5
+Tr18x4	16.0	13.5	14.0	18.5
+Tr20x4	18.0	15.5	16.0	20.5
+Tr22x5	19.5	16.5	17.0	22.5
+Tr24x5	21.5	18.5	19.0	24.5
+Tr26x5	23.5	20.5	21.0	26.5
+Tr28x5	25.5	22.5	23.0	28.5
+Tr30x6	27.0	23.0	24.0	31.0
+Tr32x6	29.0	25.0	26.0	33.0
+Tr34x6	31.0	27.0	28.0	35.0
+Tr36x6	33.0	29.0	30.0	37.0
+Tr38x7	34.5	30.0	31.0	39.0
+Tr40x7	36.5	32.0	33.0	41.0
+Tr42x7	38.5	34.0	35.0	43.0
+Tr44x7	40.5	36.0	37.0	45.0
+Tr48x8	44.0	39.0	40.0	49.0
+Tr50x8	46.0	41.0	42.0	51.0
+Tr52x8	48.0	43.0	44.0	53.0
+Tr60x9	55.5	50.0	51.0	61.0
+Tr80x10	75.0	69.0	70.0	81.0
+Tr90x12	84.0	77.0	78.0	91.0
+Tr100x12	94.0	87.0	88.0	101.0
+Tr120x14	113.0	104.0	106.0	122.0

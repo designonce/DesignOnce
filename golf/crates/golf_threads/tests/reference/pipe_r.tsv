@@ -1,0 +1,20 @@
+# ISO 7-1 taper pipe threads: threads per inch, the gauge length in millimetres, and the major,
+# pitch and minor diameters at the gauge plane, in millimetres, as printed (2 decimals).
+# Source: Machining Doctor, "British Pipe Thread (BSP)", chart "BSPT R (External Tapered)
+# Dimensions", https://www.machiningdoctor.com/charts/bsp/ (accessed 2026-12-15).
+# size	tpi	gauge_length	d	d2	d1
+1/16	28	4.0	7.72	7.14	6.56
+1/8	28	4.0	9.73	9.15	8.57
+1/4	19	6.0	13.16	12.30	11.45
+3/8	19	6.4	16.66	15.81	14.95
+1/2	14	8.2	20.96	19.79	18.63
+3/4	14	9.5	26.44	25.28	24.12
+1	11	10.4	33.25	31.77	30.29
+1 1/4	11	12.7	41.91	40.43	38.95
+1 1/2	11	12.7	47.80	46.32	44.85
+2	11	15.9	59.61	58.14	56.66
+2 1/2	11	17.5	75.18	73.71	72.23
+3	11	20.6	87.88	86.41	84.93
+4	11	25.4	113.03	111.55	110.07
+5	11	28.6	138.43	136.95	135.47
+6	11	28.6	163.83	162.35	160.87

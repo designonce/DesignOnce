@@ -734,6 +734,7 @@ pub(in crate::intersect) fn surface_derived_runs(
         Surface::Nurbs(n) => Some(n.hierarchy()),
         Surface::Loft(l) => Some(l.hierarchy()),
         Surface::Sweep(s) => Some(s.hierarchy()),
+        Surface::Helicoid(s) => Some(s.hierarchy()),
         _ => None,
     };
     if parts.is_none() && hier.is_none() {

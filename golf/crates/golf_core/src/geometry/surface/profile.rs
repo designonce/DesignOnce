@@ -120,6 +120,37 @@ impl ProfileBounds {
     }
 }
 
+/// `profile` with a circle or ellipse that goes once round, to rounding, made exactly whole, so
+/// that it wraps at its period.
+pub(super) fn whole_closed(profile: Pcurve) -> Result<Pcurve, GeometryError> {
+    let whole =
+        |period: f64| period.is_finite() && rounding::params_equal(period, profile.span(), period);
+    let curve = match profile.curve() {
+        Curve::Circle(c) if whole(c.period()) => {
+            crate::geometry::Circle::new(c.radius(), c.period().copysign(c.arc()))?.into()
+        }
+        Curve::Ellipse(e) if whole(e.period()) => crate::geometry::Ellipse::new(
+            e.x_radius(),
+            e.y_radius(),
+            e.start(),
+            e.period().copysign(e.arc()),
+        )?
+        .into(),
+        _ => return Ok(profile),
+    };
+    Ok(Pcurve::new(curve, profile.isometry()))
+}
+
+/// The period of a profile that is a whole circle or ellipse; `None` for others.
+pub(super) fn whole_period(profile: &Pcurve) -> Option<f64> {
+    match profile.curve() {
+        Curve::Circle(_) | Curve::Ellipse(_) => {
+            profile.curve().period().filter(|&p| p == profile.span())
+        }
+        _ => None,
+    }
+}
+
 /// The rounding in a speed of `curve` computed from its derivative, where `speed` bounds its speed.
 fn speed_allowance(curve: &crate::nurbs::Spline<Vector2>, speed: f64) -> f64 {
     let knots = curve.knots();

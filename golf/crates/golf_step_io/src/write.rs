@@ -1686,6 +1686,9 @@ fn surface<'a>(
         Surface::Sweep(s) => {
             fitted_surface(data, placed.geometry, s.rectangle(), isometry, tolerance)
         }
+        Surface::Helicoid(s) => {
+            fitted_surface(data, placed.geometry, s.rectangle(), isometry, tolerance)
+        }
         Surface::Offset(s) if covers_base(s) => {
             let base = Placed::new(s.base().as_ref().clone(), *isometry);
             let basis = surface(data, &base, tolerance)?;

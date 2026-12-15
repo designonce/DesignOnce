@@ -10,14 +10,6 @@ use golf_bind_macro::function;
 
 use crate::api;
 
-/// A Frenet frame where `frenet`, and otherwise one that turns as little as it can.
-fn frame_mode(frenet: bool) -> api::FrameMode {
-    match frenet {
-        true => api::FrameMode::Frenet,
-        false => api::FrameMode::RotationMinimizing,
-    }
-}
-
 /// The two end tangents of a spline, where given.
 pub(crate) fn two<V: Copy>(
     operation: &'static str,
@@ -447,15 +439,67 @@ impl Sketch {
         })
     }
 
-    /// Adds to `part` the solids of the regions carried along the path, by a Frenet frame where
-    /// `frenet`, and otherwise by one that turns as little as it can.
+    /// Adds to `part` the solids of the regions turned about `axis`, which lies in the sketch's
+    /// plane, while they advance `pitch` along it each turn, until they have advanced `height`. A
+    /// negative pitch turns the other way, left-handed. The plane through the axis cuts the solid
+    /// in the sketch, once each pitch. Each corner sweeps a helix, and each curve a helicoid face,
+    /// or a cylinder face where it runs along the axis.
+    fn sweep_helical(
+        &self,
+        part: &mut api::Part,
+        axis: &api::Axis,
+        pitch: f64,
+        height: f64,
+    ) -> api::Result<api::Made> {
+        self.make(part, "sweep_helical", |s| {
+            s.sweep_helical(axis, pitch, height)
+        })
+    }
+
+    /// `sweep_helical`, with every point also moving in towards the axis as it advances, along a
+    /// line `angle` degrees from the axis; out from it where `angle` is negative.
+    fn sweep_helical_tapered(
+        &self,
+        part: &mut api::Part,
+        axis: &api::Axis,
+        pitch: f64,
+        height: f64,
+        angle: f64,
+    ) -> api::Result<api::Made> {
+        self.make(part, "sweep_helical_tapered", |s| {
+            s.sweep_helical_tapered(axis, pitch, height, angle)
+        })
+    }
+
+    /// Adds to `part` the faces of `sweep_helical` other than the sketch at its two ends, as
+    /// sheets.
+    fn sweep_helical_open(
+        &self,
+        part: &mut api::Part,
+        axis: &api::Axis,
+        pitch: f64,
+        height: f64,
+    ) -> api::Result<api::Made> {
+        self.make(part, "sweep_helical_open", |s| {
+            s.sweep_helical_open(axis, pitch, height)
+        })
+    }
+
+    /// Adds to `part` the solids of the regions carried along the path, each piece of it in the
+    /// frame its kind has: along a helix they keep their angle to its axis, along a tapered helix
+    /// a Frenet frame carries them, and along a spline one that turns as little as it can. A
+    /// `frame` carries them along every helix and spline in that frame instead; see `FrameMode`
+    /// for where a Frenet frame along a spline is refused.
     fn sweep(
         &self,
         part: &mut api::Part,
         path: &api::Path,
-        #[bind(default = false)] frenet: bool,
+        frame: Option<api::FrameMode>,
     ) -> api::Result<api::Made> {
-        self.make(part, "sweep", |s| s.sweep_with(path, frame_mode(frenet)))
+        self.make(part, "sweep", |s| match frame {
+            Some(mode) => s.sweep_with(path, mode),
+            None => s.sweep(path),
+        })
     }
 
     /// Adds to `part` the faces of `sweep` other than its caps at the path's start and end, as
@@ -464,10 +508,11 @@ impl Sketch {
         &self,
         part: &mut api::Part,
         path: &api::Path,
-        #[bind(default = false)] frenet: bool,
+        frame: Option<api::FrameMode>,
     ) -> api::Result<api::Made> {
-        self.make(part, "sweep_open", |s| {
-            s.sweep_open_with(path, frame_mode(frenet))
+        self.make(part, "sweep_open", |s| match frame {
+            Some(mode) => s.sweep_open_with(path, mode),
+            None => s.sweep_open(path),
         })
     }
 
@@ -654,16 +699,31 @@ impl Chain {
         self.make(part, "revolve_open", |c| c.revolve_open(axis, angle))
     }
 
-    /// Adds to `part` the sheet the chain sweeps carried along the path, by a Frenet frame where
-    /// `frenet`, and otherwise by one that turns as little as it can.
+    /// Adds to `part` the sheet the chain sweeps turned about `axis`, which lies in the chain's
+    /// plane, while it advances `pitch` along it each turn, until it has advanced `height`.
+    fn sweep_helical_open(
+        &self,
+        part: &mut api::Part,
+        axis: &api::Axis,
+        pitch: f64,
+        height: f64,
+    ) -> api::Result<api::Made> {
+        self.make(part, "sweep_helical_open", |c| {
+            c.sweep_helical_open(axis, pitch, height)
+        })
+    }
+
+    /// Adds to `part` the sheet the chain sweeps carried along the path, in the frames
+    /// `Sketch.sweep` uses, or in `frame` along every helix and spline.
     fn sweep_open(
         &self,
         part: &mut api::Part,
         path: &api::Path,
-        #[bind(default = false)] frenet: bool,
+        frame: Option<api::FrameMode>,
     ) -> api::Result<api::Made> {
-        self.make(part, "sweep_open", |c| {
-            c.sweep_open_with(path, frame_mode(frenet))
+        self.make(part, "sweep_open", |c| match frame {
+            Some(mode) => c.sweep_open_with(path, mode),
+            None => c.sweep_open(path),
         })
     }
 
@@ -738,6 +798,16 @@ fn trim_offsets(
 pub enum Corners {
     Round,
     Extend,
+}
+
+/// How a sweep's frame turns about the path's tangent along a helix or a spline: `Frenet` keeps
+/// its angle to the path's principal normal, and `RotationMinimizing` turns as little as it can.
+/// A `Frenet` sweep along a spline is refused where the spline may straighten, or where its frame
+/// may turn the sketch round the path faster than along it; the error names the place.
+#[enumeration(wraps = api::FrameMode)]
+pub enum FrameMode {
+    Frenet,
+    RotationMinimizing,
 }
 
 /// Which side of its outlines and holes `Sketch.outline` puts the band on; `Both` puts the width

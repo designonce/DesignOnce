@@ -1402,6 +1402,7 @@ dependencies = [
  "golf_step_io",
  "golf_surfacing",
  "golf_test_data",
+ "golf_threads",
  "golf_visibility",
  "itertools",
  "rayon",
@@ -1459,6 +1460,7 @@ dependencies = [
  "golf_step",
  "golf_step_io",
  "golf_surfacing",
+ "golf_threads",
  "golf_transfer",
  "golf_visibility",
  "golf_xt_io",
@@ -1563,6 +1565,7 @@ dependencies = [
  "golf_step_io",
  "golf_surfacing",
  "golf_test_data",
+ "golf_threads",
  "golf_transfer",
  "golf_visibility",
  "golf_xt_io",
@@ -1753,6 +1756,16 @@ dependencies = [
 [[package]]
 name = "golf_test_data"
 version = "0.2.0"
+
+[[package]]
+name = "golf_threads"
+version = "0.2.0"
+dependencies = [
+ "golf_spaces",
+ "itertools",
+ "serde",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "golf_transfer"

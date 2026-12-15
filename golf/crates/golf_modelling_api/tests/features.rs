@@ -4,14 +4,20 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 //! CONTRACT.md, Machined features.
 
 use golf_features as source;
+use golf_modelling_api::Axis;
 use golf_modelling_api::EntityId;
 use golf_modelling_api::EntityKind;
 use golf_modelling_api::ErrorKind;
 use golf_modelling_api::FeatureStage;
 use golf_modelling_api::FeatureStatus;
+use golf_modelling_api::Hand;
 use golf_modelling_api::HoleSectionKind;
 use golf_modelling_api::Location;
 use golf_modelling_api::Part;
+use golf_modelling_api::Plane;
+use golf_modelling_api::Point2;
+use golf_modelling_api::Sketch;
+use golf_modelling_api::ThreadSide;
 use golf_spaces::MeshTolerance;
 use golf_visibility::MeshedBody;
 
@@ -201,7 +207,12 @@ fn assert_matches(part: &Part, chord: f64, angle: f64) {
             assert_eq!(a.minor_diameter, e.minor_diameter);
             assert_eq!(a.major_faces, ids(e.major_faces.iter().copied()));
             assert_eq!(a.minor_faces, ids(e.minor_faces.iter().copied()));
-            assert_eq!(a.flanks, ids(e.flanks));
+            assert_eq!(a.flanks, ids(e.flanks.iter().copied()));
+            assert_eq!(
+                (a.side, a.hand, a.pitch, a.starts, a.taper, a.length),
+                (e.side, e.hand, e.pitch, e.starts, e.taper, e.length)
+            );
+            assert_eq!(a.designation, e.designation.map(|d| d.to_string()));
             assert_eq!(a.faces, ids(e.faces()));
             all_ids.extend(&a.faces);
         });
@@ -466,5 +477,68 @@ fn retained_tools_do_not_block_the_product_hole_rays() -> golf_modelling_api::Re
     assert_eq!(selected.holes[0].entry_occluded, Some(false));
     assert_eq!(selected.holes[0].exit_occluded, Some(false));
     assert_eq!(selected.holes[0].diameter, full.holes[0].diameter);
+    Ok(())
+}
+
+/// The basic ISO 68-1 ridge of `spec` on the plane XZ, for a sweep about the z axis: 60° flanks,
+/// P/8 wide at the major diameter, reaching 0.1 further in than the minor diameter, centred at
+/// height `centre`. It is also the groove of the inside thread.
+fn iso_ridge(spec: &golf_threads::Spec, centre: f64) -> golf_modelling_api::Result<Sketch> {
+    let basic = spec.diameters(ThreadSide::External);
+    let (outer, inner) = (basic.major / 2., basic.minor / 2. - 0.1);
+    let crest = spec.pitch() / 16.;
+    let root = crest + (outer - inner) * golf_spaces::real::tan(30_f64.to_radians());
+    Sketch::polygon(&[
+        Point2::new(inner, centre - root),
+        Point2::new(outer, centre - crest),
+        Point2::new(outer, centre + crest),
+        Point2::new(inner, centre + root),
+    ])?
+    .placed_on(&Plane::XZ)
+}
+
+#[test]
+fn a_thread_swept_about_its_axis_is_found_and_named() -> golf_modelling_api::Result<()> {
+    let spec = golf_threads::Spec::named("M6").expect("M6 is listed");
+    let basic = spec.diameters(ThreadSide::External);
+    // Three turns of the ridge on a rod of the minor diameter.
+    let mut rod = Part::cylinder(
+        basic.minor / 2.,
+        5.,
+        Some(&Location::translation(0., 0., 2.5)?),
+    )?;
+    rod.fuse(&iso_ridge(&spec, 1.)?.sweep_helical(&Axis::Z, 1., 3.)?)?;
+    // The same profile cut as a groove into a hole of the minor diameter.
+    let mut nut = Part::cuboid(12., 12., 6., None)?;
+    nut.hole(
+        &[Location::translation(0., 0., 3.)?],
+        basic.minor / 2.,
+        None,
+    )?;
+    nut.cut(&iso_ridge(&spec, -1.)?.sweep_helical(&Axis::Z, 1., 3.)?)?;
+    for (part, side) in [(rod, ThreadSide::External), (nut, ThreadSide::Internal)] {
+        let found = part.features_with_occlusion(0.1, 15., false)?;
+        let [thread] = &found.threads[..] else {
+            panic!("one thread: {:?}", found.threads);
+        };
+        assert_eq!(
+            (
+                thread.designation.as_deref(),
+                thread.side,
+                thread.hand,
+                thread.starts,
+                thread.pitch
+            ),
+            (Some("M6"), side, Some(Hand::Right), Some(1), Some(1.))
+        );
+        assert_eq!(
+            (
+                thread.major_faces.len(),
+                thread.minor_faces.len(),
+                thread.flanks.len()
+            ),
+            (1, 1, 2)
+        );
+    }
     Ok(())
 }

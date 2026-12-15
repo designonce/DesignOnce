@@ -35,6 +35,18 @@ use crate::geometry::Umm;
 /// surface's bend between them needs the rest.
 const PCURVE_SHARE: f64 = 0.5;
 
+/// The most times a curve on a surface's range is halved to plan each part by the surface's bounds
+/// over that part alone.
+const PLAN_HALVINGS: u32 = 32;
+/// The share of a range's steps the pieces it is split into, each planned by the surface's bounds
+/// over it, must need less than for the range to be planned in them. A design value: a surface
+/// whose bounds are the same along the range keeps one piece.
+const SPLIT_SHARE: f64 = 0.75;
+/// The most steps a range of a curve on a surface may need and be planned whole without looking at
+/// its halves. A design value: a feature much shorter than the range adds at most this many steps
+/// to the range it is in.
+const EXPLORED_STEPS: f64 = 64.;
+
 /// The most Newton steps a projection onto a curve on a surface takes.
 const PROJECT_STEPS: usize = 32;
 
@@ -832,66 +844,127 @@ impl<'a> SpaceCurveRef<'a> {
             SpaceCurveRef::OnSurface {
                 surface, pcurve, ..
             } => {
-                // The pcurve's own plan in the parameters, over the box the pcurve fills there,
-                // made finer by the surface's spacing. A chord in the parameters strays in space
-                // by at most the surface's speed times as much, so the pcurve's chord tolerance is
-                // its share of the tolerance over that speed, and the plan is proven only where
-                // the speed is.
-                let (lo, hi) = crate::geometry::domain::pcurve_range_box(pcurve, range.0, range.1);
-                let (lo, hi) = (UVmm(lo), UVmm(hi));
-                let (spacing, speed) = surface.geometry.spacing_and_speed(lo, hi, tolerance);
-                let fast = speed.value.max(f64::MIN_POSITIVE);
-                let step = spacing.value[0].min(spacing.value[1]);
-                // The surface bends away from each chord in the parameters by at most its second
-                // derivative along the chord times the chord's length squared over eight.
-                let second = surface.geometry.second_bounds(lo, hi);
-                let [uu, uv, vv] = second.value;
-                let bending = uu.max(vv) + uv;
-                let origin = pcurve.origin();
-                let local_range = (Umm(range.0.0 - origin), Umm(range.1.0 - origin));
-                let plan_with = |chord: f64, longest_chord: f64| {
-                    let step = step.min(longest_chord);
-                    let local = MeshTolerance {
-                        chord: chord / fast,
-                        max_length: match step.is_finite() {
-                            true => step,
-                            false => 0.,
-                        },
-                        ..*tolerance
-                    };
-                    let plan = pcurve.curve().plan(local_range, &local);
-                    let values = plan
-                        .value
-                        .into_iter()
-                        .map(|u| u + origin)
-                        .collect::<Vec<_>>();
-                    let along = golf_spaces::Error::new(
-                        plan.error.bound() * fast,
-                        plan.error.is_proven() && speed.error.is_proven(),
-                    );
-                    let longest = values
-                        .windows(2)
-                        .map(|w| (pcurve.point(Umm(w[1])).0 - pcurve.point(Umm(w[0])).0).length())
-                        .fold(0., f64::max);
-                    let bend = golf_spaces::Error::new(
-                        bending * longest * longest / 8.,
-                        second.error.is_proven(),
-                    );
-                    Toleranced::new(values, along + bend + spacing.error)
+                let surface = surface.geometry;
+                let steps = |(from, to): (Umm, Umm)| {
+                    let (lo, hi) = crate::geometry::domain::pcurve_range_box(pcurve, from, to);
+                    let [u, v] = surface
+                        .spacing_and_speed(UVmm(lo), UVmm(hi), tolerance)
+                        .wanted;
+                    (hi - lo).length() / u.min(v)
                 };
-                // The whole tolerance for the pcurve's chords first; where the bend takes it
-                // past the tolerance, a share for the chords and steps short enough to keep the
-                // bend within the rest.
-                let plan = plan_with(tolerance.chord, f64::INFINITY);
-                match tolerance.chord > 0. && plan.error.bound() > tolerance.chord {
-                    true => {
-                        let rest = tolerance.chord * (1. - PCURVE_SHARE);
-                        plan_with(tolerance.chord * PCURVE_SHARE, (8. * rest / bending).sqrt())
-                    }
-                    false => plan,
-                }
+                plan_pieces(&steps, range, steps(range), PLAN_HALVINGS)
+                    .0
+                    .into_iter()
+                    .map(|piece| plan_on_surface(surface, pcurve, piece, tolerance))
+                    .fold(Toleranced::exact(Vec::new()), |mut joined, next| {
+                        // Each piece after the first starts where the one before it ends.
+                        let skip = usize::from(!joined.value.is_empty());
+                        joined.value.extend(next.value.into_iter().skip(skip));
+                        Toleranced::new(joined.value, joined.error.max(next.error))
+                    })
             }
         }
+    }
+}
+
+/// The pieces of `range` to plan apart, each by the surface's bounds over it alone, and the steps
+/// they need together. A range that needs more than [`EXPLORED_STEPS`] is halved, up to `halvings`
+/// times, and kept in the pieces its halves are planned in where those need fewer than
+/// [`SPLIT_SHARE`] of its steps. `steps` counts the steps a range needs; `whole` is its count for
+/// `range`.
+fn plan_pieces(
+    steps: &impl Fn((Umm, Umm)) -> f64,
+    range: (Umm, Umm),
+    whole: f64,
+    halvings: u32,
+) -> (Vec<(Umm, Umm)>, f64) {
+    let (from, to) = (range.0.0, range.1.0);
+    let middle = from + (to - from) / 2.;
+    if halvings == 0
+        || whole.is_nan()
+        || whole <= EXPLORED_STEPS
+        || !(from.min(to) < middle && middle < from.max(to))
+    {
+        return (vec![range], whole);
+    }
+    let [(mut low, low_steps), (high, high_steps)] =
+        [(range.0, Umm(middle)), (Umm(middle), range.1)]
+            .map(|half| plan_pieces(steps, half, steps(half), halvings - 1));
+    let split = low_steps + high_steps;
+    match split < SPLIT_SHARE * whole {
+        true => {
+            low.extend(high);
+            (low, split)
+        }
+        false => (vec![range], whole),
+    }
+}
+
+/// [`SpaceCurveRef::plan`] of the curve `pcurve` draws on `surface`, over `range`, spaced by the
+/// surface's bounds over the whole range.
+fn plan_on_surface(
+    surface: &Surface,
+    pcurve: &Pcurve,
+    range: (Umm, Umm),
+    tolerance: &MeshTolerance,
+) -> Toleranced<Vec<f64>> {
+    // The pcurve's own plan in the parameters, over the box the pcurve fills there, made finer by
+    // the surface's spacing. A chord in the parameters strays in space by at most the surface's
+    // speed times as much, so the pcurve's chord tolerance is its share of the tolerance over that
+    // speed, and the plan is proven only where the speed is.
+    let (lo, hi) = crate::geometry::domain::pcurve_range_box(pcurve, range.0, range.1);
+    let (lo, hi) = (UVmm(lo), UVmm(hi));
+    let crate::geometry::surface::Spacing {
+        steps: spacing,
+        speed,
+        ..
+    } = surface.spacing_and_speed(lo, hi, tolerance);
+    let fast = speed.value.max(f64::MIN_POSITIVE);
+    let step = spacing.value[0].min(spacing.value[1]);
+    // The surface bends away from each chord in the parameters by at most its second derivative
+    // along the chord times the chord's length squared over eight.
+    let second = surface.second_bounds(lo, hi);
+    let [uu, uv, vv] = second.value;
+    let bending = uu.max(vv) + uv;
+    let origin = pcurve.origin();
+    let local_range = (Umm(range.0.0 - origin), Umm(range.1.0 - origin));
+    let plan_with = |chord: f64, longest_chord: f64| {
+        let step = step.min(longest_chord);
+        let local = MeshTolerance {
+            chord: chord / fast,
+            max_length: match step.is_finite() {
+                true => step,
+                false => 0.,
+            },
+            ..*tolerance
+        };
+        let plan = pcurve.curve().plan(local_range, &local);
+        let values = plan
+            .value
+            .into_iter()
+            .map(|u| u + origin)
+            .collect::<Vec<_>>();
+        let along = golf_spaces::Error::new(
+            plan.error.bound() * fast,
+            plan.error.is_proven() && speed.error.is_proven(),
+        );
+        let longest = values
+            .windows(2)
+            .map(|w| (pcurve.point(Umm(w[1])).0 - pcurve.point(Umm(w[0])).0).length())
+            .fold(0., f64::max);
+        let bend =
+            golf_spaces::Error::new(bending * longest * longest / 8., second.error.is_proven());
+        Toleranced::new(values, along + bend + spacing.error)
+    };
+    // The whole tolerance for the pcurve's chords first; where the bend takes it past the
+    // tolerance, a share for the chords and steps short enough to keep the bend within the rest.
+    let plan = plan_with(tolerance.chord, f64::INFINITY);
+    match tolerance.chord > 0. && plan.error.bound() > tolerance.chord {
+        true => {
+            let rest = tolerance.chord * (1. - PCURVE_SHARE);
+            plan_with(tolerance.chord * PCURVE_SHARE, (8. * rest / bending).sqrt())
+        }
+        false => plan,
     }
 }
 
@@ -1072,6 +1145,11 @@ impl SpaceCurveRef<'_> {
                 None => (CurveKind::Nurbs, None),
             },
             (Surface::Extrusion(e), true, _) => e.section().shape(),
+            // Along `u` a profile point follows a circular or conical helix, and along `v` the
+            // profile is turned and moved.
+            (Surface::Helicoid(_), true, _) => (CurveKind::Helix, None),
+            (Surface::Helicoid(h), _, true) => h.profile().curve().shape(),
+            (Surface::Helicoid(_), false, false) => (CurveKind::Other, None),
             (
                 Surface::Cylinder(_)
                 | Surface::Cone(_)

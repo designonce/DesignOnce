@@ -217,6 +217,7 @@ _SURFACES = {
     golf_py.SurfaceKind.Extrusion: "EXTRUSION",
     golf_py.SurfaceKind.Loft: "BSPLINE",
     golf_py.SurfaceKind.Sweep: "BSPLINE",
+    golf_py.SurfaceKind.Helicoid: "BSPLINE",
     golf_py.SurfaceKind.Offset: "OFFSET",
     golf_py.SurfaceKind.Nurbs: "BSPLINE",
 }
@@ -610,7 +611,8 @@ def make_face(wire):
 
 def sweep(profile, path, is_frenet=False):
     path = path.path() if isinstance(path, _Edge) else path
-    return profile.made(lambda part, sketch: sketch.sweep(part, path, is_frenet))
+    frame = golf_py.FrameMode.Frenet if is_frenet else golf_py.FrameMode.RotationMinimizing
+    return profile.made(lambda part, sketch: sketch.sweep(part, path, frame))
 
 
 def export_step(part, path):

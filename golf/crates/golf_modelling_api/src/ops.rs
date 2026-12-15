@@ -787,6 +787,24 @@ impl Sketch {
         axis: &Axis,
         angle: f64,
     ) -> Result<Part> {
+        let axis = self.axis_in_plane(operation, axis)?;
+        let (lo, hi) = self.side_range(axis.origin, axis.direction.normalize())?;
+        if lo < -JOIN && hi > JOIN {
+            return Err(ModelError::invalid(
+                operation,
+                "the sketch lies on both sides of the axis",
+            ));
+        }
+        let iso = self.plane().isometry()?;
+        let turn = angle.to_radians();
+        self.each_region_as(operation, ends, |p| match ends {
+            Ends::Capped => capped(p, |r| golf_ops::revolve(r, iso.raw(), axis, turn)),
+            Ends::Open => golf_ops::revolve_open(p, iso.raw(), axis, turn),
+        })
+    }
+
+    /// `axis` in the sketch's coordinates; refused where it does not lie in the sketch's plane.
+    fn axis_in_plane(&self, operation: &'static str, axis: &Axis) -> Result<golf_ops::Axis> {
         let plane = self.plane();
         let origin = plane.to_local(axis.origin());
         let direction = plane.to_local(plane.origin + axis.direction());
@@ -796,22 +814,131 @@ impl Sketch {
                 "the axis must lie in the sketch's plane",
             ));
         }
-        let axis = golf_ops::Axis {
+        Ok(golf_ops::Axis {
             origin: Point2::new(origin.x, origin.y),
             direction: Vector2::new(direction.x, direction.y),
-        };
-        let (lo, hi) = self.side_range(axis.origin, axis.direction.normalize())?;
+        })
+    }
+
+    /// The solid the sketch sweeps turning about `axis`, anticlockwise looking against its
+    /// direction, and advancing `pitch` along it each turn, until it has advanced `height`. The
+    /// sketch stays in the plane through the axis, so that plane cuts the solid in the sketch,
+    /// repeated every pitch. A negative pitch turns clockwise (left-handed) and still advances.
+    ///
+    /// The axis lies in the sketch's plane, and the sketch on one side of it, off it. Each curve
+    /// sweeps a helicoid face, and each corner an exact helix; the sketch caps both ends, in planes
+    /// through the axis. A sketch as long along the axis as the pitch's size, or longer, is
+    /// refused: the turns would overlap.
+    pub fn sweep_helical(&self, axis: &Axis, pitch: f64, height: f64) -> Result<Part> {
+        self.sweep_helical_as("sweep_helical", Ends::Capped, axis, pitch, height, 0.)
+    }
+
+    /// [`Sketch::sweep_helical`], with every point also moving towards the axis as it advances,
+    /// along a line `angle` degrees from the axis; away from it where `angle` is negative. A sketch
+    /// that would reach the axis before it has advanced `height` is refused.
+    pub fn sweep_helical_tapered(
+        &self,
+        axis: &Axis,
+        pitch: f64,
+        height: f64,
+        angle: f64,
+    ) -> Result<Part> {
+        self.sweep_helical_as(
+            "sweep_helical_tapered",
+            Ends::Capped,
+            axis,
+            pitch,
+            height,
+            angle,
+        )
+    }
+
+    /// The faces of [`Sketch::sweep_helical`] other than the sketch at its two ends: sheets,
+    /// gathered into one part and not fused. An open chain of the sketch sweeps a sheet of its own.
+    pub fn sweep_helical_open(&self, axis: &Axis, pitch: f64, height: f64) -> Result<Part> {
+        self.sweep_helical_as("sweep_helical_open", Ends::Open, axis, pitch, height, 0.)
+    }
+
+    fn sweep_helical_as(
+        &self,
+        operation: &'static str,
+        ends: Ends,
+        axis: &Axis,
+        pitch: f64,
+        height: f64,
+        angle: f64,
+    ) -> Result<Part> {
+        if !(pitch.is_finite() && pitch != 0.) {
+            return Err(ModelError::invalid(
+                operation,
+                format!("the pitch must be finite and not zero, not {pitch}"),
+            ));
+        }
+        if !(height.is_finite() && height > 0.) {
+            return Err(ModelError::invalid(
+                operation,
+                format!("the height must be positive and finite, not {height}"),
+            ));
+        }
+        if !(angle.is_finite() && angle.abs() < 90.) {
+            return Err(ModelError::invalid(
+                operation,
+                format!("the taper must be less than 90 degrees either way, not {angle}"),
+            ));
+        }
+        let axis = self.axis_in_plane(operation, axis)?;
+        let direction = axis.direction.normalize();
+        let (lo, hi) = self.side_range(axis.origin, direction)?;
         if lo < -JOIN && hi > JOIN {
             return Err(ModelError::invalid(
                 operation,
                 "the sketch lies on both sides of the axis",
             ));
         }
-        let iso = plane.isometry()?;
-        let turn = angle.to_radians();
+        // The sketch's least distance from the axis, on the side it is on.
+        let nearest = match hi > JOIN {
+            true => lo,
+            false => -hi,
+        };
+        if nearest <= JOIN {
+            return Err(ModelError::unsupported(
+                operation,
+                "a helical sweep of a sketch that touches its axis",
+            ));
+        }
+        let (low, high) = self
+            .curves()?
+            .iter()
+            .map(|c| c.extent(direction))
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), (a, b)| {
+                (lo.min(a), hi.max(b))
+            });
+        if high - low >= pitch.abs() {
+            return Err(ModelError::invalid(
+                operation,
+                format!(
+                    "the sketch is {} along the axis and the pitch is {}: the turns would overlap",
+                    high - low,
+                    pitch.abs()
+                ),
+            ));
+        }
+        let taper = angle.to_radians();
+        if nearest - height * golf_spaces::real::tan(taper) <= JOIN {
+            return Err(ModelError::invalid(
+                operation,
+                "the taper brings the sketch to the axis before it has advanced the height",
+            ));
+        }
+        let iso = self.plane().isometry()?;
+        let helical = golf_ops::Helical {
+            pitch,
+            height,
+            taper,
+        };
         self.each_region_as(operation, ends, |p| match ends {
-            Ends::Capped => capped(p, |r| golf_ops::revolve(r, iso.raw(), axis, turn)),
-            Ends::Open => golf_ops::revolve_open(p, iso.raw(), axis, turn),
+            Ends::Capped => capped(p, |r| golf_ops::sweep_helical(r, iso.raw(), axis, helical)),
+            Ends::Open => golf_ops::sweep_helical_open(p, iso.raw(), axis, helical),
         })
     }
 
@@ -835,35 +962,41 @@ impl Sketch {
             .map_err(|e| e.during(operation))
     }
 
-    /// The solid the sketch sweeps along the path, its frame turning as little as it can, as
-    /// build123d's default does.
+    /// The solid the sketch sweeps along the path, each piece of it carrying the sketch in the frame
+    /// its kind has. Along lines and arcs the frame keeps the plane of each arc. Along a helix the
+    /// sketch keeps its angle to the helix's axis, so each of its points follows a helix; along a
+    /// tapered helix it is carried by a Frenet frame, and along a spline by a frame that turns as
+    /// little as it can.
+    ///
+    /// The sketch is first turned about the path's start so that its plane is across the path
+    /// there. Along a helix or a spline the sketch's plane must pass through the path's start; its
+    /// regions may have holes and curves of any kind. Along paths joined end to end, each is swept
+    /// from where the one before leaves the sketch, and the pieces fused; they must run on without
+    /// a corner. A sketch facing straight back along the path is turned over in place.
     pub fn sweep(&self, path: &Path) -> Result<Part> {
-        self.sweep_with(path, FrameMode::RotationMinimizing)
+        self.sweep_as("sweep", Ends::Capped, path, None)
     }
 
-    /// The solid the sketch sweeps along the path, carried by the frame `mode` names. The sketch
-    /// is first turned about the path's start so that its plane is across the path there. Along
-    /// lines and arcs the frame keeps the plane of each arc, whichever is asked for. Along a helix
-    /// or a spline the sketch's plane must pass through the path's start; its regions may have
-    /// holes and curves of any kind. A Frenet frame along a spline or a tapered helix needs the
-    /// path's curvature nowhere zero, except for a circle about the path, which any frame carries
-    /// alike. Along paths joined end to end, each is swept from where the one before leaves the
-    /// sketch, and the pieces fused; they must run on without a corner. A sketch facing straight
-    /// back along the path is turned over in place.
+    /// [`Sketch::sweep`], with every helix, tapered helix and spline piece carried by the frame
+    /// `mode` names. A Frenet frame along a spline must be proven to bend all along it, and to
+    /// turn about it slowly enough that no point of the sketch moves round the path faster than
+    /// along it. Otherwise it is `InvalidArgument`, naming the stretch where the path may
+    /// straighten; the default frame carries the sketch there. Helices of either kind always take
+    /// a Frenet frame, and any frame carries a circle about the path alike.
     pub fn sweep_with(&self, path: &Path, mode: FrameMode) -> Result<Part> {
-        self.sweep_as("sweep", Ends::Capped, path, mode)
+        self.sweep_as("sweep", Ends::Capped, path, Some(mode))
     }
 
     /// The faces of [`Sketch::sweep`] other than its caps, where the sketch is at the path's start
     /// and end: sheets, gathered into one part and not fused. Along a closed path a region's sheets
     /// are closed.
     pub fn sweep_open(&self, path: &Path) -> Result<Part> {
-        self.sweep_open_with(path, FrameMode::RotationMinimizing)
+        self.sweep_as("sweep_open", Ends::Open, path, None)
     }
 
     /// [`Sketch::sweep_open`], carried by the frame `mode` names as [`Sketch::sweep_with`] is.
     pub fn sweep_open_with(&self, path: &Path, mode: FrameMode) -> Result<Part> {
-        self.sweep_as("sweep_open", Ends::Open, path, mode)
+        self.sweep_as("sweep_open", Ends::Open, path, Some(mode))
     }
 
     fn sweep_as(
@@ -871,7 +1004,7 @@ impl Sketch {
         operation: &'static str,
         ends: Ends,
         path: &Path,
-        mode: FrameMode,
+        mode: Option<FrameMode>,
     ) -> Result<Part> {
         let (start, tangent) = path
             .start()
@@ -927,14 +1060,20 @@ impl Sketch {
     }
 
     /// The frame `mode` names along `route`, a helix or a spline, from `x` at its start, that
-    /// carries this sketch, drawn about the route's start in the frame's x and y.
+    /// carries this sketch, drawn about the route's start in the frame's x and y. Where `mode` is
+    /// `None`, a Frenet frame along a helix of either kind and one that turns as little as it can
+    /// along a spline.
     fn sweep_frame(
         &self,
         operation: &'static str,
         route: &Route,
         x: Vector3,
-        mode: FrameMode,
+        mode: Option<FrameMode>,
     ) -> Result<SweepFrame> {
+        let mode = mode.unwrap_or(match route {
+            Route::Spline(_) => FrameMode::RotationMinimizing,
+            _ => FrameMode::Frenet,
+        });
         let curve = route.curve()?;
         let failed =
             |e: GeometryError| ModelError::new(ErrorKind::Failed, operation, e.to_string());
@@ -965,13 +1104,13 @@ impl Sketch {
     }
 
     /// The pieces of the sweep of this sketch, drawn about the start of `routes` across them, along
-    /// them: their lines and arcs, and along each helix and spline the frame `mode` names, from
-    /// where the pieces before leave the sketch.
+    /// them: their lines and arcs, and along each helix and spline the frame `mode` names, or its
+    /// kind's where `None`, from where the pieces before leave the sketch.
     fn sweep_pieces(
         &self,
         operation: &'static str,
         routes: &[Route],
-        mode: FrameMode,
+        mode: Option<FrameMode>,
     ) -> Result<Vec<golf_ops::SweepPiece>> {
         let failed = |e: GeometryError| ModelError::geometry(e).during(operation);
         let mut placed = self.plane().isometry()?;
@@ -1040,6 +1179,12 @@ impl Chain {
     /// [`Sketch::revolve_open`] turns a sketch.
     pub fn revolve_open(&self, axis: &Axis, angle: f64) -> Result<Part> {
         self.sketch.revolve_open(axis, angle)
+    }
+
+    /// The sheet the chain sweeps turning about `axis` while it advances along it, as
+    /// [`Sketch::sweep_helical_open`] sweeps a sketch.
+    pub fn sweep_helical_open(&self, axis: &Axis, pitch: f64, height: f64) -> Result<Part> {
+        self.sketch.sweep_helical_open(axis, pitch, height)
     }
 
     /// The sheet the chain sweeps carried along the path, as [`Sketch::sweep_open`] carries a

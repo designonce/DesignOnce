@@ -266,7 +266,9 @@ fn kind_and_named(error: &OpError) -> (ErrorKind, Vec<EntityId>) {
         | OpError::Surfacing(SurfacingError::Geometry(geometry))
         | OpError::Domain(DomainError::Geometry(geometry)) => (geometry_kind(geometry), Vec::new()),
         OpError::Surfacing(SurfacingError::Unsupported(_)) => (ErrorKind::Unsupported, Vec::new()),
-        OpError::Surfacing(SurfacingError::Invalid(_)) => (ErrorKind::InvalidArgument, Vec::new()),
+        OpError::Surfacing(SurfacingError::Invalid(_) | SurfacingError::FrenetTwist(_)) => {
+            (ErrorKind::InvalidArgument, Vec::new())
+        }
         OpError::Operation(_)
         | OpError::Part(_)
         | OpError::Sketch(_)
@@ -669,6 +671,12 @@ mod tests {
             OpError::Surfacing(SurfacingError::Invalid(
                 golf_surfacing::InvalidInput::PathGap,
             )),
+            OpError::Surfacing(SurfacingError::FrenetTwist(golf_surfacing::FrenetTwist {
+                from: 0.,
+                to: 1.,
+                at: golf_spaces::Vector3::ZERO,
+                straightens: true,
+            })),
             OpError::Invalid("a zero gap"),
         ] {
             assert_eq!(kind(error.clone()), ErrorKind::InvalidArgument, "{error:?}");

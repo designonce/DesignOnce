@@ -89,6 +89,14 @@ impl Axis {
         }
     }
 
+    /// The axis through the same origin, pointing the other way.
+    pub fn reversed(&self) -> Self {
+        Self {
+            origin: self.origin,
+            direction: -self.direction,
+        }
+    }
+
     /// How far `p` is along the axis from its origin.
     pub fn position_of(&self, p: Point3) -> f64 {
         (p - self.origin).dot(self.direction)

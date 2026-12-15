@@ -108,6 +108,7 @@ impl Surface {
             Surface::Nurbs(s) => Some(Cow::Borrowed(s.hierarchy())),
             Surface::Offset(s) => Some(Cow::Borrowed(s.hierarchy())),
             Surface::Sweep(s) => Some(Cow::Borrowed(s.hierarchy())),
+            Surface::Helicoid(s) => Some(Cow::Borrowed(s.hierarchy())),
             Surface::Loft(s) => Some(match s.short_of_estimated(lo, hi) {
                 true => Cow::Owned(s.grid_over([lo, hi])),
                 false => Cow::Borrowed(s.hierarchy()),
@@ -167,6 +168,9 @@ impl Surface {
                 revolution_leaf(r, &profile, lo.x, hi.x)
             }
             Surface::Sweep(s) => {
+                self.bounded_leaf(lo, hi, s.derivative_bounds(UVmm(lo), UVmm(hi)).as_ref())
+            }
+            Surface::Helicoid(s) => {
                 self.bounded_leaf(lo, hi, s.derivative_bounds(UVmm(lo), UVmm(hi)).as_ref())
             }
             // Leaves whose bounds hold over all of their parts; a mesh has no hierarchy.

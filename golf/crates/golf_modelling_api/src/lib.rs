@@ -12,7 +12,8 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 //! - [`Part`]: solids, sheets and wireframes being modelled. Primitives such as [`Part::cuboid`]
 //!   and [`Part::cylinder`]; Booleans such as [`Part::fuse`] and [`Part::cut`]; edits such as
 //!   [`Part::fillet`], [`Part::chamfer`] and [`Part::shell`]; reads such as [`Part::volume`],
-//!   [`Part::mesh`] and [`Part::validate`].
+//!   [`Part::mesh`] and [`Part::validate`]. [`Part::thread`], [`Part::tapped_hole`] and
+//!   [`Part::threaded_rod`] cut standard threads a [`ThreadSpec`] names.
 //! - [`Sketch`]: closed loops of curves on a [`Plane`], which [`Sketch::extrude`] and the other
 //!   builders turn into parts. [`Chain`] is an open run of curves, and [`Path`] a curve in space to
 //!   sweep along.
@@ -87,6 +88,7 @@ mod profile;
 mod sheets;
 mod sketch;
 mod spline;
+mod threads;
 mod topology;
 
 pub use assembly_import::AssemblyImport;
@@ -247,6 +249,13 @@ pub use spline::EndCondition;
 pub use spline::Knots;
 pub use spline::Spacing;
 pub use spline::SplineBuilder;
+pub use threads::Hand;
+pub use threads::IntoThreadSpec;
+pub use threads::ThreadEnd;
+pub use threads::ThreadOptions;
+pub use threads::ThreadSeries;
+pub use threads::ThreadSide;
+pub use threads::ThreadSpec;
 pub use topology::CurveKind;
 pub use topology::Filter;
 pub use topology::ModellingBody;

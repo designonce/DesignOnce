@@ -113,8 +113,13 @@
 - `frenet_frame` takes the same paths and options, and gives a frame whose x keeps its angle to the
   path's principal normal: a `HermiteFrame::frenet` through those directions at the path's knots and
   halved intervals until, by estimate, its x directions are within the tolerance of them at the
-  profile radius. A point where the curvature is zero to rounding is `UndefinedFrame`, and a path
-  whose normal turns too fast to settle within the allowed intervals and halvings `FrameUnsettled`.
+  profile radius. A NURBS path must first be proven, by `Spline::torsion_within` over halves of its
+  spans, to have curvature nowhere zero and torsion at most one over the profile radius: no point of
+  the profile moves round the path faster than along it. Otherwise it is `FrenetTwist`, naming the
+  first stretch that fails, its point at the middle, and whether the path may straighten there.
+  Paths of other kinds are not checked. A point where the curvature is zero to rounding is
+  `UndefinedFrame`, and a path whose normal turns too fast to settle within the allowed intervals
+  and halvings `FrameUnsettled`.
 - `validate_sweep_separation` proves that a `SweptSection`'s sections across a frame's path, one at
   each parameter of the range, do not meet each other, the end sections included. A section is the
   disc of the given radius about the frame's origin, within the given bounds along the frame's x and

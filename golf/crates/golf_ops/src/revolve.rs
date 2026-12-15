@@ -62,16 +62,16 @@ const RESIDUAL_REVOLVE_SAMPLES: usize = 16;
 
 /// Witness and conservative bounds for signed distance `(p - axis.origin) · normal` along a curve.
 #[derive(Clone, Copy, Debug)]
-struct DistanceRange {
-    witness_min: f64,
-    witness_max: f64,
-    bound_min: f64,
-    bound_max: f64,
-    proven: bool,
+pub(crate) struct DistanceRange {
+    pub(crate) witness_min: f64,
+    pub(crate) witness_max: f64,
+    pub(crate) bound_min: f64,
+    pub(crate) bound_max: f64,
+    pub(crate) proven: bool,
 }
 
 /// Signed distance `(p - axis.origin) · normal` witnesses and bounds over `pcurve.domain()`.
-fn signed_distance_range(
+pub(crate) fn signed_distance_range(
     pcurve: &Pcurve,
     axis: &Axis,
     normal: Vector2,
@@ -237,6 +237,230 @@ pub struct Axis {
     pub direction: Vector2,
 }
 
+/// Refuses a region with no curves or with a loop that is not closed, and a chain that is closed,
+/// has no curves or meets itself.
+pub(crate) fn check_profile(profile: Profile<'_>) -> Result<(), OpError> {
+    match profile {
+        Profile::Region(region) if region.outer.curves.is_empty() => {
+            Err(OpError::Invalid("a region with no curves"))
+        }
+        Profile::Region(_)
+            if profile
+                .wires()
+                .iter()
+                .any(|w| !w.closed || w.curves.is_empty()) =>
+        {
+            Err(OpError::Invalid(
+                "profile loops must be closed and have curves",
+            ))
+        }
+        Profile::Region(_) => Ok(()),
+        Profile::Chain(chain) => crate::extrude::profile::check_chain(chain),
+    }
+}
+
+/// A profile's place about an axis in its plane, which it lies on one side of.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct AxisFrame {
+    pub(crate) plane: golf_spaces::Rigid<Isometry<3>>,
+    /// z along the axis, x across it towards the profile, in the sketch's plane.
+    pub(crate) frame: golf_spaces::Rigid<Isometry<3>>,
+    pub(crate) axis: Axis,
+    /// The axis's unit direction, in the sketch's coordinates.
+    pub(crate) direction: Vector2,
+    /// The unit direction across the axis towards the profile, in the sketch's coordinates.
+    pub(crate) across: Vector2,
+    /// How near the axis a point is taken to be on it.
+    pub(crate) near: f64,
+    /// Proven bounds on the profile's distance from the axis, towards `across`.
+    pub(crate) distance: [f64; 2],
+}
+
+/// A profile point's distance from the axis and height along it.
+pub(crate) type Meridian = (f64, f64);
+
+impl AxisFrame {
+    /// The frame of `wires`, on the plane `plane` places, about `axis`.
+    ///
+    /// # Errors
+    ///
+    /// [`OpError::Invalid`] where the axis has no direction or the wires lie on both sides of
+    /// it, and [`OpError::Geometry`] where the frame cannot be made.
+    pub(crate) fn new(
+        wires: &[&Wire],
+        plane: golf_spaces::Rigid<Isometry<3>>,
+        axis: Axis,
+    ) -> Result<Self, OpError> {
+        let direction = axis
+            .direction
+            .try_normalize_over(f64::MIN_POSITIVE)
+            .ok_or(OpError::Invalid("an axis needs a direction"))?;
+        let normal = Vector2::new(direction.y, -direction.x);
+        let size = wires
+            .iter()
+            .flat_map(|w| &w.curves)
+            .map(|c| {
+                let (lo, hi) = c.pcurve.domain();
+                let ends_max = [lo, hi]
+                    .into_iter()
+                    .map(|u| (c.pcurve.point(u).0 - axis.origin).length())
+                    .fold(0., f64::max);
+                let ranged = Ranged::new(&c.pcurve, (lo.0, hi.0));
+                let aabb_max = ranged.aabb().map_or(0., |b| {
+                    [
+                        Point2::new(b.min.x, b.min.y),
+                        Point2::new(b.min.x, b.max.y),
+                        Point2::new(b.max.x, b.min.y),
+                        Point2::new(b.max.x, b.max.y),
+                    ]
+                    .into_iter()
+                    .map(|p| (p - axis.origin).length())
+                    .fold(0., f64::max)
+                });
+                ends_max.max(aabb_max)
+            })
+            .fold(0., f64::max);
+        // A point within the tolerance of the vertices made there, or of rounding, is on the axis.
+        let near = BASE_TOLERANCE.max(ON_AXIS * size);
+        // The side of the axis the region is on, from proven distance ranges along all its curves.
+        let mut witness_min = f64::INFINITY;
+        let mut witness_max = f64::NEG_INFINITY;
+        let mut bound_min = f64::INFINITY;
+        let mut bound_max = f64::NEG_INFINITY;
+        for c in wires.iter().flat_map(|w| &w.curves) {
+            let r = signed_distance_range(&c.pcurve, &axis, normal, near);
+            witness_min = witness_min.min(r.witness_min);
+            witness_max = witness_max.max(r.witness_max);
+            bound_min = bound_min.min(r.bound_min);
+            bound_max = bound_max.max(r.bound_max);
+            if witness_min < -near && witness_max > near {
+                return Err(OpError::Invalid("a region on both sides of the axis"));
+            }
+        }
+        let sign = if witness_min.abs() > witness_max.abs() {
+            -1.
+        } else if witness_max.abs() > witness_min.abs() {
+            1.
+        } else if bound_min < -near && bound_max <= near {
+            -1.
+        } else {
+            1.
+        };
+        let (opposite_bound, distance) = match sign > 0. {
+            true => (bound_min, [bound_min, bound_max]),
+            false => (-bound_max, [-bound_max, -bound_min]),
+        };
+        if opposite_bound < -near {
+            return Err(OpError::Invalid("a region on both sides of the axis"));
+        }
+        let across = normal * sign;
+        let to_3d = |v: Vector2| plane.rotation() * Vector3::new(v.x, v.y, 0.);
+        let origin = plane * Point3::new(axis.origin.x, axis.origin.y, 0.);
+        let frame =
+            golf_spaces::Rigid::new(isometry_from_axes(origin, to_3d(direction), to_3d(across))?)?;
+        Ok(Self {
+            plane,
+            frame,
+            axis,
+            direction,
+            across,
+            near,
+            distance,
+        })
+    }
+
+    pub(crate) fn meridian(&self, p: Point2) -> Meridian {
+        let d = p - self.axis.origin;
+        (d.dot(self.across), d.dot(self.direction))
+    }
+
+    /// The frame raised to height `h` along the axis.
+    pub(crate) fn at_height(&self, h: f64) -> Result<golf_spaces::Rigid<Isometry<3>>, OpError> {
+        Ok(self
+            .frame
+            .translated(self.frame.transform_vector(Vector3::Z * h))?)
+    }
+
+    /// The turn about the axis by `angle`.
+    pub(crate) fn turned(&self, angle: f64) -> Result<golf_spaces::Rigid<Isometry<3>>, OpError> {
+        let axis = (self.frame.rotation() * Vector3::Z).normalize();
+        let rotation = real::rotation3(axis, angle);
+        let o = self.frame.translation();
+        Ok(golf_spaces::Rigid::new(Isometry3::from_parts(
+            o - rotation * o,
+            rotation,
+        ))?)
+    }
+
+    pub(crate) fn point(&self, p: Point2) -> Point3 {
+        self.plane * Point3::new(p.x, p.y, 0.)
+    }
+
+    /// The profile curve as an edge, placed by `placed` after the sketch's plane: a curve of its
+    /// own, with the same `u`, so that the faces it sweeps can fit their pcurves to it.
+    pub(crate) fn meridian_edge(
+        &self,
+        edit: &mut Batch<'_>,
+        placed: golf_spaces::Rigid<Isometry<3>>,
+        c: &WireCurve,
+        ends: [VertexKey; 2],
+    ) -> Result<EdgeKey, OpError> {
+        let curve = c.pcurve.curve().in_xy_plane()?;
+        let isometry = c.pcurve.isometry();
+        let turn = real::angle2(isometry.rotation());
+        let shift = isometry.translation();
+        let lifted = Isometry3::from_parts(
+            Vector3::new(shift.x, shift.y, 0.),
+            real::rotation3(Vector3::Z, turn),
+        );
+        let curve = SpaceCurve::free(
+            curve,
+            placed
+                .compose(self.plane)?
+                .compose(golf_spaces::Rigid::new(lifted)?)?,
+        );
+        Ok(edit.add_placed_edge(
+            &curve,
+            (Umm(0.), Umm(c.pcurve.span())),
+            ends,
+            BASE_TOLERANCE,
+        )?)
+    }
+
+    /// 1 where the axis's direction is anticlockwise from `across` in the sketch's plane, else -1:
+    /// then a profile in the plane of distance from the axis and height along it is a mirror image.
+    pub(crate) fn height_sign(&self) -> f64 {
+        let turn = self.across.x * self.direction.y - self.across.y * self.direction.x;
+        turn.signum()
+    }
+
+    /// The frame a [`Turned`] surface is placed by: [`Self::frame`], turned over about `across`
+    /// where [`Self::height_sign`] is negative, so that the profile in it is not a mirror image.
+    pub(crate) fn turned_frame(&self) -> Result<golf_spaces::Rigid<Isometry<3>>, OpError> {
+        if self.height_sign() > 0. {
+            return Ok(self.frame);
+        }
+        let over = Isometry3::from_parts(Vector3::ZERO, real::rotation3(Vector3::X, PI));
+        Ok(self.frame.compose(golf_spaces::Rigid::new(over)?)?)
+    }
+
+    /// The placement of the profile curve in the xz plane of [`Self::turned_frame`].
+    pub(crate) fn profile_placement(
+        &self,
+        c: &WireCurve,
+    ) -> Result<golf_spaces::Rigid<Isometry<2>>, OpError> {
+        let isometry = c.pcurve.isometry();
+        let (rho, h) = self.meridian(isometry * Point2::ZERO);
+        let turn = real::angle2(isometry.rotation()) - real::atan2(self.across.y, self.across.x);
+        Ok(golf_spaces::Rigid::new(
+            golf_spaces::Isometry2::from_parts(
+                Vector2::new(rho, self.height_sign() * h),
+                golf_spaces::Rotation2::from_angle(turn),
+            ),
+        )?)
+    }
+}
+
 /// The part `region`, on the plane `plane` places, sweeps turning about `axis` by `angle` radians,
 /// anticlockwise about the axis's direction: all the way round for `TAU` or more. The region must
 /// lie on one side of the axis. Every face has its pcurves from construction.
@@ -311,96 +535,16 @@ pub(crate) fn build_revolve(
     if !angle.is_finite() || angle <= 0. {
         return Err(OpError::Invalid("a revolution needs a positive angle"));
     }
-    let direction = axis
-        .direction
-        .try_normalize_over(f64::MIN_POSITIVE)
-        .ok_or(OpError::Invalid("an axis needs a direction"))?;
-    let wires = profile.wires();
-    match profile {
-        Profile::Region(region) if region.outer.curves.is_empty() => {
-            return Err(OpError::Invalid("a region with no curves"));
-        }
-        Profile::Region(_) if wires.iter().any(|w| !w.closed || w.curves.is_empty()) => {
-            return Err(OpError::Invalid(
-                "profile loops must be closed and have curves",
-            ));
-        }
-        Profile::Region(_) => {}
-        Profile::Chain(chain) => crate::extrude::profile::check_chain(chain)?,
-    }
-    let normal = Vector2::new(direction.y, -direction.x);
-    let size = wires
-        .iter()
-        .flat_map(|w| &w.curves)
-        .map(|c| {
-            let (lo, hi) = c.pcurve.domain();
-            let ends_max = [lo, hi]
-                .into_iter()
-                .map(|u| (c.pcurve.point(u).0 - axis.origin).length())
-                .fold(0., f64::max);
-            let ranged = Ranged::new(&c.pcurve, (lo.0, hi.0));
-            let aabb_max = ranged.aabb().map_or(0., |b| {
-                [
-                    Point2::new(b.min.x, b.min.y),
-                    Point2::new(b.min.x, b.max.y),
-                    Point2::new(b.max.x, b.min.y),
-                    Point2::new(b.max.x, b.max.y),
-                ]
-                .into_iter()
-                .map(|p| (p - axis.origin).length())
-                .fold(0., f64::max)
-            });
-            ends_max.max(aabb_max)
-        })
-        .fold(0., f64::max);
-    // A point within the tolerance of the vertices made there, or of rounding, is on the axis.
-    let near = BASE_TOLERANCE.max(ON_AXIS * size);
-    // The side of the axis the region is on, from proven distance ranges along all its curves.
-    let mut witness_min = f64::INFINITY;
-    let mut witness_max = f64::NEG_INFINITY;
-    let mut bound_min = f64::INFINITY;
-    let mut bound_max = f64::NEG_INFINITY;
-    for c in wires.iter().flat_map(|w| &w.curves) {
-        let r = signed_distance_range(&c.pcurve, &axis, normal, near);
-        witness_min = witness_min.min(r.witness_min);
-        witness_max = witness_max.max(r.witness_max);
-        bound_min = bound_min.min(r.bound_min);
-        bound_max = bound_max.max(r.bound_max);
-        if witness_min < -near && witness_max > near {
-            return Err(OpError::Invalid("a region on both sides of the axis"));
-        }
-    }
-    let sign = if witness_min.abs() > witness_max.abs() {
-        -1.
-    } else if witness_max.abs() > witness_min.abs() {
-        1.
-    } else if bound_min < -near && bound_max <= near {
-        -1.
-    } else {
-        1.
-    };
-    let opposite_bound = if sign > 0. { bound_min } else { -bound_max };
-    if opposite_bound < -near {
-        return Err(OpError::Invalid("a region on both sides of the axis"));
-    }
-    let across = normal * sign;
-    let to_3d = |v: Vector2| plane.rotation() * Vector3::new(v.x, v.y, 0.);
-    let origin = plane * Point3::new(axis.origin.x, axis.origin.y, 0.);
-    let frame =
-        golf_spaces::Rigid::new(isometry_from_axes(origin, to_3d(direction), to_3d(across))?)?;
+    check_profile(profile)?;
+    let axes = AxisFrame::new(&profile.wires(), plane, axis)?;
     let mut operation = Operation::construction()?;
     let ends = cap::build_ends(&mut operation, |edit| {
         let mut r = Revolution {
             edit,
-            plane,
-            frame,
-            axis,
-            direction,
-            across,
+            axes,
             angle: angle.min(TAU),
             whole: angle >= TAU,
             caps,
-            near,
         };
         match profile {
             Profile::Region(region) => r.region(region),
@@ -416,16 +560,10 @@ pub(crate) fn build_revolve(
 
 struct Revolution<'e, 'b> {
     edit: &'e mut Batch<'b>,
-    plane: golf_spaces::Rigid<Isometry<3>>,
-    /// z along the axis, x across it towards the region, in the sketch's plane.
-    frame: golf_spaces::Rigid<Isometry<3>>,
-    axis: Axis,
-    direction: Vector2,
-    across: Vector2,
+    axes: AxisFrame,
     angle: f64,
     whole: bool,
     caps: Caps,
-    near: f64,
 }
 
 /// The pcurves of the edges round one side face of a revolution.
@@ -438,42 +576,12 @@ struct SidePcurves {
     arcs: [Result<Pcurve, OpError>; 2],
 }
 
-/// A profile point's distance from the axis and height along it.
-type Meridian = (f64, f64);
-
 impl Revolution<'_, '_> {
-    fn meridian(&self, p: Point2) -> Meridian {
-        let d = p - self.axis.origin;
-        (d.dot(self.across), d.dot(self.direction))
-    }
-
-    /// The frame raised to height `h` along the axis.
-    fn at_height(&self, h: f64) -> Result<golf_spaces::Rigid<Isometry<3>>, OpError> {
-        Ok(self
-            .frame
-            .translated(self.frame.transform_vector(Vector3::Z * h))?)
-    }
-
-    /// The turn about the axis by `angle`.
-    fn turned(&self, angle: f64) -> Result<golf_spaces::Rigid<Isometry<3>>, OpError> {
-        let axis = (self.frame.rotation() * Vector3::Z).normalize();
-        let rotation = real::rotation3(axis, angle);
-        let o = self.frame.translation();
-        Ok(golf_spaces::Rigid::new(Isometry3::from_parts(
-            o - rotation * o,
-            rotation,
-        ))?)
-    }
-
-    fn point(&self, p: Point2) -> Point3 {
-        self.plane * Point3::new(p.x, p.y, 0.)
-    }
-
     /// The faces a region sweeps, and its caps where they are on and the turn is not whole, which
     /// are returned.
     fn region(&mut self, region: &Region) -> Result<[Vec<FaceKey>; 2], OpError> {
-        let start_cap = orient::plane(self.plane);
-        let end_cap = orient::plane(self.turned(self.angle)?.compose(self.plane)?);
+        let start_cap = orient::plane(self.axes.plane);
+        let end_cap = orient::plane(self.axes.turned(self.angle)?.compose(self.axes.plane)?);
         let mut faces = Vec::new();
         let (mut start_loops, mut end_loops) = (Vec::new(), Vec::new());
         let mut voids = Vec::new();
@@ -495,10 +603,10 @@ impl Revolution<'_, '_> {
         if !self.whole && self.caps == Caps::On {
             // Turning anticlockwise about the axis, the sweep leaves the start cap backwards and
             // the end cap forwards; the region's loops run anticlockwise about the plane's normal.
-            let normal = self.plane.rotation() * Vector3::Z;
-            let turning = self.frame.rotation() * Vector3::Y;
-            let end_normal = self.turned(self.angle)?.rotation() * normal;
-            let end_turning = self.turned(self.angle)?.rotation() * turning;
+            let normal = self.axes.plane.rotation() * Vector3::Z;
+            let turning = self.axes.frame.rotation() * Vector3::Y;
+            let end_normal = self.axes.turned(self.angle)?.rotation() * normal;
+            let end_turning = self.axes.turned(self.angle)?.rotation() * turning;
             for (end, (loops, surface, out, n)) in ends.iter_mut().zip([
                 (start_loops, start_cap, -turning, normal),
                 (end_loops, end_cap, end_turning, end_normal),
@@ -532,17 +640,22 @@ impl Revolution<'_, '_> {
         let single = wire.closed && curves.len() == 1;
         // Each corner's vertex holds the gap the sketch's join left there.
         let tolerances = cap::corner_tolerances(wire);
-        let end = self.turned(self.angle)?;
+        let end = self.axes.turned(self.angle)?;
         let axial = curves
             .iter()
             .enumerate()
             .map(|(j, c)| {
-                let range = signed_distance_range(&c.pcurve, &self.axis, self.across, self.near);
+                let range = signed_distance_range(
+                    &c.pcurve,
+                    &self.axes.axis,
+                    self.axes.across,
+                    self.axes.near,
+                );
                 [corners[j], corners[(j + 1) % count]]
                     .iter()
-                    .all(|&p| self.meridian(p).0.abs() <= self.near)
+                    .all(|&p| self.axes.meridian(p).0.abs() <= self.axes.near)
                     && range.proven
-                    && range.bound_min.abs().max(range.bound_max.abs()) <= self.near
+                    && range.bound_min.abs().max(range.bound_max.abs()) <= self.axes.near
             })
             .collect::<Vec<_>>();
         // A curve on the axis sweeps no face, and bounds only the caps.
@@ -566,18 +679,18 @@ impl Revolution<'_, '_> {
         let mut ends = Vec::new();
         let mut arcs = Vec::new();
         for (k, (&p, &tolerance)) in corners.iter().zip(&tolerances).enumerate() {
-            let (rho, h) = self.meridian(p);
-            let on_axis = rho.abs() <= self.near;
+            let (rho, h) = self.axes.meridian(p);
+            let on_axis = rho.abs() <= self.axes.near;
             if (self.whole && (on_axis || single)) || touching(k).all(|j| skipped[j]) {
                 starts.push(None);
                 ends.push(None);
                 arcs.push(None);
                 continue;
             }
-            let a = self.edit.add_vertex(self.point(p), tolerance)?;
+            let a = self.edit.add_vertex(self.axes.point(p), tolerance)?;
             let b = match on_axis || self.whole {
                 true => a,
-                false => self.edit.add_vertex(end * self.point(p), tolerance)?,
+                false => self.edit.add_vertex(end * self.axes.point(p), tolerance)?,
             };
             starts.push(Some(a));
             ends.push(Some(b));
@@ -587,7 +700,7 @@ impl Revolution<'_, '_> {
                 true => None,
                 false => {
                     let circle = Circle::new(rho, rho * self.angle)?;
-                    let curve = SpaceCurve::free(Curve::Circle(circle), self.at_height(h)?);
+                    let curve = SpaceCurve::free(Curve::Circle(circle), self.axes.at_height(h)?);
                     Some(self.edit.add_placed_edge(
                         &curve,
                         (Umm(0.), Umm(rho * self.angle)),
@@ -620,10 +733,12 @@ impl Revolution<'_, '_> {
                 true => None,
                 false => {
                     let identity = golf_spaces::Rigid::IDENTITY;
-                    let first = self.meridian_edge(identity, c, pair(&starts))?;
+                    let first = self
+                        .axes
+                        .meridian_edge(self.edit, identity, c, pair(&starts))?;
                     let last = match on_axis {
                         true => first,
-                        false => self.meridian_edge(end, c, pair(&ends))?,
+                        false => self.axes.meridian_edge(self.edit, end, c, pair(&ends))?,
                     };
                     // On both caps the profile curve is the sketch's own.
                     let known = Some(Arc::new(c.pcurve.clone()));
@@ -640,46 +755,16 @@ impl Revolution<'_, '_> {
         Ok((start_loop, end_loop))
     }
 
-    /// The profile curve as an edge, placed by `placed` after the sketch's plane: a curve of its
-    /// own, with the same `u`, so that the faces it sweeps can fit their pcurves to it.
-    fn meridian_edge(
-        &mut self,
-        placed: golf_spaces::Rigid<Isometry<3>>,
-        c: &WireCurve,
-        ends: [VertexKey; 2],
-    ) -> Result<EdgeKey, OpError> {
-        let curve = c.pcurve.curve().in_xy_plane()?;
-        let isometry = c.pcurve.isometry();
-        let turn = real::angle2(isometry.rotation());
-        let shift = isometry.translation();
-        let lifted = Isometry3::from_parts(
-            Vector3::new(shift.x, shift.y, 0.),
-            real::rotation3(Vector3::Z, turn),
-        );
-        let curve = SpaceCurve::free(
-            curve,
-            placed
-                .compose(self.plane)?
-                .compose(golf_spaces::Rigid::new(lifted)?)?,
-        );
-        Ok(self.edit.add_placed_edge(
-            &curve,
-            (Umm(0.), Umm(c.pcurve.span())),
-            ends,
-            BASE_TOLERANCE,
-        )?)
-    }
-
     /// The surface a profile curve sweeps.
     fn surface(&self, c: &WireCurve) -> Result<Surface, OpError> {
         let span = c.pcurve.span();
         let (a, b) = (
-            self.meridian(c.pcurve.point(Umm(0.)).0),
-            self.meridian(c.pcurve.point(Umm(span)).0),
+            self.axes.meridian(c.pcurve.point(Umm(0.)).0),
+            self.axes.meridian(c.pcurve.point(Umm(span)).0),
         );
         Ok(match c.pcurve.curve() {
-            Curve::Line(_) if (a.1 - b.1).abs() <= self.near => Surface::Plane(Plane),
-            Curve::Line(_) if (a.0 - b.0).abs() <= self.near => {
+            Curve::Line(_) if (a.1 - b.1).abs() <= self.axes.near => Surface::Plane(Plane),
+            Curve::Line(_) if (a.0 - b.0).abs() <= self.axes.near => {
                 Surface::Cylinder(Cylinder::new(a.0)?)
             }
             Curve::Line(_) => {
@@ -689,8 +774,8 @@ impl Revolution<'_, '_> {
                 Surface::Cone(Cone::new(rho, half_angle)?)
             }
             Curve::Circle(circle) => {
-                let centre = self.meridian(c.pcurve.isometry() * Point2::ZERO);
-                match centre.0.abs() <= self.near {
+                let centre = self.axes.meridian(c.pcurve.isometry() * Point2::ZERO);
+                match centre.0.abs() <= self.axes.near {
                     true => Surface::Sphere(Sphere::new(circle.radius())?),
                     false if centre.0 > circle.radius() => {
                         Surface::Torus(Torus::new(centre.0, circle.radius())?)
@@ -709,52 +794,22 @@ impl Revolution<'_, '_> {
             }
             profile => Surface::Revolution(Box::new(Turned::from_placed(
                 profile.clone(),
-                self.profile_placement(c)?,
+                self.axes.profile_placement(c)?,
             )?)),
         })
-    }
-
-    /// 1 where the axis's direction is anticlockwise from `across` in the sketch's plane, else -1:
-    /// then a profile in the plane of distance from the axis and height along it is a mirror image.
-    fn height_sign(&self) -> f64 {
-        let turn = self.across.x * self.direction.y - self.across.y * self.direction.x;
-        turn.signum()
-    }
-
-    /// The frame a [`Turned`] surface is placed by: [`Self::frame`], turned over about `across`
-    /// where [`Self::height_sign`] is negative, so that the profile in it is not a mirror image.
-    fn turned_frame(&self) -> Result<golf_spaces::Rigid<Isometry<3>>, OpError> {
-        if self.height_sign() > 0. {
-            return Ok(self.frame);
-        }
-        let over = Isometry3::from_parts(Vector3::ZERO, real::rotation3(Vector3::X, PI));
-        Ok(self.frame.compose(golf_spaces::Rigid::new(over)?)?)
-    }
-
-    /// The placement of the profile curve in the xz plane of [`Self::turned_frame`].
-    fn profile_placement(&self, c: &WireCurve) -> Result<golf_spaces::Rigid<Isometry<2>>, OpError> {
-        let isometry = c.pcurve.isometry();
-        let (rho, h) = self.meridian(isometry * Point2::ZERO);
-        let turn = real::angle2(isometry.rotation()) - real::atan2(self.across.y, self.across.x);
-        Ok(golf_spaces::Rigid::new(
-            golf_spaces::Isometry2::from_parts(
-                Vector2::new(rho, self.height_sign() * h),
-                golf_spaces::Rotation2::from_angle(turn),
-            ),
-        )?)
     }
 
     /// The height the surface of a profile curve is placed at.
     fn height(&self, c: &WireCurve) -> f64 {
         let span = c.pcurve.span();
         let (a, b) = (
-            self.meridian(c.pcurve.point(Umm(0.)).0),
-            self.meridian(c.pcurve.point(Umm(span)).0),
+            self.axes.meridian(c.pcurve.point(Umm(0.)).0),
+            self.axes.meridian(c.pcurve.point(Umm(span)).0),
         );
         match c.pcurve.curve() {
-            Curve::Circle(_) => self.meridian(c.pcurve.isometry() * Point2::ZERO).1,
-            Curve::Line(_) if (a.1 - b.1).abs() <= self.near => a.1,
-            Curve::Line(_) if (a.0 - b.0).abs() <= self.near => 0.,
+            Curve::Circle(_) => self.axes.meridian(c.pcurve.isometry() * Point2::ZERO).1,
+            Curve::Line(_) if (a.1 - b.1).abs() <= self.axes.near => a.1,
+            Curve::Line(_) if (a.0 - b.0).abs() <= self.axes.near => 0.,
             _ => match a.0 >= b.0 {
                 true => a.1,
                 false => b.1,
@@ -767,18 +822,21 @@ impl Revolution<'_, '_> {
     /// on the axis sweeps no arc, and its pcurve is an error.
     fn pcurves(&self, c: &WireCurve, geometry: &Surface) -> Result<SidePcurves, OpError> {
         let span = c.pcurve.span();
-        let ends = [0., span].map(|t| self.meridian(c.pcurve.point(Umm(t)).0));
+        let ends = [0., span].map(|t| self.axes.meridian(c.pcurve.point(Umm(t)).0));
         // `u` per radian turned, and `v` at each end of the profile curve.
         let (scale, v) = match (geometry, c.pcurve.curve()) {
             (Surface::Plane(_), _) => (None, [0.; 2]),
             (Surface::Sphere(_) | Surface::Torus(_), Curve::Circle(circle)) => {
                 let r = circle.radius();
-                let centre = self.meridian(c.pcurve.isometry() * Point2::ZERO);
+                let centre = self.axes.meridian(c.pcurve.isometry() * Point2::ZERO);
                 let start = real::atan2(ends[0].1 - centre.1, ends[0].0 - centre.0);
                 // The way the profile runs round its centre, seen with the distance from the axis
                 // across and the height up.
                 let tangent = c.pcurve.tangent(Umm(0.));
-                let (across, up) = (tangent.dot(self.across), tangent.dot(self.direction));
+                let (across, up) = (
+                    tangent.dot(self.axes.across),
+                    tangent.dot(self.axes.direction),
+                );
                 let way = ((ends[0].0 - centre.0) * up - (ends[0].1 - centre.1) * across).signum();
                 let scale = match geometry {
                     Surface::Torus(t) => t.major_radius(),
@@ -795,7 +853,7 @@ impl Revolution<'_, '_> {
             }
             // `v` is the profile's `u`; `u` runs backwards where the frame is turned over.
             (Surface::Revolution(turned), _) => {
-                (Some(self.height_sign() * turned.u_scale()), [0., span])
+                (Some(self.axes.height_sign() * turned.u_scale()), [0., span])
             }
             _ => unreachable!(
                 "`surface` makes only planes, cylinders, cones, spheres, tori and revolutions"
@@ -849,8 +907,8 @@ impl Revolution<'_, '_> {
             arcs: [a, b],
         } = self.pcurves(c, &geometry)?;
         let placement = match geometry {
-            Surface::Revolution(_) => self.turned_frame()?,
-            _ => self.at_height(self.height(c))?,
+            Surface::Revolution(_) => self.axes.turned_frame()?,
+            _ => self.axes.at_height(self.height(c))?,
         };
         let surface = Arc::new(Placed::new(geometry, placement));
         let coedge = |edge, reversed, pcurve: Pcurve| {
@@ -882,13 +940,13 @@ impl Revolution<'_, '_> {
             (Some(_), false) => vec![boundary],
             _ => boundary.into_iter().map(|c| vec![c]).collect(),
         };
-        let normal = self.plane.rotation() * Vector3::Z;
-        let turning = self.frame.rotation() * Vector3::Y;
+        let normal = self.axes.plane.rotation() * Vector3::Z;
+        let turning = self.axes.frame.rotation() * Vector3::Y;
         if turning.dot(normal) < 0. {
             loops = loops.into_iter().map(orient::reversed).collect();
         }
-        let (middle, out) = orient::out_of_profile(self.plane, c);
-        let same = orient::same_sense(&surface, self.point(middle), out)?;
+        let (middle, out) = orient::out_of_profile(self.axes.plane, c);
+        let same = orient::same_sense(&surface, self.axes.point(middle), out)?;
         Ok(self
             .edit
             .add_placed_face(&surface, same, loops, BASE_TOLERANCE)?)

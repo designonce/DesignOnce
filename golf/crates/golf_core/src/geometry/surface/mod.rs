@@ -5,6 +5,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 //! one.
 
 mod bounds;
+pub(in crate::geometry) use bounds::Spacing;
 mod cells;
 mod closure;
 mod collapse;
@@ -13,6 +14,7 @@ mod cylinder;
 mod derivatives;
 pub(in crate::geometry) use derivatives::sin_cos_derivatives;
 mod extrusion;
+mod helicoid;
 mod hierarchy;
 mod iso_circles;
 mod kind;
@@ -44,6 +46,7 @@ use golf_spaces::Point2;
 use golf_spaces::Point3;
 use golf_spaces::Vector2;
 use golf_spaces::Vector3;
+pub use helicoid::Helicoid;
 pub use hierarchy::CONE_LIMITS;
 pub use hierarchy::CYLINDER_LIMITS;
 pub use hierarchy::EXTRUSION_LIMITS;
@@ -166,6 +169,8 @@ pub enum Surface {
     Loft(Box<Loft>),
     /// A profile carried along a path.
     Sweep(Box<Sweep>),
+    /// A profile turned about z while it rises along it.
+    Helicoid(Box<Helicoid>),
     /// Another surface moved a distance along its normal.
     Offset(Box<Offset>),
     /// A mesh face's triangles.
@@ -224,6 +229,7 @@ impl Surface {
             Surface::Extrusion(s) => s.point(uv),
             Surface::Loft(s) => s.point(uv),
             Surface::Sweep(s) => s.point(uv),
+            Surface::Helicoid(s) => s.point(uv),
             Surface::Offset(s) => s.point(uv),
             Surface::Mesh(s) => s.point(uv),
             Surface::Nurbs(s) => s.point(uv),
@@ -242,6 +248,7 @@ impl Surface {
             Surface::Extrusion(s) => s.derivatives(uv),
             Surface::Loft(s) => s.derivatives(uv),
             Surface::Sweep(s) => s.derivatives(uv),
+            Surface::Helicoid(s) => s.derivatives(uv),
             Surface::Offset(s) => s.derivatives(uv),
             Surface::Mesh(s) => s.derivatives(uv),
             Surface::Nurbs(s) => s.derivatives(uv),
@@ -258,6 +265,7 @@ impl Surface {
             Surface::Revolution(s) => s.point_and_derivatives(uv),
             Surface::Nurbs(s) => s.point_and_derivatives(uv),
             Surface::Sweep(s) => s.point_and_derivatives(uv),
+            Surface::Helicoid(s) => s.point_and_derivatives(uv),
             Surface::Offset(s) => s.point_and_derivatives(uv),
             Surface::Loft(s) => s.point_and_derivatives(uv),
             _ => (self.point(uv), self.derivatives(uv)),
@@ -294,9 +302,11 @@ impl Surface {
     /// in a few steps.
     pub fn costly_bounds(&self) -> bool {
         match self {
-            Surface::Revolution(_) | Surface::Loft(_) | Surface::Sweep(_) | Surface::Offset(_) => {
-                true
-            }
+            Surface::Revolution(_)
+            | Surface::Loft(_)
+            | Surface::Sweep(_)
+            | Surface::Helicoid(_)
+            | Surface::Offset(_) => true,
             Surface::Extrusion(s) => s.second_bound(0., 0.).is_none(),
             Surface::Plane(_)
             | Surface::Cylinder(_)
@@ -316,6 +326,7 @@ impl Surface {
             Surface::Extrusion(s) => s.clamped_rectangle(),
             Surface::Loft(s) => Some(s.rectangle()),
             Surface::Sweep(s) => Some(s.rectangle()),
+            Surface::Helicoid(s) => Some(s.rectangle()),
             Surface::Offset(o) => Some(o.rectangle()),
             Surface::Nurbs(n) => {
                 let (lo, hi) = n.spline().domain();
@@ -337,6 +348,7 @@ impl Surface {
             Surface::Extrusion(s) => s.periods(),
             Surface::Loft(s) => s.periods(),
             Surface::Sweep(s) => s.periods(),
+            Surface::Helicoid(s) => s.periods(),
             Surface::Offset(s) => s.periods(),
             Surface::Mesh(_) => [None, None],
             Surface::Nurbs(s) => s.periods(),
@@ -357,6 +369,7 @@ impl Surface {
             }
             Surface::Extrusion(e) => [of_curve(e.section()), Vec::new()],
             Surface::Revolution(r) => [Vec::new(), of_curve(r.profile())],
+            Surface::Helicoid(h) => [Vec::new(), of_curve(h.profile().curve())],
             _ => [Vec::new(), Vec::new()],
         }
     }
@@ -385,6 +398,7 @@ impl Surface {
             | Surface::Extrusion(_)
             | Surface::Loft(_)
             | Surface::Sweep(_)
+            | Surface::Helicoid(_)
             | Surface::Offset(_)
             | Surface::Mesh(_) => [[None; 2]; 2],
         }
@@ -458,6 +472,7 @@ impl Surface {
             Surface::Nurbs(s) => s.refine_from(p, hint, tolerance),
             Surface::Loft(s) => s.refine_from(p, hint)?,
             Surface::Sweep(s) => s.refine_from(p, hint)?,
+            Surface::Helicoid(s) => s.refine_from(p, hint)?,
             Surface::Offset(s) => s.refine_from(p, hint)?,
             _ => return self.project_within(p, Some(hint), tolerance),
         };
@@ -499,6 +514,16 @@ impl Surface {
                 .map(with_period);
             }
             Self::Sweep(s) => {
+                return search::project_cells_with(
+                    s.as_ref(),
+                    s.hierarchy(),
+                    p,
+                    hint,
+                    Some(request),
+                )
+                .map(with_period);
+            }
+            Self::Helicoid(s) => {
                 return search::project_cells_with(
                     s.as_ref(),
                     s.hierarchy(),
@@ -581,6 +606,7 @@ impl Surface {
             Surface::Extrusion(s) => s.project(p, hint, None)?,
             Surface::Loft(s) => s.project(p, hint)?,
             Surface::Sweep(s) => s.project(p, hint)?,
+            Surface::Helicoid(s) => s.project(p, hint)?,
             Surface::Offset(s) => s.project(p, hint)?,
             Surface::Mesh(s) => s.project(p),
             Surface::Nurbs(s) => s.project(p, hint, tolerance, limit)?,
@@ -637,6 +663,12 @@ impl From<Loft> for Surface {
 impl From<Sweep> for Surface {
     fn from(s: Sweep) -> Self {
         Surface::Sweep(Box::new(s))
+    }
+}
+
+impl From<Helicoid> for Surface {
+    fn from(s: Helicoid) -> Self {
+        Surface::Helicoid(Box::new(s))
     }
 }
 

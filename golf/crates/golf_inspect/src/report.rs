@@ -172,6 +172,8 @@ pub enum ShapeKind {
     Loft,
     /// A surface made by moving a curve along a path.
     Sweep,
+    /// A surface made by turning a curve about an axis while it moves along the axis.
+    Helicoid,
     /// A surface at a constant distance from another surface.
     Offset,
     /// A surface given as triangles.

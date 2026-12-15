@@ -18,10 +18,12 @@ use serde::Serialize;
 use crate::Axis;
 use crate::EntityId;
 use crate::ErrorKind;
+use crate::Hand;
 use crate::ModelError;
 use crate::Part;
 use crate::Point3;
 use crate::Result;
+use crate::ThreadSide;
 use crate::Vector3;
 
 /// The machined features of a part, from [`Part::features`], with faces, edges and vertices named
@@ -163,24 +165,54 @@ pub struct HoleSection {
     pub base: Option<Vec<EntityId>>,
 }
 
-/// A modelled thread: two chains of cylinders about one axis, of different radii, both meeting the
-/// same two faces, the thread's flanks. It is geometry in the part, not a thread note.
+/// A modelled thread: geometry in the part, not a thread note. It is helicoid faces about one
+/// axis, as golf makes threads, with the cylinders or cones about the axis that neighbour them; or
+/// two chains of cylinders about one axis, of different radii, both meeting the same two faces,
+/// its flanks, as imported threads often are. Nothing exact gives the pitch of the second kind,
+/// so it and what follows from it are `None`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Thread {
-    /// The axis of the larger chain's first cylinder.
+    /// The thread's axis. For a thread of helicoid faces it starts at the end of the flanks where
+    /// the diameters are least and points along the thread; for the other kind it is the larger
+    /// chain's first cylinder's axis.
     pub axis: Axis,
-    /// The larger chain's diameter, in millimetres.
+    /// The diameter of the crests of an outside thread or the roots of an inside one, in
+    /// millimetres, at the axis's origin.
     pub major_diameter: f64,
-    /// The smaller chain's diameter, in millimetres.
+    /// The diameter of the roots of an outside thread or the crests of an inside one, in
+    /// millimetres, at the axis's origin.
     pub minor_diameter: f64,
-    /// The larger chain's cylinders, in key order.
+    /// The diameter at which the ridges are half a pitch long along the axis, in millimetres, at
+    /// the axis's origin; `None` where the flanks are not straight in a plane through the axis.
+    pub pitch_diameter: Option<f64>,
+    /// The faces at the major diameter, in key order.
     pub major_faces: Vec<EntityId>,
-    /// The smaller chain's cylinders, in key order.
+    /// The faces at the minor diameter, in key order.
     pub minor_faces: Vec<EntityId>,
-    /// The two flank faces, in key order.
+    /// The faces between the two diameters, in key order: two for each start, more where a face
+    /// is split.
     pub flanks: Vec<EntityId>,
-    /// The major cylinders, then the minor cylinders, then the flanks.
+    /// The major faces, then the minor faces, then the flanks.
     pub faces: Vec<EntityId>,
+    /// Outside, on a shaft, or inside, in a hole: which way the faces' outward normals point from
+    /// the axis.
+    pub side: ThreadSide,
+    /// Which way the thread turns as it advances.
+    pub hand: Option<Hand>,
+    /// The distance between neighbouring ridges along the axis, in millimetres.
+    pub pitch: Option<f64>,
+    /// The number of separate ridges that wind side by side.
+    pub starts: Option<u32>,
+    /// The angle between the two flanks of a ridge, in radians.
+    pub flank_angle_radians: Option<f64>,
+    /// How much the diameters grow for each millimetre along the axis: zero for a parallel
+    /// thread.
+    pub taper: f64,
+    /// How far the flanks reach along the axis, in millimetres.
+    pub length: f64,
+    /// The standard thread it is, such as `"M6"` or `"1/2-14 NPT"`, with its starts and hand but
+    /// no class: the listed thread whose form, pitch, taper and diameters agree with it.
+    pub designation: Option<String>,
 }
 
 /// A region sunk into the part from a flat floor.
@@ -555,6 +587,7 @@ impl FeatureDetails {
                     axis: thread.axis,
                     major_diameter: thread.major_diameter,
                     minor_diameter: thread.minor_diameter,
+                    pitch_diameter: thread.pitch_diameter,
                     major_faces: thread
                         .major_faces
                         .iter()
@@ -567,8 +600,16 @@ impl FeatureDetails {
                         .copied()
                         .map(EntityId::from)
                         .collect(),
-                    flanks: thread.flanks.into_iter().map(EntityId::from).collect(),
+                    flanks: thread.flanks.iter().copied().map(EntityId::from).collect(),
                     faces: thread.faces().map(EntityId::from).collect(),
+                    side: thread.side,
+                    hand: thread.hand,
+                    pitch: thread.pitch,
+                    starts: thread.starts,
+                    flank_angle_radians: thread.flank_angle,
+                    taper: thread.taper,
+                    length: thread.length,
+                    designation: thread.designation.map(|d| d.to_string()),
                 })
                 .collect(),
             pockets: source
@@ -699,6 +740,8 @@ impl From<&golf_features::HoleSection> for HoleSection {
 
 #[cfg(test)]
 mod tests {
+    use core::f64::consts::PI;
+
     use golf_core::geometry::Entity;
     use golf_features as source;
 
@@ -1073,9 +1116,20 @@ mod tests {
                 .expect("the thread direction is nonzero"),
             major_diameter: 8.25,
             minor_diameter: 6.75,
+            pitch_diameter: Some(7.5),
             major_faces: f.clone(),
             minor_faces: base.clone(),
-            flanks: [faces[5], faces[4]],
+            flanks: vec![faces[5], faces[4]],
+            side: ThreadSide::External,
+            hand: Some(Hand::Left),
+            pitch: Some(1.5),
+            starts: Some(2),
+            flank_angle: Some(PI / 3.),
+            taper: 0.,
+            length: 12.,
+            designation: Some(
+                golf_threads::Designation::parse("M16xPh3P1.5-LH").expect("a listed thread"),
+            ),
         };
         let corner = source::SharpCorner {
             vertices: vec![vertices[2], vertices[0]],
@@ -1261,6 +1315,30 @@ mod tests {
         assert_eq!(t.major_faces, ids(&thread.major_faces));
         assert_eq!(t.minor_faces, ids(&thread.minor_faces));
         assert_eq!(t.flanks, ids(&thread.flanks));
+        assert_eq!(
+            (
+                t.pitch_diameter,
+                t.side,
+                t.hand,
+                t.pitch,
+                t.starts,
+                t.flank_angle_radians,
+                t.taper,
+                t.length,
+                t.designation.as_deref()
+            ),
+            (
+                Some(7.5),
+                ThreadSide::External,
+                Some(Hand::Left),
+                Some(1.5),
+                Some(2),
+                Some(PI / 3.),
+                0.,
+                12.,
+                Some("M16xPh3P1.5-LH")
+            )
+        );
         assert_eq!(
             t.faces,
             thread.faces().map(EntityId::from).collect::<Vec<_>>()

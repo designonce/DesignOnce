@@ -44,16 +44,16 @@ impl SplineSurface {
 
 /// A polynomial and a bound on the error of each of its coefficients (of its length, for vector
 /// coefficients).
-struct Tracked<T> {
-    polynomial: Bernstein<T>,
-    error: f64,
+pub(in crate::nurbs) struct Tracked<T> {
+    pub(in crate::nurbs) polynomial: Bernstein<T>,
+    pub(in crate::nurbs) error: f64,
 }
 
-type Scalar = Tracked<f64>;
-type Vector = Tracked<Vector3>;
+pub(in crate::nurbs) type Scalar = Tracked<f64>;
+pub(in crate::nurbs) type Vector = Tracked<Vector3>;
 
 /// A coefficient's size.
-trait Magnitude {
+pub(in crate::nurbs) trait Magnitude {
     fn magnitude(&self) -> f64;
 }
 
@@ -79,7 +79,7 @@ where
         + std::ops::Mul<f64, Output = T>,
 {
     /// The largest coefficient's size.
-    fn most(&self) -> f64 {
+    pub(in crate::nurbs) fn most(&self) -> f64 {
         self.polynomial
             .coefficients
             .iter()
@@ -87,7 +87,7 @@ where
     }
 
     /// A coefficient of the derivative is `n` times the difference of two.
-    fn derivative(&self, axis: usize) -> Self {
+    pub(in crate::nurbs) fn derivative(&self, axis: usize) -> Self {
         let n = self.polynomial.shape[axis].saturating_sub(1) as f64;
         Self {
             polynomial: self.polynomial.derivative(axis),
@@ -96,7 +96,7 @@ where
     }
 
     /// A coefficient of a product is a weighted mean of products of coefficients.
-    fn times(&self, other: &Scalar, weights: &mut ProductWeights) -> Self {
+    pub(in crate::nurbs) fn times(&self, other: &Scalar, weights: &mut ProductWeights) -> Self {
         let (a, b) = (self.most(), other.most());
         Self {
             polynomial: self.polynomial.times(&other.polynomial, weights),
@@ -108,7 +108,12 @@ where
     }
 
     /// `self + sign · other`, each raised to the larger degree each way.
-    fn combined(&self, other: &Self, sign: f64, weights: &mut ProductWeights) -> Self {
+    pub(in crate::nurbs) fn combined(
+        &self,
+        other: &Self,
+        sign: f64,
+        weights: &mut ProductWeights,
+    ) -> Self {
         let shape =
             [0, 1].map(|axis| self.polynomial.shape[axis].max(other.polynomial.shape[axis]));
         let [a, b] = [&self.polynomial, &other.polynomial].map(|p| raised(p, shape, weights));
@@ -122,7 +127,9 @@ where
                     .collect(),
                 shape,
             },
-            error: self.error + other.error + rounding::of(2. * (self.most() + other.most())),
+            error: self.error
+                + sign.abs() * other.error
+                + rounding::of(2. * (self.most() + sign.abs() * other.most())),
         }
     }
 }
@@ -151,7 +158,7 @@ where
 
 impl Vector {
     /// Each coordinate of a cross product is a difference of two products of coordinates.
-    fn cross(&self, other: &Self, weights: &mut ProductWeights) -> Self {
+    pub(in crate::nurbs) fn cross(&self, other: &Self, weights: &mut ProductWeights) -> Self {
         let (a, b) = (self.most(), other.most());
         Self {
             polynomial: crate::nurbs::stationary::cross(
@@ -164,7 +171,7 @@ impl Vector {
         }
     }
 
-    fn dot(&self, other: &Self, weights: &mut ProductWeights) -> Scalar {
+    pub(in crate::nurbs) fn dot(&self, other: &Self, weights: &mut ProductWeights) -> Scalar {
         let (a, b) = (self.most(), other.most());
         Scalar {
             polynomial: crate::nurbs::stationary::dot(&self.polynomial, &other.polynomial, weights),
@@ -178,7 +185,7 @@ impl Vector {
 
 impl Scalar {
     /// The least and largest values over the patch, each moved out by the coefficients' error.
-    fn range(&self) -> (f64, f64) {
+    pub(in crate::nurbs) fn range(&self) -> (f64, f64) {
         let coefficients = &self.polynomial.coefficients;
         (
             coefficients.iter().copied().fold(f64::INFINITY, f64::min) - self.error,

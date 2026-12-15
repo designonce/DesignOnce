@@ -45,6 +45,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 | `golf::surfacing`     | `golf_surfacing`       | lofts, the frames of sweeps and the geometry of blends                  |
 | `golf::intersect`     | `golf_core::intersect` | intersections of curves, surfaces and faces                             |
 | `golf::ops`           | `golf_ops`             | modelling operations: primitives, extrusions, Booleans, blends          |
+| `golf::threads`       | `golf_threads`         | standard screw threads: sizes, designations, diameters and limits       |
 | `golf::features`      | `golf_features`        | features found from faces and edges: machined, moulded, sheet metal     |
 | `golf::clearance`     | `golf_clearance`       | distances and contacts between parts, on meshes and then faces          |
 | `golf::inspect`       | `golf_inspect`         | measurements and properties of finished geometry, for a person to read  |

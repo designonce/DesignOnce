@@ -336,11 +336,35 @@ fn a_concave_polygon_is_swept_along_a_helix() {
 
 #[test]
 fn a_square_is_swept_along_a_spline_by_a_frenet_frame() {
-    let part = Sketch::rectangle(2., 2.)
-        .expect("a square")
-        .sweep_with(&spline_path(), FrameMode::Frenet)
-        .expect("a square along a spline by a Frenet frame");
+    // Through a turn of a helix of radius 10 about x = -10, rising 40 a turn: it keeps bending.
+    let coil = Path::spline(
+        &[
+            Point3::ZERO,
+            Point3::new(-10., 10., 10.),
+            Point3::new(-20., 0., 20.),
+            Point3::new(-10., -10., 30.),
+            Point3::new(0., 0., 40.),
+        ],
+        None,
+    )
+    .expect("the coil's points are distinct");
+    let square = Sketch::rectangle(2., 2.).expect("a square");
+    let part = square
+        .sweep_with(&coil, FrameMode::Frenet)
+        .expect("a square along a coiled spline by a Frenet frame");
     assert_one_solid(&part, "Frenet square");
+    // The spline nearly straightens near u = 15.94, where its Frenet frame turns half a turn.
+    let error = square
+        .sweep_with(&spline_path(), FrameMode::Frenet)
+        .expect_err("a Frenet frame where the path nearly straightens");
+    assert_eq!(error.kind, ErrorKind::InvalidArgument, "{error}");
+    assert_eq!(
+        error.to_string(),
+        "sweep: between u = 15.7838 and u = 16.1059, near (0.0005, 3.4168, 16.1801), the path's \
+         Frenet frame may turn the profile round the path faster than along it, as it does where a \
+         path nearly straightens; the default frame, which turns as little as it can, carries the \
+         profile along it"
+    );
 }
 
 #[test]
@@ -795,6 +819,15 @@ fn thread() -> Part {
 
 #[test]
 fn a_threaded_rod_is_modelled() {
+    let middle = Location::translation(0., 0., 4.).expect("a translation");
+    let rod = Part::threaded_rod("M6", 6., Some(&middle)).expect("an M6 rod");
+    assert_one_solid(&rod, "threaded rod");
+    assert_z_range(&rod, [1., 7.], "threaded rod");
+}
+
+/// A thread's form swept along a helix by a Frenet frame, fused to its core.
+#[test]
+fn a_thread_form_swept_along_a_helix_is_modelled() {
     let mut rod = Part::cylinder(
         MINOR_RADIUS,
         9.,
@@ -820,10 +853,10 @@ fn a_threaded_rod_is_modelled() {
 fn a_tapped_hole_is_modelled() {
     let middle = Location::translation(0., 0., 4.).expect("a translation");
     let mut block = Part::cuboid(10., 10., 6., Some(&middle)).expect("a block");
+    let top = Location::translation(0., 0., 7.).expect("a translation");
     block
-        .cut(&Part::cylinder(MINOR_RADIUS, 8., Some(&middle)).expect("a hole's cylinder"))
-        .expect("a hole through the block");
-    block.cut(&thread()).expect("the thread cut into the hole");
+        .tapped_hole(&[top], "M6", None, None)
+        .expect("an M6 tapped hole through the block");
     assert_one_solid(&block, "tapped block");
     assert_z_range(&block, [1., 7.], "tapped block");
 }

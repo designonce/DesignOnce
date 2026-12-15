@@ -26,6 +26,7 @@ pub use golf_spaces as spaces;
 pub use golf_step as step;
 pub use golf_step_io as step_io;
 pub use golf_surfacing as surfacing;
+pub use golf_threads as threads;
 pub use golf_transfer as transfer;
 pub use golf_visibility as visibility;
 pub use golf_xt_io as xt_io;

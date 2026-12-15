@@ -160,25 +160,34 @@ pub(in crate::intersect) fn corrected_within(
             return Err(Missed::Unsettled);
         }
         let moved = (next - p).length();
+        let feet = (p - pa).length().max((p - pb).length());
         // The feet are points of the surfaces, so each is at most this far from `next`.
-        let off = (p - pa).length().max((p - pb).length()) + moved;
+        let off = feet + moved;
         p = next;
-        if moved <= settles && (pa - pb).length() <= tolerance {
-            return Ok(Corrected {
-                point: p,
-                tangent: tangent.normalize(),
-                off,
-                uv: [ua, ub],
-            });
+        if moved <= settles {
+            // A foot clamped to its surface's rectangle can leave a settled point off the
+            // surface, as past the end of a line two surfaces share.
+            if feet > tolerance {
+                return Err(Missed::Unsettled);
+            }
+            if (pa - pb).length() <= tolerance {
+                return Ok(Corrected {
+                    point: p,
+                    tangent: tangent.normalize(),
+                    off,
+                    uv: [ua, ub],
+                });
+            }
         }
     }
     let (pa, na, ua) = nearest(a, &p, ha, settles).ok_or(Missed::Unsettled)?;
     let (pb, nb, ub) = nearest(b, &p, hb, settles).ok_or(Missed::Unsettled)?;
-    match (pa - pb).length() <= tolerance {
+    let off = (p - pa).length().max((p - pb).length());
+    match (pa - pb).length() <= tolerance && off <= tolerance {
         true => Ok(Corrected {
             point: p,
             tangent: na.cross(nb).normalize(),
-            off: (p - pa).length().max((p - pb).length()),
+            off,
             uv: [ua, ub],
         }),
         false => Err(Missed::Unsettled),
@@ -1920,6 +1929,43 @@ mod tests {
             let to_sphere = ((c.point - centre).length() - 1.5).abs();
             assert!(to_cylinder <= c.off, "{to_cylinder} past {}", c.off);
             assert!(to_sphere <= c.off, "{to_sphere} past {}", c.off);
+        }
+    }
+
+    #[test]
+    fn a_point_past_the_end_of_an_edge_two_clamped_surfaces_share_is_on_neither() {
+        const TOLERANCE: f64 = 1e-7;
+        // The strip in x = 0 from z = -1 to 1, and the strip turned 30° about y and moved so that
+        // its side at z = -1 is the first's at z = 1: they share the line x = 0, z = 1 from y = 0
+        // to 10. Past y = 10 the line is where the planes of both strips meet, and both strips'
+        // nearest points are their shared corner.
+        let turn = core::f64::consts::FRAC_PI_6;
+        let (sin, cos) = real::sin_cos(turn);
+        let flat = strip(10.);
+        let turned = flat
+            .moved(
+                golf_spaces::Rigid::new(Isometry3::from_parts(
+                    Vector3::new(sin, 0., 1. + cos),
+                    golf_spaces::Rotation3::from_rotation_y(turn),
+                ))
+                .expect("finite placement"),
+            )
+            .expect("a turned strip");
+        let [a, b] = [flat.borrowed(), turned.borrowed()];
+        for (y, on_both) in [
+            (5., true),
+            (10. + TOLERANCE / 2., true),
+            (10. + 2. * TOLERANCE, false),
+        ] {
+            let side = Point3::new(0., y, 1.);
+            match corrected(a, b, side, None, TOLERANCE) {
+                Ok(on) => {
+                    assert!(on_both, "{y}: {on:?}");
+                    assert!((on.point - side).length() <= on.off, "{:?}", on.point);
+                    assert!(on.off <= TOLERANCE, "{y}: {}", on.off);
+                }
+                Err(missed) => assert!(!on_both && missed == Missed::Unsettled, "{y}: {missed:?}"),
+            }
         }
     }
 

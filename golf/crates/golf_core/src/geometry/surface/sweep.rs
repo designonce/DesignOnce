@@ -5,7 +5,6 @@ use std::sync::Arc;
 
 use golf_spaces::Point3;
 use golf_spaces::Vector3;
-use golf_spaces::rounding;
 
 use super::SurfaceBounds;
 use super::cells;
@@ -13,7 +12,6 @@ use super::cells::CellSurface;
 use super::hierarchy::SurfaceHierarchy;
 use super::profile::ProfileBounds;
 use super::search;
-use crate::geometry::Curve;
 use crate::geometry::Depth;
 use crate::geometry::GeometryError;
 use crate::geometry::Pcurve;
@@ -60,7 +58,6 @@ impl Sweep {
         if profile.origin() != 0. {
             return Err(GeometryError::Start(profile.origin()));
         }
-        let isometry = profile.isometry();
         let [from, to] = range.map(|u| u.0);
         let span = frame.path().geometry.span();
         if !(0. <= from && from < to && to <= span) {
@@ -70,23 +67,7 @@ impl Sweep {
         if depth > crate::geometry::MAX_DEPTH {
             return Err(GeometryError::Depth(depth));
         }
-        let whole = |period: f64| {
-            period.is_finite() && rounding::params_equal(period, profile.span(), period)
-        };
-        let curve = match profile.curve() {
-            Curve::Circle(c) if whole(c.period()) => {
-                crate::geometry::Circle::new(c.radius(), c.period().copysign(c.arc()))?.into()
-            }
-            Curve::Ellipse(e) if whole(e.period()) => crate::geometry::Ellipse::new(
-                e.x_radius(),
-                e.y_radius(),
-                e.start(),
-                e.period().copysign(e.arc()),
-            )?
-            .into(),
-            other => other.clone(),
-        };
-        let profile = Pcurve::new(curve, isometry);
+        let profile = super::profile::whole_closed(profile)?;
         let profile_bounds = ProfileBounds::new(&profile)?;
         if profile
             .curve()
@@ -182,14 +163,7 @@ impl Sweep {
 
     /// The profile's period along `u`, where it is a whole circle or ellipse, and `None` along `v`.
     pub fn periods(&self) -> [Option<f64>; 2] {
-        let period = match self.profile.curve() {
-            Curve::Circle(_) | Curve::Ellipse(_) => self
-                .profile
-                .curve()
-                .period()
-                .filter(|&p| p == self.profile.span()),
-            _ => None,
-        };
+        let period = super::profile::whole_period(&self.profile);
         [period, None]
     }
 
@@ -323,7 +297,7 @@ impl Sweep {
     /// profile's reach.
     fn cells(&self) -> [usize; 2] {
         let [lo, hi] = self.rectangle();
-        match self.proven_second_bounds() {
+        match self.proven_second_bounds(lo, hi) {
             Some(second) => cells::grid(
                 [hi.u() - lo.u(), hi.v() - lo.v()],
                 second,
@@ -372,8 +346,7 @@ impl CellSurface for Sweep {
         }
     }
 
-    fn proven_second_bounds(&self) -> Option<[f64; 3]> {
-        let [lo, hi] = self.rectangle();
+    fn proven_second_bounds(&self, lo: UVmm, hi: UVmm) -> Option<[f64; 3]> {
         self.derivative_bounds(lo, hi).map(|b| b.second)
     }
 }
@@ -390,7 +363,10 @@ impl Depth for Sweep {
 
 #[cfg(test)]
 mod tests {
+    use golf_spaces::rounding;
+
     use super::*;
+    use crate::geometry::Curve;
 
     #[test]
     fn a_nearly_whole_clockwise_ellipse_wraps_at_its_period() {

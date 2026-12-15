@@ -153,11 +153,40 @@
 - `Machined::build(part, hints, groups, approaches)` takes the hints, groups and approaches of the
   same part. `build_without_occlusion` runs the checks that can work without the visibility mesh,
   including hole entry and exit rays. `find_occluded` fills in occluded regions from approaches.
-- `threads` are the modelled threads. Neighbouring cylinder faces of one radius, within 1e-5 mm,
-  about one axis make a chain. Two chains about one axis, of different radii, both next to exactly
-  the same two NURBS faces make a thread: the larger chain gives the major diameter and the smaller
-  the minor, and the two NURBS faces are its flanks. Threads come in the order of their larger
-  chains' first faces.
+- `threads` are the modelled threads, of two kinds, in the order of their least face keys.
+  - Helicoid faces about one axis, within 1e-3 mm, whose rises agree and whose tapers agree, to
+    within the rounding of a few operations, make a screw. The screw's faces that neighbour one
+    another, through each other or through the cylinders and cones about its axis that widen as it
+    does, make a thread. Faces furthest from the axis, after the taper, are its major faces and
+    nearest its minor faces, within the faces' tolerance; a cylinder or cone between them is not the
+    thread's. Its other faces, and every helicoid whose profile is a line, are its flanks.
+  - Its axis starts where its flanks start along the axis and points the way its diameters grow, or
+    the first helicoid's way for a parallel thread; its diameters are at that origin and its
+    `length` is how far its flanks reach along the axis. `hand` follows the helicoids' rise and
+    `side` the outward normal of its first face, in the order major, minor, flanks, that is not
+    square to the radius. `taper` is twice the change of radius per unit along the axis.
+  - The straight flanks give the rest. Where all make one angle with the line square to the axis,
+    within the faces' tolerance over their lengths, `flank_angle` is twice it. Each surface the
+    flanks lie on is found from the flanks' lines in the plane of radius and height, unwound along
+    the helix to the angle zero and less the taper's growth. Where every set of surfaces that face
+    one way and lean alike has the same count, evenly spaced over a lead, that count is `starts` and
+    the lead over it `pitch`. `pitch_diameter` is where a ridge is half a pitch long along the axis
+    between a flank facing down and the next facing up.
+  - `designation` is the listed thread of `golf_threads`, with the thread's starts and hand and no
+    class, whose side agrees, whose form's flank angle is within the flank angle's tolerance, whose
+    pitch keeps the helices within the faces' tolerance over the thread's length, and whose taper
+    does the same. A parallel thread's crest and pitch diameters are between the basic size and the
+    limits of the default class, 6h and 6H, 2A and 2B, or B, or, where golf has no limits, at the
+    basic size within the tolerance. A taper thread's are within one turn's change of diameter of
+    the basic size at its gauge plane: the gauge length from the small end outside, the open end
+    inside. Of several, the nearest crest diameter wins, then the first in `Series::ALL`'s order.
+    Where none agrees, or the pitch or form is unknown, it is `None`.
+  - Neighbouring cylinder faces of one radius, within 1e-5 mm, about one axis make a chain. Two
+    chains about one axis, of different radii, both next to exactly the same two NURBS faces make a
+    thread: the larger chain gives the major diameter and the smaller the minor, and the two NURBS
+    faces are its flanks. Its axis is the larger chain's first face's, its side that face's, and its
+    length the flanks' reach along the axis. Its taper is zero; its pitch, starts, hand, flank
+    angle, pitch diameter and designation are `None`.
 - `occluded` are the faces `seen_from_none` gives, grouped where they neighbour one another, each
   group in key order, the groups in the order of their first faces.
 - A sharp corner is a vertex where exactly three edges meet, each a join concave along any part of

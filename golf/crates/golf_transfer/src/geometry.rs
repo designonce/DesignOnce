@@ -453,6 +453,20 @@ snapshot_enum! {
             /// The range of the path's `u` the surface covers.
             range: [f64; 2],
         },
+        /// A profile turned about z while it rises along it
+        /// ([`Helicoid`](golf_core::geometry::Helicoid)).
+        Helicoid {
+            /// The profile, in the plane of distance from the axis and height along it, with
+            /// origin 0.
+            profile: PcurveRecord,
+            /// How far the profile rises along z for each radian it turns; negative for a
+            /// left-handed surface.
+            rise: f64,
+            /// How far the profile moves away from the axis for each radian it turns.
+            drift: f64,
+            /// The angles about z, in radians, the surface covers.
+            angles: [f64; 2],
+        },
         /// A [`Loft`](golf_core::geometry::Loft) through sections.
         Loft {
             /// The sections, in order.
@@ -643,6 +657,12 @@ impl SurfaceRecord {
                 frame: SweepFrameRecord::from_kernel(s.frame())?,
                 range: s.range().map(|u| u.0),
             },
+            g::Surface::Helicoid(s) => Self::Helicoid {
+                profile: PcurveRecord::from_kernel(s.profile())?,
+                rise: s.rise(),
+                drift: s.drift(),
+                angles: s.angles(),
+            },
         })
     }
     pub(crate) fn to_kernel(&self) -> Result<g::Surface, Error> {
@@ -698,6 +718,17 @@ impl SurfaceRecord {
                 profile.to_kernel()?,
                 Arc::new(frame.to_kernel()?),
                 range.map(g::Umm),
+            )?)),
+            Self::Helicoid {
+                profile,
+                rise,
+                drift,
+                angles,
+            } => g::Surface::Helicoid(Box::new(g::Helicoid::new(
+                profile.to_kernel()?,
+                *rise,
+                *drift,
+                *angles,
             )?)),
             Self::Plane => g::Surface::Plane(g::Plane),
             Self::Cylinder { radius } => g::Surface::Cylinder(g::Cylinder::new(*radius)?),

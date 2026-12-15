@@ -11,6 +11,7 @@ use golf_modelling_api::Chain;
 use golf_modelling_api::EntityKind;
 use golf_modelling_api::ErrorKind;
 use golf_modelling_api::FrameMode;
+use golf_modelling_api::Keep;
 use golf_modelling_api::Location;
 use golf_modelling_api::LoftMatching;
 use golf_modelling_api::LoftPath;
@@ -315,6 +316,176 @@ fn a_taper_that_takes_the_sides_past_each_other_is_refused() {
         .expect_err("the sides cross");
     assert_eq!(error.kind, ErrorKind::InvalidArgument, "{error}");
     assert!(error.message.contains("past each other"), "{error}");
+}
+
+/// A 2 by 1 rectangle from 4 to 6 out along x and from 0 to 1 up z, in the plane XZ.
+fn ring_section() -> Sketch {
+    Sketch::rectangle(2., 1.)
+        .expect("a profile")
+        .translated(5., 0.5)
+        .expect("finite sketch motion")
+        .placed_on(&Plane::XZ)
+        .expect("finite plane placement")
+}
+
+fn surface_kinds(part: &Part) -> Vec<SurfaceKind> {
+    part.faces()
+        .iter()
+        .map(|f| f.kind(part).expect("a face of the part"))
+        .collect()
+}
+
+#[test]
+fn a_helical_sweep_turns_and_advances_about_an_axis_in_the_sketchs_plane() {
+    let section = ring_section();
+    // Three turns, each advancing 2. The sweep moves the section square to its plane only by
+    // turning, so its volume is its area times the length its centre turns through.
+    let turns = 3. * 2. * PI;
+    for pitch in [2., -2.] {
+        let part = section
+            .sweep_helical(&Axis::Z, pitch, 6.)
+            .expect("a helical sweep");
+        volume_is(&part, 2. * 5. * turns);
+        assert!(near(z_range(&part), [0., 7.]), "{:?}", z_range(&part));
+        // The sides along the axis sweep cylinders, the others helicoids.
+        let kinds = surface_kinds(&part);
+        let count = |kind| kinds.iter().filter(|&&k| k == kind).count();
+        assert_eq!(
+            [
+                SurfaceKind::Helicoid,
+                SurfaceKind::Cylinder,
+                SurfaceKind::Plane
+            ]
+            .map(count),
+            [2, 2, 2],
+            "{kinds:?}"
+        );
+        // Every long edge is an exact helix.
+        let helices = part
+            .edges()
+            .iter()
+            .filter(|e| e.kind(&part).ok() == Some(golf_modelling_api::CurveKind::Helix))
+            .count();
+        assert_eq!(helices, 4, "pitch {pitch}");
+    }
+    // A parallelogram whose sides lean in by 5° going up, as every point moves in by `tan(5°)`
+    // for each unit it advances. Its centre, `5 - tan(5°)/2` out at the start, moves in by
+    // `drift` for each radian, which the volume integrates over the turns.
+    let slope = 5_f64.to_radians().tan();
+    let leaning = Sketch::polygon(&[
+        Point2::new(4., 0.),
+        Point2::new(6., 0.),
+        Point2::new(6. - slope, 1.),
+        Point2::new(4. - slope, 1.),
+    ])
+    .and_then(|s| s.placed_on(&Plane::XZ))
+    .expect("a parallelogram");
+    let tapered = leaning
+        .sweep_helical_tapered(&Axis::Z, 2., 6., 5.)
+        .expect("a tapered helical sweep");
+    let drift = -(2. / (2. * PI)) * slope;
+    volume_is(
+        &tapered,
+        2. * ((5. - slope / 2.) * turns + drift * turns * turns / 2.),
+    );
+    let kinds = surface_kinds(&tapered);
+    let count = |kind| kinds.iter().filter(|&&k| k == kind).count();
+    assert_eq!(
+        [SurfaceKind::Helicoid, SurfaceKind::Cone, SurfaceKind::Plane].map(count),
+        [2, 2, 2],
+        "{kinds:?}"
+    );
+    let open = section
+        .sweep_helical_open(&Axis::Z, 2., 6.)
+        .expect("the helical sweep's sides");
+    assert_eq!(open.faces().len(), 4);
+}
+
+#[test]
+fn a_helical_sweep_refuses_turns_that_would_overlap() {
+    let section = ring_section();
+    for (axis, pitch, height, kind, says) in [
+        (
+            Axis::Z,
+            1.,
+            6.,
+            ErrorKind::InvalidArgument,
+            "the turns would overlap",
+        ),
+        (Axis::Z, 0., 6., ErrorKind::InvalidArgument, "pitch"),
+        (Axis::Z, 2., 0., ErrorKind::InvalidArgument, "height"),
+        (Axis::Y, 2., 6., ErrorKind::InvalidArgument, "plane"),
+    ] {
+        let error = section
+            .sweep_helical(&axis, pitch, height)
+            .expect_err("a refused helical sweep");
+        assert_eq!(error.kind, kind, "{error}");
+        assert!(error.message.contains(says), "{error}");
+    }
+    let touching = Sketch::rectangle(2., 1.)
+        .and_then(|s| s.translated(1., 0.5))
+        .and_then(|s| s.placed_on(&Plane::XZ))
+        .expect("a profile from the axis");
+    let error = touching
+        .sweep_helical(&Axis::Z, 2., 6.)
+        .expect_err("a profile on the axis");
+    assert_eq!(error.kind, ErrorKind::Unsupported, "{error}");
+    let error = section
+        .sweep_helical_tapered(&Axis::Z, 2., 6., 40.)
+        .expect_err("a taper to the axis");
+    assert_eq!(error.kind, ErrorKind::InvalidArgument, "{error}");
+}
+
+#[test]
+fn a_helical_sweep_fuses_with_a_cylinder_about_its_axis() {
+    // The cylinder of radius 5 holds the inner half of the ridge, from 4 to 5 out, whole, so the
+    // fused part is the cylinder and the outer half: 1 by 1 at 5.5 out.
+    let mut part = Part::cylinder(
+        5.,
+        8.,
+        Some(&Location::translation(0., 0., 3.5).expect("finite location")),
+    )
+    .expect("a cylinder");
+    let ridge = ring_section()
+        .sweep_helical(&Axis::Z, 2., 6.)
+        .expect("a helical sweep");
+    part.fuse(&ridge).expect("the ridge fused to the cylinder");
+    volume_is(&part, PI * 25. * 8. + 5.5 * 3. * 2. * PI);
+    let kinds = surface_kinds(&part);
+    assert!(
+        kinds.contains(&SurfaceKind::Helicoid),
+        "the ridge's sides stay helicoids: {kinds:?}"
+    );
+    // Cut flat at z = 1 and z = 6. At the height `s = θ/π` turned to, the ridge spans `s` to
+    // `s + 1`, so the planes keep `∫ |[s, s + 1] ∩ [1, 6]| ds = 5` of its 6 units of height, over
+    // `π` radians for each unit; its section's distances from the axis sum to 5.5.
+    for (z, keep) in [(1., Keep::Above), (6., Keep::Below)] {
+        part.split(
+            &Plane::new(Point3::new(0., 0., z), Vector3::X, Vector3::Z).expect("a plane"),
+            keep,
+        )
+        .expect("the part cut flat");
+    }
+    volume_is(&part, PI * 25. * 5. + 5.5 * 5. * PI);
+}
+
+#[test]
+fn a_helical_groove_is_cut_into_a_cylinder() {
+    // The groove's outside is on the rod's surface, so that only the groove is taken away: 1 by 1
+    // at 5.5 out, three turns.
+    let mut rod = Part::cylinder(
+        6.,
+        10.,
+        Some(&Location::translation(0., 0., 5.).expect("finite location")),
+    )
+    .expect("a rod");
+    let groove = Sketch::rectangle(1., 1.)
+        .and_then(|s| s.translated(5.5, 1.))
+        .and_then(|s| s.placed_on(&Plane::XZ))
+        .and_then(|s| s.sweep_helical(&Axis::Z, 2., 6.))
+        .expect("a helical groove");
+    rod.cut(&groove).expect("the groove cut into the rod");
+    volume_is(&rod, PI * 36. * 10. - 5.5 * 3. * 2. * PI);
 }
 
 #[test]
@@ -1162,6 +1333,47 @@ fn a_profile_centred_on_a_helix_sweeps_its_area_times_the_helixs_length() {
     assert_eq!(error.kind, ErrorKind::InvalidArgument, "{error}");
 }
 
+#[test]
+fn a_sweep_along_a_helix_keeps_the_sketch_at_one_angle_to_its_axis() {
+    // One turn of radius 10, so the helix leaves its end in the direction it leaves its start.
+    let helix = Path::helix(30., 30., 10., Point3::ZERO, Vector3::Z).expect("a helix");
+    let (start, end) = (
+        helix.start().expect("a start"),
+        helix.end().expect("an end"),
+    );
+    let leg = Path::line(
+        end,
+        end + 10. * helix.start_direction().expect("a direction"),
+    )
+    .expect("a straight leg");
+    let bar = Sketch::rectangle(2., 2.)
+        .and_then(|s| s.moved(&Location::translation(start.x, start.y, start.z)?))
+        .expect("a square at the helix's start");
+    let helices = |part: &Part| {
+        part.edges()
+            .iter()
+            .filter(|e| e.kind(part).ok() == Some(golf_modelling_api::CurveKind::Helix))
+            .count()
+    };
+    // Each corner of the square follows a helix about the axis. A frame that turns as little as
+    // it can turns the square about the helix's tangent, so its corners follow no helix.
+    let part = bar.sweep(&helix).expect("a bar along a helix");
+    assert!(part.is_valid(), "{:?}", part.validate());
+    assert_eq!(helices(&part), 4);
+    let twisted = bar
+        .sweep_with(&helix, FrameMode::RotationMinimizing)
+        .expect("a bar turned about the helix's tangent");
+    assert_eq!(helices(&twisted), 0);
+    // Joined to a straight leg, the helix still carries the square in its own frame.
+    let path = helix.then(&leg).expect("a helix then a line");
+    let spring = bar.sweep(&path).expect("a bar along a helix and its leg");
+    assert!(spring.is_valid(), "{:?}", spring.validate());
+    assert_eq!(spring.num_solids(), 1);
+    assert_eq!(helices(&spring), 4);
+    let sides = bar.sweep_open(&helix).expect("the bar's sides");
+    assert_eq!(helices(&sides), 4);
+}
+
 /// Asserts the path starts at `start` leaving along `direction`, and ends at `end`.
 fn runs(path: &Path, start: Point3, direction: Vector3, end: Point3) {
     let found = [
@@ -1427,7 +1639,7 @@ fn a_spline_path_sweeps_a_profile_along_it() {
     let error = section
         .sweep_with(&arm, FrameMode::Frenet)
         .expect_err("a Frenet frame through an inflection");
-    assert_eq!(error.kind, ErrorKind::Failed, "{error}");
+    assert_eq!(error.kind, ErrorKind::InvalidArgument, "{error}");
 }
 
 #[test]

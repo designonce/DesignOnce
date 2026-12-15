@@ -39,6 +39,7 @@ pub(crate) mod stationary;
 mod surface;
 #[cfg(test)]
 pub(crate) mod test_surfaces;
+mod torsion;
 mod trim;
 
 pub use bounds::PatchBounds;
@@ -94,6 +95,7 @@ pub use surface::BezierPatch;
 pub(crate) use surface::RowBasis;
 pub use surface::SplineSurface;
 pub use surface::SurfaceRow;
+pub use torsion::Twist;
 pub use trim::CurveEnd;
 pub(crate) use trim::Meeting;
 

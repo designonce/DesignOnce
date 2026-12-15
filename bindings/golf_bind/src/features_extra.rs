@@ -34,6 +34,42 @@ impl Thread {
     fn faces(&self) -> Vec<api::Face> {
         self.face_handles(&self.info.faces)
     }
+    /// The diameter at which the ridges are half a pitch long along the axis, at the axis's
+    /// origin; None where the flanks are not straight.
+    fn pitch_diameter(&self) -> Option<f64> {
+        self.info.pitch_diameter
+    }
+    /// Its side: "External" on a shaft, "Internal" in a hole.
+    fn side(&self) -> String {
+        format!("{:?}", self.info.side)
+    }
+    /// Which way it turns: "Right" or "Left"; None for a thread of NURBS flanks.
+    fn hand(&self) -> Option<String> {
+        self.info.hand.map(|hand| format!("{hand:?}"))
+    }
+    fn pitch(&self) -> Option<f64> {
+        self.info.pitch
+    }
+    fn starts(&self) -> Option<u32> {
+        self.info.starts
+    }
+    /// The angle between the two flanks of a ridge, in radians.
+    fn flank_angle(&self) -> Option<f64> {
+        self.info.flank_angle_radians
+    }
+    /// How much the diameters grow for each millimetre along the axis.
+    fn taper(&self) -> f64 {
+        self.info.taper
+    }
+    /// How far the flanks reach along the axis.
+    fn length(&self) -> f64 {
+        self.info.length
+    }
+    /// The standard thread it is, such as "M6" or "1/2-14 NPT"; None where no listed thread
+    /// agrees with it.
+    fn designation(&self) -> Option<String> {
+        self.info.designation.clone()
+    }
 }
 
 #[class(wraps = api::Pocket, identity_copy)]

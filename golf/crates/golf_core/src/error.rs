@@ -55,6 +55,9 @@ pub enum GeometryError {
     /// A coefficient of a pcurve is not finite.
     #[error("a coefficient is not finite")]
     Coefficient,
+    /// A helicoid's rise for each radian is zero or not finite.
+    #[error("rise {0} for each radian is not finite and non-zero")]
+    Rise(f64),
     /// A spiral's amplitudes do not grow from turn to turn.
     #[error("a spiral's amplitudes do not grow")]
     NoGrowth,

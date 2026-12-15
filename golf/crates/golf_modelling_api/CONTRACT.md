@@ -84,9 +84,16 @@ attribution. Repeated materialisations have distinct histories.
   equals its depth. `tip_angle_radians` and `half_angle_radians` retain radians, unlike modelling
   constructors' angles. Section faces include a flat base's fillet faces. An indeterminate entry or
   exit ray is `None` and leaves independently supported bore measurements in the report.
-- Threads are modelled geometry, not cosmetic thread designations. A pocket names its region, its
-  floors and upward direction; its `faces` are that region's faces in `Groups`. Occluded groups use
-  `FeatureFaces` records. Sharp corners name vertices, faces and edges.
+- Threads are modelled geometry, not cosmetic thread notes. A thread of helicoid faces, as
+  `sweep_helical` makes, reports its side, hand, pitch, starts, flank angle, taper, length and pitch
+  diameter, read from its surfaces, and `designation` names the listed `golf_threads` thread, with
+  its starts and hand, whose form, pitch, taper and diameters agree with it, in that crate's
+  canonical spelling. A thread of two cylinder chains and two other flanks, as imported files often
+  have, reports its side, length and zero taper; its pitch and what follows from it are `None`. A
+  helicoid thread's axis starts at the end of its flanks where the diameters are least, and its
+  diameters are there. A pocket names its region, its floors and upward direction; its `faces` are
+  that region's faces in `Groups`. Occluded groups use `FeatureFaces` records. Sharp corners name
+  vertices, faces and edges.
 - Thin walls use the strict `0.01 < thickness < 2` mm interval, share no vertex, and exclude faces
   both belonging to one thread. The nearest-point search has a 200-step limit; a found distance can
   be too long. Each wall's two points correspond to its two faces in source order.
@@ -665,6 +672,18 @@ attribution. Repeated materialisations have distinct histories.
   spline's.
 - `revolve` turns a sketch about an axis in its plane by a positive angle in degrees, all the way
   round for 360 or more; an axis off the plane, or one the sketch lies on both sides of, is refused.
+- `sweep_helical(axis, pitch, height)` turns a sketch about an axis in its plane while it advances
+  along the axis by `pitch` each turn, until it has advanced `height`; a negative pitch is
+  left-handed. `sweep_helical_tapered` adds an angle in degrees by which each point moves in towards
+  the axis as it advances (out where negative). A line along the axis sweeps a cylinder face (a cone
+  face along the taper), every edge a sketch vertex sweeps is an exact helix (`CurveKind::Helix`),
+  the other faces are helicoids (`SurfaceKind::Helicoid`), and the end faces are the sketch and its
+  copy turned and moved. Nothing depends on a helix's radius, start or frame. An axis off the plane
+  or with the sketch on both sides, a pitch that is zero or not finite, a height that is not
+  positive and finite, a sketch as long along the axis as the pitch or longer (the turns would
+  overlap), and a taper that brings the sketch to the axis before the height are `InvalidArgument`;
+  a sketch that touches the axis is `Unsupported`. `Sketch::sweep_helical_open` and
+  `Chain::sweep_helical_open` make the sides alone, as the other open forms do.
 - `revolve_about` puts the sketch on the plane through an axis anywhere, as it is on the XY plane,
   with its x out from the axis towards the part of a start direction across it and its y along the
   axis, then revolves it about the axis. A start along the axis is refused.
@@ -694,16 +713,23 @@ attribution. Repeated materialisations have distinct histories.
   and in a sketch's plane, to rounding; see "Splines" below. `Path::spline_from` takes a
   `SplineBuilder`.
 - `sweep` turns the sketch about the path's start so that its plane is across the path there, then
-  carries it along the path: along lines and arcs keeping the plane of each arc; along a helix, a
-  tapered helix or a spline in a frame that turns as little as it can, as build123d's default does.
-  `sweep_with` takes the frame: `FrameMode::Frenet` follows the path's Frenet frame, as build123d's
-  `is_frenet` does: along a spline or a tapered helix `golf_surfacing::frenet_frame`, which needs
-  the path's curvature nowhere zero, and for a circle about the path the frame that turns as little
-  as it can, which carries it alike. Along a helix of either kind or a spline the sketch's plane
-  passes through the path's start; its regions, with holes, concave loops and curves of any kind,
-  are carried by `golf_ops::sweep_framed`, which makes a side that stays in one plane a plane. Along
-  paths joined by `then` with a helix or a spline among them, the same holds, and each piece carries
-  the sketch on from where the one before leaves it, in its own frame, the pieces fused
+  carries each piece of the path in the frame its kind has: along lines and arcs keeping the plane
+  of each arc; along a helix keeping the sketch's angle to the helix's axis (the analytic Frenet
+  frame, `SweepFrame::analytic`), so that each point of the sketch follows an exact helix; along a
+  tapered helix in a Frenet frame (`golf_surfacing::frenet_frame`); along a spline in a frame that
+  turns as little as it can (`golf_surfacing::rotation_minimizing_frame`). `sweep_with` and
+  `sweep_open_with` carry every helix, tapered helix and spline piece in the frame they are given:
+  `FrameMode::RotationMinimizing` turns as little as it can, and `FrameMode::Frenet` follows the
+  path's Frenet frame, as build123d's `is_frenet` does. A Frenet frame along a spline is
+  `InvalidArgument` unless the path is proven to bend all along it, with no point of the sketch
+  moving round the path faster than along it (`golf_surfacing::frenet_frame`); the error names the
+  stretch where the path may straighten and points to the default frame. Helices of either kind
+  always take a Frenet frame. For a circle about the path either frame is the one that turns as
+  little as it can, which carries it alike. Along a helix of either kind or a spline the sketch's
+  plane passes through the path's start; its regions, with holes, concave loops and curves of any
+  kind, are carried by `golf_ops::sweep_framed`, which makes a side that stays in one plane a plane.
+  Along paths joined by `then` with a helix or a spline among them, the same holds, and each piece
+  carries the sketch on from where the one before leaves it, in its own frame, the pieces fused
   (`golf_ops::sweep` with `SweepPiece`s); the pieces must run on without a corner.
 - `sweep_translated` moves the sketch along a path of lines, arcs, splines and helices without
   turning it, from where it is drawn (`golf_ops::sweep_translated`): the volume is the sketch's area
@@ -874,6 +900,45 @@ attribution. Repeated materialisations have distinct histories.
   `Both` needs no sides and takes it. A solid the sheets do not cut, beside ones they do, takes the
   side of the tool face whose surface, extended past the face's edges, is nearest it.
 - `split` and `split_by` leave the part's sheets and wires as they are, whatever `keep` says.
+
+## Threads
+
+`tests/threads.rs` checks these against the standards' profiles.
+
+- `ThreadSpec` names a thread: a standard one from its designation (`named("M6x1-6g")`, `metric`,
+  `metric_coarse`, `unified`, `trapezoidal`, `iso_form`), with `golf_threads`' tables and checks, or
+  a groove of the caller's own (`custom`): a chain from depth 0 to depth 0, never above it and
+  narrower along the axis than the pitch. `with_starts`, `left_handed`, `with_class` and
+  `with_allowance` change it; a size, pitch, class or start count its standard does not have is
+  `InvalidArgument`. Anything that takes a spec also takes a designation.
+- `thread(faces, spec)` and `thread_with(faces, spec, options)` cut the thread into the cylinder the
+  faces make, of one radius about one axis and neighbouring each other, outside a shaft or inside a
+  hole as the faces' material is. The cylinder's diameter must be the thread's: for an external
+  thread from its class's smallest major diameter (grade 6, `2A` or class B with no class) to the
+  basic major diameter, for an internal one from the basic minor diameter to its class's largest
+  minor diameter; a Whitworth form's round crest may also be cut flat halfway down it. A cylinder
+  beyond the class's crest is turned or bored to it first. A custom groove closes on the cylinder.
+- The groove is a helical sweep (`Sketch::sweep_helical`) of the side's maximum-material profile,
+  every start in one sketch, cut from the part in one edit: an error leaves the part as it was. At
+  an open end, where the faces past the end (a chamfer or fillet that does not rise above an
+  external cylinder or close in below an internal one) end in planes square to the axis facing away,
+  across every radius the groove reaches, the groove runs on past those faces, which cut it.
+  Elsewhere it runs out by default (`ThreadEnd::RunOut`), outside a shaft or inside a hole: a
+  tapered helical sweep rising out of the face over the thread's last pitch, ending at its end.
+  `ThreadEnd::Through` stops it square to the axis there instead. `ThreadEnd::Chamfer` chamfers an
+  open square end at 45° to a tenth of a pitch past the groove's depth first, and keeps an end
+  already chamfered or rounded.
+- Where the options give no point for a ridge to pass through, the middle of an external thread's
+  ridge, and of an internal thread's groove, crosses the start end's plane along the cylinder's x
+  axis. `threaded_rod(spec, length, at)` makes a cylinder at the crest radius, along z and centred
+  on the location as `cylinder` places it, and `tapped_hole(locations, spec, depth, thread_depth)` a
+  hole at the crest radius as `hole` does, cut with its thread in one edit; each puts that middle on
+  the location's +x, so that a rod and a hole of one spec at one location fit.
+- Refused: faces that are not one cylinder, a diameter the thread does not take, a spec of the other
+  side, a start edge that is not round an end, a length beyond the cylinder or too short for its
+  run-outs, a chamfer at an end that is not open, a thread deeper than its hole, and a groove that
+  cuts the part into more solids (`InvalidArgument`); taper threads, `R`, `Rc`, NPT and custom
+  grooves with a taper (`Unsupported`).
 
 ## Differences
 

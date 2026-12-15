@@ -12,7 +12,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 //! is then unchanged.
 //!
 //! - Solids from sketch regions: [`extrude`](extrude()), [`revolve`](revolve()),
-//!   [`sweep`](sweep()), [`loft`](loft()), and the primitives [`cuboid`], [`cylinder`], [`cone`],
+//!   [`sweep`](sweep()), [`sweep_helical`](sweep_helical()), [`loft`](loft()), and the primitives [`cuboid`], [`cylinder`], [`cone`],
 //!   [`sphere`] and [`torus`].
 //! - Booleans: [`boolean`] with a [`BooleanOp`], [`boolean_all`], [`pieces`] and
 //!   [`slice`](slice()).
@@ -62,6 +62,7 @@ mod solids;
 mod split;
 mod sweep;
 mod sweep_framed;
+mod sweep_helical;
 mod sweep_translated;
 
 pub use boolean::BooleanOp;
@@ -240,6 +241,9 @@ pub use sweep::sweep;
 pub use sweep::sweep_open;
 pub use sweep_framed::sweep_framed;
 pub use sweep_framed::sweep_framed_open;
+pub use sweep_helical::Helical;
+pub use sweep_helical::sweep_helical;
+pub use sweep_helical::sweep_helical_open;
 pub use sweep_translated::sweep_translated;
 pub use sweep_translated::sweep_translated_open;
 

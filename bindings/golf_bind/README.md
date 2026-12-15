@@ -22,6 +22,7 @@ with both features on compiles too, as `cargo build --workspace` builds it.
 | `src/results.rs`             | `BoundingBox`, `Distance`, `Issue`, `Record`, `RecordSource`, `Mesh`, `StepImport`                             |
 | `src/features.rs`            | Holes, walls and steps for scripts and section views                                                           |
 | `src/features_extra.rs`      | Threads, pockets and preparation diagnostics                                                                   |
+| `src/threads.rs`             | `ThreadSpec`, `ThreadEnd`, `ThreadSide`, `ThreadHand`, `ThreadSeries`: the threads `Part.thread` cuts          |
 | `src/files.rs`               | Shared STL functions and the JavaScript Group and STEP interface                                               |
 | `src/__py/assembly.rs`       | Python assemblies, placements, STEP and transfer I/O                                                           |
 | `src/__py.rs`, `src/__js.rs` | What the generated wrappers call: errors, points, colours, ids, list traits                                    |

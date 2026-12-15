@@ -693,6 +693,7 @@ pub enum SurfaceKind {
     Extrusion,
     Loft,
     Sweep,
+    Helicoid,
     Offset,
     Nurbs,
     Mesh,

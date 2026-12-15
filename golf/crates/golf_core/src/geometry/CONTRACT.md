@@ -905,7 +905,21 @@ parameter-space values and refreshes their boundary bindings.
   loft, a sweep, an offset or an extrusion of an open NURBS section (its span along `u`, every `v`)
   stays inside. Its `derivative_bounds` are proven. It projects as a loft does, from the leaves of
   its hierarchy: a grid of cells fine enough that it strays from each by at most a quarter of the
-  profile's reach from the path, at most 1024 each way.
+  profile's reach from the path, at most 1024 each way, each cell's sag from the sweep's bounds over
+  that cell.
+
+- A `Helicoid` turns a profile in the plane of distance from z and height about z while it rises
+  `rise` along z for each radian, and, for a taper, moves out `drift` for each radian: the point at
+  angle `θ` and profile point `(ρ, h)` is `((ρ + drift θ) cos θ, (ρ + drift θ) sin θ, h + rise θ)`.
+  `u` is the angle times `u_scale` (the profile's farthest distance from z) over the angles given,
+  which may be more than a turn, and `v` the profile's `u`. It takes a line, circle, ellipse or
+  NURBS profile whose tangent does not jump and whose `u` starts at zero, and refuses a rise that is
+  zero or not finite (`Rise`), a drift or angles that are not finite, and a profile that reaches the
+  axis over the angles, within the rounding of its size (`Radius`); whether it meets itself is not
+  checked. Its point and derivatives are in closed form, its `derivative_bounds` proven, and it
+  projects as a sweep does, from a grid of cells over its rectangle. At a constant `v` it is a
+  circular helix (`along_u`, a sinusoid) where the drift is zero, and a conical helix
+  (`along_u_drifting`, a spiral) otherwise. Mirrored, it is the helicoid of the other hand.
 
 - `Surface::extended(margin)` carries a NURBS surface, or an extrusion of a NURBS section, on by
   `margin` past each side of its parameters that does not close on itself, along its end spans'
@@ -914,7 +928,7 @@ parameter-space values and refreshes their boundary bindings.
 
 - `partial_derivatives` gives the point and its mixed derivatives by `u` and `v` together, exactly,
   for planes, cylinders, cones, spheres, tori, revolutions, extrusions, NURBS, sweeps (up to the
-  second) and offsets, from the right at a knot; lofts and meshes give `None`.
+  second), helicoids and offsets, from the right at a knot; lofts and meshes give `None`.
 
 - `offset_surface(base, distance, range)` moves a surface over a rectangle of its parameters along
   its normal, `S_u × S_v` normalised. A plane, cylinder, cone, sphere or ring torus moves to the
@@ -991,12 +1005,17 @@ parameter-space values and refreshes their boundary bindings.
   `meet::Track::sinusoid` gives the curve as a placed sinusoid, from the pcurve's origin, where it
   is one exactly: a free sinusoid or conic, a line or conic on a plane, a line or circle along `u`
   or `v` of a cylinder, cone, sphere or torus, or a straight pcurve along `v` of a sweep at a `u`
-  whose point `Sweep::along_v` gives (the frame's `point_path` there), a circle or circular helix.
-  Its kind (`SpaceCurveRef::shape`) is then a circle or a helix. Its plan is its pcurve's, over the
-  box the pcurve fills. Its error, the pcurve's chord error times the surface's speed plus the
-  surface's bend between plan points, is within the chord tolerance: where the whole tolerance for
-  the pcurve leaves the sum over, the pcurve takes half and its steps are short enough to keep the
-  bend within the other half. It is proven only where the speed and second derivatives are.
+  whose point `Sweep::along_v` gives (the frame's `point_path` there), a circle or circular helix,
+  or a straight pcurve along `u` of a helicoid with no drift, at a `v` (`Helicoid::along_u`). Its
+  kind (`SpaceCurveRef::shape`) is then a circle or a helix. Its plan is its pcurve's, spaced by the
+  surface over the box the pcurve fills. A range whose spacing needs more than 64 steps is halved,
+  up to 32 times, and planned in the pieces its halves are planned in wherever those need together
+  less than three quarters of its steps, each piece by the surface over its own box, so that a short
+  stretch where the surface bends fast is planned finely only there. Its error, the pcurve's chord
+  error times the surface's speed plus the surface's bend between plan points, is within the chord
+  tolerance: where the whole tolerance for the pcurve leaves the sum over, the pcurve takes half and
+  its steps are short enough to keep the bend within the other half. It is proven only where the
+  speed and second derivatives are.
 
 - Geometry built on other geometry is one deeper than its parts (`Depth`), and refused past
   `MAX_DEPTH`: mapped curves, lofts, revolutions and extrusions check when built, and a placed

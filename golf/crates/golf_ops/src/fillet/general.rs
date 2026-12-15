@@ -4629,6 +4629,7 @@ impl<'a> SurfaceBound<'a> {
             | Surface::Revolution(_)
             | Surface::Loft(_)
             | Surface::Sweep(_)
+            | Surface::Helicoid(_)
             | Surface::Offset(_) => None,
             _ => return Err(UNBOUNDED),
         };

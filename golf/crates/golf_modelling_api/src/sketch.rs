@@ -150,7 +150,7 @@ impl SketchCurve {
     }
 
     /// The least and greatest of `p · direction` over the curve's points `p`.
-    fn extent(&self, direction: Vector2) -> (f64, f64) {
+    pub(crate) fn extent(&self, direction: Vector2) -> (f64, f64) {
         let along = |p: Point2| p.dot(direction);
         let range = |values: &mut dyn Iterator<Item = f64>| {
             values.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
@@ -1142,6 +1142,12 @@ impl Chain {
     /// The chain's curves from its start to its end, each in the direction the chain runs.
     pub fn curves(&self) -> Result<Vec<SketchCurve>> {
         self.sketch.curves()
+    }
+
+    /// Where the chain starts and ends, in its plane's coordinates.
+    pub(crate) fn ends(&self) -> Option<[Point2; 2]> {
+        let curves = &self.sketch.wires.first()?.curves;
+        Some([curves.first()?.ends()[0], curves.last()?.ends()[1]])
     }
 
     /// The chain placed on `plane` as it is on the XY plane, as [`Sketch::placed_on`] places a

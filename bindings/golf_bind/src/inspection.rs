@@ -354,6 +354,7 @@ pub enum MeasurementShapeKind {
     Revolution,
     Loft,
     Sweep,
+    Helicoid,
     Offset,
     Mesh,
     Other,

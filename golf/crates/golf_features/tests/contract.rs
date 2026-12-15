@@ -5,6 +5,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 
 use core::f64::consts::FRAC_PI_2;
 use core::f64::consts::FRAC_PI_4;
+use core::f64::consts::FRAC_PI_6;
 use core::f64::consts::PI;
 use core::f64::consts::SQRT_2;
 use core::f64::consts::TAU;
@@ -16,7 +17,9 @@ use golf_core::geometry::Dihedral;
 use golf_core::geometry::EdgeKey;
 use golf_core::geometry::Entity;
 use golf_core::geometry::FaceKey;
+use golf_core::geometry::Isometry;
 use golf_core::geometry::Surface;
+use golf_core::geometry::isometry_from_axes;
 use golf_core::part::Part;
 use golf_features::AXIS_TOLERANCE;
 use golf_features::Approaches;
@@ -64,16 +67,25 @@ use golf_features::SmoothComponent;
 use golf_features::Span;
 use golf_features::StockConfidence;
 use golf_features::StuckBend;
+use golf_features::Thread;
 use golf_features::Tool;
 use golf_features::ToolWidth;
 use golf_features::Tooling;
+use golf_ops::Axis as SketchAxis;
 use golf_ops::BooleanOp;
+use golf_ops::Helical;
+use golf_sketch::Sketch;
+use golf_sketch::SketchSurface;
 use golf_spaces::Isometry3;
 use golf_spaces::MeshTolerance;
 use golf_spaces::Point2;
+use golf_spaces::Point3;
 use golf_spaces::Vector2;
 use golf_spaces::Vector3;
 use golf_spaces::real;
+use golf_threads::Side as ThreadSide;
+use golf_threads::Spec;
+use golf_threads::Taper;
 use golf_visibility::MeshedBody;
 
 /// The angular tolerance and least radius the tests recognise an edge's shape with.
@@ -3159,4 +3171,238 @@ fn a_sharp_fold_is_made_through_its_stroke_with_its_flanges_moving_whole() {
             assert!((was - is).abs() <= ROUNDING);
         }
     }
+}
+
+// Threads of helicoid faces, made by sweeping a ridge about the z axis.
+
+/// How far apart sketch curve ends may be and join.
+const JOIN: f64 = 1e-9;
+
+fn region(sketch: &Sketch) -> golf_sketch::Region {
+    golf_sketch::regions(&golf_sketch::wires(sketch, JOIN).expect("joined curves"))
+        .into_iter()
+        .next()
+        .expect("one region")
+}
+
+/// The plane through the z axis whose sketch x is the world's x and sketch y the world's z.
+fn upright() -> Isometry<3> {
+    isometry_from_axes(Point3::ZERO, -Vector3::Y, Vector3::X).expect("square axes")
+}
+
+/// The solid the polygon `profile`, in the plane of distance from the z axis and height along
+/// it, sweeps turning about the z axis and advancing `lead` each turn for `height`, moving
+/// out from the axis by `spread` for each unit it advances.
+fn swept(profile: &[Point2], lead: f64, height: f64, spread: f64) -> Part {
+    let mut sketch = Sketch::new(SketchSurface::XY);
+    sketch.polygon(profile);
+    let up = SketchAxis {
+        origin: Point2::ZERO,
+        direction: Vector2::Y,
+    };
+    let helical = Helical {
+        pitch: lead,
+        height,
+        taper: -real::atan(spread),
+    };
+    golf_ops::sweep_helical(&region(&sketch), &upright(), up, helical)
+        .expect("a helical sweep")
+        .0
+}
+
+/// A cylinder about the z axis from `bottom` to `top`.
+fn rod(radius: f64, bottom: f64, top: f64) -> Part {
+    let mut sketch = Sketch::new(SketchSurface::XY);
+    sketch.circle(Point2::ZERO, radius);
+    let plane = Isometry3::from_translation(Vector3::new(0., 0., bottom));
+    golf_ops::extrude(&region(&sketch), &plane, top - bottom)
+        .expect("a cylinder")
+        .0
+}
+
+/// The basic ISO 68-1 ridge of a thread of `pitch` from `minor` to `major` diameter, centred
+/// at `centre`, reaching `overlap` further in than the minor diameter.
+fn iso_ridge(pitch: f64, major: f64, minor: f64, centre: f64, overlap: f64) -> Vec<Point2> {
+    let (outer, inner) = (major / 2., minor / 2. - overlap);
+    // Each flank leans 30° from the line square to the axis; the crest is P/8 wide.
+    let crest = pitch / 16.;
+    let root = crest + (outer - inner) * real::tan(FRAC_PI_6);
+    [
+        (inner, centre - root),
+        (outer, centre - crest),
+        (outer, centre + crest),
+        (inner, centre + root),
+    ]
+    .map(|(r, z)| Point2::new(r, z))
+    .to_vec()
+}
+
+/// The threads of `part`, which skips no face.
+fn found(part: &Part) -> Vec<Thread> {
+    let hints = Hints::build(part);
+    let machined = Machined::build_without_occlusion(part, &hints, &Groups::build(part, &hints));
+    assert_eq!(machined.skipped, [], "nothing is skipped");
+    machined.threads
+}
+
+fn close(a: f64, b: f64) -> bool {
+    (a - b).abs() <= ROUNDING
+}
+
+/// Asserts that the one thread of `part` has `spec`'s pitch, diameters on `side` and the ISO
+/// 60° form, and returns it.
+fn one_iso_thread(part: &Part, spec: &Spec, side: ThreadSide) -> Thread {
+    let [thread] = &found(part)[..] else {
+        panic!("one thread: {:?}", found(part));
+    };
+    let basic = spec.diameters(side);
+    assert_eq!(thread.side, side);
+    assert!(close(thread.major_diameter, basic.major), "{thread:?}");
+    assert!(close(thread.minor_diameter, basic.minor), "{thread:?}");
+    assert!(
+        thread.pitch_diameter.is_some_and(|d| close(d, basic.pitch)),
+        "{thread:?}"
+    );
+    assert!(
+        thread.pitch.is_some_and(|p| close(p, spec.pitch())),
+        "{thread:?}"
+    );
+    assert!(
+        thread
+            .flank_angle
+            .is_some_and(|a| close(a, 60_f64.to_radians())),
+        "{thread:?}"
+    );
+    assert_eq!(thread.taper, 0.);
+    thread.clone()
+}
+
+#[test]
+fn a_ridge_fused_to_a_core_is_an_outside_thread() {
+    let spec = Spec::named("M6").expect("M6 is listed");
+    let basic = spec.diameters(ThreadSide::External);
+    // Three turns of the ridge, centred at z = 1 to start, on a core from z = 0 to 5.
+    let ridge = swept(
+        &iso_ridge(1., basic.major, basic.minor, 1., 0.1),
+        1.,
+        3.,
+        0.,
+    );
+    let mut part = rod(basic.minor / 2., 0., 5.);
+    golf_ops::boolean(&mut part, &ridge, BooleanOp::Fuse).expect("the ridge fused");
+    let thread = one_iso_thread(&part, &spec, ThreadSide::External);
+    assert_eq!(
+        (
+            thread.major_faces.len(),
+            thread.minor_faces.len(),
+            thread.flanks.len()
+        ),
+        (1, 1, 2),
+        "{thread:?}"
+    );
+    assert_eq!(
+        (thread.hand, thread.starts, thread.designation),
+        (Some(golf_threads::Hand::Right), Some(1), spec.designation())
+    );
+    // The lower flank starts at the core, 3/8 below the ridge's centre, and the upper flank
+    // ends there 3/8 above it, three turns up.
+    assert!(close(thread.length, 3. + 0.75), "{thread:?}");
+    assert!(close(thread.axis.origin().z, 1. - 0.375), "{thread:?}");
+    assert_eq!(thread.axis.direction(), Vector3::Z);
+}
+
+#[test]
+fn a_groove_cut_into_a_hole_is_an_inside_thread() {
+    let spec = Spec::named("M6").expect("M6 is listed");
+    let basic = spec.diameters(ThreadSide::Internal);
+    let mut block = Sketch::new(SketchSurface::XY);
+    block.polygon(&[(-6., -6.), (6., -6.), (6., 6.), (-6., 6.)].map(|(x, y)| Point2::new(x, y)));
+    let mut part = golf_ops::extrude(&region(&block), &Isometry3::IDENTITY, 5.)
+        .expect("a block")
+        .0;
+    golf_ops::boolean(&mut part, &rod(basic.minor / 2., -1., 6.), BooleanOp::Cut)
+        .expect("the hole cut");
+    // The basic profile's ridge is the inside thread's groove.
+    let groove = swept(
+        &iso_ridge(1., basic.major, basic.minor, 1., 0.1),
+        1.,
+        3.,
+        0.,
+    );
+    golf_ops::boolean(&mut part, &groove, BooleanOp::Cut).expect("the groove cut");
+    let thread = one_iso_thread(&part, &spec, ThreadSide::Internal);
+    assert_eq!(
+        (
+            thread.major_faces.len(),
+            thread.minor_faces.len(),
+            thread.flanks.len()
+        ),
+        (1, 1, 2),
+        "{thread:?}"
+    );
+    assert_eq!(thread.designation, spec.designation());
+}
+
+#[test]
+fn two_left_handed_ridges_are_a_two_start_thread() {
+    let spec = Spec::named("M16xPh3P1.5-LH").expect("M16x1.5 is listed");
+    let basic = spec.diameters(ThreadSide::External);
+    let mut part = rod(basic.minor / 2., 0., 7.);
+    for centre in [1., 2.5] {
+        let ridge = swept(
+            &iso_ridge(1.5, basic.major, basic.minor, centre, 0.1),
+            -3.,
+            3.,
+            0.,
+        );
+        golf_ops::boolean(&mut part, &ridge, BooleanOp::Fuse).expect("a ridge fused");
+    }
+    let thread = one_iso_thread(&part, &spec, ThreadSide::External);
+    assert_eq!(thread.flanks.len(), 4, "{thread:?}");
+    assert_eq!(
+        (thread.hand, thread.starts, thread.designation),
+        (Some(golf_threads::Hand::Left), Some(2), spec.designation())
+    );
+}
+
+#[test]
+fn a_tapered_ridge_is_a_taper_pipe_thread() {
+    let spec = Spec::named("1/2-14 NPT").expect("1/2 NPT is listed");
+    let pitch = spec.pitch();
+    let gauge = spec.diameters(ThreadSide::External);
+    let length = spec.taper().expect("NPT is a taper thread").gauge_length;
+    let spread = Taper::RATE / 2.;
+    // The ASME B1.20.1 form: 60°, crests and roots on cones 0.4 P either side of the pitch
+    // cone. Drawn about the height `centre`, where the pitch line is `rise` from the gauge
+    // plane's, so that the lower flank starts at z = 0, the gauge length below that plane.
+    let lean = real::tan(FRAC_PI_6);
+    let root = 0.4 * pitch;
+    let centre = pitch / 4. + root * lean / (1. - spread * lean);
+    let pitch_radius = gauge.pitch / 2. - spread * (length - centre);
+    // Where the flank on `side` of the ridge, through the pitch cone at `centre ± P/4` and
+    // leaning in towards the ridge's middle, meets the cone `offset` out from the pitch cone.
+    let corner = |side: f64, offset: f64| {
+        let out = offset / (1. + spread * lean * side);
+        let z = centre + side * (pitch / 4. - out * lean);
+        Point2::new(pitch_radius + offset + spread * (z - centre), z)
+    };
+    let profile = [
+        corner(-1., -root),
+        corner(-1., root),
+        corner(1., root),
+        corner(1., -root),
+    ];
+    let part = swept(&profile, pitch, 3. * pitch, spread);
+    let [thread] = &found(&part)[..] else {
+        panic!("one thread: {:?}", found(&part));
+    };
+    assert!(close(thread.taper, Taper::RATE), "{thread:?}");
+    assert!(close(thread.axis.origin().z, 0.), "{thread:?}");
+    assert!(
+        thread
+            .pitch_diameter
+            .is_some_and(|d| close(d + Taper::RATE * length, gauge.pitch)),
+        "{thread:?}"
+    );
+    assert_eq!(thread.designation, spec.designation(), "{thread:?}");
 }

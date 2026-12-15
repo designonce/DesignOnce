@@ -61,6 +61,33 @@ pub fn tolerance(operation: &'static str, value: &JsValue) -> Result<api::Tolera
     }
 }
 
+/// The thread `value` gives: a `ThreadSpec`, or a designation such as `"M6"`. Any other value is
+/// an error.
+pub fn thread_spec(operation: &'static str, value: &JsValue) -> Result<api::ThreadSpec, JsValue> {
+    if let Some(designation) = value.as_string() {
+        return api::ThreadSpec::named(&designation).map_err(error);
+    }
+    // As `tolerance` does: wasm-bindgen throws before the closure runs where the value is not a
+    // `ThreadSpec`.
+    let mut found = None;
+    let refused = {
+        let mut receive = |spec: &crate::js::ThreadSpec| found = Some(spec.0.clone());
+        let callback = wasm_bindgen::closure::ScopedClosure::<
+            dyn FnMut(&crate::js::ThreadSpec),
+        >::borrow_mut_aborting(&mut receive);
+        let function: &js_sys::Function =
+            wasm_bindgen::JsCast::unchecked_ref(callback.as_js_value());
+        function.call1(&JsValue::UNDEFINED, value).is_err()
+    };
+    match (refused, found) {
+        (false, Some(spec)) => Ok(spec),
+        _ => Err(error(crate::__convert::invalid(
+            operation,
+            "a thread is a ThreadSpec or a designation such as \"M6\"",
+        ))),
+    }
+}
+
 /// The error as a JavaScript `Error` named `GolfError`, with `kind`, `operation` and `entities`,
 /// and for kind `Opened` also `part` and `sheets`.
 pub fn error(e: api::ModelError) -> JsValue {

@@ -198,6 +198,7 @@ impl Depth for Surface {
             Surface::Revolution(r) => r.profile().depth().saturating_add(1),
             Surface::Extrusion(e) => e.section().depth().saturating_add(1),
             Surface::Sweep(s) => s.depth(),
+            Surface::Helicoid(s) => s.depth(),
             Surface::Offset(s) => s.depth(),
             _ => 0,
         }

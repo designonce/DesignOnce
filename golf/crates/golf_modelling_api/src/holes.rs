@@ -26,10 +26,25 @@ impl Part {
         depth: Option<f64>,
     ) -> Result<crate::Drilled> {
         let operation = "hole";
+        let tools = self.hole_tools(operation, locations, radius, depth)?;
+        self.cut_holes(operation, &tools)
+    }
+
+    /// The solids [`hole`](Self::hole) cuts from the part.
+    pub(crate) fn hole_tools(
+        &self,
+        operation: &'static str,
+        locations: &[Location],
+        radius: f64,
+        depth: Option<f64>,
+    ) -> Result<Vec<Part>> {
         positive(operation, &[radius])?;
         let h = self.hole_depth(operation, locations, depth)?;
-        let profile = [(0., -h), (radius, -h), (radius, h), (0., h)];
-        self.cut_holes(operation, locations, &profile)
+        turned_at(
+            operation,
+            locations,
+            &[(0., -h), (radius, -h), (radius, h), (0., h)],
+        )
     }
 
     /// Cuts a hole of `radius` millimetres at each location, as [`hole`](Self::hole) does, widened
@@ -68,7 +83,7 @@ impl Part {
                 (0., h),
             ],
         };
-        self.cut_holes(operation, locations, &profile)
+        self.cut_holes(operation, &turned_at(operation, locations, &profile)?)
     }
 
     /// Cuts a hole of `radius` millimetres at each location, as [`hole`](Self::hole) does, widened
@@ -112,7 +127,7 @@ impl Part {
             (true, false) => vec![(0., -h), (radius, -h), (radius, -meets)],
         };
         let profile = below.into_iter().chain(top).collect::<Vec<_>>();
-        self.cut_holes(operation, locations, &profile)
+        self.cut_holes(operation, &turned_at(operation, locations, &profile)?)
     }
 
     /// Keeps the part's solids on the side of `plane` that `keep` names, above being the side its
@@ -220,23 +235,9 @@ impl Part {
         Ok(bounds.size().length() + furthest)
     }
 
-    /// The part with the profile, given as (distance from the axis, height), turned about each
-    /// location's z axis and cut away.
-    fn cut_holes(
-        &mut self,
-        operation: &'static str,
-        locations: &[Location],
-        profile: &[(f64, f64)],
-    ) -> Result<crate::Drilled> {
-        let points = profile
-            .iter()
-            .map(|&(x, y)| Point2::new(x, y))
-            .collect::<Vec<_>>();
-        let tool = Sketch::polygon(&points)
-            .and_then(|s| s.placed_on(&Plane::XZ)?.revolve(&Axis::Z, 360.))
-            .map_err(|e| e.during(operation))?;
-        let tools = tool.placed_at(locations)?;
-        let cut = self.cut_all(&tools).map_err(|e| e.during(operation))?;
+    /// The part with the tools cut away, each a hole.
+    fn cut_holes(&mut self, operation: &'static str, tools: &[Part]) -> Result<crate::Drilled> {
+        let cut = self.cut_all(tools).map_err(|e| e.during(operation))?;
         let holes = tools
             .iter()
             .map(|tool| {
@@ -250,6 +251,22 @@ impl Part {
             holes,
         })
     }
+}
+
+/// The profile, given as (distance from the axis, height), turned about each location's z axis.
+fn turned_at(
+    operation: &'static str,
+    locations: &[Location],
+    profile: &[(f64, f64)],
+) -> Result<Vec<Part>> {
+    let points = profile
+        .iter()
+        .map(|&(x, y)| Point2::new(x, y))
+        .collect::<Vec<_>>();
+    Sketch::polygon(&points)
+        .and_then(|s| s.placed_on(&Plane::XZ)?.revolve(&Axis::Z, 360.))
+        .map_err(|e| e.during(operation))?
+        .placed_at(locations)
 }
 
 /// Removes the solids on the side of a slice that `keep` leaves out, keeping the part's sheets and

@@ -5,6 +5,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 
 /// The curves and plane of a chain, which a [`Chain`] handle names in a part.
 pub use golf::modelling_api::Chain as ChainGeometry;
+pub use golf::modelling_api::Hand as ThreadHand;
 pub use golf::modelling_api::ModellingBody as Body;
 pub use golf::modelling_api::ModellingChain as Chain;
 pub use golf::modelling_api::ModellingEdge as Edge;

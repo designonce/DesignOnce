@@ -11,6 +11,7 @@ use golf_spaces::Coords;
 use golf_spaces::Vector3;
 use golf_spaces::rounding;
 
+use crate::FrenetTwist;
 use crate::InvalidInput;
 use crate::SurfacingError;
 use crate::UnsupportedInput;
@@ -42,6 +43,12 @@ const MAX_FRENET_PASSES: usize = 64;
 /// derivatives at the ends times a third of the width included, before the interval is halved
 /// without building the frame. A design value below the quarter [`HermiteFrame`] allows.
 const MOST_MOVE: f64 = 0.125;
+/// The most `profile_radius × |τ|` a NURBS path of [`frenet_frame`] may reach anywhere, for the
+/// path's torsion `τ`: the frame turns about the path at `τ` for each unit of length, so no point
+/// of the profile moves round the path faster than the path's point moves along it. A design value,
+/// not rounding: `τ` grows without bound where a path nearly straightens, and there the profile
+/// would turn over within a short stretch.
+const MOST_TWIST: f64 = 1.;
 /// The least sine of the angle between a direction and the tangent it is moved across.
 const MIN_NORMAL_COMPONENT: f64 = 1e-12;
 /// The default tolerance on the directions at the profile radius, in millimetres.
@@ -260,16 +267,32 @@ pub fn rotation_minimizing_frame(
 /// that keep their angle to the path's principal normal, as a Frenet frame's do: interpolated by a
 /// [`HermiteFrame::frenet`] until its x directions are within `options.tolerance` of those, at
 /// `options.profile_radius` from the path, by estimate. Its x at the start is `initial_x` moved
-/// across the tangent. [`UndefinedFrame`](GeometryError::UndefinedFrame) where the curvature is
-/// zero to rounding at a point the frame is made or checked at;
-/// [`FrameUnsettled`](crate::SurfacingError::FrameUnsettled) where the frame takes more than
-/// `options.max_intervals`.
+/// across the tangent. A NURBS path must be proven to bend everywhere, with
+/// `options.profile_radius` times its torsion at most one: a point of the profile moves round the
+/// path no faster than along it. [`FrenetTwist`](crate::SurfacingError::FrenetTwist) names the
+/// first stretch where it is not. Paths of other kinds are not checked.
+/// [`UndefinedFrame`](GeometryError::UndefinedFrame) where the curvature is zero to rounding at a
+/// point the frame is made or checked at; [`FrameUnsettled`](crate::SurfacingError::FrameUnsettled)
+/// where the frame takes more than `options.max_intervals`.
 pub fn frenet_frame(
     path: Placed<Curve<Vector3>>,
     initial_x: Vector3,
     options: &FrameOptions,
 ) -> Result<SweepFrame, SurfacingError> {
     let breaks = checked_path(&path, initial_x, options)?;
+    if let Curve::Nurbs(nurbs) = path.as_geometry()
+        && let Err(twist) = nurbs
+            .spline()
+            .torsion_within(MOST_TWIST / options.profile_radius)
+    {
+        let (from, to) = twist.domain;
+        return Err(SurfacingError::FrenetTwist(FrenetTwist {
+            from,
+            to,
+            at: path.isometry * path.geometry.point(Umm(from + (to - from) / 2.)),
+            straightens: twist.straightens,
+        }));
+    }
     // The unit tangent, principal normal and binormal at `u`, placed as the path is, and the
     // turn of x about the tangent, `|C'| τ` with the torsion τ = (C' × C'')·C''' / |C' × C''|².
     let axes = |u: f64| {

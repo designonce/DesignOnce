@@ -24,6 +24,13 @@ The tests in `golf_core/tests/` whose names start with `nurbs_` check this contr
   rounding, each patch halved each way up to four times where they do not settle it: `Along` or
   `Against`. Zero is allowed along whole sides and at surface corners whose tangent control points
   are exactly collinear. `None` where the sign may change or the normal may vanish inside a patch.
+- `Spline::torsion_within(most)` proves that a space curve's curvature is nowhere zero and the size
+  of its torsion at most `most` per unit of length, from the Bernstein coefficients of
+  `P = C' × C''` and `P × P'` (of their rational forms for a rational curve) over each Bézier span,
+  within their rounding, halving where they do not settle it. Otherwise it gives the first stretch,
+  in order along the domain, whose middle has curvature zero to rounding or torsion past `most`, or
+  that 40 halvings did not settle, as a `Twist` with whether the curve may straighten there. A plane
+  curve that bends one way all along is proven within any bound past the rounding.
 - `Spline::interpolate` gives a curve through points at given, strictly increasing parameters, which
   it keeps as its own, with the derivative at either end where one is given, with respect to those
   parameters. Its knots are clamped and averaged from the parameters, an end derivative counting as

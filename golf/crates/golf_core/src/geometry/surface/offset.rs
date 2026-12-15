@@ -1018,7 +1018,7 @@ impl CellSurface for Offset {
         }
     }
 
-    fn proven_second_bounds(&self) -> Option<[f64; 3]> {
+    fn proven_second_bounds(&self, _: UVmm, _: UVmm) -> Option<[f64; 3]> {
         self.derivative_bounds(self.range[0], self.range[1])
             .map(|b| b.second)
     }

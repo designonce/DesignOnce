@@ -27,6 +27,7 @@ use golf_spaces::Point3;
 use golf_spaces::Rotation3;
 use golf_spaces::Vector3;
 use golf_surfacing::FrameOptions;
+use golf_surfacing::FrenetTwist;
 use golf_surfacing::PathSegment;
 use golf_surfacing::Piece;
 use golf_surfacing::SeparationOptions;
@@ -1289,16 +1290,20 @@ fn a_frenet_frame_follows_a_helixs_principal_normal_and_refuses_an_inflection() 
         .expect("a regular cubic"),
     )
     .expect("zero start parameter");
-    assert!(matches!(
+    assert_eq!(
         frenet_frame(
             Placed::new(inflected.into(), golf_spaces::Rigid::IDENTITY),
             Vector3::Z,
             &options,
-        ),
-        Err(SurfacingError::Geometry(
-            golf_core::geometry::GeometryError::UndefinedFrame
-        ))
-    ));
+        )
+        .err(),
+        Some(SurfacingError::FrenetTwist(FrenetTwist {
+            from: 0.,
+            to: 1.,
+            at: Vector3::new(2., 0., 0.),
+            straightens: true,
+        }))
+    );
 }
 
 #[test]

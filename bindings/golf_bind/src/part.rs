@@ -4,6 +4,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 use golf::modelling_api::Colour;
 use golf::modelling_api::Point3;
 use golf::modelling_api::ShapeList;
+use golf::modelling_api::ThreadSpec;
 use golf::modelling_api::Tolerance;
 use golf::modelling_api::Vector3;
 use golf_bind_macro::class;
@@ -1215,6 +1216,61 @@ impl Part {
         depth: Option<f64>,
     ) -> api::Result<api::Drilled> {
         self.hole(&locations, radius, depth)
+    }
+
+    /// Cuts the thread `spec`, a `ThreadSpec` or a designation such as `"M6"`, into the cylinder
+    /// the faces make: outside a shaft or inside a hole, as the faces' material is. The faces'
+    /// diameter must be the thread's. `length` is how far it goes, by default to the other end;
+    /// `start_end` and `far_end` how it ends, by default on through a chamfer or a fillet into
+    /// the air at an open end, and `ThreadEnd.RunOut` elsewhere; `through` a point the middle of
+    /// a ridge passes through; `start` an edge round the end of the cylinder the thread starts
+    /// from, by default its lowest end along its axis. A taper thread raises
+    /// `UnsupportedError`; a groove that cuts through a wall is refused and the part is unchanged.
+    #[bind(edit)]
+    #[allow(clippy::too_many_arguments)]
+    fn thread(
+        &mut self,
+        faces: Vec<api::Face>,
+        spec: ThreadSpec,
+        length: Option<f64>,
+        start_end: Option<api::ThreadEnd>,
+        far_end: Option<api::ThreadEnd>,
+        through: Option<Point3>,
+        // Last: JavaScript takes no other argument after an optional class.
+        start: Option<&api::Edge>,
+    ) -> api::Result<()> {
+        let options = api::ThreadOptions {
+            start: start.copied(),
+            length,
+            ends: [start_end, far_end],
+            through,
+        };
+        self.thread_with(&faces, spec, &options)
+    }
+
+    /// A hole of the thread's minor diameter at each location, along its -z, `depth` deep or
+    /// through the part, threaded from the location for `thread_depth` or all of it. The middle of
+    /// the groove crosses the location's xy plane along its +x, where `threaded_rod` puts the
+    /// middle of its ridge.
+    #[bind(edit)]
+    fn tapped_hole(
+        &mut self,
+        locations: Vec<api::Location>,
+        spec: ThreadSpec,
+        depth: Option<f64>,
+        thread_depth: Option<f64>,
+    ) -> api::Result<()> {
+        self.tapped_hole(&locations, spec, depth, thread_depth)
+    }
+
+    /// A rod of the thread's major diameter, threaded all along: along z, its middle at the origin
+    /// as `cylinder` places it, the middle of a ridge crossing the xy plane along +x.
+    fn threaded_rod(
+        spec: ThreadSpec,
+        length: f64,
+        at: Option<&api::Location>,
+    ) -> api::Result<api::Part> {
+        api::Part::threaded_rod(spec, length, at)
     }
 
     /// A hole with a counterbore of `bore_radius`, `bore_depth` deep, at each location.

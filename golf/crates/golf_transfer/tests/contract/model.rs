@@ -642,7 +642,7 @@ fn duplicate_id_is_rejected() -> Result {
 }
 
 #[test]
-fn lofts_and_sweep_frames_keep_their_definitions() -> Result {
+fn lofts_sweep_frames_and_helicoids_keep_their_definitions() -> Result {
     use golf_core::geometry as g;
     use golf_spaces::Isometry3;
     use golf_spaces::Vector3;
@@ -708,8 +708,20 @@ fn lofts_and_sweep_frames_keep_their_definitions() -> Result {
         false,
         None,
     )?;
+    // A flat flank from 4 to 6 out from the axis, two turns rising 1 a turn and moving in.
+    let (flank, placed) = g::Line::between(
+        &golf_spaces::Point2::new(4., 0.),
+        &golf_spaces::Point2::new(6., 0.),
+    )?;
+    let helicoid = g::Helicoid::new(
+        g::Pcurve::new(flank.into(), golf_spaces::Rigid::new(placed)?),
+        1. / core::f64::consts::TAU,
+        -0.01,
+        [0., 2. * core::f64::consts::TAU],
+    )?;
     let surfaces = [
         g::Surface::Loft(Box::new(loft)),
+        g::Surface::Helicoid(Box::new(helicoid)),
         g::Surface::Sweep(Box::new(g::Sweep::new(
             profile.clone(),
             Arc::new(analytic),

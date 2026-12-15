@@ -680,7 +680,9 @@ fn surface_name(kind: SurfaceKind) -> &'static str {
         SurfaceKind::Torus => "TORUS",
         SurfaceKind::Revolution => "REVOLUTION",
         SurfaceKind::Extrusion => "EXTRUSION",
-        SurfaceKind::Loft | SurfaceKind::Sweep | SurfaceKind::Nurbs => "BSPLINE",
+        SurfaceKind::Loft | SurfaceKind::Sweep | SurfaceKind::Helicoid | SurfaceKind::Nurbs => {
+            "BSPLINE"
+        }
         SurfaceKind::Offset => "OFFSET",
         SurfaceKind::Mesh => "OTHER",
     }

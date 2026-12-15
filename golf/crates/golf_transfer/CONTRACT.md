@@ -92,13 +92,13 @@
   its root and the ordered placement identities along its path. Multiple owner leaves of one placed
   part share that occurrence. An authored layout and its expanded tree agree on placement
   identities. Native and authored changes keep the same root identity.
-- `File::to_bytes` writes the header `GOLFTRNS`, the little-endian `u16` version 19, and one
+- `File::to_bytes` writes the header `GOLFTRNS`, the little-endian `u16` version 20, and one
   MessagePack value in which each record is an array of its fields in the order the schema declares
   them, a tagged one with its string `kind` first. A mesh's points and normals and an edge line's
   points are each one byte string of little-endian `f32` values; a mesh's triangles are one byte
   string of a width byte, 2 where every index fits in 16 bits and 4 otherwise, then little-endian
   indices of that width. A reference is a table index, or an id as `[index, version]`.
-- `File::from_bytes` reads version 19 only. Versions 2 to 18 give `Error::OlderVersion`, which asks
+- `File::from_bytes` reads version 20 only. Versions 2 to 19 give `Error::OlderVersion`, which asks
   the user to rerun the script with the current tool, and other versions `Error::Version`. It
   rejects truncated files, bytes after the end and records with fields it does not know, so a change
   to any record changes the version. `File::to_bytes` and `File::from_bytes` refuse a body whose

@@ -257,7 +257,8 @@ impl<S: Stored<Surface>> Track<Vector3> for Raised<'_, S> {
     /// torus, a line along `u`, a circle round the axis, or along `v`: a line on a cylinder or a
     /// cone, a circle round the centre of a sphere or round the middle of a torus's tube. On a
     /// sweep, a line along `v` where [`Sweep::along_v`](crate::geometry::Sweep::along_v) gives
-    /// the curve there: a circle or circular helix.
+    /// the curve there: a circle or circular helix. On a helicoid that does not drift, a line
+    /// along `u`, a circular helix ([`Helicoid::along_u`](crate::geometry::Helicoid::along_u)).
     fn sinusoid(&self) -> Option<(Sinusoid<Vector3>, Rigid<Isometry3>)> {
         let (pcurve, placed) = (self.pcurve, self.surface.isometry);
         let up = |v: Vector2| Vector3::new(v.x, v.y, 0.);
@@ -273,6 +274,20 @@ impl<S: Stored<Surface>> Track<Vector3> for Raised<'_, S> {
                 let (start, d) = (pcurve.point(origin), pcurve.tangent(origin));
                 let (path, at) = sweep.along_v(u)?;
                 let (wave, offset) = path.along(start.v(), d.y, line.length()).ok()?;
+                let at = at.translated(at.rotation() * offset).ok()?;
+                Some((wave, placed.compose(at).ok()?))
+            }
+            Surface::Helicoid(helicoid) => {
+                let Curve::Line(line) = pcurve.curve() else {
+                    return None;
+                };
+                let (1, v) = pcurve.iso()? else {
+                    return None;
+                };
+                let origin = Umm(pcurve.origin());
+                let (start, d) = (pcurve.point(origin), pcurve.tangent(origin));
+                let (helix, at) = helicoid.along_u(v)?;
+                let (wave, offset) = helix.along(start.u(), d.x, line.length()).ok()?;
                 let at = at.translated(at.rotation() * offset).ok()?;
                 Some((wave, placed.compose(at).ok()?))
             }

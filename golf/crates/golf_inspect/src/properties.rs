@@ -45,6 +45,7 @@ fn surface_kind(surface: &Surface) -> ShapeKind {
         Surface::Revolution(_) => ShapeKind::Revolution,
         Surface::Loft(_) => ShapeKind::Loft,
         Surface::Sweep(_) => ShapeKind::Sweep,
+        Surface::Helicoid(_) => ShapeKind::Helicoid,
         Surface::Offset(_) => ShapeKind::Offset,
         Surface::Mesh(_) => ShapeKind::Mesh,
     }

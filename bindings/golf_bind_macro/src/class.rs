@@ -472,7 +472,9 @@ pub fn rewrite_self(tokens: TokenStream, api: &TokenStream) -> TokenStream {
 fn args_fallible(args: &[Arg]) -> bool {
     fn fallible(t: &Ty) -> bool {
         match t {
-            Ty::Usize | Ty::P3 | Ty::P2 | Ty::Colour | Ty::Id | Ty::Tolerance => true,
+            Ty::Usize | Ty::P3 | Ty::P2 | Ty::Colour | Ty::Id | Ty::Tolerance | Ty::ThreadSpec => {
+                true
+            }
             Ty::Opt(inner) if matches!(**inner, Ty::Class { by_ref: true, .. }) => true,
             Ty::Vec(inner) | Ty::Opt(inner) => fallible(inner),
             _ => false,
@@ -711,6 +713,9 @@ fn wrapper(m: &Method, bodies: &Ident, lang: &Language, snapshot: bool) -> syn::
                     }
                     Ty::Opt(inner) if matches!(&**inner, Ty::MeasurementPairs) => {
                         return Ok(quote!(#[wasm_bindgen(unchecked_optional_param_type = "readonly (readonly [number, number])[]")] #n: #t));
+                    }
+                    Ty::ThreadSpec => {
+                        return Ok(quote!(#[wasm_bindgen(unchecked_param_type = "ThreadSpec | string")] #n: #t));
                     }
                     _ => {}
                 }
@@ -1001,6 +1006,10 @@ fn summary(ty: &Ty, v: &TokenStream) -> TokenStream {
             })
         }
         Ty::Bytes => quote!(::std::format!("{} bytes", #v.len())),
+        Ty::ThreadSpec => quote!(
+            #v.designation()
+                .unwrap_or_else(|| ::std::string::String::from("a custom groove"))
+        ),
         Ty::Tolerance => quote!(match #v {
             ::golf::modelling_api::Tolerance::Default => ::std::string::String::from("default"),
             ::golf::modelling_api::Tolerance::Given(__t) => ::std::format!("{}", __t.get()),

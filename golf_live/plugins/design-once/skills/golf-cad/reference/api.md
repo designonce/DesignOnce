@@ -294,6 +294,35 @@ rounded_faces = rounding.treatment_faces()
 - `counter_bore_hole(locations, radius, bore_radius, bore_depth, depth=None)` and
   `counter_sink_hole(locations, radius, sink_radius, depth=None, angle=90)`, placed the same way.
 
+- Threads. Each takes a `ThreadSpec` or a designation: `"M6"`, `"M8x1-6g"`, `"1/4-20 UNC-2A"`,
+  `"G1/2"`, `"Rp1/2"`, `"Tr20x4"`, `"Tr20x8P4-LH"`. Unlisted sizes and pitches are refused.
+
+  - `Part.threaded_rod("M6", 20)`: a rod along z, centred like `cylinder`, threaded all along.
+  - `plate.tapped_hole([Location.translation(0, 0, top)], "M6", depth=None, thread_depth=None)`: a
+    hole at the minor diameter placed as `hole` places it, threaded from the location. A rod and a
+    hole of one spec at one location fit: the ridge's middle and the groove's are on the location's
+    +x.
+  - `part.thread(faces, "M6")` threads an existing cylinder, outside a shaft or inside a hole. Its
+    diameter must suit the thread (an M6 shaft is 5.82 to 6, an M6 hole 4.917 to 5.153), and the
+    message says the range when it does not. Keyword options: `length`, `start` (a circle edge at
+    the end to start from), `start_end` and `far_end` (`ThreadEnd.Through`, `RunOut` or `Chamfer`),
+    `through` (a point the middle of a ridge passes through). By default the groove runs through an
+    open end, also through a chamfer or fillet made first, and runs out over its last pitch against
+    a shoulder, a hole's floor or part-way; `ThreadEnd.Through` stops it square there instead.
+    Chamfer a bolt's end or countersink a hole first, then thread it.
+  - `ThreadSpec.named("Tr20x4", left_handed=True, starts=2)`, `.with_class("6g")`,
+    `.with_allowance(0.2)` for printed parts, `.pitch()`, `.lead()`,
+    `.major_diameter(ThreadSide.External)`, `.hand()` (`ThreadHand.Right` or `Left`),
+    `ThreadSpec.listed(ThreadSeries.Metric)`. By size: `ThreadSpec.metric(8, 1)`,
+    `ThreadSpec.metric_coarse(8)`, `ThreadSpec.unified(0.25, 20)`, `ThreadSpec.trapezoidal(20, 4)`,
+    and `ThreadSpec.iso_form(7, 0.9)` for an ISO profile at a size no standard lists; each also
+    takes `left_handed` and `starts`. `.with_starts(2)` sets the starts of any thread.
+    `ThreadSpec.custom(part, chain, pitch)` cuts a groove of your own: a `Chain` from x = 0 to x =
+    0, x the depth into the material and y along the axis. `.with_taper(angle)` puts a custom groove
+    on a cone `angle` degrees from the axis.
+  - Taper threads (`R`, `Rc`, NPT) raise `UnsupportedError`. A groove that cuts through a wall is
+    refused and the part is unchanged.
+
 - `part.move_by(location)` and `part.align(x, y, z)` edit the part. Use `Align.Min`, `Align.Centre`
   or `Align.Max` for alignment. `placed_at(locations)` gives a new part at each location.
   `sketch.moved(location)`, `plane.moved(location)` and `axis.moved(location)` return new values.
@@ -520,9 +549,29 @@ part. `Sketch` and `Chain` are handles, like `Body`; each method takes the part 
   `.start_faces()` (on the sketch's plane), `.end_faces()` (`distance` along its normal, against it
   where negative) and `.walls()`. `extrude_both_ways(part, d)`, `extrude_along(part, direction, d)`
   (the direction may lean from the normal but cannot lie in the plane),
-  `revolve(part, axis, angle=360)` and `sweep(part, path, frenet=False)` return a `Made` result. Use
+  `revolve(part, axis, angle=360)` and `sweep(part, path, frame=None)` return a `Made` result. Use
   `bodies()` for the new solids and `changes()` for the edit history. Lofts and open sweeps also
   return `Made`. Use `sheets()` for those that create sheets.
+
+- `sweep` turns the sketch to face along the path at its start, then carries it along each piece of
+  the path in the frame that piece's kind needs. Along a helix the sketch keeps its angle to the
+  helix's axis, so a spring's square wire stays square to the axis and every corner follows a helix.
+  Along a tapered helix a Frenet frame carries it, and along a spline a frame that turns as little
+  as it can. `frame=FrameMode.Frenet` or `frame=FrameMode.RotationMinimizing` uses that frame along
+  every helix and spline instead; `RotationMinimizing` twists a profile along a helix. A Frenet
+  sweep along a spline is refused where the spline may straighten, or where the frame may turn the
+  sketch round the path faster than along it; the error names the place. Sweep that spline with the
+  default frame.
+
+- `sweep_helical(part, axis, pitch, height)` turns the sketch about an axis in its plane while it
+  advances `pitch` along the axis each turn, until it has advanced `height`: a thread's ridge or
+  groove, an auger's blade, a worm. A negative pitch is left-handed. The plane through the axis cuts
+  the solid in the sketch, so draw the form there as the drawing shows it; no helix radius, start or
+  frame is needed. The sketch must lie on one side of the axis without touching it, and be shorter
+  along the axis than the pitch. `sweep_helical_tapered(part, axis, pitch, height, angle)` also
+  moves every point in towards the axis at `angle` degrees to it (out where negative).
+  `sweep_helical_open(part, axis, pitch, height)`, on a sketch or a `Chain`, adds the sides alone,
+  as sheets.
 
 - `sweep_translated(part, path)` carries the sketch along the path without turning it: each point
   follows the path moved to start there. The path must keep rising along the sketch's normal, or
@@ -533,7 +582,7 @@ part. `Sketch` and `Chain` are handles, like `Body`; each method takes the part 
 - `face(part)` adds one sheet for each region: the flat face it bounds, with its holes.
 
 - `extrude_open(part, distance)`, `revolve_open(part, axis, angle=360)`,
-  `sweep_open(part, path, frenet=False)` and `part.loft_open(sections, match_curves=False)` add the
+  `sweep_open(part, path, frame=None)` and `part.loft_open(sections, match_curves=False)` add the
   same faces without the caps. Use `sheets()` on the result. A full turn, or a sweep along a closed
   path, gives each region closed sheets.
 
@@ -627,15 +676,20 @@ axis origin), `depth()` and `diameter()` in millimetres, `kind()` (`Through`, `B
 `thickness()` in millimetres and `nearest_points()` (the matching two points).
 
 A `Thread` gives `axis()`, `major_diameter()`, `minor_diameter()`, `major_faces()`, `minor_faces()`,
-`flanks()` and `faces()`. A `Pocket` gives `region()`, `floors()`, `up()` and `faces()`. A
-`SharpCorner` gives `vertices()`, `edges()` and `faces()`. An occluded `FeatureFaces` result has
-`faces()`. These geometry accessors now return typed handles in Python and JavaScript. Code that
-passed the old string IDs to another API must use the handle methods or obtain a record ID for the
-required revision. A pocket's `region()` is a number local to a report. `FeatureDiagnostic` gives
-`stage()`, `entity()` and `message()`. Diagnostic entity IDs refer to the analyzed revision.
-`stage_failures()` gives `FeatureStageFailure` entries for failures without a single entity. Each
-entry gives `stage()` and `message()`. `FeatureStage` identifies the operation, for example
-`Product`, `VisibilityMesh` or `Approaches`.
+`flanks()` and `faces()`, with `side()` (`"External"` or `"Internal"`), `taper()` (diameter growth
+per millimetre along the axis) and `length()`. A thread golf made with `sweep_helical` also gives
+`hand()` (`"Right"` or `"Left"`), `pitch()`, `starts()`, `flank_angle()` in radians,
+`pitch_diameter()` and `designation()`, the standard thread it matches, such as `"M6"` or
+`"1/2-14 NPT"`, or `None`. These are `None` for an imported thread with NURBS flanks. Its axis
+starts at the end of the flanks where the diameters are least. A `Pocket` gives `region()`,
+`floors()`, `up()` and `faces()`. A `SharpCorner` gives `vertices()`, `edges()` and `faces()`. An
+occluded `FeatureFaces` result has `faces()`. These geometry accessors now return typed handles in
+Python and JavaScript. Code that passed the old string IDs to another API must use the handle
+methods or obtain a record ID for the required revision. A pocket's `region()` is a number local to
+a report. `FeatureDiagnostic` gives `stage()`, `entity()` and `message()`. Diagnostic entity IDs
+refer to the analyzed revision. `stage_failures()` gives `FeatureStageFailure` entries for failures
+without a single entity. Each entry gives `stage()` and `message()`. `FeatureStage` identifies the
+operation, for example `Product`, `VisibilityMesh` or `Approaches`.
 
 ### Saved feature reports
 

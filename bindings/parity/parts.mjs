@@ -311,6 +311,15 @@ function featureValues(part) {
         faces(t.minor_faces()),
         faces(t.flanks()),
         faces(t.faces()),
+        t.pitch_diameter(),
+        t.side(),
+        t.hand(),
+        t.pitch(),
+        t.starts(),
+        t.flank_angle(),
+        t.taper(),
+        t.length(),
+        t.designation(),
       ]),
     pockets: found.pockets().map((p) => [p.region(), faces(p.floors()), nums(p.up()), faces(p.faces())]),
     occluded: found.occluded().map((o) => faces(o.faces())),
@@ -592,6 +601,33 @@ function closePoint(found, expected) {
   if (found.length !== expected.length) throw new Error(`${found} is not a point like ${expected}`);
   expected.forEach((e, i) => close(found[i], e));
   return nums(found);
+}
+
+function helicalSweepValues() {
+  // A 2 by 1 section 4 to 6 out from the z axis, three turns of pitch 2 either way: its area
+  // times the length its centre turns through, 2 * 5 * 6 pi.
+  const section = (p) => g.Sketch.rectangle(p, 2, 1).translate(p, 5, 0.5).place_on(p, g.Plane.XZ);
+  const kinds = (part) =>
+    part
+      .faces()
+      .to_array()
+      .map((f) => g.SurfaceKind[f.kind(part)]);
+  const right = built((p) => section(p).sweep_helical(p, z, 2, 6));
+  const left = built((p) => section(p).sweep_helical(p, z, -2, 6));
+  const tapered = built((p) => section(p).sweep_helical_tapered(p, z, 2, 6, 5));
+  const sides = built((p) => section(p).sweep_helical_open(p, z, 2, 6));
+  const flank = built((p) =>
+    g.Chain.polyline(p, [4, 0, 6, 1]).place_on(p, g.Plane.XZ).sweep_helical_open(p, z, 2, 6),
+  );
+  return [
+    close(right.volume(), 60 * Math.PI),
+    close(left.volume(), 60 * Math.PI),
+    kinds(right),
+    [tapered.volume(), kinds(tapered)],
+    [sides.num_sheets(), sides.num_solids(), sides.faces().length],
+    [flank.num_sheets(), flank.area()],
+    error(() => built((p) => section(p).sweep_helical(p, z, 1, 6))),
+  ];
 }
 
 function translatedSweepValues() {
@@ -883,6 +919,11 @@ const parts = {
     box.counter_bore_hole(list(g.LocationList, [at(0, 0, 15)]), 1, 2, 1, 10);
     return box;
   },
+  tapped_hole: () => {
+    box.tapped_hole(list(g.LocationList, [at(0, 0, 15)]), "M4", 10, 6);
+    return box;
+  },
+  threaded_rod: () => g.Part.threaded_rod(g.ThreadSpec.named("M3", true), 6, at(0, 0, 3)),
   mirrored: () => {
     const placed = box.fork();
     placed.move_by(at(5, 3, 0));
@@ -997,6 +1038,8 @@ const errors = {
   "tolerance that is a string": () => box.match_faces(box.fork(), "1e-3"),
   "tolerance that is a part": () => g.Part.sew(facesApart(2), box),
   "given tolerance of zero": () => g.Tolerance.given(0),
+  "unlisted thread": () => g.ThreadSpec.named("M6x1.25"),
+  "thread that is a part": () => g.Part.threaded_rod(box, 5),
   "mark outside its face": () => {
     const part = box.fork();
     return part.add_mark(
@@ -1079,6 +1122,7 @@ const values = {
   "split changes": splitChangeValues,
   "owner meshes": ownerMeshValues,
   sweep_translated: translatedSweepValues,
+  sweep_helical: helicalSweepValues,
   extrude_tapered_rounded: roundedTaperValues,
   helix_tapered: taperedHelixValues,
   fillet_varying: varyingFilletValues,

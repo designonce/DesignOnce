@@ -77,6 +77,7 @@ golf_step_io = { path = "golf/crates/golf_step_io", version = "0.2.0" }
 golf_surfacing = { path = "golf/crates/golf_surfacing", version = "0.2.0" }
 golf_sw_features = { path = "golf/crates/golf_sw_features", version = "0.2.0" }
 golf_test_data = { path = "golf/crates/golf_test_data" }
+golf_threads = { path = "golf/crates/golf_threads", version = "0.2.0" }
 golf_transfer = { path = "golf/crates/golf_transfer", version = "0.2.0" }
 golf_visibility = { path = "golf/crates/golf_visibility", version = "0.2.0" }
 golf_xt = { path = "golf/crates/golf_xt", version = "0.2.0" }
