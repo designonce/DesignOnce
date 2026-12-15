@@ -191,52 +191,59 @@ viewer before the model change event. A rebuild drops unattached references and 
 reference without proof that the same face survives. Lines with removed points also go away. A
 removed handle keeps its options but rejects changes.
 
-The reference tool is beside theme, hidden edges and measurement on the view-cube wheel. Click
-places a point that can start a chain. Shift-click connects the new point to the last point. A plain
-click starts a new chain without a line. Ctrl snaps to an edge or vertex. On macOS, Cmd also snaps.
-Alt-click places a surface-normal axis. Alt-Shift-click places a plane normal to the surface. The
-resolved modes control both placement and preview: plane takes priority over axis and chain, and
-axis takes priority over chain. A remapped axis action can place an axis without Alt. The cursor
-previews the point or datum. Escape ends a chain. Axis and plane gizmos change their direction or
-position. Badges under the cube count each group and reference kind. Their X removes that kind and
-group. The faint bottom-left hint lists the current controls. A badge uses a colored edge instead of
-a color name. The badges hide while the inspection panel is open. The measure and reference tools
-turn each other off. Measurement keeps the selection for sharing but hides its model colors and
-hover. Clicks and box drags do not select while measuring. The hint lists the measure actions.
+The reference tool is beside measurement and Section on the view-cube wheel. Its outer ring offers
+Point, Axis and Plane. Every activation starts at Point; the choice then stays until the tool
+closes. A point click starts a chain; Shift-click connects to the previous point. Axis and Plane
+ignore Shift. Ctrl snaps to an edge or vertex; on macOS, Cmd also snaps. Alt is for box selection,
+not reference placement. The cursor previews the chosen kind. Escape ends a chain without changing
+that choice. Axis and plane gizmos change their direction or position. Badges under the cube count
+each group and reference kind. Their X removes that kind and group. The faint bottom-left hint lists
+the current controls. A badge uses a colored edge instead of a color name. The badges hide while the
+inspection panel is open. The measure and reference tools turn each other off. Measurement keeps the
+selection for sharing but hides its model colors and hover. Clicks and box drags do not select while
+measuring. The hint lists the measure actions.
 
 The project stage writes
-`{ "golf_selection": { "format": 4, "generation": "…", "version": null, "at": 1760000000000, "groups": [ … ], "tree": { "selected": null, "hidden": [] }, "revisions": null, "omitted": 0, "unsupported": 0 } }`.
-Each group has `colour`, `faces` and `references`. Each `faces` entry has `part` and
+`{ "golf_selection": { "format": 5, "generation": "…", "version": null, "at": 1760000000000, "groups": [ … ], "tree": { "selected": null, "hidden": [] }, "revisions": null, "sections": [{ "name": "user", "plane": [0, 0, 1, 2], "by": "user", "on": false }], "omitted": 0, "unsupported": 0 } }`.
+`sections` is required, even when empty. It reports the toolbar's remembered `user` plane first
+(including when off), then active presenter-owned agent planes, not cuts made by page code or
+feature views. Each name is unique, 1–64 UTF-8 bytes and not prefixed with `__`; planes have finite
+unit normals. Only `user` can be off. Section changes publish only when `sectionchange.final` is
+true. Sections count toward the shared entry and byte limits before faces, references and tree
+entries. Each group has `colour`, `faces` and `references`. Each `faces` entry has `part` and
 `ids: [{ id, instance? }]`. Project entries also have `artifact`, `fingerprint` and `occurrence`
 once per model, occurrence and part. References have model-space coordinates, a kind and a name.
 Sharing copies each checked handle's options to plain data, not the token or wrapper. It checks the
 current owner and attachment before adding an artifact identity. A hidden, missing or mismatched
 attachment counts as unsupported. The component listens for `modelvisibilitychange` to refresh
 without a new selection or reference write. The `on` field identifies a verified face and its
-instance. When there is a selection or reference, the highlighted Copy selection hint shows Ctrl+C
-(Cmd+C on macOS). In an artifact open beside a conversation, the shortcut adds the selection to the
-chat box as one attachment: its readable lines, and the JSON record when it fits in 4 KiB. Elsewhere
-it copies the readable lines followed by the complete JSON record. The page claims copy through
+instance. When there is a selection, reference or section, the highlighted Copy selection hint shows
+Ctrl+C (Cmd+C on macOS). In an artifact open beside a conversation, the shortcut adds the selection
+to the chat box as one attachment: its readable lines, and the JSON record when it fits in 4 KiB.
+Elsewhere it copies readable group and section lines (name, owner, on/off and plane) followed by the
+complete format 5 JSON record. The page claims copy through
 `viewer.onAction('copySelection', handler)`, returning `true` only when it has a record. Canvas keys
 go through the input router; outside a focused canvas one page listener chooses the active share.
 Editable controls and selected text keep the browser's copy action. Disposal removes the claim and,
-after the last share, the page listener. Older formats, including format 3, are refused with a
+after the last share, the page listener. Older formats, including format 4, are refused with a
 reload message. Tree-only and revision-only changes also write records. On slider release, node or
 label click or keyboard commit, `revisions` becomes
 `{ "report": "bracket-history", "from": "accepted", "to": "working", "fraction": 0.4 }`. At an exact
 stop, `from` and `to` are the same input key and `fraction` is zero. A face or tree edit while
 dragging retains the last committed revision, not the live position. A fallback stop with no source
 model adds `faceSharing: "unsupported"` and increments `unsupported`; changing or removing its
-report clears the committed state. The selected target, revision, hidden targets, faces and
-references share a 4096-entry/1 MiB limit (256 face/reference/tree entries or 3072 bytes in an
-artifact). Tree targets identify the artifact or report/overlay, fingerprint, runtime model name and
-optional node path (`occurrence`). They never contain transfer-group keys or owner tokens. Check the
-catalog and request a fresh selection after geometry changes.
+report clears the committed state. The selected target, revision, hidden targets, sections, faces
+and references share a 4096-entry/1 MiB limit (256 entries or 3072 bytes in an artifact). Tree
+targets identify the artifact or report/overlay, fingerprint, runtime model name and optional node
+path (`occurrence`). They never contain transfer-group keys or owner tokens. Check the catalog and
+request a fresh selection after geometry changes.
 
 `components/selection.js` must be beside `components/viewer.js`. A viewer made with `createViewer`
-shares nothing until the page calls `shareSelection`. A second `shareSelection` call adds a status
-line. A pick names the logical artifact, fingerprint, occurrence path and part. Two copies can have
-the same name and ID. Use the occurrence path to distinguish them.
+shares nothing until the page calls `shareSelection`. Pass the current presenter so its named
+sections can be shared. A second `shareSelection` call adds a status line. Offline bundles have the
+Section toolbar and dialog but do not share or copy a selection. A pick names the logical artifact,
+fingerprint, occurrence path and part. Two copies can have the same name and ID. Use the occurrence
+path to distinguish them.
 
 | Host                      | Delivery                                                                                                                        |
 | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |

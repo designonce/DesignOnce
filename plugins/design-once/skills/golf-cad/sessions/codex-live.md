@@ -11,5 +11,6 @@ user. Read [live commands](../reference/live-commands.md) for status, questions 
 
 The local page starts a turn in this Codex thread only for its test event, which confirms the wake
 (`agent.confirmed: true` in `golf live status`). The user answers questions in chat. When the user
-refers to the page or its geometry, run `golf live selection` to read its format 4 selection record.
-Wake uses Codex's internal protocol and may break with a Codex update.
+refers to the page or its geometry, run `golf live selection` to read its format 5 selection record,
+including its named `sections` list. Wake uses Codex's internal protocol and may break with a Codex
+update.

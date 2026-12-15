@@ -26,7 +26,7 @@ subscribe to the same feed; `golf live post` sends it data and files. Ask questi
   `renderer_stage: null` is unknown, not failure; `failed` includes the reason in `error`. A changed
   failure is delivered once by the prompt hook, separately from selection; follow its failure output
   to repair the stage. `null` models means the user has not opened a page yet.
-- `golf live selection` prints the latest format 4 selection as `{ "golf_selection": ... }`. Run it
+- `golf live selection` prints the latest format 5 selection as `{ "golf_selection": ... }`. Run it
   when the user refers to the live page or its geometry. It reads a connected Site through
   `golf live site-connect`. The record includes `tree.selected` and explicit `tree.hidden` targets
   (model name and optional node path, or report and overlay), alongside face groups. Transfer-group
@@ -36,11 +36,22 @@ subscribe to the same feed; `golf live post` sends it data and files. Ask questi
   inputs. The last commit remains while dragging. An absent catalog source at a fallback stop adds
   `faceSharing: "unsupported"`; do not use its faces as source identities. For each face set, check
   `artifact`, `fingerprint` and `occurrence` against the catalog, then read its `ids` for individual
-  faces. Older formats, including format 3, require a page reload. It prints null when there is no
-  selection. A stale generation prints null with `stale: true`.
+  faces. The required `sections` array reports up to eight unique named planes as
+  `{name, plane: [nx, ny, nz, d], by: "user" | "agent", on: boolean}`. Names contain 1–64 UTF-8
+  bytes and cannot start with `__`; planes are finite with unit normals. `user` has `by: "user"`
+  even when an agent moved it, and can be off with its last plane remembered. Other names have
+  `by: "agent"` and are on. These are the current presenter's agent planes, not page-made or feature
+  cuts. The record includes `sections: []` when none exist. Sections count toward the shared
+  4096-entry/1 MiB limit. Extra fields and older formats, including format 4, are refused; reload
+  the page rather than convert a record. Copy selection includes readable section lines with name,
+  owner, on/off and plane followed by the full format 5 JSON record; an artifact can attach it to
+  chat instead. Offline bundles have the Section toolbar but do not share or copy a selection. It
+  prints null when there is no selection or section state. A stale generation prints null with
+  `stale: true`.
 - `golf live hook --prompt` is the Claude Code `UserPromptSubmit` hook command. It reads hook JSON
-  from standard input. It adds a changed page selection to the prompt context. Do not run it in
-  normal agent work. `golf live hook --install` and `--remove` manage both this hook and Stop.
+  from standard input. It adds a changed format-5 record and readable section lines (name, on/off
+  state and plane) to the prompt context. Do not run it in normal agent work.
+  `golf live hook --install` and `--remove` manage both this hook and Stop.
 - `golf live open` starts command routes, then the page. Its reply includes `url`,
   `browser_reachable`, `profile`, `hook_setup` when applicable, `command_routes`, `page_access`,
   `wake` and `next`. The local `url` is `http://127.0.0.1:PORT/`, the stage; it contains no token.

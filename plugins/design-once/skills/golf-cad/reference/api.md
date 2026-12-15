@@ -20,8 +20,16 @@ as `part.name()`, `box.min()` and `mesh.points()`. Named constants such as `Axis
 
 A Part edit changes the receiver and returns nothing. After `alias = plate`, an edit through either
 name changes the same part. To keep both versions, call `branch = plate.fork()` and select from the
-branch before editing it. A handle still works after an edit if its entity survives. If you catch a
-failed edit, you can continue with the same part.
+branch before editing it. A handle follows its entity through later edits of the same part: a trim,
+fillet or move keeps it, a split leads it to every piece, and a merge to the one result.
+`handle.resolve(part)` lists what it became: one handle, the pieces, or none where an edit removed
+it. An edit of one entity raises `AmbiguousError` for a split handle and `NotFoundError` for a
+removed one; resolve it first. On a fork, call `handle.resolve(fork)` to get the fork's handles. If
+you catch a failed edit, you can continue with the same part. `handle.id()`, such as `Face(3v1)`,
+names the record of one version and can change with an edit, as with a mirror; `handle.stable_id()`,
+such as `Face#3@` and the history's key, stays the same while edits continue the entity. A fork and
+each load have their own. `part.flatten_tracking()` shortens what resolving reads after many edits,
+without changing any result.
 
 ```python
 def build():
@@ -43,10 +51,7 @@ below give their APIs.
 - `Part.cuboid(x, y, z)`, `cylinder(radius, height)`, `cone(bottom, top, height)`, `sphere(radius)`,
   `torus(major, minor)` take an optional `at=location` after centring. Either cone radius, but not
   both, may be zero.
-- `Part.loft([sketch, ...], match_curves=False, ruled=False)`, which matches the outlines at equal
-  shares of their lengths, or with `match_curves=True` curve to curve (lines to lines and arcs to
-  arcs; every sketch needs as many curves). Through more than two sketches the sides follow a smooth
-  spline; `ruled=True` rules them from each sketch to the next, with edges between.
+- `part.loft([sketch, ...])` adds a solid through sketches of the part; see Sketches.
 - `Part.skin([PathLoop([path, ...]), ...], match_curves=False, ruled=False, capped=True)` lofts
   closed loops of paths in space, each path taken either way along, in order round its loop. A
   `PathLoop`'s paths may close several loops: the largest is the outer one, the rest holes, matched
@@ -83,7 +88,9 @@ below give their APIs.
   Boolean (`Combine.Fuse`, `Combine.Cut` or `Combine.Intersect`) with `tool` keeps, cut where
   `tool`'s faces cross them, as sheets in place of its solids. It keeps no part of `tool`'s faces,
   where the Boolean joins one with a face of the part too. It returns the sheets; none, leaving the
-  part empty, where the Boolean keeps none of its faces.
+  part empty, where the Boolean keeps none of its faces. The part keeps its product choice: an
+  explicit product holds only what its owners became, so a chosen body cut to sheets leaves it
+  empty.
 - `part.imprint(other)` edits the receiver: its faces are cut where `other`'s faces cross them and
   along `other`'s edges that lie on them, keeping every piece and the volume; `other` does not
   change. It returns `Imprinted`: `edges()` the new edges and `faces()` the pieces of the faces cut,
@@ -153,11 +160,12 @@ below give their APIs.
 - `shell(thickness, openings)`, `shell_outward(thickness, openings)`, `offset(distance)`,
   `draft(faces, plane, angle)`, `mirror_by(plane)`, `split(plane, Keep.Above)`, `Keep.Below`, or
   `Keep.Both` for each side as a solid of its own in one part (`part.solids()` gives them); each
-  edits the part. `scaled(factor)` gives a new part scaled about the origin; it refuses lofts,
-  sweeps and other surfaces it cannot scale. Shell hollows the bodies that own the opening faces. An
-  empty list hollows every solid. `shell_outward` puts the wall outside the faces instead, so the
-  solid becomes the cavity: the wall is rounded round each convex edge with the thickness as radius,
-  and ends level with each opening. Both leave sheets as they are; `offset` moves them too.
+  edits the part. `scaled(factor)` gives a new part scaled about the origin, with the same product
+  choice; it refuses lofts, sweeps and other surfaces it cannot scale. Shell hollows the bodies that
+  own the opening faces. An empty list hollows every solid. `shell_outward` puts the wall outside
+  the faces instead, so the solid becomes the cavity: the wall is rounded round each convex edge
+  with the thickness as radius, and ends level with each opening. Both leave sheets as they are;
+  `offset` moves them too.
 - `offset_sharp(distance)` and `shell_outward_sharp(thickness, openings)` are `offset` and
   `shell_outward` with no rounding: each edge and corner is where the moved faces, extended, meet,
   so a box offset by 1 is a box 2 bigger each way. They refuse a face the move shrinks to nothing or
@@ -173,14 +181,14 @@ below give their APIs.
   they leave the part's sheets and wires as they are, whatever the `Keep`.
 - `heal()` joins faces on one surface and edges along one curve, and takes out seams, without
   changing the shape. Run it on an imported part when an operation refuses its split faces or arcs.
-- `part.split_face(face, sketch)` edits the part: it splits `face` along the curves of `sketch`
-  where they are inside it, keeping every piece; a sheet stays one sheet and a solid stays closed.
-  The curves must lie on the face's surface. A curve, or the part of one, that does not reach the
-  face's edges at both ends becomes a mark.
-- `part.project(sketch)` edits the part: it splits each face where the placed sketch's curves,
-  projected along the normal of the sketch's plane either way, land on it first, keeping every
-  piece. A projection that lands on no face raises `InvalidArgumentError`; one that ends inside a
-  face becomes a mark there.
+- `part.split_face(face, sketch)` edits the part: it splits `face` along the curves of `sketch`, a
+  sketch of the part, where they are inside it, keeping every piece; a sheet stays one sheet and a
+  solid stays closed. The curves must lie on the face's surface. A curve, or the part of one, that
+  does not reach the face's edges at both ends becomes a mark.
+- `part.project(sketch)` edits the part: it splits each face where the curves of `sketch`, a sketch
+  of the part, projected along the normal of the sketch's plane either way, land on it first,
+  keeping every piece. A projection that lands on no face raises `InvalidArgumentError`; one that
+  ends inside a face becomes a mark there.
 - `remove_faces(faces)` takes a feature out: give it the faces of a hole, boss or pocket and the
   faces beside it close over where it was. It refuses faces that meet the rest of the part other
   than along whole inner loops of the faces beside them, such as a fillet between two walls.
@@ -205,13 +213,35 @@ below give their APIs.
   or `Align.Max` for alignment. `placed_at(locations)` gives a new part at each location.
   `sketch.moved(location)`, `plane.moved(location)` and `axis.moved(location)` return new values.
 - `volume()`, `area()`, `centre()`, `bounding_box()` (a `BoundingBox`: `min()`, `max()`, `size()`,
-  `centre()`), `converged()` (whether every face's integrals for those agreed).
+  `centre()`), `converged()` (whether every face's integrals for those agreed). These, `mesh`,
+  `distance_to`, `overlap`, `diff`, STEP export and placing the whole part read only the part's
+  product.
+- A part's product is the owners that make it up: by default all its bodies, otherwise all its
+  sheets, otherwise all its wireframes. `part.set_product(bodies, sheets, wireframes)` chooses them,
+  for example to keep a cutting tool in the part without exporting or measuring it; give each list,
+  `[]` where none of that kind is wanted. The choice follows its owners through splits and merges,
+  and a body an edit makes joins only when chosen. Three empty lists make an empty product: no area
+  or volume, no box, centre or distance. `set_automatic_product()` returns to the default.
+  `product_is_automatic()`, `product_bodies()`, `product_sheets()` and `product_wireframes()` read
+  it. `align`, `projection_of` and holes without a depth use every owner. `volume()`, `centre()`,
+  `overlap()` and `diff()` use only the product's bodies, and `area()`, the box and STEP all of it;
+  a product of sheets alone has no volume or centre (`InvalidArgumentError`) and no diff
+  (`UnsupportedError`).
 - `validate()` gives a list of `Issue`s (`kind()`, an `IssueKind`; `message()`; `entities()`), empty
   for a valid part; `is_valid()`.
 - `mesh(chord, angle)` gives a `Mesh`: `points()`, `triangles()`, `faces()` (each triangle's face
   id), `deviation()`, `open_edges()` and `issues()`, each a `MeshIssue` (`kind()`, a
   `MeshIssueKind`; `message()`, `position()`, `faces()`, `edges()`). `closed_mesh(chord, angle)`
-  raises unless the mesh is a closed surface.
+  raises unless the mesh is a closed surface. Where only sheets' free edges leave the mesh open,
+  `part.closed_mesh` names only the open sheets of the product. `mesh.faces()` gives record IDs for
+  the revision that produced the mesh. To follow a face across edits, save its handle with the part,
+  resolve it on the edited part and mesh again.
+- `body.mesh(part, chord, angle)` and `sheet.mesh(part, chord, angle)` mesh that one body or sheet
+  alone, in the part's frame, whether or not it is in the product. The mesh's issues, single
+  precision included, are checked on that mesh alone, as in a file written from it. Use it to write
+  one body to STL, or to check that one body closes. `body.closed_mesh(part, chord, angle)` and
+  `sheet.closed_mesh(part, chord, angle)` raise unless that mesh is a closed surface. A body or
+  sheet that an edit split or removed raises, as other handle calls do. A wireframe has no meshes.
 - `part.match_faces(other, tolerance)` compares two parts in the same place, such as two reads of
   one design: a list of `FaceMatch`, each with its `change()` (a `FaceChange`: `Identical`,
   `Reshaped`, `Flipped`, `Split`, `Merged`, `Regrouped`, `Added` or `Removed`) and the face ids
@@ -224,26 +254,31 @@ below give their APIs.
 - `part.difference_at(location, other, other_location)` and
   `part.intersection_at(location, other, other_location)` return independent exact Boolean parts at
   the supplied placements. They read both inputs and change neither.
-- `solids()` gives each solid as a part of its own, and `num_solids()` how many there are.
+- `solids()` gives each solid as a part of its own, and `num_solids()` how many there are. Each is
+  its own product, keeps the marks of its faces and holds none of the part's sketches or chains.
   `num_sheets()` and `num_wireframes()` count sheets and wireframes.
 - A part can contain several bodies. A solid with a cavity is one body. A cut that separates two
   pieces leaves two bodies in the same part. `part.bodies()` returns their `Body` handles in
   ascending body-key order. Use `body.id()` to name a body and `body.colour(part)` to read its own
-  colour. Use `body = body.move_by(part, location)` to move only that body and keep its new handle.
-  The move keeps the face and edge IDs. Read them against the edited part for their new positions.
-  After a split, get the new handles from the edited part. A fork has its own body handles.
+  colour. Use `body = body.move_by(part, location)` to move only that body; the old handle still
+  names it. The move keeps the face and edge IDs. Read them against the edited part for their new
+  positions. After a split, `body.resolve(part)` gives the pieces. A fork has its own body handles.
 - Every body is a closed solid. A sheet is a connected set of faces, open or closed, with no inside,
   such as a STEP surface model or an open STL mesh reads as; a wireframe is a wire or a lone point.
   `part.sheets()` and `part.wireframes()` give their `Sheet` and `Wireframe` handles beside
   `part.bodies()`; `part.sheet(id)` and `part.wireframe(id)` find one by id. A sheet gives
   `faces(part)`, `edges(part)`, `vertices(part)`, `area(part)`, `bounding_box(part)`,
-  `is_closed(part)` (no free edges), `placement(part)`, `colour(part)` and
-  `move_by(part, location)`; a wireframe the same but faces, area and `is_closed`. Solid operations
-  leave sheets alone, but for `offset`, and Booleans refuse a part that holds one. Show a part with
-  sheets with `sheets=n`, as `solids=n` for solids; a sheet's free edges are not findings.
+  `is_closed(part)` (no free edges), `mesh(part, chord, angle)`, `closed_mesh(part, chord, angle)`,
+  `placement(part)`, `colour(part)` and `move_by(part, location)`; a wireframe the same but faces,
+  area, `is_closed` and the meshes. Solid operations leave sheets alone, but for `offset`, and
+  Booleans refuse a part that holds one. Show a part with sheets with `sheets=n`, as `solids=n` for
+  solids; a sheet's free edges are not findings. A part with bodies and sheets shows, measures and
+  exports only its bodies unless `set_product` chooses the sheets too.
 - `body.into_sheet(part)` turns a body into sheets in its part and returns them.
-  `Sheet.from_faces(part, faces)` gives a new part holding copies of faces of `part` as sheets, one
-  for each set of faces that join; the copies keep the faces' ids and `part` is unchanged.
+  `part.remove_body(body)` takes a body out of the part. `Sheet.from_faces(part, faces)` gives a new
+  part holding copies of faces of `part` as sheets, one for each set of faces that join; the copies
+  keep the faces' ids and `part` is unchanged. The new part has the automatic product; a sheet of
+  `part` resolves in it to the sheets made of its faces, a body to nothing.
 - `Part.sew(parts, tolerance)` gives a new part of the sheets that every face of `parts` sews into:
   edges and vertices within `tolerance` become one, each set of joined faces is one sheet facing one
   way, and a closed sheet faces out. An edge on one face is first split at each vertex within
@@ -268,28 +303,32 @@ below give their APIs.
   crease that opens meets one that closes is refused. `thicken` also needs boundary edges that are
   lines or circles on planes, cylinders or cones, or any edges on planes, and refuses a part with no
   sheets.
-- `sheet.trim(part, sketch, keep)` trims the sheet along the placed sketch's curves, projected as by
-  `project`, keeping the side joined to the face nearest the point `keep`. It returns a list of the
-  one sheet kept, the piece containing that face: this one, revised.
+- `sheet.trim(part, sketch, keep)` trims the sheet along the curves of `sketch`, of `part`,
+  projected as by `project`, keeping the side joined to the face nearest the point `keep`. It
+  returns a list of the one sheet kept, the piece containing that face: this one, revised.
 - `part.fuse_sheets(other)`, `part.cut_sheets(other)` and `part.intersect_sheets(other)` combine
   flat sheets: every face of both parts' sheets must lie in one plane. They replace the part's
   sheets with one sheet of one face for each separate area, and keep its solids as they are. Sheets
-  in more than one plane raise `UnsupportedError`. `sketch.face()` makes sheets to combine.
+  in more than one plane raise `UnsupportedError`. `sketch.face(part)` adds sheets to combine.
 - An operation whose result would leave a body open raises `OpenedError`, a `FailedError`: its
   `part` is that result with each open body turned into sheets, and its `sheets` are those sheets.
   The part operated on is unchanged.
-- `part_key()` gives the complete part stream slot and version, matching qualified record sources.
+- `part_key()` gives the part version as three hex fields joined by dots: the build, the part and
+  the version. Record sources name their part by it. `part_stream()` gives the first two fields,
+  which edits keep and a fork or load changes.
 - `name()`, `set_name(name)`; `colour()`, `set_colour((r, g, b))` or `(r, g, b, opacity)`, from 0 to
   1, or `None` to clear it; `set_face_colour(face, colour)` colours one face.
 - A mark is a curve on a face that bounds nothing, such as a scribed line or a circle to drill on:
   it is in none of the face's loops, so the face's area, mesh and edges do not include it.
-  `part.add_mark(face, chain)` and `part.add_mark_sketch(face, sketch)` edit the part: they add the
-  parts of the placed curves that lie inside `face` as marks and return them. The curves must lie on
-  the face's surface; they are split where they cross the face's edges or other marks. A chain with
-  no part inside the face raises `InvalidArgumentError`. `part.marks()` gives every mark and
-  `face.marks(part)` a face's. A `Mark` has `id()` (such as `Mark(Face(3v1), 0)`), `face()`,
-  `index()` (its place in the face's marks), `point_at(part, t)` (`t` from 0 to 1), `ends(part)` and
-  `is_closed(part)`. An edge made from a mark has the mark's id in its record's `sources()`.
+  `part.add_mark(face, chain)` and `part.add_mark_sketch(face, sketch)`, with a chain or sketch of
+  the part, edit the part: they add the parts of its curves that lie inside `face` as marks and
+  return them. The curves must lie on the face's surface; they are split where they cross the face's
+  edges or other marks. A chain with no part inside the face raises `InvalidArgumentError`.
+  `part.marks()` gives every mark and `face.marks(part)` a face's, in the face's order. A `Mark` is
+  a handle like a `Face`'s: it has `id()` (such as `Mark(2v1)`), `resolve(part)` (one mark where an
+  edit kept it, its pieces where an edit cut it, none where it was removed), `face(part)`,
+  `point_at(part, t)` (`t` from 0 to 1), `ends(part)` and `is_closed(part)`, and saves its tracking
+  identity. An edge made from a mark has the mark's id in its record's `sources()`.
 - Operations carry marks with their faces: a move, `placed_at`, `scaled` or `mirror_by` moves them;
   a Boolean, `split`, `shell`, `thicken` or `sew` keeps them on faces on the same surface, cut to
   what is left of the face; a fillet or chamfer cuts them where it trims their face. A mark on a
@@ -297,76 +336,131 @@ below give their APIs.
   becomes part of a new edge. Marks are written to STEP files as curves, not linked to their faces.
 - `record()` gives a `Record` of the accepted operation, or `None` where no operation report is
   attached: the ids it `made()`, `changed()` and `removed()`, and `sources()`. Each `RecordSource`
-  gives its `entity()`, the full source stream slot and version as `part()`, and `from_entity()`. A
-  rename or part colour edit replaces the previous record with an empty entity report. A face
-  recolour advances the part version and lists the face under its existing id. Face and shell
-  handles stay valid. For a Boolean result, `target_bodies()` and `tool_bodies()` list the source
-  bodies in operand order. Each row names its result body and the contributing input body.
-  `dropped_marks()` lists the faces whose marks the operation dropped, as `RecordSource`s, and
-  `dropped_mark_counts()` how many each lost, in the same order.
+  gives its `entity()`, the source part's `part_key()` as `part()`, and `from_entity()`. A rename or
+  part colour edit replaces the previous record with an empty entity report. A face recolour
+  advances the part version and lists the face under its existing id. Face and shell handles stay
+  valid. For a Boolean result, `target_bodies()` and `tool_bodies()` list the source bodies in
+  operand order. Each row names its result body and the contributing input body. `dropped_marks()`
+  lists the faces whose marks the operation dropped, as `RecordSource`s, and `dropped_mark_counts()`
+  how many each lost, in the same order.
 
 ## Sketches, in their plane (XY unless placed)
 
-- `Sketch.rectangle(w, h)`, `rounded_rectangle(w, h, r)`, `circle(r)`, `polygon([(x, y), ...])`,
-  `regular_polygon(r, sides)`, `slot(centre_distance, width)`, `slot_overall(length, width)`,
-  `trapezoid(w, h, left_angle, right_angle)`. A polygon's repeated corners are left out.
-- `Sketch.from_curves([curve, ...])`: the regions closed loops of `SketchCurve`s bound, on XY.
+A sketch is kept by a part, as its bodies are, as construction geometry: it is in no body, so the
+part's volume, mass, mesh, renders, STEP and transfer files leave it out, and it is saved with the
+part. `Sketch` and `Chain` are handles, like `Body`; each method takes the part first.
+
+- For a boss or a pocket, draw the outline in the part and extrude it onto the body in one edit:
+
+  ```python
+  part = Part.cuboid(40, 30, 10)
+  body = part.bodies()[0]
+  boss = Sketch.circle(part, 6).move_by(part, Location.translation(0, 0, 5))
+  (added,) = boss.extrude_add(part, body, 8)  # added.body(), .start_faces(), .end_faces(), .walls()
+  pocket = Sketch.rectangle(part, 10, 6).translate(part, 12, 0).move_by(part, Location.translation(0, 0, 5))
+  (cut,) = pocket.extrude_cut(part, added.body(), -4)  # cut.end_faces() is the pocket's floor
+  ```
+
+  `extrude_add(part, body, d)` refuses a region that would not touch `body`, and `extrude_cut` one
+  that would remove nothing, naming the region (`region 0`, ...) in the `InvalidArgumentError`; the
+  part is then unchanged. A cut through the body has no end faces.
+
+- `Sketch.rectangle(part, w, h)`, `rounded_rectangle(part, w, h, r)`, `circle(part, r)`,
+  `polygon(part, [(x, y), ...])`, `regular_polygon(part, r, sides)`,
+  `slot(part, centre_distance, width)`, `slot_overall(part, length, width)`,
+  `trapezoid(part, w, h, left_angle, right_angle)` add a sketch to `part` and return its handle. A
+  polygon's repeated corners are left out. `Part.empty()` is a part with nothing in it.
+
+- `Sketch.from_curves(part, [curve, ...])`: the regions closed loops of `SketchCurve`s bound, on XY.
   Curves join where their ends meet; loops that cross or touch are refused.
   `SketchCurve.line(a, b)`, `arc(centre, start, angle)` (anticlockwise, clockwise where negative),
   `arc_through(a, b, c)`, `circle(centre, r)`, `spline(points, tangents=None)`, all with `(x, y)`
   points.
-- `sketch.translated(x, y)`, `rotated(angle)`, `moved(location)`, `aligned(x, y)`,
-  `placed_on(Plane.XZ)`, `placed_at(locations)`, the Sketch Boolean operators `+`, `-` and `&`.
-- `fillet_corners(r)` rounds every corner of the outlines and holes; `offset(d)` grows by `d`, with
-  round corners, or shrinks where `d` is negative; `split((x, y), (dx, dy), Keep.Above)` keeps the
-  part left of the line through `(x, y)` along `(dx, dy)` (`Keep.Below` the right). A corner beside
-  a spline is not supported yet; an offset moves a spline as a cubic within 1e-6 mm.
-- `offset_with(d, Corners.Extend)` keeps corners sharp: each corner the outline moves away from gets
-  two lines on along the moved sides to where they meet (`Corners.Round` is `offset(d)`).
-  `outline(width, OutlineSide.Inside, corners)` is the band `width` wide inside the outlines and
-  holes, `OutlineSide.Outside` outside them, `OutlineSide.Both` on each side: a wall or a frame
+
+- Edits change the sketch in place, keep its id (`Sketch(1v1)`) and return its handle, so every
+  handle to it sees them; a failed edit leaves it as it was: `translate(part, x, y)`,
+  `rotate(part, angle)`, `move_by(part, location)`, `align(part, x, y)`, `place_on(part, Plane.XZ)`,
+  `place_at(part, locations)`, and `fuse(part, tool)`, `cut(part, tool)`, `intersect(part, tool)`,
+  `fuse_all(part, tools)`, `cut_all(part, tools)`, whose tools are sketches of the same part and
+  stay in it. `sketch.copy(part)` adds a copy with an id of its own; `sketch.copy_to(part, other)`
+  adds one to another part. `part.sketches()` lists them; `part.remove_sketch(sketch)` removes one.
+
+- `fillet_corners(part, r)` rounds every corner of the outlines and holes; `offset(part, d)` grows
+  by `d`, with round corners, or shrinks where `d` is negative;
+  `split(part, (x, y), (dx, dy), Keep.Above)` keeps the part left of the line through `(x, y)` along
+  `(dx, dy)` (`Keep.Below` the right). A corner beside a spline is not supported yet; an offset
+  moves a spline as a cubic within 1e-6 mm.
+
+- `offset_with(part, d, Corners.Extend)` keeps corners sharp: each corner the outline moves away
+  from gets two lines on along the moved sides to where they meet (`Corners.Round` is `offset`).
+  `outline(part, width, OutlineSide.Inside, corners)` is the band `width` wide inside the outlines
+  and holes, `OutlineSide.Outside` outside them, `OutlineSide.Both` on each side: a wall or a frame
   drawn from its profile. Where the sketch shrunk by `width` leaves nothing, the band inside is the
   whole sketch.
-- `plane()`, `curves()`, `area()`, `bounds()` (lowest and highest corners in the plane).
-- `extrude(distance)`, `extrude_both_ways(d)`, `extrude_along(direction, d)` (the direction along
-  the plane's normal, either way), `revolve(axis, angle=360)`, `sweep(path, frenet=False)`.
-- `sweep_translated(path)` carries the sketch along the path without turning it: each point follows
-  the path moved to start there. The path must keep rising along the sketch's normal, or keep
-  falling; a helix is refused. `sweep_translated_open(path)`, on a sketch or a `Chain`, gives its
-  faces without the sketch at the path's ends, as sheets and no solid.
-- `face()` gives one sheet for each region: the flat face it bounds, with its holes, all in one part
-  with no solid.
-- `extrude_open(distance)`, `revolve_open(axis, angle=360)`, `sweep_open(path, frenet=False)` and
-  `Part.loft_open(sections, match_curves=False)` give the same faces without the caps, as sheets and
-  no solid. A full turn, or a sweep along a closed path, gives each region closed sheets.
-- `Chain.polyline(points)` or `Chain.from_curves(curves)` makes an open chain of curves, which
-  bounds no area; curves that close a loop are refused. It has `placed_on`, `moved`, `translated`
-  and `rotated`, and `extrude_open`, `revolve_open` and `sweep_open` sweep it into one sheet, as for
-  a sketch. The edges a chain's ends sweep stay open, also all the way round, unless the end is on
-  the axis of a revolution. `Part.loft_open_chains(chains, match_curves=False)` lofts a sheet
-  through chains.
-- `chain.offset(d, Corners.Round)` moves a chain `d` to its LEFT, seen from the side its plane's
-  normal points to (above XY), or to its right where `d` is negative;
-  `chain.offset_both(d, corners)` moves it both ways (`d` positive). Each corner the moved curves
-  part at gets an arc, or two lines to where they meet for `Corners.Extend`; the chain's ends get no
-  caps. The moved curves are cut where they cross, parts nearer the chain than `d` are left out, and
-  the rest come back as a `ChainOffset`: `.chains()`, the open chains, which run the chain's way,
-  and `.loops()`, a `Sketch` for each part that closes on itself (a pocket behind a neck narrower
-  than `2 * d`). Where the offset touches itself without crossing, as across a neck exactly `2 * d`
-  wide, it splits there: the part between its two passes through the touch is a loop, and the rest
-  stays a chain, or is a loop too if it closes. Where it lies on itself along a stretch, as along a
-  slot exactly `2 * d` wide, that stretch bounds nothing and is left out. An offset that still
-  crosses itself is an error. Both lists are empty where nothing is left. A path for a slot of width
-  `w` along a chain: `chain.offset_both(w / 2, Corners.Round).chains()`.
-- `trim_offsets(curves, chains, d)` keeps the parts of `SketchCurve`s, in the chains' plane's
-  coordinates, at least `d` from every curve of the chains, each curve cut where it crosses itself
-  or another.
-- `extrude_tapered(distance, angle)` leans the sides in by `angle` degrees, out where negative; a
-  sketch with splines is not supported yet. `extrude_tapered_rounded(distance, angle)` fills each
-  corner the sides move apart at with a cone whose tip is at the corner, so a rectangle leaning out
-  has round corners at the top; corners the sides close in at stay sharp.
-- `revolve_about(axis, start, angle=360)` turns a profile drawn on XY, x out from the axis and y
-  along it, about an `Axis` anywhere, starting towards `start`: a bore's profile, for example.
+
+- `plane(part)`, `curves(part)`, `area(part)`, `bounds(part)` (lowest and highest corners in the
+  plane).
+
+- The builders add to the same part and leave the sketch in it, so it can be extruded again.
+  `extrude(part, distance)` adds a body for each region and returns one `Extruded` for each:
+  `.body()`, `.start_faces()` (on the sketch's plane), `.end_faces()` (`distance` along its normal,
+  against it where negative) and `.walls()`. `extrude_both_ways(part, d)`,
+  `extrude_along(part, direction, d)` (the direction along the plane's normal, either way),
+  `revolve(part, axis, angle=360)`, `sweep(part, path, frenet=False)` return the bodies they add.
+
+- `sweep_translated(part, path)` carries the sketch along the path without turning it: each point
+  follows the path moved to start there. The path must keep rising along the sketch's normal, or
+  keep falling; a helix is refused. `sweep_translated_open(part, path)`, on a sketch or a `Chain`,
+  adds its faces without the sketch at the path's ends, as sheets.
+
+- `face(part)` adds one sheet for each region: the flat face it bounds, with its holes.
+
+- `extrude_open(part, distance)`, `revolve_open(part, axis, angle=360)`,
+  `sweep_open(part, path, frenet=False)` and `part.loft_open(sections, match_curves=False)` add the
+  same faces without the caps, as sheets, and return them. A full turn, or a sweep along a closed
+  path, gives each region closed sheets.
+
+- `part.loft([sketch, ...], match_curves=False, ruled=False)` adds the solid through sketches of the
+  part, matching the outlines at equal shares of their lengths, or with `match_curves=True` curve to
+  curve (lines to lines and arcs to arcs; every sketch needs as many curves). Through more than two
+  sketches the sides follow a smooth spline; `ruled=True` rules them from each sketch to the next,
+  with edges between.
+
+- `Chain.polyline(part, points)` or `Chain.from_curves(part, curves)` adds an open chain of curves,
+  which bounds no area; curves that close a loop are refused. It is edited and copied as a sketch is
+  (`place_on`, `move_by`, `translate`, `rotate`, `copy`, `copy_to`; `part.chains()`,
+  `part.remove_chain(chain)`), and `extrude_open`, `revolve_open` and `sweep_open` sweep it into one
+  sheet. The edges a chain's ends sweep stay open, also all the way round, unless the end is on the
+  axis of a revolution. `part.loft_open_chains(chains, match_curves=False)` lofts a sheet through
+  chains.
+
+- `chain.offset(part, d, Corners.Round)` adds the chain moved `d` to its LEFT, seen from the side
+  its plane's normal points to (above XY), or to its right where `d` is negative;
+  `chain.offset_both(part, d, corners)` moves it both ways (`d` positive). Each corner the moved
+  curves part at gets an arc, or two lines to where they meet for `Corners.Extend`; the chain's ends
+  get no caps. The moved curves are cut where they cross, parts nearer the chain than `d` are left
+  out, and the rest are added to the part and come back as a `ChainOffset`: `.chains()`, the open
+  chains, which run the chain's way, and `.loops()`, a `Sketch` for each part that closes on itself
+  (a pocket behind a neck narrower than `2 * d`). Where the offset touches itself without crossing,
+  as across a neck exactly `2 * d` wide, it splits there: the part between its two passes through
+  the touch is a loop, and the rest stays a chain, or is a loop too if it closes. Where it lies on
+  itself along a stretch, as along a slot exactly `2 * d` wide, that stretch bounds nothing and is
+  left out. An offset that still crosses itself is an error. Both lists are empty where nothing is
+  left. A path for a slot of width `w` along a chain:
+  `chain.offset_both(part, w / 2, Corners.Round).chains()`.
+
+- `trim_offsets(part, curves, chains, d)` keeps the parts of `SketchCurve`s, in the chains' plane's
+  coordinates, at least `d` from every curve of the chains, chains of `part`, each curve cut where
+  it crosses itself or another.
+
+- `extrude_tapered(part, distance, angle)` leans the sides in by `angle` degrees, out where
+  negative; a sketch with splines is not supported yet.
+  `extrude_tapered_rounded(part, distance, angle)` fills each corner the sides move apart at with a
+  cone whose tip is at the corner, so a rectangle leaning out has round corners at the top; corners
+  the sides close in at stay sharp.
+
+- `revolve_about(part, axis, start, angle=360)` turns a profile drawn on XY, x out from the axis and
+  y along it, about an `Axis` anywhere, starting towards `start`: a bore's profile, for example.
 
 ## Features
 
@@ -519,12 +613,23 @@ frame = Assembly("frame")
 left = frame.place(bolt, "left")
 right = frame.place(bolt, "right", Location.translation(12, 0, 0))
 valid = all(part.is_valid() for part in frame.iter_unique_parts())
-centres = [(use.path, use.location.point(use.part.centre())) for use in frame.iter_placed_parts()]
+centres = [(use.path, use.location.point(use.placed().centre())) for use in frame.iter_placed_parts()]
 ```
 
-Each `PlacedPart` gives the part, its composed location and its path. The path is a tuple of indices
-from the traversed assembly. Reordering placements changes their paths. You can return both `frame`
-and `bolt` from a build. Saving and loading that return preserves their shared reference.
+`frame.place(part, bodies=[body])` places only the chosen bodies of `part`, in place of its product;
+`placement.bodies` reads or changes the choice, and `None` returns to the product. A placement
+places what each chosen body became as the part is edited: both pieces after a split, and none after
+the body is removed. STEP export writes the chosen bodies as their own product, and saving, loading
+and the viewer keep the choice. A body of another part is `WrongPartError`, and choosing bodies for
+an assembly placement is `TypeError`.
+
+Each `PlacedPart` gives the part, its composed location, its path and the bodies it places (`None`
+for the part's product). `use.placed()` is what the occurrence places, to measure: the part itself
+for its product, otherwise a read-only copy with only the placed bodies, which
+`part.with_only_bodies(bodies)` also gives. `use.part` is the shared part, and its measurements are
+of its whole product. The path is a tuple of indices from the traversed assembly. Reordering
+placements changes their paths. You can return both `frame` and `bolt` from a build. Saving and
+loading that return preserves their shared reference.
 
 On a returned `StepImport`, `is_complete()` reports whether conversion and the STEP reader kept the
 source geometry. If it returns false, read `warnings()` for details.
@@ -589,7 +694,30 @@ no output. Each call to `recorded_parts()` gives fresh editable forks of the rec
 
 Errors raise `GolfError` with `kind`, `operation` and `entities` (ids). Each kind has its own
 subclass: `InvalidArgumentError`, `UnsupportedError`, `FailedError`, `WrongPartError`,
-`NotFoundError`, `IoError`.
+`NotFoundError`, `AmbiguousError` (a handle that resolves to more than one entity), `UntrackedError`
+(an edit could not say what the entity became), `IoError`, and from `apply_transfer_change`
+`WrongBaseError` (the change is from a version the model does not have) and `RefreshRequiredError`
+(the change alters the owners of a part the model places body by body); for both, export the full
+model again.
+
+Return geometry explicitly, directly or in an assembly. Keep named handles in a separate feature
+dataclass, as in `Plate(part, PlateFeatures(top))` in the
+[plate example](../SKILL.md#build-and-inspect). Handles store identity alone. Sketches, chains,
+extrusion results, offsets, imprints and face, edge and vertex selections can also be saved.
+
+Each Golf build load gives an editable copy. A handle saved with its own part binds to that copy.
+Using it directly on another load or a fork raises `WrongPartError`. Call `handle.resolve(part)` on
+each individual handle, including those inside result objects. An inherited selection saved with a
+fork carries no parent geometry. Resolve each handle in the selection, for example
+`[face for h in selection for face in h.resolve(fork)]`. Check for zero or multiple matches before
+using a single face. Plain Python pickle restores detached handles even when the same pickle
+contains the part.
+
+A placement's `bodies` are the bodies it was given, kept through saves. Setting its `target` to a
+fork places what they became in the fork. `iter_placed_parts()` gives what they are now, each body
+once. An edit given the same part twice where it edits one of them, such as
+`sketch.copy_to(part, part)`, raises `InvalidArgumentError`; use `copy(part)` for a copy in the same
+part.
 
 `golf_py.compat` keeps build123d's names over golf, to run an existing build123d script with
 `from golf_py.compat import *`. It follows the same explicit `fork()` and `fillet_cut` rules. New

@@ -85,11 +85,12 @@ route, and follow the failure output; do not send images in its place.
 - Use a selection only for a message about the page or geometry. Claude Code tools read it with
   `ArtifactData {action:"get", url, collection:"golf_context", doc_id:"selection"}`; Claude chat
   uses `mcp__claude-artifacts__db_get {slug, path:"golf_context/selection"}`. The document holds
-  `{ golf_selection: <format 4 record> }`. Read `golf_selection` for face/reference groups (`faces`
-  entries identify the model, occurrence and part; their `ids` list selected faces) and the
-  independently selected or explicitly hidden tree targets. Match each artifact or report overlay
-  and fingerprint against the catalog; ask for a fresh selection after geometry changes. If the
-  message includes a selection, use that instead. A refused read looks like a missing document.
+  `{ golf_selection: <format 5 record> }`. Read `golf_selection` for its required `sections` list
+  (including the remembered, possibly off `user` plane and active agent planes), and face/reference
+  groups (`faces` entries identify the model, occurrence and part; their `ids` list selected faces)
+  and the independently selected or explicitly hidden tree targets. Match each artifact or report
+  overlay and fingerprint against the catalog; ask for a fresh selection after geometry changes. If
+  the message includes a selection, use that instead. A refused read looks like a missing document.
   Check generation, artifact and fingerprint against the catalog. State occurrence path and entity
   IDs before editing; for stale, omitted or unsupported picks ask for a fresh selection. Inspect
   with `golf inspect --model build/stand base --id 'Face(3v1)'`. If sharing fails, ask for a new

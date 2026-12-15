@@ -13,61 +13,190 @@ assembly, read [project targets and saved models](reference/saved-models.md).
 
 ## Build and inspect
 
-1. Write a build function under `src/`. Return the parts and any Python metadata the analysis needs.
-   Start every script with a one- or two-line module docstring, a plain string and not an f-string,
-   saying what it does: the live page shows it to the user while the script runs.
+1. Write a builder under `src/`. Return the part alongside a separate dataclass of named feature
+   handles, even for one feature. Capture them when you create the geometry. Start every script with
+   a one- or two-line module docstring, a plain string and not an f-string, saying what it does: the
+   live page shows it to the user while the script runs. For example, in `src/plate.py`:
 
    ```python
    """A 40 by 30 aluminium plate."""
 
+   from dataclasses import dataclass
+
    import golf_py as g
 
-   def build(thickness=5):
-       return {"plate": g.Part.cuboid(40, 30, thickness), "material": "aluminium"}
+
+   @dataclass
+   class PlateFeatures:
+       top: g.Face
+
+
+   @dataclass
+   class Plate:
+       part: g.Part
+       features: PlateFeatures
+
+
+   def build(thickness=5) -> Plate:
+       part = g.Part.empty()
+       part.set_name("plate")
+       profile = g.Sketch.rectangle(part, 40, 30)
+       (blank,) = profile.extrude(part, thickness)
+       (top,) = blank.end_faces()
+       return Plate(part, PlateFeatures(top))
    ```
 
-2. Run `golf build` for the default model or `golf build <name>` for a named model. To keep a
-   one-off variant, add `--param thickness=8 --out build/thick`. Keep source history in Git. Before
-   changing a published model the user may want to compare, run
-   `golf snapshot NAME --as <baseline>`. After editing, bind `snapshot:<baseline>` and the working
-   model to a named `golf_live_worker.revisions:compare` analysis, run `golf analyse NAME`, and show
-   its slider on the renderer stage.
+2. Register the builder in `pyproject.toml` and run `golf build plate`. Use `golf build` for the
+   default model.
 
-3. Use `golf inspect plate --summary`, `golf features plate`, or `golf validate plate`. For a
-   variant, add `--model build/thick`. Inspect IDs again after a rebuild. The page shows only the
-   model and the commands you run: an inspect query highlights its faces on the user's stage, and
+   ```toml
+   [tool.golf.models.plate]
+   entry = "plate:build"
+   ```
+
+   To keep a one-off variant, run `golf build plate --param thickness=8 --out build/thick`.
+
+3. Use `golf inspect plate --model plate --summary`, `golf features plate --model plate`, or
+   `golf validate plate --model plate`. The part name comes from `set_name("plate")`. For a variant,
+   use `--model build/thick`. Inspect IDs again after a rebuild. The page shows only the model and
+   the commands you run: an inspect query highlights its faces on the user's stage, and
    `golf render --part plate --highlight '<face ID>'` moves the user's camera to that view. To ask
    about geometry, run a script that shows only the subject, with the question as its docstring
    ending with `?`, and ask the same in chat (see [live commands](reference/live-commands.md)). For
    assemblies, use `golf contacts --within 0.5`. See [the modelling API](reference/api.md).
 
-4. Export STEP only when the user requests it. Use `golf export step` for the entire assembly. Add
-   `--part plate` for a single part or `--model build/thick` for a variant.
+4. Export STEP only when the user requests it. Use `golf export step` for the entire assembly. Use
+   `golf export step --model plate --part plate` for this part.
 
-## Analyse or modify a saved model
+## Analyse a saved model
 
-Write small functions with explicit model arguments. For the dictionary returned above:
+In `src/checks.py`, measure the saved top face on the supplied part. The same handle follows the
+face when a hole changes its area. If an edit splits or removes it, use `top.resolve(model.part)` to
+get the remaining faces.
 
 ```python
-"""Reports the plate's material and volume."""
+"""Reports the area of the plate's top face."""
 
-def analyse(model):
-    return {"material": model["material"], "volume_mm3": model["plate"].volume()}
+from plate import Plate
+
+
+def analyse(model: Plate):
+    top = model.features.top
+    return {"top_area_mm2": top.area(model.part)}
 ```
 
-- Register repeatable analyses under `[tool.golf.analyses.<name>]`. Run `golf analyse <name>` to
-  update the report and its named inputs. For a one-off against a saved value, use
-  `golf analyse checks.py:analyse --model build/plate`.
-- For two inputs, use named arguments such as `--model before=build/base --model after=build/thick`.
-- To illustrate a change, write a separate modifier function that returns the edited model. Run
-  `golf build modify.py:build --model build/base --out build/example`.
-- For “make the hole N mm bigger,” confirm whether N changes the diameter or radius if unclear.
+Register the analysis in `pyproject.toml` and run `golf analyse top-area`. Golf supplies the
+builder's result as `model` and updates the build first if needed.
+
+```toml
+[tool.golf.analyses.top-area]
+entry = "checks:analyse"
+inputs = { model = "plate" }
+```
+
+- For a one-off against a saved value, use `golf analyse checks:analyse --model build/plate`. Here
+  `build/plate` is the default output directory of the named target `plate`.
+- For a separate `analyse(before, after)` function, pass the saved variants by name with
+  `--model before=build/plate --model after=build/thick`.
 - Use the `model` pytest fixture for assertions. Each test gets an independent value from the saved
   build. Run pytest with the project interpreter.
+
+## Choose where to make a change
+
+- **Permanent change:** edit the owning builder and keep source history in Git. For “make the hole N
+  mm bigger,” clarify diameter or radius if needed.
+- **Alternatives:** give each option its own modifier target with the same baseline input. Use a
+  shared modifier with different parameters when only dimensions differ.
+- **Successive revisions:** run `golf snapshot plate --as accepted` before editing the builder.
+  Compare `snapshot:accepted` with `plate`. Avoid chaining a new modifier onto each revision.
+
+Keep the original result and feature classes importable and their fields compatible while a snapshot
+is in use. For a visual comparison, select the dataclass field `part` in both results. After
+capturing `accepted` and editing the builder, run `golf analyse plate-change` and show its slider on
+the renderer stage.
+
+```toml
+[tool.golf.analyses.plate-change]
+entry = "golf_live_worker.revisions:compare"
+inputs = { before = "snapshot:accepted", after = "plate" }
+params = { order = ["before", "after"], part = "part" }
+```
+
+### Example modifier
+
+Golf loads an independent editable copy for each modifier. Edit it in place so inherited handles
+stay bound. If both versions must coexist in one function, use `part.fork()` and resolve inherited
+handles on the fork. Store the resolved handles in the returned feature dataclass. For a major
+redesign, introduce a new feature class alongside the old one.
+
+In `src/boss.py`, keep the plate's features and group the new handles separately.
+
+```python
+from dataclasses import dataclass
+
+import golf_py as g
+from plate import Plate
+
+
+@dataclass
+class BossFeatures:
+    cap: g.Face
+    walls: list[g.Face]
+
+
+@dataclass
+class BossedPlate(Plate):
+    boss: BossFeatures
+
+
+def build(model: Plate, radius: float) -> BossedPlate:
+    part = model.part
+    (body,) = part.bodies()
+    plane = model.features.top.plane(part)
+    profile = g.Sketch.circle(part, radius).place_on(part, plane)
+    (boss,) = profile.extrude_add(part, body, 3)
+    (cap,) = boss.end_faces()
+    return BossedPlate(part, model.features, BossFeatures(cap, boss.walls()))
+```
+
+Register both options in `pyproject.toml`. Run `golf build small-boss` and `golf build large-boss`.
+The named `top-area` analysis still measures the plain plate. To measure the exposed plate area on
+the saved small boss variant, run `golf analyse checks:analyse --model build/small-boss`. Use
+`--model build/large-boss` for the other variant.
+
+```toml
+[tool.golf.models.small-boss]
+entry = "boss:build"
+inputs = { model = "plate" }
+params = { radius = 4 }
+
+[tool.golf.models.large-boss]
+entry = "boss:build"
+inputs = { model = "plate" }
+params = { radius = 6 }
+```
+
+## Build an assembly
+
+Mirror the assembly tree under `src/`. Give each part or small subassembly a builder file and a
+named target. Connect targets with `inputs` in `pyproject.toml`. Let Golf supply the saved
+components. Place repeated components from one shared definition.
+
+Return the assembly, a tree of feature dataclasses and named placements from `place()`. Use
+`iter_unique_parts()` for checks on each definition and `iter_placed_parts()` for checks in
+position. See the [roller carriage example](reference/saved-models.md#mirror-the-assembly-tree).
+
+## Imported geometry
+
 - For STEP inputs, use `golf init model.step`. The builder returns a `golf_py.Assembly` with the
   imported placements. For Parasolid inputs, use `golf_py.import_cad_file(path).assembly`. Review
   the import diagnostics. Use `iter_unique_parts()` for geometry checks. For spatial checks, use
   `iter_placed_parts()` and apply each occurrence's `location`.
+
+- Keep the import intact. As work begins on a component, give it a cached extraction target and a
+  separate modifier. Reuse one extraction for repeated placements. Replace targets in the original
+  assembly to check fit. See
+  [Amend an imported assembly](reference/saved-models.md#amend-an-imported-assembly).
 
 ## Deliver results
 

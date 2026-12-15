@@ -21,8 +21,8 @@ overlays without another deployment. Open the deployed page and verify the resul
 it as visible.
 
 When the user refers to the Site page or its geometry, run `golf live selection`. It reads the
-format 4 record through `golf live site-connect`. A static snapshot has only Copy selection, so ask
-the user to paste it in chat.
+format 5 record, including its `sections` list, through `golf live site-connect`. A static snapshot
+has only Copy selection, so ask the user to paste it in chat.
 
 For static viewing, run `golf site init . --snapshot` and deploy. For each later snapshot, run
 `golf site snapshot .` and deploy again. Individual static assets must fit the Site's 25 MiB limit.
