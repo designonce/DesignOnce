@@ -110,3 +110,54 @@ test('perspective view and instance placement change the crossings', () => {
   );
   assert.ok(new Vector3(first[0], first[1], first[2]).length() > 0.9);
 });
+
+test('a span along a straight boundary of several mesh edges is no contour, near or far', () => {
+  const camera = new OrthographicCamera(-30, 30, 30, -30, 0.1, 10);
+  camera.position.set(0, 0, 4);
+  camera.lookAt(0, 0, 0);
+  camera.updateMatrixWorld();
+  const positions: number[] = [],
+    normals: number[] = [],
+    triangles: number[] = [];
+  const vertex = (p: number[], n: number[]) => {
+    positions.push(...p);
+    normals.push(...n);
+    return positions.length / 3 - 1;
+  };
+  const up = [0, 0.6, 0.8],
+    down = [0, 0.6, -0.8];
+  // A sliver with two edges on one line and a triangle on its long side: crossings on both short
+  // edges make a span along the boundary. `lift` moves the middle point off the line.
+  const sliver = (x: number, y: number, length: number, lift: number) => {
+    const a = vertex([x, y, 0], up),
+      b = vertex([x + length / 2, y + lift, 0], down),
+      c = vertex([x + length, y, 0], up),
+      d = vertex([x + length / 2, y + 1, 0], [0, 0, 1]);
+    triangles.push(a, b, c, a, c, d);
+  };
+  // A strip of short boundary edges, with no crossings, so that the boundaries are many and short.
+  const strip = () => {
+    for (let i = 0; i <= 200; i++) {
+      vertex([i * 0.1, 5, 0], [0, 0, 1]);
+      vertex([i * 0.1, 6, 0], [0, 0, 1]);
+      if (i) {
+        const k = positions.length / 3 - 4;
+        triangles.push(k, k + 2, k + 1, k + 1, k + 2, k + 3);
+      }
+    }
+  };
+  const face = (lift: number): FaceMesh => {
+    positions.length = normals.length = triangles.length = 0;
+    strip();
+    sliver(0, 0, 20, lift);
+    sliver(0, -3, 0.2, lift);
+    return {
+      id: 'slivers',
+      positions: new Float32Array(positions),
+      normals: new Float32Array(normals),
+      triangles: new Uint32Array(triangles),
+    };
+  };
+  assert.equal(contourSegments(face(0), new Matrix4(), camera).starts.length, 0);
+  assert.equal(contourSegments(face(0.001), new Matrix4(), camera).starts.length, 6);
+});

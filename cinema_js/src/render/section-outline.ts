@@ -54,9 +54,12 @@ export function cut(
     const b = body.index[t * 3 + 1];
     const v = body.index[t * 3 + 2];
     if (a === b && b === v) continue;
+    const d = [distance(a), distance(b), distance(v)];
+    // Most triangles are wholly on one side of the plane and add nothing: they are passed over
+    // before the face's style is looked up.
+    if ((d[0] > 0 && d[1] > 0 && d[2] > 0) || (d[0] < 0 && d[1] < 0 && d[2] < 0)) continue;
     if (body.faceIndex && !drawn(body.faceIndex[a])) continue;
     const corners = [a, b, v];
-    const d = corners.map(distance);
     ends.length = 0;
     // A triangle with an edge in the plane: that edge, unless the whole triangle is in it.
     const on = [0, 1, 2].filter((k) => d[k] === 0);

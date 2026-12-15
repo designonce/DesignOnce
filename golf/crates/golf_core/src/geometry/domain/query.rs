@@ -1166,6 +1166,61 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_ray_level_with_where_two_leaves_of_a_cut_coedge_meet_crosses_it_once() {
+        // A cubic that rises as it weaves, its coedge starting and ending inside leaves of the
+        // curve, closed by a line back down. Worked out again, the curve's points where its leaves
+        // meet can differ from the leaves' ends by rounding.
+        let bulge = crate::nurbs::Spline::bezier(vec![
+            Point2::new(2.76, 0.38),
+            Point2::new(0.65, 1.28),
+            Point2::new(1.05, 2.01),
+            Point2::new(1.44, 3.1),
+        ])
+        .expect("a cubic");
+        let bulge = Pcurve::new(
+            Curve::Nurbs(crate::geometry::NurbsCurve::new(bulge).expect("a valid curve")),
+            golf_spaces::Rigid::IDENTITY,
+        );
+        for (lo, hi) in [(0.1, 0.76), (0.11, 0.89), (0.06, 0.98)] {
+            let (start, end) = (bulge.point(Umm(lo)).0, bulge.point(Umm(hi)).0);
+            let (line, isometry) = crate::geometry::Line::between(&end, &start).expect("apart");
+            let back = Pcurve::new(
+                Curve::Line(line),
+                golf_spaces::Rigid::new(isometry).expect("finite pcurve placement"),
+            );
+            let coedge = |edge, pcurve: Pcurve, range: Option<(f64, f64)>, start| DomainCoedge {
+                kind: CoedgeKind::Edge {
+                    edge: EdgeId(edge),
+                    reversed: false,
+                    range: range.map(|(a, b)| (Umm(a), Umm(b))),
+                },
+                start: DomainCovertex {
+                    uv: start,
+                    vertex: None,
+                },
+                pcurve,
+            };
+            let loops = [vec![
+                coedge(0, bulge.clone(), Some((lo, hi)), start),
+                coedge(1, back, None, end),
+            ]];
+            let boundary = Boundary::new(&loops);
+            let leaves = boundary
+                .leaves
+                .iter()
+                .filter(|b| b.coedge == (0, 0))
+                .collect::<Vec<_>>();
+            assert!(leaves.len() > 2, "{} leaves over {lo}..{hi}", leaves.len());
+            for pair in leaves.windows(2) {
+                let joint = pair[0].leaf.ends[1];
+                assert_eq!(joint, pair[1].leaf.ends[0], "over {lo}..{hi}");
+                let p = Point2::new(-10., joint.y);
+                assert_eq!(boundary.winding(&loops, p), 0, "{p:?} over {lo}..{hi}");
+            }
+        }
+    }
+
     /// A loop of lines through `corners` in order, back to the first: outer, or a hole where
     /// `hole`, its corners then given clockwise.
     fn polygon(corners: &[[f64; 2]], hole: bool) -> DomainLoop {

@@ -38,6 +38,8 @@ export interface Navigation {
   flushPending(now: number): void;
   /** Stops each running move, inertia and spin at the current camera. */
   stop(): void;
+  /** Whether the spin runs now; the reader can stop or start it with the camera controls. */
+  readonly spinning: boolean;
   dispose(): void;
 }
 
@@ -165,6 +167,10 @@ export class PageNavigation implements Navigation {
   stop(): void {
     this.moves.cancel();
     this.controller.stop();
+  }
+
+  get spinning(): boolean {
+    return this.controller.spin;
   }
 
   dispose(): void {

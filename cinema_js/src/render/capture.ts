@@ -61,8 +61,11 @@ export async function capture(scene: Scene, options: CaptureOptions = {}): Promi
   const clearAlpha = renderer.getClearAlpha();
   const restoreLayers = scene.beginCapture();
   try {
-    background.set(options.background ?? scene.background);
-    if (options.alpha) {
+    // A `transparent` background makes the picture transparent too.
+    const paper = scene.paper;
+    const clear = options.alpha || (options.background === undefined && paper === 'transparent');
+    background.set(options.background ?? (paper === 'transparent' ? '#000000' : paper));
+    if (clear) {
       // No background: the target clears to transparent black.
       scene.three.background = null;
       renderer.setClearColor(0x000000, 0);

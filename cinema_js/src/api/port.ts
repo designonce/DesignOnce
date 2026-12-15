@@ -9,6 +9,7 @@ import type { Camera, CameraState } from '../core/camera.ts';
 import type { HomeStep } from '../core/home.ts';
 import type { InputEvent, PointerInput } from '../core/input.ts';
 import type { Shape } from '../core/shapes.ts';
+import type { SurfaceGridLook } from '../core/surface-grid.ts';
 import type { Vec3 } from '../core/vec3.ts';
 import type { BodyChanges } from '../kernel/mesh.ts';
 import type { BoxFace, Hit, PickInstance, ScreenBox } from '../render/pick.ts';
@@ -139,7 +140,13 @@ export interface RenderPort {
   /** Whether every body's edges behind surfaces are drawn too, fainter. */
   setHiddenEdges?(on: boolean): void;
   setCamera(state: CameraState): void;
-  setBackground(color: string): void;
+  /**
+   * The colour behind the models; with `transparent`, the canvas is clear there instead, and `color`
+   * is what surfaces that fade to the background fade to.
+   */
+  setBackground(color: string, transparent?: boolean): void;
+  /** Draws every body in the surface grid look, or with standard surfaces for `null`. */
+  setSurfaceGrid?(look: SurfaceGridLook | null): void;
   /** Shows or hides the ruler, in its unit, and the ground grid, on the plane across `upAxis`. */
   setViewerControls?(options: ViewerControls): void;
   /** Connects the reference toolbar and group UI to the viewer's state. */
@@ -233,7 +240,24 @@ export interface RenderPort {
   setOrbitRings(point: [number, number, number] | null): void;
   /** The canvas's size and place on the page, in CSS pixels. */
   rect(): { left: number; top: number; width: number; height: number };
+  /** Every hit under the pointer, nearest first; a section cap hides what is behind it. */
   pickAt(state: CameraState, clientX: number, clientY: number): Hit[];
+  /** The instance whose section cap is the nearest thing under the pointer, if any. */
+  capAt?(
+    state: CameraState,
+    clientX: number,
+    clientY: number,
+  ): { model: string; path: string; section: number } | null;
+  /**
+   * Draws the selected faces and section caps as the hover draws them, in their colours. `section`
+   * counts the sections as `setSections` takes them.
+   */
+  setSelectionLook?(
+    faces: ReadonlyArray<{ model: string; path: string; faceId: string; color: string }>,
+    caps: ReadonlyArray<{ model: string; path: string; section: number; color: string }>,
+  ): void;
+  /** Highlights every section cap of an instance in `color`, or none (`null`). */
+  setHoverCap?(cap: { model: string; path: string } | null, color: string): void;
   pickSurface(
     state: CameraState,
     clientX: number,

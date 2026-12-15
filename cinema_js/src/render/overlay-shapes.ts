@@ -9,6 +9,7 @@ import type { CameraState } from '../core/camera.ts';
 import { pixelWorldSize, type Viewport } from '../core/projection.ts';
 import {
   boxTriangles,
+  inLine,
   type Point3,
   polygonTriangles,
   type Shape,
@@ -139,8 +140,9 @@ export function drawShapes(shapes: readonly Shape[], previous?: THREE.Group): TH
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
     geometry.setIndex(new THREE.BufferAttribute(data.triangles, 1));
-    geometry.computeVertexNormals();
     const style = shape.style;
+    // Only the lit material reads normals.
+    if (style.lit !== false) geometry.computeVertexNormals();
     const passes = style.depth === 'model' ? depthPasses(style.opacity ?? 1) : [null];
     passes.forEach((pass, i) => {
       const surface = material(`mesh:${JSON.stringify([style, i])}`, () => {
@@ -243,6 +245,46 @@ export function drawShapes(shapes: readonly Shape[], previous?: THREE.Group): TH
       }
     }
   };
+  // Polygons with the same style share one mesh, so a face highlighted triangle by triangle is one
+  // draw call, not one for each triangle.
+  // The mesh goes where the first of them is, keeping the shapes' order.
+  const polygons = new Map<string, { positions: number[]; triangles: number[] }>();
+  // A face highlighted triangle by triangle gives each triangle a style of its own, with the same
+  // values: the key of the one before is used again without writing it out.
+  let lastStyle: Shape['style'] | undefined;
+  let lastKey = '';
+  const styleKey = (style: Shape['style']) => {
+    if (
+      !lastStyle ||
+      Object.keys(style).length !== Object.keys(lastStyle).length ||
+      Object.entries(style).some(([k, v]) => lastStyle?.[k as keyof Shape['style']] !== v)
+    )
+      lastKey = JSON.stringify(style);
+    lastStyle = style;
+    return lastKey;
+  };
+  const polygonKeys = new Map<Shape, string>();
+  for (const shape of shapes) {
+    if (shape.type !== 'polygon') continue;
+    const key = styleKey(shape.style);
+    polygonKeys.set(shape, key);
+    let joined = polygons.get(key);
+    if (!joined) {
+      joined = { positions: [], triangles: [] };
+      polygons.set(key, joined);
+    }
+    // Added to the shared lists directly, with no arrays of its own for each triangle.
+    const base = joined.positions.length / 3;
+    const points = shape.points;
+    if (points.length === 3) {
+      for (const p of points) joined.positions.push(p[0], p[1], p[2]);
+      if (!inLine(points[0], points[1], points[2])) joined.triangles.push(base, base + 1, base + 2);
+      continue;
+    }
+    const piece = polygonTriangles(points);
+    for (const v of piece.positions) joined.positions.push(v);
+    for (const t of piece.triangles) joined.triangles.push(t + base);
+  }
   for (const shape of shapes) {
     switch (shape.type) {
       case 'box':
@@ -251,9 +293,20 @@ export function drawShapes(shapes: readonly Shape[], previous?: THREE.Group): TH
       case 'tube':
         mesh(tubeTriangles(shape.points, shape.radius), shape);
         break;
-      case 'polygon':
-        mesh(polygonTriangles(shape.points), shape);
+      case 'polygon': {
+        const key = polygonKeys.get(shape) ?? JSON.stringify(shape.style);
+        const joined = polygons.get(key);
+        if (joined)
+          mesh(
+            {
+              positions: new Float32Array(joined.positions),
+              triangles: new Uint32Array(joined.triangles),
+            },
+            shape,
+          );
+        polygons.delete(key);
         break;
+      }
       case 'line':
         if (shape.points.length > 1) line(shape.points, shape);
         break;

@@ -88,6 +88,11 @@ void main() {
 export class FaceIdPass {
   private target?: WebGLRenderTarget;
   private cached?: { numbers: number[]; objects: object[] };
+  /**
+   * Whether the target's framebuffer was found complete since it was made or resized. Checking
+   * waits for the GPU to finish all earlier work, so it is done once, not on every draw.
+   */
+  private targetChecked = false;
 
   begin(): void {
     this.end();
@@ -274,10 +279,13 @@ export class FaceIdPass {
           const target = this.target;
           if (!target) throw new Error('face ID render target is missing');
           this.renderer.setRenderTarget(target);
-          if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
-            this.target?.dispose();
-            this.target = undefined;
-            throw new Error('face ID framebuffer is incomplete');
+          if (!this.targetChecked) {
+            if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+              this.target?.dispose();
+              this.target = undefined;
+              throw new Error('face ID framebuffer is incomplete');
+            }
+            this.targetChecked = true;
           }
           this.renderer.setScissor(0, 0, tileWidth, tileHeight);
           this.renderer.setScissorTest(true);
@@ -321,6 +329,7 @@ export class FaceIdPass {
         }),
       });
       if (this.target.depthTexture) this.target.depthTexture.format = DepthStencilFormat;
+      this.targetChecked = false;
     } else if (this.target.width !== width || this.target.height !== height) {
       this.target.setSize(width, height);
       this.invalidate();
@@ -385,8 +394,10 @@ export class FaceIdPass {
     return Uint32Array.from(found);
   }
 
+  /** Draws the IDs again on the next read, and checks the framebuffer again (a lost context). */
   invalidate(): void {
     this.cached = undefined;
+    this.targetChecked = false;
   }
 
   /** The body's kept material and mesh, made again when it has more instances than before. */

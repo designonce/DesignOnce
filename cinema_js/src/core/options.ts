@@ -3,6 +3,7 @@
 
 import type { BindingOverrides } from './binding-types.ts';
 import { invalid } from './errors.ts';
+import { checkSurfaceGrid, type SurfaceGridOptions } from './surface-grid.ts';
 
 export type ViewerConfiguration = Partial<ViewerOptions> & { bindings?: BindingOverrides };
 
@@ -64,8 +65,33 @@ export type ViewerOptions = {
   ruler: boolean;
   rulerUnit: 'mm' | 'cm' | 'm' | 'in';
   theme: 'auto' | 'light' | 'dark';
+  /**
+   * The colour behind the models; the theme's when empty. `transparent` shows the page behind the
+   * canvas, and needs the option when the viewer is made, as the canvas is then made transparent.
+   */
   background: string;
+  /**
+   * Draws every face as lines a fixed distance apart along its own surface, on a plain background,
+   * as a CAD program's wireframe does; `null` (the default) draws shaded surfaces. Lines behind
+   * surfaces show fainter, and the outline of curved faces and the CAD edges in full. Every key is
+   * optional (`SURFACE_GRID_DEFAULTS`). A `transparent` background needs the option when the
+   * viewer is made.
+   */
+  surfaceGrid: SurfaceGridOptions | null;
+  /**
+   * The colour selected faces and section caps draw in, for each selection group named; a group
+   * not named draws in its colour made lighter.
+   */
+  selectedColors: GroupColors;
+  /**
+   * The colour each selection group named highlights in: the hover, the box preview, and in the
+   * standard look selected faces; a group not named keeps its own colour.
+   */
+  highlightColors: GroupColors;
 };
+
+/** A colour for each selection group named, as a CSS colour. */
+export type GroupColors = Readonly<Partial<Record<'orange' | 'green' | 'blue', string>>>;
 
 /** The options a viewer starts with. */
 export const defaultOptions: Readonly<ViewerOptions> = Object.freeze({
@@ -98,6 +124,9 @@ export const defaultOptions: Readonly<ViewerOptions> = Object.freeze({
   rulerUnit: 'mm',
   theme: 'auto',
   background: '',
+  surfaceGrid: null,
+  selectedColors: Object.freeze({}),
+  highlightColors: Object.freeze({}),
 });
 
 type Kind = 'boolean' | 'number' | 'string' | 'object' | readonly string[];
@@ -132,6 +161,9 @@ const KINDS: Record<keyof ViewerOptions, Kind> = {
   rulerUnit: ['mm', 'cm', 'm', 'in'],
   theme: ['auto', 'light', 'dark'],
   background: 'string',
+  surfaceGrid: 'object',
+  selectedColors: 'object',
+  highlightColors: 'object',
 };
 
 /** Checks one value against its option's kind; throws `InvalidValue` naming the option. */
@@ -187,6 +219,22 @@ export function checkOptions(
       next.assets = Object.freeze({
         kernelBaseUrl: (value as { kernelBaseUrl: string }).kernelBaseUrl,
       });
+      continue;
+    }
+    if (key === 'surfaceGrid') {
+      next.surfaceGrid = checkSurfaceGrid(value);
+      continue;
+    }
+    if (key === 'selectedColors' || key === 'highlightColors') {
+      if (typeof value !== 'object' || value === null || Array.isArray(value))
+        throw invalid(key, 'needs an object of group colours');
+      for (const [group, color] of Object.entries(value)) {
+        if (!['orange', 'green', 'blue'].includes(group))
+          throw invalid(`${key}.${group}`, 'is not a selection group');
+        if (typeof color !== 'string')
+          throw invalid(`${key}.${group}`, `needs a colour, not ${JSON.stringify(color)}`);
+      }
+      next[key] = Object.freeze({ ...value });
       continue;
     }
     checkValue(KINDS[name], value, key);

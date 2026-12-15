@@ -165,8 +165,8 @@ export class FakeRenderer implements RenderPort {
   setCamera(state: CameraState): void {
     this.camera = state;
   }
-  setBackground(color: string): void {
-    this.record('setBackground', color);
+  setBackground(color: string, transparent = false): void {
+    this.record('setBackground', transparent ? 'transparent' : color);
   }
   setViewerControls(options: ViewerControls): void {
     const { ruler, rulerUnit, grid, upAxis } = options;
@@ -338,6 +338,9 @@ export class FakeRenderer implements RenderPort {
       }
     }
     return faces.filter((f) => seen.has(`${f.model}\u0000${f.instance}\u0000${f.id}`));
+  }
+  setSelectionLook(...args: Parameters<NonNullable<RenderPort['setSelectionLook']>>): void {
+    this.record('setSelectionLook', ...args);
   }
   setHover(face: { model: string; path: string; faceId: string } | null, color: string): void {
     this.record('setHover', face, color);

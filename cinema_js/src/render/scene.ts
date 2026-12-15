@@ -39,19 +39,35 @@ import type { CurveStyle, EdgeGroup } from '../api/port.ts';
 import type { CameraState } from '../core/camera.ts';
 import { look } from '../core/look.ts';
 import { depthRange as perspectiveDepthRange } from '../core/projection.ts';
+import type { SurfaceGridLook } from '../core/surface-grid.ts';
 import type { Box } from '../core/views.ts';
 import type { BodyChanges } from '../kernel/mesh.ts';
 import { type ApplyResult, BodyBuffers } from './body-buffers.ts';
 import { contourSegments } from './contours.ts';
 import { depthRange, type PlacedBox, shownDepthRange } from './depth-range.ts';
-import { EDGE_COLOR, EdgeLayer, edgeDepthOffset } from './edges.ts';
+import { EDGE_COLOR, EdgeLayer, edgeDepthOffset, HIDDEN_EDGE_OPACITY } from './edges.ts';
 import { FaceIdPass, type IdDraw } from './face-ids.ts';
 import { Grid } from './grid.ts';
 import { type OutlineDraw, type OutlineGroups, Outlines } from './outlines.ts';
 import { copySectionClip, sectionClip } from './section-clip.ts';
 import { SectionHandles } from './section-handles.ts';
-import { type SectionBody, type SectionDraw, Sections, type SectionUpdate } from './sections.ts';
+import {
+  type CapHighlight,
+  type CutHighlight,
+  type HighlightLayer,
+  type SectionBody,
+  type SectionDraw,
+  Sections,
+  type SectionUpdate,
+} from './sections.ts';
 import { type FaceStyle, StyleTexture } from './style-texture.ts';
+import {
+  type GridMaterials,
+  GridTints,
+  GridUniforms,
+  gridMaterials,
+  SurfaceFrames,
+} from './surface-grid.ts';
 import { depthShader, depthSurface, ThicknessTargets } from './thickness.ts';
 import {
   DEFAULT_RENDER,
@@ -123,6 +139,30 @@ type Instance = {
   shown?: string;
 };
 
+/** A face of one instance whose surface grid lines draw in `color` (`Scene.setGridTints`). */
+export type GridTint = {
+  model: string;
+  body: string;
+  instance: number;
+  face: string;
+  color: string;
+};
+
+/** The sources of grid tints, in the order written: a later one's colour wins on a face. */
+const GRID_TINT_LAYERS = ['select', 'selection', 'hover'] as const;
+
+/** Section caps of an instance to highlight: every cap, or only section `section`'s (an index). */
+export type CapRow = {
+  model: string;
+  body: string;
+  instance: number;
+  section?: number;
+  color: string;
+};
+
+/** A face of an instance whose border with the section caps is outlined. */
+export type CutRow = { model: string; body: string; instance: number; face: string; color: string };
+
 type EdgeHighlight = {
   ids: Set<string>;
   color: string;
@@ -163,6 +203,8 @@ type Body = {
   unplaced?: boolean;
   /** Each instance's matrix as last placed, kept for the depth range each frame. */
   placed?: number[][];
+  /** Its materials and table of face surfaces, while the surface grid look is on. */
+  grid?: { materials: GridMaterials; frames: SurfaceFrames; tints: GridTints };
   contourRevision: number;
 };
 
@@ -222,6 +264,24 @@ export class Scene {
   private animations = new Set<(now: number) => boolean>();
   private readonly animationTime: (frameTime: number) => number;
   private hiddenEdges = false;
+  /** The surface grid look, or `null` for the standard surfaces (`surface-grid.ts`). */
+  private surfaceGrid: SurfaceGridLook | null = null;
+  /** The highlighted faces whose grid lines take the highlight's colour, by source. */
+  /** The section caps and face cuts each layer highlights, by body name. */
+  private readonly highlightRows: Record<HighlightLayer, { caps: CapRow[]; cuts: CutRow[] }> = {
+    selection: { caps: [], cuts: [] },
+    hover: { caps: [], cuts: [] },
+  };
+  private readonly gridTints = new Map<(typeof GRID_TINT_LAYERS)[number], GridTint[]>();
+  /**
+   * Materials taken out of the scene, freed after the next draw: a new material of the same kind
+   * drawn in their place, as when the selection moves to another face, then shares their shader
+   * program. Freed at once, the program goes with them and is compiled again.
+   */
+  private readonly retired: Material[] = [];
+  private readonly gridUniforms = new GridUniforms();
+  /** The background colour the scene clears to; `three.background` while it is not transparent. */
+  private readonly clearColor = new Color();
   /** Drawn after the scene, into the same canvas; never in a capture. */
   readonly overlays: Array<() => void> = [];
   /** The section planes, their caps and drawn planes. */
@@ -247,10 +307,13 @@ export class Scene {
     canvas: HTMLCanvasElement,
     background: string = look.background,
     animationTime: (frameTime: number) => number = (now) => now,
+    /** A canvas that can be transparent, as a `transparent` background needs. */
+    alpha = false,
   ) {
     this.animationTime = animationTime;
     this.renderer = new WebGLRenderer({
       canvas,
+      alpha,
       antialias: true,
       stencil: true,
       preserveDrawingBuffer: true,
@@ -271,7 +334,7 @@ export class Scene {
     // The section handles draw over the picture, before the view cube.
     this.overlays.push(() => this.sections.handles?.draw(this.renderer));
     this.outlines = new Outlines(this.renderer, this.three);
-    this.three.background = new Color(background);
+    this.three.background = this.clearColor.set(background);
     // Fixed internal lights, fixed in the world: one from the sky and ground, two from the sides.
     this.three.add(new HemisphereLight(0xe6f5ff, 0x293d48, 2));
     for (const [x, y, z, power] of [
@@ -316,6 +379,11 @@ export class Scene {
     }
     this.defaultEdgeColor = next;
     this.redraw();
+  }
+
+  /** Frees `material`, taken out of the scene, after the next draw (see `retired`). */
+  retire(material: Material): void {
+    this.retired.push(material);
   }
 
   /** Runs `step` each frame, drawing after it, until it returns false. */
@@ -365,7 +433,11 @@ export class Scene {
     const ratio = this.renderer.getPixelRatio();
     this.updateContours(this.camera);
     this.setEdgeResolution(this.width * ratio, this.height * ratio, ratio, this.camera);
-    (this.three.background as Color).set(this.background);
+    const paper = this.paper;
+    const transparent = paper === 'transparent';
+    if (!transparent) this.clearColor.set(paper);
+    this.three.background = transparent ? null : this.clearColor;
+    if (transparent) this.renderer.setClearColor(0x000000, 0);
     if (this.state) {
       this.grid.update(this.camera, this.state, this.width, this.height, ratio);
       for (const before of this.beforeDraw)
@@ -380,9 +452,113 @@ export class Scene {
       this.outlines.release();
       this.renderer.render(this.three, this.camera);
     }
+    // A capture saves and sets the background colour, so it is always there between draws.
+    this.three.background = this.clearColor;
     for (const overlay of this.overlays) {
       overlay();
     }
+    for (const material of this.retired.splice(0)) material.dispose();
+  }
+
+  /** Whether the canvas is clear behind the models, where the surface grid look sets no colour. */
+  transparentBackground = false;
+
+  /** The colour behind the models: the surface grid look's, else `background`; or `transparent`. */
+  get paper(): string {
+    return (
+      this.surfaceGrid?.background ?? (this.transparentBackground ? 'transparent' : this.background)
+    );
+  }
+
+  /**
+   * Draws every body in the surface grid look (`surface-grid.ts`), or with its standard surfaces
+   * for `null`. Default-coloured edges take the look's colour, and edges behind surfaces show at
+   * its `dim` strength.
+   */
+  /** Whether the surface grid look is on. */
+  get gridOn(): boolean {
+    return this.surfaceGrid !== null;
+  }
+
+  /** Whether highlighted faces get the translucent fill: always, unless the grid look turns it off. */
+  get highlightFill(): boolean {
+    return this.surfaceGrid?.highlightFill ?? true;
+  }
+
+  /**
+   * Draws the grid lines of `tints`' faces in their colours, in place of `layer`'s earlier ones;
+   * `null` clears the layer. Only the surface grid look reads them.
+   */
+  setGridTints(layer: (typeof GRID_TINT_LAYERS)[number], tints: GridTint[] | null): void {
+    const before = this.gridTints.get(layer);
+    if (tints?.length) {
+      // The same tints again, as each restyled body draws the selection again, write nothing.
+      const same =
+        before?.length === tints.length &&
+        before.every(
+          (t, i) =>
+            t.model === tints[i].model &&
+            t.body === tints[i].body &&
+            t.instance === tints[i].instance &&
+            t.face === tints[i].face &&
+            t.color === tints[i].color,
+        );
+      if (same) return;
+      this.gridTints.set(layer, tints);
+    } else if (!this.gridTints.delete(layer)) return;
+    for (const body of this.bodies.values()) if (body.grid) body.grid.tints.stale = true;
+    this.redraw();
+  }
+
+  /** Writes a body's grid tints from every layer. */
+  private writeGridTints(body: Body, tints: GridTints): void {
+    tints.clear(body.buffers.faceCount, body.instances.length);
+    const faces = body.buffers.faces();
+    // Each face's own line colour, under the highlights.
+    body.instances.forEach((instance, i) => {
+      const styles = instance.faceStyles;
+      if (!styles) return;
+      for (const id of faces.keys()) {
+        const color = styles.faces.get(id)?.lineColor ?? styles.face.lineColor;
+        if (color) tints.set(i, body.buffers.faceIndexOf(id), color);
+      }
+    });
+    for (const layer of GRID_TINT_LAYERS) {
+      for (const tint of this.gridTints.get(layer) ?? []) {
+        if (this.bodies.get(bodyKey(tint.model, tint.body)) !== body || !faces.has(tint.face))
+          continue;
+        tints.set(tint.instance, body.buffers.faceIndexOf(tint.face), tint.color);
+      }
+    }
+  }
+
+  setSurfaceGrid(look: SurfaceGridLook | null): void {
+    const was = this.surfaceGrid;
+    this.surfaceGrid = look;
+    if (look) this.gridUniforms.set(look);
+    this.sections.handles?.setLook(look);
+    if (!was !== !look) {
+      for (const body of this.bodies.values()) {
+        if (!look) this.dropGrid(body);
+        this.updateTransparency(body);
+        this.updateEdges(body);
+      }
+      this.rebuildSections();
+    } else {
+      for (const body of this.bodies.values()) this.updateEdges(body);
+    }
+    this.redraw();
+  }
+
+  /** Frees a body's surface grid materials. */
+  private dropGrid(body: Body): void {
+    if (!body.grid) return;
+    body.grid.materials.front.dispose();
+    body.grid.materials.behind.dispose();
+    body.grid.materials.seeThrough.dispose();
+    body.grid.frames.dispose();
+    body.grid.tints.dispose();
+    body.grid = undefined;
   }
 
   /**
@@ -521,17 +697,27 @@ export class Scene {
     camera: OrthographicCamera | PerspectiveCamera,
   ): void {
     const depthOffset = edgeDepthOffset(camera, height);
+    const look = this.surfaceGrid;
+    this.gridUniforms.gridWidth.value = (look?.width ?? 1) * ratio;
     for (const body of this.bodies.values()) {
       for (const instance of body.instances) {
+        // In the surface grid look, edges take their faces' line colour, and otherwise, when not
+        // given a colour of their own, the look's.
+        const lineColor = look ? instance.faceStyles?.face.lineColor : undefined;
+        const color =
+          lineColor ??
+          (look && instance.edgeStyle.color === this.defaultEdgeColor
+            ? look.color
+            : instance.edgeStyle.color);
         for (const mesh of [instance.edges, instance.hiddenEdges]) {
           if (!mesh.visible) continue;
           const u = mesh.material.uniforms;
           u.resolution.value.set(width, height);
-          u.width.value = instance.edgeStyle.strokeWidth * ratio;
+          u.width.value = instance.edgeStyle.strokeWidth * (look?.width ?? 1) * ratio;
           u.depthOffset.value = depthOffset;
-          if (mesh.userData.edgeColor !== instance.edgeStyle.color) {
-            u.color.value.set(instance.edgeStyle.color);
-            mesh.userData.edgeColor = instance.edgeStyle.color;
+          if (mesh.userData.edgeColor !== color) {
+            u.color.value.set(color);
+            mesh.userData.edgeColor = color;
           }
         }
         for (const draw of instance.contourDraws) {
@@ -644,6 +830,10 @@ export class Scene {
       this.setInstances(changes.model, changes.body, [new Matrix4().elements]);
     }
     const result = body.buffers.apply(changes);
+    if (body.grid) {
+      body.grid.frames.stale = true;
+      body.grid.tints.stale = true;
+    }
     // Face buffers can change in place, without changing the geometry object in the ID cache.
     this.contourIds.invalidate();
     if (changes.whole || changes.faces.length || changes.removedFaces.length)
@@ -899,6 +1089,59 @@ export class Scene {
     this.redraw();
   }
 
+  /** Whether golf checked the body closed, so that sections cap it. */
+  bodyClosed(model: string, body: string): boolean {
+    return this.bodies.get(bodyKey(model, body))?.closed ?? false;
+  }
+
+  /**
+   * Sets the section caps a layer highlights: every cap of an instance, or only that of section
+   * `section` (an index), each in its colour.
+   */
+  setHighlightCaps(layer: HighlightLayer, caps: CapRow[]): void {
+    this.highlightRows[layer].caps = caps;
+    this.syncHighlights(layer);
+  }
+
+  /** Sets the faces whose borders with the section caps a layer outlines, each in its colour. */
+  setHighlightCuts(layer: HighlightLayer, cuts: CutRow[]): void {
+    this.highlightRows[layer].cuts = cuts;
+    this.syncHighlights(layer);
+  }
+
+  private syncHighlights(layer: HighlightLayer): void {
+    const rows = this.highlightRows[layer];
+    const bodyOf = (row: { model: string; body: string }) =>
+      this.bodies.get(bodyKey(row.model, row.body));
+    const caps: CapHighlight[] = rows.caps.flatMap((row) => {
+      const body = bodyOf(row);
+      return body
+        ? [
+            {
+              object: body.object,
+              instance: row.instance,
+              ...(row.section === undefined ? {} : { section: row.section }),
+              color: row.color,
+            },
+          ]
+        : [];
+    });
+    const cuts: CutHighlight[] = rows.cuts.flatMap((row) => {
+      const body = bodyOf(row);
+      if (!body?.buffers.faces().has(row.face)) return [];
+      return [
+        {
+          object: body.object,
+          instance: row.instance,
+          face: body.buffers.faceIndexOf(row.face),
+          color: row.color,
+        },
+      ];
+    });
+    this.sections.setHighlights(layer, caps, cuts);
+    this.redraw();
+  }
+
   private syncContours(body: Body): void {
     const previews = [...this.temporaryContours.values()].flat();
     const faces = body.buffers.faces();
@@ -962,8 +1205,8 @@ export class Scene {
   private clearContours(instance: Instance): void {
     for (const draw of instance.contourDraws) {
       this.three.remove(draw.mesh, draw.hidden);
-      draw.mesh.material.dispose();
-      draw.hidden.material.dispose();
+      this.retire(draw.mesh.material);
+      this.retire(draw.hidden.material);
       draw.layer.dispose();
     }
     instance.contourDraws = [];
@@ -1178,6 +1421,7 @@ export class Scene {
         }
         instance.faceStyles = to;
         instance.written = written;
+        if (body.grid) body.grid.tints.stale = true;
         const hidden = (style: FaceStyle) =>
           style.visible === false || style.surface === 'wireframe';
         const shown = JSON.stringify([
@@ -1250,6 +1494,7 @@ export class Scene {
       body.buffers.geometry.dispose();
       body.edges.dispose();
       disposeSurface(body.material);
+      this.dropGrid(body);
       body.styles.dispose();
       this.bodies.delete(key);
       this.perspectiveBoundsStale = true;
@@ -1353,17 +1598,22 @@ export class Scene {
   private rebuildSections(): void {
     this.clearThicknessCaps();
     this.sections.invalidate();
+    // A body's object changes with its kind, and the highlights name the objects.
+    this.syncHighlights('selection');
+    this.syncHighlights('hover');
   }
 
   private sectionBodies(): SectionBody[] {
     return [...this.bodies.values()].map((body) => ({
       model: body.model,
       object: body.object,
-      materials: () =>
-        [body.base, ...body.variants.map((v) => solidOf(v.object))].flatMap((m) => {
+      materials: () => [
+        ...[body.base, ...body.variants.map((v) => solidOf(v.object))].flatMap((m) => {
           const seeThrough = seeThroughOf(m);
           return seeThrough ? [m, seeThrough] : [m];
         }),
+        ...(body.grid ? Object.values(body.grid.materials) : []),
+      ],
       styles: () => body.styles,
       closed: body.closed,
       capVisible: () => body.instances.map((i) => (i.faceStyles?.face.opacity ?? 1) >= 1),
@@ -1602,6 +1852,7 @@ export class Scene {
       this.removeBody(model, name);
       body.material.dispose();
     }
+    for (const material of this.retired.splice(0)) material.dispose();
     this.renderer.dispose();
     // A browser keeps a few WebGL contexts and drops the oldest when one more is made: release this.
     this.onContext = () => {};
@@ -1610,11 +1861,20 @@ export class Scene {
   }
 
   private placeInstances(body: Body): void {
-    body.unplaced = false;
-    this.perspectiveBoundsStale = true;
-    this.sections.moved();
     const matrices = body.instances.map((i) => placed(i));
-    body.placed = matrices.map((m) => m.elements);
+    const elements = matrices.map((m) => m.elements);
+    // Placing again where nothing moved, as for a new edge highlight, leaves the sections' cuts
+    // and the depth range as they are: cutting the bodies again costs as much as a section move.
+    const before = body.unplaced ? undefined : body.placed;
+    const same =
+      before?.length === elements.length &&
+      before.every((e, i) => e.every((v, k) => v === elements[i][k]));
+    body.unplaced = false;
+    if (!same) {
+      this.perspectiveBoundsStale = true;
+      this.sections.moved();
+    }
+    body.placed = elements;
     if (body.object instanceof InstancedMesh) {
       // Each mesh draws its own instances; the others are at zero size.
       const drawnElsewhere = new Set(body.variants.flatMap((v) => [...v.members]));
@@ -1670,13 +1930,21 @@ export class Scene {
         h.mesh.visible = style.visible && alpha * h.opacity > 0 && !this.sections.hides(body.model);
       }
       // `wireframe` draws every edge; `showThrough` adds the hidden ones, fainter.
+      const look = this.surfaceGrid;
       instance.hiddenEdges.visible =
         style.visible &&
         alpha > 0 &&
-        (style.showThrough || this.hiddenEdges || instance.surface === 'wireframe');
-      instance.edges.material.uniforms.opacity.value = alpha;
+        ((look !== null && look.dim > 0) ||
+          style.showThrough ||
+          this.hiddenEdges ||
+          instance.surface === 'wireframe');
+      // In the surface grid look, edges fade with their faces, as the faces' lines do.
+      const fade = look ? (instance.faceStyles?.face.opacity ?? 1) : 1;
+      instance.edges.material.uniforms.opacity.value = alpha * fade;
       instance.hiddenEdges.material.uniforms.opacity.value =
-        alpha * (instance.surface === 'wireframe' ? 1 : 0.3);
+        alpha *
+        fade *
+        (instance.surface === 'wireframe' ? 1 : look ? look.dim : HIDDEN_EDGE_OPACITY);
       // An instance drawn over the rest, or through it, draws its edges so too.
       const depth = instance.render.depthMode;
       const lines: Array<[EdgeMesh | Mesh<BufferGeometry, MeshBasicMaterial>, number]> = [
@@ -1716,7 +1984,7 @@ export class Scene {
         mesh.renderOrder = depth === 'normal' ? order : renderOrder(instance.render) + order / 10;
         const tube = mesh.material instanceof MeshBasicMaterial;
         const highlight = instance.highlights.find((h) => h.mesh === mesh);
-        const opacity = alpha * (highlight?.opacity ?? 1);
+        const opacity = alpha * (highlight ? highlight.opacity : fade);
         if (highlight) {
           if (mesh.material instanceof MeshBasicMaterial) mesh.material.opacity = opacity;
           else mesh.material.uniforms.opacity.value = opacity;
@@ -1962,6 +2230,15 @@ export class Scene {
       [body.object, body.base] as const,
       ...body.variants.map((v) => [v.object, solidOf(v.object)] as const),
     ]) {
+      if (this.surfaceGrid) {
+        // The three passes over every triangle, through the geometry's three groups; the standard
+        // surface stays in `userData.solid` for `solidOf`.
+        const grid = this.gridOf(body);
+        object.userData.solid = solid;
+        object.material = [grid.materials.front, grid.materials.behind, grid.materials.seeThrough];
+        continue;
+      }
+      delete object.userData.solid;
       const seeThrough = seeThroughOf(solid);
       object.material =
         split && seeThrough && !solid.userData.thickness ? [solid, seeThrough] : solid;
@@ -1974,6 +2251,32 @@ export class Scene {
         }
       }
     }
+  }
+
+  /** A body's surface grid materials, made on first use. */
+  private gridOf(body: Body): NonNullable<Body['grid']> {
+    if (body.grid) return body.grid;
+    const frames = new SurfaceFrames();
+    const tints = new GridTints();
+    const refresh = () => {
+      if (frames.stale) frames.update(body.buffers.faceMeshes(), body.buffers.faceCount);
+      if (tints.stale || !tints.fits(body.buffers.faceCount, body.instances.length))
+        this.writeGridTints(body, tints);
+    };
+    body.grid = {
+      frames,
+      tints,
+      materials: gridMaterials(
+        () => body.styles,
+        frames,
+        tints,
+        this.gridUniforms,
+        () => this.background,
+        refresh,
+      ),
+    };
+    this.rebuildSections();
+    return body.grid;
   }
 
   /** While any instance is drawn as an overlay, the depth is cleared before overlays draw. */

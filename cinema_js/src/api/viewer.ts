@@ -29,6 +29,7 @@ import type { CameraCommand } from '../core/resolve-camera.ts';
 import { boxCentre, projectToPlane } from '../core/section-controls.ts';
 import type { Shape } from '../core/shapes.ts';
 import { StyleTable } from '../core/style.ts';
+import { SURFACE_GRID_DEFAULTS, type SurfaceGridLook } from '../core/surface-grid.ts';
 import { toVec3, Vec3, type Vec3Input } from '../core/vec3.ts';
 import type { Box, ViewName } from '../core/views.ts';
 import {
@@ -84,6 +85,7 @@ import {
   GROUP_COLOURS,
   type GroupColour,
   groupHex,
+  lighterHex,
   type SelectedObject,
   type SelectionGroup,
   type SelectOptions,
@@ -127,7 +129,7 @@ import {
   revisionFrameEntries,
   revisionState,
 } from './revisions.ts';
-import { Section, type SectionHost, type SectionOptions } from './section.ts';
+import { Section, SectionCap, type SectionHost, type SectionOptions } from './section.ts';
 import { endSession, type Session, type SessionEvent, sessionFor } from './session.ts';
 import { type Feature, fetchSidecars, isObj, readSource } from './sources.ts';
 import { SummaryRegion, summarise } from './summary.ts';
@@ -142,10 +144,13 @@ export type ViewerHit = Omit<Hit, 'point'> & { point: Vec3; occurrenceRef?: Occu
 /** What a viewer can be made with besides its options: a session and a drawing layer. */
 export type ViewerParts = {
   session?: Session;
-  port?: (element: HTMLElement) => RenderPort;
+  port?: PortMaker;
 };
 
-let browserPort: ((element: HTMLElement) => RenderPort) | undefined;
+/** Makes a drawing layer; `alpha` asks for a canvas that can be transparent. */
+type PortMaker = (element: HTMLElement, options?: { alpha?: boolean }) => RenderPort;
+
+let browserPort: PortMaker | undefined;
 
 /** Reads an OBJ file into the tree and bodies the scene takes; `index.ts` sets it (Three.js). */
 type ObjReader = (
@@ -160,7 +165,7 @@ export function useObjReader(read: ObjReader): void {
 }
 
 /** Sets the browser's drawing layer; `index.ts` does this, so Node code never loads WebGL. */
-export function useBrowserPort(make: (element: HTMLElement) => RenderPort): void {
+export function useBrowserPort(make: PortMaker): void {
   browserPort = make;
 }
 
@@ -347,7 +352,7 @@ export class Viewer implements ModelHost, SectionHost {
   /** Follows the system's colour scheme while the theme is `auto`. */
   private readonly onScheme = () => {
     if (this.options.theme === 'auto' && !this.disposed) {
-      this.port.setBackground(this.backgroundColor());
+      this.sendBackground();
       this.port.setTheme(this.themeName());
     }
   };
@@ -367,6 +372,9 @@ export class Viewer implements ModelHost, SectionHost {
   private selected: SelectionItem[] = [];
   private currentGroup: GroupColour = 'orange';
   private hoveredFace: SelectionItem | null = null;
+  /** The instance whose section caps are highlighted under the pointer. */
+  private hoveredCap: { model: string; path: string } | null = null;
+  private hoveredCapColor = '';
   private hoveredHit: ViewerHit | null = null;
   private readonly hitOwners = new WeakMap<
     ViewerHit,
@@ -380,6 +388,8 @@ export class Viewer implements ModelHost, SectionHost {
   >();
   private hoverPosition: { x: number; y: number } | null = null;
   private hoverFrame = false;
+  /** Whether a section handle or reference gizmo is being dragged: nothing is hovered meanwhile. */
+  private handleDrag = false;
   private boxFrame = false;
   private readonly pressed = new Set<number>();
   /** The face under the pointer, independent of the face highlight. */
@@ -387,7 +397,22 @@ export class Viewer implements ModelHost, SectionHost {
     return this.hoveredHit && this.copyHit(this.hoveredHit);
   }
 
-  private showHover(face: SelectionItem | null, force = false): void {
+  private showHover(
+    face: SelectionItem | null,
+    force = false,
+    cap: { model: string; path: string } | null = null,
+  ): void {
+    const capColor = this.highlightOf(this.selectionGroup);
+    if (
+      force ||
+      cap?.model !== this.hoveredCap?.model ||
+      cap?.path !== this.hoveredCap?.path ||
+      (cap && this.hoveredCapColor !== capColor)
+    ) {
+      this.hoveredCap = cap;
+      this.hoveredCapColor = capColor;
+      this.port.setHoverCap?.(cap, capColor);
+    }
     if (
       !force &&
       face &&
@@ -402,20 +427,20 @@ export class Viewer implements ModelHost, SectionHost {
     if (face?.entity && style?.shape === 'tube')
       this.port.setHover(
         { model: face.model, path: face.path, faceId: face.entity },
-        groupHex(this.selectionGroup),
+        this.highlightOf(this.selectionGroup),
         style,
       );
     else
       this.port.setHover(
         face?.entity ? { model: face.model, path: face.path, faceId: face.entity } : null,
-        groupHex(this.selectionGroup),
+        this.highlightOf(this.selectionGroup),
       );
   }
 
   private curveStyleFor(model: string, path: string, entity: string): CurveStyle {
     const style = this.styles.resolve({ model, path, entity });
     return {
-      color: groupHex(this.selectionGroup),
+      color: this.highlightOf(this.selectionGroup),
       width: look.highlightWidth,
       shape: style.curveShape,
       radius: style.tubeRadius,
@@ -427,12 +452,18 @@ export class Viewer implements ModelHost, SectionHost {
       !this.referenceTool.on &&
       !this.measureTool.on &&
       !this.port.referenceGizmoBusy?.() &&
+      !this.handleDrag &&
       input.device === 'mouse' &&
       input.button === -1 &&
       !this.pressed.size &&
       !this.boxDrag;
     if (!active) this.showHover(null);
-    this.hoverPosition = { x: input.x, y: input.y };
+    this.scheduleHover(input.x, input.y);
+  }
+
+  /** Picks at `x`, `y` (CSS pixels on the canvas) before the next draw, and hovers what is there. */
+  private scheduleHover(x: number, y: number): void {
+    this.hoverPosition = { x, y };
     if (this.hoverFrame) return;
     this.hoverFrame = true;
     this.port.animate(() => {
@@ -449,14 +480,24 @@ export class Viewer implements ModelHost, SectionHost {
         !this.referenceTool.on &&
         !this.measureTool.on &&
         !this.port.referenceGizmoBusy?.() &&
+        !this.handleDrag &&
         !this.pressed.size &&
         !this.boxDrag
       ) {
         const hit = hits.find((h) => h.kind === 'face');
+        const cap = hit
+          ? null
+          : (this.port.capAt?.(
+              cameraState(this.camera),
+              rect.left + position.x,
+              rect.top + position.y,
+            ) ?? null);
         this.showHover(
           hit
             ? { model: hit.model, path: hit.instance, entity: hit.id, group: this.selectionGroup }
             : null,
+          false,
+          cap,
         );
       } else this.showHover(null);
       return false;
@@ -484,6 +525,8 @@ export class Viewer implements ModelHost, SectionHost {
   private cameraMoved = false;
   private automaticFit = false;
   private trackingCamera = false;
+  /** Whether the canvas was made able to be transparent (`background` or `surfaceGrid`'s). */
+  private alphaCanvas = false;
   private fitBox: Box | undefined;
   private fitAspect: number | undefined;
   private readonly layout: ResizeObserver | undefined;
@@ -549,7 +592,11 @@ export class Viewer implements ModelHost, SectionHost {
         'no drawing layer: import the viewer from cinema.js',
       );
     }
-    this.port = make(element);
+    // Only a canvas made transparent can show a transparent background.
+    this.alphaCanvas =
+      this.options.background.trim() === 'transparent' ||
+      this.options.surfaceGrid?.background?.trim() === 'transparent';
+    this.port = make(element, { alpha: this.alphaCanvas });
     this.treeState = new ViewerTree(
       () =>
         [...this.showing]
@@ -726,7 +773,12 @@ export class Viewer implements ModelHost, SectionHost {
       // after the callback returns, without publishing another store revision.
       queueMicrotask(() => this.showReferenceGizmo());
     });
-    this.port.setBackground(this.backgroundColor());
+    this.sendBackground();
+    this.port.setSurfaceGrid?.(this.surfaceGridLook(this.options));
+    for (const group of GROUP_COLOURS) {
+      this.highlightOf(group, this.options);
+      this.selectedColorOf(group, this.options);
+    }
     this.port.setTheme(this.themeName());
     this.port.setViewerControls?.({ ...this.options, bindings: this.bindings.effectiveBindings });
     this.port.setReferenceUi?.({
@@ -816,13 +868,29 @@ export class Viewer implements ModelHost, SectionHost {
           const rect = this.port.rect();
           return this.port.probeHandle?.([at[0] + rect.left, at[1] + rect.top]) ?? [];
         },
-        begin: (claim, input) => this.port.beginHandle?.(claim, input),
+        begin: (claim, input) => {
+          this.handleDrag = true;
+          this.hoverPosition = null;
+          this.showHover(null);
+          this.port.beginHandle?.(claim, input);
+        },
         update: (input) => this.port.updateHandle?.(input),
-        end: (input, cancel) => this.port.endHandle?.(input, cancel),
-        cancel: () => this.port.cancelHandle?.() ?? false,
+        end: (input, cancel) => {
+          this.port.endHandle?.(input, cancel);
+          this.handleDrag = false;
+          // Hovers what is under the pointer where the drag let go.
+          if (input.device === 'mouse') this.scheduleHover(input.x, input.y);
+        },
+        cancel: () => {
+          this.handleDrag = false;
+          return this.port.cancelHandle?.() ?? false;
+        },
       },
     });
-    this.port.onHandleCancelled?.(() => this.inputRouter.handleCancelled());
+    this.port.onHandleCancelled?.(() => {
+      this.handleDrag = false;
+      this.inputRouter.handleCancelled();
+    });
     this.port.onInput((input) => this.inputRouter.handle(input, performance.now()));
     this.stop = this.session.listen((event) => this.onSession(event));
     this.navigation = this.makeNavigation();
@@ -883,10 +951,18 @@ export class Viewer implements ModelHost, SectionHost {
   /** Sets options; a bad option changes nothing. */
   set(options: ViewerConfiguration): this {
     this.check();
+    this.options = this.settings;
     const next = checkOptions(options, this.options, false);
     const bindingChange = options.bindings !== undefined;
     const prepared = bindingChange ? this.bindingState.prepare(options.bindings) : null;
     const before = this.options;
+    const look = next.surfaceGrid !== before.surfaceGrid ? this.surfaceGridLook(next) : undefined;
+    if (next.background !== before.background) this.backgroundOf(next);
+    // Each colour is read now, so a bad one changes nothing.
+    for (const group of GROUP_COLOURS) {
+      this.highlightOf(group, next);
+      this.selectedColorOf(group, next);
+    }
     if (
       bindingChange ||
       next.controls !== before.controls ||
@@ -898,6 +974,17 @@ export class Viewer implements ModelHost, SectionHost {
       this.navigation.stop();
     }
     this.options = next;
+    if (look !== undefined) this.port.setSurfaceGrid?.(look);
+    if (
+      next.selectedColors !== before.selectedColors ||
+      next.highlightColors !== before.highlightColors ||
+      look !== undefined
+    ) {
+      if (this.hoveredFace || this.hoveredCap)
+        this.showHover(this.hoveredFace, true, this.hoveredCap);
+      this.drawSelection();
+      for (const model of new Set(this.selected.map((item) => item.model))) this.restyle(model);
+    }
     if (prepared) {
       this.bindingTransaction = true;
       try {
@@ -910,7 +997,7 @@ export class Viewer implements ModelHost, SectionHost {
     this.modes.set('inclusiveSelect', next.inclusiveSelect, 'toggle');
     if (next.theme !== before.theme) this.events.emit('themechange', { theme: this.themeName() });
     if (next.background !== before.background || next.theme !== before.theme) {
-      this.port.setBackground(this.backgroundColor());
+      this.sendBackground();
       this.port.setTheme(this.themeName());
     }
     if (next.measure !== before.measure) {
@@ -943,9 +1030,14 @@ export class Viewer implements ModelHost, SectionHost {
     return this;
   }
 
-  /** The options in effect. */
+  /**
+   * The options in effect. `spin` is whether the spin runs now: it turns off when the reader stops
+   * it with the camera controls, so a later `set({ spin: true })` starts it again and setting other
+   * options leaves it stopped.
+   */
   get settings(): Readonly<ViewerOptions> {
-    return this.options;
+    const spinning = this.navigation?.spinning ?? this.options.spin;
+    return spinning === this.options.spin ? this.options : { ...this.options, spin: spinning };
   }
 
   /** Adds a control hint. Change or remove it through the returned handle. */
@@ -1494,7 +1586,10 @@ export class Viewer implements ModelHost, SectionHost {
     };
   }
 
-  /** A note over the view, joined by a line to a model point, that follows the camera. */
+  /**
+   * A note over the view, joined by a line to a model point, that follows the camera; with
+   * `kind: 'leader'`, a drafting leader with its text on a shoulder line instead of a note.
+   */
   annotate(options: AnnotationOptions): Annotation {
     this.check();
     if (globalThis.getComputedStyle?.(this.element).position === 'static') {
@@ -1568,7 +1663,8 @@ export class Viewer implements ModelHost, SectionHost {
     this.check();
     const list = targets === null ? [] : Array.isArray(targets) ? targets : [targets as Selectable];
     for (const target of list) {
-      const wrapper = target instanceof Selection ? target.instance : target;
+      const wrapper =
+        target instanceof Selection || target instanceof SectionCap ? target.instance : target;
       const model =
         wrapper instanceof Model ? wrapper : wrapper instanceof Node ? wrapper.model : null;
       if (model) this.resolveOwner(model);
@@ -1596,7 +1692,12 @@ export class Viewer implements ModelHost, SectionHost {
     if (this.currentGroup === colour) return;
     this.currentGroup = colour;
     if (this.boxDrag?.active) this.previewBox();
-    if (this.hoveredFace) this.showHover({ ...this.hoveredFace, group: colour });
+    if (this.hoveredFace || this.hoveredCap)
+      this.showHover(
+        this.hoveredFace && { ...this.hoveredFace, group: colour },
+        false,
+        this.hoveredCap,
+      );
     this.events.emit('selectionchange', {
       selection: this.selection,
       groups: this.selectionGroups,
@@ -1609,7 +1710,7 @@ export class Viewer implements ModelHost, SectionHost {
 
   /** The most recent group containing the item, preferring the current group. */
   selectionGroupOf(item: Selectable): GroupColour | undefined {
-    const wrapper = item instanceof Selection ? item.instance : item;
+    const wrapper = item instanceof Selection || item instanceof SectionCap ? item.instance : item;
     const model =
       wrapper instanceof Model ? wrapper : wrapper instanceof Node ? wrapper.model : null;
     if (model) this.resolveOwner(model);
@@ -1635,13 +1736,17 @@ export class Viewer implements ModelHost, SectionHost {
     return this.selected.flatMap((item) => this.selectionOf(item));
   }
 
-  private selectionOf(item: SelectionItem): Array<Model | Node | Instance | Selection> {
+  private selectionOf(item: SelectionItem): SelectedObject[] {
     if (!this.showing.has(item.model) && !this.session.models.has(item.model)) return [];
     if (item.path === '') return [new Model(this, item.model)];
     try {
       const node = new Model(this, item.model).node(item.path);
       if (!item.entity) return [node];
       if (!(node instanceof Instance)) return [];
+      if (item.entity.startsWith(CAP)) {
+        const section = this.sectionOfCap(item.entity);
+        return section ? [new SectionCap(section, node)] : [];
+      }
       const kind = item.entity.startsWith('Face')
         ? 'faces'
         : item.entity.startsWith('Edge')
@@ -1705,6 +1810,7 @@ export class Viewer implements ModelHost, SectionHost {
     const models = new Set([...this.selected, ...next].map((i) => i.model));
     this.selected = next;
     this.refreshSummary();
+    this.drawSelection();
     for (const model of models) {
       if (this.session.models.has(model) || this.showing.has(model)) this.restyle(model);
     }
@@ -1745,6 +1851,7 @@ export class Viewer implements ModelHost, SectionHost {
   sectionsChanged(section?: Section, final = true, pivot?: readonly number[]): void {
     this.refreshSummary();
     if (this.disposed) return;
+    this.drawSelection();
     if (section?.name === 'user') this.rememberedUser = section.options;
     const draws = [
       ...(this.viewerPlane
@@ -1820,7 +1927,73 @@ export class Viewer implements ModelHost, SectionHost {
     if (section.name === 'user') this.rememberedUser = section.options;
     this.sectionList.splice(index, 1);
     this.sectionsChanged();
+    this.setSelection(this.selected.filter((item) => item.entity !== `${CAP}${section.id}`));
     this.events.emit('sectionchange', { section, change: 'remove', final: true });
+  }
+
+  /** The section a selected cap's entity names, if it is still there. */
+  private sectionOfCap(entity: string): Section | undefined {
+    const id = Number(entity.slice(CAP.length));
+    return this.sectionList.find((section) => section.id === id);
+  }
+
+  /** The cap of a section that is the nearest thing under a point on the page, if any. */
+  private capAt(clientX: number, clientY: number): SectionCap | null {
+    const at = this.port.capAt?.(cameraState(this.camera), clientX, clientY);
+    if (!at) return null;
+    const section = this.sectionList[at.section - (this.viewerPlane ? 1 : 0)];
+    if (!section) return null;
+    try {
+      const node = new Model(this, at.model).node(at.path);
+      return node instanceof Instance ? new SectionCap(section, node) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** The colour a group's selected faces and caps draw in; throws for a colour it cannot read. */
+  private selectedColorOf(group: GroupColour, options: ViewerOptions): string {
+    const color = options.selectedColors[group];
+    return color
+      ? parseColor(color, `selectedColors.${group}`, this.colorNames)
+      : lighterHex(this.highlightOf(group, options));
+  }
+
+  /** The colour a group highlights in; throws for a colour it cannot read. */
+  private highlightOf(group: GroupColour, options: ViewerOptions = this.options): string {
+    const color = options.highlightColors[group];
+    return color ? parseColor(color, `highlightColors.${group}`, this.colorNames) : groupHex(group);
+  }
+
+  /**
+   * The colour of selected edges and of selected faces' edges and outlines: the group's selected
+   * colour in the surface grid look, where faces draw as lines, else the group colour.
+   */
+  private selectedLineColor(group: GroupColour): string {
+    return this.options.surfaceGrid
+      ? this.selectedColorOf(group, this.options)
+      : this.highlightOf(group);
+  }
+
+  /** Sends the selected faces and caps to the drawing layer, to draw as the hover draws. */
+  private drawSelection(): void {
+    if (!this.port.setSelectionLook) return;
+    const offset = this.viewerPlane ? 1 : 0;
+    const faces: Array<{ model: string; path: string; faceId: string; color: string }> = [];
+    const caps: Array<{ model: string; path: string; section: number; color: string }> = [];
+    for (const item of this.selected) {
+      if (!item.entity) continue;
+      const color = this.selectedColorOf(item.group, this.options);
+      if (item.entity.startsWith('Face')) {
+        faces.push({ model: item.model, path: item.path, faceId: item.entity, color });
+      } else if (item.entity.startsWith(CAP)) {
+        const section = this.sectionOfCap(item.entity);
+        const index = section ? this.sectionList.indexOf(section) : -1;
+        if (index >= 0)
+          caps.push({ model: item.model, path: item.path, section: index + offset, color });
+      }
+    }
+    this.port.setSelectionLook(faces, caps);
   }
 
   /** A PNG of the view, without the view cube and other tools. */
@@ -2423,7 +2596,7 @@ export class Viewer implements ModelHost, SectionHost {
       this.sendModelStyles(model, bodies, durations);
     }
     if (pending.some(([model]) => model === this.hoveredFace?.model))
-      this.showHover(this.hoveredFace, true);
+      this.showHover(this.hoveredFace, true, this.hoveredCap);
     if (pending.length && this.boxDrag?.active) this.previewBox();
   }
 
@@ -2468,8 +2641,12 @@ export class Viewer implements ModelHost, SectionHost {
             id,
             style: {
               color: selectedFaces.includes(id)
-                ? groupHex(this.groupFor({ model, path: node.path, entity: id }) ?? 'orange')
+                ? this.highlightOf(
+                    this.groupFor({ model, path: node.path, entity: id }) ?? 'orange',
+                  )
                 : e.color || s.color || pageColor || faceColors.get(id) || own,
+              // A colour the page set, not the file's: the grid look keeps its own colour for those.
+              lineColor: e.color || s.color || pageColor || undefined,
               opacity: e.opacity,
               visible: e.visible,
               surface: e.surface,
@@ -2496,7 +2673,7 @@ export class Viewer implements ModelHost, SectionHost {
             ? this.groupFor({ model, path: node.path, entity: id })
             : undefined;
           const style: CurveStyle = {
-            color: group ? groupHex(group) : e.color || look.edge,
+            color: group ? this.selectedLineColor(group) : e.color || look.edge,
             width: group ? look.highlightWidth : e.strokeWidth,
             shape: e.curveShape,
             radius: e.tubeRadius,
@@ -2509,7 +2686,7 @@ export class Viewer implements ModelHost, SectionHost {
               (selected &&
                 (!prior.selected ||
                   group === this.selectionGroup ||
-                  prior.style.color !== groupHex(this.selectionGroup)))
+                  prior.style.color !== this.highlightOf(this.selectionGroup)))
             ) {
               faceEdges.set(edgeId, { style, selected });
             }
@@ -2535,7 +2712,7 @@ export class Viewer implements ModelHost, SectionHost {
           const boundary = faceEdges.get(id)?.style;
           const direct = this.styles.own({ model, path: node.path, entity: id });
           const color = colour
-            ? groupHex(colour)
+            ? this.selectedLineColor(colour)
             : direct.color || boundary?.color || e.color || (free.has(id) && own) || look.edge;
           const width = colour
             ? look.highlightWidth
@@ -2560,6 +2737,7 @@ export class Viewer implements ModelHost, SectionHost {
           pickable: s.pickable && s.visible,
           face: {
             color: s.color || own,
+            lineColor: s.color || pageColor || undefined,
             opacity: s.opacity,
             visible: s.visible,
             surface: s.surface,
@@ -2573,7 +2751,7 @@ export class Viewer implements ModelHost, SectionHost {
             color:
               state?.faces.size === 0
                 ? s.color || own || look.edge
-                : s.opacity < 1 && this.themeName() === 'dark'
+                : s.opacity < 1 && this.themeName() === 'dark' && !this.options.surfaceGrid
                   ? '#bdc8d8'
                   : look.edge,
           },
@@ -2590,7 +2768,7 @@ export class Viewer implements ModelHost, SectionHost {
             computedMaterial: s.computedMaterial,
             outline:
               !this.measureTool.on && this.outlineGroup(model, node.path)
-                ? groupHex(this.outlineGroup(model, node.path) as GroupColour)
+                ? this.highlightOf(this.outlineGroup(model, node.path) as GroupColour)
                 : s.outline === 'none'
                   ? null
                   : s.outline,
@@ -2606,8 +2784,32 @@ export class Viewer implements ModelHost, SectionHost {
 
   // The rest is private.
 
+  /**
+   * The `surfaceGrid` option with every key set and its colours as `#rrggbb`; throws for a colour
+   * it cannot read, or a transparent background on a canvas that was not made transparent.
+   */
+  private surfaceGridLook(options: ViewerOptions): SurfaceGridLook | null {
+    const grid = options.surfaceGrid;
+    if (!grid) return null;
+    const look = { ...SURFACE_GRID_DEFAULTS, ...grid };
+    const transparent = look.background.trim() === 'transparent';
+    if (transparent && !this.alphaCanvas) {
+      throw invalid(
+        'surfaceGrid.background',
+        'transparent needs the option when the viewer is made, as createViewer(element, { surfaceGrid })',
+      );
+    }
+    return {
+      ...look,
+      color: parseColor(look.color, 'surfaceGrid.color', this.colorNames),
+      background: transparent
+        ? 'transparent'
+        : parseColor(look.background, 'surfaceGrid.background', this.colorNames),
+    };
+  }
+
   private treeOutlineColor(strength: number): string {
-    const base = this.backgroundColor();
+    const base = this.backgroundOf(this.options).color;
     const primary = this.themeName() === 'dark' ? '#8a91ff' : '#1b1fe6';
     return `#${[1, 3, 5]
       .map((i) =>
@@ -2621,12 +2823,29 @@ export class Viewer implements ModelHost, SectionHost {
       .join('')}`;
   }
 
-  /** The background: the option, or the theme's when the option is empty. */
-  private backgroundColor(): string {
-    if (this.options.background) {
-      return parseColor(this.options.background, 'background', this.colorNames);
+  /** Sends the background to the drawing layer. */
+  private sendBackground(): void {
+    const { color, transparent } = this.backgroundOf(this.options);
+    this.port.setBackground(color, transparent);
+  }
+
+  /**
+   * The background colour: the option, or the theme's when the option is empty or `transparent`;
+   * throws for a colour it cannot read, or `transparent` on a canvas that was not made transparent.
+   */
+  private backgroundOf(options: ViewerOptions): { color: string; transparent: boolean } {
+    const option = options.background.trim();
+    const transparent = option === 'transparent';
+    if (transparent && !this.alphaCanvas) {
+      throw invalid(
+        'background',
+        'transparent needs the option when the viewer is made, as createViewer(element, { background })',
+      );
     }
-    return this.themeName() === 'dark' ? '#181a20' : '#f2efe9';
+    if (option && !transparent) {
+      return { color: parseColor(option, 'background', this.colorNames), transparent };
+    }
+    return { color: this.themeName() === 'dark' ? '#181a20' : '#f2efe9', transparent };
   }
 
   /** The theme in effect: the option, or for `auto` the page's colour scheme, then the system's. */
@@ -2927,7 +3146,11 @@ export class Viewer implements ModelHost, SectionHost {
       })),
       sections: this.sectionList.length + (this.viewerPlane ? 1 : 0),
       selected: this.selection.map((s) =>
-        s instanceof Selection ? `${s.ids.length} of ${s.instance.name}` : s.name,
+        s instanceof Selection
+          ? `${s.ids.length} of ${s.instance.name}`
+          : s instanceof SectionCap
+            ? `the cap of ${s.instance.name}`
+            : s.name,
       ),
     };
   }
@@ -3315,7 +3538,12 @@ export class Viewer implements ModelHost, SectionHost {
         const hits = this.pickAt({ clientX: action.payload.at[0], clientY: action.payload.at[1] });
         this.events.emit('pick', { hits });
         const hit = hits.find((item) => item.kind === 'face');
-        this.selectInGroup(hit ? [hit] : [], action.payload.group, action.payload.mode);
+        const cap = hit ? null : this.capAt(action.payload.at[0], action.payload.at[1]);
+        this.selectInGroup(
+          hit ? [hit] : cap ? [cap] : [],
+          action.payload.group,
+          action.payload.mode,
+        );
         return true;
       }
       case 'selectBox':
@@ -3606,8 +3834,8 @@ export class Viewer implements ModelHost, SectionHost {
         : faces;
       const styles = preview.map((face) => this.curveStyleFor(face.model, face.instance, face.id));
       if (styles.some((style) => style.shape === 'tube'))
-        this.port.setBoxPreview(preview, groupHex(this.selectionGroup), styles);
-      else this.port.setBoxPreview(preview, groupHex(this.selectionGroup));
+        this.port.setBoxPreview(preview, this.highlightOf(this.selectionGroup), styles);
+      else this.port.setBoxPreview(preview, this.highlightOf(this.selectionGroup));
       return false;
     });
   }
@@ -3644,7 +3872,7 @@ export class Viewer implements ModelHost, SectionHost {
       this.boundAction({ action: 'selectBox', mode: box.add ? 'add' : 'replaceGroup' }, input);
     this.boxDrag = null;
     this.port.setSelectionBox(null);
-    this.port.setBoxPreview(null, groupHex(this.selectionGroup));
+    this.port.setBoxPreview(null, this.highlightOf(this.selectionGroup));
   }
 
   private clearModes(): void {
@@ -3731,7 +3959,9 @@ export class Viewer implements ModelHost, SectionHost {
     }
     if (input.type === 'pointerdown' || input.type === 'pointercancel' || input.type === 'blur') {
       this.hoverPosition = null;
-      this.showHover(null);
+      // A press keeps the hover until the pointer moves (`hoverMove`): a click then draws the
+      // selection over the hover, and the face does not go back to its plain look in between.
+      if (input.type !== 'pointerdown') this.showHover(null);
     }
     // Lost mouse or pen capture ends any eased camera drag; a remaining touch may continue.
     if (input.type === 'pointercancel' && input.device !== 'touch') this.navigation.stop();
@@ -3799,7 +4029,11 @@ export type Selectable =
   | Node
   | Instance
   | Selection
+  | SectionCap
   | { model: string; instance: string; kind: 'face' | 'edge' | 'vertex' | 'mark'; id: string };
+
+/** The entity of a selected section cap starts with this, before the section's id. */
+const CAP = 'Cap:';
 
 const sameItem = (
   a: Pick<SelectionItem, 'model' | 'path' | 'entity'>,
@@ -3815,12 +4049,17 @@ function selectionItems(t: Selectable): Array<Omit<SelectionItem, 'group'>> {
       entity,
     }));
   }
+  if (t instanceof SectionCap) {
+    return [
+      { model: t.instance.model.name, path: t.instance.path, entity: `${CAP}${t.section.id}` },
+    ];
+  }
   if (t instanceof Model) return [{ model: t.name, path: '' }];
   if (t instanceof Node) return [{ model: t.model.name, path: t.path }];
   if (t && typeof t === 'object' && 'instance' in t && 'id' in t) {
     return [{ model: t.model, path: t.instance, entity: t.id }];
   }
-  throw invalid('select', 'takes models, nodes, instances, selections or hits');
+  throw invalid('select', 'takes models, nodes, instances, selections, section caps or hits');
 }
 
 /** The kernel's reference to an instance or a selection. */

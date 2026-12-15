@@ -175,6 +175,9 @@ void main() {
 /** The default colour of CAD edges, from the look that golf_render's images use too. */
 export const EDGE_COLOR: string = look.edge;
 
+/** How strongly edges behind surfaces are drawn. */
+export const HIDDEN_EDGE_OPACITY = 0.3;
+
 /** One body's edges: one geometry, drawn by a mesh per instance. */
 export class EdgeLayer {
   readonly geometry = new InstancedBufferGeometry();
@@ -403,7 +406,7 @@ export class EdgeLayer {
         sceneDepthOn: { value: 1 },
         contourProjection: { value: new Matrix4() },
         color: { value: new Color(EDGE_COLOR) },
-        opacity: { value: hidden ? 0.3 : 1 },
+        opacity: { value: hidden ? HIDDEN_EDGE_OPACITY : 1 },
       },
       // The renderer's section planes cut the edges as they cut the surfaces.
       clipping: true,

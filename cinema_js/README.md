@@ -46,7 +46,11 @@ and [THREE-COMPARISON.md](THREE-COMPARISON.md) compares its API with Three.js.
 - show golf's exact difference and intersection of two instances (`viewer.difference`,
   `viewer.intersection`), load OBJ files, capture WebP, several views at once and a transparent
   background, select with left click, orbit with right drag, roll with Shift and right drag, pan
-  with middle drag, and show a scale ruler (`ruler`) and a ground grid (`grid`).
+  with middle drag, show a scale ruler (`ruler`) and a ground grid (`grid`), and draw over the page
+  with a transparent background (`background: 'transparent'`, given when the viewer is made).
+- draw every face as a CAD wireframe (`surfaceGrid`): lines a fixed distance apart in mm along each
+  surface, on a plain or transparent background, with lines behind faces fainter; colours and
+  opacity the page sets show on the lines (`examples/surface-grid.html`; DESIGN.md section 5.9).
 
 Selection: by default, hover colours the visible part of the face under the cursor and draws its
 boundary edges through the model in the current group colour. A click selects the face. Shift-click
@@ -66,6 +70,14 @@ retain other selections without changing the active group. `viewer.select(null)`
 active group. `viewer.hovered` returns a copied public face hit, independent of the face highlight.
 Subscribed `hover` events work while the reference tool is on. `pick` and `hover` events carry typed
 hit arrays; `selectionchange` carries the selection, active group and all three groups.
+
+A section's cap hides what is behind it from the pointer. Hovering a cap highlights every cap of
+that body, and a click selects the cap as a `SectionCap`: its `section` and `instance`, not where
+the plane is, so it stays selected while the section moves and goes when the section is removed.
+`viewer.select(new SectionCap(section, instance))` selects one from code. Selected caps, and in the
+surface grid look selected faces, draw as the hover does, in a lighter group colour. The option
+`selectedColors` (`{ orange: '#ffd000' }`) sets that colour for each group it names, and
+`highlightColors` sets the colour each group hovers and highlights in.
 
 For transfer models, a hit from `pickAt` or `pickRay` and its `Instance` expose an `occurrenceRef`
 before the kernel loads. The reference carries the assembly root and the ordered placement IDs.

@@ -6,11 +6,11 @@ import { test } from 'node:test';
 import type { SelectionChangeEvent, ViewerEvent } from '../../src/api/events.ts';
 import { FakeRenderer } from '../../src/api/fake-renderer.ts';
 import { golf as pageProxy, setPageGolf, usePageGolfBase } from '../../src/api/golf.ts';
-import { groupHex } from '../../src/api/groups.ts';
+import { groupHex, lighterHex, selectedHex } from '../../src/api/groups.ts';
 import type { Instance, Model } from '../../src/api/model.ts';
 import type { InstanceStyle } from '../../src/api/port.ts';
 import { applyRender } from '../../src/api/render-request.ts';
-import { SECTION_CAP_COLOR, SECTION_OUTLINE } from '../../src/api/section.ts';
+import { SECTION_CAP_COLOR, SECTION_OUTLINE, SectionCap } from '../../src/api/section.ts';
 import { Session } from '../../src/api/session.ts';
 import { createViewer } from '../../src/api/viewer.ts';
 import { ViewerError } from '../../src/core/errors.ts';
@@ -250,6 +250,35 @@ test('a bad option changes nothing', () => {
   assert.deepEqual(renderer.of('setBackground'), [['#f2efe9']]);
   viewer.background = '#202020';
   assert.equal(viewer.settings.background, '#202020');
+});
+
+test('a transparent background needs the option when the viewer is made', () => {
+  const plain = make();
+  assert.throws(() => plain.viewer.set({ background: 'transparent' }), /when the viewer is made/);
+  assert.equal(plain.viewer.background, '');
+  plain.viewer.dispose();
+  const renderer = new FakeRenderer();
+  const alpha: boolean[] = [];
+  const session = new Session(async (s) => {
+    s.host = createKernel(golf, 'page', dataModuleLoader);
+    return directTransport(s.host);
+  }, 'page');
+  const viewer = createViewer(
+    {} as HTMLElement,
+    { kernel: 'page', background: 'transparent' },
+    {
+      session,
+      port: (_element, options) => {
+        alpha.push(options?.alpha ?? false);
+        return renderer;
+      },
+    },
+  );
+  viewer.set({ background: '#202020' });
+  viewer.set({ background: 'transparent' });
+  assert.deepEqual(alpha, [true]);
+  assert.deepEqual(renderer.of('setBackground'), [['transparent'], ['#202020'], ['transparent']]);
+  viewer.dispose();
 });
 
 test('the grid option is off at first and reaches the drawing layer with the up axis', () => {
@@ -792,6 +821,77 @@ test('select takes instances, nodes, entities and hits, draws them in the highli
   assert.throws(() => viewer.select(42 as never), ViewerError);
 });
 
+test('a selected section cap stays selected as its section moves, and goes with it', async () => {
+  const { viewer, renderer } = make();
+  await viewer.show(golf.Part.cuboid(10, 10, 10), 'a');
+  const a = viewer.shown.find('a') as Instance;
+  viewer.setSection([1, 0, 0, 0]);
+  viewer.addSection({ plane: [0, 1, 0, 0] });
+  const section = viewer.addSection({ plane: [0, 0, 1, 0] });
+  const looks = () => renderer.of('setSelectionLook');
+  viewer.select(new SectionCap(section, a));
+  const [cap] = viewer.selection as SectionCap[];
+  assert.ok(cap instanceof SectionCap);
+  assert.equal(cap.section, section);
+  assert.equal(cap.instance.path, a.path);
+  // Counting `setSection`'s plane first, as the drawing layer does.
+  const drawn = [[], [{ model: 'shown', path: a.path, section: 2, color: selectedHex('orange') }]];
+  assert.deepEqual(looks().at(-1), drawn);
+  section.set({ plane: [0, 0, 1, 3] });
+  section.set({ plane: [0, 0, 1, 0] });
+  assert.equal((viewer.selection[0] as SectionCap).section, section);
+  assert.deepEqual(looks().at(-1), drawn);
+  // The plane before it goes: the cap is still the same section's.
+  viewer.setSection(null);
+  assert.deepEqual(looks().at(-1)?.[1], [{ ...drawn[1][0], section: 1 }]);
+  section.remove();
+  assert.deepEqual(viewer.selection, []);
+  assert.deepEqual(looks().at(-1), [[], []]);
+});
+
+test('selected faces go to the drawing layer in the lighter selection colour', async () => {
+  const { viewer, renderer } = make();
+  await viewer.show(golf.Part.cuboid(10, 10, 10), 'a');
+  const a = viewer.shown.find('a') as Instance;
+  const face = a.faceIds[0];
+  viewer.select(a.faces(face));
+  assert.deepEqual(renderer.of('setSelectionLook').at(-1), [
+    [{ model: 'shown', path: a.path, faceId: face, color: selectedHex('orange') }],
+    [],
+  ]);
+  assert.notEqual(selectedHex('orange'), groupHex('orange'));
+});
+
+test("selectedColors sets the colour of a group's selected faces, and a bad one changes nothing", async () => {
+  const { viewer, renderer } = make();
+  await viewer.show(golf.Part.cuboid(10, 10, 10), 'a');
+  const a = viewer.shown.find('a') as Instance;
+  const face = a.faceIds[0];
+  viewer.select(a.faces(face));
+  const color = () =>
+    (renderer.of('setSelectionLook').at(-1)?.[0] as Array<{ color: string }>)[0].color;
+  viewer.set({ selectedColors: { orange: 'rgb(0, 128, 255)' } });
+  assert.equal(color(), '#0080ff');
+  assert.throws(() => viewer.set({ selectedColors: { orange: 'nope' } }), ViewerError);
+  assert.throws(() => viewer.set({ selectedColors: { red: '#fff' } as never }), ViewerError);
+  assert.equal(color(), '#0080ff');
+  viewer.set({ selectedColors: {} });
+  assert.equal(color(), selectedHex('orange'));
+});
+
+test('highlightColors sets the hover colour, and a lighter one for selected faces', async () => {
+  const { viewer, renderer } = make();
+  await viewer.show(golf.Part.cuboid(10, 10, 10), 'a');
+  const a = viewer.shown.find('a') as Instance;
+  viewer.select(a.faces(a.faceIds[0]));
+  const color = () =>
+    (renderer.of('setSelectionLook').at(-1)?.[0] as Array<{ color: string }>)[0].color;
+  viewer.set({ highlightColors: { orange: '#000000' } });
+  assert.equal(color(), lighterHex('#000000'));
+  assert.throws(() => viewer.set({ highlightColors: { orange: 'nope' } }), ViewerError);
+  assert.equal(color(), lighterHex('#000000'));
+});
+
 test('selection events include the current group and all groups', async () => {
   const { viewer, renderer } = make();
   await viewer.show(golf.Part.cuboid(10, 10, 10), 'a');
@@ -860,6 +960,27 @@ test('a whole model can be selected, and fitted to', async () => {
     Math.abs(target[0] - 100) < 1e-6 && Math.abs(target[1] - 50) < 1e-6,
     `target: ${target}`,
   );
+});
+
+test('the spin option follows a spin the reader stopped', () => {
+  const { viewer, renderer } = make();
+  viewer.set({ spin: true });
+  assert.equal(viewer.settings.spin, true);
+  renderer.send({
+    type: 'keydown',
+    key: ' ',
+    code: 'Space',
+    repeat: false,
+    shiftKey: false,
+    ctrlKey: false,
+    altKey: false,
+    metaKey: false,
+  });
+  assert.equal(viewer.settings.spin, false, 'Space stops the spin');
+  viewer.set({ theme: 'light' });
+  assert.equal(viewer.settings.spin, false, 'setting another option leaves it stopped');
+  viewer.set({ spin: true });
+  assert.equal(viewer.settings.spin, true, 'spin: true starts it again');
 });
 
 test('a click selects the face under it, Shift adds and removes, and Escape clears', async () => {

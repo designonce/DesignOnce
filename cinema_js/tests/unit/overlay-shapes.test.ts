@@ -42,6 +42,34 @@ const arrow = (arrows: 'end' | 'both') =>
 const isCone = (c: THREE.Object3D): c is THREE.Mesh =>
   c instanceof THREE.Mesh && c.geometry instanceof THREE.ConeGeometry;
 
+test('polygons with one style draw as one mesh holding all their triangles', () => {
+  const triangle = (x: number, color: string) => ({
+    type: 'polygon' as const,
+    points: [
+      [x, 0, 0],
+      [x + 1, 0, 0],
+      [x, 1, 0],
+    ] as [number, number, number][],
+    style: { color, opacity: 0.5, depth: 'front' as const },
+  });
+  const group = drawShapes([
+    triangle(0, '#ff0000'),
+    triangle(2, '#00ff00'),
+    triangle(4, '#ff0000'),
+  ]);
+  const meshes = group.children.filter((c): c is THREE.Mesh => c instanceof THREE.Mesh);
+  assert.equal(meshes.length, 2);
+  const red = meshes.find(
+    (m) => (m.material as THREE.MeshBasicMaterial).color.getHexString() === 'ff0000',
+  );
+  assert.ok(red, 'the red triangles are drawn');
+  assert.deepEqual(Array.from(red.geometry.getIndex()?.array ?? []), [0, 1, 2, 3, 4, 5]);
+  assert.deepEqual(
+    Array.from(red.geometry.getAttribute('position').array),
+    [0, 0, 0, 1, 0, 0, 0, 1, 0, 4, 0, 0, 5, 0, 0, 4, 1, 0],
+  );
+});
+
 test('front overlay lines draw after x-ray edges and above their translucent fill', () => {
   const group = drawShapes([
     {

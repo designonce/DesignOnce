@@ -327,14 +327,20 @@ try {
   const ghost = (await corners(true))[gone];
   check(!white(ghost), `the ghost draws the cut corner faintly: ${ghost}`);
   check(viewer.sections.length === 0, 'clearing the display takes its sections away');
-  // Unlike the lazy viewer above, this one uses the default background kernel preload.
+  // Unlike the lazy viewer above, this one uses the default background kernel preload, and a
+  // transparent background.
   const second = document.createElement('div');
   second.style.width = '400px';
   second.style.height = '300px';
   document.body.append(second);
-  const eager = createViewer(second, { kernel: 'worker' });
+  const eager = createViewer(second, { kernel: 'worker', background: 'transparent' });
   try {
     const loaded = await eager.load('assembly.golf-transfer');
+    const picture = await eager.capture({ width: 400, height: 300, dpr: 1 });
+    const corner = await pixel(picture, 2, 2);
+    check(corner.rgba[3] === 0, `a transparent background is clear: ${corner.rgba}`);
+    const centre = await pixel(picture, 200, 150);
+    check(centre.rgba[3] === 255, `a model on a transparent background is opaque: ${centre.rgba}`);
     const whole = eager.camera.fittedState();
     check(
       whole &&

@@ -11,6 +11,7 @@ import type { CurveStyle, InputHandler, InstanceStyle, RenderPort } from '../api
 import type { CameraState } from '../core/camera.ts';
 import { look } from '../core/look.ts';
 import { overlayLabels } from '../core/overlay-labels.ts';
+import type { Shape } from '../core/shapes.ts';
 import { AssemblyTreePanel } from '../ui/assembly-tree.ts';
 import { OverlayControls } from '../ui/controls.ts';
 import { ControlsHint } from '../ui/controls-hint.ts';
@@ -23,10 +24,12 @@ import { FaceIdPass } from './face-ids.ts';
 import { OrbitRings } from './orbit-rings.ts';
 import { drawShapes, fitToPixels } from './overlay-shapes.ts';
 import {
+  type BoxFace,
   faceEdgeLines,
   faceHighlights,
   facesInBox,
   facesTouchingBox,
+  type Hit,
   PickScene,
   pickAt,
   pickRay,
@@ -34,12 +37,24 @@ import {
   snapAt,
 } from './pick.ts';
 import { pickReference, type ReferenceGizmo, ReferenceGizmos } from './reference-gizmos.ts';
-import { Scene } from './scene.ts';
+import { type GridTint, Scene } from './scene.ts';
+import { sectionClip } from './section-clip.ts';
 import { TransformInput } from './transform-input.ts';
 import { ViewCube } from './view-cube.ts';
 
+/** The colour of faces selected for measuring. */
+const SELECTED_FACE = '#d35436';
+
+/** Faces as `faceEdgeLines` takes them. */
+function boxFaces(faces: readonly { model: string; path: string; faceId: string }[]): BoxFace[] {
+  return faces.map((f) => ({ model: f.model, instance: f.path, id: f.faceId }));
+}
+
 /** A drawing layer in an element. */
-export function createRenderPort(element: HTMLElement): RenderPort {
+export function createRenderPort(
+  element: HTMLElement,
+  options: { alpha?: boolean } = {},
+): RenderPort {
   const holder = document.createElement('div');
   holder.style.cssText =
     'position:relative;width:100%;height:100%;overflow:hidden;container-type:inline-size';
@@ -48,7 +63,7 @@ export function createRenderPort(element: HTMLElement): RenderPort {
   canvas.tabIndex = 0;
   holder.append(canvas);
   element.append(holder);
-  const scene = new Scene(canvas);
+  const scene = new Scene(canvas, undefined, undefined, options.alpha ?? false);
   const picks = new PickScene();
   const faceIds = new FaceIdPass(scene.renderer);
   scene.beforeDraw.push(() => {
@@ -59,9 +74,134 @@ export function createRenderPort(element: HTMLElement): RenderPort {
     hits.filter(
       (hit) => !scene.sections.hides(hit.model) && scene.sections.keeps(hit.model, hit.point),
     );
+  // The section cap nearest under the pointer: where a capped section bounds what is kept just in
+  // front of the first face hit, and the body of that face crosses the ray behind the plane as the
+  // cap's stencil counts it, back faces up and front faces down, to other than zero. Hits from its
+  // depth on are hidden.
+  const capUnder = (state: CameraState, hits: readonly Hit[]) => {
+    const face = hits.find((hit) => hit.kind === 'face');
+    if (!face) return null;
+    const located = picks.locate(face.model, face.instance);
+    if (!located || !scene.bodyClosed(face.model, located.body)) return null;
+    const toward =
+      state.projection === 'perspective'
+        ? face.point.map((v, i) => scene.camera.position.getComponent(i) - v)
+        : [...state.direction].map((v) => -v);
+    const length = Math.hypot(...toward);
+    const found = scene.sections.capAt(
+      face.model,
+      face.point,
+      toward.map((v) => v / length),
+    );
+    if (found === null) return null;
+    const depth = face.depth - found.distance;
+    let count = 0;
+    for (const hit of hits) {
+      if (
+        hit.kind === 'face' &&
+        hit.depth > depth &&
+        hit.model === face.model &&
+        hit.instance === face.instance
+      )
+        count += hit.inside ? 1 : -1;
+    }
+    if (count === 0) return null;
+    return { model: face.model, path: face.instance, ...located, section: found.index, depth };
+  };
+  const outside = (hit: Hit): Hit => {
+    const copy = { ...hit };
+    delete copy.inside;
+    return copy;
+  };
   const overlays = new THREE.Group();
   scene.three.add(overlays);
   const namedOverlays = new Map<string, THREE.Group>();
+  // Overlays drawn on a model's faces, by name, with that model: the sections that cut the model
+  // cut them too.
+  const faceOverlays = new Map<string, string>();
+  scene.beforeDraw.push(() => {
+    for (const [name, model] of faceOverlays) {
+      const clip = scene.sections.bodyClip(model);
+      namedOverlays.get(name)?.traverse((object) => {
+        if (!(object instanceof THREE.Mesh || object instanceof THREE.Points)) return;
+        for (const material of [object.material].flat()) sectionClip(material, clip);
+      });
+    }
+  });
+  /** Draws `faces` of each model as its own overlay, named from `prefix`, cut as the model is. */
+  function setFaceOverlays<F extends { model: string }>(
+    prefix: string,
+    faces: readonly F[],
+    shapes: (faces: F[]) => Shape[],
+  ): void {
+    const byModel = new Map<string, F[]>();
+    for (const face of faces) byModel.set(face.model, [...(byModel.get(face.model) ?? []), face]);
+    for (const name of [...faceOverlays.keys()]) {
+      const model = faceOverlays.get(name);
+      if (!name.startsWith(prefix) || (model !== undefined && byModel.has(model))) continue;
+      faceOverlays.delete(name);
+      port.setOverlay(name, null);
+    }
+    for (const [model, own] of byModel) {
+      const name = `${prefix}${model}`;
+      const drawn = shapes(own);
+      port.setOverlay(name, drawn.length ? drawn : null);
+      if (drawn.length) faceOverlays.set(name, model);
+      else faceOverlays.delete(name);
+    }
+  }
+  /**
+   * Draws each of `faces` as an overlay of its own, named from `prefix` and `key(face)`, cut as its
+   * model is. A face whose key is unchanged keeps the overlay it has, so drawing the same faces
+   * again costs only their keys.
+   */
+  function setKeyedFaceOverlays<F extends { model: string }>(
+    prefix: string,
+    faces: readonly F[],
+    key: (face: F) => string,
+    shapes: (face: F) => Shape[],
+  ): void {
+    const wanted = new Map(faces.map((face) => [`${prefix}${key(face)}`, face]));
+    for (const name of [...faceOverlays.keys()]) {
+      if (!name.startsWith(prefix) || wanted.has(name)) continue;
+      faceOverlays.delete(name);
+      port.setOverlay(name, null);
+    }
+    for (const [name, face] of wanted) {
+      if (faceOverlays.has(name)) continue;
+      const drawn = shapes(face);
+      if (!drawn.length) continue;
+      port.setOverlay(name, drawn);
+      faceOverlays.set(name, face.model);
+    }
+  }
+  // Numbers for the face and edge meshes of the pick scene, which a geometry change replaces.
+  const meshNumbers = new WeakMap<object, number>();
+  let meshCount = 0;
+  const meshNumber = (mesh: object | undefined) => {
+    if (!mesh) return -1;
+    let n = meshNumbers.get(mesh);
+    if (n === undefined) {
+      n = meshCount++;
+      meshNumbers.set(mesh, n);
+    }
+    return n;
+  };
+  /** What a selected face's overlay is drawn from: it is drawn again when this changes. */
+  const selectedFaceKey = (f: { model: string; path: string; faceId: string; color: string }) => {
+    const at = picks.instance(f.model, f.path);
+    const mesh = at?.body.faces.get(f.faceId);
+    return JSON.stringify([
+      f.model,
+      f.path,
+      f.faceId,
+      f.color,
+      scene.highlightFill,
+      at?.matrix ?? null,
+      meshNumber(mesh),
+      (mesh?.edges ?? []).map((id) => meshNumber(at?.body.edges.get(id))),
+    ]);
+  };
   scene.beforeDraw.push((camera, state, width, height) =>
     fitToPixels(overlays, { width, height }, camera, state),
   );
@@ -96,13 +236,69 @@ export function createRenderPort(element: HTMLElement): RenderPort {
             .pickAt(scene.cameraState, x, y)
             .find((hit) => hit.kind === 'face' && picks.isDrawn(hit.model, hit.instance))
         : undefined,
-    (shapes, selected) =>
-      port.setOverlay(
-        'measure',
-        shapes === null ? null : [...faceHighlights(picks, selected, '#d35436'), ...shapes],
-      ),
+    (shapes, selected) => {
+      // In the surface grid look, a selected face's lines and edges take the colour too.
+      const grid = shapes !== null && scene.gridOn;
+      scene.setGridTints('select', grid ? gridTints(selected, SELECTED_FACE) : null);
+      setFaceOverlays('selected faces\u0000', shapes === null ? [] : selected, (faces) => [
+        ...(scene.highlightFill ? faceHighlights(picks, faces, SELECTED_FACE) : []),
+        ...(grid ? faceEdgeLines(picks, boxFaces(faces), SELECTED_FACE) : []),
+      ]);
+      port.setOverlay('measure', shapes);
+    },
     (next) => themeRequest(next),
   );
+  /** The instances' body names and numbers for the scene's grid tints. */
+  function gridTints(
+    faces: readonly { model: string; path: string; faceId: string }[],
+    color: string,
+  ): GridTint[] {
+    return faces.flatMap((f) => {
+      const at = picks.locate(f.model, f.path);
+      return at ? [{ model: f.model, ...at, face: f.faceId, color }] : [];
+    });
+  }
+  // The selected faces and section caps, drawn as the hover is: in the surface grid look, the faces'
+  // lines take their colour, over a fill, with their edges over everything.
+  let selectionLook: {
+    faces: readonly { model: string; path: string; faceId: string; color: string }[];
+    caps: readonly { model: string; path: string; section: number; color: string }[];
+  } = { faces: [], caps: [] };
+  function drawSelectionLook(): void {
+    // A hidden instance's selection is kept, but not drawn.
+    const faces = selectionLook.faces.filter((f) => picks.isShown(f.model, f.path));
+    const caps = selectionLook.caps.filter((c) => picks.isShown(c.model, c.path));
+    scene.setHighlightCaps(
+      'selection',
+      caps.flatMap((c) => {
+        const at = picks.locate(c.model, c.path);
+        return at ? [{ model: c.model, ...at, section: c.section, color: c.color }] : [];
+      }),
+    );
+    scene.setHighlightCuts(
+      'selection',
+      faces.flatMap((f) => {
+        const at = picks.locate(f.model, f.path);
+        return at ? [{ model: f.model, ...at, face: f.faceId, color: f.color }] : [];
+      }),
+    );
+    const grid = scene.gridOn;
+    scene.setGridTints('selection', grid ? faces.flatMap((f) => gridTints([f], f.color)) : null);
+    // Each face its own overlay, so selecting one more face, or drawing the same selection again
+    // (once for each restyled body, and on each section move), builds no other face's shapes.
+    setKeyedFaceOverlays('selection\u0000', grid ? faces : [], selectedFaceKey, (f) => [
+      ...(scene.highlightFill
+        ? faceHighlights(picks, [f], f.color).map((shape) => ({
+            ...shape,
+            style: { ...shape.style, opacity: 0.5, depth: 'offset' as const },
+          }))
+        : []),
+      ...faceEdgeLines(picks, boxFaces([f]), f.color).map((shape) => ({
+        ...shape,
+        style: { ...shape.style, onTop: true },
+      })),
+    ]);
+  }
   let assembly: AssemblyTreePanel | undefined;
   let selectionBox: HTMLDivElement | undefined;
   /** What the box preview draws: its body version, colour and faces; null when it draws nothing. */
@@ -261,6 +457,7 @@ export function createRenderPort(element: HTMLElement): RenderPort {
       rows.map((i) => ({
         ...i,
         drawn: i.face.visible && (i.face.opacity ?? 1) > 0 && i.face.surface !== 'wireframe',
+        shown: i.face.visible,
         excludedFaces: i.faces
           .filter(
             ({ style }) =>
@@ -270,6 +467,12 @@ export function createRenderPort(element: HTMLElement): RenderPort {
       })),
     );
     scene.styleInstances(model, body, rows);
+    // Hiding or showing an instance hides or shows its selection.
+    if (
+      selectionLook.faces.some((f) => f.model === model) ||
+      selectionLook.caps.some((c) => c.model === model)
+    )
+      drawSelectionLook();
   };
 
   scene.setCaptureLayerMode((on) => {
@@ -372,9 +575,14 @@ export function createRenderPort(element: HTMLElement): RenderPort {
       // A single mm-per-pixel ruler is not valid across different perspective depths.
       ruler.setCameraHeight(state.projection === 'perspective' ? 0 : state.height);
     },
-    setBackground(color) {
+    setBackground(color, transparent = false) {
       scene.background = color;
+      scene.transparentBackground = transparent;
       scene.redraw();
+    },
+    setSurfaceGrid(look) {
+      scene.setSurfaceGrid(look);
+      drawSelectionLook();
     },
     setTheme(next) {
       theme = next;
@@ -412,7 +620,9 @@ export function createRenderPort(element: HTMLElement): RenderPort {
             const materials = Array.isArray(object.material) ? object.material : [object.material];
             for (const material of materials) {
               if (!retained.has(material) && !disposed.has(material)) {
-                material.dispose();
+                // Freed after the next draw, so an overlay drawn in this one's place, such as the
+                // next selected face's, shares its shader programs instead of compiling them again.
+                scene.retire(material);
                 disposed.add(material);
               }
             }
@@ -572,7 +782,9 @@ export function createRenderPort(element: HTMLElement): RenderPort {
       return { left: r.left, top: r.top, width: r.width, height: r.height };
     },
     pickAt: (state, x, y) => {
-      const hits = kept(pickAt(picks, state, x, y, port.rect()));
+      const all = kept(pickAt(picks, state, x, y, port.rect()));
+      const cap = capUnder(state, all);
+      const hits = (cap ? all.filter((hit) => hit.depth < cap.depth) : all).map(outside);
       if (hits.some((hit) => hit.kind === 'face')) return hits;
       // The scene checks the visible line against all drawn surfaces, including unpickable ones.
       const contour = scene.contourHit(x, y, port.rect());
@@ -588,6 +800,7 @@ export function createRenderPort(element: HTMLElement): RenderPort {
               (sum, v, i) => sum + (v - state.target[i]) * state.direction[i],
               0,
             );
+      if (cap && depth >= cap.depth) return hits;
       return [
         {
           model: contour.model,
@@ -599,6 +812,17 @@ export function createRenderPort(element: HTMLElement): RenderPort {
         },
         ...hits,
       ];
+    },
+    capAt: (state, x, y) => {
+      const cap = capUnder(state, kept(pickAt(picks, state, x, y, port.rect())));
+      return cap && { model: cap.model, path: cap.path, section: cap.section };
+    },
+    setHoverCap(cap, color) {
+      const located = cap && picks.locate(cap.model, cap.path);
+      scene.setHighlightCaps(
+        'hover',
+        cap && located ? [{ model: cap.model, ...located, color }] : [],
+      );
     },
     pickSurface: (state, x, y) => {
       return pickSurface(
@@ -670,35 +894,36 @@ export function createRenderPort(element: HTMLElement): RenderPort {
       }
       return faces.filter((f) => visible.has(`${f.model}\u0000${f.instance}\u0000${f.id}`));
     },
+    setSelectionLook(faces, caps) {
+      selectionLook = { faces, caps };
+      drawSelectionLook();
+    },
     setHover(face, color, style) {
-      temporaryContours(
+      const boxed = face ? boxFaces([face]) : [];
+      const located = face && picks.locate(face.model, face.path);
+      scene.setHighlightCuts(
         'hover',
-        face ? [{ model: face.model, instance: face.path, id: face.faceId }] : [],
-        color,
+        face && located ? [{ model: face.model, ...located, face: face.faceId, color }] : [],
       );
-      temporaryEdges(
-        'hover',
-        face ? [{ model: face.model, instance: face.path, id: face.faceId }] : [],
-        style ? [style] : [],
-      );
-      port.setOverlay(
-        'hover',
-        face
-          ? [
-              ...faceHighlights(picks, [face], color).map((shape) => ({
-                ...shape,
-                style: { ...shape.style, opacity: 0.5, depth: 'offset' as const },
-              })),
-              ...(style?.shape === 'tube'
-                ? []
-                : faceEdgeLines(
-                    picks,
-                    [{ model: face.model, instance: face.path, id: face.faceId }],
-                    color,
-                  ).map((shape) => ({ ...shape, style: { ...shape.style, onTop: true } }))),
-            ]
-          : null,
-      );
+      temporaryContours('hover', boxed, color);
+      temporaryEdges('hover', boxed, style ? [style] : []);
+      // In the surface grid look, the face's lines take the colour too.
+      const grid = face !== null && scene.gridOn;
+      scene.setGridTints('hover', grid ? gridTints([face], color) : null);
+      setFaceOverlays('hover\u0000', face ? [face] : [], (faces) => [
+        ...(scene.highlightFill
+          ? faceHighlights(picks, faces, color).map((shape) => ({
+              ...shape,
+              style: { ...shape.style, opacity: 0.5, depth: 'offset' as const },
+            }))
+          : []),
+        ...(style?.shape === 'tube'
+          ? []
+          : faceEdgeLines(picks, boxFaces(faces), color).map((shape) => ({
+              ...shape,
+              style: { ...shape.style, onTop: true },
+            }))),
+      ]);
     },
     setBoxPreview(faces, color, styles = []) {
       // A move that changes neither the faces, their colour, their curve styles nor the bodies

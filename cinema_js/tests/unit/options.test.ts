@@ -10,6 +10,29 @@ import { StyleTable } from '../../src/core/style.ts';
 const invalid = (name: string) => (e: unknown) =>
   e instanceof ViewerError && e.code === 'InvalidValue' && e.message.includes(name);
 
+test('the surface grid option is off by default and checks its keys', () => {
+  assert.equal(defaultOptions.surfaceGrid, null);
+  const on = checkOptions({ surfaceGrid: { spacing: 3, dim: 1 } }, defaultOptions, false);
+  assert.deepEqual(on.surfaceGrid, { spacing: 3, dim: 1 });
+  assert.equal(checkOptions({ surfaceGrid: null }, on, false).surfaceGrid, null);
+  const unfilled = checkOptions({ surfaceGrid: { highlightFill: false } }, defaultOptions, false);
+  assert.deepEqual(unfilled.surfaceGrid, { highlightFill: false });
+  for (const bad of [
+    true,
+    { spacing: 0 },
+    { width: -1 },
+    { dim: 2 },
+    { color: 3 },
+    { highlightFill: 1 },
+    { spacing: 2, extra: 1 },
+  ]) {
+    assert.throws(
+      () => checkOptions({ surfaceGrid: bad }, defaultOptions, false),
+      invalid('surfaceGrid'),
+    );
+  }
+});
+
 test('options are checked by name and type', () => {
   assert.equal(checkOptions({ ruler: true }, defaultOptions, false).ruler, true);
   assert.throws(() => checkOptions({ rulr: true }, defaultOptions, false), invalid('rulr'));

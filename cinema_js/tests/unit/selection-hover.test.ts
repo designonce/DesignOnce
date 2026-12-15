@@ -190,6 +190,38 @@ test('reference tool hides hover', async () => {
   viewer.dispose();
 });
 
+test('a section handle drag clears the hover, and the release hovers what is under the pointer', async () => {
+  const { viewer, renderer, move } = await setup();
+  const press = (type: 'pointerdown' | 'pointerup', x: number, y: number) =>
+    renderer.send({
+      type,
+      id: 1,
+      device: 'mouse',
+      x,
+      y,
+      button: 0,
+      buttons: type === 'pointerdown' ? 1 : 0,
+      shiftKey: false,
+      ctrlKey: false,
+      altKey: false,
+      metaKey: false,
+    });
+  const hovered = () => renderer.of('setHover').at(-1)?.[0];
+  move(200, 150);
+  renderer.tick(1);
+  assert.ok(hovered());
+  renderer.handleClaim = { id: 'section:0', kind: 'section', index: 0 };
+  press('pointerdown', 200, 150);
+  assert.equal(hovered(), null);
+  move(205, 152, 0);
+  renderer.tick(2);
+  assert.equal(hovered(), null, 'nothing is hovered while the handle moves');
+  press('pointerup', 200, 150);
+  renderer.tick(3);
+  assert.ok(hovered(), 'the release hovers again without another move');
+  viewer.dispose();
+});
+
 test('hover returns after releasing a reference gizmo drag', async () => {
   const { viewer, renderer, move } = await setup();
   move(200, 150);

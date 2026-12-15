@@ -827,6 +827,16 @@ genrule(
     for mode in ["worker", "page"]
 ]
 
+# The surface grid example's model (examples/surface-grid.html), written by golf_js for Node.
+genrule(
+    name = "engine_model",
+    srcs = ["examples/make-engine.cjs"],
+    out = "engine.golf-transfer",
+    cmd = "{} $SRCDIR/examples/make-engine.cjs $(location oss//bindings/wasm/golf_js:golf_js-node) $OUT".format(NODE),
+    default_target_platform = "oss//build/platforms:wasm32",
+    modifiers = ["prelude//cpu:wasm32", "prelude//os:none"],
+)
+
 # The examples with the library beside them: `buck2 run oss//cinema_js:serve`, then open
 # http://127.0.0.1:8080/basic.html.
 genrule(
@@ -838,6 +848,7 @@ genrule(
         "cp -R $(location :dist)/. $OUT/",
         "cp $SRCDIR/examples/*.html $SRCDIR/examples/*.js $OUT/",
         "cp $(location :torus_b64) $OUT/",
+        "cp $(location :engine_model) $OUT/",
         "cp $(location oss//golf_simulation:robot_recording) $OUT/robot-arm.json",
         "cp $(location :system_recording_fixture) $OUT/system-recording.json",
         "cp $(location :live_revisions) $(location :live_version_list) $(location :live_system_playback) $(location :live_selection) $OUT/",

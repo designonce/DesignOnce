@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 import {
+  Mesh,
+  MeshBasicMaterial,
   Object3D,
   OrthographicCamera,
   PerspectiveCamera,
@@ -11,6 +13,8 @@ import {
   type WebGLRenderer,
 } from 'three';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
+import { look as cinemaLook } from '../core/look.ts';
+import type { SurfaceGridLook } from '../core/surface-grid.ts';
 import { type TransformInput, threeControl } from './transform-input.ts';
 
 type Mode = 'translate' | 'rotate' | 'both';
@@ -35,6 +39,29 @@ export class SectionHandles {
   private readonly camera: () => OrthographicCamera | PerspectiveCamera;
   private readonly element: HTMLElement;
   private readonly redraw: () => void;
+  /** The surface grid look the arrows are drawn in, as outlines; `null` for three's solid arrows. */
+  private look: SurfaceGridLook | null = null;
+
+  /**
+   * Draws the arrows in the surface grid look, as outlines in its line colour and the highlight
+   * colour under the pointer; `null` draws three's solid blue and yellow arrows.
+   */
+  setLook(look: SurfaceGridLook | null): void {
+    this.look = look;
+    for (const h of this.handles) for (const c of h.controls) this.style(c);
+    this.redraw();
+  }
+
+  private style(controls: TransformControls): void {
+    const look = this.look;
+    if (look) controls.setColors(look.color, look.color, look.color, cinemaLook.highlight);
+    else controls.setColors(0xff0000, 0x00ff00, 0x0000ff, 0xffff00);
+    controls.getHelper().traverse((part) => {
+      if (part instanceof Mesh && part.material instanceof MeshBasicMaterial) {
+        part.material.wireframe = look !== null;
+      }
+    });
+  }
 
   constructor(
     camera: () => OrthographicCamera | PerspectiveCamera,
@@ -79,6 +106,7 @@ export class SectionHandles {
           control.showZ = kind === 'translate';
           control.attach(proxy);
           control.disconnect();
+          this.style(control);
           // Rotate exposes a screen-space ring and free rotation by default; only X/Y are wanted.
           const helper = control.getHelper();
           helper.traverse((object) => {

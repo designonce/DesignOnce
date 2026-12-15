@@ -25,6 +25,8 @@ export type Hit = {
   point: Vec;
   depth: number;
   normal?: Vec;
+  /** On a face: whether the ray meets it from inside its body, its back side. */
+  inside?: boolean;
 };
 export type PickInstance = {
   bodyToPart?: number[];
@@ -32,6 +34,8 @@ export type PickInstance = {
   matrix: number[];
   pickable?: boolean;
   drawn?: boolean;
+  /** False when the instance is hidden; a wireframe or transparent one is shown but not drawn. */
+  shown?: boolean;
   /** Faces whose resolved styles do not draw a surface. */
   excludedFaces?: readonly string[];
   /** The move of the `position` and `rotation` styles, after the placement. */
@@ -53,6 +57,7 @@ export type PickBody = {
     matrix: number[];
     pickable: boolean;
     drawn: boolean;
+    shown: boolean;
     excludedFaces: Set<string>;
   }>;
   /** The hierarchy over the triangles, made when first needed. */
@@ -146,6 +151,7 @@ export class PickScene {
             : [...i.matrix],
         pickable: i.pickable ?? true,
         drawn: i.drawn ?? true,
+        shown: i.shown ?? true,
         excludedFaces: new Set(i.excludedFaces),
       }));
   }
@@ -154,6 +160,13 @@ export class PickScene {
     for (const body of this.bodies.values())
       if (body.model === model)
         for (const instance of body.instances) if (instance.path === path) return instance.drawn;
+    return false;
+  }
+  /** Whether the instance at `path` is shown: not hidden. */
+  isShown(model: string, path: string): boolean {
+    for (const body of this.bodies.values())
+      if (body.model === model)
+        for (const instance of body.instances) if (instance.path === path) return instance.shown;
     return false;
   }
   setPickable(model: string, path: string, pickable: boolean): void {
@@ -167,6 +180,15 @@ export class PickScene {
       if (body.model !== model) continue;
       const found = body.instances.find((i) => i.path === path);
       if (found) return { body, matrix: found.matrix };
+    }
+    return undefined;
+  }
+  /** The body name and instance number of the instance at `path`. */
+  locate(model: string, path: string): { body: string; instance: number } | undefined {
+    for (const [key, body] of this.bodies) {
+      if (body.model !== model) continue;
+      const instance = body.instances.findIndex((i) => i.path === path);
+      if (instance >= 0) return { body: key.slice(model.length + 1), instance };
     }
     return undefined;
   }
@@ -221,8 +243,10 @@ export function pickRay(scene: PickScene, origin: Vec, direction: Vec): Hit[] {
             m[4] * (m[1] * m[10] - m[9] * m[2]) +
             m[8] * (m[1] * m[6] - m[5] * m[2]);
           const outward = mul(unit(cross(ab, ac)), determinant < 0 ? -1 : 1);
+          const inside = dot(outward, ray) > 0;
           hits.push({
-            normal: dot(outward, ray) > 0 ? mul(outward, -1) : outward,
+            normal: inside ? mul(outward, -1) : outward,
+            ...(inside ? { inside } : {}),
             model: body.model,
             instance: instance.path,
             kind: 'face',

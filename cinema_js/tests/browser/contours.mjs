@@ -563,9 +563,10 @@ try {
   const bore = golf.Part.torus(14, 5);
   bore.cut(golf.Part.cylinder(3, 30, golf.Location.translation(14, 0, 0)));
   const path = golf.Path.spline([4, 0, 15, 4.6, 0, 9, 6, 0, 0, 5.5, 0, -10], [0, 0, -1, 0, 0, -1]);
-  const freeform = golf.Sketch.circle(0.5)
-    .placed_on(new golf.Plane(path.start(), [1, 0, 0], path.start_direction()))
-    .sweep(path);
+  const freeform = golf.Part.empty();
+  golf.Sketch.circle(freeform, 0.5)
+    .place_on(freeform, new golf.Plane(path.start(), [1, 0, 0], path.start_direction()))
+    .sweep(freeform, path, false);
   // These faces include a pointed surface, a ring, a spline sweep and a ring trimmed by a bore.
   for (const [name, shape] of [
     ['sphere', golf.Part.sphere(14)],

@@ -327,12 +327,21 @@ impl<'a, V: Coords, T: Track<V>> Ranged<'a, V, T> {
             },
         };
         let (lo, hi) = self.range;
-        match leaf.domain.0 < lo || leaf.domain.1 > hi {
-            true => self
-                .bounded
-                .part(&leaf, (leaf.domain.0.max(lo), leaf.domain.1.min(hi))),
-            false => leaf,
+        let kept = [leaf.domain.0 >= lo, leaf.domain.1 <= hi];
+        if kept == [true, true] {
+            return leaf;
         }
+        let mut part = self
+            .bounded
+            .part(&leaf, (leaf.domain.0.max(lo), leaf.domain.1.min(hi)));
+        // An end the range does not cut is the point the next leaf starts at, or the one before
+        // ends at, and stays so: worked out again it can differ by rounding, and a ray through it
+        // would then cross both leaves or neither.
+        for side in (0..2).filter(|&side| kept[side]) {
+            part.bounds.sag += part.ends[side].distance(leaf.ends[side]);
+            part.ends[side] = leaf.ends[side];
+        }
+        part
     }
 
     /// Calls `visit` with each leaf the hierarchy's item `k` stands for over the range.

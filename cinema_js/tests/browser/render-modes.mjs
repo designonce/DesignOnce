@@ -870,6 +870,82 @@ try {
     `a see-through front-sided face is not drawn from behind in a two-sided body: ${flipped}`,
   );
 
+  // The surface grid look (surfaceGrid): no shading, lines along each face, lines behind faces
+  // at `dim`, and the standard surfaces again when it is turned off. Lines are 4 mm (10 px)
+  // apart; the back copy is moved 2 mm across, so its lines fall between the front copy's.
+  // `front` is the front copy's face style, over its blue.
+  const gridColumn = (dim, front = {}) => {
+    const canvas = document.createElement('canvas');
+    canvas.style.cssText = `width:${W}px;height:${H}px;display:block`;
+    document.body.append(canvas);
+    const scene = new Scene(canvas, '#ffffff');
+    scene.resize(W, H);
+    scene.setCamera({ direction: [0, 1, 0], up: [0, 0, 1], target: [0, 0, 0], height: 120 });
+    scene.applyChanges(changes);
+    scene.setInstances('m', 'box', [at(0), [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 2, 40, 0, 1]]);
+    const frontRow = row('#2040e0');
+    scene.styleInstances('m', 'box', [
+      { ...frontRow, face: { ...frontRow.face, ...front } },
+      row('#e02020'),
+    ]);
+    scene.setSurfaceGrid({ spacing: 4, color: '#8ef6e2', background: '#2b0f14', dim, width: 1 });
+    const read = () => {
+      scene.draw();
+      const gl = scene.renderer.getContext();
+      const w = gl.drawingBufferWidth;
+      const h = gl.drawingBufferHeight;
+      const raw = new Uint8Array(w * h * 4);
+      gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, raw);
+      return (x, y) => {
+        const i = ((h - 1 - y) * w + x) * 4;
+        return [raw[i], raw[i + 1], raw[i + 2]];
+      };
+    };
+    const px = read();
+    // Across the front face at z = -2 mm, between its lines at x = -4 and 0 mm (pixels 190 and
+    // 200) and at z = 0 and -4 mm; the back copy's line at x = -2 mm is pixel 195.
+    const between = [192, 193, 194, 195, 196, 197, 198].map((x) => px(x, 155));
+    const column = Array.from({ length: 60 }, (_, k) => px(196, 120 + k));
+    scene.setSurfaceGrid(null);
+    const after = read()(200, 150);
+    canvas.remove();
+    return { between, column, after };
+  };
+  const ink = ([r, g, b]) => g > 120 && b > 110 && g > r + 40;
+  const paper = ([r, g, b]) => r < 90 && g < 60 && b < 60;
+  const lit = gridColumn(0);
+  check(
+    lit.column.some(ink) && lit.column.some(paper),
+    `the grid look draws lines and background on a face: ${JSON.stringify(lit.column)}`,
+  );
+  check(!lit.column.some(blue), `the grid look does not shade: ${JSON.stringify(lit.column)}`);
+  check(blue(lit.after), `turning the grid look off draws the shaded face again: ${lit.after}`);
+  const through = gridColumn(1);
+  const inkCount = (list) => list.filter(ink).length;
+  check(
+    inkCount(through.between) > inkCount(lit.between),
+    `lines behind a face show at dim 1 and not at dim 0: ${JSON.stringify([through.between, lit.between])}`,
+  );
+  // A face's `lineColor` draws its lines; its own colour (blue here) does not.
+  const redInk = ([r, g, b]) => r > 150 && g < 90 && b < 90;
+  const coloured = gridColumn(0, { lineColor: '#ff2020' });
+  check(
+    coloured.column.some(redInk) && !coloured.column.some(ink) && !coloured.column.some(blue),
+    `the grid look draws a face's lines in its lineColor: ${JSON.stringify(coloured.column)}`,
+  );
+  // A see-through face hides nothing: the lines of the copy behind it show at full strength even
+  // at dim 0, and its own lines show faintly.
+  const faded = gridColumn(0, { opacity: 0.5 });
+  check(
+    inkCount(faded.between) > inkCount(lit.between) && !faded.column.some(blue),
+    `a see-through face in the grid look shows the lines behind it: ${JSON.stringify([faded.between, lit.between])}`,
+  );
+  const gone = gridColumn(0, { opacity: 0 });
+  check(
+    inkCount(gone.between) > inkCount(lit.between),
+    `a face at opacity 0 in the grid look draws nothing over what is behind: ${JSON.stringify(gone.between)}`,
+  );
+
   window.__result = { ok: true };
 } catch (error) {
   window.__result = { ok: false, error: String(error?.stack ?? error) };

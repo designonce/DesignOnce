@@ -8,7 +8,10 @@ import { type ColorInput, parseColor } from '../core/color.ts';
 import { CSS_COLORS } from '../core/css-colors.ts';
 import { invalid } from '../core/errors.ts';
 import { look } from '../core/look.ts';
+import type { Instance } from './model.ts';
 import type { SectionDraw } from './port.ts';
+
+let nextSectionId = 1;
 
 /** The cap colour of a section that names none: the default part colour, darker. */
 export const SECTION_CAP_COLOR = '#7d8f9c';
@@ -75,6 +78,8 @@ export type SectionHost = {
 
 /** One section of a viewer. Change it with `set` or `plane`; `remove` takes it away. */
 export class Section {
+  /** The section's number: the same for its life, and no other section's on the page. */
+  readonly id = nextSectionId++;
   private readonly host: SectionHost;
   private readonly sectionName: string | undefined;
 
@@ -270,4 +275,18 @@ function readOutline(
     color: parseColor(outline as ColorInput, 'section.outline', CSS_COLORS),
     width: base.width,
   };
+}
+
+/**
+ * The cap a section draws where it cuts an instance's closed body. It names the section and the
+ * instance, not where the plane is, so a selected cap stays selected as the section moves.
+ */
+export class SectionCap {
+  readonly section: Section;
+  readonly instance: Instance;
+
+  constructor(section: Section, instance: Instance) {
+    this.section = section;
+    this.instance = instance;
+  }
 }

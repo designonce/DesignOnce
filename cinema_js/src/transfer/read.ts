@@ -9,7 +9,7 @@ import { CSS_COLORS } from '../core/css-colors.ts';
 import { invalid } from '../core/errors.ts';
 import type { OccurrenceRef } from '../core/occurrence.ts';
 import type { ViewName } from '../core/views.ts';
-import type { BodyChanges, EdgeLine, FaceMesh } from '../kernel/mesh.ts';
+import type { BodyChanges, EdgeLine, FaceMesh, SurfaceFrame } from '../kernel/mesh.ts';
 import type { TreeNodeData } from '../kernel/tree.ts';
 import { decode } from './msgpack.ts';
 import {
@@ -50,6 +50,8 @@ export type TransferFace = {
   edges?: Reference[];
   colour?: Colour | null;
   mesh?: TransferFaceMesh | null;
+  /** The face's surface in the body's frame, where it is one the surface grid look follows. */
+  surface?: SurfaceFrame;
 };
 /** A face's marks: curves on it that bound nothing, each with its line where the file has one. */
 export type TransferFaceMarks = {
@@ -241,7 +243,13 @@ const asMesh = (value: unknown): TransferFaceMesh | null => {
 };
 /** A part: its curves, surfaces, vertices, edges, faces, colour, name, ownership and marks. */
 export const asBody = (value: unknown): TransferPart => {
-  const [, , vertices, edges, faces, colour, name, ownership, marks] = row(value, 'a part', 9, 9);
+  const [, surfaces, vertices, edges, faces, colour, name, ownership, marks] = row(
+    value,
+    'a part',
+    9,
+    9,
+  );
+  const surfaceList = Array.isArray(surfaces) ? surfaces : [];
   return {
     name: name as string | null,
     marks: row(marks, "a part's marks").map((m) => {
@@ -286,7 +294,11 @@ export const asBody = (value: unknown): TransferPart => {
       };
     }),
     faces: rows(faces, (f) => {
-      const [id, , , , loops, , , faceColour, mesh, warning] = row(f, 'a face');
+      const [id, surface, placement, , loops, , , faceColour, mesh, warning] = row(f, 'a face');
+      const frame =
+        typeof surface === 'number'
+          ? surfaceFrame(surfaceList[surface], asTransform(placement))
+          : undefined;
       const edges = rows(loops, (loop) =>
         rows(loop, (coedge) => asReference(row(coedge, 'coedge')[0])),
       ).flat();
@@ -295,6 +307,7 @@ export const asBody = (value: unknown): TransferPart => {
         edges,
         colour: asColour(faceColour),
         mesh: asMesh(mesh),
+        ...(frame ? { surface: frame } : {}),
         ...(warning ? { meshWarning: String(warning) } : {}),
       };
     }),
@@ -632,7 +645,41 @@ function faceMesh(face: TransferFace, edges: TransferEdge[]): FaceMesh | undefin
     positions,
     normals: each,
     triangles,
+    ...(face.surface ? { surface: face.surface } : {}),
   };
+}
+
+/**
+ * A face's surface as the surface grid look follows it: a row of the part's surface table
+ * (`[id, [kind, ...sizes]]`), placed. A plane is the placed xy plane; a turned surface turns about
+ * the placed z axis. Other surfaces, and a row the file does not hold, give none.
+ */
+function surfaceFrame(entry: unknown, placement: Transform): SurfaceFrame | undefined {
+  if (!Array.isArray(entry) || !Array.isArray(entry[1])) return undefined;
+  const [kind, a, b] = entry[1] as [unknown, number, number];
+  const m = placementMatrix(placement);
+  const frame = { origin: m.slice(12, 15), x: m.slice(0, 3), z: m.slice(8, 11) };
+  const size = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
+  switch (kind) {
+    case 'plane':
+      return { kind: 'plane', ...frame };
+    case 'cylinder':
+      return size(a) === undefined ? undefined : { kind: 'cylinder', ...frame, radius: a };
+    case 'cone':
+      return size(a) === undefined || size(b) === undefined
+        ? undefined
+        : { kind: 'cone', ...frame, radius: a, halfAngle: b };
+    case 'sphere':
+      return size(a) === undefined ? undefined : { kind: 'sphere', ...frame, radius: a };
+    case 'torus':
+      return size(a) === undefined || size(b) === undefined
+        ? undefined
+        : { kind: 'torus', ...frame, radius: a, minorRadius: b };
+    case 'revolution':
+      return { kind: 'revolved', ...frame };
+    default:
+      return undefined;
+  }
 }
 
 /** Each edge's line, with its vertices' ids; `vertices` are this body's, by table index. */

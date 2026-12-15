@@ -72,9 +72,27 @@ const unit = (v: Point3): Point3 => {
 };
 
 /** Ear clipping on the dominant plane of a flat polygon, including concave outlines. */
+/**
+ * Whether a triangle's corners are in a line, so it covers nothing. Any other triangle is drawn as
+ * it is: a face highlighted triangle by triangle makes thousands of them.
+ */
+export function inLine(a: Point3, b: Point3, c: Point3): boolean {
+  const u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+  const v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+  return (
+    u[1] * v[2] - u[2] * v[1] === 0 &&
+    u[2] * v[0] - u[0] * v[2] === 0 &&
+    u[0] * v[1] - u[1] * v[0] === 0
+  );
+}
+
 export function polygonTriangles(points: Point3[]): Triangles {
   const positions = new Float32Array(points.flat());
   if (points.length < 3) return { positions, triangles: new Uint32Array() };
+  if (points.length === 3) {
+    const [a, b, c] = points;
+    return { positions, triangles: inLine(a, b, c) ? new Uint32Array() : Uint32Array.of(0, 1, 2) };
+  }
   let normal: Point3 = [0, 0, 0];
   for (let i = 0; i < points.length; i++) {
     const a = points[i],

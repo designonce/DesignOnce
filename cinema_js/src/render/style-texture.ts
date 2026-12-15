@@ -6,7 +6,7 @@
 // opacity plus 2 × the surface mode (0 shaded, 1 drawn as background (`edges`), 2 not drawn:
 // `wireframe`, or hidden) plus 6 × the sides drawn (0 front, 1 back, 2 both).
 
-import { Color, DataTexture, FloatType, type MeshStandardMaterial, RGBAFormat } from 'three';
+import { Color, DataTexture, FloatType, type Material, RGBAFormat } from 'three';
 
 /** The surface options a face's texel holds. */
 export type FaceStyle = {
@@ -15,6 +15,8 @@ export type FaceStyle = {
   visible?: boolean;
   surface?: 'shaded' | 'edges' | 'wireframe';
   side?: 'front' | 'back' | 'double';
+  /** The colour of the face's lines in the surface grid look; the look's own colour if none. */
+  lineColor?: string;
 };
 
 const OWN_COLOUR: FaceStyle = {
@@ -252,7 +254,7 @@ if (styleMode > 0.5 || vStyle.a >= 1.0) discard;
 
 /** Makes a material read its colours from a body's style texture, and draw the faces of `pass`. */
 export function useStyleTexture(
-  material: MeshStandardMaterial,
+  material: Material,
   styles: () => StyleTexture,
   background: () => string,
   pass: StylePass = 'all',

@@ -240,7 +240,10 @@ export function applyRender(material: Material, r: RenderStyle): void {
   material.depthTest = r.depthMode !== 'xray';
 }
 
-/** The surface material a body's mesh draws with: its first, while it draws two groups. */
+/** The standard surface material of a body's mesh: its first, while it draws two groups. */
 export function solidOf(object: Mesh): Material {
+  // In the surface grid look the mesh draws other materials, and keeps its standard one here.
+  const kept = object.userData.solid as Material | undefined;
+  if (kept) return kept;
   return Array.isArray(object.material) ? object.material[0] : object.material;
 }

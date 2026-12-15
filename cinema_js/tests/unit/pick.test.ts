@@ -232,6 +232,18 @@ test('an instance is drawn unless its styles hide it or make it fully transparen
   );
 });
 
+test('an instance is shown unless its styles hide it; a transparent one is shown', () => {
+  const { scene } = stacked();
+  scene.setInstances('m', 'box', [
+    { path: '/0', matrix: IDENTITY, drawn: false, shown: false },
+    { path: '/1', matrix: up(20), drawn: false },
+  ]);
+  assert.deepEqual(
+    ['/0', '/1', '/2'].map((path) => scene.isShown('m', path)),
+    [false, true, false],
+  );
+});
+
 test('ray and screen picking ignore hidden or transparent instances, including edges', () => {
   const { scene } = stacked();
   const rect = { left: 0, top: 0, width: 100, height: 100 };

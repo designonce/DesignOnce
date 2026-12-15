@@ -27,11 +27,13 @@ export class BodyBuffers {
   private readonly faceIndices = new Map<string, number>();
 
   constructor() {
-    // Two groups over every triangle: a mesh with two materials draws the faces drawn opaque, then
-    // the see-through faces (scene.ts `updateTransparency`). A mesh with one material ignores them.
-    // Three.js stops a group at the end of the index, so `Infinity` holds when the buffers grow.
+    // Three groups over every triangle: a mesh with two materials draws the faces drawn opaque, then
+    // the see-through faces (scene.ts `updateTransparency`); the surface grid look has three passes.
+    // Three.js skips a group with no material, and a mesh with one material ignores them. Three.js
+    // stops a group at the end of the index, so `Infinity` holds when the buffers grow.
     this.geometry.addGroup(0, Infinity, 0);
     this.geometry.addGroup(0, Infinity, 1);
+    this.geometry.addGroup(0, Infinity, 2);
   }
 
   /** The style texture's index of a face; a new face gets the next one. */
@@ -58,6 +60,11 @@ export class BodyBuffers {
       }
     }
     return undefined;
+  }
+
+  /** Each face held, with its index in the style texture. */
+  *faceMeshes(): Iterable<[index: number, face: FaceMesh]> {
+    for (const [id, slot] of this.slots) yield [this.faceIndexOf(id), slot.face];
   }
 
   /** The faces held, by id. */

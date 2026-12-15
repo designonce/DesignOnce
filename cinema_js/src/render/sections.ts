@@ -19,6 +19,7 @@ import {
   AlwaysStencilFunc,
   BackSide,
   Box3,
+  BufferAttribute,
   type BufferGeometry,
   Color,
   DataTexture,
@@ -49,7 +50,7 @@ import {
 } from 'three';
 import { look } from '../core/look.ts';
 import { EdgeLayer } from './edges.ts';
-import { type SectionClip, sectionClip } from './section-clip.ts';
+import { copySectionClip, type SectionClip, sectionClip } from './section-clip.ts';
 import type { SectionHandles } from './section-handles.ts';
 import { cut, type Segments } from './section-outline.ts';
 import { type StyleTexture, useStyleTexture } from './style-texture.ts';
@@ -93,6 +94,44 @@ export type SectionUpdate = {
 /** The colour of a drawn plane. */
 export const PLANE_COLOR = '#3d7fd9';
 
+/**
+ * The triangles of each face of a geometry, as index lists, made again when its index or face
+ * attribute changes. A highlight outlines one face's cut: cutting only that face's triangles, not
+ * the whole body's for each face, keeps a large selection cheap to move a section through.
+ */
+const faceTriangleLists = new WeakMap<
+  BufferGeometry,
+  { index: unknown; faces: unknown; versions: string; lists: Map<number, Uint32Array> }
+>();
+function faceTriangles(geometry: BufferGeometry, face: number): Uint32Array | undefined {
+  const index = geometry.getIndex();
+  const faces = geometry.getAttribute('faceIndex');
+  if (!index || !(faces instanceof BufferAttribute)) return undefined;
+  const versions = `${index.version} ${faces.version}`;
+  let entry = faceTriangleLists.get(geometry);
+  if (!entry || entry.index !== index || entry.faces !== faces || entry.versions !== versions) {
+    const grouped = new Map<number, number[]>();
+    const ids = index.array;
+    for (let t = 0; t + 2 < ids.length; t += 3) {
+      const own = faces.getX(ids[t]);
+      let list = grouped.get(own);
+      if (!list) {
+        list = [];
+        grouped.set(own, list);
+      }
+      list.push(ids[t], ids[t + 1], ids[t + 2]);
+    }
+    entry = {
+      index,
+      faces,
+      versions,
+      lists: new Map([...grouped].map(([own, list]) => [own, Uint32Array.from(list)])),
+    };
+    faceTriangleLists.set(geometry, entry);
+  }
+  return entry.lists.get(face) ?? new Uint32Array();
+}
+
 /** What the sections need of a body. */
 export type SectionBody = {
   model: string;
@@ -122,6 +161,21 @@ export type SectionBody = {
   edgeMeshes: () => Array<Mesh<InstancedBufferGeometry, ShaderMaterial>>;
 };
 
+/** The highlights of the pointer and of the selection. */
+export type HighlightLayer = 'selection' | 'hover';
+
+/**
+ * The caps of one instance of the body drawn by `object`, in `color`: every cap, or only that of
+ * section `section` (an index).
+ */
+export type CapHighlight = { object: Object3D; instance: number; section?: number; color: string };
+
+/** Where the caps of one instance of the body drawn by `object` meet its face `face` (an index). */
+export type CutHighlight = { object: Object3D; instance: number; face: number; color: string };
+
+/** A section's cap for one model it cuts, and the gap in draw order before the next cap starts. */
+type Cap = { index: number; model: string; cap: Mesh; gap: number };
+
 /** The order of a section's draws: after the opaque bodies (0), before the edges (1). */
 const ORDER = 0.1;
 
@@ -137,6 +191,31 @@ export class Sections {
   private parts: Object3D[] = [];
   /** For each section, its cap and drawn plane, placed by `place`. */
   private quads: Array<{ index: number; meshes: Mesh[] }> = [];
+  /** Each section's caps, one for each model it cuts. */
+  private caps: Cap[] = [];
+  /** What each layer highlights: drawn in this order, so the hover goes over the selection. */
+  private highlights: Record<HighlightLayer, { caps: CapHighlight[]; cuts: CutHighlight[] }> = {
+    selection: { caps: [], cuts: [] },
+    hover: { caps: [], cuts: [] },
+  };
+  /** The highlighted caps' stencil meshes and cap copies, made again when they change. */
+  private hoverParts: Mesh[] = [];
+  /** The highlighted cuts, outlined in their colours over everything: cut again when placed. */
+  private hoverOutlines: Array<{
+    index: number;
+    body: SectionBody;
+    instance: number;
+    /** The one face whose cut it outlines; every face when left out. */
+    face?: number;
+    layer: EdgeLayer;
+    mesh: Mesh<InstancedBufferGeometry, ShaderMaterial>;
+  }> = [];
+  private hoverDirty = false;
+  /**
+   * Whether only the highlight outlines must be cut again: after the highlights change, when no
+   * plane or body moved, so the sections' own outlines stay as they are.
+   */
+  private hoverStale = false;
   /** The stencil meshes, each with its body and section: drawn only where the plane cuts the body. */
   private stencils: Array<{ mesh: Mesh; body: SectionBody; index: number }> = [];
   /** The outline of each section that has one: cut again whenever the section is placed. */
@@ -206,6 +285,12 @@ export class Sections {
 
   pivot(index: number): number[] | undefined {
     return this.pivots.get(this.keys[index])?.toArray();
+  }
+
+  /** The planes that cut the faces of a body of `model`; none where they are the renderer's own. */
+  bodyClip(model: string): SectionClip {
+    if (this.global) return { ordinary: [], union: [] };
+    return this.clip(this.cutting(model));
   }
 
   /** Whether a section hides the bodies of `model`, so that only its slice shows. */
@@ -290,10 +375,12 @@ export class Sections {
   prepare(bodies: () => Iterable<SectionBody>): void {
     // Stale: a plane or a body moved. The stencil meshes, caps, drawn planes and outlines are all
     // placed again; a section with only an outline has no quad, and its outline must still move.
-    if (!this.dirty && !this.stale) return;
+    if (!this.dirty && !this.stale && !this.hoverDirty && !this.hoverStale) return;
     const all = [...bodies()];
     if (this.dirty) this.rebuild(all);
-    this.place(all);
+    if (this.hoverDirty) this.rebuildHover(all);
+    if (this.stale) this.place(all);
+    else if (this.hoverStale) this.cutHoverOutlines();
   }
 
   /** Frees the sections' meshes, outlines and handles. */
@@ -301,7 +388,9 @@ export class Sections {
     this.list = [];
     this.planes = [];
     this.flipped = [];
+    this.highlights = { selection: { caps: [], cuts: [] }, hover: { caps: [], cuts: [] } };
     this.rebuild([]);
+    this.rebuildHover([]);
     this.handles?.dispose();
   }
 
@@ -317,6 +406,8 @@ export class Sections {
     this.parts = [];
     this.quads = [];
     this.stencils = [];
+    this.caps = [];
+    this.hoverDirty = true;
     for (const { layer } of this.outlines) layer.dispose();
     this.outlines = [];
     const all = [...bodies];
@@ -364,44 +455,7 @@ export class Sections {
         const closed = all.filter((b) => b.closed && b.model === model);
         if (section.cap !== null && closed.length > 0) {
           for (const body of closed) {
-            for (const [side, op] of [
-              [BackSide, IncrementWrapStencilOp],
-              [FrontSide, DecrementWrapStencilOp],
-            ] as const) {
-              const material = new MeshStandardMaterial({
-                colorWrite: false,
-                depthWrite: false,
-                depthTest: false,
-                side,
-                clippingPlanes: [this.planes[index]],
-                stencilWrite: true,
-                stencilFunc: AlwaysStencilFunc,
-                stencilFail: op,
-                stencilZFail: op,
-                stencilZPass: op,
-              });
-              // Only opaque faces count towards caps; faint bodies have no cap.
-              useStyleTexture(material, body.styles, this.background, 'cap');
-              const mesh = follower(body, material);
-              if (mesh instanceof InstancedMesh && body.object instanceof InstancedMesh) {
-                const zero = new Matrix4().makeScale(0, 0, 0);
-                mesh.instanceMatrix = new InstancedBufferAttribute(
-                  new Float32Array(body.object.instanceMatrix.array),
-                  16,
-                );
-                mesh.onBeforeRender = () => {
-                  const source = body.object as InstancedMesh;
-                  mesh.instanceMatrix.array.set(source.instanceMatrix.array);
-                  body.capVisible().forEach((visible, i) => {
-                    if (!visible) mesh.setMatrixAt(i, zero);
-                  });
-                  mesh.instanceMatrix.needsUpdate = true;
-                };
-              } else {
-                mesh.onBeforeRender = () => mesh.scale.setScalar(body.capVisible()[0] ? 1 : 0);
-              }
-              mesh.name = 'section stencil';
-              mesh.renderOrder = order;
+            for (const mesh of this.stencilPair(body, index, order)) {
               this.parts.push(mesh);
               this.stencils.push({ mesh, body, index });
             }
@@ -444,6 +498,7 @@ export class Sections {
           cap.frustumCulled = false;
           meshes.push(cap);
           this.add(cap);
+          this.caps.push({ index, model, cap, gap: 0.005 / Math.max(models.length, 1) });
         }
       }
       if (section.show) {
@@ -470,6 +525,196 @@ export class Sections {
     );
     if (this.handles) this.handles.set(handled, () => this.planes, this.keys);
     this.stale = true;
+  }
+
+  /**
+   * Sets what a layer highlights: caps, drawn in their colour mixed half and half with each cap's
+   * own and outlined, and the cuts of single faces, outlined where they meet the caps.
+   */
+  setHighlights(layer: HighlightLayer, caps: CapHighlight[], cuts: CutHighlight[]): void {
+    const now = this.highlights[layer];
+    const same = <T extends object>(a: T[], b: T[]) =>
+      a.length === b.length &&
+      a.every(
+        (x, i) =>
+          Object.keys(x).every((k) => x[k as keyof T] === b[i][k as keyof T]) &&
+          Object.keys(b[i]).length === Object.keys(x).length,
+      );
+    if (same(now.caps, caps) && same(now.cuts, cuts)) return;
+    this.highlights[layer] = { caps, cuts };
+    this.hoverDirty = true;
+  }
+
+  /**
+   * Where a capped section hides what lies behind `point`, a point kept on a face of `model`:
+   * how far towards the eye, along the unit vector `toward`, the plane that bounds what is kept
+   * is, and that section's index. `null` where no plane is crossed before leaving what is kept, or
+   * that plane has no cap.
+   */
+  capAt(
+    model: string,
+    point: readonly number[],
+    toward: readonly number[],
+  ): { index: number; distance: number } | null {
+    const p = new Vector3(...point);
+    const t = new Vector3(...toward);
+    const crossings = this.cutting(model)
+      .flatMap((i) => {
+        const along = this.planes[i].normal.dot(t);
+        if (along >= 0) return [];
+        return [{ i, distance: Math.max(0, -this.planes[i].distanceToPoint(p) / along) }];
+      })
+      .sort((a, b) => a.distance - b.distance);
+    for (const { i, distance } of crossings) {
+      // Just past the plane, towards the eye: cut away when this plane bounds what is kept.
+      const past = p.clone().addScaledVector(t, distance + Math.max(1e-4, distance * 1e-6));
+      if (this.keeps(model, past.toArray())) continue;
+      return this.list[i].cap === null ? null : { index: i, distance };
+    }
+    return null;
+  }
+
+  /**
+   * The two stencil meshes that count, for each pixel, how many of `body`'s surfaces lie behind
+   * the plane of section `index`: odd inside a closed body. With `only`, only that instance counts.
+   */
+  private stencilPair(body: SectionBody, index: number, order: number, only?: number): Mesh[] {
+    return (
+      [
+        [BackSide, IncrementWrapStencilOp],
+        [FrontSide, DecrementWrapStencilOp],
+      ] as const
+    ).map(([side, op]) => {
+      const material = new MeshStandardMaterial({
+        colorWrite: false,
+        depthWrite: false,
+        depthTest: false,
+        side,
+        clippingPlanes: [this.planes[index]],
+        stencilWrite: true,
+        stencilFunc: AlwaysStencilFunc,
+        stencilFail: op,
+        stencilZFail: op,
+        stencilZPass: op,
+      });
+      // Only opaque faces count towards caps; faint bodies have no cap.
+      useStyleTexture(material, body.styles, this.background, 'cap');
+      const mesh = follower(body, material);
+      if (mesh instanceof InstancedMesh && body.object instanceof InstancedMesh) {
+        const zero = new Matrix4().makeScale(0, 0, 0);
+        mesh.instanceMatrix = new InstancedBufferAttribute(
+          new Float32Array(body.object.instanceMatrix.array),
+          16,
+        );
+        mesh.onBeforeRender = () => {
+          const source = body.object as InstancedMesh;
+          mesh.instanceMatrix.array.set(source.instanceMatrix.array);
+          body.capVisible().forEach((visible, i) => {
+            if (!visible || (only !== undefined && i !== only)) mesh.setMatrixAt(i, zero);
+          });
+          mesh.instanceMatrix.needsUpdate = true;
+        };
+      } else {
+        mesh.onBeforeRender = () =>
+          mesh.scale.setScalar(body.capVisible()[0] && (only ?? 0) === 0 ? 1 : 0);
+      }
+      mesh.name = 'section stencil';
+      mesh.renderOrder = order;
+      return mesh;
+    });
+  }
+
+  /**
+   * Makes the highlighted caps: after each section's own cap, for each highlighted instance, a
+   * stencil of that instance alone and a copy of the cap drawn where it counts, and the outline of
+   * its cut; and the outlines of the highlighted faces' cuts.
+   */
+  private rebuildHover(bodies: readonly SectionBody[]): void {
+    this.hoverDirty = false;
+    for (const part of this.hoverParts) {
+      part.removeFromParent();
+      (part.material as Material).dispose();
+    }
+    this.hoverParts = [];
+    for (const { layer, mesh } of this.hoverOutlines) {
+      mesh.removeFromParent();
+      layer.dispose();
+    }
+    this.hoverOutlines = [];
+    this.hoverStale = true;
+    const outline = (
+      cap: Cap,
+      body: SectionBody,
+      instance: number,
+      color: string,
+      face?: number,
+    ) => {
+      const layer = new EdgeLayer();
+      const mesh = layer.mesh();
+      mesh.name = 'section highlight outline';
+      mesh.material.uniforms.color.value.set(color);
+      // Cut as the cap is, by the other sections' planes.
+      copySectionClip(mesh.material, cap.cap.material as Material);
+      mesh.material.depthTest = false;
+      mesh.material.transparent = true;
+      mesh.renderOrder = 7;
+      this.three.add(mesh);
+      this.hoverOutlines.push({ index: cap.index, body, instance, face, layer, mesh });
+    };
+    // The caps that cut a closed body: those of its model.
+    const capsOf = (object: Object3D) => {
+      const body = bodies.find((b) => b.object === object);
+      if (!body?.closed) return { body, caps: [] };
+      return { body, caps: this.caps.filter((c) => c.model === body.model) };
+    };
+    const layers = [this.highlights.selection, this.highlights.hover];
+    for (const { cuts } of layers) {
+      for (const cut of cuts) {
+        const { body, caps } = capsOf(cut.object);
+        for (const cap of caps) if (body) outline(cap, body, cut.instance, cut.color, cut.face);
+      }
+    }
+    // For each cap, the instances it highlights, in drawing order.
+    const perCap = new Map<Cap, Array<{ body: SectionBody; instance: number; color: string }>>();
+    for (const { caps: highlighted } of layers) {
+      for (const target of highlighted) {
+        const { body, caps } = capsOf(target.object);
+        if (!body) continue;
+        for (const cap of caps) {
+          if (target.section !== undefined && target.section !== cap.index) continue;
+          const list = perCap.get(cap) ?? [];
+          list.push({ body, instance: target.instance, color: target.color });
+          perCap.set(cap, list);
+          outline(cap, body, target.instance, target.color);
+        }
+      }
+    }
+    for (const [{ index, cap, gap }, list] of perCap) {
+      const material = cap.material as MeshStandardMaterial;
+      // Each between this cap and the next cap, which starts `gap` after it.
+      const step = (gap * 0.8) / (2 * list.length + 1);
+      list.forEach(({ body, instance, color }, k) => {
+        const order = cap.renderOrder + step * (2 * k + 1);
+        const stencils = this.stencilPair(body, index, order, instance);
+        for (const mesh of stencils) mesh.name = 'section highlight stencil';
+        const lit = material.clone();
+        lit.color.lerp(new Color(color), 0.5);
+        // A clone copies the planes; the cap's own move when a section is dragged. The cap's
+        // shader, with its hatching and section test, is shared, and so is its program's key.
+        lit.clippingPlanes = material.clippingPlanes;
+        lit.clipIntersection = material.clipIntersection;
+        lit.onBeforeCompile = material.onBeforeCompile;
+        lit.customProgramCacheKey = material.customProgramCacheKey;
+        const copy = new Mesh(cap.geometry, lit);
+        copy.name = 'section highlight cap';
+        copy.renderOrder = order + step;
+        copy.frustumCulled = false;
+        copy.onAfterRender = (renderer) => renderer.clearStencil();
+        // A child of the cap, so placed and shown with it.
+        cap.add(copy);
+        this.hoverParts.push(...stencils, copy);
+      });
+    }
   }
 
   /**
@@ -524,6 +769,7 @@ export class Sections {
       this.quads.length === 0 &&
       this.stencils.length === 0 &&
       this.outlines.length === 0 &&
+      this.hoverOutlines.length === 0 &&
       handled.length === 0
     ) {
       return;
@@ -565,6 +811,7 @@ export class Sections {
       }
       layer.setSegments(new Float32Array(out.starts), new Float32Array(out.ends));
     }
+    this.cutHoverOutlines();
     for (const { index, meshes } of this.quads) {
       const section = this.list[index];
       box.makeEmpty();
@@ -607,6 +854,34 @@ export class Sections {
     }
   }
 
+  /** Cuts the highlight outlines along their planes, from the bodies as they are placed now. */
+  private cutHoverOutlines(): void {
+    this.hoverStale = false;
+    for (const { index, body, instance, face: only, layer } of this.hoverOutlines) {
+      const out: Segments = { starts: [], ends: [] };
+      const matrix = body.placements()[instance];
+      if (matrix) {
+        const geometry = body.geometry;
+        const styles = body.styles();
+        cut(
+          {
+            positions: geometry.getAttribute('position').array,
+            index:
+              (only === undefined ? undefined : faceTriangles(geometry, only)) ??
+              geometry.getIndex()?.array ??
+              [],
+            faceIndex: geometry.getAttribute('faceIndex')?.array,
+          },
+          matrix,
+          this.planes[index],
+          out,
+          (face) => (only === undefined || face === only) && styles.drawn(instance, face),
+        );
+      }
+      layer.setSegments(new Float32Array(out.starts), new Float32Array(out.ends));
+    }
+  }
+
   /** Opaque caps and the stencil surfaces that limit them to closed bodies. */
   idOccluders(): Mesh[] {
     return this.parts.filter(
@@ -619,10 +894,13 @@ export class Sections {
 
   /** The outline meshes, with their widths in CSS pixels: the scene sets their resolution. */
   outlineMeshes(): Array<{ mesh: Mesh<InstancedBufferGeometry, ShaderMaterial>; width: number }> {
-    return this.outlines.map(({ index, mesh }) => ({
-      mesh,
-      width: this.list[index].outline?.width ?? 1,
-    }));
+    return [
+      ...this.outlines.map(({ index, mesh }) => ({
+        mesh,
+        width: this.list[index].outline?.width ?? 1,
+      })),
+      ...this.hoverOutlines.map(({ mesh }) => ({ mesh, width: look.highlightWidth })),
+    ];
   }
 
   private add(object: Object3D): void {

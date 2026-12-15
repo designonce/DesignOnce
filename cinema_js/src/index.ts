@@ -84,6 +84,7 @@ export {
   SECTION_CAP_COLOR,
   SECTION_OUTLINE,
   type Section,
+  SectionCap,
   type SectionOptions,
   type SectionOutline,
   type SectionPatch,
@@ -221,6 +222,11 @@ export { type OccurrenceRef, sameOccurrence } from './core/occurrence.ts';
 export type { ViewerConfiguration, ViewerOptions } from './core/options.ts';
 export type { Shape, ShapeStyle } from './core/shapes.ts';
 export type { StyleOptions, StyleRead } from './core/style.ts';
+export {
+  SURFACE_GRID_DEFAULTS,
+  type SurfaceGridLook,
+  type SurfaceGridOptions,
+} from './core/surface-grid.ts';
 export { Vec3 } from './core/vec3.ts';
 export { VIEW_NAMES, type ViewName } from './core/views.ts';
 export type { InspectMeasurement, InspectReport } from './kernel/inspect.ts';

@@ -3353,6 +3353,7 @@ cargo.rust_library(
         "i8",
         "integer-types",
         "isize",
+        "libm",
         "nostd-libm",
         "serde",
         "size-types",

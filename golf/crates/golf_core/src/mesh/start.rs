@@ -640,49 +640,161 @@ fn band(
     }
     let euler = islands.len() as i64 - holes.len() as i64;
     let both_periodic = domain.period(0).is_some() && domain.period(1).is_some();
-    // For each point of `a`, the nearest copy of a point of `b` in parameters; tried shortest
-    // first. On a domain periodic both ways, the copies a period either side across the band are
-    // tried too.
-    let spare = la.winding.iter().position(|&w| w == 0).unwrap_or(1);
-    let across: &[i64] = if both_periodic { &[-1, 0, 1] } else { &[0] };
-    let scale = domain.step_scale();
-    let mut candidates = Vec::with_capacity(la.points.len() * across.len());
-    for (i, &p) in la.points.iter().enumerate() {
-        for &e in across {
-            let best = lb
-                .points
-                .iter()
-                .enumerate()
-                .map(|(j, &q)| {
-                    let mut k = domain.nearest_offset(p - q);
-                    k[spare] += e;
-                    let d = (q + domain.shift(k) - p) * scale;
-                    (d.length_squared(), i, j, k)
-                })
-                .min_by(|x, y| x.0.total_cmp(&y.0));
-            candidates.extend(best);
-        }
-    }
-    candidates.sort_by(|x, y| x.0.total_cmp(&y.0).then((x.1, x.2).cmp(&(y.1, y.2))));
-
-    for &(_, i, j, k) in &candidates {
+    // On a domain periodic both ways, the copies a period either side across the band are tried
+    // too.
+    let pairs = Pairs {
+        spare: la.winding.iter().position(|&w| w == 0).unwrap_or(1),
+        across: if both_periodic { &[-1, 0, 1] } else { &[0] },
+    };
+    for (_, i, j, k) in pairs.nearest(domain, la, lb) {
         let start = la.points[i];
         let end = lb.points[j] + domain.shift(k);
         if crosses_anything(domain, lifted, start, end, (a, i), (b, j)) {
             continue;
         }
-        let mut polygon = Polygon::default();
-        let na = la.points.len();
-        let nb = lb.points.len();
-        for r in i..=i + na {
-            polygon.outer.push(polygon.points.len());
-            polygon.push(la.vertices[r % na], la.at(domain, r));
+        let bridge = Bridge {
+            start: i,
+            crossings: Vec::new(),
+            end: j,
+            shift: k,
+        };
+        if let Some(polygon) = bridge.polygon(domain, lifted, a, b, &band_holes)? {
+            polygons.push(polygon);
+            return Ok((polygons, euler));
         }
-        // `b` continues from the copy of its point `j` next to `a`'s point `i` a period on.
-        let on = add(k, la.winding);
-        for r in j..=j + nb {
-            polygon.outer.push(polygon.points.len());
-            polygon.push(lb.vertices[r % nb], lb.at(domain, r) + domain.shift(on));
+    }
+    // Every straight segment from `a` to `b` crosses a hole: join them through holes instead.
+    let bridge =
+        through_holes(domain, lifted, a, b, &band_holes, &pairs).ok_or(StartError::NoBridge)?;
+    let polygon = bridge
+        .polygon(domain, lifted, a, b, &band_holes)?
+        .ok_or(StartError::NoBridge)?;
+    polygons.push(polygon);
+    Ok((polygons, euler))
+}
+
+/// Which copies of a point to try when joining two loops.
+struct Pairs {
+    /// The axis the band does not wind round.
+    spare: usize,
+    /// Whole periods along `spare` past the nearest copy.
+    across: &'static [i64],
+}
+
+impl Pairs {
+    /// For each point `i` of `from`, the nearest copy of a point `j` of `to` for each of `across`,
+    /// as the squared length in the domain's scale, `i`, `j` and the copy's periods; shortest
+    /// first.
+    fn nearest(
+        &self,
+        domain: &Domain,
+        from: &Lifted,
+        to: &Lifted,
+    ) -> Vec<(f64, usize, usize, Offset)> {
+        let scale = domain.step_scale();
+        let mut candidates = from
+            .points
+            .iter()
+            .enumerate()
+            .flat_map(|(i, &p)| {
+                self.across.iter().filter_map(move |&e| {
+                    to.points
+                        .iter()
+                        .enumerate()
+                        .map(|(j, &q)| {
+                            let mut k = domain.nearest_offset(p - q);
+                            k[self.spare] += e;
+                            let d = (q + domain.shift(k) - p) * scale;
+                            (d.length_squared(), i, j, k)
+                        })
+                        .min_by(|x, y| x.0.total_cmp(&y.0))
+                })
+            })
+            .collect::<Vec<_>>();
+        candidates.sort_by(|x, y| x.0.total_cmp(&y.0).then((x.1, x.2).cmp(&(y.1, y.2))));
+        candidates
+    }
+
+    /// As [`Pairs::nearest`], also with each point of `to` and the nearest point of `from` to it.
+    fn both_ways(
+        &self,
+        domain: &Domain,
+        from: &Lifted,
+        to: &Lifted,
+    ) -> Vec<(f64, usize, usize, Offset)> {
+        let mut candidates = self.nearest(domain, from, to);
+        candidates.extend(
+            self.nearest(domain, to, from)
+                .into_iter()
+                .map(|(d, j, i, k)| (d, i, j, neg(k))),
+        );
+        candidates.sort_by(|x, y| x.0.total_cmp(&y.0).then((x.1, x.2).cmp(&(y.1, y.2))));
+        candidates.dedup();
+        candidates
+    }
+}
+
+/// A path that cuts a band into one polygon: from point `start` of the boundary `a`, through
+/// holes, to point `end` of the copy `shift` of the boundary `b`.
+struct Bridge {
+    start: usize,
+    crossings: Vec<Crossing>,
+    end: usize,
+    shift: Offset,
+}
+
+/// A hole the path passes through, entering at one point of the copy `shift` of hole `hole` and
+/// leaving at another, or touching the hole where both are one point.
+struct Crossing {
+    hole: usize,
+    shift: Offset,
+    enter: usize,
+    leave: usize,
+}
+
+impl Bridge {
+    /// The polygon of the band cut along the path and along its copy a period on, with the band's
+    /// holes the path does not pass through inside it. `None` when the cut does not make a
+    /// polygon going anticlockwise, or the path meets itself or its copies.
+    fn polygon(
+        &self,
+        domain: &Domain,
+        lifted: &[Lifted],
+        a: usize,
+        b: usize,
+        band_holes: &[usize],
+    ) -> Result<Option<Polygon>, StartError> {
+        let (la, lb) = (&lifted[a], &lifted[b]);
+        let on = la.winding;
+        if self.crosses_itself(domain, lifted, a, b) {
+            return Ok(None);
+        }
+        let mut polygon = Polygon::default();
+        // Points `from` to `to` of `l` in its direction, in the copy `shift`.
+        let mut walk = |l: &Lifted, from: usize, to: usize, shift: Offset| {
+            let n = l.points.len();
+            let to = if to < from { to + n } else { to };
+            for r in from..=to {
+                polygon.outer.push(polygon.points.len());
+                polygon.push(l.vertices[r % n], l.at(domain, r) + domain.shift(shift));
+            }
+        };
+        let na = la.points.len();
+        walk(la, self.start, self.start + na, [0, 0]);
+        // A period on, the path runs from `a` to `b` along one side of each hole it passes
+        // through; coming back, it runs along the other side.
+        for c in &self.crossings {
+            walk(&lifted[c.hole], c.enter, c.leave, add(c.shift, on));
+        }
+        // `b` continues from the copy of its point `end` next to the path a period on.
+        walk(
+            lb,
+            self.end,
+            self.end + lb.points.len(),
+            add(self.shift, on),
+        );
+        for c in self.crossings.iter().rev() {
+            walk(&lifted[c.hole], c.leave, c.enter, c.shift);
         }
         let as_lifted = Lifted {
             vertices: Vec::new(),
@@ -690,22 +802,146 @@ fn band(
             winding: [0, 0],
         };
         if as_lifted.signed_area() <= 0. {
-            continue;
+            return Ok(None);
         }
-        let mut placed = Vec::with_capacity(band_holes.len());
-        for &h in &band_holes {
-            match placement(domain, &as_lifted, lifted[h].inside_point()) {
-                Some(shift) => placed.push((h, shift)),
-                None => return Err(StartError::Unplaced(h)),
-            }
-        }
+        // A hole the path only touches stays a hole, touching the polygon at that point.
+        let cut = self
+            .crossings
+            .iter()
+            .filter(|c| c.enter != c.leave)
+            .map(|c| c.hole)
+            .collect::<HashSet<_>>();
+        let placed = band_holes
+            .iter()
+            .filter(|h| !cut.contains(h))
+            .map(|&h| {
+                placement(domain, &as_lifted, lifted[h].inside_point())
+                    .map(|shift| (h, shift))
+                    .ok_or(StartError::Unplaced(h))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         for (h, shift) in placed {
             polygon.add_hole(domain, &lifted[h], shift);
         }
-        polygons.push(polygon);
-        return Ok((polygons, euler));
+        Ok(Some(polygon))
     }
-    Err(StartError::NoBridge)
+
+    /// Whether the path's segments meet each other, or their copies a period either side round
+    /// the band, other than where one segment ends and the next starts at a hole it touches.
+    fn crosses_itself(&self, domain: &Domain, lifted: &[Lifted], a: usize, b: usize) -> bool {
+        let point = |l: usize, i: usize, shift: Offset| lifted[l].points[i] + domain.shift(shift);
+        let mut from = point(a, self.start, [0, 0]);
+        let mut segments = Vec::with_capacity(self.crossings.len() + 1);
+        for c in &self.crossings {
+            segments.push((from, point(c.hole, c.enter, c.shift)));
+            from = point(c.hole, c.leave, c.shift);
+        }
+        segments.push((from, point(b, self.end, self.shift)));
+        let round = domain.shift(lifted[a].winding);
+        let n = segments.len();
+        (0..n).any(|s| {
+            (s..n).any(|t| {
+                [-1., 0., 1.].iter().any(|&e| {
+                    if s == t && e == 0. {
+                        return false;
+                    }
+                    let (p, q) = segments[s];
+                    let (u, v) = (segments[t].0 + round * e, segments[t].1 + round * e);
+                    match (q == u, p == v) {
+                        (true, _) => orient(p, q, v) == 0. && (v - q).dot(p - q) > 0.,
+                        (_, true) => orient(u, v, q) == 0. && (q - p).dot(u - p) > 0.,
+                        _ => segments_meet(p, q, u, v),
+                    }
+                })
+            })
+        })
+    }
+}
+
+/// The shortest path, by the length of its segments, from boundary `a` to boundary `b` through
+/// the holes `holes`, each of its segments joining two loops and crossing nothing.
+fn through_holes(
+    domain: &Domain,
+    lifted: &[Lifted],
+    a: usize,
+    b: usize,
+    holes: &[usize],
+    pairs: &Pairs,
+) -> Option<Bridge> {
+    /// How a loop is reached: the path's length to it, the loop before and the point it leaves
+    /// from, the point reached, and the copy of the loop reached.
+    #[derive(Clone, Copy)]
+    struct Reach {
+        length: f64,
+        prev: usize,
+        leave: usize,
+        enter: usize,
+        shift: Offset,
+    }
+    let mut reach: Vec<Option<Reach>> = vec![None; lifted.len()];
+    let mut done = vec![false; lifted.len()];
+    reach[a] = Some(Reach {
+        length: 0.,
+        prev: a,
+        leave: 0,
+        enter: 0,
+        shift: [0, 0],
+    });
+    loop {
+        let (x, rx) = (0..lifted.len())
+            .filter(|&x| !done[x])
+            .filter_map(|x| reach[x].map(|r| (x, r)))
+            .min_by(|p, q| p.1.length.total_cmp(&q.1.length))?;
+        if x == b {
+            break;
+        }
+        done[x] = true;
+        for &y in holes.iter().chain([&b]) {
+            if done[y] {
+                continue;
+            }
+            let bound = reach[y].map_or(f64::INFINITY, |r| r.length);
+            let found = pairs
+                .both_ways(domain, &lifted[x], &lifted[y])
+                .into_iter()
+                .map(|(d, i, j, k)| (rx.length + d.sqrt(), i, j, add(rx.shift, k)))
+                .take_while(|&(length, ..)| length < bound)
+                .find(|&(_, i, j, k)| {
+                    let start = lifted[x].points[i] + domain.shift(rx.shift);
+                    let end = lifted[y].points[j] + domain.shift(k);
+                    !crosses_anything(domain, lifted, start, end, (x, i), (y, j))
+                });
+            if let Some((length, leave, enter, shift)) = found {
+                reach[y] = Some(Reach {
+                    length,
+                    prev: x,
+                    leave,
+                    enter,
+                    shift,
+                });
+            }
+        }
+    }
+    let rb = reach[b]?;
+    let mut crossings = Vec::new();
+    let (mut x, mut leave) = (rb.prev, rb.leave);
+    while x != a {
+        let r = reach[x]?;
+        crossings.push(Crossing {
+            hole: x,
+            shift: r.shift,
+            enter: r.enter,
+            leave,
+        });
+        (x, leave) = (r.prev, r.leave);
+    }
+    crossings.reverse();
+    Some(Bridge {
+        start: leave,
+        crossings,
+        end: rb.enter,
+        shift: rb.shift,
+    })
 }
 
 /// Whether the segment from `start` to `end` meets any boundary segment, in any period, other than
@@ -1108,6 +1344,24 @@ mod tests {
         let mesh =
             TriMesh::from_boundaries(cylinder(), vec![bottom, top, hole]).expect("it starts");
         assert_eq!(area(&mesh), 7.75);
+    }
+
+    #[test]
+    fn a_band_whose_every_line_across_crosses_a_hole() {
+        // Two rows of four holes, each row's gaps a quarter wide and the other row's holes over
+        // them: a line across passes through a gap in each row only if it leans less than a
+        // quarter per unit, and then cannot move a quarter between the rows.
+        let bottom = boundary(&[(0.5, 0.), (1.5, 0.), (2.5, 0.), (3.5, 0.)]);
+        let top = boundary(&[(3.5, 3.), (2.5, 3.), (1.5, 3.), (0.5, 3.)]);
+        let rectangle =
+            |x: f64, y: f64| boundary(&[(x, y), (x, y + 1.), (x + 0.75, y + 1.), (x + 0.75, y)]);
+        let holes = (0..4).flat_map(|k| {
+            let x = f64::from(k);
+            [rectangle(x, 0.5), rectangle(x + 0.5, 1.75)]
+        });
+        let boundaries = [bottom, top].into_iter().chain(holes).collect();
+        let mesh = TriMesh::from_boundaries(cylinder(), boundaries).expect("it starts");
+        assert_eq!(area(&mesh), 6.);
     }
 
     #[test]

@@ -34,13 +34,17 @@ test('growing boxes read only their pixels from one full-view face ID render', (
     disposedTargets++;
     originalDispose.call(this);
   };
+  let checks = 0;
   const renderer = {
     getContext: () => ({
       MAX_RENDERBUFFER_SIZE: 0x84e8,
       FRAMEBUFFER: 0x8d40,
       FRAMEBUFFER_COMPLETE: 0x8cd5,
       getParameter: () => 12,
-      checkFramebufferStatus: () => 0x8cd5,
+      checkFramebufferStatus: () => {
+        checks++;
+        return 0x8cd5;
+      },
     }),
     getRenderTarget: () => null,
     getClearColor: () => new Color(),
@@ -112,6 +116,8 @@ test('growing boxes read only their pixels from one full-view face ID render', (
     camera.position.x = 1;
     assert.deepEqual([...pass.read([draw], camera, large, rect, 1)], [1, 2]);
     assert.equal(renders, 2);
+    // Checking a framebuffer waits for the GPU, so a camera move does not check it again.
+    assert.equal(checks, 1);
     pass.invalidate(); // A model change invalidates the cached face IDs.
     assert.deepEqual([...pass.read([draw], camera, large, rect, 1)], [1, 2]);
     assert.equal(renders, 3);
@@ -197,7 +203,8 @@ test('an oversized view uses bounded box targets and renders each changed box', 
     assert.equal(renders, 8, 'a box wider and taller than the limit needs four tiles');
     assert.ok(targets.every(([width, height]) => width <= 12 && height <= 12));
     complete = false;
-    assert.throws(() => pass.read([], camera, box(3, 3), rect, 2), /framebuffer/i);
+    // A target is checked when it is made or resized; the last tile was 4 by 4, this is 8 by 8.
+    assert.throws(() => pass.read([], camera, box(5, 5), rect, 2), /framebuffer/i);
     assert.equal(renders, 8, 'an incomplete target must not be rendered');
   } finally {
     pass.dispose();
@@ -314,5 +321,36 @@ test('the ID pass draws every body with one shader and its ids in uniforms, reus
     pass.dispose();
     a.dispose();
     b.dispose();
+  }
+});
+
+test('contour textures follow the camera without checking the framebuffer each draw', () => {
+  const drawn: Object3D[][] = [];
+  const renderer = fakeRenderer(drawn);
+  const context = renderer.getContext();
+  let checks = 0;
+  const counted = {
+    ...context,
+    checkFramebufferStatus: (target: number) => {
+      checks++;
+      return context.checkFramebufferStatus(target);
+    },
+  };
+  renderer.getContext = () => counted as unknown as WebGL2RenderingContext;
+  const pass = new FaceIdPass(renderer, true);
+  const geometry = new BufferGeometry();
+  const camera = new OrthographicCamera(-1, 1, 1, -1);
+  try {
+    for (let frame = 0; frame < 5; frame++) {
+      camera.position.x = frame;
+      pass.contourTextures([draw(geometry)], camera, 8, 8);
+    }
+    assert.equal(drawn.length, 5, 'each camera move draws the IDs and depth again');
+    assert.equal(checks, 1);
+    pass.contourTextures([draw(geometry)], camera, 16, 8);
+    assert.equal(checks, 2, 'a resized target is checked again');
+  } finally {
+    pass.dispose();
+    geometry.dispose();
   }
 });

@@ -5,6 +5,7 @@
 // with golf's `Edge.point_at` (DESIGN.md §6, §7.4).
 
 import { parseColor } from '../core/color.ts';
+import { perpendicular } from '../core/surface-grid.ts';
 import { cross, dot } from '../core/vec3.ts';
 import {
   type BodyScope,
@@ -27,6 +28,25 @@ export type FaceMesh = {
   positions: Float32Array;
   normals: Float32Array;
   triangles: Uint32Array;
+  /** The face's surface, where its source gives it; the surface grid look draws lines along it. */
+  surface?: SurfaceFrame;
+};
+
+/**
+ * The surface under a face: its kind, and its frame in the frame of the face's points: `origin`,
+ * then the unit `x` and `z` axes, `z` being a turned surface's axis or a plane's normal. Lengths
+ * are in mm and angles in radians, as in golf's transfer file: a cone has radius
+ * `radius + h tan(halfAngle)` at height `h`; a torus's `radius` is the radius through the tube's
+ * centres. `revolved` is a surface turned about `z` whose profile is not known.
+ */
+export type SurfaceFrame = {
+  kind: 'plane' | 'cylinder' | 'cone' | 'sphere' | 'torus' | 'revolved';
+  origin: number[];
+  x: number[];
+  z: number[];
+  radius?: number;
+  halfAngle?: number;
+  minorRadius?: number;
 };
 
 /**
@@ -185,13 +205,15 @@ export function meshByFace(
       const averaged = pointNormals(positions, corners);
       const golfFace = golfFaces.get(id);
       const rgba = golfFace?.colour(part);
+      const normals = surfaceNormals(part, golfFace, positions, averaged);
       faces.push({
         id,
         edges: golfFace && edgeIds(golfFace, part),
         color: rgba && parseColor({ r: rgba[0], g: rgba[1], b: rgba[2] }, 'face colour', {}),
         positions,
-        normals: surfaceNormals(part, golfFaces.get(id), positions, averaged),
+        normals,
         triangles: Uint32Array.from(corners),
+        surface: surfaceFrame(part, golfFace, positions, normals),
       });
     }
     return { faces, closed, warnings, bounds: { min, max } };
@@ -209,10 +231,86 @@ function edgeIds(face: GolfFace, part: GolfPart) {
   }
 }
 
-// golf's cylinder surface kind, by the number golf_js gives it.
+// golf's surface kinds, by the numbers golf_js gives them.
+const PLANE = 0;
 const CYLINDER = 1;
+const REVOLUTION = 5;
 
 type V3 = [number, number, number];
+
+/**
+ * The surface of a face meshed here, for the surface grid look. A plane's frame comes from its
+ * points and a cylinder's axis is fitted to them, as `surfaceNormals` does. A cone, sphere, torus or
+ * surface of revolution takes golf's axis, kept only if the face's normals meet it, and its profile
+ * is not known (`revolved`). Other faces have none.
+ */
+function surfaceFrame(
+  part: GolfPart,
+  face: GolfFace | undefined,
+  positions: Float32Array,
+  normals: Float32Array,
+): SurfaceFrame | undefined {
+  if (!face || positions.length < 3) return undefined;
+  try {
+    const kind = face.kind(part);
+    if (kind === PLANE) {
+      const z: V3 = [normals[0], normals[1], normals[2]];
+      const height = dot([positions[0], positions[1], positions[2]], z);
+      // The origin is the world origin's foot on the plane, so faces in one plane share lines.
+      return {
+        kind: 'plane',
+        origin: z.map((v) => v * height),
+        x: perpendicular(z),
+        z,
+      };
+    }
+    if (kind === CYLINDER) {
+      const axis = positions.length >= 9 ? fitAxis(positions, normals) : undefined;
+      return axis
+        ? { kind: 'cylinder', origin: axis[0], x: perpendicular(axis[1]), z: axis[1] }
+        : undefined;
+    }
+    if (kind > CYLINDER && kind <= REVOLUTION) {
+      const axis = face.axis(part);
+      if (!axis) return undefined;
+      const origin = [...axis.origin()] as V3;
+      const z = [...axis.direction()] as V3;
+      axis.free();
+      return normalsMeet(positions, normals, origin, z)
+        ? { kind: 'revolved', origin, x: perpendicular(z), z }
+        : undefined;
+    }
+  } catch {
+    // A face golf cannot describe is drawn with the grid across the body's axes.
+  }
+  return undefined;
+}
+
+/**
+ * Whether the normal lines of a face's points pass through the axis: of up to 64 points spread over
+ * the face, four in five within 5% of their distance from the origin. The averaged normals of a
+ * mesh lean near the face's boundary, so not every point need pass.
+ */
+function normalsMeet(positions: Float32Array, normals: Float32Array, origin: V3, z: V3): boolean {
+  const count = positions.length / 3;
+  const step = Math.max(1, Math.floor(count / 64));
+  let tried = 0;
+  let met = 0;
+  for (let k = 0; k < count; k += step) {
+    const i = k * 3;
+    const across = cross([normals[i], normals[i + 1], normals[i + 2]], z);
+    const length = Math.hypot(...across);
+    if (length < 1e-6) continue;
+    const offset: V3 = [
+      positions[i] - origin[0],
+      positions[i + 1] - origin[1],
+      positions[i + 2] - origin[2],
+    ];
+    tried += 1;
+    if (Math.abs(dot(offset, across)) / length <= 0.05 * (1 + Math.hypot(...offset))) met += 1;
+  }
+  return tried > 0 && met >= 0.8 * tried;
+}
 
 /**
  * Each point's normal, with a cylinder's taken from its axis: the averaged normals of a cylinder's
