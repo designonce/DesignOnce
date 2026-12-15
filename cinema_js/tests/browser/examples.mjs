@@ -1004,7 +1004,9 @@ try {
   );
   slide(0.5);
   check(
-    document.querySelectorAll('.golf-revisions-legend .golf-revisions-badge').length === 3,
+    document.querySelectorAll(
+      '.golf-revisions-legend .golf-revisions-badge:not(.golf-revisions-toggle)',
+    ).length === 3,
     'the viewer labels added, removed and shared regions',
   );
   const details = document.querySelector('#item-delta details').textContent;

@@ -448,10 +448,9 @@ export async function run(page) {
     ['stop A', stopA],
   ])
     check(count > empty * 0.008, `the scene is drawn at ${name}: ${count} of ${empty} pixels`);
-  // At a stop the tree's eye still hides and shows models while the slider is active: the
-  // clearance marker, which the slider does not draw, and the stop's source model. Every fixture
-  // model is the same assembly in the same place, so the marker is hidden first.
-  // Rows are rebuilt on each change, so each eye is found again for each click.
+  // At a stop the slider draws only the stop's source: the clearance marker, which the slider
+  // does not draw, stays hidden whatever the tree says, while the tree's eye still hides the stop's
+  // source. Rows are rebuilt on each change, so each eye is found again for each click.
   const eye = (label) =>
     page
       .locator('#stage .golf-assembly-row[data-model]')
@@ -459,20 +458,30 @@ export async function run(page) {
       .locator('.golf-assembly-eye')
       .first();
   await eye('marker').dispatchEvent('click');
-  const withoutMarker = await drawn();
-  check(withoutMarker < stopA, `the tree hides the marker: ${withoutMarker} < ${stopA}`);
+  check((await drawn()) === stopA, 'at a stop the slider hides the marker');
+  await eye('marker').dispatchEvent('click');
   await eye('stand:build').dispatchEvent('click');
   const withoutStand = await drawn();
-  check(
-    withoutStand < withoutMarker,
-    `the tree hides the stop's source: ${withoutStand} < ${withoutMarker}`,
-  );
+  check(withoutStand < stopA, `the tree hides the stop's source: ${withoutStand} < ${stopA}`);
   await eye('stand:build').dispatchEvent('click');
+  // Turned off, the comparison leaves the scene to the tree: the marker shows and its eye hides it.
+  const toggle = page.locator('.golf-revisions-toggle');
+  await toggle.click();
+  check(!(await slider.isVisible()), 'off, the slider is hidden');
+  // Every fixture model is the same assembly in the same place, so the sources are hidden first.
+  await eye('stand:build').dispatchEvent('click');
+  await eye('bracket:build').dispatchEvent('click');
+  const marker = await drawn();
   await eye('marker').dispatchEvent('click');
+  const nothing = await drawn();
+  check(nothing < marker, `off, the marker shows and its eye hides it: ${nothing} < ${marker}`);
+  for (const label of ['marker', 'bracket:build', 'stand:build'])
+    await eye(label).dispatchEvent('click');
+  await toggle.click();
   const shownAgain = await drawn();
   check(
     Math.abs(shownAgain - stopA) <= stopA * 0.01,
-    `the tree shows both again: ${shownAgain} against ${stopA}`,
+    `on again, the stop is drawn alone: ${shownAgain} against ${stopA}`,
   );
   await slider.focus();
   await slider.press('Home');

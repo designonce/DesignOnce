@@ -588,15 +588,19 @@ highlight does. Slider frames keep the default. The render port composes the lay
 styles for drawing and picking. It stores no handles and does not write authored styles or emit
 `modelvisibilitychange`. A cleared layer restores the user's visibility and appearance. Targets must
 be current handles, and disposed viewers reject writes. `viewer.revisionRegionState` returns a copy
-and `viewer.setRevisionRegion(region, on)` changes one badge.
+and `viewer.setRevisionRegion(region, on)` changes one badge. `viewer.revisionsShown` and
+`viewer.setRevisionsShown(on)` read and change the Compare toggle.
 
 `viewer.revisions({ stops, pairs, position? })` shows the revision slider. Stops use source models
 or nodes; each pair gives `common`, `removed` and `added` region objects and its comparison method
 and totals. Region surfaces have no edges. The source edges fade across a pair; Added, Removed and
-Shared badges toggle their region surfaces. `controller.setPosition(position)` previews;
-`{ commit: true }` commits and emits `revisionschange` with `{ state, committed }`.
-`controller.setSuspended('playback' | 'presentation', on)` temporarily removes the slider masks.
-`controller.dispose()` or `viewer.revisions(null)` removes the slider without changing saved styles.
+Shared badges toggle their region surfaces. The slider hides every other shown model, at a stop and
+between stops. Its Compare toggle turns the comparison off: then the labels and track are hidden,
+the regions stay hidden and the user's visibility controls the other models.
+`controller.setPosition(position)` previews; `{ commit: true }` commits and emits `revisionschange`
+with `{ state, committed }`. `controller.setSuspended('playback' | 'presentation', on)` temporarily
+removes the slider masks. `controller.dispose()` or `viewer.revisions(null)` removes the slider
+without changing saved styles.
 
 ### Reference tool
 

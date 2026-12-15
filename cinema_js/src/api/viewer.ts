@@ -324,6 +324,8 @@ export class Viewer implements ModelHost, SectionHost {
   }
   /** Which kinds of region surfaces the revision slider draws; kept across sliders. */
   private readonly revisionRegions: RevisionRegions = { added: true, removed: true, common: true };
+  /** Whether the revision slider draws its comparison; kept across sliders. */
+  private revisionsOn = true;
   /** Restyles not sent yet, by model: the bodies to send and each instance's duration. */
   private readonly pendingStyles = new Map<
     string,
@@ -2135,6 +2137,24 @@ export class Viewer implements ModelHost, SectionHost {
     this.revisionQueuePaint?.();
   }
 
+  /** Whether the revision slider draws its comparison, retained when the control is replaced. */
+  get revisionsShown(): boolean {
+    return this.revisionsOn;
+  }
+
+  /**
+   * Turns the revision comparison on or off. Off, the slider draws nothing but keeps its regions
+   * hidden, so the user's own visibility controls the scene, and the control hides its track.
+   */
+  setRevisionsShown(on: boolean): void {
+    this.check();
+    if (typeof on !== 'boolean') throw invalid('revisions shown', 'needs a boolean');
+    if (this.revisionsOn === on) return;
+    this.revisionsOn = on;
+    this.revisionControl?.setShown(on);
+    this.revisionQueuePaint?.();
+  }
+
   /** Replaces the viewer's revision control. `null` removes its masks and control. */
   revisions(options: null): null;
   revisions(options: RevisionOptions): RevisionController;
@@ -2224,6 +2244,8 @@ export class Viewer implements ModelHost, SectionHost {
           (region, on) => {
             this.setRevisionRegion(region, on);
           },
+          this.revisionsOn,
+          (on) => this.setRevisionsShown(on),
         )
       : null;
     const paint = () => {
@@ -2234,9 +2256,10 @@ export class Viewer implements ModelHost, SectionHost {
           options.stops,
           options.pairs,
           position,
-          models,
+          this.showing,
           paths,
           this.revisionRegions,
+          this.revisionsOn,
           suspended.size > 0,
           (model, path) => this.instanceIndex(model).paths.get(path) ?? [],
           (model, path) => (path ? new Model(this, model).node(path) : new Model(this, model)),
@@ -2958,6 +2981,8 @@ export class Viewer implements ModelHost, SectionHost {
       this.treeState.remap(event.model, event.paths);
       this.placeAll(event.model);
       this.restyle(event.model);
+      // The slider hides every model it does not draw, so a new or changed tree is painted again.
+      this.revisionQueuePaint?.();
       this.refreshParts();
       this.fitWhileUntouched();
       if (event.existed) {

@@ -30,11 +30,14 @@ each kind of region on and off for that viewer; read the settings from `viewer.r
 and change one with `viewer.setRevisionRegion(region, on)`. The slider draws through
 `viewer.setDisplayLayer(name, entries)`, whose layers appear in captures by default; pass
 `{ capture: false }` as the third argument for a layer excluded from captures. Clear a layer with
-`viewer.setDisplayLayer(name, null)`. Between stops, unrelated models are masked by that temporary
-layer, not hidden in the user's model state; inactive report helpers use a separate temporary layer.
-At a stop, a model retains its own visibility. The badge state is not part of the selection record.
-The two-argument helper also starts selection sharing and stage acknowledgement; supplied callbacks
-customize these.
+`viewer.setDisplayLayer(name, null)`. At a stop the slider shows only that revision, and between
+stops only the pair's revisions and regions: it masks every other model with that temporary layer,
+not in the user's model state. Inactive report helpers use a separate temporary layer. The Compare
+toggle at the right end of the badges turns the comparison off: the slider disappears and the badges
+stay, the regions stay hidden and the tree controls which models show. Read it from
+`viewer.revisionsShown` and change it with `viewer.setRevisionsShown(on)`. The badge state is not
+part of the selection record. The two-argument helper also starts selection sharing and stage
+acknowledgement; supplied callbacks customize these.
 
 A signed-out artifact viewer sees saved state but no model, live DB changes or playable recording.
 Do not show this snapshot as current: show its `snapshotMadeAt` date when available and ask the user

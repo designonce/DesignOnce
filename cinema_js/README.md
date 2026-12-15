@@ -236,8 +236,10 @@ revision pairs. Each stop has `{ key, label, objects: [modelOrNode], base: { mod
 `objects` are the **original source models or occurrences**, not difference regions. Each pair
 provides `common`, `removed`, `added` object arrays (empty means empty), `method: 'exact' | 'mesh'`,
 `fallback`, `deviation`, `ignored` and `totals: { common, removed, added, net }` in mm³. `Model` and
-`Node`/`Instance` targets also work in packed offline bundles. At each stop the source retains its
-own colours and edges. Between stops, `u` of the way from the earlier source to the later one, the
+`Node`/`Instance` targets also work in packed offline bundles. The slider hides every model the
+viewer shows except what it draws: at a stop only that stop's source, between stops only the pair's
+two sources and regions. A model loaded later is hidden too. At each stop the source retains its own
+colours and edges. Between stops, `u` of the way from the earlier source to the later one, the
 regions are surfaces only and never draw edges. The common region turns from the earlier source's
 `viewer.effectiveBaseColor({ model, path })` to the later source's, at opacity 1. Removed material
 stays solid until `u = 0.2`, is at opacity 0.65 at the middle and is gone by `0.8`; it turns from
@@ -257,16 +259,20 @@ a stop snaps onto it. The range is the one keyboard control: arrows step 5% and 
 PageUp and PageDown go to the next stop, and Home and End to the ends. The Added, Removed and Shared
 badges under the track turn the surfaces of that kind of region on and off (`aria-pressed`); the
 sources' edges and surface fades stay. The viewer keeps their state, in memory, across moves and new
-`viewer.revisions` calls. The range's `aria-valuetext` gives the position.
-`controller.setPosition(position)` previews; `{ commit: true }` commits and emits `revisionschange`
-with `{ state: { position, from, to, fraction }, committed }`. Release, node and label clicks and
-keyboard moves commit automatically. `controller.setSuspended('playback' | 'presentation', on)`
-releases just revision masks until both independent reasons clear. The frames use the named
-`revisions` display layer rather than authored visibility. `viewer.revisionRegionState` returns a
-copy of the badge settings; `viewer.setRevisionRegion(region, on)` changes one. Call
-`controller.dispose()` or `viewer.revisions(null)` to remove the slider and revision styles without
-modifying authored styles. Only one slider may be active per viewer; a new call replaces the old
-one.
+`viewer.revisions` calls. The Compare toggle at the right end of the badges turns the whole
+comparison off and on: off, the labels and track are hidden and the row of badges stays, the slider
+hides only the region objects that are no stop's source, and the user's own visibility controls
+every other model. `viewer.revisionsShown` reads that state and `viewer.setRevisionsShown(on)`
+changes it; the viewer keeps it across new `viewer.revisions` calls. The range's `aria-valuetext`
+gives the position. `controller.setPosition(position)` previews; `{ commit: true }` commits and
+emits `revisionschange` with `{ state: { position, from, to, fraction }, committed }`. Release, node
+and label clicks and keyboard moves commit automatically.
+`controller.setSuspended('playback' | 'presentation', on)` releases just revision masks until both
+independent reasons clear. The frames use the named `revisions` display layer rather than authored
+visibility. `viewer.revisionRegionState` returns a copy of the badge settings;
+`viewer.setRevisionRegion(region, on)` changes one. Call `controller.dispose()` or
+`viewer.revisions(null)` to remove the slider and revision styles without modifying authored styles.
+Only one slider may be active per viewer; a new call replaces the old one.
 
 Difference and intersection leave both input parts and their editing streams unchanged.
 

@@ -141,6 +141,8 @@ const styles = /* css */ `
 .golf-viewer-ui .golf-revisions-badge:hover {background:var(--golf-surface-hover)}
 .golf-viewer-ui .golf-revisions-badge:focus-visible {outline:2px solid var(--golf-primary);outline-offset:1px}
 .golf-viewer-ui .golf-revisions-badge[aria-pressed="false"] {border-color:var(--golf-border-control);color:var(--golf-text-muted);text-decoration:line-through}
+.golf-viewer-ui .golf-revisions-toggle {margin-left:auto}
+.golf-viewer-ui .golf-revisions[data-shown="false"] :is(.golf-revisions-labels,.golf-revisions-track) {display:none}
 .golf-viewer-ui .golf-revisions-swatch {width:8px;height:8px;box-sizing:border-box;border:1px solid var(--golf-ink)}
 .golf-viewer-ui .golf-revisions-badge[aria-pressed="false"] .golf-revisions-swatch {background:transparent !important}
 .golf-viewer-ui .golf-reference-badges {

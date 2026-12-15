@@ -48,13 +48,12 @@ function fixture() {
   const suspension = new Map<string, boolean>();
   const events = new Map<string, Set<(event: any) => void>>();
   let controller: any = null;
-  const masked = new Set<string>();
   const helpers = new Set<string>();
   const viewer = {
     setDisplayLayer(name: string, entries: any[] | null) {
-      const layer = name === 'revision-helpers' ? helpers : masked;
-      layer.clear();
-      for (const entry of entries ?? []) layer.add(entry.target.name);
+      assert.equal(name, 'revision-helpers', 'Cinema masks the models the slider does not draw');
+      helpers.clear();
+      for (const entry of entries ?? []) helpers.add(entry.target.name);
     },
     // Cinema returns new Model objects on each read, as here: models only match by name.
     get models() {
@@ -120,7 +119,6 @@ function fixture() {
     picker,
     viewer,
     models,
-    masked,
     helpers,
     catalog,
     component,
@@ -213,14 +211,7 @@ test('revision catalog uses real sources, empty roles, newest and stable polls',
     assert.deepEqual(f.options.pairs[0].common, []);
     assert.equal(f.options.stops[0].objects[0], f.models[0]);
     assert.equal(f.helpers.has('standby-a'), true);
-    assert.equal(f.masked.has('other'), false, 'a stop leaves unrelated models to the tree');
-    f.move(0.5);
-    assert.equal(f.masked.has('other'), true, 'between stops only the regions show');
-    assert.equal(f.models[5].hidden, false, 'mask does not change user visibility');
-    assert.equal(f.models[0].hidden, false, 'a source model is matched by name');
-    assert.equal(f.models[4].hidden, false, 'an active region is not masked');
-    f.move(0);
-    assert.equal(f.masked.has('other'), false);
+    assert.equal(f.helpers.has('added'), false, 'an active region is not hidden');
     f.move(0.5);
     f.component.update(structuredClone(f.catalog));
     assert.equal(f.created, 1);
@@ -232,18 +223,17 @@ test('revision catalog uses real sources, empty roles, newest and stable polls',
     f.move(0.5);
     f.component.setSuspended('presentation', true);
     f.component.setSuspended('playback', true);
-    assert.equal(f.masked.has('other'), false);
     assert.equal(f.helpers.has('standby-a'), true);
+    assert.equal(f.helpers.has('added'), true, 'suspension hides every helper');
     f.component.setSuspended('presentation', false);
-    assert.equal(f.masked.has('other'), false);
+    assert.equal(f.helpers.has('added'), true);
     f.component.setSuspended('playback', false);
-    assert.equal(f.masked.has('other'), true);
+    assert.equal(f.helpers.has('added'), false);
     f.catalog.reports.older.status = 'failed';
     f.catalog.reports.newer.status = 'running';
     f.component.update(f.catalog);
     assert.equal(f.component.state, null);
     assert.equal(f.helpers.has('standby-a'), true);
-    assert.equal(f.masked.has('other'), false);
   } finally {
     f.restore();
   }
@@ -307,31 +297,6 @@ test('committed state is independent of an uncommitted drag, and clears on inval
     f.catalog.reports.newer.status = 'failed';
     f.component.update(f.catalog);
     assert.equal(f.component.committedState, null);
-  } finally {
-    f.restore();
-  }
-});
-
-test('playback and presentation release masks before saving visibility and restore it before resuming', () => {
-  const f = fixture();
-  try {
-    const unrelated = f.models[5];
-    f.move(0.5);
-    assert.equal(f.masked.has('other'), true);
-    assert.equal(unrelated.hidden, false);
-    f.component.setSuspended('presentation', true);
-    f.component.setSuspended('playback', true);
-    assert.equal(f.masked.has('other'), false);
-    f.component.update(structuredClone(f.catalog));
-    assert.equal(f.masked.has('other'), false);
-    f.component.setSuspended('playback', false);
-    assert.equal(f.masked.has('other'), false);
-    f.component.setSuspended('presentation', false);
-    assert.equal(f.masked.has('other'), true);
-    f.catalog.reports.older.status = 'failed';
-    f.catalog.reports.newer.status = 'failed';
-    f.component.update(f.catalog);
-    assert.equal(unrelated.hidden, false);
   } finally {
     f.restore();
   }

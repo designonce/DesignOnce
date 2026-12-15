@@ -40,7 +40,6 @@ export function createRevisions({ viewer, stage, catalog, findOverlay, findSourc
     notify();
   };
   const stopCommit = viewer.on('revisionschange', ({ state, committed: released }) => {
-    if (controller && (state.fraction !== 0) !== masking) applyMask();
     if (released && current && controller) setCommitted({ report: current.report,
       from: state.from, to: state.to, fraction: state.fraction });
   });
@@ -69,28 +68,7 @@ export function createRevisions({ viewer, stage, catalog, findOverlay, findSourc
   picker.hidden = true;
   stage.append(picker);
 
-  // Names of the models the slider draws. Between stops every other model is hidden so only the
-  // pair's regions show; at a stop the other models keep their own visibility, which the tree
-  // controls. `viewer.models` returns new Model objects on each read, so models compare by name.
-  let drawnNames = new Set();
-  let masking = false;
-  const unmask = () => {
-    viewer.setDisplayLayer('revision-mask', null);
-    masking = false;
-  };
-  const applyMask = () => {
-    if (suspended.size || !controller || controller.state.fraction === 0) { unmask(); return; }
-    masking = true;
-    viewer.setDisplayLayer('revision-mask', viewer.models
-      .filter((model) => !drawnNames.has(model.name))
-      .map((target) => ({ target, style: { hidden: true } })));
-  };
-  const mask = (models) => {
-    drawnNames = new Set([...models].map((model) => model.name));
-    applyMask();
-  };
   const clear = () => {
-    unmask();
     controller?.dispose();
     controller = null;
     setHelpers();
@@ -151,7 +129,7 @@ export function createRevisions({ viewer, stage, catalog, findOverlay, findSourc
     const active = new Set([...activeHelpers].filter((model) => helperModels.has(model) ||
       Object.entries(report.overlays ?? {}).some(([key]) => findOverlay(selected, key) === model)));
     const nextSignature = JSON.stringify([selected, meta, references]);
-    if (signature === nextSignature && controller) { setHelpers(active); mask(activeHelpers); return; }
+    if (signature === nextSignature && controller) { setHelpers(active); return; }
     const position = current?.report === selected ? controller?.state.position : undefined;
     clear();
     try {
@@ -161,8 +139,6 @@ export function createRevisions({ viewer, stage, catalog, findOverlay, findSourc
       controller.setSuspended('playback', suspended.has('playback'));
       controller.setSuspended('presentation', suspended.has('presentation'));
       current = { report: selected, meta };
-      // A changed publication has new geometry/metadata: an old commit does not identify it.
-      mask(activeHelpers);
     } catch (error) { clear(); console.warn('Invalid revision report', selected, error); }
   };
   picker.addEventListener('change', () => { selected = picker.value; explicitSelection = true; choose(catalog); });
@@ -187,7 +163,7 @@ export function createRevisions({ viewer, stage, catalog, findOverlay, findSourc
       if (on) suspended.add(reason); else suspended.delete(reason);
       try { controller?.setSuspended(reason, on); }
       catch { clear(); } // Cinema may have disposed the controller when catalog geometry was removed.
-      if (suspended.size) { setHelpers(); unmask(); }
+      if (suspended.size) setHelpers();
       else if (catalog) choose(catalog);
     },
     dispose() {

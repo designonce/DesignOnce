@@ -19,7 +19,8 @@ const LABEL_GAP = 8;
 /**
  * The slider is owned by the viewer; input updates frames and completion commits state. Each stop
  * has a node on the track and a label above it; badges under the track turn the surfaces of each
- * kind of region on and off.
+ * kind of region on and off. A toggle at the other end of the badges turns the whole comparison
+ * off; then the labels and track are hidden and the panel keeps only its row of badges.
  */
 export class RevisionControl {
   private readonly root: HTMLElement;
@@ -28,6 +29,7 @@ export class RevisionControl {
   private readonly labelRow: HTMLElement;
   private readonly nodes: HTMLElement[] = [];
   private readonly badges = new Map<RevisionRegion, HTMLButtonElement>();
+  private readonly toggle: HTMLButtonElement;
   private readonly options: RevisionOptions;
   private readonly move: (position: number, commit: boolean) => void;
   private readonly resize: ResizeObserver | null = null;
@@ -38,6 +40,8 @@ export class RevisionControl {
     move: (position: number, commit: boolean) => void,
     regions: Readonly<RevisionRegions> = { added: true, removed: true, common: true },
     showRegion: (region: RevisionRegion, on: boolean) => void = () => {},
+    shown = true,
+    show: (on: boolean) => void = () => {},
   ) {
     this.options = options;
     this.move = move;
@@ -142,6 +146,18 @@ export class RevisionControl {
       this.badges.set(region, badge);
       legend.append(badge);
     }
+    this.toggle = doc.createElement('button');
+    this.toggle.type = 'button';
+    this.toggle.className = 'golf-revisions-badge golf-revisions-toggle';
+    this.toggle.title = 'Show the comparison between revisions';
+    this.toggle.textContent = 'Compare';
+    this.toggle.addEventListener('click', () => {
+      const on = this.toggle.getAttribute('aria-pressed') !== 'true';
+      this.setShown(on);
+      show(on);
+    });
+    legend.append(this.toggle);
+    this.setShown(shown);
     this.root.append(this.labelRow, track, legend);
     host.append(this.root);
     if (typeof ResizeObserver === 'function') {
@@ -220,6 +236,13 @@ export class RevisionControl {
   setRegions(regions: Readonly<RevisionRegions>): void {
     for (const [region, badge] of this.badges)
       badge.setAttribute('aria-pressed', String(regions[region]));
+  }
+
+  /** Shows the labels and track, or with `on` false hides them and keeps the badges. */
+  setShown(on: boolean): void {
+    this.toggle.setAttribute('aria-pressed', String(on));
+    this.root.dataset.shown = String(on);
+    if (on) this.layoutLabels();
   }
 
   dispose(): void {

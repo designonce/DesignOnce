@@ -149,7 +149,13 @@ export function transitionFrames(u: number, before: string, after: string): Tran
   };
 }
 
-/** Assemble the temporary display entries for one slider frame. */
+/**
+ * Assemble the temporary display entries for one slider frame. Every instance of `models`, which
+ * are all the models the viewer shows, is hidden but the stop's objects at a stop, and but the
+ * stops' and regions' objects between stops. With the comparison turned off (`shown` false) only
+ * the regions' objects that are no stop's objects stay hidden, and the user's own visibility
+ * shows the rest. While `suspended` the frame hides nothing.
+ */
 export function revisionFrameEntries(
   stops: readonly RevisionStop[],
   pairs: readonly RevisionPair[],
@@ -157,6 +163,7 @@ export function revisionFrameEntries(
   models: ReadonlySet<string>,
   paths: ReadonlyMap<RevisionObject, { model: string; path: string }>,
   regions: Readonly<RevisionRegions>,
+  shown: boolean,
   suspended: boolean,
   instances: (model: string, path: string) => readonly { path: string; part?: string }[],
   target: (model: string, path: string) => RevisionObject,
@@ -186,7 +193,16 @@ export function revisionFrameEntries(
     }
   };
   if (suspended) frames.clear();
-  else if (Number.isInteger(position)) add(stops[position].objects, { visible: true });
+  else if (!shown) {
+    frames.clear();
+    const sources = new Set(stops.flatMap((stop) => stop.objects));
+    for (const pair of pairs)
+      for (const region of ['common', 'removed', 'added'] as const)
+        add(
+          pair[region].filter((object) => !sources.has(object)),
+          { visible: false },
+        );
+  } else if (Number.isInteger(position)) add(stops[position].objects, { visible: true });
   else {
     const k = Math.floor(position);
     const pair = pairs[k];

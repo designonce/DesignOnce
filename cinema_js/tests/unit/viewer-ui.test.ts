@@ -743,6 +743,7 @@ test('the revision slider shows labels, nodes on the track and region badges, no
     const base = { model: 'a', path: '/0' };
     const moves: Array<[number, boolean]> = [];
     const shown: Array<[string, boolean]> = [];
+    const compared: boolean[] = [];
     const control = new RevisionControl(
       holder,
       {
@@ -756,6 +757,8 @@ test('the revision slider shows labels, nodes on the track and region badges, no
       (position, commit) => moves.push([position, commit]),
       { added: true, removed: false, common: true },
       (region, on) => shown.push([region, on]),
+      true,
+      (on) => compared.push(on),
     );
     const panel = root.find('golf-revisions')[0];
     assert.deepEqual(
@@ -781,7 +784,14 @@ test('the revision slider shows labels, nodes on the track and region badges, no
     );
 
     // Badges: one per kind of region, showing the viewer's state and toggling it.
-    const badges = root.find('golf-revisions-badge');
+    const [toggle, ...others] = root.find('golf-revisions-toggle');
+    assert.equal(others.length, 0);
+    const badges = root.find('golf-revisions-badge').filter((badge) => badge !== toggle);
+    assert.equal(
+      root.find('golf-revisions-legend')[0].children.at(-1),
+      toggle,
+      'the comparison toggle is at the other end of the badges',
+    );
     assert.deepEqual(
       badges.map((badge) => badge.children[1].textContent),
       ['Added', 'Removed', 'Shared'],
@@ -808,6 +818,17 @@ test('the revision slider shows labels, nodes on the track and region badges, no
       badges.map((badge) => badge.getAttribute('aria-pressed')),
       ['true', 'true', 'false'],
     );
+
+    // The toggle turns the whole comparison off; then the slider and region badges are hidden.
+    assert.equal(toggle.getAttribute('aria-pressed'), 'true');
+    assert.equal(panel.dataset.shown, 'true');
+    toggle.click();
+    assert.deepEqual(compared, [false]);
+    assert.equal(toggle.getAttribute('aria-pressed'), 'false');
+    assert.equal(panel.dataset.shown, 'false');
+    control.setShown(true);
+    assert.equal(panel.dataset.shown, 'true');
+    assert.deepEqual(compared, [false], 'the viewer setting the state does not call back');
 
     control.update({ position: 0.4, from: 'a', to: 'b', fraction: 0.4 });
     assert.equal(range.getAttribute('aria-valuetext'), 'Rev A → Rev B · 40%');

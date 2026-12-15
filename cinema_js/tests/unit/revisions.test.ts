@@ -330,6 +330,75 @@ test('revision stops retain source styles; intermediate frames fade regions with
   viewer.dispose();
 });
 
+test('the slider shows only its stop and can be turned off to give the scene back', async () => {
+  const port = new FakeRenderer();
+  const session = new Session(async (s) => {
+    s.host = createKernel(golf, 'page', dataModuleLoader);
+    return directTransport(s.host);
+  }, 'page');
+  const viewer = createViewer({} as HTMLElement, { kernel: 'page' }, { session, port: () => port });
+  const bytes = golf.export_transfer(
+    new golf.Group('root').with_part(golf.Part.cuboid(10, 10, 10)),
+    0.1,
+    15,
+  );
+  const [a, b, added, other] = [
+    await viewer.load(bytes),
+    await viewer.load(bytes),
+    await viewer.load(bytes),
+    await viewer.load(bytes),
+  ];
+  const base = (model: typeof a) => ({
+    model: model.name,
+    path: viewer.nodes(model.name).find((n) => n.part !== undefined)?.path ?? '',
+  });
+  const slider = viewer.revisions({
+    stops: [
+      { key: 'a', label: 'A', objects: [a], base: base(a) },
+      { key: 'b', label: 'B', objects: [b], base: base(b) },
+    ],
+    pairs: [{ ...pair(), added: [added] }],
+    position: 0,
+  });
+  const shown = async (model: typeof a) => {
+    port.tick(0);
+    await new Promise((resolve) => setImmediate(resolve));
+    const calls = port.of('setStyles').filter((c) => c[0] === model.name);
+    return (calls.at(-1)?.[2] as InstanceStyle[])[0].face.visible;
+  };
+  assert.equal(await shown(a), true);
+  for (const model of [b, added, other])
+    assert.equal(await shown(model), false, 'a stop hides every model but its own');
+  slider.setPosition(0.5);
+  assert.equal(await shown(other), false, 'between stops an unrelated model is hidden');
+  const late = await viewer.load(bytes);
+  assert.equal(await shown(late), false, 'a model loaded later is hidden too');
+
+  assert.equal(viewer.revisionsShown, true);
+  viewer.setRevisionsShown(false);
+  for (const model of [a, b, other, late])
+    assert.equal(await shown(model), true, 'off, the slider leaves visibility to the user');
+  assert.equal(await shown(added), false, 'off, the regions stay hidden');
+  other.visible = false;
+  assert.equal(await shown(other), false, 'off, a hide by the user applies');
+  other.visible = true;
+  const again = viewer.revisions({
+    stops: [
+      { key: 'a', label: 'A', objects: [a], base: base(a) },
+      { key: 'b', label: 'B', objects: [b], base: base(b) },
+    ],
+    pairs: [{ ...pair(), added: [added] }],
+    position: 1,
+  });
+  assert.equal(await shown(a), true, 'a new slider keeps the comparison off');
+  viewer.setRevisionsShown(true);
+  assert.equal(await shown(a), false);
+  assert.equal(await shown(b), true);
+  assert.throws(() => viewer.setRevisionsShown('no' as unknown as boolean));
+  again.dispose();
+  viewer.dispose();
+});
+
 test('transition frames meet the stops without a jump', () => {
   const near = (a: number | undefined, b: number) =>
     assert.ok(Math.abs((a ?? 1) - b) < 1e-6, `${a} is not ${b}`);

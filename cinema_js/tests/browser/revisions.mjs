@@ -224,6 +224,25 @@ try {
   const stopOff = await image();
   check(stopOff[0].drawn === atStop[0].drawn, 'a stop is drawn whole with every badge off');
   for (const name of ['Added', 'Removed', 'Shared']) badge(name).click();
+  // The toggle turns the comparison off: the user's visibility shows the sources, the regions stay
+  // hidden, and the control keeps its row of badges but not its track.
+  const toggle = document.querySelector('.golf-revisions-toggle');
+  toggle.click();
+  const off = await image();
+  check(
+    !viewer.revisionsShown &&
+      document.querySelector('.golf-revisions-track').offsetParent === null &&
+      toggle.offsetParent !== null &&
+      badge('Added').offsetParent !== null,
+    'off, the track is hidden and the badges stay',
+  );
+  check(
+    off.slice(0, 2).every((c) => c.drawn > c.area * 0.5) &&
+      off.slice(2).every((c) => c.drawn === 0),
+    `off, both sources are drawn and no region: ${JSON.stringify(off)}`,
+  );
+  toggle.click();
+  check((await image())[1].drawn === 0, 'on again, the stop hides the other source');
   split.dispose();
   for (const model of solids) await model.remove();
 
