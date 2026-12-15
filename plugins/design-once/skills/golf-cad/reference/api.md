@@ -74,16 +74,18 @@ below give their APIs.
   `part()`; sheets that `split_by` refuses raise `UnsupportedError`. Sheets in this part raise
   `UnsupportedError`.
 - `part.extrude_entities(faces, edges, vertices, direction, distance)` sweeps the part's own
-  entities beside it and returns `Pieces`: each planar face a solid, each line or arc edge a sheet,
-  each vertex a wire line. `part.revolve_entities(faces, edges, vertices, axis, angle)` turns them
-  by `angle` degrees about any axis: a vertex sweeps an arc, a line skew to the axis part of a
-  hyperboloid, and a face the space it passes through. Each face's solid is a piece of its own,
-  split where it overlaps another's or the part's as `pieces` does; a face of a sheet becomes what
-  it sweeps, and an edge or vertex of a face swept adds nothing. A sweep that stays in a plane gives
-  what it covers: a face moved along its plane or turned about its normal a sheet, an edge moved
-  along itself a line, a vertex on the axis a point. Faces must be planar and edges lines or arcs;
-  an arc across an axis through its centre, turned more than 180 degrees, raises `UnsupportedError`.
-  Pass `[]` for a kind you do not sweep; the part is unchanged.
+  entities beside it and returns `Pieces`: each planar face a solid, each edge a sheet, each vertex
+  a wire line. `part.revolve_entities(faces, edges, vertices, axis, angle)` turns them by `angle`
+  degrees about any axis: a vertex sweeps an arc, a line skew to the axis part of a hyperboloid, and
+  a face the space it passes through. Each face's solid is a piece of its own, split where it
+  overlaps another's or the part's as `pieces` does; a face of a sheet becomes what it sweeps, and
+  an edge or vertex of a face swept adds nothing. A sweep that stays in a plane gives what it
+  covers: a face moved along its plane or turned about its normal a sheet, an edge moved along
+  itself a line, a vertex on the axis a point. Faces must be planar, with edges that are lines, arcs
+  of circles or ellipses, or splines. An edge of any kind sweeps: a helix exactly where it is moved,
+  or turned about its own axis, and a spline fitted to it otherwise. An arc across an axis through
+  its centre, turned more than 180 degrees, raises `UnsupportedError`. Pass `[]` for a kind you do
+  not sweep; the part is unchanged.
 - `part.cookie_cut(tool, Combine.Cut)` edits the receiver: it keeps the part's faces that the
   Boolean (`Combine.Fuse`, `Combine.Cut` or `Combine.Intersect`) with `tool` keeps, cut where
   `tool`'s faces cross them, as sheets in place of its solids. It keeps no part of `tool`'s faces,
@@ -124,23 +126,29 @@ below give their APIs.
   edges, and convex and concave blends that meet at one vertex (round those in two calls where they
   do not meet). Both refuse a radius larger than a corner's (equal to it closes the corner with a
   sphere), larger than a curved face's radius, or one that reaches a whole circle's axis.
-  `fillet_cut` takes lines and arcs, but not more than two blends at a vertex, concave blends that
-  meet, or convex and concave edges in one call.
+  `fillet_cut` takes lines, arcs and splines in the plane of one of their faces, but not more than
+  two blends at a vertex, concave blends that meet, or convex and concave edges in one call.
 - `fillet_varying(edges, start_radius, end_radius)` rounds each edge by a radius that changes
   linearly from its start, the first point of `edge.ends(part)`, to its end. Equal radii round the
   edges as `fillet` does. Different radii take lines between two planes whose end vertices are
-  corners of three planes that no other chosen edge shares.
+  corners of three planes, and arcs on a plane beside a cylinder or cone about their axis that end
+  on planes square to them, at vertices no other chosen edge shares.
 - `fillet_law(edges, knots, radii)` rounds each edge by a radius that follows a B-spline law of
   degree 1 to 3: `radii` are its control values over the clamped `knots`, the first knot at the
   edge's start and the last at its end, in proportion to length. For example
   `knots=[0, 0, 0, 1, 1, 1]`, `radii=[4, 2, 4]` narrows to the middle and widens again. Equal radii
-  round as `fillet` does. Other laws take the edges `fillet_varying` takes. A smooth law gives one
-  exact face; where the slope rises at a knot a band of the ball joins two faces, and where it drops
-  between linear stretches the two faces meet in a crease. A law whose slope drops at a knot next to
-  a curved stretch, or that bends too sharply for its balls, is refused.
+  round as `fillet` does. Other laws take lines `fillet_varying` takes, and chains of lines and arcs
+  on a plane that meet tangentially, such as the rim of an extruded rounded rectangle, whose open
+  ends are on planes square to them. Along a chain each section square to an edge is the arc of the
+  law's radius; where two edges' radii differ at the vertex they share, a flat face between their
+  two sections joins them. Along a line a smooth law gives one exact face; where the slope rises at
+  a knot a band of the ball joins two faces, and where it drops between linear stretches the two
+  faces meet in a crease. A law whose slope drops at a knot next to a curved stretch, or that bends
+  too sharply for its balls, is refused.
 - `chamfer_law(edges, knots, distances)` bevels each edge back along each face by a distance that
-  follows a law, given as `fillet_law` takes its radii: one flat-sectioned face along the edge,
-  split where the law's slope jumps. The end faces of a varying chamfer must be square to its edge.
+  follows a law, given as `fillet_law` takes its radii and its edges: one flat-sectioned face along
+  the edge, split where the law's slope jumps. The end faces of a varying chamfer must be square to
+  its edge.
 - `chamfer_offsets(edges, first, second, reference=None)` bevels with a face `first` from
   `reference` and `second` from each edge's other face, measured along each face's normal, where
   `chamfer_two_distances` measures along the faces. Unequal distances need `reference`. It takes the
@@ -194,16 +202,17 @@ below give their APIs.
   than along whole inner loops of the faces beside them, such as a fillet between two walls.
 - `offset`, `shell`, `shell_outward` and `draft` move faces. They support planes, cylinders, cones,
   spheres and tori whose edges are lines and circles, at vertices of three faces, or of more where
-  the moved faces still meet in one point and no edge there is rounded. They refuse other edges,
-  loft and sweep faces, and other vertices of more than three faces. The sharp forms round no edges,
-  so they take any vertex of more than three faces where the moved faces still meet in one point, as
-  at a square pyramid's apex. A curved `fillet_law` face moves exactly to the fillet of the same
-  balls grown or shrunk by the distance, so `offset` and `shell` work on such parts both ways:
-  moving out, the edge where the fillet meets an end face is rounded by a pipe of the distance about
-  where it was. `thicken` and sheet offsets move such faces too. Shrinking a ball to no radius is
-  refused. A `chamfer_law` face moves exactly with `offset` inward and `shell`; `offset` outward
-  refuses it. Where they refuse, build the offset shape again from its sketch, offset with
-  `sketch.offset(d)`.
+  the moved faces still meet in one point and no edge there is rounded. `draft` also turns faces
+  extruded from splines along the plane's normal, and `offset` and `shell` move them. They refuse
+  other edges, loft and sweep faces, and other vertices of more than three faces. The sharp forms
+  round no edges, so they take any vertex of more than three faces where the moved faces still meet
+  in one point, as at a square pyramid's apex. A curved `fillet_law` face along a line alone moves
+  exactly to the fillet of the same balls grown or shrunk by the distance, so `offset` and `shell`
+  work on such parts both ways: moving out, the edge where the fillet meets an end face is rounded
+  by a pipe of the distance about where it was. `thicken` and sheet offsets move such faces too.
+  Shrinking a ball to no radius is refused. A `chamfer_law` face moves exactly with `offset` inward
+  and `shell`; `offset` outward refuses it. Where they refuse, build the offset shape again from its
+  sketch, offset with `sketch.offset(d)`.
 - `hole(locations, radius, depth=None)`: a hole at each location, going along the location's -z from
   its origin, `depth` deep or through the part when `depth` is `None`. Put the locations on the face
   to drill, such as `Location.translation(x, y, top)`.
@@ -388,8 +397,8 @@ part. `Sketch` and `Chain` are handles, like `Body`; each method takes the part 
 - `fillet_corners(part, r)` rounds every corner of the outlines and holes; `offset(part, d)` grows
   by `d`, with round corners, or shrinks where `d` is negative;
   `split(part, (x, y), (dx, dy), Keep.Above)` keeps the part left of the line through `(x, y)` along
-  `(dx, dy)` (`Keep.Below` the right). A corner beside a spline is not supported yet; an offset
-  moves a spline as a cubic within 1e-6 mm.
+  `(dx, dy)` (`Keep.Below` the right). Corners beside splines round too; an offset moves a spline as
+  a cubic within 1e-6 mm.
 
 - `offset_with(part, d, Corners.Extend)` keeps corners sharp: each corner the outline moves away
   from gets two lines on along the moved sides to where they meet (`Corners.Round` is `offset`).
@@ -405,13 +414,15 @@ part. `Sketch` and `Chain` are handles, like `Body`; each method takes the part 
   `extrude(part, distance)` adds a body for each region and returns one `Extruded` for each:
   `.body()`, `.start_faces()` (on the sketch's plane), `.end_faces()` (`distance` along its normal,
   against it where negative) and `.walls()`. `extrude_both_ways(part, d)`,
-  `extrude_along(part, direction, d)` (the direction along the plane's normal, either way),
-  `revolve(part, axis, angle=360)`, `sweep(part, path, frenet=False)` return the bodies they add.
+  `extrude_along(part, direction, d)` (every point moves `d` along the direction, which may lean
+  from the plane's normal but not lie in the plane), `revolve(part, axis, angle=360)`,
+  `sweep(part, path, frenet=False)` return the bodies they add.
 
 - `sweep_translated(part, path)` carries the sketch along the path without turning it: each point
   follows the path moved to start there. The path must keep rising along the sketch's normal, or
-  keep falling; a helix is refused. `sweep_translated_open(part, path)`, on a sketch or a `Chain`,
-  adds its faces without the sketch at the path's ends, as sheets.
+  keep falling; a helix may turn about an axis that leans from that normal if it still rises at
+  every point. `sweep_translated_open(part, path)`, on a sketch or a `Chain`, adds its faces without
+  the sketch at the path's ends, as sheets.
 
 - `face(part)` adds one sheet for each region: the flat face it bounds, with its holes.
 
@@ -454,7 +465,7 @@ part. `Sketch` and `Chain` are handles, like `Body`; each method takes the part 
   it crosses itself or another.
 
 - `extrude_tapered(part, distance, angle)` leans the sides in by `angle` degrees, out where
-  negative; a sketch with splines is not supported yet.
+  negative; splines taper too, and a loop of one spline gets two side faces, one for each half.
   `extrude_tapered_rounded(part, distance, angle)` fills each corner the sides move apart at with a
   cone whose tip is at the corner, so a rectangle leaning out has round corners at the top; corners
   the sides close in at stay sharp.
@@ -787,7 +798,8 @@ scripts use golf's names above.
 - `Path.line(a, b)`, `polyline(points)`, `arc(centre, axis, start, angle)`, `arc_through(a, b, c)`,
   `helix(pitch, height, radius)`, `helix_placed(radius, pitch, height, location)`,
   `helix_about(axis, start, radius, pitch, height)`, `spline(points, tangents=None)`; `a.then(b)` or
-  `a + b` joins lines and arcs. `start()`, `end()`, `start_direction()`.
+  `a + b` joins any of them end to end. A negative pitch makes a left-handed helix. `start()`,
+  `end()`, `start_direction()`.
 - `helix_tapered(pitch, height, start_radius, end_radius)`,
   `helix_tapered_placed(start_radius, end_radius, pitch, height, location)` and
   `helix_tapered_about(axis, start, start_radius, end_radius, pitch, height)` are the helices above
