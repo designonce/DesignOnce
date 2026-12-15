@@ -11,6 +11,9 @@ steps first.
 Read `pyproject.toml` for the named models, prerequisites and output directories. For a multi-file
 assembly, read [project targets and saved models](reference/saved-models.md).
 
+For supplied models, complete [golf](../golf/SKILL.md)'s first-frame steps before inspection or
+analysis.
+
 ## Build and inspect
 
 1. Write a builder under `src/`. Return the part alongside a separate dataclass of named feature

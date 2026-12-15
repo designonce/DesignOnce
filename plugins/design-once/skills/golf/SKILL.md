@@ -30,7 +30,9 @@ Use `golf render` only for:
 - a PDF, printed sheet or other static file the user asked for, which cannot hold a 3D viewer.
 
 If the viewer cannot be shown, fix the route (`golf setup diagnose`, another page route) instead of
-sending images. Send images only if the user asks for them.
+sending images. Send images only if the user asks for them. On a failed artifact view, the page can
+show labelled still images of built models and revision stops; these do not replace a working 3D
+view.
 
 1. For a hosted ChatGPT project, obtain the Site's Git checkout first. Ask before creating a Site
    unless the user requested one. If the user declines hosting, work in a local Git repository.
@@ -48,7 +50,8 @@ sending images. Send images only if the user asks for them.
    and continue. Install a missing golf with [design-once](../design-once/SKILL.md). Run `golf init`
    in the selected project; pass one or two supplied STEP files on this first call. It copies the
    files and writes builders. Keep authored files and the pinned environment in an existing project.
-   Use `golf setup --check` if display fails or capabilities are uncertain.
+   Use `golf setup --check` if display fails or capabilities are uncertain. `next_required_step` and
+   the warning in `warnings` are reminders, not proof that the user saw the models.
 
 3. With neither supplied input nor an existing model, open the private empty stage using step 4
    before writing a builder. Otherwise run `golf build` for the default model, or
@@ -61,8 +64,7 @@ sending images. Send images only if the user asks for them.
    write `src/PACKAGE/NAME.py` like the builders `golf init` writes: read the asset with
    `read_step_asset` and return its `.assembly`. Run `golf build NAME` and show it. There is no
    separate add command; `golf init` accepts at most two STEP files. `golf context` lists existing
-   models and reports; for STEP revisions see
-   [comparison guidance](../golf-review/reference/compare.md).
+   models and reports.
 
 4. Show the model through this session's host. Read only the session file for this host:
 
@@ -74,18 +76,25 @@ sending images. Send images only if the user asks for them.
    | Approved ChatGPT Site             | [Codex Site](../golf-cad/sessions/codex-artifact.md)       |
 
    If golf cannot download the viewer files, tell the user the URL and folder it names; do not look
-   for the files elsewhere. If display cannot be confirmed, say so and offer `golf setup diagnose`
-   or another working page route; do not send images in place of the viewer. If the stage fails, run
-   `golf live status`, repair or restart it, and follow the failure output. For a new model, return
-   geometry from the configured build function, build it and show it through the same route.
+   for the files elsewhere. For an artifact client that cannot load jsDelivr, use the bundled
+   preparation instructions in the [artifact session](../golf-cad/sessions/claude-artifact.md). If
+   display cannot be confirmed, say so and offer `golf setup diagnose` or another working page
+   route; do not send images in place of the viewer. A failed artifact view can show its prepared
+   still images. If a local live stage fails, run `golf live status`, repair or restart it, and
+   follow the failure output. For an artifact failure, read both `golf_context/runtime` and
+   `golf_context/runtime_failure` as described in the
+   [artifact session](../golf-cad/sessions/claude-artifact.md); do not run local repair commands.
+   For a new model, return geometry from the configured build function, build it and show it through
+   the same route.
 
-   Show every visual result on the renderer stage. Never show screenshots or images. If the user
-   explicitly asks for an image file, `golf render --out DIR` can make one. To show any difference
-   between models or revisions, publish a revision report with the built-in entry
-   `golf_live_worker.revisions:compare` and show its slider on the stage; see
-   [comparison guidance](../golf-review/reference/compare.md).
+   Show every visual result on the renderer stage. Never show screenshots or images instead of a
+   working 3D view. A failed artifact stage can show prepared still images. If the user explicitly
+   asks for an image file, `golf render --out DIR` can make one. After the first frame, to show any
+   difference between models or revisions, publish a revision report with the built-in entry
+   `golf_live_worker.revisions:compare` and show its slider on the stage.
 
-5. Continue with only the skill needed for the task:
+5. After the first stage, read [comparison guidance](../golf-review/reference/compare.md) for STEP
+   revisions. Continue with only the skill needed for the task:
 
    | Task                                             | Read                                                                        |
    | ------------------------------------------------ | --------------------------------------------------------------------------- |
