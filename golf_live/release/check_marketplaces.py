@@ -88,22 +88,24 @@ def check_names(folder: Path, channel: str, expected_name: str) -> None:
         manifest = json.loads((folder / "plugins/design-once" / kind / "plugin.json").read_text())
         if manifest["name"] != expected_name:
             raise ValueError(f"{channel} {kind} manifest has the wrong name")
-        if channel == "beta":
+        if channel == "beta" or channel.startswith("branch-"):
             label = (
                 manifest.get("interface", {}).get("displayName")
                 if kind == ".codex-plugin"
                 else manifest.get("displayName")
             )
-            if label != "Design once (beta)":
+            expected_label = "beta" if channel == "beta" else channel.removeprefix("branch-")
+            if label != f"Design once ({expected_label})":
                 raise ValueError(f"{channel} {kind} manifest has the wrong display name")
     for kind, catalog_path in (
         ("claude", folder / ".claude-plugin/marketplace.json"),
         ("codex", folder / ".agents/plugins/marketplace.json"),
     ):
         catalog = json.loads(catalog_path.read_text())
-        if catalog["name"] != publish_marketplace.MARKETPLACE or [p["name"] for p in catalog["plugins"]] != [
-            expected_name
-        ]:
+        expected_market = (
+            publish_marketplace.BRANCH_MARKETPLACE if channel.startswith("branch-") else publish_marketplace.MARKETPLACE
+        )
+        if catalog["name"] != expected_market or [p["name"] for p in catalog["plugins"]] != [expected_name]:
             raise ValueError(f"{channel} {kind} branch catalog does not list only {expected_name}: {catalog}")
 
 
@@ -217,23 +219,66 @@ def check(oss: Path) -> None:
                 raise ValueError(f"Codex did not discover the {channel} branch catalog: {listing}")
         print("PASS full and beta branches", flush=True)
 
-        branch = root / "branch"
-        render(oss, branch, "branch-schema-check")
-        check_names(branch, "branch-schema-check", "design-once")
-        validate_claude(
-            [branch / ".claude-plugin/marketplace.json", branch / "plugins/design-once/.claude-plugin/plugin.json"],
-            root,
-            env,
-        )
-        (root / "codex-branch").mkdir()
-        branch_env = {**env, "CODEX_HOME": str(root / "codex-branch")}
-        run([*CODEX, "plugin", "marketplace", "add", str(branch), "--json"], root, branch_env)
-        listing = run([*CODEX, "plugin", "list", "--marketplace", market, "--available", "--json"], root, branch_env)
-        if [(p["pluginId"], p["version"]) for p in listing["available"]] != [
-            (f"design-once@{market}", "0.2.0-dev.20261127000000")
-        ]:
-            raise ValueError(f"Codex did not discover the branch plugin: {listing}")
+        # A separate initialized golf-live main lists two moving plugin refs.
+        tags = ["branch-schema-check", "branch-second"]
+        branch_repo = root / "golf-live"
+        for tag in tags:
+            folder = root / tag
+            render(oss, folder, tag)
+            check_names(folder, tag, publish_marketplace.branch_plugin_name(tag))
+            validate_claude(
+                [folder / ".claude-plugin/marketplace.json", folder / "plugins/design-once/.claude-plugin/plugin.json"],
+                root,
+                env,
+            )
+            commit_all(folder, env, publish_marketplace.branch_for(tag), f"{tag} fixture")
+        catalogs = publish_marketplace.branch_catalogs(tags)
+        publish_marketplace.validate_branch_catalogs(catalogs)
+        for relative, catalog in catalogs.items():
+            for entry in catalog["plugins"]:
+                entry["source"]["url"] = branch_repo.as_uri()
+            path = branch_repo / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(catalog))
+        commit_all(branch_repo, env, "main", "golf-live main fixture")
+        for tag in tags:
+            git(
+                branch_repo,
+                env,
+                "fetch",
+                str(root / tag),
+                f"{publish_marketplace.branch_for(tag)}:{publish_marketplace.branch_for(tag)}",
+            )
+        validate_claude([branch_repo / ".claude-plugin/marketplace.json"], root, env)
+        run([*CLAUDE, "plugin", "marketplace", "add", str(branch_repo), "--json"], root, env)
+        for tag in tags:
+            name = publish_marketplace.branch_plugin_name(tag)
+            run([*CLAUDE, "plugin", "install", f"{name}@golf-live", "--json"], root, env)
+        found = {
+            (p["id"], p["version"])
+            for p in run([*CLAUDE, "plugin", "list", "--json"], root, env)
+            if p["id"].endswith("@golf-live")
+        }
+        if found != {
+            (f"{publish_marketplace.branch_plugin_name(tag)}@golf-live", "0.2.0.dev20261127000000") for tag in tags
+        }:
+            raise ValueError(f"Claude did not install both branch plugins: {found}")
+        run([*CODEX, "plugin", "marketplace", "add", str(branch_repo), "--json"], root, env)
+        listing = run([*CODEX, "plugin", "list", "--marketplace", "golf-live", "--available", "--json"], root, env)
+        if {p["pluginId"] for p in listing["available"]} != {
+            f"{publish_marketplace.branch_plugin_name(tag)}@golf-live" for tag in tags
+        }:
+            raise ValueError(f"Codex did not discover both branches: {listing}")
+        for tag in tags:
+            installed = run(
+                [*CODEX, "plugin", "add", f"{publish_marketplace.branch_plugin_name(tag)}@golf-live", "--json"],
+                root,
+                env,
+            )
+            if installed["version"] != "0.2.0-dev.20261127000000":
+                raise ValueError(f"Codex installed wrong branch version: {installed}")
 
+        branch = root / tags[0]
         codex_manifest = branch / ".agents/plugins/marketplace.json"
         catalog = json.loads(codex_manifest.read_text())
         catalog["plugins"][0]["policy"] = "public"
@@ -249,7 +294,40 @@ def check(oss: Path) -> None:
         report = run([*CLAUDE, "plugin", "validate", str(claude_manifest), "--json"], root, env, valid=False)
         if report["success"] or not any(error["path"] == "owner" for error in report["manifest"]["errors"]):
             raise ValueError(f"Claude did not report the expected owner schema error: {report}")
-        print("PASS branch and malformed marketplaces", flush=True)
+        # Republish with a new version, then refresh both clients from the same main catalog.
+        tag = tags[0]
+        version = "0.2.0.dev20261128000000"
+        publish_marketplace.write_tree(
+            oss,
+            branch,
+            tag,
+            version,
+            {"linux": "schema-check"},
+            "b" * 40,
+            f"https://github.com/{publish_marketplace.RELEASE_REPO}/releases/download/{tag}/"
+            f"design_once-{version}-py3-none-any.whl",
+        )
+        git(branch, env, "add", "--all")
+        git(branch, env, "commit", "-m", "second publish")
+        git(
+            branch_repo,
+            env,
+            "fetch",
+            str(branch),
+            f"+{publish_marketplace.branch_for(tag)}:{publish_marketplace.branch_for(tag)}",
+        )
+        name = publish_marketplace.branch_plugin_name(tag)
+        run([*CLAUDE, "plugin", "marketplace", "update", "golf-live", "--json"], root, env)
+        run([*CLAUDE, "plugin", "update", f"{name}@golf-live", "--json"], root, env)
+        updated = run([*CLAUDE, "plugin", "list", "--json"], root, env)
+        if (f"{name}@golf-live", version) not in {(p["id"], p["version"]) for p in updated}:
+            raise ValueError(f"Claude did not refresh the branch: {updated}")
+        # Local paths cannot use `upgrade` (it requires a Git marketplace); a real
+        # designonce/golf-live registration uses `codex plugin marketplace upgrade golf-live`.
+        updated = run([*CODEX, "plugin", "add", f"{name}@golf-live", "--json"], root, env)
+        if updated["version"] != publish_marketplace.codex_version(version):
+            raise ValueError(f"Codex did not refresh the branch: {updated}")
+        print("PASS two branch plugins, refresh, and malformed marketplaces", flush=True)
 
 
 def main() -> None:

@@ -63,13 +63,26 @@ Ask the agent:
 Using the plugin creator could you build me a plugin from https://github.com/designonce/DesignOnce/tree/plugin/full
 ```
 
-### From the golf-live marketplace
+### Test a developer branch
 
-The plugin used to be in the `golf-live` marketplace (`designonce/golf-live`), which no longer gets
-updates. Uninstall `design-once@golf-live` or `design-once-nightly@golf-live`, remove the
-`golf-live` marketplace, then follow the steps above. A working golf stays installed. The channel
-that was called nightly is now beta: with a nightly golf, the beta plugin offers to install its beta
-build.
+Use the complete sanitized suffix of the published tag. For `branch-foo`, the plugin is
+`design-once-foo@golf-live`. Keep the stable marketplace registered. Disable or uninstall
+`design-once@design-once` or `design-once-beta@design-once` during testing: duplicate `golf` skills
+can trigger. Start a new session after disabling the stable plugin. Ask before replacing a working
+golf.
+
+```sh
+claude plugin marketplace add designonce/golf-live
+claude plugin install design-once-foo@golf-live
+codex plugin marketplace add designonce/golf-live
+codex plugin add design-once-foo@golf-live
+```
+
+In Claude Code, the in-session commands are `/plugin marketplace add designonce/golf-live` and
+`/plugin install design-once-foo@golf-live`. In the Claude app, add
+`https://github.com/designonce/golf-live` and select `design-once-foo`. Claude Chat loads the skills
+but cannot run golf. A cloud session with a limited network must allow `designonce.github.io`. The
+plugin and golf wheels come from GitHub; project dependencies still come from a package registry.
 
 ______________________________________________________________________
 
@@ -106,11 +119,20 @@ plugin. In the Claude app, use the marketplace and plugin update controls. Then 
 ask: “Update golf.” Ask before replacing a working golf.
 
 To switch full and beta, uninstall the current plugin first, then install the other one from the
-same marketplace. Keep the working golf unless you choose a new build. For a developer branch
-release, replace the marketplace registration with `designonce/DesignOnce#plugin/branch-<name>` in
-Claude Code or `designonce/DesignOnce@plugin/branch-<name>` in Codex, and install
-`design-once@design-once`. That branch lists `design-once` only. Replace its registration with
-`designonce/DesignOnce` when you leave the branch.
+same marketplace. For a republished `branch-foo`, refresh and update the branch plugin:
+
+```sh
+claude plugin marketplace update golf-live
+claude plugin update design-once-foo@golf-live
+codex plugin marketplace upgrade golf-live
+codex plugin add design-once-foo@golf-live
+```
+
+In Claude Code, use `/plugin marketplace update golf-live` and
+`/plugin update design-once-foo@golf-live`. When leaving, disable or uninstall the branch plugin and
+re-enable or install the stable plugin. Keep the installed golf CLI until you choose another build.
+If the branch ref disappears, an installed copy may remain cached but updates fail. Choose a live
+branch or the stable plugin.
 
 [Agent instructions](AGENTS.md)
 

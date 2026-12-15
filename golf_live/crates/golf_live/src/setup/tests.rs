@@ -2910,7 +2910,6 @@ fn newest_uses_the_channel_index_and_compares_build_ids() {
     let env = environment(&pairs);
     let old = "0123456789abcdef0123456789abcdef";
     let new = "fedcba9876543210fedcba9876543210";
-    let migration = "If the plugin came from the golf-live marketplace, which no longer gets updates, uninstall it, remove that marketplace, and install design-once-beta@design-once from designonce/DesignOnce.";
     {
         let channel = "branch-feature-123";
         let url = format!(
@@ -2938,9 +2937,11 @@ fn newest_uses_the_channel_index_and_compares_build_ids() {
         let message =
             newer_message(channel, new, Some(old)).expect("new build must announce an update");
         assert!(message.contains("newer build"));
-        assert!(message.contains("/design-once:design-once update"));
-        assert!(!message.contains("golf-live marketplace"));
-        assert!(!message.contains(migration));
+        assert!(message.contains("/design-once-feature-123:design-once update"));
+        assert!(message.contains("update design-once-feature-123@golf-live"));
+        assert!(message.contains("refresh the golf-live marketplace"));
+        assert!(message.contains("codex plugin marketplace upgrade golf-live"));
+        assert!(message.contains("claude plugin update design-once-feature-123@golf-live"));
         assert_eq!(newer_message(channel, new, Some(new)), None);
         assert_eq!(newer_message(channel, new, None), None);
     }
@@ -2971,10 +2972,11 @@ fn newest_uses_the_channel_index_and_compares_build_ids() {
     let candidate =
         newer_message("candidate", &beta, Some(old)).expect("candidate has a newer beta build");
     assert!(candidate.contains("/design-once-beta:design-once update"));
-    assert!(candidate.contains(migration));
+    assert!(candidate.contains("update design-once-beta@design-once"));
+    assert!(candidate.contains("Beta installs from PyPI."));
     let full = newer_message("full", "999.0.0", Some(old)).expect("full has a newer version");
     assert!(full.contains("/design-once:design-once update"));
-    assert!(full.contains("install design-once@design-once from designonce/DesignOnce."));
+    assert!(!full.contains("golf-live marketplace"));
     assert_eq!(newer_message("full", "0.0.0", Some(old)), None);
 }
 

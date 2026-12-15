@@ -359,7 +359,6 @@ def _gh(*args):
 def _publish(args):
     if (
         getattr(args, "tag", None) == "beta"
-        or getattr(args, "pointer_tag", None) == "beta"
         or getattr(args, "index_channel", None) == "beta"
         or getattr(args, "moving_tag", None) == "beta"
     ):
@@ -368,8 +367,8 @@ def _publish(args):
     if any(settings):
         if not all(settings) or not getattr(args, "commit", None):
             sys.exit("Pages publication needs pages branch, index base URL, channel and commit")
-        if args.index_channel != (getattr(args, "moving_tag", None) or getattr(args, "pointer_tag", None)):
-            sys.exit("index channel must match the moving release or pointer")
+        if args.index_channel != getattr(args, "moving_tag", None):
+            sys.exit("index channel must match the moving release")
         install_command(args.index_base_url, args.index_channel, args.version)
     names = sorted(name for name in os.listdir(args.directory) if name.endswith(".whl"))
     expected = args.expected_wheel
@@ -445,9 +444,6 @@ def _publish(args):
         if getattr(args, "pages_branch", None):
             update_pages(args.repo, args.pages_branch, args.index_channel)
             _wait_index(args, base, names)
-        if getattr(args, "pointer_tag", None):
-            index.update(_install_fields(args, index["launcher"]))
-            _update_pointer(args, index)
     if args.latest_tag:
         _update_latest(args, base, names)
 
@@ -527,70 +523,6 @@ def _upload_text(repo, tag, files):
             with open(path, "w") as out:
                 out.write(content)
             _retrying(lambda: _gh("release", "upload", tag, path, "--repo", repo, "--clobber"), f"uploading {name}")
-
-
-def _update_pointer(args, index):
-    """Point a moving release, such as beta, at an immutable release's wheels.
-
-    The pointer holds only `<tag>.txt` and `<tag>.json`; its index names the release it points at.
-    Wheels it held itself, from before it only pointed, are deleted once no index names them.
-    """
-    tag = args.pointer_tag
-    if not re.fullmatch(r"beta", tag):
-        sys.exit(f"invalid pointer tag: {tag}")
-    old, before = _moving_state(args.repo, tag)
-    if old is None:
-        _gh(
-            "release",
-            "create",
-            tag,
-            "--repo",
-            args.repo,
-            "--title",
-            tag,
-            "--prerelease",
-            "--notes",
-            f"Points at the newest build of main: {index['tag']}.",
-        )
-        old, before = set(), None
-    pointer = {**index, "tag": tag, "release": index["tag"]}
-    # Builds can finish out of order, including two publishes of the same commit.
-    if before and before.get("committed") and index.get("committed"):
-        if before["committed"] > index["committed"] or (
-            before["committed"] == index["committed"]
-            and _dev_version_key(before["version"]) > _dev_version_key(index["version"])
-        ):
-            print(f"{tag} names {before.get('release')}, a newer build; left in place")
-            return
-    if _moving_state(args.repo, tag)[1] != before:
-        sys.exit(f"another publish changed {tag} meanwhile; publish again")
-    # Check again between the two uploads. GitHub release assets have no compare-and-swap:
-    # simultaneous publishers can still interleave, but a changed JSON index stops this one.
-    _upload_text(args.repo, tag, {tag + ".txt": index.get("install", index["launcher"]) + "\n"})
-    if _moving_state(args.repo, tag)[1] != before:
-        sys.exit(f"another publish changed {tag} meanwhile; publish again")
-    _upload_text(args.repo, tag, {tag + ".json": json.dumps(pointer, indent=2) + "\n"})
-    held = set((before or {}).get("wheels", [])) if before and "release" not in before else set()
-    for name in sorted(old - held - {tag + ".txt", tag + ".json"}):
-        _delete_asset(args.repo, tag, name)
-    _gh(
-        "release",
-        "edit",
-        tag,
-        "--repo",
-        args.repo,
-        "--notes",
-        f"Points at the newest build of main: {index['tag']} (commit {index['commit']}).",
-    )
-    print(f"{tag} now names {index['tag']}")
-
-
-def _dev_version_key(version):
-    """Compare the numeric publication time of two beta versions of one commit."""
-    match = re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.dev(0|[1-9][0-9]*)", version)
-    if not match:
-        sys.exit(f"unsupported beta version: {version!r}")
-    return tuple(int(part) for part in match.groups())
 
 
 def _publish_moving(args, names):
@@ -1006,11 +938,10 @@ def main():
     p.add_argument("--commit", help="Full commit SHA for a moving prerelease.")
     p.add_argument("--branch", help="The branch a release was built from, recorded in its index.")
     p.add_argument("--pr", help="The pull request whose merge was built, recorded in the release's index.")
-    p.add_argument("--pointer-tag", help="After an immutable publish, point this moving release (beta) at it.")
-    p.add_argument("--committed", help="The commit's UTC time (RFC 3339); a pointer never moves to an older commit.")
+    p.add_argument("--committed", help="The commit's UTC time (RFC 3339), recorded in release.json.")
     p.add_argument("--pages-branch", help="Branch containing channel simple-index pages.")
     p.add_argument("--index-base-url", help="Public base URL of the Pages site.")
-    p.add_argument("--index-channel", help="Channel whose simple index is updated before pointers.")
+    p.add_argument("--index-channel", help="Branch channel whose simple index is updated before its release index.")
     p.set_defaults(func=_publish)
 
     p = sub.add_parser("publish-pypi", help="Arguments it does not take go to twine upload.")

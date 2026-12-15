@@ -422,24 +422,30 @@ shared comment thread. The publishing agent must read the database and write pan
 Anyone can install it from the `design-once` marketplace in the public `designonce/DesignOnce`
 repository:
 
-| Branch                 | What it has                                                                                    | Written by                                       |
-| ---------------------- | ---------------------------------------------------------------------------------------------- | ------------------------------------------------ |
-| default (`main`)       | `.claude-plugin/marketplace.json` and `.agents/plugins/marketplace.json`, listing both plugins | the Copybara export of `oss/`                    |
-| `plugin/full`          | the full plugin, as `design-once`, and catalogs that list only it                              | `publish-marketplace` in the release workflow    |
-| `plugin/beta`          | the beta plugin, as `design-once-beta`, and catalogs that list only it                         | `publish-marketplace` in the beta workflow       |
-| `plugin/branch-<name>` | a developer branch release, as `design-once`                                                   | `publish-branch`; deleted when the branch merges |
+| Branch                           | What it has                                                                                    | Written by                                       |
+| -------------------------------- | ---------------------------------------------------------------------------------------------- | ------------------------------------------------ |
+| default (`main`)                 | `.claude-plugin/marketplace.json` and `.agents/plugins/marketplace.json`, listing both plugins | the Copybara export of `oss/`                    |
+| `plugin/full`                    | the full plugin, as `design-once`, and catalogs that list only it                              | `publish-marketplace` in the release workflow    |
+| `plugin/beta`                    | the beta plugin, as `design-once-beta`, and catalogs that list only it                         | `publish-marketplace` in the beta workflow       |
+| golf-live `main`                 | catalogs listing all active `design-once-<name>` branch plugins                                | `publish-branch` and merged-PR cleanup           |
+| golf-live `plugin/branch-<name>` | one developer branch plugin, as `design-once-<name>`                                           | `publish-branch`; deleted when the branch merges |
 
-The default branch's catalogs install each plugin from its branch with a `git-subdir` source, so
-users register `designonce/DesignOnce` once and choose full or beta by plugin ID. The `plugin/*`
-branches hold only the published files, with no history in common with `main`; the publisher starts
-a new one with no parent. Each published plugin has a `golf.json` naming its golf build. The full
-and beta install exact versions from PyPI. A branch plugin uses the `designonce/golf-live` release
-and Pages index. Beta also uses its `golf.json` as its update notice.
+DesignOnce `main` catalogs install full and beta from their `git-subdir` refs. golf-live `main` has
+only Claude and Codex catalogs and a README; it lists all active branch plugins, each from a
+`git-subdir` ref. It has no plugin source directory. The `plugin/*` refs hold the published plugin
+and channel catalogs, with no history in common with `main`. Each plugin has a `golf.json` naming
+its exact build. Full and beta install from PyPI. Branch plugins install from the golf-live Pages
+index backed by GitHub release wheels. Beta also uses `golf.json` as its update notice.
 
-To switch full and beta, uninstall the other plugin before installing the selected one. To enter or
-leave a branch release, replace the marketplace registration. Ask before replacing a working golf.
-Auto-update is off by default; refresh the marketplace and update the selected plugin manually. See
-the [published README](release/marketplace-README.md) for installation steps.
+To switch full and beta, uninstall the other plugin first. To test a branch, add the golf-live
+marketplace without removing DesignOnce. Disable the stable or beta plugin while testing: both
+provide a `golf` skill. Start a new session after disabling the stable plugin. Install
+`design-once-<name>@golf-live`, using the complete sanitized suffix (including its hash). A cloud
+session with a limited network must allow `designonce.github.io`. Claude Chat loads the skills but
+cannot run golf. The plugin and golf wheels come from GitHub; project dependencies still come from a
+package registry. On exit, disable the branch plugin and re-enable stable. Ask before replacing a
+working golf. Refresh the marketplace and plugin after another publish. See the
+[published README](release/marketplace-README.md) for installation steps.
 
 `publish_marketplace.main_catalogs()` defines the default branch's catalogs. Change it and the files
 in `oss/` together; the marketplace check fails if they differ.
@@ -448,10 +454,11 @@ The source plugin's manifests have no version. The publisher sets each channel's
 it installs.
 
 `bargo chores`, CI, and the marketplace publisher check the generated files with pinned Codex and
-Claude CLI versions. The check renders full, beta, and branch releases from the source plugin into a
-local repository laid out like `designonce/DesignOnce`. Claude and Codex install both plugins from
-its default branch's catalogs. Claude checks the marketplace and plugin manifests. Both clients must
-reject deliberately malformed marketplace fields.
+Claude CLI versions. The check renders full and beta into a local DesignOnce fixture and two branch
+plugins into a separate initialized golf-live `main` fixture. Claude and Codex install both branch
+names from one registration, check updated manifest versions, and reject malformed catalogs. No
+GitHub writes are made. The branch publisher checks the clients before pushing the ref and updating
+both main catalogs; it refuses uninitialized golf-live main.
 
 To run this check alone:
 
@@ -512,7 +519,10 @@ GitHub releases in `designonce/golf-live` are for developer branches:
 | --------------- | ------------------------------------------------------------------------------------------ |
 | `branch-<name>` | A developer build: its wheels and the previous build, `<tag>.txt`, and `<tag>.json` files. |
 
-A branch release has five wheels, a `release.json`, and a Pages simple index at
+Run `buck2 run oss//golf_live/release:publish-branch` to publish a branch release and its
+`design-once-<name>@golf-live` plugin. Testers register `designonce/golf-live` and install that
+plugin; the published [README](release/marketplace-README.md) lists the exact Claude and Codex
+commands. A branch release has five wheels, a `release.json`, and a Pages simple index at
 `https://designonce.github.io/golf-live/branch-<name>/simple/`. The index is HTML that links to
 hashed GitHub release wheel assets. The branch `.json` file gives the version, platform build IDs,
 and install command. Its `.txt` file contains that command and one newline.

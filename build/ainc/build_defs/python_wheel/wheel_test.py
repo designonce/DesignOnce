@@ -326,7 +326,6 @@ class MovingPublishTest(unittest.TestCase):
             tag=f"v{version}" if beta else tag,
             title="test release",
             moving_tag=None if beta else tag,
-            pointer_tag="beta" if beta else None,
             pages_branch="gh-pages",
             index_base_url="https://designonce.github.io/golf-live",
             index_channel="beta" if beta else tag,
@@ -379,14 +378,6 @@ class MovingPublishTest(unittest.TestCase):
             if fail_pages:
                 raise RuntimeError("Pages failed")
 
-        def pointer(args, index):
-            self.calls.append(("pointer",))
-            self.assertEqual(
-                index["install"],
-                f"uv tool install --force --index-url https://designonce.github.io/golf-live/beta/simple/ 'design-once=={version}'",
-            )
-            self.assertEqual(index["install_fallback"], f"uv tool install --force '{index['launcher']}'")
-
         def served(index_base, channel, links):
             self.assertEqual(index_base, args.index_base_url)
             self.assertEqual(channel, args.index_channel)
@@ -406,7 +397,6 @@ class MovingPublishTest(unittest.TestCase):
             patch.object(wheel, "_answers", side_effect=answers),
             patch.object(wheel, "update_pages", side_effect=pages),
             patch.object(wheel, "wait_for_pages", side_effect=served),
-            patch.object(wheel, "_update_pointer", side_effect=pointer),
         ):
             wheel._publish(args)
         return sorted(names)
@@ -526,112 +516,6 @@ class MovingPublishTest(unittest.TestCase):
         self.publish("0.1.0.dev1")
         with self.assertRaisesRegex(SystemExit, "already has a wheel"):
             self.publish("0.1.0.dev1")
-
-
-class PointerTest(unittest.TestCase):
-    """beta names an immutable release; wheels it once held itself go once no index names them."""
-
-    def test_the_pointer_names_the_release_and_drops_its_own_old_wheels(self):
-        assets = {
-            "golf-0.1.0.dev1-py3-none-any.whl": b"w",
-            "beta.json": json.dumps({"tag": "beta", "wheels": ["golf-0.1.0.dev1-py3-none-any.whl"]}).encode(),
-        }
-        calls = []
-
-        def state(repo, tag):
-            index = json.loads(assets["beta.json"]) if "beta.json" in assets else None
-            return set(assets), index
-
-        def gh(*command):
-            calls.append(command)
-            if command[:2] == ("release", "upload"):
-                assets[Path(command[3]).name] = Path(command[3]).read_bytes()
-            elif command[:2] == ("api", "repos/example/golf/releases/tags/beta"):
-                return json.dumps({"assets": [{"name": n, "id": n} for n in assets]})
-            elif command[:3] == ("api", "-X", "DELETE"):
-                assets.pop(command[3].split("/")[-1])
-            return ""
-
-        def point(release):
-            index = {
-                "tag": release,
-                "commit": "a" * 40,
-                "launcher": f"https://x/{release}/golf.whl",
-                "install": f"uv tool install --force --index-url https://designonce.github.io/golf-live/beta/simple/ 'design-once=={release[1:]}'",
-                "install_fallback": f"uv tool install --force 'https://x/{release}/golf.whl'",
-                "builds": {"linux": "l"},
-                "wheels": ["golf.whl"],
-            }
-            args = SimpleNamespace(repo="example/golf", pointer_tag="beta")
-            with patch.object(wheel, "_moving_state", side_effect=state), patch.object(wheel, "_gh", side_effect=gh):
-                wheel._update_pointer(args, index)
-
-        point("v0.1.0.dev2")
-        pointer = json.loads(assets["beta.json"])
-        self.assertEqual(pointer["release"], "v0.1.0.dev2")
-        self.assertEqual(pointer["tag"], "beta")
-        self.assertEqual(assets["beta.txt"].decode(), pointer["install"] + "\n")
-        self.assertEqual(pointer["install_fallback"], "uv tool install --force 'https://x/v0.1.0.dev2/golf.whl'")
-        uploads = [Path(c[3]).name for c in calls if c[:2] == ("release", "upload")]
-        self.assertEqual(uploads, ["beta.txt", "beta.json"])
-        # The old index named a wheel beta held, so it stays for one more publish.
-        self.assertIn("golf-0.1.0.dev1-py3-none-any.whl", assets)
-        point("v0.1.0.dev3")
-        self.assertNotIn("golf-0.1.0.dev1-py3-none-any.whl", assets)
-        self.assertEqual(set(assets), {"beta.txt", "beta.json"})
-        self.assertEqual(json.loads(assets["beta.json"])["release"], "v0.1.0.dev3")
-
-    def test_same_commit_cannot_replace_a_later_publication(self):
-        committed = "2026-11-26T09:12:13Z"
-        args = SimpleNamespace(repo="example/golf", pointer_tag="beta")
-
-        def build(version):
-            return {
-                "tag": f"v{version}",
-                "version": version,
-                "committed": committed,
-                "launcher": f"https://x/{version}/golf.whl",
-                "commit": "a" * 40,
-            }
-
-        newer = build("0.1.0.dev20261127000000")
-        current = {**newer, "tag": "beta", "release": newer["tag"]}
-        writes = []
-        with (
-            patch.object(wheel, "_moving_state", return_value=({"beta.txt", "beta.json"}, current)),
-            patch.object(wheel, "_upload_text", side_effect=lambda *args: writes.append(args)),
-        ):
-            wheel._update_pointer(args, build("0.1.0.dev20261126000000"))
-        self.assertEqual(writes, [])
-
-        older = build("0.1.0.dev20261125000000")
-        current = {**older, "tag": "beta", "release": older["tag"]}
-        with (
-            patch.object(wheel, "_moving_state", return_value=({"beta.txt", "beta.json"}, current)),
-            patch.object(wheel, "_upload_text", side_effect=lambda *args: writes.append(args)),
-            patch.object(wheel, "_gh"),
-        ):
-            wheel._update_pointer(args, newer)
-        self.assertEqual([list(files) for _, _, files in writes], [["beta.txt"], ["beta.json"]])
-
-    def test_concurrent_pointer_change_after_text_upload_stops_json_upload(self):
-        args = SimpleNamespace(repo="example/golf", pointer_tag="beta")
-        before = {"version": "0.1.0.dev1", "committed": "2026-11-25T00:00:00Z"}
-        changed = {"version": "0.1.0.dev3", "committed": "2026-11-27T00:00:00Z"}
-        index = {
-            "tag": "v0.1.0.dev2",
-            "version": "0.1.0.dev2",
-            "committed": "2026-11-26T00:00:00Z",
-            "launcher": "https://x/golf.whl",
-        }
-        writes = []
-        with (
-            patch.object(wheel, "_moving_state", side_effect=[(set(), before), (set(), before), (set(), changed)]),
-            patch.object(wheel, "_upload_text", side_effect=lambda *args: writes.append(args)),
-            self.assertRaisesRegex(SystemExit, "another publish"),
-        ):
-            wheel._update_pointer(args, index)
-        self.assertEqual([list(files) for _, _, files in writes], [["beta.txt"]])
 
 
 class SingleWheelTest(unittest.TestCase):

@@ -46,42 +46,42 @@ of a working golf. ChatGPT Chat cannot install golf: suggest Codex or ChatGPT Wo
    `/plugin install design-once-beta@design-once` or `/plugin install design-once@design-once`. In
    the Claude app, use Customize → Plugins to remove the other plugin and add the selected one. In
    Codex, use `codex plugin marketplace add designonce/DesignOnce`, then
-   `codex plugin add design-once-beta@design-once` or `codex plugin add design-once@design-once`. A
-   plugin from the old `golf-live` marketplace gets no updates: uninstall it, remove that
-   marketplace, and install from `designonce/DesignOnce`. For a branch release, replace the
-   `design-once` marketplace registration with `designonce/DesignOnce#plugin/branch-<name>` in
-   Claude or `designonce/DesignOnce@plugin/branch-<name>` in Codex, and install
-   `design-once@design-once`. Replace it with `designonce/DesignOnce` when leaving the branch. Keep
-   the working golf until the user chooses a replacement. Read **the selected installed plugin's**
+   `codex plugin add design-once-beta@design-once` or `codex plugin add design-once@design-once`.
+   For a branch release, register `designonce/golf-live` without removing the stable marketplace.
+   Install `design-once-<name>@golf-live`, where `<name>` is the complete sanitized branch suffix
+   (including its hash). Disable the stable or beta plugin while testing: both provide a `golf`
+   skill. On exit, disable or uninstall the branch plugin and re-enable the stable one. Keep the
+   working golf until the user chooses a replacement. Read **the selected installed plugin's**
    adjacent `golf.json`; install its build if golf is missing. Ask before replacing a working golf.
    If the channel already matches, keep the plugin and golf unless the user requests an update.
 
 4. Marketplace auto-update is off by default. For a same-channel update the user requested, refresh
-   the `design-once` marketplace first, by the same rule as step 3. In Claude Code, use
-   `/plugin marketplace update design-once`, then `/plugin update design-once-beta@design-once` or
-   `/plugin update design-once@design-once` for the selected plugin. In the Claude app, use the
-   marketplace and plugin update controls. In Codex, run
-   `codex plugin marketplace upgrade design-once` for a Git marketplace, then repeat
+   the selected marketplace first, by the same rule as step 3. For full or beta, use
+   `/plugin marketplace update design-once`, then `/plugin update design-once@design-once` or
+   `/plugin update design-once-beta@design-once` in Claude Code. For a branch, use
+   `/plugin marketplace update golf-live`, then `/plugin update design-once-<name>@golf-live`. In
+   the Claude app, use the marketplace and plugin update controls. In Codex, run
+   `codex plugin marketplace upgrade design-once` (or `golf-live` for a branch), then repeat
    `codex plugin add` for the selected plugin. Read its updated `golf.json`. Install golf if
-   missing; ask before replacing a working golf. If an exact branch build is unavailable, say so and
-   offer a plugin update or a switch to beta. Do not install another branch pointer without the
-   user's choice.
+   missing; ask before replacing a working golf. If a branch ref disappears, an installed copy may
+   remain cached, but updates fail. Offer a live branch or stable plugin; do not choose for the
+   user.
 
 5. When golf is missing, install the exact build in this plugin's `golf.json` once the user has
    agreed to the setup question, or after the one-line notice in a hosted workspace. For a working
    golf, ask before replacement or a channel change. Then run the `install` command from the
    directory containing this skill's `golf.json`; it needs uv. A full release installs from PyPI
    with `uv tool install`. Beta and branch releases run their bundled installer script with CPython
-   3.11 or newer: it checks the SHA-256 digest from PyPI for beta or from the Design Once index for
-   a branch, retains the original wheel for project environments and installs it. Verify
+   3.11 or newer: it checks the SHA-256 digest from PyPI for beta or from the golf-live Pages index
+   for a branch, retains the original wheel for project environments and installs it. Verify
    `golf --version` against the recorded platform build ID. Linux x86_64 requires glibc 2.34 or
    newer. Windows x64 is also supported.
 
-   If DNS, a connection failure or a host block prevents access to the Design Once index, the branch
-   installer tries the branch channel's exact GitHub release. It verifies both the launcher and the
-   platform wheel. Report when this fallback runs. A reachable 404, missing version, incompatible
-   wheel, bad hash or invalid metadata stops installation. Beta has no GitHub fallback; report a
-   PyPI failure instead.
+   If DNS, a connection failure or a host block prevents access to the golf-live Pages index, the
+   branch installer tries the branch channel's exact GitHub release. It verifies both the launcher
+   and the platform wheel. Report when this fallback runs. A reachable 404, missing version,
+   incompatible wheel, bad hash or invalid metadata stops installation. Beta has no GitHub fallback;
+   report a PyPI failure instead.
 
 6. If called by [golf](../golf/SKILL.md), return to its next step after installation. If called
    directly, read golf for the first-model steps. Read

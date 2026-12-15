@@ -178,10 +178,7 @@ def remove_old_beta_index(text):
     if not isinstance(source, dict) or not isinstance(source.get("index"), str):
         return text
     name = source["index"]
-    old = {
-        "https://designonce.github.io/golf-live/beta/simple/",
-        "https://designonce.github.io/golf-live/nightly/simple/",
-    }
+    old = {"https://designonce.github.io/golf-live/beta/simple/"}
     indexes = [i for i in uv.get("index", []) if i.get("name") == name and i.get("url") in old]
     if len(indexes) != 1:
         return text

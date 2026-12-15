@@ -2545,17 +2545,11 @@ fn newer_message(channel: &str, latest: &str, own_build: Option<&str>) -> Option
     } else {
         channel
     };
-    let migration = |plugin: &str| {
-        format!(
-            " If the plugin came from the golf-live marketplace, which no longer gets updates, uninstall it, remove that marketplace, and install {plugin}@design-once from designonce/DesignOnce."
-        )
-    };
     if channel == "full" {
         (version_key(latest) > version_key(env!("CARGO_PKG_VERSION"))).then(|| {
             format!(
-                "golf {latest} is out on the full channel; this is {}. When the user asks, update the design-once plugin, then ask its design-once skill to update golf (in Claude Code: /design-once:design-once update), then run golf setup.{}",
-                env!("CARGO_PKG_VERSION"),
-                migration("design-once")
+                "golf {latest} is out on the full channel; this is {}. When the user asks, refresh the design-once marketplace and update design-once@design-once, then ask /design-once:design-once update (full installs from PyPI), then run golf setup.",
+                env!("CARGO_PKG_VERSION")
             )
         })
     } else {
@@ -2573,14 +2567,19 @@ fn newer_message(channel: &str, latest: &str, own_build: Option<&str>) -> Option
             latest
         };
         own_build.filter(|build| newer_version || *build != latest_build).map(|_| {
-            // A branch release is installed from its own plugin/branch-<name> registration.
-            let (plugin, migration) = if channel == "beta" {
-                ("design-once-beta", migration("design-once-beta"))
+            let plugin = if channel == "beta" {
+                "design-once-beta".to_owned()
             } else {
-                ("design-once", String::new())
+                format!("design-once-{}", channel.strip_prefix("branch-").unwrap_or(channel))
+            };
+            let marketplace = if channel == "beta" { "design-once" } else { "golf-live" };
+            let instructions = if channel == "beta" {
+                "Beta installs from PyPI.".to_owned()
+            } else {
+                format!("In Claude Code: claude plugin marketplace update golf-live; claude plugin update {plugin}@golf-live. In Codex: codex plugin marketplace upgrade golf-live; codex plugin add {plugin}@golf-live.")
             };
             format!(
-                "A newer build is out on the {channel} channel. To upgrade, update the installed plugin, then ask its design-once skill to update golf (in Claude Code: /{plugin}:design-once update), then run golf setup.{migration}"
+                "A newer build is out on the {channel} channel. With the user's permission before replacing a working golf, refresh the {marketplace} marketplace, update {plugin}@{marketplace}, then ask /{plugin}:design-once update and run golf setup. {instructions}"
             )
         })
     }

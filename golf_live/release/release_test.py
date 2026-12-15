@@ -1,6 +1,7 @@
 # Copyright (C) 2026 Admix Pty. Ltd.
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
+import base64
 import os
 import subprocess
 import sys
@@ -67,6 +68,20 @@ class ReleaseTest(unittest.TestCase):
         moment = datetime.fromisoformat("2026-11-26T11:12:13+02:00")
         self.assertEqual(publish_moving.dev_version("0.1.0", moment), "0.1.0.dev20261126091213")
 
+    def test_same_second_branch_version_uses_next_second(self):
+        moment = datetime(2026, 12, 15, 1, 2, 3, tzinfo=timezone.utc)
+        with (
+            patch.object(publish_branch, "datetime") as clock,
+            patch.object(publish_moving, "base_version", return_value="0.2.0"),
+            patch.object(
+                publish_branch.urllib.request,
+                "urlopen",
+                return_value=io.StringIO(json.dumps({"version": "0.2.0.dev20261215010203"})),
+            ),
+        ):
+            clock.now.return_value = moment
+            self.assertEqual(publish_branch.next_version("branch-foo"), "0.2.0.dev20261215010204")
+
     def test_a_planned_version_must_be_a_dev_version_of_the_base(self):
         self.assertEqual(
             publish_moving.checked_dev_version("0.1.0.dev20261126091213", "0.1.0"), "0.1.0.dev20261126091213"
@@ -77,20 +92,22 @@ class ReleaseTest(unittest.TestCase):
 
     def test_branch_tag_sanitizes_every_unsupported_character(self):
         self.assertRegex(publish_branch.tag_for("feature/a b@c"), r"^branch-feature-a-b-c-[0-9a-f]{8}$")
-        self.assertEqual(publish_branch.tag_for("foo._-"), "branch-foo._-")
+        self.assertRegex(publish_branch.tag_for("foo._-"), r"^branch-foo----[0-9a-f]{8}$")
+        self.assertRegex(publish_branch.tag_for("Foo"), r"^branch-foo-[0-9a-f]{8}$")
+        self.assertNotEqual(publish_branch.tag_for("Foo"), publish_branch.tag_for("foo"))
         # Two branches that sanitise to the same name never share a release.
         self.assertNotEqual(publish_branch.tag_for("feature/foo"), publish_branch.tag_for("feature-foo"))
         self.assertEqual(publish_branch.tag_for("feature-foo"), "branch-feature-foo")
 
     def test_a_release_from_another_branch_is_not_deleted(self):
-        found = subprocess.CompletedProcess([], 0, "", "")
         with (
-            patch.object(subprocess, "run", return_value=found) as run,
+            patch.object(delete_branch_release, "identity", return_value=(123, "a" * 40)),
             patch.object(delete_branch_release, "recorded_branch", return_value="feature/other"),
+            patch.object(delete_branch_release, "optional_api", return_value=None),
             patch.object(delete_branch_release, "update_pages") as pages,
+            self.assertRaisesRegex(RuntimeError, "not feature-foo"),
         ):
             delete_branch_release.delete("feature-foo")
-        self.assertEqual(run.call_count, 1)
         pages.assert_not_called()
 
     def test_the_branch_publish_records_its_branch_and_the_publish_time(self):
@@ -235,13 +252,15 @@ class ReleaseTest(unittest.TestCase):
             patch.object(publish_moving, "commit_info", return_value=(sha, None)),
             patch.object(publish_branch, "check_source_commit"),
             patch.object(publish_moving, "publish", return_value=version) as wheels,
+            patch.object(publish_branch, "next_version", return_value=version),
             patch("builtins.print") as output,
             patch.object(publish_branch.urllib.request, "urlopen", return_value=io.StringIO(json.dumps(index))),
             patch.object(publish_marketplace, "publish") as plugin,
         ):
             publish_branch.main()
-        output.assert_any_call(index["install"])
-        wheels.assert_called_once_with("branch-foo", commit=sha, branch="foo")
+        output.assert_any_call("             claude plugin install design-once-foo@golf-live")
+        output.assert_any_call("       codex plugin add design-once-foo@golf-live")
+        wheels.assert_called_once_with("branch-foo", commit=sha, branch="foo", version=version)
         plugin.assert_called_once_with("branch-foo", version, index["builds"], sha, launcher_url=index["launcher"])
         index["commit"] = "c" * 40
         with (
@@ -250,6 +269,7 @@ class ReleaseTest(unittest.TestCase):
             patch.object(publish_moving, "commit_info", return_value=(sha, None)),
             patch.object(publish_branch, "check_source_commit"),
             patch.object(publish_moving, "publish", return_value=version),
+            patch.object(publish_branch, "next_version", return_value=version),
             patch.object(publish_branch.urllib.request, "urlopen", return_value=io.StringIO(json.dumps(index))),
             patch.object(publish_marketplace, "publish") as plugin,
         ):
@@ -267,79 +287,114 @@ class ReleaseTest(unittest.TestCase):
         self.assertEqual(moment, datetime(2026, 11, 26, 9, 12, 13, tzinfo=timezone.utc))
 
     def test_absent_branch_release_and_tag_are_noop(self):
-        missing = subprocess.CompletedProcess([], 1, "", "release not found")
-        missing_ref = subprocess.CompletedProcess([], 1, "", "HTTP 404 Not Found")
         with (
-            patch.object(subprocess, "run", side_effect=[missing, missing_ref, missing, missing_ref]) as run,
+            patch.object(delete_branch_release, "identity", return_value=(None, None)),
+            patch.object(delete_branch_release, "catalog_tags", return_value=set()),
+            patch.object(delete_branch_release, "optional_api", return_value=None),
+            patch.object(publish_marketplace, "update_branch_catalog") as catalog,
+            patch.object(delete_branch_release, "catalog_still_absent"),
             patch.object(delete_branch_release, "update_pages", return_value=False) as pages,
-            patch.object(delete_branch_release, "delete_marketplace_branch") as branches,
         ):
             delete_branch_release.delete("topic/foo")
             delete_branch_release.delete("topic/foo")
-        branches.assert_called_with(publish_branch.tag_for("topic/foo"))
-        self.assertEqual(run.call_count, 4)
+        catalog.assert_called_with(publish_branch.tag_for("topic/foo"), remove=True)
         self.assertEqual(pages.call_count, 2)
-        pages.assert_called_with("designonce/golf-live", "gh-pages", publish_branch.tag_for("topic/foo"))
 
     def test_cleanup_updates_pages_only_after_release_and_tag_deletion(self):
-        calls = []
-
-        def run(command, **kwargs):
-            calls.append(command)
-            return subprocess.CompletedProcess(command, 0, "", "")
-
-        def pages(*args):
-            self.assertEqual(len(calls), 4)
-            self.assertIn("delete", calls[1])
-            self.assertIn("DELETE", calls[3])
-
+        order = []
         with (
-            patch.object(subprocess, "run", side_effect=run),
+            patch.object(delete_branch_release, "identity", return_value=(123, "a" * 40)),
             patch.object(delete_branch_release, "recorded_branch", return_value="foo"),
-            patch.object(delete_branch_release, "update_pages", side_effect=pages) as update,
-            patch.object(delete_branch_release, "delete_marketplace_branch") as branch,
+            patch.object(
+                publish_marketplace, "update_branch_catalog", side_effect=lambda *a, **k: order.append("catalog")
+            ),
+            patch.object(delete_branch_release, "optional_api", return_value=None),
+            patch.object(
+                subprocess,
+                "run",
+                side_effect=lambda *a, **k: order.append(a[0]) or subprocess.CompletedProcess(a[0], 0),
+            ),
+            patch.object(delete_branch_release, "catalog_still_absent", side_effect=lambda *a: order.append("absent")),
+            patch.object(delete_branch_release, "update_pages", side_effect=lambda *a: order.append("pages")),
         ):
             delete_branch_release.delete("foo")
-        branch.assert_called_once_with("branch-foo")
-        update.assert_called_once_with("designonce/golf-live", "gh-pages", "branch-foo")
-
-    def test_cleanup_deletes_the_plugin_branch_only_if_present(self):
-        found = subprocess.CompletedProcess([], 0, "", "")
-        missing = subprocess.CompletedProcess([], 1, "", "HTTP 404 Not Found")
-        failed = subprocess.CompletedProcess([], 1, "", "HTTP 403 Forbidden")
-        repo = "repos/designonce/DesignOnce/git"
-        with patch.object(subprocess, "run", side_effect=[found, found]) as run:
-            delete_branch_release.delete_marketplace_branch("branch-foo")
-        self.assertEqual(run.call_args_list[0].args[0], ["gh", "api", f"{repo}/ref/heads/plugin/branch-foo"])
         self.assertEqual(
-            run.call_args_list[1].args[0], ["gh", "api", "-X", "DELETE", f"{repo}/refs/heads/plugin/branch-foo"]
+            order,
+            [
+                "catalog",
+                "absent",
+                ["gh", "api", "-X", "DELETE", "repos/designonce/golf-live/git/refs/heads/plugin/branch-foo"],
+                ["gh", "release", "delete", "branch-foo", "--repo", "designonce/golf-live", "--cleanup-tag", "--yes"],
+                "pages",
+            ],
         )
-        with patch.object(subprocess, "run", side_effect=[missing]) as run:
-            delete_branch_release.delete_marketplace_branch("branch-foo")
-        self.assertEqual(run.call_count, 1)
-        with patch.object(subprocess, "run", side_effect=[failed]), self.assertRaisesRegex(RuntimeError, "403"):
-            delete_branch_release.delete_marketplace_branch("branch-foo")
 
-    def test_cleanup_api_errors_leave_pages_untouched(self):
-        found = subprocess.CompletedProcess([], 0, "", "")
-        failed = subprocess.CompletedProcess([], 1, "", "HTTP 403 Forbidden")
-        for results in ([failed], [found, found, failed]):
+    def test_cleanup_completes_after_pages_failure_on_first_run(self):
+        with (
+            patch.object(
+                delete_branch_release,
+                "identity",
+                side_effect=[
+                    (123, "a" * 40),
+                    (123, "a" * 40),
+                    (None, None),
+                    (None, None),
+                ],
+            ),
+            patch.object(delete_branch_release, "recorded_branch", return_value="foo") as recorded,
+            patch.object(delete_branch_release, "optional_api", return_value=None),
+            patch.object(delete_branch_release, "catalog_tags", return_value=set()),
+            patch.object(publish_marketplace, "update_branch_catalog") as catalog,
+            patch.object(delete_branch_release, "catalog_still_absent"),
+            patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as gh,
+            patch.object(
+                delete_branch_release, "update_pages", side_effect=[RuntimeError("Pages failed"), False]
+            ) as pages,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "Pages failed"):
+                delete_branch_release.delete("foo")
+            delete_branch_release.delete("foo")
+        self.assertEqual(catalog.call_count, 2)
+        recorded.assert_called_once_with("branch-foo")
+        self.assertEqual(gh.call_count, 2)
+        self.assertEqual(pages.call_count, 2)
+
+    def test_cleanup_refuses_moved_release_or_ref(self):
+        for changed in ((124, "a" * 40), (123, "b" * 40)):
             with (
-                self.subTest(results=results),
-                patch.object(subprocess, "run", side_effect=results),
+                self.subTest(changed=changed),
+                patch.object(delete_branch_release, "identity", side_effect=[(123, "a" * 40), changed]),
                 patch.object(delete_branch_release, "recorded_branch", return_value="foo"),
+                patch.object(delete_branch_release, "optional_api", return_value=None),
+                patch.object(publish_marketplace, "update_branch_catalog"),
+                patch.object(subprocess, "run") as gh,
                 patch.object(delete_branch_release, "update_pages") as pages,
-                self.assertRaises(RuntimeError),
+                self.assertRaisesRegex(RuntimeError, "changed during cleanup"),
             ):
                 delete_branch_release.delete("foo")
+            gh.assert_not_called()
             pages.assert_not_called()
+
+    def test_cleanup_api_errors_leave_pages_untouched(self):
         with (
-            patch.object(subprocess, "run", side_effect=[found, failed]),
+            patch.object(delete_branch_release, "identity", return_value=(None, None)),
+            patch.object(delete_branch_release, "catalog_tags", return_value=set()),
+            patch.object(delete_branch_release, "optional_api", return_value=None),
+            patch.object(publish_marketplace, "update_branch_catalog", side_effect=RuntimeError("403")),
             patch.object(delete_branch_release, "update_pages") as pages,
             self.assertRaisesRegex(RuntimeError, "403"),
         ):
             delete_branch_release.delete("foo")
         pages.assert_not_called()
+        with (
+            patch.object(delete_branch_release, "identity", return_value=(123, "a" * 40)),
+            patch.object(delete_branch_release, "recorded_branch", return_value="other"),
+            patch.object(delete_branch_release, "optional_api", return_value=None),
+            patch.object(publish_marketplace, "update_branch_catalog") as catalog,
+            self.assertRaisesRegex(RuntimeError, "not foo"),
+        ):
+            delete_branch_release.delete("foo")
+        catalog.assert_not_called()
 
     def test_failed_pages_publish_blocks_branch_plugin(self):
         with (
@@ -348,6 +403,7 @@ class ReleaseTest(unittest.TestCase):
             patch.object(publish_moving, "commit_info", return_value=("a" * 40, None)),
             patch.object(publish_branch, "check_source_commit"),
             patch.object(publish_moving, "publish", side_effect=RuntimeError("Pages failed")),
+            patch.object(publish_branch, "next_version", return_value="0.2.0.dev20261127000000"),
             patch.object(publish_marketplace, "publish") as plugin,
             self.assertRaisesRegex(RuntimeError, "Pages failed"),
         ):
@@ -429,16 +485,16 @@ class ReleaseTest(unittest.TestCase):
             self.assertEqual(branch_golf["source_repository"], publish_marketplace.BUILD_REPO)
             self.assertEqual(
                 json.loads((clone / ".claude-plugin/marketplace.json").read_text())["plugins"],
-                [{"name": "design-once", "source": "./plugins/design-once", "description": description}],
+                [{"name": "design-once-feature-foo", "source": "./plugins/design-once", "description": description}],
             )
             self.assertEqual(
                 [p["name"] for p in json.loads((clone / ".agents/plugins/marketplace.json").read_text())["plugins"]],
-                ["design-once"],
+                ["design-once-feature-foo"],
             )
             for kind in (".claude-plugin", ".codex-plugin"):
                 self.assertEqual(
                     json.loads((clone / "plugins/design-once" / kind / "plugin.json").read_text())["name"],
-                    "design-once",
+                    "design-once-feature-foo",
                 )
             self.assertEqual(branch_golf["protocol"], "7")
             publish_marketplace.write_tree(oss, clone, "full", "0.2.0", builds, commit, npm_published=True)
@@ -617,6 +673,194 @@ class ReleaseTest(unittest.TestCase):
                     push=False,
                     npm_published=True,
                 )
+
+    def test_golf_live_catalog_updates_are_atomic_and_preserve_other_branches(self):
+        sha = "a" * 40
+        tree_sha = "b" * 40
+        tags = set()
+        calls = []
+        conflict = [True]
+
+        def api(repo, path, method="GET", data=None):
+            self.assertEqual(repo, "designonce/golf-live")
+            calls.append((path, method, data))
+            if path.startswith("git/ref/heads/plugin/"):
+                return {"object": {"sha": sha}}
+            if path == "git/ref/heads/main":
+                return {"object": {"sha": sha}}
+            if path == f"git/commits/{sha}":
+                return {"tree": {"sha": tree_sha}}
+            if path.startswith("git/trees/") and method == "GET":
+                return {
+                    "truncated": False,
+                    "tree": [
+                        {"path": name, "mode": "100644", "type": "blob", "sha": str(i + 1) * 40}
+                        for i, name in enumerate(publish_marketplace.MAIN_CATALOGS)
+                    ]
+                    + [{"path": "README.md", "mode": "100644", "type": "blob", "sha": "3" * 40}],
+                }
+            if path.startswith("git/blobs/"):
+                idx = 0 if path.endswith("1" * 40) else 1
+                catalog = publish_marketplace.branch_catalogs(sorted(tags))[publish_marketplace.MAIN_CATALOGS[idx]]
+                encoded = base64.b64encode(json.dumps(catalog).encode()).decode()
+                return {
+                    "encoding": "base64",
+                    "content": "\n".join(encoded[i : i + 60] for i in range(0, len(encoded), 60)),
+                }
+            if path == "git/trees":
+                self.assertEqual(len([e for e in data["tree"] if e["path"] in publish_marketplace.MAIN_CATALOGS]), 2)
+                self.assertIn("README.md", [e["path"] for e in data["tree"]])
+                return {"sha": tree_sha}
+            if path == "git/commits":
+                self.assertEqual(data["parents"], [sha])
+                return {"sha": sha}
+            if path == "git/refs/heads/main":
+                self.assertIs(data["force"], False)
+                if conflict[0]:
+                    conflict[0] = False
+                    raise publish_marketplace._GitApiError(409, "Update is not a fast forward")
+                return {"object": {"sha": sha}}
+            raise AssertionError((path, method))
+
+        # Record the desired catalog at tree creation; the fake advances its observed main head.
+        def fake(repo, path, method="GET", data=None):
+            if path == "git/trees" and method == "POST":
+                fake.desired = json.loads(
+                    next(e["content"] for e in data["tree"] if e["path"] == publish_marketplace.MAIN_CATALOGS[0])
+                )
+            if path == "git/refs/heads/main" and method == "PATCH" and not conflict[0]:
+                tags.clear()
+                tags.update(e["source"]["ref"].removeprefix("plugin/") for e in fake.desired["plugins"])
+                return {"object": {"sha": sha}}
+            return api(repo, path, method, data)
+
+        with patch.object(publish_marketplace, "_git_api", side_effect=fake):
+            self.assertTrue(publish_marketplace.update_branch_catalog("branch-a"))
+            self.assertFalse(publish_marketplace.update_branch_catalog("branch-a"))
+            self.assertTrue(publish_marketplace.update_branch_catalog("branch-b"))
+            self.assertTrue(publish_marketplace.update_branch_catalog("branch-a", remove=True))
+            self.assertEqual(tags, {"branch-b"})
+        self.assertGreaterEqual(sum(path == "git/ref/heads/main" for path, _, _ in calls), 4)
+
+    def test_golf_live_catalog_validation(self):
+        catalogs = publish_marketplace.branch_catalogs(["branch-a", "branch-b"])
+        self.assertEqual(publish_marketplace.validate_branch_catalogs(catalogs), {"branch-a", "branch-b"})
+        catalogs[publish_marketplace.MAIN_CATALOGS[1]]["plugins"][0]["source"]["url"] = "other"
+        with self.assertRaisesRegex(ValueError, "invalid golf-live entry"):
+            publish_marketplace.validate_branch_catalogs(catalogs)
+        self.assertEqual(
+            publish_marketplace.branch_plugin_name(publish_branch.tag_for("feature/foo")),
+            "design-once-feature-foo-" + publish_branch.tag_for("feature/foo").split("-")[-1],
+        )
+
+    def test_golf_live_refuses_uninitialized_or_truncated_main(self):
+        def api(repo, path, method="GET", data=None):
+            if path.startswith("git/ref/heads/plugin/"):
+                return {"object": {"sha": "a" * 40}}
+            if path == "git/ref/heads/main":
+                return {"object": {"sha": "a" * 40}}
+            if path.startswith("git/commits/"):
+                return {"tree": {"sha": "b" * 40}}
+            return {"truncated": True, "tree": []}
+
+        with patch.object(publish_marketplace, "_git_api", side_effect=api):
+            with self.assertRaisesRegex(ValueError, "truncated"):
+                publish_marketplace.update_branch_catalog("branch-foo")
+        with patch.object(
+            publish_marketplace,
+            "_git_api",
+            side_effect=lambda r, p, *a: (
+                {"truncated": False, "tree": []} if p.startswith("git/trees/") else api(r, p, *a)
+            ),
+        ):
+            with self.assertRaisesRegex(ValueError, "initialized catalogs"):
+                publish_marketplace.update_branch_catalog("branch-foo")
+
+    def test_catalog_conflicts_are_bounded(self):
+        sha = "a" * 40
+        paths = publish_marketplace.MAIN_CATALOGS
+        catalogs = publish_marketplace.branch_catalogs([])
+        attempts = []
+
+        def api(repo, path, method="GET", data=None):
+            if path.startswith("git/ref/heads/"):
+                return {"object": {"sha": sha}}
+            if path.startswith("git/commits/"):
+                return {"tree": {"sha": sha}}
+            if path.startswith("git/trees/") and method == "GET":
+                return {
+                    "truncated": False,
+                    "tree": [
+                        {"path": name, "mode": "100644", "type": "blob", "sha": str(i + 1) * 40}
+                        for i, name in enumerate(paths)
+                    ]
+                    + [{"path": "README.md", "mode": "100644", "type": "blob", "sha": "3" * 40}],
+                }
+            if path.startswith("git/blobs/"):
+                idx = 0 if path.endswith("1" * 40) else 1
+                return {
+                    "encoding": "base64",
+                    "content": base64.b64encode(json.dumps(catalogs[paths[idx]]).encode()).decode(),
+                }
+            if path in ("git/trees", "git/commits"):
+                return {"sha": sha}
+            if path == "git/refs/heads/main":
+                attempts.append(data)
+                raise publish_marketplace._GitApiError(422, "Update is not a fast forward")
+            raise AssertionError(path)
+
+        with patch.object(publish_marketplace, "_git_api", side_effect=api):
+            with self.assertRaisesRegex(RuntimeError, "three catalog update attempts"):
+                publish_marketplace.update_branch_catalog("branch-a")
+        self.assertEqual(len(attempts), 3)
+
+    def test_catalog_does_not_retry_other_422_errors(self):
+        sha = "a" * 40
+        paths = publish_marketplace.MAIN_CATALOGS
+        catalogs = publish_marketplace.branch_catalogs([])
+        attempts = []
+
+        def api(repo, path, method="GET", data=None):
+            if path.startswith("git/ref/heads/"):
+                return {"object": {"sha": sha}}
+            if path.startswith("git/commits/"):
+                return {"tree": {"sha": sha}}
+            if path.startswith("git/trees/") and method == "GET":
+                return {
+                    "truncated": False,
+                    "tree": [
+                        {"path": name, "mode": "100644", "type": "blob", "sha": str(i + 1) * 40}
+                        for i, name in enumerate(paths)
+                    ]
+                    + [{"path": "README.md", "mode": "100644", "type": "blob", "sha": "3" * 40}],
+                }
+            if path.startswith("git/blobs/"):
+                idx = 0 if path.endswith("1" * 40) else 1
+                return {
+                    "encoding": "base64",
+                    "content": base64.b64encode(json.dumps(catalogs[paths[idx]]).encode()).decode(),
+                }
+            if path in ("git/trees", "git/commits"):
+                return {"sha": sha}
+            if path == "git/refs/heads/main":
+                attempts.append(data)
+                raise publish_marketplace._GitApiError(422, "Validation Failed")
+            raise AssertionError(path)
+
+        with patch.object(publish_marketplace, "_git_api", side_effect=api):
+            with self.assertRaisesRegex(publish_marketplace._GitApiError, "Validation Failed"):
+                publish_marketplace.update_branch_catalog("branch-a")
+        self.assertEqual(len(attempts), 1)
+
+    def test_catalog_retries_only_conflicting_main_updates(self):
+        def fail(repo, path, method="GET", data=None):
+            raise publish_marketplace._GitApiError(403, "permission denied")
+
+        # The fake API in the atomic update test covers 409 and the fresh-head retry.
+        # Authentication and other errors must not be mistaken for a conflict.
+        with patch.object(publish_marketplace, "_git_api", side_effect=fail):
+            with self.assertRaises(publish_marketplace._GitApiError):
+                publish_marketplace.update_branch_catalog("branch-foo")
 
     def test_channel_branches_and_version_order(self):
         self.assertEqual(publish_marketplace.branch_for("full"), "plugin/full")

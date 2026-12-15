@@ -664,9 +664,8 @@ A Golf upgrade does not change existing project configuration. Schema 1 keeps it
 configured outputs and rebuild behaviour. If you choose to migrate, update the bootstrap with the
 selected plugin's installer. Update the exact `design-once==…` pin in `[project].dependencies`. Run
 `uv sync` with the project's selected environment and the selected release's package index. For a
-non-default environment, set `UV_PROJECT_ENVIRONMENT` to that environment before the sync. If an old
-setup record says `nightly`, select the full or beta plugin explicitly. Full and beta releases use
-PyPI. For a branch release, keep the branch wheel index in the project.
+non-default environment, set `UV_PROJECT_ENVIRONMENT` to that environment before the sync. Full and
+beta releases use PyPI. For a branch release, keep the branch wheel index in the project.
 
 For example, convert the schema-1 entries
 

@@ -125,19 +125,19 @@ class SimpleIndexTest(unittest.TestCase):
 
     def test_simple_pages_have_hashes_python_requirement_and_stable_order(self):
         links = [wheel("0.2.0.dev10", WINDOWS), wheel("0.2.0.dev2", LINUX), wheel("0.2.0.dev2", WINDOWS)]
-        pages = simple_index.render_channel("beta", links)
-        self.assertEqual(set(pages), {"beta/simple/index.html", "beta/simple/design-once/index.html"})
-        self.assertIn('href="design-once/"', pages["beta/simple/index.html"])
-        html = pages["beta/simple/design-once/index.html"]
+        pages = simple_index.render_channel("branch-topic", links)
+        self.assertEqual(set(pages), {"branch-topic/simple/index.html", "branch-topic/simple/design-once/index.html"})
+        self.assertIn('href="design-once/"', pages["branch-topic/simple/index.html"])
+        html = pages["branch-topic/simple/design-once/index.html"]
         self.assertIn(f'#sha256={SHA}"', html)
         self.assertIn('data-requires-python="&gt;=3.11"', html)
         self.assertLess(html.index("dev2"), html.index("dev10"))
-        self.assertEqual(pages, simple_index.render_channel("beta", list(reversed(links))))
+        self.assertEqual(pages, simple_index.render_channel("branch-topic", list(reversed(links))))
         escaped = simple_index.render_channel(
-            "beta", [wheel("0.2.0.dev2", LINUX, url="https://example.org/wheel?x=1&y=2")]
+            "branch-topic", [wheel("0.2.0.dev2", LINUX, url="https://example.org/wheel?x=1&y=2")]
         )
         self.assertIn(
-            'href="https://example.org/wheel?x=1&amp;y=2#sha256=', escaped["beta/simple/design-once/index.html"]
+            'href="https://example.org/wheel?x=1&amp;y=2#sha256=', escaped["branch-topic/simple/design-once/index.html"]
         )
         self.assertNotIn("py3-none-any.whl", html)
         self.assertEqual(
@@ -149,26 +149,16 @@ class SimpleIndexTest(unittest.TestCase):
             "uv tool install --force --index-url https://designonce.github.io/golf-live/branch-topic/simple/ 'design-once==0.2.0.dev2'",
         )
 
-    def test_final_wheel_renders_but_release_collection_selects_only_dev(self):
-        final = wheel("0.2.0", LINUX)
-        html = simple_index.render_channel("beta", [final])["beta/simple/design-once/index.html"]
-        self.assertIn(final.url + "#sha256=" + final.sha256, html)
-        tag = "v0.2.0.dev2"
-        release_assets = assets(tag, tag[1:])
-        release_assets.append({"name": final.filename, "id": 999})
-        github = Github({1: [release(tag, 1)]}, {(1, 1): release_assets})
-        with (
-            patch.object(simple_index.subprocess, "run", github.run),
-            patch.object(simple_index.urllib.request, "urlopen", github),
-        ):
-            self.assertTrue(
-                all(".dev" in link.filename for link in simple_index.collect_channel("designonce/golf-live", "beta"))
-            )
+    def test_beta_index_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "invalid repository or channel"):
+            simple_index.collect_channel("designonce/golf-live", "beta")
+        with self.assertRaisesRegex(ValueError, "invalid channel"):
+            simple_index.render_channel("beta", [])
 
     def test_wait_for_public_pages(self):
         links = [wheel("0.2.0.dev2", LINUX), wheel("0.2.0.dev2", WINDOWS)]
-        url = "https://designonce.github.io/golf-live/beta/simple/design-once/"
-        page = simple_index.render_channel("beta", links)["beta/simple/design-once/index.html"]
+        url = "https://designonce.github.io/golf-live/branch-topic/simple/design-once/"
+        page = simple_index.render_channel("branch-topic", links)["branch-topic/simple/design-once/index.html"]
         waits = []
 
         def fetch(request, timeout):
@@ -177,22 +167,22 @@ class SimpleIndexTest(unittest.TestCase):
 
         with patch.object(simple_index.urllib.request, "urlopen", side_effect=fetch):
             simple_index.wait_for_pages(
-                "https://designonce.github.io/golf-live", "beta", links, waits.append, clock=lambda: sum(waits)
+                "https://designonce.github.io/golf-live", "branch-topic", links, waits.append, clock=lambda: sum(waits)
             )
         self.assertEqual(waits, [15])
         with patch.object(simple_index.urllib.request, "urlopen", return_value=Response(page.encode())):
             simple_index.wait_for_pages(
-                "https://designonce.github.io/golf-live", "beta", links, waits.append, clock=lambda: sum(waits)
+                "https://designonce.github.io/golf-live", "branch-topic", links, waits.append, clock=lambda: sum(waits)
             )
         self.assertEqual(waits, [15])
 
     def test_wait_rejects_missing_or_wrong_hash_without_real_sleep(self):
         link = wheel("0.2.0.dev2", LINUX)
-        url = "https://designonce.github.io/golf-live/beta/simple/design-once/"
+        url = "https://designonce.github.io/golf-live/branch-topic/simple/design-once/"
         for html in (
             "<html></html>",
-            simple_index.render_channel("beta", [wheel("0.2.0.dev2", LINUX, OTHER)])[
-                "beta/simple/design-once/index.html"
+            simple_index.render_channel("branch-topic", [wheel("0.2.0.dev2", LINUX, OTHER)])[
+                "branch-topic/simple/design-once/index.html"
             ],
         ):
             waits = []
@@ -205,7 +195,7 @@ class SimpleIndexTest(unittest.TestCase):
             ):
                 simple_index.wait_for_pages(
                     "https://designonce.github.io/golf-live",
-                    "beta",
+                    "branch-topic",
                     [link],
                     waits.append,
                     clock=lambda: sum(waits),
@@ -224,7 +214,7 @@ class SimpleIndexTest(unittest.TestCase):
         ):
             simple_index.wait_for_pages(
                 "https://designonce.github.io/golf-live",
-                "beta",
+                "branch-topic",
                 [link],
                 waits.append,
                 clock=lambda: sum(waits),
@@ -233,38 +223,27 @@ class SimpleIndexTest(unittest.TestCase):
 
     def test_url_with_fragment_is_refused(self):
         with self.assertRaisesRegex(ValueError, "invalid wheel URL"):
-            simple_index.render_channel("beta", [wheel("0.2.0.dev2", LINUX, url="https://example.org/a#old")])
+            simple_index.render_channel("branch-topic", [wheel("0.2.0.dev2", LINUX, url="https://example.org/a#old")])
 
     def test_same_version_with_other_bytes_is_refused(self):
         links = [wheel("0.2.0.dev2", LINUX), wheel("0.2.0.dev2", LINUX, OTHER)]
         with self.assertRaises(ValueError):
-            simple_index.render_channel("beta", links)
+            simple_index.render_channel("branch-topic", links)
         self.assertEqual(
             simple_index.render_channel(
-                "beta", [wheel("0.2.0.dev2", LINUX, url="https://b"), wheel("0.2.0.dev2", LINUX, url="https://a")]
+                "branch-topic",
+                [wheel("0.2.0.dev2", LINUX, url="https://b"), wheel("0.2.0.dev2", LINUX, url="https://a")],
             ),
-            simple_index.render_channel("beta", [wheel("0.2.0.dev2", LINUX, url="https://a")]),
+            simple_index.render_channel("branch-topic", [wheel("0.2.0.dev2", LINUX, url="https://a")]),
         )
 
-    def test_collector_uses_gh_auth_and_embedded_assets(self):
-        tag = "v0.2.0.dev2"
-        github = Github({1: [release(tag, 1)]}, {(1, 1): assets(tag, tag[1:])})
-        with (
-            patch.object(simple_index.subprocess, "run", github.run),
-            patch.object(simple_index.urllib.request, "urlopen", github),
-        ):
-            self.assertEqual(len(simple_index.collect_channel("designonce/golf-live", "beta")), 2)
-        self.assertEqual(len(github.commands), 2)
-        self.assertTrue(all(command[:2] == ["gh", "api"] for command in github.commands))
-        self.assertFalse(any("/assets?" in url for url in github.calls))
-
     def test_rate_limit_stops_without_partial_pages_or_pages_commit(self):
-        tag = "v0.2.0.dev2"
-        github = Github({1: [release(tag, 1)]}, {(1, 1): assets(tag, tag[1:])})
+        tag = "branch-topic"
+        github = Github({1: [release(tag, 1)]}, {(1, 1): assets(tag, "0.2.0.dev2")})
         pages = PagesGithub()
 
         def limited(command, **kwargs):
-            if "releases?" in command[2]:
+            if "/releases/tags/" in command[2]:
                 return subprocess.CompletedProcess(
                     command, 1, '{"message":"API rate limit exceeded"}', "gh: API rate limit exceeded (HTTP 403)"
                 )
@@ -275,7 +254,7 @@ class SimpleIndexTest(unittest.TestCase):
             patch.object(simple_index.urllib.request, "urlopen", github),
         ):
             with self.assertRaisesRegex(RuntimeError, "rate limit.*403"):
-                simple_index.update_pages("designonce/golf-live", "gh-pages", "beta")
+                simple_index.update_pages("designonce/golf-live", "gh-pages", "branch-topic")
         self.assertEqual(pages.commits, [])
         for status in (403, 429):
             with self.subTest(status=status):
@@ -287,68 +266,7 @@ class SimpleIndexTest(unittest.TestCase):
 
                 with patch.object(simple_index.subprocess, "run", fail):
                     with self.assertRaisesRegex(RuntimeError, f"rate limit.*{status}"):
-                        simple_index.collect_channel("designonce/golf-live", "beta")
-
-    def test_rate_limited_later_page_does_not_return_partial_history(self):
-        tag = "v0.2.0.dev2"
-        github = Github(
-            {1: [release(tag, 1)] + [release("beta", i) for i in range(99)]}, {(1, 1): assets(tag, tag[1:])}
-        )
-
-        def limited(command, **kwargs):
-            if "page=2" in command[2]:
-                return subprocess.CompletedProcess(
-                    command, 1, '{"message":"secondary rate limit"}', "gh: secondary rate limit (HTTP 429)"
-                )
-            return github.run(command, **kwargs)
-
-        with (
-            patch.object(simple_index.subprocess, "run", limited),
-            patch.object(simple_index.urllib.request, "urlopen", github),
-        ):
-            with self.assertRaisesRegex(RuntimeError, "rate limit.*429"):
-                simple_index.collect_channel("designonce/golf-live", "beta")
-        self.assertEqual(sum("page=1" in command[2] for command in github.commands), 1)
-
-    def test_beta_lists_all_immutable_main_builds(self):
-        first, second = "v0.2.0.dev2", "v0.2.0.dev10"
-        github = Github(
-            {1: [release(first, 1)] + [release("beta", i) for i in range(99)], 2: [release(second, 2)]},
-            {
-                (1, 1): [assets(first, first[1:])[0]] + [{"id": i + 10, "name": f"unrelated-{i}"} for i in range(99)],
-                (1, 2): assets(first, first[1:])[1:],
-                (2, 1): assets(second, second[1:]),
-            },
-        )
-        with patch.object(simple_index.urllib.request, "urlopen", github):
-            links = simple_index.collect_channel("designonce/golf-live", "beta")
-        self.assertEqual(len(links), 4)
-        self.assertEqual({"0.2.0.dev2", "0.2.0.dev10"}, {link.filename.split("-")[1] for link in links})
-        self.assertIn("page=2", " ".join(github.calls))
-        # Exactly 100 embedded assets may be truncated; only that release needs extra requests.
-        self.assertEqual(sum("/assets?" in url for url in github.calls), 4)
-
-    def test_new_release_between_pages_is_collected_on_retry(self):
-        old, new = "v0.2.0.dev2", "v0.2.0.dev10"
-        filler = [release("beta", i + 10) for i in range(99)]
-
-        class ChangingGithub(Github):
-            def __call__(self, request, timeout=30):
-                url = request.full_url if hasattr(request, "full_url") else request
-                if "/releases?" in url and "&page=2" in url and not self.releases[2]:
-                    # The new release was inserted ahead of page 1 before page 2 was fetched.
-                    self.releases[1] = [release(new, 2), release(old, 1)] + filler[:98]
-                    self.releases[2] = [filler[-1]]
-                return super().__call__(request, timeout)
-
-        github = ChangingGithub(
-            {1: [release(old, 1)] + filler, 2: []},
-            {(1, 1): assets(old, old[1:]), (2, 1): assets(new, new[1:])},
-        )
-        with patch.object(simple_index.urllib.request, "urlopen", github):
-            links = simple_index.collect_channel("designonce/golf-live", "beta")
-        self.assertEqual({old[1:], new[1:]}, {link.filename.split("-")[1] for link in links})
-        self.assertEqual(sum("/releases?" in url and "&page=1" in url for url in github.calls), 4)
+                        simple_index.collect_channel("designonce/golf-live", "branch-topic")
 
     def test_branch_asset_deleted_after_listing_is_not_linked(self):
         tag = tag_for("feature/foo")
@@ -398,24 +316,24 @@ class SimpleIndexTest(unittest.TestCase):
         self.assertEqual(len([url for url in github.calls if "/releases/tags/" in url]), 2)
 
     def test_incomplete_pair_is_not_advertised(self):
-        tag = "v0.2.0.dev2"
-        github = Github({1: [release(tag, 1)]}, {(1, 1): assets(tag, tag[1:], platforms=(LINUX,))})
+        tag = "branch-topic"
+        github = Github({1: [release(tag, 1)]}, {(1, 1): assets(tag, "0.2.0.dev2", platforms=(LINUX,))})
         with patch.object(simple_index.urllib.request, "urlopen", github):
             with self.assertRaises(ValueError):
-                simple_index.collect_channel("designonce/golf-live", "beta")
+                simple_index.collect_channel("designonce/golf-live", "branch-topic")
 
     def test_release_metadata_must_match_tag_version_and_commit(self):
-        tag = "v0.2.0.dev2"
+        tag = "branch-topic"
         for metadata in (
-            {"tag": "v0.2.0.dev3", "version": tag[1:], "commit": COMMIT},
+            {"tag": "v0.2.0.dev3", "version": "0.2.0.dev2", "commit": COMMIT},
             {"tag": tag, "version": "0.2.0.dev3", "commit": COMMIT},
-            {"tag": tag, "version": tag[1:], "commit": "short"},
+            {"tag": tag, "version": "0.2.0.dev2", "commit": "short"},
         ):
             with self.subTest(metadata=metadata):
-                github = Github({1: [release(tag, 1)]}, {(1, 1): assets(tag, tag[1:])}, metadata)
+                github = Github({1: [release(tag, 1)]}, {(1, 1): assets(tag, "0.2.0.dev2")}, metadata)
                 with patch.object(simple_index.urllib.request, "urlopen", github):
                     with self.assertRaises(ValueError):
-                        simple_index.collect_channel("designonce/golf-live", "beta")
+                        simple_index.collect_channel("designonce/golf-live", "branch-topic")
 
     def test_branch_missing_current_build_is_refused(self):
         tag = tag_for("feature/foo")
@@ -443,17 +361,17 @@ class SimpleIndexTest(unittest.TestCase):
                 simple_index.collect_channel("designonce/golf-live", tag)
 
     def test_hash_fallback_and_invalid_digest(self):
-        tag = "v0.2.0.dev2"
-        pair = assets(tag, tag[1:])
+        tag = "branch-topic"
+        pair = assets(tag, "0.2.0.dev2")
         pair[0]["digest"] = None
-        github = Github({1: [release(tag, 1)]}, {(1, 1): pair})
+        github = Github({1: [release(tag, 1)]}, {(1, 1): pair}, {"tag": tag, "version": "0.2.0.dev2", "commit": COMMIT})
         with patch.object(simple_index.urllib.request, "urlopen", github):
-            links = simple_index.collect_channel("designonce/golf-live", "beta")
+            links = simple_index.collect_channel("designonce/golf-live", "branch-topic")
         self.assertEqual(links[0].sha256, hashlib.sha256(b"wheel bytes").hexdigest())
         pair[1]["digest"] = "sha256:bad"
         with patch.object(simple_index.urllib.request, "urlopen", github):
             with self.assertRaises(ValueError):
-                simple_index.collect_channel("designonce/golf-live", "beta")
+                simple_index.collect_channel("designonce/golf-live", "branch-topic")
 
 
 def git_sha(label):
@@ -532,7 +450,7 @@ class PagesGithub:
 
 
 class PagesUpdateTest(unittest.TestCase):
-    def update(self, github, channel="beta", links=None):
+    def update(self, github, channel="branch-topic", links=None):
         with (
             patch.object(simple_index.subprocess, "run", github),
             patch.object(
@@ -583,19 +501,22 @@ class PagesUpdateTest(unittest.TestCase):
         self.assertEqual(simple_index.PAGES_ATTEMPTS, 3)
 
     def test_idempotent_pages_update_makes_no_commit(self):
-        github = PagesGithub(simple_index.render_channel("beta", [wheel("0.2.0.dev2", LINUX)]))
+        github = PagesGithub(simple_index.render_channel("branch-topic", [wheel("0.2.0.dev2", LINUX)]))
         self.assertFalse(self.update(github))
         self.assertEqual(github.commits, [])
         self.assertEqual(github.updates, [])
 
     def test_pages_update_preserves_other_channels(self):
         other = {"branch-other/simple/index.html": "other", "CNAME": "custom.example"}
-        github = PagesGithub(other | {"beta/stale.html": "stale"})
+        untouched = {"beta/stale.html": "stale"}
+        github = PagesGithub(other | untouched)
         self.assertTrue(self.update(github))
-        self.assertEqual(github.files, other | simple_index.render_channel("beta", [wheel("0.2.0.dev2", LINUX)]))
+        self.assertEqual(
+            github.files, other | untouched | simple_index.render_channel("branch-topic", [wheel("0.2.0.dev2", LINUX)])
+        )
 
     def test_missing_branch_removes_only_its_index(self):
-        other = {"beta/simple/index.html": "beta", "branch-other/simple/index.html": "other"}
+        other = {"branch-topic/simple/index.html": "beta", "branch-other/simple/index.html": "other"}
         github = PagesGithub(other | {"branch-gone/simple/index.html": "gone"})
         self.assertTrue(self.update(github, "branch-gone", []))
         self.assertEqual(github.files, other)
@@ -670,7 +591,7 @@ class PagesUpdateTest(unittest.TestCase):
                 patch.object(simple_index.subprocess, "run", return_value=response) as run,
             ):
                 with self.assertRaises((RuntimeError, ValueError, KeyError)):
-                    simple_index.update_pages("designonce/golf-live", "gh-pages", "beta")
+                    simple_index.update_pages("designonce/golf-live", "gh-pages", "branch-topic")
                 self.assertEqual(run.call_count, 1)
 
 

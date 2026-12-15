@@ -91,7 +91,7 @@ def serve_simple_index(wheels: Path, root: Path) -> Iterator[tuple[str, list[str
     base = f"http://127.0.0.1:{server.server_port}/"
     links = [WheelLink(name, f"{base}files/{name}", digest, ">=3.11") for name, digest in hashes.items()]
     try:
-        pages = render_channel("beta", links)
+        pages = render_channel("branch-test", links)
         for path, html in pages.items():
             page = root / path
             page.parent.mkdir(parents=True, exist_ok=True)
@@ -99,7 +99,7 @@ def serve_simple_index(wheels: Path, root: Path) -> Iterator[tuple[str, list[str
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            yield f"{base}beta/simple/", requests
+            yield f"{base}branch-test/simple/", requests
         finally:
             server.shutdown()
             thread.join()
@@ -2075,7 +2075,7 @@ def index_install(pypi, python, installer, root, environment, tool):
             )
             target = Path(environment["UV_TOOL_DIR"]) / "design-once/bin/python"
             binary = Path(environment["UV_TOOL_BIN_DIR"]) / "golf"
-        assert "/beta/simple/design-once/" in requests, requests
+        assert "/branch-test/simple/design-once/" in requests, requests
         assert {path for path in requests if path.startswith("/files/")} == {expected}, requests
     assert run([target, "--version"], cwd=root, env=environment) == run(
         [python, "--version"], cwd=root, env=environment
@@ -2104,13 +2104,15 @@ class SimpleIndexFixtureTest(unittest.TestCase):
                 hashes[name] = hashlib.sha256(content).hexdigest()
             with patch.object(sys.modules[__name__], "check_wheels", return_value=(version, hashes)):
                 with serve_simple_index(wheels, root / "index") as (index, requests):
-                    base = index.removesuffix("beta/simple/")
+                    base = index.removesuffix("branch-test/simple/")
                     links = [WheelLink(name, f"{base}files/{name}", hashes[name], ">=3.11") for name in names]
-                    pages = render_channel("beta", links)
+                    pages = render_channel("branch-test", links)
                     for path, html in pages.items():
                         with urllib.request.urlopen(base + path) as response:
                             self.assertEqual(response.read(), html.encode())
-                    self.assertEqual(requests, ["/beta/simple/index.html", "/beta/simple/design-once/index.html"])
+                    self.assertEqual(
+                        requests, ["/branch-test/simple/index.html", "/branch-test/simple/design-once/index.html"]
+                    )
 
 
 class InstalledWheelFixture(unittest.TestCase):
@@ -2298,7 +2300,7 @@ class InstalledWheelTest(InstalledWheelFixture):
             run([self.minimum, installer, version, "--index", index, "--install"], cwd=self.root, env=env)
             golf = Path(env["UV_TOOL_BIN_DIR"]) / ("golf.exe" if os.name == "nt" else "golf")
             self.assertIn(version, run([golf, "--version"], cwd=self.root, env=env))
-            self.assertIn("/beta/simple/design-once/", requests)
+            self.assertIn("/branch-test/simple/design-once/", requests)
             self.assertFalse(any("github.com" in url for url in requests))
 
     def test_direct_url_backup_platform_resolution(self):
@@ -2354,7 +2356,7 @@ class InstalledWheelTest(InstalledWheelFixture):
                     self.assertNotEqual(rejected.returncode, 0, rejected)
                     self.assertIn("No matching distribution found", rejected.stderr)
                     self.assertEqual(list(downloads.iterdir()), [])
-                    self.assertIn("/beta/simple/design-once/", requests)
+                    self.assertIn("/branch-test/simple/design-once/", requests)
                     # Binary-only resolution cannot execute package code without fetching a wheel.
                     self.assertFalse(any(path.startswith("/files/") for path in requests), requests)
 

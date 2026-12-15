@@ -4,11 +4,13 @@
 """Publish a branch release and print its install instructions."""
 
 import argparse
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 from pathlib import Path
 import re
 import subprocess
+import urllib.error
 import urllib.request
 
 try:
@@ -22,7 +24,7 @@ def tag_for(branch):
     `feature/foo` and `feature-foo` never share a release."""
     if not branch:
         raise ValueError("branch name is empty")
-    safe = re.sub(r"[^A-Za-z0-9._-]", "-", branch)
+    safe = re.sub(r"[^a-z0-9-]", "-", branch.lower())
     if safe != branch:
         safe += "-" + hashlib.sha256(branch.encode()).hexdigest()[:8]
     return "branch-" + safe
@@ -52,6 +54,28 @@ def check_source_commit(sha):
         raise SystemExit("source checkout differs from the release commit; publish from the exact build commit")
 
 
+def next_version(tag: str):
+    """Reserve a new timestamp if the moving index already names this second."""
+    now = datetime.now(timezone.utc)
+    url = f"https://github.com/designonce/golf-live/releases/download/{tag}/{tag}.json"
+    try:
+        with urllib.request.urlopen(url, timeout=30) as response:
+            previous = json.load(response)
+    except urllib.error.HTTPError as error:
+        if error.code != 404:
+            raise
+        previous = {}
+    base = publish_moving.base_version()
+    previous_version = previous.get("version")
+    if previous_version is not None and not re.fullmatch(re.escape(base) + r"\.dev\d{14}", previous_version):
+        raise RuntimeError(f"{tag} names an unexpected wheel version: {previous_version}")
+    for seconds in range(3):
+        version = publish_moving.dev_version(base, now + timedelta(seconds=seconds))
+        if previous_version is None or version.rsplit(".dev", 1)[1] > previous_version.rsplit(".dev", 1)[1]:
+            return version
+    raise RuntimeError(f"{tag} already uses the next three publish versions; retry later")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--branch")
@@ -61,7 +85,7 @@ def main():
     tag = tag_for(branch)
     sha, _ = publish_moving.commit_info()
     check_source_commit(sha)
-    version = publish_moving.publish(tag, commit=sha, branch=branch)
+    version = publish_moving.publish(tag, commit=sha, branch=branch, version=next_version(tag))
     index_url = f"https://github.com/designonce/golf-live/releases/download/{tag}/{tag}.json"
     with urllib.request.urlopen(index_url, timeout=30) as response:
         index = json.load(response)
@@ -72,8 +96,29 @@ def main():
     except ImportError:
         import publish_marketplace
     publish_marketplace.publish(tag, version, index["builds"], sha, launcher_url=index["launcher"])
-    print(index["install"])
-    print(f"Use the {tag} release.")
+    name = publish_marketplace.branch_plugin_name(tag)
+    print(
+        f"Published {tag}. Ask before replacing a working golf. Disable the stable design-once@design-once or design-once-beta@design-once plugin while testing; keep its marketplace registration. Start a new session after disabling it."
+    )
+    print("Claude Code: claude plugin marketplace add designonce/golf-live")
+    print(f"             claude plugin install {name}@golf-live")
+    print("After another publish: claude plugin marketplace update golf-live")
+    print(f"                       claude plugin update {name}@golf-live")
+    print(f"In session: /plugin marketplace add designonce/golf-live; /plugin install {name}@golf-live")
+    print(f"            /plugin marketplace update golf-live; /plugin update {name}@golf-live")
+    print(
+        f"Claude app (Cowork or a Code session; Chat cannot run golf): add https://github.com/designonce/golf-live and select {name}."
+    )
+    print("Codex: codex plugin marketplace add designonce/golf-live")
+    print(f"       codex plugin add {name}@golf-live")
+    print("After another publish: codex plugin marketplace upgrade golf-live")
+    print(f"                       codex plugin add {name}@golf-live")
+    print(
+        f"On exit, disable/uninstall {name}@golf-live, re-enable the stable plugin, and keep the installed golf CLI until you choose a different build."
+    )
+    print(
+        "If the branch ref disappears, installed copies may remain cached but cannot update; choose a live branch or stable plugin."
+    )
 
 
 if __name__ == "__main__":

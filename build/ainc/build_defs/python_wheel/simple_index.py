@@ -21,7 +21,7 @@ RENDER_VERSION = r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:\.dev(0|[
 WHEEL = re.compile(rf"design_once-({RENDER_VERSION})-cp311-abi3-({'|'.join(PLATFORMS)})\.whl")
 SHA256 = re.compile(r"[0-9a-f]{64}")
 COMMIT = re.compile(r"[0-9a-f]{40}")
-CHANNEL = re.compile(r"beta|branch-[A-Za-z0-9._-]+")
+CHANNEL = re.compile(r"branch-[A-Za-z0-9._-]+")
 PAGES_ATTEMPTS = 3
 DEPLOY_INTERVAL_SECONDS = 15
 DEPLOY_TIMEOUT_SECONDS = 600
@@ -217,7 +217,7 @@ def update_pages(repo: str, pages_branch: str, channel: str) -> bool:
                 if entry["type"] != "tree":
                     entries.append({key: entry[key] for key in ("path", "mode", "type", "sha")})
         links = collect_channel(repo, channel)
-        pages = {} if channel.startswith("branch-") and not links else render_channel(channel, links)
+        pages = {} if not links else render_channel(channel, links)
         prefix = channel + "/"
         existing = {
             entry["path"]: entry for entry in entries if entry["path"] == channel or entry["path"].startswith(prefix)
@@ -328,18 +328,13 @@ def _release_links(repo, release, channel, assets):
     version = index.get("version", "")
     if index.get("tag") != tag or not COMMIT.fullmatch(index.get("commit", "")):
         raise ValueError(f"invalid release.json for {tag}")
-    if channel == "beta":
-        if tag != f"v{version}" or not re.fullmatch(VERSION, version):
-            raise ValueError(f"invalid main release: {tag}")
-    elif tag != channel:
+    if tag != channel:
         raise ValueError(f"wrong branch release: {tag}")
-    if channel != "beta" and not re.fullmatch(VERSION, version):
+    if not re.fullmatch(VERSION, version):
         raise ValueError(f"invalid branch release version: {tag}")
     links = []
     for asset in selected:
         name = asset["name"]
-        if WHEEL.fullmatch(name).group(1) != version and channel == "beta":
-            raise ValueError(f"wheel version differs from release: {name}")
         url = asset["browser_download_url"]
         expected = f"https://github.com/{repo}/releases/download/{quote(tag, safe='')}/{quote(name)}"
         if url != expected:
@@ -352,14 +347,12 @@ def _release_links(repo, release, channel, assets):
         versions.setdefault(match.group(1), set()).add(match.group(6))
     if any(platforms != set(PLATFORMS) for platforms in versions.values()):
         raise ValueError(f"incomplete wheel pair in {tag}")
-    if channel != "beta" and version not in versions:
+    if version not in versions:
         raise ValueError(f"current branch build is missing from {tag}")
     return checked
 
 
 def _channel_releases(api, channel):
-    if channel == "beta":
-        return [release for release in _pages(api) if re.fullmatch(rf"v{VERSION}", release["tag_name"])]
     try:
         return [_get_json(f"{api}/tags/{quote(channel)}")]
     except _ReleaseApiError as error:

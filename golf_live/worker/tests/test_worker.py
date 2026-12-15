@@ -803,7 +803,7 @@ class ScaffoldIndexTest(unittest.TestCase):
         remove_old_beta_index = self.scaffold().remove_old_beta_index
         import tomllib
 
-        for channel in ("beta", "nightly"):
+        for channel in ("beta",):
             with self.subTest(channel=channel):
                 original = (
                     '[project]\nname="stand"\n[tool.uv.sources]\n'
