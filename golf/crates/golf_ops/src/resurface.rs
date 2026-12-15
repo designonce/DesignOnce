@@ -2,7 +2,8 @@
 SPDX-License-Identifier: MIT OR Apache-2.0 */
 
 //! A part with some of its faces on new surfaces, each moved as an offset or a draft moves it,
-//! for parts whose edges are lines and circles, or edges of a recorded canal face with a plane.
+//! for parts whose edges are lines and circles, edges of a recorded canal face with a plane, or
+//! edges of an extrusion, offset or drafted, with a plane across its axis or a surface along it.
 //!
 //! An edge between two faces that are tangent along it and move alike moves with them: its points
 //! go where the move takes them. Any other edge of a moved face is where the two faces' new
@@ -17,11 +18,16 @@ use golf_bvh::Aabb;
 use golf_core::geometry::ChordLeaf;
 use golf_core::geometry::Circle;
 use golf_core::geometry::Curve;
+use golf_core::geometry::Extrusion;
 use golf_core::geometry::Isometry;
+use golf_core::geometry::NurbsCurve;
+use golf_core::geometry::OffsetCurve;
 use golf_core::geometry::Placed;
 use golf_core::geometry::ProjectionRequest;
 use golf_core::geometry::SpaceCurve;
 use golf_core::geometry::Surface;
+use golf_core::geometry::Sweep;
+use golf_core::geometry::UVmm;
 use golf_core::geometry::Umm;
 use golf_core::geometry::isometry_from_axes;
 use golf_core::geometry::meet::Ranged;
@@ -632,12 +638,15 @@ pub(crate) fn resurface(
                 (Some(a), Some(b)) => a.moves == b.moves,
                 _ => false,
             };
-            let chords = match tangent && alike {
+            let found = match tangent && alike {
                 true => None,
-                false => chords_edge(part, faces, [f, g], &samples(rec))?,
+                false => match chords_edge(part, faces, [f, g], &samples(rec))? {
+                    Some(path) => Some(path),
+                    None => section_edge([&*surface_of(f)?, &*surface_of(g)?])?,
+                },
             };
             let shape = match (tangent && alike, faces.get(&f)) {
-                _ if let Some(path) = chords => path,
+                _ if let Some(path) = found => path,
                 (true, Some(_)) if old.is_none() => {
                     Path::Curve(canal_contact(part, faces, e, [f, g], tolerance)?)
                 }
@@ -696,13 +705,16 @@ pub(crate) fn resurface(
                                 .fold(at(middle), |b, p| b.union(&at(p)))
                         });
                     let bounds = base_box.grown(SEARCH_GROWTH * biggest.max(tolerance));
-                    Path::Shape(met(
-                        &*surface_of(f)?,
-                        &*surface_of(g)?,
-                        &bounds,
-                        near,
-                        old.ok_or(NOT_A_LINE_OR_CIRCLE)?,
-                    )?)
+                    let pair = [&*surface_of(f)?, &*surface_of(g)?];
+                    let old = old.ok_or(NOT_A_LINE_OR_CIRCLE)?;
+                    let ends = [from, to].map(|u| curve.point(u));
+                    match along_extrusion(pair, old, near)? {
+                        Some(line) => Path::Shape(line),
+                        None => match drafted_corner(pair, old, ends)? {
+                            Some(corner) => Path::Curve(corner),
+                            None => Path::Shape(met(pair[0], pair[1], &bounds, near, old)?),
+                        },
+                    }
                 }
             };
             shapes.insert(e, shape);
@@ -710,6 +722,329 @@ pub(crate) fn resurface(
         let points = vertices(part, faces, &shapes, &surface_of)?;
         rebuild(operation, faces, &shapes, &points)
     })
+}
+
+/// The share of [`BASE_TOLERANCE`] the section of an offset of an extrusion is fitted within, so
+/// that an edge on it is within its tolerance of the surface.
+const SECTION_FIT_SHARE: f64 = 0.25;
+
+/// The extrusion `surface` is, or is an offset of.
+fn extruded(surface: &Surface) -> Option<&Extrusion> {
+    match surface {
+        Surface::Extrusion(extrusion) => Some(extrusion),
+        Surface::Offset(offset) => match offset.base().as_ref() {
+            Surface::Extrusion(extrusion) => Some(extrusion),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The section of `surface` at `height` along its axis, in the part's frame, where `surface` is an
+/// extrusion, or an offset of one, whose section is fitted within [`SECTION_FIT_SHARE`] of the
+/// base tolerance; `None` for other surfaces and where the section cannot be moved into space.
+fn section_at(surface: &Placed<Surface>, height: f64) -> Result<Option<Arc<SpaceCurve>>, OpError> {
+    let moved;
+    let extrusion = match (surface.as_geometry(), extruded(surface.as_geometry())) {
+        (_, None) => return Ok(None),
+        (Surface::Offset(offset), Some(base)) => {
+            let fit = OffsetCurve::new(
+                base.section().clone(),
+                *base.placed().raw(),
+                Vector3::Z,
+                offset.distance(),
+            )?
+            .approximate(BASE_TOLERANCE * SECTION_FIT_SHARE)?;
+            moved = Extrusion::new(Curve::Nurbs(fit.curve), fit.isometry)?;
+            &moved
+        }
+        (_, Some(extrusion)) => extrusion,
+    };
+    let Some((curve, profile)) = extrusion.profile() else {
+        return Ok(None);
+    };
+    let raised = Rigid::new(profile)?.translated(Vector3::Z * height)?;
+    Ok(Some(Arc::new(SpaceCurve::free(
+        curve,
+        surface.isometry.compose(raised)?,
+    ))))
+}
+
+/// The unit axis of `surface`, an extrusion or an offset of one, in the part's frame.
+fn extrusion_axis(surface: &Placed<Surface>) -> Vector3 {
+    surface.isometry.rotation() * Vector3::Z
+}
+
+/// Where two new surfaces meet where one is an extrusion, an offset of one or a drafted one, and
+/// the other a plane across its axis: the section at the plane's height. `None` for other
+/// surfaces.
+fn section_edge([a, b]: [&Placed<Surface>; 2]) -> Result<Option<Path>, OpError> {
+    for [extrusion, cap] in [[a, b], [b, a]] {
+        let (Some(_), Surface::Plane(_)) = (extruded(extrusion.as_geometry()), cap.as_geometry())
+        else {
+            continue;
+        };
+        let normal = cap.isometry.rotation() * Vector3::Z;
+        if extrusion_axis(extrusion).cross(normal).length() > PARALLEL {
+            continue;
+        }
+        let height = extrusion
+            .isometry
+            .inverse_transform_point(cap.isometry * Point3::ZERO)
+            .z;
+        if let Some(section) = section_at(extrusion, height)? {
+            return Ok(Some(Path::Curve(section)));
+        }
+    }
+    for [swept, cap] in [[a, b], [b, a]] {
+        let (Some(draft), Surface::Plane(_)) = (Drafted::of(swept), cap.as_geometry()) else {
+            continue;
+        };
+        let normal = cap.isometry.rotation() * Vector3::Z;
+        if draft.up.cross(normal).length() > PARALLEL {
+            continue;
+        }
+        if let Some(section) = draft.section(draft.height(cap.isometry * Point3::ZERO))? {
+            return Ok(Some(Path::Curve(section)));
+        }
+    }
+    Ok(None)
+}
+
+/// A drafted extrusion's surface: a sweep of a line along a path in a frame whose x is one
+/// direction all along it, so that its section at each height along x is the path moved across x
+/// by the line's y there.
+struct Drafted<'a> {
+    surface: &'a Placed<Surface>,
+    sweep: &'a Sweep,
+    /// The frame's x in the sweep's frame.
+    x: Vector3,
+    /// The frame's x in the part's frame.
+    up: Vector3,
+    /// The start of the path in the sweep's frame.
+    origin: Point3,
+    /// The line's start and unit direction, in the frame's x and y.
+    line: [golf_spaces::Vector2; 2],
+}
+
+impl<'a> Drafted<'a> {
+    fn of(surface: &'a Placed<Surface>) -> Option<Self> {
+        let Surface::Sweep(sweep) = surface.as_geometry() else {
+            return None;
+        };
+        if !matches!(sweep.profile().curve(), Curve::Line(_))
+            || sweep.frame().constant_axis() != Some(0)
+        {
+            return None;
+        }
+        let start = sweep.frame().derivatives::<1>(Umm(0.))?;
+        let x = start.axes[0][0];
+        let [at, along] = sweep.profile().derivatives::<2>(Umm(0.))?;
+        Some(Self {
+            surface,
+            sweep,
+            x,
+            up: surface.isometry.rotation() * x,
+            origin: start.origin[0],
+            line: [at, along],
+        })
+    }
+
+    /// The height of `p`, in the part's frame, above the path along x.
+    fn height(&self, p: Point3) -> f64 {
+        (self.surface.isometry.inverse_transform_point(p) - self.origin).dot(self.x)
+    }
+
+    /// The lowest and highest heights of the sweep.
+    fn heights(&self) -> [f64; 2] {
+        let [at, along] = self.line;
+        let [a, b] = [at.x, at.x + along.x * self.sweep.profile().span()];
+        [a.min(b), a.max(b)]
+    }
+
+    /// The line's parameter at `height`; `None` outside the sweep's heights.
+    fn at_height(&self, height: f64) -> Option<f64> {
+        let [low, high] = self.heights();
+        let [at, along] = self.line;
+        ((low..=high).contains(&height)).then(|| (height - at.x) / along.x)
+    }
+
+    /// The section at `height`, in the part's frame: the path, moved across x by the line's y
+    /// there and fitted within [`SECTION_FIT_SHARE`] of the base tolerance where it moves, raised
+    /// to that height. `None` outside the sweep's heights.
+    fn section(&self, height: f64) -> Result<Option<Arc<SpaceCurve>>, OpError> {
+        let Some(s) = self.at_height(height) else {
+            return Ok(None);
+        };
+        let [at, along] = self.line;
+        let across = at.y + along.y * s;
+        let path = self.sweep.frame().path();
+        let (curve, placed) = match across == 0. {
+            true => ((*path.geometry).clone(), path.isometry),
+            false => {
+                let base = (*path.geometry).clone();
+                let fit = OffsetCurve::new(base, *path.isometry.raw(), self.x, across)?
+                    .approximate(BASE_TOLERANCE * SECTION_FIT_SHARE)?;
+                (Curve::Nurbs(fit.curve), Rigid::new(fit.isometry)?)
+            }
+        };
+        let raised = placed.translated(self.x * height)?;
+        Ok(Some(Arc::new(SpaceCurve::free(
+            curve,
+            self.surface.isometry.compose(raised)?,
+        ))))
+    }
+
+    /// The point at `height` where the section there crosses `other`, in the part's frame, found
+    /// by Newton steps along the path from its parameter `v`; `None` where the steps leave the
+    /// sweep or do not settle.
+    fn crossing(&self, height: f64, mut v: f64, other: &Placed<Surface>) -> Option<Point3> {
+        let s = self.at_height(height)?;
+        let [lo, hi] = self.sweep.rectangle();
+        let rotation = self.surface.isometry.rotation();
+        for _ in 0..VERTEX_STEPS {
+            let (p, [_, along]) = self.sweep.point_and_derivatives(UVmm::new(s, v));
+            let (p, along) = (self.surface.isometry * p, rotation * along);
+            let (q, n) = on_surface(other, p).ok()?;
+            let rate = along.dot(n);
+            if rate.abs() <= PARALLEL * along.length() {
+                return None;
+            }
+            let step = (p - q).dot(n) / rate;
+            // A crossing at an end of the path may be found past it by the rounding of `v`.
+            let past = rounding::of(lo.v().abs().max(hi.v().abs()));
+            v -= step;
+            if !(lo.v() - past <= v && v <= hi.v() + past) {
+                return None;
+            }
+            v = v.clamp(lo.v(), hi.v());
+            // As `onto` places a vertex: to rounding, or the error of the step where the section
+            // crosses the surface at a shallow angle.
+            let size = rounding::size_of([p, q]);
+            let stop = rounding::stop(rounding::of(size), size)
+                .max(rounding::solution_error(along.length() / rate.abs(), size));
+            if (along * step).length() <= stop {
+                return Some(self.surface.isometry * self.sweep.point(UVmm::new(s, v)));
+            }
+        }
+        None
+    }
+}
+
+/// How far past an edge's heights, as a share of them, the edge of a drafted extrusion with
+/// another surface is fitted, within the sweep's heights, so that the vertices at its ends fall on
+/// it.
+const CORNER_REACH: f64 = 0.125;
+
+/// Where a drafted extrusion's sweep and another new surface meet, for an edge from `start` to
+/// `end` along `old`, a line along the draft's direction: the point at each height where the
+/// sweep's section there crosses the other surface, fitted within [`SECTION_FIT_SHARE`] of the
+/// base tolerance from [`CORNER_REACH`] below the edge's heights to as far above, its `u` the
+/// height, running the way the edge ran. `None` for other surfaces and shapes.
+fn drafted_corner(
+    [a, b]: [&Placed<Surface>; 2],
+    old: Shape,
+    [start, end]: [Point3; 2],
+) -> Result<Option<Arc<SpaceCurve>>, OpError> {
+    let Shape::Line { direction, .. } = old else {
+        return Ok(None);
+    };
+    for [swept, other] in [[a, b], [b, a]] {
+        let Some(draft) = Drafted::of(swept) else {
+            continue;
+        };
+        if draft.up.cross(direction).length() > PARALLEL {
+            continue;
+        }
+        let [first, last] = [start, end].map(|p| draft.height(p));
+        let [low, high] = draft.heights();
+        let margin = CORNER_REACH * (last - first).abs();
+        let [from, to] = [
+            (first.min(last) - margin).max(low),
+            (first.max(last) + margin).min(high),
+        ];
+        // The path's parameter at the old edge's middle starts each point's steps.
+        let middle = draft
+            .surface
+            .isometry
+            .inverse_transform_point((start + end) * 0.5);
+        let guess = draft
+            .surface
+            .geometry
+            .project_for_or_within(&middle, None, ProjectionRequest::Foot(BASE_TOLERANCE), 0.)?
+            .v();
+        let way = match last > first {
+            true => 1.,
+            false => -1.,
+        };
+        let range = match way > 0. {
+            true => (Umm(from), Umm(to)),
+            false => (Umm(-to), Umm(-from)),
+        };
+        let fit = NurbsCurve::approximate(
+            |u| {
+                draft
+                    .crossing(way * u.0, guess, other)
+                    .unwrap_or(Point3::splat(f64::NAN))
+            },
+            range,
+            BASE_TOLERANCE * SECTION_FIT_SHARE,
+        )
+        .map_err(|e| match e {
+            golf_core::geometry::GeometryError::NotFinite => OpError::Unsupported(
+                "a drafted extrusion that does not cross the face beside it at every height",
+            ),
+            e => e.into(),
+        })?;
+        return Ok(Some(Arc::new(SpaceCurve::free(
+            Curve::Nurbs(fit.curve),
+            Rigid::new(fit.isometry)?,
+        ))));
+    }
+    Ok(None)
+}
+
+/// Where two new surfaces meet along a line `old` was along, where one is an extrusion along
+/// `old`, or an offset of one, and the other a plane along it or a cylinder, extrusion or offset of
+/// an extrusion about an axis along it: the line along the axis through the point nearest `near`
+/// where the section at the height of `near` crosses the other surface. `None` for other surfaces
+/// and shapes.
+fn along_extrusion(
+    [a, b]: [&Placed<Surface>; 2],
+    old: Shape,
+    near: Point3,
+) -> Result<Option<Shape>, OpError> {
+    let Shape::Line { direction, .. } = old else {
+        return Ok(None);
+    };
+    for [extrusion, other] in [[a, b], [b, a]] {
+        if extruded(extrusion.as_geometry()).is_none() {
+            continue;
+        }
+        let axis = extrusion_axis(extrusion);
+        let other_axis = other.isometry.rotation() * Vector3::Z;
+        let along = axis.cross(direction).length() <= PARALLEL
+            && match other.as_geometry() {
+                Surface::Plane(_) => other_axis.dot(axis).abs() <= PARALLEL,
+                Surface::Cylinder(_) => other_axis.cross(axis).length() <= PARALLEL,
+                surface => {
+                    extruded(surface).is_some() && other_axis.cross(axis).length() <= PARALLEL
+                }
+            };
+        if !along {
+            continue;
+        }
+        let height = extrusion.isometry.inverse_transform_point(near).z;
+        let Some(section) = section_at(extrusion, height)? else {
+            continue;
+        };
+        let point = onto(Path::Curve(section), other, near)?;
+        return Ok(Some(Shape::Line {
+            point,
+            direction: axis,
+        }));
+    }
+    Ok(None)
 }
 
 /// Why an edge is not moved where no mover below takes it.

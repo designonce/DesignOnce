@@ -1263,6 +1263,21 @@ fn a_rational_curve_of_several_spans_carried_on_is_unchanged_over_its_domain() {
     .expect("a rational cubic");
     let longer = curve.extended(0.3, 0.4).expect("it carries on");
     assert_eq!(longer.domain(), (-0.3, 4.4));
+    // Its end spans are longer, and its knots inside them are the same, to the rounding of
+    // reversing it to carry on its start: no more of them are added, so the curve's continuity
+    // there is unchanged.
+    let knots = [-0.3, -0.3, -0.3, -0.3, 1., 2.5, 4.4, 4.4, 4.4, 4.4];
+    assert_eq!(longer.knots().knots().len(), knots.len());
+    assert!(
+        longer
+            .knots()
+            .knots()
+            .iter()
+            .zip(knots)
+            .all(|(found, k)| (found - k).abs() <= EXTENDED_ROUNDING * 10.),
+        "{:?}",
+        longer.knots().knots()
+    );
     for k in 0..=40 {
         let t = 4. * f64::from(k) / 40.;
         assert!(

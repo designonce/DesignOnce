@@ -14,6 +14,7 @@ use golf_core::geometry::Isometry;
 use golf_core::geometry::Pcurve;
 use golf_core::geometry::Placed;
 use golf_core::geometry::Plane;
+use golf_core::geometry::Revolution as Turned;
 use golf_core::geometry::SpaceCurve;
 use golf_core::geometry::Sphere;
 use golf_core::geometry::Surface;
@@ -244,8 +245,8 @@ pub struct Axis {
 ///
 /// [`OpError::Invalid`] when `angle` is not positive and finite, `axis` has no direction, or the
 /// region is on both sides of the axis. The same when the region has a loop that is not closed or
-/// has no curves. [`OpError::Unsupported`] when a curve is not a line or an arc, or a torus would
-/// cross its axis. [`OpError::Geometry`] when `plane` is not a rigid transform.
+/// has no curves. [`OpError::Unsupported`] when a curve's tangent jumps, or a torus would cross its
+/// axis. [`OpError::Geometry`] when `plane` is not a rigid transform.
 /// [`OpError::EmptyResult`] when the result has no faces. [`OpError::InvalidResult`],
 /// [`OpError::InsideOut`], [`OpError::CrossingLoops`] or [`OpError::NotPositive`] when the result
 /// is not valid; the first three come in [`OpError::Context`]. [`OpError::Opened`] when the result
@@ -276,7 +277,7 @@ pub fn revolve(
 /// [`OpError::Invalid`] when `angle` is not positive and finite, `axis` has no direction, or the
 /// profile is on both sides of the axis. The same when a region has a loop that is not closed or
 /// has no curves. The same when a chain is closed, has no curves or meets itself.
-/// [`OpError::Unsupported`] when a curve is not a line or an arc, or a torus would cross its axis.
+/// [`OpError::Unsupported`] when a curve's tangent jumps, or a torus would cross its axis.
 /// [`OpError::Geometry`] when `plane` is not a rigid transform. [`OpError::EmptyResult`] when the
 /// result has no faces. [`OpError::InvalidResult`], [`OpError::InsideOut`],
 /// [`OpError::CrossingLoops`] or [`OpError::NotPositive`] when the result is not valid; the first
@@ -647,15 +648,7 @@ impl Revolution<'_, '_> {
         c: &WireCurve,
         ends: [VertexKey; 2],
     ) -> Result<EdgeKey, OpError> {
-        let curve = match c.pcurve.curve() {
-            Curve::Line(l) => Curve::Line(*l),
-            Curve::Circle(circle) => Curve::Circle(*circle),
-            _ => {
-                return Err(OpError::Unsupported(
-                    "revolving curves other than lines and arcs",
-                ));
-            }
-        };
+        let curve = c.pcurve.curve().in_xy_plane()?;
         let isometry = c.pcurve.isometry();
         let turn = real::angle2(isometry.rotation());
         let shift = isometry.translation();
@@ -705,12 +698,50 @@ impl Revolution<'_, '_> {
                     false => return Err(OpError::Unsupported("a torus crossing its axis")),
                 }
             }
-            _ => {
-                return Err(OpError::Unsupported(
-                    "revolving curves other than lines and arcs",
-                ));
+            // A profile whose tangent jumps would turn into a face with a crease.
+            profile
+                if profile
+                    .derivative_breaks()
+                    .iter()
+                    .any(|&(_, continuity)| continuity < 1) =>
+            {
+                return Err(OpError::Unsupported("revolving curves whose tangent jumps"));
             }
+            profile => Surface::Revolution(Box::new(Turned::from_placed(
+                profile.clone(),
+                self.profile_placement(c)?,
+            )?)),
         })
+    }
+
+    /// 1 where the axis's direction is anticlockwise from `across` in the sketch's plane, else -1:
+    /// then a profile in the plane of distance from the axis and height along it is a mirror image.
+    fn height_sign(&self) -> f64 {
+        let turn = self.across.x * self.direction.y - self.across.y * self.direction.x;
+        turn.signum()
+    }
+
+    /// The frame a [`Turned`] surface is placed by: [`Self::frame`], turned over about `across`
+    /// where [`Self::height_sign`] is negative, so that the profile in it is not a mirror image.
+    fn turned_frame(&self) -> Result<golf_spaces::Rigid<Isometry<3>>, OpError> {
+        if self.height_sign() > 0. {
+            return Ok(self.frame);
+        }
+        let over = Isometry3::from_parts(Vector3::ZERO, real::rotation3(Vector3::X, PI));
+        Ok(self.frame.compose(golf_spaces::Rigid::new(over)?)?)
+    }
+
+    /// The placement of the profile curve in the xz plane of [`Self::turned_frame`].
+    fn profile_placement(&self, c: &WireCurve) -> Result<golf_spaces::Rigid<Isometry<2>>, OpError> {
+        let isometry = c.pcurve.isometry();
+        let (rho, h) = self.meridian(isometry * Point2::ZERO);
+        let turn = real::angle2(isometry.rotation()) - real::atan2(self.across.y, self.across.x);
+        Ok(golf_spaces::Rigid::new(
+            golf_spaces::Isometry2::from_parts(
+                Vector2::new(rho, self.height_sign() * h),
+                golf_spaces::Rotation2::from_angle(turn),
+            ),
+        )?)
     }
 
     /// The height the surface of a profile curve is placed at.
@@ -762,11 +793,13 @@ impl Revolution<'_, '_> {
             (Surface::Cone(cone), _) => {
                 (Some(cone.u_scale()), ends.map(|(_, h)| h - self.height(c)))
             }
-            _ => {
-                return Err(OpError::Unsupported(
-                    "revolving curves other than lines and arcs",
-                ));
+            // `v` is the profile's `u`; `u` runs backwards where the frame is turned over.
+            (Surface::Revolution(turned), _) => {
+                (Some(self.height_sign() * turned.u_scale()), [0., span])
             }
+            _ => unreachable!(
+                "`surface` makes only planes, cylinders, cones, spheres, tori and revolutions"
+            ),
         };
         let meridian = |turn: f64| {
             let [a, b] = match scale {
@@ -815,7 +848,11 @@ impl Revolution<'_, '_> {
             last: last_pcurve,
             arcs: [a, b],
         } = self.pcurves(c, &geometry)?;
-        let surface = Arc::new(Placed::new(geometry, self.at_height(self.height(c))?));
+        let placement = match geometry {
+            Surface::Revolution(_) => self.turned_frame()?,
+            _ => self.at_height(self.height(c))?,
+        };
+        let surface = Arc::new(Placed::new(geometry, placement));
         let coedge = |edge, reversed, pcurve: Pcurve| {
             Coedge::new(edge, reversed).with_pcurve(Some(Arc::new(pcurve)))
         };

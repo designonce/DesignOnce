@@ -288,6 +288,45 @@ fn centre<'a>(section: impl Iterator<Item = &'a LoftSection>) -> Point3 {
     sum / length
 }
 
+/// The box round a run of curves, from the bounds of its curves' leaves.
+#[derive(Clone, Copy, Debug)]
+pub struct Extent {
+    /// The middle of the box.
+    pub centre: Point3,
+    /// The length of the box's diagonal.
+    pub diagonal: f64,
+    /// How far each coordinate of the box's sides is from the curves' own extremes: a box round the
+    /// curves, and within this of the smallest.
+    pub slack: f64,
+}
+
+impl Extent {
+    /// The box round the curves, or `None` when some curve's bounds are not proven.
+    pub fn of<'a>(mut section: impl Iterator<Item = &'a LoftSection>) -> Option<Self> {
+        let (bounds, slack) = section.try_fold((None, 0f64), |(bounds, slack), c| {
+            let track = placed(&c.curve, c.isometry);
+            let ranged = Ranged::new(&track, c.range);
+            let leaves = ranged.proven_leaves()?;
+            let sag = leaves.iter().map(|l| l.bounds.sag).fold(0., f64::max);
+            let curve = leaves
+                .iter()
+                .map(ChordLeaf::aabb)
+                .reduce(|a, b| a.union(&b))?;
+            let bounds = match bounds {
+                Some(sofar) => curve.union(&sofar),
+                None => curve,
+            };
+            Some((Some(bounds), slack.max(sag)))
+        })?;
+        let bounds = bounds?;
+        Some(Self {
+            centre: (bounds.min + bounds.max) / 2.,
+            diagonal: (bounds.max - bounds.min).length(),
+            slack,
+        })
+    }
+}
+
 /// The section run the other way.
 fn reversed(section: &[(usize, LoftSection)]) -> Vec<(usize, LoftSection)> {
     section
@@ -1425,5 +1464,40 @@ mod tests {
             .expect("wrapped planar closed NURBS simplifies to plane");
         assert!(matches!(surf, Surface::Plane(_)));
         assert!(err.is_proven() && err.bound() <= TOL);
+    }
+
+    #[test]
+    fn extent_of_a_circle_and_a_spline_is_within_its_slack_of_their_exact_boxes() {
+        let circle = LoftSection {
+            curve: Curve::Circle(Circle::full(2.).expect("circle")),
+            isometry: golf_spaces::Rigid::new(golf_spaces::Isometry3::translation(1., 1., 0.))
+                .expect("rigid"),
+            range: (0., core::f64::consts::TAU * 2.),
+        };
+        // The curve of x = 2t, y = 2t(1 - t) has its extremes at x = 0 and 2 and y = 0 and 1 / 2.
+        let arch = LoftSection {
+            curve: Curve::Nurbs(
+                golf_core::geometry::NurbsCurve::new(
+                    golf_core::nurbs::Spline::bezier(vec![
+                        Point3::new(0., 0., 0.),
+                        Point3::new(1., 1., 0.),
+                        Point3::new(2., 0., 0.),
+                    ])
+                    .expect("bezier"),
+                )
+                .expect("valid nurbs"),
+            ),
+            isometry: golf_spaces::Rigid::IDENTITY,
+            range: (0., 1.),
+        };
+        for (section, centre, diagonal) in [
+            (circle, Point3::new(1., 1., 0.), 4. * 2f64.sqrt()),
+            (arch, Point3::new(1., 0.25, 0.), real::hypot(2., 0.5)),
+        ] {
+            let extent = Extent::of([&section].into_iter()).expect("proven bounds");
+            let slack = extent.slack + ROUNDING;
+            assert!((extent.centre - centre).length() <= 3f64.sqrt() * slack);
+            assert!((extent.diagonal - diagonal).abs() <= 2. * 3f64.sqrt() * slack);
+        }
     }
 }

@@ -9,6 +9,7 @@ use crate::geometry::Curve;
 use crate::geometry::Depth;
 use crate::geometry::FrameBounds;
 use crate::geometry::FrameDerivatives;
+use crate::geometry::FrameMode;
 use crate::geometry::GeometryError;
 use crate::geometry::Placed;
 use crate::geometry::Umm;
@@ -44,14 +45,36 @@ struct Segment {
 pub struct HermiteFrame {
     path: Placed<Curve<Vector3>>,
     segments: Vec<Segment>,
+    /// How x turns about the tangent at the samples, which the pieces between them follow.
+    mode: FrameMode,
 }
 
 impl HermiteFrame {
     /// A frame through the x directions `samples` gives, placed as the path is, at parameters from
-    /// the path's start to its end that include every interior knot.
+    /// the path's start to its end that include every interior knot. At each sample x does not
+    /// turn about the tangent, as a rotation-minimizing frame's does not.
     pub fn new(
         path: Placed<Curve<Vector3>>,
         samples: &[(Umm, Vector3)],
+    ) -> Result<Self, GeometryError> {
+        Self::with_mode(path, samples, FrameMode::RotationMinimizing)
+    }
+
+    /// [`HermiteFrame::new`], with x at each sample turning about the tangent at the path's
+    /// torsion, as a Frenet frame's does. [`UndefinedFrame`](GeometryError::UndefinedFrame) where
+    /// the path's curvature at a sample is zero to rounding.
+    pub fn frenet(
+        path: Placed<Curve<Vector3>>,
+        samples: &[(Umm, Vector3)],
+    ) -> Result<Self, GeometryError> {
+        Self::with_mode(path, samples, FrameMode::Frenet)
+    }
+
+    /// [`HermiteFrame::new`] or [`HermiteFrame::frenet`] as `mode` names.
+    pub fn with_mode(
+        path: Placed<Curve<Vector3>>,
+        samples: &[(Umm, Vector3)],
+        mode: FrameMode,
     ) -> Result<Self, GeometryError> {
         let depth = path.depth().saturating_add(1);
         if depth > crate::geometry::MAX_DEPTH {
@@ -73,19 +96,35 @@ impl HermiteFrame {
         {
             return Err(GeometryError::FrameSamples);
         }
+        // Bounds over each interval between samples, so that they tighten as the samples close.
         let bounds = match path.as_geometry() {
-            Curve::Nurbs(n) => n
-                .spline()
-                .bezier_segments()
-                .iter()
-                .map(|segment| {
-                    let b = segment
-                        .derivative_bounds::<5>()
-                        .ok_or(GeometryError::Coefficient)?;
-                    Ok((segment.domain, [b[1], b[2], b[3], b[4]]))
-                })
-                .collect::<Result<Vec<_>, GeometryError>>()?,
-            // A spiral's bounds grow with `|u|`, so each interval between samples has its own.
+            Curve::Nurbs(n) => {
+                let segments = n.spline().bezier_segments();
+                samples
+                    .windows(2)
+                    .map(|w| {
+                        let (from, to) = (w[0].0.0, w[1].0.0);
+                        let bounds = segments
+                            .iter()
+                            .filter(|s| s.domain.0 < to && from < s.domain.1)
+                            .map(|s| {
+                                s.derivative_bounds_over::<5>(
+                                    from.max(s.domain.0),
+                                    to.min(s.domain.1),
+                                )
+                                .ok_or(GeometryError::Coefficient)
+                            })
+                            .try_fold([0f64; 4], |most, b| {
+                                let b = b?;
+                                Ok::<_, GeometryError>(std::array::from_fn(|i| {
+                                    most[i].max(b[i + 1])
+                                }))
+                            })?;
+                        Ok(((from, to), bounds))
+                    })
+                    .collect::<Result<Vec<_>, GeometryError>>()?
+            }
+            // A spiral's bounds grow with `|u|`.
             Curve::Spiral(s) => samples
                 .windows(2)
                 .map(|w| {
@@ -137,7 +176,27 @@ impl HermiteFrame {
                 let x = (x - tangent[0] * tangent[0].dot(x))
                     .try_normalize_over(rounding::of(1.))
                     .ok_or(GeometryError::ParallelAxes)?;
-                let derivative = -tangent[0] * tangent[1].dot(x);
+                let derivative = -tangent[0] * tangent[1].dot(x)
+                    + match mode {
+                        FrameMode::RotationMinimizing => Vector3::ZERO,
+                        // x' = -T (T'·x) + |C'| τ (T × x), with the torsion
+                        // τ = (C' × C'')·C''' / |C' × C''|².
+                        FrameMode::Frenet => {
+                            let [_, _, _, third] = path
+                                .derivatives::<4>(u)
+                                .ok_or(GeometryError::UnsupportedCurve)?;
+                            let bend = first.cross(second);
+                            if rounding::sign(
+                                bend.length(),
+                                rounding::of(first.length() * second.length()),
+                            ) != rounding::Sign::Positive
+                            {
+                                return Err(GeometryError::UndefinedFrame);
+                            }
+                            tangent[0].cross(x)
+                                * (first.length() * bend.dot(third) / bend.length_squared())
+                        }
+                    };
                 if !x.is_finite() || !derivative.is_finite() {
                     return Err(GeometryError::Coefficient);
                 }
@@ -242,7 +301,11 @@ impl HermiteFrame {
                 })
             })
             .collect::<Result<Vec<_>, GeometryError>>()?;
-        Ok(Self { path, segments })
+        Ok(Self {
+            path,
+            segments,
+            mode,
+        })
     }
 
     /// The frame reflected by `mirror`, at the same parameters: its path and the directions its x
@@ -262,6 +325,7 @@ impl HermiteFrame {
                     controls: s.controls.map(|q| mirror.vector(q)),
                 })
                 .collect(),
+            mode: self.mode,
         })
     }
 
@@ -303,8 +367,13 @@ impl HermiteFrame {
         (across && planar(normal)).then_some(1)
     }
 
-    /// The samples that [`HermiteFrame::new`] makes this frame from again: the x direction at each
-    /// segment's start, and at the end.
+    /// How x turns about the tangent at the samples.
+    pub fn mode(&self) -> FrameMode {
+        self.mode
+    }
+
+    /// The samples that [`HermiteFrame::with_mode`], given [`mode`](Self::mode), makes this frame
+    /// from again: the x direction at each segment's start, and at the end.
     pub fn samples(&self) -> Vec<(Umm, Vector3)> {
         self.segments
             .iter()

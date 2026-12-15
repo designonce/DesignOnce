@@ -2,6 +2,9 @@
 SPDX-License-Identifier: MIT OR Apache-2.0 */
 
 use golf_spaces::Coords;
+use golf_spaces::Isometry3;
+use golf_spaces::Rigid;
+use golf_spaces::Vector2;
 use golf_spaces::Vector3;
 use golf_spaces::rounding;
 
@@ -198,6 +201,17 @@ impl SweepFrame {
         }
     }
 
+    /// The curve the point at `offset` along the frame's x and y follows, with the path's `u`: a
+    /// circle or circular helix with `a` along x, `b` along y and `d` along z, and the placement
+    /// that puts it beside the path. `None` unless the frame is analytic and its axes keep their
+    /// angle to the path's normal, as a Frenet frame does and any analytic frame along a circle.
+    pub fn point_path(&self, offset: Vector2) -> Option<(Sinusoid<Vector3>, Rigid<Isometry3>)> {
+        match &self.representation {
+            Representation::Analytic(frame) => frame.point_path(offset),
+            _ => None,
+        }
+    }
+
     /// The `initial_x` an analytic frame was made with; `None` for the other kinds.
     pub fn initial_x(&self) -> Option<Vector3> {
         match &self.representation {
@@ -215,12 +229,11 @@ impl SweepFrame {
         }
     }
 
-    /// How the axes turn about the tangent. An interpolated frame is
-    /// [`RotationMinimizing`](FrameMode::RotationMinimizing); a shifted one has its base's mode.
+    /// How the axes turn about the tangent; a shifted frame turns as its base does.
     pub fn mode(&self) -> FrameMode {
         match &self.representation {
             Representation::Analytic(frame) => frame.mode,
-            Representation::Interpolated(_) => FrameMode::RotationMinimizing,
+            Representation::Interpolated(frame) => frame.mode(),
             Representation::Shifted(frame) => frame.base().mode(),
         }
     }
@@ -249,6 +262,92 @@ impl SweepFrame {
             Representation::Interpolated(frame) => frame.bounds(from, to),
             Representation::Shifted(frame) => frame.bounds(from, to),
         }
+    }
+
+    /// A positive lower bound, over the closed interval from `from` to `to`, of the speed along the
+    /// path's tangent of every point within `reach` of the origin in the plane of x and y, carried
+    /// with the frame; a value not above zero where none is found. Pieces of the interval whose
+    /// bound is not positive are halved, `halvings` times at most. `None` outside the path, or
+    /// where the frame's values or bounds are not finite.
+    pub fn speed_at_reach(&self, from: Umm, to: Umm, reach: f64, halvings: u32) -> Option<f64> {
+        if !(from.0 <= to.0 && reach.is_finite()) {
+            return None;
+        }
+        // The tangent's second derivative may jump where the path's third does, and a shifted
+        // frame's origin where its pieces join.
+        let breaks = match self.shift() {
+            Some(_) => self.derivative_breaks(),
+            None => self
+                .path()
+                .geometry
+                .derivative_breaks()
+                .into_iter()
+                .filter(|&(_, continuity)| continuity < 3)
+                .map(|(u, _)| u)
+                .collect(),
+        };
+        let ends = std::iter::once(from)
+            .chain(breaks.into_iter().filter(|u| from.0 < u.0 && u.0 < to.0))
+            .chain(std::iter::once(to))
+            .collect::<Vec<_>>();
+        ends.windows(2).try_fold(f64::INFINITY, |least, piece| {
+            // A piece whose bound is not positive makes the interval's not positive.
+            if least <= 0. {
+                return Some(least);
+            }
+            let speed = self.speed_at_reach_within(piece[0], piece[1], reach, halvings)?;
+            Some(least.min(speed))
+        })
+    }
+
+    /// [`Self::speed_at_reach`] over an interval where the tangent's second derivative and the
+    /// origin's are continuous.
+    fn speed_at_reach_within(&self, from: Umm, to: Umm, reach: f64, halvings: u32) -> Option<f64> {
+        let bounds = self.bounds(from, to)?;
+        let half = (to.0 - from.0) / 2.;
+        let middle = Umm(from.0 + half);
+        let at = self.derivatives::<3>(middle)?;
+        let [_, velocity, acceleration] = at.origin;
+        let [tangent, turn, turn_rate] = at.axes[2];
+        let [speed_bound, second_bound, third_bound] = bounds.origin;
+        let [t1, t2, t3] = bounds.axes[2];
+        // A point O + X a + Y b moves along T at g = O'·T - (X a + Y b)·T' >= O'·T - reach |T'|,
+        // as X'·T = -X·T' and Y'·T = -Y·T'. With P = O'·T, P' = O''·T + O'·T' and
+        // P'' = O'''·T + 2 O''·T' + O'·T''; unless the frame is shifted, O' = |O'| T, so O'·T' = 0
+        // throughout and P'' = O'''·T + O''·T'.
+        let (slope, bend) = match self.shift() {
+            Some(_) => (
+                second_bound + speed_bound * t1,
+                third_bound + 2. * second_bound * t1 + speed_bound * t2,
+            ),
+            None => (second_bound, third_bound + second_bound * t1),
+        };
+        // Rounding of the values at the middle, carried across the piece.
+        let rounding = rounding::of(speed_bound + slope * half + reach * (t1 + t2 * half));
+        // Over the piece, g is at least: the least speed less the most turning; its value at the
+        // middle less half the width times a bound on |g'|; and, at s from the middle,
+        // P + P' s - reach |T' + T'' s| less s²/2 times bounds on |P''| and reach |T'''|. That
+        // last is concave in s, so it is least at an end.
+        let direct = bounds.minimum_speed - reach * t1;
+        let first = velocity.dot(tangent) - reach * turn.length() - half * (slope + reach * t2);
+        let along = |s: f64| {
+            velocity.dot(tangent) + (acceleration.dot(tangent) + velocity.dot(turn)) * s
+                - reach * (turn + turn_rate * s).length()
+        };
+        let second = along(-half).min(along(half)) - half * half / 2. * (bend + reach * t3);
+        let speed = direct.max(first - rounding).max(second - rounding);
+        if !speed.is_finite() {
+            return None;
+        }
+        if speed > 0. || halvings == 0 || !(from.0 < middle.0 && middle.0 < to.0) {
+            return Some(speed);
+        }
+        let low = self.speed_at_reach_within(from, middle, reach, halvings - 1)?;
+        if low <= 0. {
+            return Some(low);
+        }
+        let high = self.speed_at_reach_within(middle, to, reach, halvings - 1)?;
+        Some(low.min(high))
     }
 
     /// The origin and axes at `u` with up to their second derivatives; `None` for higher orders
@@ -404,6 +503,33 @@ impl AnalyticFrame {
         Ok(frame)
     }
 
+    fn point_path(&self, offset: Vector2) -> Option<(Sinusoid<Vector3>, Rigid<Isometry3>)> {
+        if self.roll_rate != 0. {
+            return None;
+        }
+        let (sin, cos) = golf_spaces::real::sin_cos(self.roll);
+        let along_normal = offset.x * cos - offset.y * sin;
+        let along_binormal = offset.x * sin + offset.y * cos;
+        let carried = |k: usize| self.normal[k] * along_normal + self.binormal[k] * along_binormal;
+        // The normal and binormal turn about the path's axis as `a` and `b` do, so the point's `b`
+        // is its `a` turned a quarter turn about the axis, and its steady part is along the axis.
+        let a = self.curve.a() + carried(1);
+        let axis = self.curve.a().cross(self.curve.b());
+        let radius = a.length();
+        let lift = self.curve.d().dot(axis) / axis.length();
+        let wave = Sinusoid::new(
+            Vector3::new(0., 0., lift),
+            Vector3::new(radius, 0., 0.),
+            Vector3::new(0., radius, 0.),
+            self.curve.omega(),
+            self.curve.span(),
+        )
+        .ok()?;
+        let placed =
+            Rigid::new(crate::geometry::isometry_from_axes(carried(0), axis, a).ok()?).ok()?;
+        Some((wave, self.path.isometry.compose(placed).ok()?))
+    }
+
     fn derivatives<const COUNT: usize>(&self, u: Umm) -> Option<FrameDerivatives<COUNT>> {
         if COUNT > THIRD_ORDERS {
             return None;
@@ -478,6 +604,107 @@ mod tests {
                 .expect("a rotation within glam's allowance is accepted");
             assert!(golf_spaces::is_rigid(*frame.path().isometry.raw()));
         }
+    }
+
+    #[test]
+    fn a_point_carried_by_a_frenet_frame_along_a_helix_follows_a_circular_helix() {
+        /// Rounding in the frame's and the helix's evaluation of points about 20 from the
+        /// origin.
+        const POINT_ROUNDING: f64 = 1e-12 * 64.;
+        let placement = Isometry3::from_parts(
+            Vector3::new(3., -2., 5.),
+            Rotation3::from_axis_angle(Vector3::new(1., 2., 2.).normalize(), 0.7),
+        );
+        let place = golf_spaces::Rigid::new(placement).expect("a rigid placement");
+        for turns in [1.5, -1.5] {
+            let helix = Sinusoid::helix(10., 30., turns).expect("a helix");
+            let path = Placed::new(Curve::Sinusoid(helix), place);
+            let frenet =
+                SweepFrame::analytic(path.clone(), Vector3::new(0.3, 1., 0.2), FrameMode::Frenet)
+                    .expect("a Frenet frame along a helix");
+            for offset in [
+                Vector2::new(1., 1.),
+                Vector2::new(-1., 0.5),
+                Vector2::new(0., -2.),
+            ] {
+                let (wave, placed) = frenet.point_path(offset).expect("a helix");
+                assert!(wave.constant_speed().is_some(), "{wave:?}");
+                for i in 0..=16 {
+                    let u = Umm(helix.span() * f64::from(i) / 16.);
+                    let at = frenet.derivatives::<1>(u).expect("a frame");
+                    let carried =
+                        at.origin[0] + at.axes[0][0] * offset.x + at.axes[1][0] * offset.y;
+                    let found = placed * wave.point(u);
+                    assert!(
+                        (found - carried).length() <= POINT_ROUNDING,
+                        "{turns} turns, {offset:?} at {u:?}: {found:?} against {carried:?}"
+                    );
+                }
+            }
+            let turning = SweepFrame::analytic(path, Vector3::Z, FrameMode::RotationMinimizing)
+                .expect("a rotation-minimising frame along a helix");
+            assert!(turning.point_path(Vector2::new(1., 1.)).is_none());
+        }
+    }
+
+    #[test]
+    fn the_speed_at_a_reach_is_positive_only_within_the_least_radius_of_curvature() {
+        /// Samples of the curvature and of the speed at the reach.
+        const SAMPLES: u32 = 4096;
+        /// The most halvings asked for.
+        const HALVINGS: u32 = 16;
+        /// The share of the least radius of curvature at which the speed is shown positive.
+        const WITHIN: f64 = 0.98;
+        /// The share of the sampled least radius of curvature past which the speed is negative
+        /// somewhere: the sampled least radius is at least the true one.
+        const PAST: f64 = 1.01;
+        // A plane cubic whose speed runs from 12 to 22, so that its acceleration has a large part
+        // along its tangent, with a frame of eight pieces.
+        let path = crate::geometry::NurbsCurve::new(
+            crate::nurbs::Spline::bezier(vec![
+                golf_spaces::Point3::new(0., 0., 0.),
+                golf_spaces::Point3::new(4., 0., 0.),
+                golf_spaces::Point3::new(10., 1., 0.),
+                golf_spaces::Point3::new(12., 8., 0.),
+            ])
+            .expect("a regular cubic"),
+        )
+        .expect("zero start parameter");
+        let path = Placed::new(Curve::Nurbs(path), golf_spaces::Rigid::IDENTITY);
+        let span = path.geometry.span();
+        let samples = (0..=8)
+            .map(|i| (Umm(span * f64::from(i) / 8.), Vector3::Z))
+            .collect::<Vec<_>>();
+        let frame =
+            SweepFrame::interpolated(HermiteFrame::new(path, &samples).expect("a plane frame"));
+        let at = |i: u32| {
+            frame
+                .derivatives::<2>(Umm(span * f64::from(i) / f64::from(SAMPLES)))
+                .expect("inside the path")
+        };
+        let least_radius = (0..=SAMPLES)
+            .map(|i| {
+                let at = at(i);
+                at.origin[1].length() / at.axes[2][1].length()
+            })
+            .fold(f64::INFINITY, f64::min);
+        let bound = |share: f64| {
+            frame
+                .speed_at_reach(Umm(0.), Umm(span), share * least_radius, HALVINGS)
+                .expect("finite bounds")
+        };
+        // A little within the least radius the bound is positive, and below the speed at the
+        // reach everywhere.
+        let within = bound(WITHIN);
+        assert!(within > 0., "{within}");
+        for i in 0..=SAMPLES {
+            let at = at(i);
+            let reach = WITHIN * least_radius;
+            let speed = at.origin[1].dot(at.axes[2][0]) - reach * at.axes[2][1].length();
+            assert!(within <= speed, "at {i}: {within} above {speed}");
+        }
+        let past = bound(PAST);
+        assert!(past <= 0., "{past}");
     }
 
     #[test]

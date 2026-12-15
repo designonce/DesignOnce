@@ -28,6 +28,9 @@ const EVALUATION_ROUNDING: f64 = 64. * f64::EPSILON;
 /// How far the surface may stray from a projection cell's bilinear patch, as a share of the
 /// profile's reach from the path.
 const CELL_STRAYING: f64 = 0.25;
+/// The most times a stretch of the path between the frame's breaks is halved to show the sweep
+/// regular. Each halving halves what the bound at a piece's middle loses towards its ends.
+const REGULARITY_HALVINGS: u32 = 16;
 
 /// A profile in a frame's x and y plane, carried along its path: `u` is the profile's and `v` the
 /// path's. Outside its rectangle of parameters `u` is clamped, or wrapped where the profile is a
@@ -110,11 +113,13 @@ impl Sweep {
             let bounds = frame
                 .bounds(pair[0], pair[1])
                 .ok_or(GeometryError::SweepRegularity)?;
-            // S_u is across the tangent; S_v along it is at least the path's speed less how much
-            // turning the tangent takes off it at the profile's reach.
+            // S_u is across the tangent; S_v along it is at least the speed along the tangent of
+            // a point at the profile's reach.
+            let speed = frame
+                .speed_at_reach(pair[0], pair[1], turning_reach, REGULARITY_HALVINGS)
+                .ok_or(GeometryError::SweepRegularity)?;
             let turn = turning_reach * bounds.axes[2][0];
-            let along =
-                bounds.minimum_speed - turn - EVALUATION_ROUNDING * (bounds.origin[0] + turn);
+            let along = speed - EVALUATION_ROUNDING * (bounds.origin[0] + turn);
             let jacobian = profile_speed * along * (1. - EVALUATION_ROUNDING);
             match jacobian.is_finite() && jacobian > 0. {
                 true => Ok(minimum.min(jacobian)),
@@ -145,6 +150,21 @@ impl Sweep {
     /// The frame that carries the profile.
     pub fn frame(&self) -> &Arc<SweepFrame> {
         &self.frame
+    }
+
+    /// The curve along `v` at `u`, over the whole path with `v` as its `u`, where the frame
+    /// carries the profile's point there along a circle or circular helix, as
+    /// [`SweepFrame::point_path`] gives it; `None` otherwise.
+    pub fn along_v(
+        &self,
+        u: f64,
+    ) -> Option<(
+        crate::geometry::Sinusoid<Vector3>,
+        golf_spaces::Rigid<golf_spaces::Isometry3>,
+    )> {
+        let u = self.inside(UVmm::new(u, self.range[0].0)).u();
+        let offset = self.profile.isometry() * self.profile.curve().point(Umm(u));
+        self.frame.point_path(offset)
     }
 
     /// The range of the frame's path the profile is carried over.

@@ -26,6 +26,9 @@ use crate::geometry::ProjectionRequest;
 use crate::geometry::Sinusoid;
 use crate::geometry::UVmm;
 use crate::geometry::Umm;
+use crate::nurbs::Homogeneous;
+use crate::nurbs::KnotVector;
+use crate::nurbs::SplineSurface;
 
 /// A curve in the plane z = 0, moved along z without end. The section, placed by its isometry,
 /// gives `x` and `y`; `u` is the section's `u` and `v` the height.
@@ -236,6 +239,29 @@ impl Extrusion {
             curve,
             Isometry3::from_parts(self.placed.translation().extend(0.), rotation),
         ))
+    }
+
+    /// The extrusion from height `v0` to `v1` as a NURBS surface with the same `u` and `v`, of
+    /// degree one along `v`; `None` where the section is not a NURBS curve.
+    pub fn nurbs(&self, [v0, v1]: [f64; 2]) -> Result<Option<SplineSurface>, GeometryError> {
+        let Curve::Nurbs(section) = &self.section else {
+            return Ok(None);
+        };
+        let section = section.spline();
+        let net = section
+            .homogeneous()
+            .iter()
+            .flat_map(|h| {
+                let p = self.placed * h.point();
+                [v0, v1].map(|v| Homogeneous::new(Point3::new(p.x, p.y, v), h.weight))
+            })
+            .collect();
+        let v = KnotVector::new(vec![v0, v0, v1, v1], 1, false)?;
+        Ok(Some(SplineSurface::from_homogeneous(
+            section.knots().clone(),
+            v,
+            net,
+        )?))
     }
 }
 

@@ -4,6 +4,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 //! A fillet between two faces that need not share an edge: the face a ball of one radius makes
 //! while it touches both faces inside their bounds, returned as a sheet.
 
+use std::borrow::Cow;
 use std::f64::consts::TAU;
 use std::sync::Arc;
 
@@ -301,9 +302,9 @@ const APEX_SHARE: f64 = 1. / 16.;
 /// Face `key` of `part` carried on by about `reach` past its box of parameters each way along
 /// each parameter, as a sheet of one face on the face's surface, in the part's frame, with the
 /// face's sense and tolerance. It stops short of a point the surface comes to, unless the face
-/// reaches it, and goes round a period at most; a NURBS surface is carried on along its end
-/// spans' polynomials, and another surface stops where its parameters end. Gives the sheet and
-/// whether it stopped short of `reach` there.
+/// reaches it, and goes round a period at most; a NURBS surface, or an extrusion of a NURBS
+/// section, is carried on along its end spans' polynomials, and another surface stops where its
+/// parameters end. Gives the sheet and whether it stopped short of `reach` there.
 pub(super) fn extended(part: &Part, key: FaceKey, reach: f64) -> Result<(Part, bool), OpError> {
     let query = part.face(key)?;
     let tolerance = query.record().tolerance();
@@ -420,17 +421,19 @@ pub(super) fn extended(part: &Part, key: FaceKey, reach: f64) -> Result<(Part, b
                 (ranges[axis][1] - high.0[axis]).max(0.),
             ),
         });
-        // A NURBS patch carries on along its polynomials; where its weight falls to zero before
-        // the reach, it is clipped to its patch as other surfaces are.
-        let carried = match surface.as_geometry() {
-            Surface::Nurbs(n) if over.iter().any(|&(a, b)| a > 0. || b > 0.) => {
-                match n.spline().extended_smoothly(over[0], over[1]) {
-                    Ok(nurbs) => Some(nurbs),
-                    Err(GeometryError::Weight { .. }) => None,
-                    Err(error) => return Err(error.into()),
-                }
-            }
+        // A NURBS patch carries on along its polynomials, and an extrusion of a NURBS section as
+        // the NURBS surface it is over the heights reached, which keeps its parameters; where a
+        // weight falls to zero before the reach, it is clipped to its patch as other surfaces are.
+        let past = over.iter().any(|&(a, b)| a > 0. || b > 0.);
+        let nurbs = match surface.as_geometry() {
+            Surface::Nurbs(n) if past => Some(Cow::Borrowed(n.spline())),
+            Surface::Extrusion(e) if past => e.nurbs(ranges[1])?.map(Cow::Owned),
             _ => None,
+        };
+        let carried = match nurbs.map(|n| n.extended_smoothly(over[0], over[1])) {
+            Some(Ok(nurbs)) => Some(nurbs),
+            Some(Err(GeometryError::Weight { .. })) | None => None,
+            Some(Err(error)) => return Err(error.into()),
         };
         match carried {
             Some(nurbs) => {
@@ -2093,6 +2096,50 @@ mod tests {
         assert_eq!(lo.x.rem_euclid(3.), 0.);
         side.moved(-0.1)
             .expect("the carried-on face moved along its normal");
+    }
+
+    /// How far a carried-on surface may be from the surface it carries on, over that surface's
+    /// parameters: the rounding of its control points carried on and of the two evaluations.
+    const CARRIED: f64 = 1e-11;
+
+    /// A face of an extrusion whose open section ends at the face's sides is carried on past both
+    /// ends along the section's end spans, as a NURBS surface with the extrusion's parameters.
+    #[test]
+    fn a_face_of_an_open_section_extruded_is_carried_on_past_its_ends() {
+        let arch = golf_core::nurbs::Spline::new(
+            golf_core::nurbs::KnotVector::bezier(3).expect("a cubic"),
+            [(0., 0.), (3., 8.), (7., 8.), (10., 0.)]
+                .map(|(x, y)| Vector2::new(x, y))
+                .to_vec(),
+            None,
+        )
+        .expect("an arch");
+        let (section, placed) = NurbsCurve::standardised(arch).expect("the arch has length");
+        let section = Curve::Nurbs(section);
+        let span = section.span();
+        let wall = Surface::Extrusion(Box::new(
+            golf_core::geometry::Extrusion::new(section, placed).expect("an extrusion"),
+        ));
+        let face = sheet_of(wall.clone(), Isometry3::IDENTITY, [0., 0., span, 1.]);
+        let key = |part: &Part| part.faces().next().expect("one face").0;
+        let (sheet, short) = extended(&face, key(&face), 1.).expect("the face carried on");
+        assert!(!short);
+        let side = Face::of(&sheet, key(&sheet)).expect("a face of the sheet");
+        let carried = side.geometry.surface.as_geometry();
+        assert!(matches!(carried, Surface::Nurbs(_)));
+        let (lo, hi) = side
+            .geometry
+            .domain
+            .parameter_box()
+            .expect("a face with loops");
+        assert!(lo.x < 0. && hi.x > span, "{lo:?} to {hi:?}");
+        for k in 0..=8 {
+            for v in [0., 0.5, 1.] {
+                let uv = UVmm::new(span * f64::from(k) / 8., v);
+                let gap = (carried.point(uv) - wall.point(uv)).length();
+                assert!(gap <= CARRIED, "{uv:?}: {gap}");
+            }
+        }
     }
 
     /// A pipe whose contacts are further from the faces' than its spine's error and its fits allow

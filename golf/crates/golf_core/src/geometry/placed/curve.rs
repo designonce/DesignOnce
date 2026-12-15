@@ -1059,6 +1059,18 @@ impl SpaceCurveRef<'_> {
             (Surface::Sphere(s), _, true) => (CurveKind::Circle, Some(s.radius())),
             (Surface::Torus(t), _, true) => (CurveKind::Circle, Some(t.minor_radius())),
             (Surface::Revolution(r), _, true) => r.profile().shape(),
+            (Surface::Sweep(_), _, true) => match crate::geometry::meet::Track::sinusoid(self) {
+                // A frame's path is a circle exactly when its steady part is zero.
+                Some((wave, _)) if wave.d() == Vector3::ZERO => {
+                    let radius = wave.a().length();
+                    match radius > minimum_radius {
+                        true => (CurveKind::Circle, Some(radius)),
+                        false => (CurveKind::Other, None),
+                    }
+                }
+                Some(_) => (CurveKind::Helix, None),
+                None => (CurveKind::Nurbs, None),
+            },
             (Surface::Extrusion(e), true, _) => e.section().shape(),
             (
                 Surface::Cylinder(_)

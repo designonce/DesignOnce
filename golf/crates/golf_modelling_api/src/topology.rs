@@ -1063,7 +1063,8 @@ impl ModellingFace {
 
 impl ModellingEdge {
     /// The kind of the edge's curve, such as a line or a circle. A straight pcurve on a plane is a
-    /// line, and one round the axis of a surface of revolution a circle.
+    /// line, one round the axis of a surface of revolution a circle, and one along a sweep whose
+    /// frame carries its point round a circle or circular helix that circle or a helix.
     pub fn kind(&self, part: &Part) -> Result<CurveKind> {
         Ok(self.view(part, "kind")?.shape(ANGULAR_TOLERANCE, JOIN).0)
     }

@@ -1989,8 +1989,10 @@ fn arched_prism() -> Part {
         .0
 }
 
+/// The ball rounding the arch's top edge runs past the cubic's ends before the end walls cut it,
+/// so the wall is carried on along the cubic's polynomial.
 #[test]
-fn a_round_that_needs_a_face_past_its_surface_is_refused() {
+fn a_round_carries_an_extruded_cubic_on_past_its_ends() {
     let part = arched_prism();
     assert!(
         part.faces().any(|(_, rec)| matches!(
@@ -2004,12 +2006,10 @@ fn a_round_that_needs_a_face_past_its_surface_is_refused() {
         a.z == 10. && b.z == 10. && a.y.abs() <= PICK && b.y.abs() <= PICK && a != b
     });
     assert_eq!(arch.len(), 1);
-    assert_eq!(
-        edit_fork(&part, |target| crate::fillet(target, &arch, 1.)).err(),
-        Some(OpError::Unsupported(
-            "a fillet whose ball runs past a face's surface"
-        ))
-    );
+    let (round, _) =
+        edit_fork(&part, |target| crate::fillet(target, &arch, 1.)).expect("the arch rounds");
+    assert_eq!(round.validate(), Vec::<Issue>::new());
+    assert_eq!(round.faces().count(), part.faces().count() + 1);
 }
 
 /// The volume a round of radius `r` takes off a 10 box's corner and the three edges from it,

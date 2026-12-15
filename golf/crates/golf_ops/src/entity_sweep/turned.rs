@@ -1,18 +1,24 @@
 /* Copyright (C) 2026 Admix Pty. Ltd.
 SPDX-License-Identifier: MIT OR Apache-2.0 */
 
-//! The exact surfaces lines and arcs sweep under a turn or a translation, as NURBS: the curve's
-//! control net carried along each control point's arc or line, which moves every point of the
-//! curve as the motion does. With them, the solid a planar face sweeps about an axis neither in
-//! its plane nor along its normal.
+//! The exact surfaces curves sweep under a turn or a translation, as NURBS: the curve's control
+//! net carried along each control point's arc or line, which moves every point of the curve as the
+//! motion does. With them, the solid a planar face sweeps about an axis neither in its plane nor
+//! along its normal.
 
 use std::f64::consts::FRAC_PI_2;
 use std::f64::consts::PI;
 use std::f64::consts::TAU;
 
 use golf_core::geometry::Curve;
+use golf_core::geometry::NurbsCurve;
+use golf_core::geometry::Pcurve;
 use golf_core::geometry::Placed;
+use golf_core::geometry::Plane;
+use golf_core::geometry::Sinusoid;
 use golf_core::geometry::Surface;
+use golf_core::geometry::Umm;
+use golf_core::geometry::meet;
 use golf_core::nurbs::Homogeneous;
 use golf_core::nurbs::KnotVector;
 use golf_core::nurbs::Spline;
@@ -21,6 +27,7 @@ use golf_core::part::EdgeKey;
 use golf_core::part::Part;
 use golf_sketch::Combine;
 use golf_sketch::Region;
+use golf_sketch::WireCurve;
 use golf_spaces::Coords;
 use golf_spaces::Isometry3;
 use golf_spaces::Point2;
@@ -29,6 +36,8 @@ use golf_spaces::Rigid;
 use golf_spaces::Rotation3;
 use golf_spaces::Vector2;
 use golf_spaces::Vector3;
+use golf_spaces::real;
+use golf_spaces::rounding;
 
 use super::Motion;
 use super::planar;
@@ -36,8 +45,8 @@ use super::planar::Seg;
 use crate::BooleanOp;
 use crate::OpError;
 
-/// A line or arc edge in the part's frame.
-#[derive(Clone, Copy, Debug)]
+/// An edge's curve in the part's frame, from its start to its end.
+#[derive(Clone, Debug)]
 pub(super) enum EdgeCurve {
     Line([Point3; 2]),
     /// About the origin of `frame`'s x and y plane, of `radius`, from the angle `from` to `to`
@@ -48,19 +57,41 @@ pub(super) enum EdgeCurve {
         from: f64,
         to: f64,
     },
+    /// An arc of an ellipse, a polyline or a NURBS curve, exactly, or a cubic B-spline fitted to
+    /// any other curve.
+    Nurbs(Spline<Vector3>),
+    /// A sinusoid, such as a helix, from the edge's start at `u = 0` to its end at its span,
+    /// placed by `place`.
+    Wave {
+        wave: Sinusoid<Vector3>,
+        place: Rigid<Isometry3>,
+        /// How far a fit of it may be from it where the fit is checked.
+        fit_tolerance: f64,
+    },
 }
 
+/// The share of an edge's tolerance that a fit of its curve may be from the curve where the fit is
+/// checked, which leaves the rest for rounding in the sheet swept from the fit.
+const FIT_SHARE: f64 = 0.5;
+
 impl EdgeCurve {
-    /// The edge from its start to its end; `Unsupported` where it is not a line or an arc.
+    /// The edge from its start to its end: exact for lines, arcs of circles and ellipses,
+    /// polylines, NURBS curves and sinusoids such as helices, and otherwise a cubic B-spline within
+    /// the edge's tolerance of it where the fit is checked.
     pub(super) fn of(part: &Part, edge: EdgeKey) -> Result<Self, OpError> {
         let record = part.edge_record(edge)?;
         let place = super::placement(part, crate::solids::edge_owner(part, edge)?)?;
-        let unsupported = OpError::Unsupported("sweeping an edge that is not a line or an arc");
-        let (curve, isometry) = record.curve_local().as_free().ok_or(unsupported.clone())?;
         let (from, to) = record.range();
-        match curve.as_ref() {
-            Curve::Line(_) => Ok(Self::Line(record.end_points_local().map(|p| place * p))),
-            Curve::Circle(circle) => {
+        let curve = record.curve_local();
+        let free = curve.as_free();
+        match free
+            .as_ref()
+            .map(|(free, isometry)| (free.as_ref(), *isometry))
+        {
+            Some((Curve::Line(_), _)) => {
+                Ok(Self::Line(record.end_points_local().map(|p| place * p)))
+            }
+            Some((Curve::Circle(circle), isometry)) => {
                 let angle = |u: f64| circle.arc().signum() * u / circle.radius();
                 Ok(Self::Arc {
                     frame: place.compose(isometry)?,
@@ -69,13 +100,169 @@ impl EdgeCurve {
                     to: angle(to.0),
                 })
             }
-            _ => Err(unsupported),
+            Some((
+                exact @ (Curve::Ellipse(_) | Curve::Nurbs(_) | Curve::Polyline(_)),
+                isometry,
+            )) => {
+                let place = place.compose(isometry)?;
+                Ok(Self::Nurbs(placed_nurbs(exact, (from.0, to.0), |p| {
+                    place * p
+                })?))
+            }
+            _ => {
+                let fit_tolerance = FIT_SHARE * record.tolerance();
+                let Some((wave, isometry)) = meet::Track::sinusoid(&curve) else {
+                    return Ok(Self::Nurbs(fitted(
+                        |u| curve.point(u),
+                        (from.0, to.0),
+                        place,
+                        fit_tolerance,
+                    )?));
+                };
+                let (wave, offset) = wave.along(
+                    from.0 - meet::Track::origin(&curve),
+                    (to.0 - from.0).signum(),
+                    (to.0 - from.0).abs(),
+                )?;
+                let isometry = isometry.translated(isometry.rotation() * offset)?;
+                Ok(Self::Wave {
+                    wave,
+                    place: place.compose(isometry)?,
+                    fit_tolerance,
+                })
+            }
+        }
+    }
+
+    /// The curve moved by `by`.
+    pub(super) fn moved(&self, by: Rigid<Isometry3>) -> Result<Self, OpError> {
+        Ok(match self {
+            Self::Line(ends) => Self::Line(ends.map(|p| by * p)),
+            &Self::Arc {
+                frame,
+                radius,
+                from,
+                to,
+            } => Self::Arc {
+                frame: by.compose(frame)?,
+                radius,
+                from,
+                to,
+            },
+            Self::Nurbs(curve) => Self::Nurbs(placed(curve, |p| by * p)?),
+            &Self::Wave {
+                wave,
+                place,
+                fit_tolerance,
+            } => Self::Wave {
+                wave,
+                place: by.compose(place)?,
+                fit_tolerance,
+            },
+        })
+    }
+
+    /// A bound on the distance of the curve's points from `from`: exact for a line or an arc, for
+    /// a NURBS curve the distance of its furthest control point, whose hull holds the curve, and
+    /// for a sinusoid the furthest its steady part goes plus the sizes of its waves.
+    pub(super) fn reach(&self, from: Point3) -> f64 {
+        match self {
+            Self::Line(ends) => ends.iter().map(|&p| (p - from).length()).fold(0., f64::max),
+            Self::Arc { frame, radius, .. } => (frame.translation() - from).length() + radius,
+            Self::Nurbs(curve) => curve
+                .control_points()
+                .map(|p| (p - from).length())
+                .fold(0., f64::max),
+            Self::Wave { wave, place, .. } => {
+                let steady = [0., wave.span()]
+                    .map(|u| (*place * (wave.d() * u) - from).length())
+                    .into_iter()
+                    .fold(0., f64::max);
+                steady + wave.a().length() + wave.b().length()
+            }
+        }
+    }
+
+    /// The plane of an arc, or of a NURBS curve whose control points are within `tolerance` of
+    /// one, whose z axis is its normal, with the curve in it as a segment; `None` for a line or a
+    /// curve that is not planar. A NURBS curve's points are within `tolerance` of the plane, being
+    /// in the hull of its control points. A sinusoid within `tolerance` of a plane is that plane's
+    /// as its fit is.
+    pub(super) fn planar(
+        &self,
+        tolerance: f64,
+    ) -> Result<Option<(Rigid<Isometry3>, Seg)>, OpError> {
+        match self {
+            Self::Line(_) => Ok(None),
+            Self::Wave { wave, .. } => match flat(wave, tolerance) {
+                true => Self::Nurbs(self.nurbs()?).planar(tolerance),
+                false => Ok(None),
+            },
+            &Self::Arc {
+                frame,
+                radius,
+                from,
+                to,
+            } => Ok(Some((
+                frame,
+                Seg::Arc {
+                    centre: Point2::ZERO,
+                    start: Point2::new(radius * real::cos(from), radius * real::sin(from)),
+                    end: Point2::new(radius * real::cos(to), radius * real::sin(to)),
+                    turn: to - from,
+                },
+            ))),
+            Self::Nurbs(curve) => {
+                let points = curve.control_points().collect::<Vec<_>>();
+                let Some(&first) = points.first() else {
+                    return Ok(None);
+                };
+                let furthest = |by: &dyn Fn(Point3) -> Vector3| {
+                    points
+                        .iter()
+                        .map(|&p| by(p))
+                        .max_by(|a, b| a.length().total_cmp(&b.length()))
+                };
+                let Some(along) = furthest(&|p| p - first) else {
+                    return Ok(None);
+                };
+                let normal = furthest(&|p| along.cross(p - first))
+                    .and_then(|n| n.try_normalize_over(f64::MIN_POSITIVE));
+                let Some(normal) = normal else {
+                    return Ok(None);
+                };
+                if points
+                    .iter()
+                    .any(|&p| (p - first).dot(normal).abs() > tolerance)
+                {
+                    return Ok(None);
+                }
+                let (_, isometry) = Plane::about(first, normal, along)?;
+                let frame = Rigid::new(isometry)?;
+                let flat = curve
+                    .homogeneous()
+                    .iter()
+                    .map(|h| {
+                        let p = frame.inverse_transform_point(h.point());
+                        Homogeneous::new(Vector2::new(p.x, p.y), h.weight)
+                    })
+                    .collect();
+                let flat = Spline::from_homogeneous(curve.knots().clone(), flat)?;
+                let pcurve = Pcurve::new(Curve::Nurbs(NurbsCurve::new(flat)?), Rigid::IDENTITY);
+                Ok(Some((
+                    frame,
+                    Seg::Curve(WireCurve {
+                        pcurve,
+                        reversed: false,
+                    }),
+                )))
+            }
         }
     }
 
     /// The curve as a NURBS curve, from its start to its end.
-    pub(super) fn nurbs(self) -> Result<Spline<Vector3>, OpError> {
-        match self {
+    pub(super) fn nurbs(&self) -> Result<Spline<Vector3>, OpError> {
+        match *self {
             Self::Line(ends) => Ok(Spline::new(KnotVector::bezier(1)?, ends.to_vec(), None)?),
             Self::Arc {
                 frame,
@@ -92,8 +279,87 @@ impl EdgeCurve {
                     (to - from).abs() >= TAU,
                 )?)
             }
+            Self::Nurbs(ref curve) => Ok(curve.clone()),
+            Self::Wave {
+                wave,
+                place,
+                fit_tolerance,
+            } => fitted(|u| wave.point(u), (0., wave.span()), place, fit_tolerance),
         }
     }
+}
+
+/// Whether `wave` stays within `tolerance` of a plane through its start: one across the largest
+/// of the cross products of its waves and its steady part over its span.
+fn flat(wave: &Sinusoid<Vector3>, tolerance: f64) -> bool {
+    let steady = wave.d() * wave.span();
+    let size = [wave.a(), wave.b(), steady]
+        .map(|v| v.length())
+        .into_iter()
+        .fold(0., f64::max);
+    let normal = [
+        wave.a().cross(wave.b()),
+        wave.a().cross(steady),
+        wave.b().cross(steady),
+    ]
+    .into_iter()
+    .max_by(|p, q| p.length().total_cmp(&q.length()))
+    .and_then(|n| n.try_normalize_over(rounding::of(size * size)));
+    // With all three along one line to rounding, the curve is on that line.
+    let Some(normal) = normal else {
+        return true;
+    };
+    // `d·u + a·(cos ωu − 1) + b·sin ωu` from the start.
+    steady.dot(normal).abs() + 2. * wave.a().dot(normal).abs() + wave.b().dot(normal).abs()
+        <= tolerance
+}
+
+/// A cubic B-spline within `tolerance` of `point` from `u = from` to `to` where the fit is checked,
+/// placed by `place`, run the way the range runs.
+fn fitted(
+    point: impl Fn(Umm) -> Point3,
+    (from, to): (f64, f64),
+    place: Rigid<Isometry3>,
+    tolerance: f64,
+) -> Result<Spline<Vector3>, OpError> {
+    let range = (Umm(from.min(to)), Umm(from.max(to)));
+    let fit = NurbsCurve::approximate(point, range, tolerance)?;
+    let place = place.compose(Rigid::new(fit.isometry)?)?;
+    let fit = placed(fit.curve.spline(), |p| place * p)?;
+    Ok(match from > to {
+        true => fit.reversed(),
+        false => fit,
+    })
+}
+
+/// `curve` over `range` of its `u` as a NURBS curve run the way the range runs, each control point
+/// placed by `place`: exact for lines, arcs of circles and ellipses, polylines and NURBS curves.
+pub(super) fn placed_nurbs(
+    curve: &Curve<Vector3>,
+    range: (f64, f64),
+    place: impl Fn(Point3) -> Point3,
+) -> Result<Spline<Vector3>, OpError> {
+    let local = crate::loft::local_nurbs(curve, range)?;
+    let local = match range.0 > range.1 {
+        true => local.reversed(),
+        false => local,
+    };
+    placed(&local, place)
+}
+
+/// `curve` with each control point placed by `place`, an affine map.
+fn placed(
+    curve: &Spline<Vector3>,
+    place: impl Fn(Point3) -> Point3,
+) -> Result<Spline<Vector3>, OpError> {
+    Ok(Spline::from_homogeneous(
+        curve.knots().clone(),
+        curve
+            .homogeneous()
+            .iter()
+            .map(|h| Homogeneous::new(place(h.point()), h.weight))
+            .collect(),
+    )?)
 }
 
 /// The path a point follows under `motion` as a NURBS curve whose control points and weights
@@ -166,7 +432,7 @@ fn sheet_on(surface: &SplineSurface, v: [f64; 2], tolerance: f64) -> Result<Part
     Ok(sheet)
 }
 
-/// The sheets of the faces an edge sweeps under `motion`: one, or for an arc that a turn's axis
+/// The sheets of the faces an edge sweeps under `motion`: one, or for a curve that a turn's axis
 /// crosses, one for each piece between the crossings. An arc across an axis through its centre
 /// turned more than half a turn is refused: its pieces would cover one sphere twice.
 pub(super) fn swept_sheets(
@@ -174,6 +440,15 @@ pub(super) fn swept_sheets(
     motion: Motion,
     tolerance: f64,
 ) -> Result<Vec<Part>, OpError> {
+    let curve = match curve {
+        EdgeCurve::Wave { wave, place, .. } => {
+            if let Some(sheets) = super::wave::swept_sheets(&wave, place, motion, tolerance)? {
+                return Ok(sheets);
+            }
+            EdgeCurve::Nurbs(curve.nurbs()?)
+        }
+        curve => curve,
+    };
     let pieces = match (curve, motion) {
         (
             EdgeCurve::Arc {
@@ -220,7 +495,41 @@ pub(super) fn swept_sheets(
                 })
                 .collect()
         }
-        _ => vec![curve],
+        (
+            EdgeCurve::Nurbs(nurbs),
+            Motion::Turn {
+                origin, direction, ..
+            },
+        ) => {
+            let (from, to) = nurbs.domain();
+            // The curve with its `u` from zero, as the searches take it.
+            let track = Curve::Nurbs(NurbsCurve::new(nurbs.clone())?);
+            let track = meet::PlacedCurve {
+                curve: &track,
+                isometry: Rigid::IDENTITY,
+            };
+            let ends = [from, to].map(|u| nurbs.point(u));
+            // A crossing within the tolerance of an end is that end's.
+            let cuts = meet::line_hits(&track, (0., to - from), origin, direction, tolerance)
+                .into_iter()
+                .map(|hit| from + hit.u)
+                .filter(|&u| {
+                    let p = nurbs.point(u);
+                    ends.iter().all(|&end| (p - end).length() > tolerance)
+                })
+                .collect::<Vec<_>>();
+            match cuts.is_empty() {
+                true => vec![EdgeCurve::Nurbs(nurbs)],
+                false => std::iter::once(from)
+                    .chain(cuts)
+                    .chain([to])
+                    .collect::<Vec<_>>()
+                    .windows(2)
+                    .map(|w| Ok(EdgeCurve::Nurbs(nurbs.segment(w[0], w[1])?)))
+                    .collect::<Result<_, OpError>>()?,
+            }
+        }
+        (curve, _) => vec![curve],
     };
     pieces
         .into_iter()
@@ -315,7 +624,11 @@ enum AxisPlace {
 }
 
 /// The turn about the line through `origin` along unit `direction` by `angle`, as a placement.
-fn turn(origin: Point3, direction: Vector3, angle: f64) -> Result<Rigid<Isometry3>, OpError> {
+pub(super) fn turn(
+    origin: Point3,
+    direction: Vector3,
+    angle: f64,
+) -> Result<Rigid<Isometry3>, OpError> {
     let rotation = Rotation3::from_axis_angle(direction, angle);
     Ok(Rigid::new(Isometry3::from_parts(
         origin - rotation * origin,
@@ -366,7 +679,7 @@ pub(super) fn face_solid(
                 ))
             })
             .collect::<Result<Vec<Vec<Seg>>, OpError>>()?;
-        let segs = segs.iter().flatten().copied().collect::<Vec<_>>();
+        let segs = segs.into_iter().flatten().collect::<Vec<_>>();
         for k in 0..count as usize {
             let start = turn(origin, direction, k as f64 * step)?;
             let step_motion = Motion::Turn {
@@ -376,27 +689,11 @@ pub(super) fn face_solid(
             };
             let mut faces = Vec::new();
             for seg in &segs {
-                match seg.lifted(plane)? {
-                    EdgeCurve::Line(ends) => faces.extend(super::line_sweep(
-                        ends.map(|p| start * p),
-                        step_motion,
-                        tolerance,
-                    )?),
-                    EdgeCurve::Arc {
-                        frame,
-                        radius,
-                        from,
-                        to,
-                    } => faces.extend(swept_sheets(
-                        EdgeCurve::Arc {
-                            frame: start.compose(frame)?,
-                            radius,
-                            from,
-                            to,
-                        },
-                        step_motion,
-                        tolerance,
-                    )?),
+                match seg.lifted(plane)?.moved(start)? {
+                    EdgeCurve::Line(ends) => {
+                        faces.extend(super::line_sweep(ends, step_motion, tolerance)?);
+                    }
+                    curve => faces.extend(swept_sheets(curve, step_motion, tolerance)?),
                 }
             }
             for at in [k, k + 1] {
@@ -434,7 +731,7 @@ pub(super) fn halves(
     let reach = loops
         .iter()
         .flatten()
-        .flat_map(|seg| seg.extremes(across))
+        .flat_map(|seg| seg.extremes(across, tolerance))
         .map(|p| (p - at).dot(across))
         .fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], s| {
             [lo.min(s), hi.max(s)]
@@ -446,9 +743,9 @@ pub(super) fn halves(
         .iter()
         .flatten()
         .flat_map(|seg| {
-            seg.extremes(across)
+            seg.extremes(across, tolerance)
                 .into_iter()
-                .chain(seg.extremes(across.perp()))
+                .chain(seg.extremes(across.perp(), tolerance))
         })
         .map(|p| (p - at).length())
         .fold(0., f64::max)

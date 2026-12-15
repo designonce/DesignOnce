@@ -88,13 +88,13 @@
   refuses another length or upper-case digits. A view export names its parts by their row, from 1,
   with a build of all zeros (`PartRevision::file_local`); such a revision means nothing outside its
   file.
-- `File::to_bytes` writes the header `GOLFTRNS`, the little-endian `u16` version 17, and one
+- `File::to_bytes` writes the header `GOLFTRNS`, the little-endian `u16` version 18, and one
   MessagePack value in which each record is an array of its fields in the order the schema declares
   them, a tagged one with its string `kind` first. A mesh's points and normals and an edge line's
   points are each one byte string of little-endian `f32` values; a mesh's triangles are one byte
   string of a width byte, 2 where every index fits in 16 bits and 4 otherwise, then little-endian
   indices of that width. A reference is a table index, or an id as `[index, version]`.
-- `File::from_bytes` reads version 17 only. Versions 2 to 16 give `Error::OlderVersion`, which asks
+- `File::from_bytes` reads version 18 only. Versions 2 to 17 give `Error::OlderVersion`, which asks
   the user to rerun the script with the current tool, and other versions `Error::Version`. It
   rejects truncated files, bytes after the end and records with fields it does not know, so a change
   to any record changes the version. `File::to_bytes` and `File::from_bytes` refuse a body whose

@@ -223,7 +223,27 @@ fn a_path_that_ends_level_with_its_start_is_refused() {
 }
 
 #[test]
-fn a_path_whose_pieces_do_not_join_or_that_is_empty_or_a_helix_is_refused() {
+fn a_profile_along_a_helix_about_its_normal_keeps_its_area_in_every_slice() {
+    // Up 2 over two turns, and down 2 for a helix placed upside down.
+    let down = golf_spaces::Rigid::new(Isometry3::from_rotation(
+        golf_spaces::Rotation3::from_rotation_x(PI),
+    ))
+    .expect("a turn is rigid");
+    for (end_radius, placement) in [(1., golf_spaces::Rigid::IDENTITY), (2., down)] {
+        let helix = Curve::helix_tapered(1., end_radius, 1., 2.).expect("the helix is valid");
+        let path = Placed::new(helix, placement);
+        for (region, area, corners) in [(rectangle(2., 3.), 6., 4), (circle(0.5), PI / 4., 1)] {
+            let (part, _) =
+                golf_ops::sweep_translated(&region, &plane(), std::slice::from_ref(&path))
+                    .expect("the helix rises all along");
+            let edges = 3 * corners - usize::from(corners == 1);
+            check(&part, area * 2., corners + 2, edges);
+        }
+    }
+}
+
+#[test]
+fn a_path_whose_pieces_do_not_join_or_that_is_empty_is_refused() {
     let sweep = |path: &[Placed<Curve<Vector3>>]| {
         golf_ops::sweep_translated(&rectangle(2., 3.), &plane(), path).map(|_| ())
     };
@@ -241,14 +261,65 @@ fn a_path_whose_pieces_do_not_join_or_that_is_empty_or_a_helix_is_refused() {
         sweep(&[]),
         Err(OpError::Invalid("a translational sweep needs a path"))
     );
-    // A helix about the profile's normal rises all along, of one radius or two.
+}
+
+/// A helix of radius 1, or of radius 1 to 2, rising 1 a turn over two turns about z turned by
+/// `lean` about x.
+fn leaning_helix(end_radius: f64, lean: f64) -> Placed<Curve<Vector3>> {
+    let turn = golf_spaces::Rigid::new(Isometry3::from_rotation(
+        golf_spaces::Rotation3::from_rotation_x(lean),
+    ))
+    .expect("a turn is rigid");
+    let helix = Curve::helix_tapered(1., end_radius, 1., 2.).expect("the helix is valid");
+    Placed::new(helix, turn)
+}
+
+#[test]
+fn a_profile_along_a_helix_about_a_leaning_axis_keeps_its_area_in_every_slice() {
+    // Leaning 0.05 about x, the helix's height along z changes by at most radius · sin 0.05 ≤ 0.1
+    // a radian as it turns, less than its rise of cos 0.05 / 2π ≈ 0.159 a radian; it ends
+    // 2 cos 0.05 above its start.
     for end_radius in [1., 2.] {
-        let helix = Curve::helix_tapered(1., end_radius, 1., 2.).expect("the helix is valid");
-        assert_eq!(
-            sweep(&[Placed::new(helix, golf_spaces::Rigid::IDENTITY)]),
-            Err(OpError::Unsupported("a translational sweep along a helix"))
-        );
+        let path = leaning_helix(end_radius, 0.05);
+        for (region, area, corners) in [(rectangle(2., 3.), 6., 4), (circle(0.5), PI / 4., 1)] {
+            let (part, _) =
+                golf_ops::sweep_translated(&region, &plane(), std::slice::from_ref(&path))
+                    .expect("the helix rises all along");
+            let edges = 3 * corners - usize::from(corners == 1);
+            check(&part, area * 2. * 0.05_f64.cos(), corners + 2, edges);
+        }
     }
+}
+
+#[test]
+fn a_helix_whose_lean_makes_it_dip_is_refused() {
+    // Leaning 0.3 about x, the height along z changes by up to sin 0.3 ≈ 0.296 a radian as the
+    // helix turns, more than its rise of cos 0.3 / 2π ≈ 0.152 a radian.
+    for end_radius in [1., 2.] {
+        let refused = golf_ops::sweep_translated(
+            &rectangle(2., 3.),
+            &plane(),
+            &[leaning_helix(end_radius, 0.3)],
+        );
+        assert_eq!(refused.map(|_| ()), Err(OpError::Invalid(NOT_RISING)));
+    }
+}
+
+#[test]
+fn a_helix_after_a_line_starts_where_the_line_ends() {
+    // Up 1 along a line to the helix's start at (1, 0, 0), then 2 up the helix about z.
+    let path = [
+        line(Point3::new(1., 0., -1.), Point3::new(1., 0., 0.)),
+        Placed::new(
+            Curve::helix_tapered(1., 1., 1., 2.).expect("the helix is valid"),
+            golf_spaces::Rigid::IDENTITY,
+        ),
+    ];
+    let (part, _) = golf_ops::sweep_translated(&rectangle(2., 3.), &plane(), &path)
+        .expect("the path rises all along");
+    // Each of the 4 sides sweeps a face along each of the 2 pieces, and 2 caps; 4 edges round each
+    // of the 3 ends of the pieces, and 4 up each piece.
+    check(&part, 6. * 3., 10, 20);
 }
 
 /// The vertices of `part`, each once, in key order.

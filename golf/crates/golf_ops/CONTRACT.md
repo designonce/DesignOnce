@@ -91,8 +91,8 @@
   outer loop, with the chain's ends free. A chain that is closed, has no curves, or meets itself
   other than where consecutive curves join is `Invalid`. `loft_open` takes sections that are all
   regions or all chains; each chain after the first runs the way that puts its ends nearer the one
-  before's. `sweep_framed_open` takes a chain of lines and arcs. `sweep_open` builds a chain's
-  pieces each by itself and sews them where they meet within `BASE_TOLERANCE`.
+  before's. `sweep_open` builds a chain's pieces each by itself and sews them where they meet within
+  `BASE_TOLERANCE`.
 - `sweep_open` of a region removes the faces the capped sweep's first piece made as its start cap
   and its last piece as its end cap, and no other face, even one on the same plane.
 - A whole revolution, a sweep along a path that ends where it starts, or a framed sweep whose frame
@@ -548,8 +548,12 @@
   each in its own frame: a box from the origin along the positive axes, a cylinder and a cone about
   the z axis from z = 0, a sphere and a torus about the origin. Construction makes outer shells.
 - An extrusion's profile may have lines, circular arcs, ellipses, and NURBS whose tangent does not
-  jump, which sweep planes, cylinders and `golf_core::geometry::Extrusion`s; a revolution's, lines
-  and circular arcs. Other curves give `Unsupported`.
+  jump, which sweep planes, cylinders and `golf_core::geometry::Extrusion`s. Other curves give
+  `Unsupported`.
+- A revolution's profile may have any curve whose tangent does not jump. Lines and circular arcs
+  turn into planes, cylinders, cones, spheres and tori; every other curve into a
+  `golf_core::geometry::Revolution` of that curve, with `v` the curve's own `u`. A curve whose
+  tangent jumps gives `Unsupported`.
 - Before building, an extrusion refuses as `Invalid` a loop that is open or has no curves, a loop
   that crosses itself, loops that meet within `BASE_TOLERANCE`, a hole outside the outer loop and a
   hole inside another. The region's loops run as `golf_sketch::regions` gives them.
@@ -577,60 +581,73 @@ torus |
 ## Lofts and sweeps
 
 - `loft(sections, matching)` joins regions on planes, in order, into a closed solid that validates
-  with no issues. Their outer wires are cut into matched pieces by `golf_surfacing::compatible`,
-  each set of pieces bounds a side face on a `Loft` surface, and the first and last regions are its
-  caps. Two sections give ruled sides, which is OCCT's loft; a section that is one closed curve
-  gives a side all the way round, with no seam edge. Regions with holes are not supported yet.
-  `loft_with(sections, matching, path)` is `loft` run between the sections as `path` says:
-  `LoftPath::Smooth`, `loft`'s, or `LoftPath::Ruled`, ruled from each section to the next, with
-  edges round the sections between.
+  with no issues. Their outer wires, and each hole with the hole of the next region matched with it
+  as `skin` matches holes, are cut into matched pieces by `golf_surfacing::compatible`, each set of
+  pieces bounds a side face on a `Loft` surface, and the first and last regions are its caps.
+  Regions with different numbers of holes, or holes that cannot be matched, are `Invalid`. Two
+  sections give ruled sides, which is OCCT's loft; a section that is one closed curve gives a side
+  all the way round, with no seam edge. `loft_with(sections, matching, path)` is `loft` run between
+  the sections as `path` says: `LoftPath::Smooth`, `loft`'s, or `LoftPath::Ruled`, ruled from each
+  section to the next, with edges round the sections between.
 - `skin(sections, matching, path, capped)` lofts closed loops of curves in space, each curve given
   with the range of its `u` and taken either way along, in order round its loop; curves that do not
   join end to end within the tolerance are `Invalid`. A section's curves may close several loops:
-  the one of largest area is the outer loop and the others holes, matched loop to loop in order,
-  each hole run against its outer loop in the first section; a cap with holes must be planar. A
-  section may instead be one open run, when every section is one run: the sheet between them, a
-  closed loop among them starting and ending at one vertex; it cannot be capped. With `capped` each
-  end is closed by a plane where its curves lie within a tenth of the tolerance of one (by the
-  control points of each curve that is exactly a NURBS curve, and `Curve::deviation` of the others),
-  and otherwise by `golf_surfacing::fill`'s exact surface through the curves, their ends moved onto
-  the vertices where they meet (the face's tolerance holds how far that moves them), with sides
-  starting where the section's curves join, and a straight pcurve for each piece that runs along its
-  side at a steady rate. The cap faces the way its proven sign and the loop's turning give. A
-  section of one closed curve whose end is capped by a surface that is not a plane is cut into
-  quarters by parameter, so every section of one curve is, and the cap's corners are the quarters'
-  starts. A curved cap across lines, arcs of circles and ellipses, polylines and NURBS curves is
-  supported. Without `capped` the sides are one sheet.
-- `sweep(region, plane, path)` carries a region along a path of lines and arcs that starts on the
-  region's plane, within `BASE_TOLERANCE` of it, across it, and runs on smoothly: an exact extrusion
-  along each line and revolution round each arc, fused. A profile not across its path, and a path
-  with a corner, are not supported.
-- `sweep_framed(region, frame, range, separation)` carries a profile in a `SweepFrame`'s x and y
-  plane along the frame over `range` of its path: one whole circle, or lines round a strictly convex
-  polygon, which may run either way. Each curve of the profile sweeps a side face on a `Sweep`, or
-  on a plane where the line is square to a frame axis that stays the same all along
-  (`SweepFrame::constant_axis`; its edges along the path are then built on that plane, with pcurves
-  fitted to within a ten-thousandth of the tolerance of where the sides meet where 4096 spans reach
-  that, else within a tenth), and planes across the path at the range's ends cap it; the faces are
-  keyed in that order, the sides in the wire's order. It makes an outer shell. Where a sketch's join
-  left a gap at a corner of the profile, the corner's vertices, the edge along it, the sides either
-  side and the caps hold the gap as their tolerance. A profile with holes or of other curves is
-  `Unsupported`; one whose discs across the path, of the profile's reach (across a frame axis that
-  stays put, only its reach across that axis), cannot be proven apart by
-  `golf_surfacing::validate_sweep_separation` is `Surfacing(SeparationUnsettled)`.
+  the one of largest area is the outer loop and the others holes, each hole run against its outer
+  loop in the first section. Each hole is matched with the hole of the next section nearest it, by
+  the centres of their bounding boxes' offsets from their outer loops', over the diagonals of those
+  boxes, where that hole is nearest it in turn and no other is as near either; other holes are
+  `Invalid`. A cap with holes must be planar. A section may instead be one open run, when every
+  section is one run: the sheet between them, a closed loop among them starting and ending at one
+  vertex; it cannot be capped. With `capped` each end is closed by a plane where its curves lie
+  within a tenth of the tolerance of one (by the control points of each curve that is exactly a
+  NURBS curve, and `Curve::deviation` of the others), and otherwise by `golf_surfacing::fill`'s
+  exact surface through the curves, their ends moved onto the vertices where they meet (the face's
+  tolerance holds how far that moves them), with sides starting where the section's curves join, and
+  a straight pcurve for each piece that runs along its side at a steady rate. The cap faces the way
+  its proven sign and the loop's turning give. A section of one closed curve whose end is capped by
+  a surface that is not a plane is cut into quarters by parameter, so every section of one curve is,
+  and the cap's corners are the quarters' starts. A curved cap across lines, arcs of circles and
+  ellipses, polylines and NURBS curves is supported. Without `capped` the sides are one sheet.
+- `sweep(region, plane, path)` carries a region along a path of `SweepPiece`s, lines, arcs and
+  framed pieces, that starts on the region's plane, within `BASE_TOLERANCE` of it, across it, and
+  runs on smoothly: an exact extrusion along each line, a revolution round each arc, and the sweep
+  `sweep_framed` makes along each framed piece, fused. A framed piece's frame must place the profile
+  at its start where the pieces before leave it, within `BASE_TOLERANCE` at the profile's reach from
+  the plane's origin; otherwise it is `Invalid`. A profile not across its path, and a path with a
+  corner, are not supported.
+- `sweep_framed(region, frame, range, separation)` carries a region in a `SweepFrame`'s x and y
+  plane along the frame over `range` of its path. Its loops may run either way and may be concave,
+  and it may have holes; its curves are lines, circles, ellipses and NURBS. A curve is cut where its
+  tangent jumps, and a loop of one curve other than a whole circle is cut at its middle, so that
+  each piece sweeps a side face on a `Sweep`, or on a plane where the piece is a line square to a
+  frame axis that stays the same all along (`SweepFrame::constant_axis`; its edges along the path
+  are then built on that plane, with pcurves fitted to within a ten-thousandth of the tolerance of
+  where the sides meet where 4096 spans reach that, else within a tenth), and planes across the path
+  at the range's ends cap it; the faces are keyed in that order, the sides loop by loop, the outer
+  first, each in the wire's order. It makes an outer shell. Where a sketch's join left a gap at a
+  corner of the profile, the corner's vertices, the edge along it, the sides either side and the
+  caps hold the gap as their tolerance. A region whose loops are open, cross or touch, or are nested
+  wrongly is `Invalid`, as `extrude` refuses it. A profile whose sections across the path, the discs
+  of its reach (across a frame axis that stays put, only its reach across that axis) within its
+  bounds along the frame's x and y, cannot be proven apart by
+  `golf_surfacing::validate_sweep_separation` is `Surfacing(SeparationUnsettled)`; the sections of
+  the profile then lie in those, so the faces meet only at their shared edges.
 - `sweep_translated(region, plane, path)` moves a region along a path of lines, arcs of circles and
   ellipses, and NURBS, joined end to end, without turning it: each point of the region follows the
   path moved to start there, so each plane parallel to the region's holds one copy of it, and the
   volume is the region's area times the path's rise along the plane's normal. The path must rise
   along that normal at every point, or fall at every point, as shown from the control points of its
   Bézier spans, halved where they do not rise; otherwise it is `Invalid`. A path that is level at a
-  point, as where it starts along the plane, is refused too. A helix, of one radius or two, is
-  `Unsupported`. The faces are exact: each curve of a loop sweeps, along each piece, a side face on
-  an extrusion of the piece across a line, of the curve along a straight piece, or else a NURBS
-  surface whose control points are each of the curve's moved by each of the piece's; each is a
-  plane, cylinder or other simpler surface where it is one within a tenth of the tolerance. The
-  region at the path's start and end caps it. Faces are keyed loop by loop (outer first), piece by
-  piece, in the wire's order, then the caps at the start and end. Holes are supported.
+  point, as where it starts along the plane, is refused too. A helix, of one radius or two, about
+  the plane's normal rises at a steady rate; one whose axis leans from the normal is `Unsupported`.
+  The faces are exact: each curve of a loop sweeps, along each piece, a side face on an extrusion of
+  the piece across a line, of the curve along a straight piece, or else a NURBS surface whose
+  control points are each of the curve's moved by each of the piece's; each is a plane, cylinder or
+  other simpler surface where it is one within a tenth of the tolerance. Along a helix each side is
+  a `Sweep` of the curve in a frame that does not turn: a `SweepFrame::shifted` frame along the line
+  the helix rises by, its origin moved across the line by the helix's turning. The region at the
+  path's start and end caps it. Faces are keyed loop by loop (outer first), piece by piece, in the
+  wire's order, then the caps at the start and end. Holes are supported.
 - `sweep_entities(part, entities, motion)` sweeps a part's own faces, edges and vertices along a
   vector (`Motion::Translate`) or about an axis (`Motion::Turn`, anticlockwise about its direction
   for a positive angle, all the way round from `TAU`), and returns `Pieces`: the part with each face
@@ -641,26 +658,36 @@ torus |
   sheets, what a face sweeps takes the face's place, and its other faces stay sheets.
   `Pieces::shared` lists the faces of the pieces on each other, among them the face two faces'
   solids share where the edge between the faces sweeps it. The edges of a face swept, and the
-  vertices of a face or edge swept, add nothing. Faces are planar, with lines and arcs for edges: a
-  translated face is `extrude` where the motion is along its normal and `sweep_translated` along one
-  line otherwise; a turned face is `revolve` where its plane holds the axis, each side of the axis
-  turned on its own and the two fused where the axis crosses the face. About an axis neither in its
-  plane nor along its normal, the face is cut along the line where points of its plane move along
-  it, and each side is swept in equal steps of at most a quarter turn, each step a solid bounded by
-  the side where the step starts and ends and by what its curves sweep; the steps and sides are
-  fused, so a turn that sweeps back through itself gives the space it passes through. Edges are
-  lines or arcs. A translated line sweeps a parallelogram; a turned line the faces `revolve_open`
-  gives for it where it lies in a plane with the axis, cut where it crosses the axis, a line along
-  the axis stays itself, and a line skew to the axis sweeps part of a hyperboloid of one sheet. The
-  surfaces an arc sweeps, and a line skew to the axis, are exact NURBS: the curve's control net
-  carried along each control point's arc or line, an arc cut where the axis crosses it. An arc
-  across an axis through its centre, turned more than half a turn, would cover its sphere twice and
-  is `Unsupported`; across an axis in its plane off its centre, its pieces sweep different surfaces
-  and are built at any angle. A positive angle turns anticlockwise looking against the axis. A sweep
-  that stays in a plane gives what it covers there: a face moved in its plane or turned about its
-  normal sweeps the sheets of the area it passes over (the face at its start and end and the areas
-  the pieces of its boundary moving away from it sweep, fused), as does an edge turned about an axis
-  across it; an edge moved along its line sweeps a wireframe line, an arc turned about its own axis
+  vertices of a face or edge swept, add nothing. Faces are planar, with lines, arcs of circles or
+  ellipses, or NURBS curves for edges: a translated face is `extrude` where the motion is along its
+  normal and `sweep_translated` along one line otherwise; a turned face is `revolve` where its plane
+  holds the axis, each side of the axis turned on its own and the two fused where the axis crosses
+  the face. About an axis neither in its plane nor along its normal, the face is cut along the line
+  where points of its plane move along it, and each side is swept in equal steps of at most a
+  quarter turn, each step a solid bounded by the side where the step starts and ends and by what its
+  curves sweep; the steps and sides are fused, so a turn that sweeps back through itself gives the
+  space it passes through. An edge that is a line, an arc of a circle or an ellipse, a polyline or a
+  NURBS curve sweeps exactly. An edge that is a sinusoid (`meet::Track::sinusoid`), such as a helix
+  of its own or one a Frenet frame carries a profile's corner along, sweeps exactly where it is
+  translated, an extrusion of its projection across the translation, or for a circular helix
+  translated along its axis a piece of its cylinder; a circular helix turned about its own axis
+  sweeps a piece of its cylinder, or a band of it for a whole turn. Any other edge, and a sinusoid
+  turned about another axis, sweeps a cubic B-spline within its tolerance of it where the fit is
+  checked. A translated line sweeps a parallelogram; a turned line the faces `revolve_open` gives
+  for it where it lies in a plane with the axis, cut where it crosses the axis, a line along the
+  axis stays itself, and a line skew to the axis sweeps part of a hyperboloid of one sheet. The
+  surfaces any other curve sweeps, and a line skew to the axis, are exact NURBS: the curve's control
+  net carried along each control point's arc or line, the curve cut where the axis crosses it. An
+  arc of an ellipse or a NURBS curve whose control points are within its tolerance of a plane is in
+  that plane. An arc across an axis through its centre, turned more than half a turn, would cover
+  its sphere twice and is `Unsupported`; across an axis in its plane off its centre, its pieces
+  sweep different surfaces and are built at any angle. A positive angle turns anticlockwise looking
+  against the axis. A sweep that stays in a plane gives what it covers there: a face moved in its
+  plane or turned about its normal sweeps the sheets of the area it passes over (the face at its
+  start and end and the areas the pieces of its boundary moving away from it sweep, fused), as does
+  an edge turned about an axis across it, or a planar edge moved along its plane or turned about its
+  normal; a curve is cut into those pieces where the motion runs along it, found within its
+  tolerance; an edge moved along its line sweeps a wireframe line, an arc turned about its own axis
   a longer arc, and a vertex on the axis stays a point. Faces are swept only of a part whose owners
   are all solids or all sheets.
 - `sweep_translated_open(profile, plane, path)` makes the side faces of `sweep_translated` without
@@ -737,6 +764,14 @@ torus |
   perpendicular to the edge tangent, with straight edges long enough to hold both contacts; their
   caps take the blend section. Chains holding an arc are blended after circles and before the other
   lines.
+- Chamfers also bevel an edge of any other curve on a plane beside a face swept from it along the
+  plane's normal. The contact on the side face is the edge moved along the normal, at the same
+  parameters; the contact on the plane is the edge's offset in the plane, fitted to the base
+  tolerance; the chamfer is the ruled surface between them. Each open end is on a plane, which need
+  not be square to the edge: each contact ends where it crosses that plane, the edge carried on past
+  its end where the plane leans away from it, so the end ruling lies in the plane. A chamfer too
+  large for the side face's curvature is invalid; a contact that runs on past the end plane on the
+  inside of the edge's end, and a varying law along such an edge, are `Unsupported`.
 - `fillet` also rounds, last, the sets of edges joined at their ends that those steps do not take,
   between any two faces whose surfaces `fillet_between` moves. A set goes to those steps where it is
   a whole circle they blend, holds an edge where a law fillet meets a plane, holds an arc and is all
@@ -813,33 +848,34 @@ torus |
   along the piece of the curve where the two faces, moved by the radius as `fillet_between` moves
   them, meet that holds the centre of the ball at the edge's middle. For an open edge the faces are
   first carried on 4 radii past their boxes of parameters, at the slowest speed sampled over the
-  box, and 8 where the round's ends are not found: a NURBS face along its end spans' polynomials,
-  others as far as their surfaces run, stopping a sixteenth of that step short of a point their
-  surface comes to, as a cone's apex or a sphere's pole, unless the face reaches it. On a spine that
-  closes, an open edge's ends are taken on the turn nearest its middle. The round is a cylinder
-  about a straight piece or a surface turned about a circular one where the faces' kinds keep its
-  section, as `fillet_between` decides; its contacts are then the line or circle through the foot of
-  the ball's centre on each face, as far from the round as the traced spine is from its contacts.
-  Otherwise the round is the pipe about a path fitted through the centres of the balls solved in the
-  planes across the spine, two faces for a closed edge; for an open edge, over the part of the spine
-  between its ends and the reach past each. On a pipe, each contact is a cubic through the feet of
-  the path's points on the face, whose pcurve on the face is fitted to those feet and shares its
-  `u`. Its distance from the pipe about the path is proven from the Bernstein coefficients of
-  `|x - c|² - r²` and `(x - c) · c'` (`golf_surfacing::tube_error`), and its distance from the face
-  either from the face's implicit form (a plane, cylinder, sphere, cone or torus,
-  `golf_surfacing::implicit_error`) or, on a NURBS, extrusion, revolution, loft, sweep or offset
-  face, from the curve its pcurve raises: the larger gap at a piece's ends plus `h²/8` times a bound
-  on the second derivative of the gap, from the piece's control points and the surface's and
-  pcurve's derivative bounds (a NURBS surface's from its Bézier patches, the others' from
-  `Surface::box_derivative_bounds` over the box the piece's parameters may reach), the piece halved
-  until it meets the need; a piece whose parameters may reach past the end of a parameter of the
-  face's surface that is not periodic has no bound, and is halved where a smaller piece may have
-  one. The pipe's path is proven the same way against each face moved to the ball's centre, at the
-  point of the moved face the contact's pcurve gives: each centre is within that distance of both
-  moved faces, so each circle of the pipe is the ball of the radius touching both faces to within
-  it. All three are within the tolerance less the quarter the pipe's frame takes; the largest plus
-  that quarter is the edge's tolerance. A pipe past an end that a face cuts runs on half as far as
-  the faces are carried on. A face of another kind is
+  box, and 8 where the round's ends are not found: a NURBS face along its end spans' polynomials, an
+  extrusion of an open NURBS section along its section's, as the NURBS surface of the same
+  parameters it is over the heights reached, others as far as their surfaces run, stopping a
+  sixteenth of that step short of a point their surface comes to, as a cone's apex or a sphere's
+  pole, unless the face reaches it. On a spine that closes, an open edge's ends are taken on the
+  turn nearest its middle. The round is a cylinder about a straight piece or a surface turned about
+  a circular one where the faces' kinds keep its section, as `fillet_between` decides; its contacts
+  are then the line or circle through the foot of the ball's centre on each face, as far from the
+  round as the traced spine is from its contacts. Otherwise the round is the pipe about a path
+  fitted through the centres of the balls solved in the planes across the spine, two faces for a
+  closed edge; for an open edge, over the part of the spine between its ends and the reach past
+  each. On a pipe, each contact is a cubic through the feet of the path's points on the face, whose
+  pcurve on the face is fitted to those feet and shares its `u`. Its distance from the pipe about
+  the path is proven from the Bernstein coefficients of `|x - c|² - r²` and `(x - c) · c'`
+  (`golf_surfacing::tube_error`), and its distance from the face either from the face's implicit
+  form (a plane, cylinder, sphere, cone or torus, `golf_surfacing::implicit_error`) or, on a NURBS,
+  extrusion, revolution, loft, sweep or offset face, from the curve its pcurve raises: the larger
+  gap at a piece's ends plus `h²/8` times a bound on the second derivative of the gap, from the
+  piece's control points and the surface's and pcurve's derivative bounds (a NURBS surface's from
+  its Bézier patches, the others' from `Surface::box_derivative_bounds` over the box the piece's
+  parameters may reach), the piece halved until it meets the need; a piece whose parameters may
+  reach past the end of a parameter of the face's surface that is not periodic has no bound, and is
+  halved where a smaller piece may have one. The pipe's path is proven the same way against each
+  face moved to the ball's centre, at the point of the moved face the contact's pcurve gives: each
+  centre is within that distance of both moved faces, so each circle of the pipe is the ball of the
+  radius touching both faces to within it. All three are within the tolerance less the quarter the
+  pipe's frame takes; the largest plus that quarter is the edge's tolerance. A pipe past an end that
+  a face cuts runs on half as far as the faces are carried on. A face of another kind is
   `Unsupported("a fillet on a face whose distance from the round's curves cannot be bounded")`. Each
   face takes the contact in place of the edge. At each end, the round is cut where it crosses the
   third face: where that face is a plane square to a pipe's path through its point there, along the
@@ -887,25 +923,39 @@ torus |
   radius that changes linearly from `start` at the edge's start vertex to `end` at its end vertex.
   Edges whose two radii are equal are rounded as `fillet` rounds them, one `fillet` per radius, in
   groups of equal radius. If an earlier group consumes a selected edge, the operation returns
-  `Unsupported`. An edge whose radii differ is a line between two planes, convex or concave, ending
-  at vertices of three planes that no other edge given shares (`Unsupported` otherwise). The blend
-  is a cone, the envelope of the balls; it touches each face along a line through the feet of the
-  end balls' centres, and ends on each end face in an arc of an ellipse, or a circle where the face
-  is square to the cone's axis. An end face that would cut a parabola or hyperbola, or meet the axis
-  past the apex, is `Unsupported`.
+  `Unsupported`. An edge whose radii differ, at vertices that no other edge given shares, is a line
+  between two planes, convex or concave, ending at vertices of three planes, or an arc in a plane
+  beside a cylinder or cone about its axis, ending on planes square to it (`Unsupported` otherwise).
+  Along a line the blend is a cone, the envelope of the balls; it touches each face along a line
+  through the feet of the end balls' centres, and ends on each end face in an arc of an ellipse, or
+  a circle where the face is square to the cone's axis. An end face that would cut a parabola or
+  hyperbola, or meet the axis past the apex, is `Unsupported`. Along an arc the blend is
+  `fillet_law`'s face along a chain, of the linear law.
 - `fillet_law(part, edges, RadiusLaw { knots, radii })` (and `apply_fillet_law`) rounds each edge
   with a radius that follows a B-spline of degree 1 to 3 along it: `radii` are its control values
   over the clamped `knots`, whose first is at the edge's start vertex and last at its end, placed in
   proportion to length. No edges, malformed knots and control radii that are not all positive are
   `Invalid`. Equal control radii round the edges as `fillet` does. Otherwise each edge is a line
   between two planes ending at vertices of three planes no other edge given shares, as for
-  `fillet_linear`. Each stretch where the law is smooth is one face: a cylinder or cone where it is
-  linear (a law of one linear span gives `fillet_linear`'s cone), and otherwise `golf_surfacing`'s
-  exact canal surface. The canal ends on each end face in `Canal::plane_cut`'s fitted curve, whose
-  proven distance from the end face and the canal is within a solver's share (`rounding::stop`) of
-  the edge tolerance, over each piece of the law its balls are on. The canal's surface runs past the
-  cut, by the range in `s` of the balls the cut is measured to and the fit's bound; a radius that
-  would not stay positive over that, and a cut whose balls reach past the stretch's other end, are
+  `fillet_linear`, or the edges that share vertices, and arcs, are chains of lines and arcs on a
+  plane that meet tangentially, each beside a plane or a cylinder or cone about the arc's axis,
+  whose open ends are on planes square to it (`Unsupported` otherwise). Along a chain each section
+  square to an edge is the arc of the law's radius there touching both faces, the section of radius
+  one scaled about the edge: one face along each edge, a rational surface through those sections,
+  tangent to both faces. Along a line the face is exact. Along an arc the law is followed in the
+  arc's rational parameter by a polynomial: the law at the angle the arctangent's series gives, kept
+  to a fixed degree, its error proven within a solver's share (`rounding::stop`) of the edge
+  tolerance, with the face through those sections exact. Two edges meet on the section they share.
+  Where their radii differ there, the smaller section is inside the larger, and a plane face between
+  the two closes the step: it meets the plane along the segment between the two contacts there, and
+  the smaller blend's side face along the segment of the third edge between theirs. Along a line
+  alone each stretch where the law is smooth is one face: a cylinder or cone where it is linear (a
+  law of one linear span gives `fillet_linear`'s cone), and otherwise `golf_surfacing`'s exact canal
+  surface. The canal ends on each end face in `Canal::plane_cut`'s fitted curve, whose proven
+  distance from the end face and the canal is within a solver's share (`rounding::stop`) of the edge
+  tolerance, over each piece of the law its balls are on. The canal's surface runs past the cut, by
+  the range in `s` of the balls the cut is measured to and the fit's bound; a radius that would not
+  stay positive over that, and a cut whose balls reach past the stretch's other end, are
   `Unsupported`. The fillet touches each face along the law's curve drawn on it, exactly. Where the
   law's slope rises at a knot, a band of the ball there joins the two stretches, between the circles
   they leave it on; where it drops, two cones or cylinders meet in the plane curve their shared ball
@@ -915,8 +965,10 @@ torus |
   with a face set back along each face by a distance that follows the law, run as `fillet_law` runs
   it: the ruled surface, exact, between the contacts of the balls whose contacts are that far back,
   one face for each stretch where the law's slope does not jump, meeting the next along the line
-  between the contacts there. Equal control distances bevel as `chamfer` does. A varying chamfer's
-  end faces must be square to its edge (`Unsupported` otherwise).
+  between the contacts there. Along a chain each section square to an edge is the line between the
+  points the distances back, made as `fillet_law` makes its chains. Equal control distances bevel as
+  `chamfer` does. A varying chamfer's end faces must be square to its edge (`Unsupported`
+  otherwise).
 - `fillet_between(first, a, second, b, FilletBetween { radius, sides, section, arc })` returns a new
   part holding the fillet between face `a` of `first` and face `b` of `second` (the same part twice
   is allowed), each in its part's frame, without changing them: the face a ball of `radius` makes
@@ -1005,15 +1057,17 @@ torus |
   higher of the two blends: the part both tools take, each run on past the corner, is taken too. At
   an end where no other chosen edge meets it, a tool runs on four radii past it, so that the blend
   ends where it leaves the part, which every other edge at that vertex must close round convexly.
-  Each blend face, and each edge and vertex the tools make, has its edge as its source. Chamfers are
-  not cut. Cutting fillets return their own refusal reason: edges that are neither a line nor an
-  arc; an end where the other edges do not all meet convexly; blends meeting at a corner the part
-  turns more than half way round other than three quarters, at a vertex where their edges share no
-  face, or more than two at a vertex; a ball that cannot be placed, or that touches a face outside
-  it at the middle of the edge; faces whose surfaces do not carry the ball's contact along the edge;
-  and a cut that leaves a face of a tool other than its blend, or cuts a face other than the chosen
-  edges' faces and those round their ends. The cut's invalid errors, such as a tool whose profile
-  bounds no region, are given as they are.
+  Each blend face, and each edge and vertex the tools make, has its edge as its source. A spline
+  edge in the plane of one of its faces has a tool swept along its curve, carried on past its ends,
+  in the frame whose x axis is the plane's normal. Chamfers are not cut. Cutting fillets return
+  their own refusal reason: edges that are neither a line, an arc nor a spline in the plane of one
+  of their faces; an end where the other edges do not all meet convexly; blends meeting at a corner
+  the part turns more than half way round other than three quarters, at a vertex where their edges
+  share no face, or more than two at a vertex; a ball that cannot be placed, or that touches a face
+  outside it at the middle of the edge; faces whose surfaces do not carry the ball's contact along
+  the edge; and a cut that leaves a face of a tool other than its blend, or cuts a face other than
+  the chosen edges' faces and those round their ends. The cut's invalid errors, such as a tool whose
+  profile bounds no region, are given as they are.
 - The tool path also fillets isolated concave lines and arcs by fusing material onto the part. The
   ball lies outside both faces, with its contacts on their surfaces along the whole edge. Open ends
   terminate on planes, or on cylinders for straight selected edges. The entire selected edge must
@@ -1062,24 +1116,30 @@ torus |
 - Each of them first takes a seam, an edge one face uses twice, out of its face, as golf's own faces
   that go all the way round have none, so imported faces move as golf's do.
 - `draft(part, faces, neutral, angle)` turns each face about where it meets the neutral plane, a
-  positive angle leaning it in along the plane's normal. A plane stays a plane, and a cylinder whose
-  axis is along the plane's normal becomes a cone about that axis. The angle must be less than a
-  quarter turn either way, and the plane must have a direction.
+  positive angle leaning it in along the plane's normal. A plane stays a plane, a cylinder whose
+  axis is along the plane's normal becomes a cone about that axis, and an extrusion along the
+  plane's normal becomes a `Sweep`. The angle must be less than a quarter turn either way, and the
+  plane must have a direction.
 - `extrude_tapered_rounded(region, plane, distance, angle)` builds the solid a region sweeps along
   its plane's normal with its sides turned by `angle` about where they meet the plane, in where it
   is positive, so each section across the normal is the region moved out by `-z tan(angle)` at
-  height `z`. A line sweeps a plane and an arc a cone about its circle's axis. Where two sides move
-  apart at a corner, a cone about the normal with its apex at the corner joins them, tangent to both
-  along the lines up from the corner, and the top has an arc there. Two sides that close in at a
-  corner meet along the curve from the corner to where their moved curves meet at the top: a line
-  between two lines, and otherwise a conic (a plane and a cone, or two cones about the normal that
-  move out alike, meet in a plane), made the rational quadratic through its ends with their tangents
-  and through one more point on the arc's cone. Sides that meet smoothly share the line up from the
-  corner. The loops must be of lines and arcs (`Unsupported` otherwise); a side that shrinks to
-  nothing, an arc whose radius or turn does, sides whose moved curves part, a corner that turns
-  straight back, or a top whose loops meet, is `Invalid`. The faces are keyed loop by loop, outer
-  first, each corner's cone before the side after it, then the region and the top.
-  `taper_opens_corners(region, angle)` says whether any corner opens, so gets a cone.
+  height `z`. A line sweeps a plane and an arc a cone about its circle's axis; any other curve
+  sweeps a `Sweep` surface, the straight line from the curve to where it is moved at the top carried
+  along it in a frame whose x is the normal, and the top of its side is a cubic fitted within half
+  the base tolerance of the moved curve. Where two sides move apart at a corner, a cone about the
+  normal with its apex at the corner joins them, tangent to both along the lines up from the corner,
+  and the top has an arc there. Two sides that close in at a corner meet along the curve from the
+  corner to where their moved curves meet at the top: a line between two lines, and otherwise a
+  conic (a plane and a cone, or two cones about the normal that move out alike, meet in a plane),
+  made the rational quadratic through its ends with their tangents and through one more point on the
+  arc's cone. Where one of the sides is another curve's, they meet along a cubic fitted within half
+  the base tolerance of where the moved curves meet, found by Newton steps at each height. Sides
+  that meet smoothly share the line up from the corner. A curve other than a line or an arc whose
+  curvature jumps, or that closes a loop on its own, is `Unsupported`; a side that shrinks to
+  nothing, an arc whose radius or turn does, a curve's side that folds, sides whose moved curves
+  part, a corner that turns straight back, or a top whose loops meet, is `Invalid`. The faces are
+  keyed loop by loop, outer first, each corner's cone before the side after it, then the region and
+  the top. `taper_opens_corners(region, angle)` says whether any corner opens, so gets a cone.
 - On other parts whose edges are lines and circles, each face moves to its offset surface (the same
   kind for planes, cylinders, cones, spheres, ring tori and arcs turned about an axis, an `Offset`
   otherwise), or for a draft a plane turns and a cylinder along the plane's direction becomes a
@@ -1089,13 +1149,34 @@ torus |
   meet most squarely, or, where every face at it moves alike and all are tangent there, where they
   take it. At a vertex of more than three faces, every new surface must pass within `BASE_TOLERANCE`
   of that point, or the move is `Unsupported`. An edge of faces that stay, ending at a vertex that
-  moves, is trimmed to it. Not supported: other edges, other surfaces meeting along other curves (so
-  a face that becomes an `Offset` moves only where all its edges are tangent and move alike), a
-  shell open at a face tangent to a wall, rounds the offset opens at a vertex of more than three
-  edges, and drafts of other surfaces. An offset past a cylinder's, sphere's or tube's axis or
+  moves, is trimmed to it.
+- A face on an extrusion moves by an offset to the exact `Offset` of the extrusion, its open NURBS
+  section carried on four times the distance past each end (once, then not at all, where the moved
+  surface is not proven regular) and the offset taken four times the distance past the face along
+  the axis, so that moved faces at its ends meet it. Its edge with a plane across the axis is the
+  moved section at the plane's height, the planar offset of the section fitted within a quarter of
+  `BASE_TOLERANCE`; its edge along the axis with a plane along the axis, or a cylinder, extrusion or
+  offset of an extrusion about an axis along it, is the line along the axis through where the moved
+  section crosses the other surface. Not supported: other edges, other surfaces meeting along other
+  curves (so a face that becomes an `Offset` moves only where all its edges are tangent and move
+  alike), a shell open at a face tangent to a wall, rounds the offset opens at a vertex of more than
+  three edges, and drafts of other surfaces. An offset past a cylinder's, sphere's or tube's axis or
   centre is invalid, and so is a move after which two faces that met no longer meet near where they
   did, or that takes faces past an edge between them or past each other. A face whose surface cannot
   be moved is `FaceNotMoved`, which names the face and the surface's error.
+- A face on an extrusion along the neutral plane's direction turns by a draft to a `Sweep`: in the
+  frame whose x is that direction all along the extrusion's section where it meets the neutral
+  plane, the line through the section leaning in by `tan(angle)` per unit of height, so that its
+  section at each height is a planar offset of the extrusion's section. An open NURBS section is
+  carried on along its end spans, with its knots inside them unchanged, four times the most the
+  draft moves the face, past each end (once, then not at all, where the sweep is not proven
+  regular), and the line a quarter of the face's height past it. A section whose curvature jumps,
+  and a face all the way round a closed section, are `Unsupported`. Its edge with a plane across the
+  direction is its section at the plane's height: on the neutral plane the extrusion's section
+  itself, elsewhere the planar offset fitted within a quarter of `BASE_TOLERANCE`. Its edge with
+  another surface, where the old edge was a line along the direction, is where its section at each
+  height crosses that surface, fitted within a quarter of `BASE_TOLERANCE` over the edge's heights
+  and an eighth of them past each end, as far as the sweep reaches.
 - A canal face of `fillet_law`, whose surface records its balls, moves by offsets to the canal of
   the same balls' centres with each radius larger by the distance where the face looks away from
   them (smaller where it looks towards them), exact, in the same parameters, recorded again. Its
@@ -1387,15 +1468,17 @@ torus |
   Results keep the marks of the faces and edges they come from. Faces that meet in a piece no longer
   than a point of their tolerance reaches only touch at a point. A new vertex takes the tolerance of
   what was merged there, and of how far from it each edge split there passes, so the pieces of the
-  edge end within it; a new section edge takes its fit's measured error, and an edge whose pcurve is
-  fitted is raised to hold it over its own range, not where its curve runs on past its ends,
-  recorded in the operation's record. A pcurve fitted for an edge on a face is fitted within the
-  edge's and the face's tolerances as its uncertainty, as a face's domain fits its pcurves, so an
-  edge read from a file is not held closer to a face than the file says it is. Where a face's edges
-  lie further off its surface than their tolerances, as past where the surface ends, the face takes
-  its surface carried on by twice that distance where its edges then lie nearer it. A face made on
-  the other operand's surface, where the two faces lie on one, takes the larger of the two faces'
-  tolerances.
+  edge end within it. The part of an edge that lies on a face of the other part ends at a point the
+  edge is split at already within its reach, as where a section traced across that face ends on it,
+  so that the face's edge it crosses there is split once. A new section edge takes its fit's
+  measured error, and an edge whose pcurve is fitted is raised to hold it over its own range, not
+  where its curve runs on past its ends, recorded in the operation's record. A pcurve fitted for an
+  edge on a face is fitted within the edge's and the face's tolerances as its uncertainty, as a
+  face's domain fits its pcurves, so an edge read from a file is not held closer to a face than the
+  file says it is. Where a face's edges lie further off its surface than their tolerances, as past
+  where the surface ends, the face takes its surface carried on by twice that distance where its
+  edges then lie nearer it. A face made on the other operand's surface, where the two faces lie on
+  one, takes the larger of the two faces' tolerances.
 - A hole no outer boundary holds, edges and sections that do not close round a face's regions
   (`OpenRegion`), and a section along an edge the parts do not have are errors, not dropped. Which
   outer boundary holds each hole, and a point inside each region, are found from the curves

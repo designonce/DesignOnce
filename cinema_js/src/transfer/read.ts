@@ -23,7 +23,7 @@ import {
 
 const MAGIC = 'GOLFTRNS';
 /** The one version this reader takes. */
-export const TRANSFER_VERSION = 17;
+export const TRANSFER_VERSION = 18;
 
 export type Id = { index: number; version: number };
 /** An index into this body's table in the file, or the id of a record the model already has. */

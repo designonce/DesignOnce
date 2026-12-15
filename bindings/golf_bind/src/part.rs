@@ -695,7 +695,8 @@ impl Part {
     /// part's, as `pieces` splits two parts; a face of a sheet becomes what it sweeps. A face moved
     /// along its plane sweeps a sheet in it, and an edge moved along its line a longer line. An
     /// edge of a face swept, and a vertex of a face or edge swept, add nothing. Faces must be
-    /// planar, and edges lines or arcs. This part does not change.
+    /// planar, and their edges and the edges swept lines, arcs of circles or ellipses, or splines.
+    /// This part does not change.
     fn extrude_entities(
         &self,
         faces: Vec<api::Face>,
@@ -849,8 +850,9 @@ impl Part {
 
     /// Each edge rounded by a radius that changes linearly from `start_radius` at the edge's
     /// start, the first of `Edge.ends`, to `end_radius` at its end. Equal radii round the edges as
-    /// `fillet` does; with different radii each edge must be a line between two planes, ending at
-    /// vertices of three planes no other edge shares.
+    /// `fillet` does; with different radii each edge must be at vertices no other edge shares, and
+    /// be a line between two planes ending at vertices of three planes, or an arc in a plane beside a
+    /// cylinder or cone about its axis, ending on planes square to it.
     #[bind(edit)]
     fn fillet_varying(
         &mut self,
@@ -865,7 +867,11 @@ impl Part {
     /// control values over the clamped `knots`, of degree 1 to 3, whose first knot is at the
     /// edge's start, the first of `Edge.ends`, and last at its end, in proportion to length
     /// between. Equal radii round the edges as `fillet` does; otherwise each edge must be a line
-    /// between two planes, ending at vertices of three planes no other edge shares.
+    /// between two planes, ending at vertices of three planes no other edge shares, or be in a chain
+    /// of lines and arcs on a plane that meet tangentially, each beside a plane or a cylinder or cone
+    /// about the arc's axis, whose open ends are on planes square to it. Along a chain each section
+    /// square to an edge is the arc of the law's radius there. Where two edges' radii differ at the
+    /// vertex they share, a plane face between their two sections joins them.
     #[bind(edit)]
     fn fillet_law(
         &mut self,
@@ -879,7 +885,9 @@ impl Part {
     /// Each edge bevelled back along each face by a distance that follows a B-spline law along it,
     /// with `knots` and control `distances` taken as `fillet_law` takes its radii. Equal distances
     /// bevel the edges as `chamfer` does; otherwise each edge must be a line between two planes
-    /// whose end faces are square to it, ending at vertices of three planes no other edge shares.
+    /// whose end faces are square to it, ending at vertices of three planes no other edge shares, or
+    /// be in a chain that `fillet_law` takes, each section square to an edge the line between the
+    /// points its distances back.
     #[bind(edit)]
     fn chamfer_law(
         &mut self,
@@ -1070,8 +1078,9 @@ impl Part {
     }
 
     /// The faces turned by `angle` degrees about where they meet the neutral plane. Planes turn,
-    /// and cylinders along the plane's normal become cones; the faces next to them must meet them
-    /// in lines and circles.
+    /// cylinders along the plane's normal become cones, and faces extruded along it from splines
+    /// lean in along the spline's offsets; the faces next to them must meet them in lines and
+    /// circles, or, beside an extruded face, in its offset sections and the curves up its sides.
     #[bind(edit)]
     fn draft(
         &mut self,

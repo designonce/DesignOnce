@@ -517,7 +517,7 @@ class Sketch:
     def sweep_translated(self, part: Part, path: Path) -> list[Body]:
         """Adds to `part` the solids of the regions carried along the path without turning: each
         point of the sketch follows the path moved to start there. The path must keep rising along
-        the sketch's normal, or keep falling; a helix is not supported.
+        the sketch's normal, or keep falling; a helix must turn about that normal.
         """
     def sweep_translated_open(self, part: Part, path: Path) -> list[Sheet]:
         """Adds to `part` the faces of `sweep_translated` other than the sketch at the path's start
@@ -597,7 +597,7 @@ class Chain:
     def sweep_translated_open(self, part: Part, path: Path) -> list[Sheet]:
         """Adds to `part` the sheet the chain sweeps along the path without turning: each point of
         the chain follows the path moved to start there. The path must keep rising along the
-        chain's normal, or keep falling; a helix is not supported.
+        chain's normal, or keep falling; a helix must turn about that normal.
         """
     def __repr__(self) -> str: ...
     def __eq__(self, other: object) -> bool: ...
@@ -1000,7 +1000,8 @@ class Part:
         part's, as `pieces` splits two parts; a face of a sheet becomes what it sweeps. A face moved
         along its plane sweeps a sheet in it, and an edge moved along its line a longer line. An
         edge of a face swept, and a vertex of a face or edge swept, add nothing. Faces must be
-        planar, and edges lines or arcs. This part does not change.
+        planar, and their edges and the edges swept lines, arcs of circles or ellipses, or splines.
+        This part does not change.
         """
     def revolve_entities(self, faces: Face | Sequence[Face], edges: Edge | Sequence[Edge], vertices: Vertex | Sequence[Vertex], axis: Axis, angle: float) -> Pieces:
         """The same as `extrude_entities`, with each turned `angle` degrees about `axis`, anticlockwise
@@ -1097,8 +1098,9 @@ class Part:
     def fillet_varying(self, edges: Edge | Sequence[Edge], start_radius: float, end_radius: float) -> None:
         """Each edge rounded by a radius that changes linearly from `start_radius` at the edge's
         start, the first of `Edge.ends`, to `end_radius` at its end. Equal radii round the edges as
-        `fillet` does; with different radii each edge must be a line between two planes, ending at
-        vertices of three planes no other edge shares.
+        `fillet` does; with different radii each edge must be at vertices no other edge shares, and
+        be a line between two planes ending at vertices of three planes, or an arc in a plane beside a
+        cylinder or cone about its axis, ending on planes square to it.
 
         Changes this part and returns nothing. To keep the original, call `fork()` first and select
         from the fork.
@@ -1108,7 +1110,11 @@ class Part:
         control values over the clamped `knots`, of degree 1 to 3, whose first knot is at the
         edge's start, the first of `Edge.ends`, and last at its end, in proportion to length
         between. Equal radii round the edges as `fillet` does; otherwise each edge must be a line
-        between two planes, ending at vertices of three planes no other edge shares.
+        between two planes, ending at vertices of three planes no other edge shares, or be in a chain
+        of lines and arcs on a plane that meet tangentially, each beside a plane or a cylinder or cone
+        about the arc's axis, whose open ends are on planes square to it. Along a chain each section
+        square to an edge is the arc of the law's radius there. Where two edges' radii differ at the
+        vertex they share, a plane face between their two sections joins them.
 
         Changes this part and returns nothing. To keep the original, call `fork()` first and select
         from the fork.
@@ -1117,7 +1123,9 @@ class Part:
         """Each edge bevelled back along each face by a distance that follows a B-spline law along it,
         with `knots` and control `distances` taken as `fillet_law` takes its radii. Equal distances
         bevel the edges as `chamfer` does; otherwise each edge must be a line between two planes
-        whose end faces are square to it, ending at vertices of three planes no other edge shares.
+        whose end faces are square to it, ending at vertices of three planes no other edge shares, or
+        be in a chain that `fillet_law` takes, each section square to an edge the line between the
+        points its distances back.
 
         Changes this part and returns nothing. To keep the original, call `fork()` first and select
         from the fork.
@@ -1268,8 +1276,9 @@ class Part:
         """
     def draft(self, faces: Face | Sequence[Face], neutral: Plane, angle: float) -> None:
         """The faces turned by `angle` degrees about where they meet the neutral plane. Planes turn,
-        and cylinders along the plane's normal become cones; the faces next to them must meet them
-        in lines and circles.
+        cylinders along the plane's normal become cones, and faces extruded along it from splines
+        lean in along the spline's offsets; the faces next to them must meet them in lines and
+        circles, or, beside an extruded face, in its offset sections and the curves up its sides.
 
         Changes this part and returns nothing. To keep the original, call `fork()` first and select
         from the fork.

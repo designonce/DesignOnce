@@ -32,9 +32,9 @@ pub(crate) enum Meeting {
 
 impl<V: Coords> Spline<V> {
     /// The curve carried on `before` past the start of its domain and `after` past its end, each
-    /// zero or more, along the polynomials of its end spans: over its domain it is unchanged. Carried
-    /// on by nothing, it is the same curve, its knots and period kept. An error where a weight
-    /// carried on is not positive.
+    /// zero or more, along the polynomials of its end spans: over its domain it is unchanged, and its
+    /// knots inside it are the same. Carried on by nothing, it is the same curve, its knots and
+    /// period kept. An error where a weight carried on is not positive.
     pub fn extended(&self, before: f64, after: f64) -> Result<Self, GeometryError> {
         if before <= 0. && after <= 0. {
             return Ok(self.clone());
@@ -158,7 +158,8 @@ impl<V: Coords> Spline<V> {
         Self::from_homogeneous(KnotVector::new(new_knots, p, false)?, points)
     }
 
-    /// The clamped curve carried on `by` past the end of its domain.
+    /// The clamped curve carried on `by` past the end of its domain, with the same knots inside
+    /// it: the last `p` points are the blossoms of the last span's polynomial at their new knots.
     fn extended_at_end(&self, by: f64) -> Result<Self, GeometryError> {
         let p = self.degree();
         let (_, end) = self.domain();
@@ -169,32 +170,28 @@ impl<V: Coords> Spline<V> {
         if p == 0 {
             return Ok(self.clone());
         }
-        // With its start a knot `p` times, the last span's `p + 1` points are its Bezier points.
+        // The last span's Bezier points, from a copy with its start a knot `p` times.
         let times = p.saturating_sub(knots.iter().filter(|&&k| k == start).count());
-        let curve = match times {
+        let bezier = match times {
             0 => self.clone(),
             _ => self.insert_knot(start, times)?,
         };
-        let points = curve.homogeneous();
-        let n = points.len();
-        // De Casteljau's construction past the span's end gives the points of the same
-        // polynomial over the longer span.
-        let s = (end + by - start) / (end - start);
-        let mut level = points[n - p - 1..].to_vec();
-        let mut longer = vec![level[0]];
-        for _ in 0..p {
-            level = level
-                .windows(2)
-                .map(|w| w[0] * (1. - s) + w[1] * s)
-                .collect();
-            longer.push(level[0]);
-        }
-        let mut points = points.to_vec();
-        points[n - p - 1..].copy_from_slice(&longer);
-        let mut knots = curve.knots().knots().to_vec();
-        let count = knots.len();
-        knots[count - p - 1..].fill(end + by);
-        Self::from_homogeneous(KnotVector::new(knots, p, false)?, points)
+        let span = bezier.homogeneous()[bezier.homogeneous().len() - p - 1..].to_vec();
+        let mut new_knots = knots.to_vec();
+        let count = new_knots.len();
+        new_knots[count - p - 1..].fill(end + by);
+        let points = self.homogeneous();
+        let kept = points.len() - p;
+        let local = |x: f64| (x - start) / (end - start);
+        let points = points[..kept]
+            .iter()
+            .copied()
+            .chain(
+                (kept..points.len())
+                    .map(|i| blossom(&span, new_knots[i + 1..=i + p].iter().map(|&x| local(x)))),
+            )
+            .collect();
+        Self::from_homogeneous(KnotVector::new(new_knots, p, false)?, points)
     }
 
     /// The same curve with `t`, which must be inside the domain, inserted into its knots `times`

@@ -121,12 +121,13 @@
   Nodes' colours are not written; `write_reported` counts them.
 - `write_products` styles assembly uses without changing the shared product. An assembly use
   supplies a fallback colour for bodies with no part, body or nearer use colour.
-- Lines, circles, ellipses, NURBS, the analytic surfaces and extrusions of lines, circles, ellipses
-  and NURBS are written exactly. Other curves, and curves built on surfaces, are written as cubic
-  B-splines within a tenth of their edge's tolerance; a surface of revolution's profile, another
-  extrusion's section, and a loft, within a tenth of their face's, a loft's sections to that over
-  the most its spline in `v` multiplies them by. Each fit is checked at the middle and quarters of
-  every step, and `write_reported` gives how many were fitted and the furthest any was found.
+- Lines, circles, ellipses, NURBS, the analytic surfaces, and extrusions and surfaces of revolution
+  of lines, circles, ellipses and NURBS are written exactly. Other curves, and curves built on
+  surfaces, are written as cubic B-splines within a tenth of their edge's tolerance; another surface
+  of revolution's profile, another extrusion's section, and a loft, within a tenth of their face's,
+  a loft's sections to that over the most its spline in `v` multiplies them by. Each fit is checked
+  at the middle and quarters of every step, and `write_reported` gives how many were fitted and the
+  furthest any was found.
 - An offset over the whole domain of its NURBS base, or a whole period of each parameter of its
   torus base, is written as an offset surface of that base, written as above. Another offset, and a
   sweep, is written as a B-spline surface over its whole rectangle of parameters, fitted within a

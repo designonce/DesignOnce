@@ -71,6 +71,7 @@ pub use offset::OffsetOptions;
 pub use offset::TurnedOver;
 pub use offset_construct::OffsetParameters;
 pub use offset_construct::OffsetSurface;
+pub use offset_construct::offset_extrusion;
 pub use offset_construct::offset_surface;
 pub use plane::Plane;
 pub use recognise::Recognised;

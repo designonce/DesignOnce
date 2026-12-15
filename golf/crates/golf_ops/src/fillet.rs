@@ -17,6 +17,7 @@ mod rim;
 #[cfg(test)]
 mod rim_general_tests;
 mod section;
+mod varying;
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -224,15 +225,18 @@ pub(crate) fn chamfer_offsets_by_general_step(
 
 /// Rounds each edge with a radius that changes linearly along it, from the first radius at the
 /// edge's start vertex to the second at its end vertex. Edges whose two radii are equal are
-/// rounded as [`fillet`] rounds them, one `fillet` per radius. An edge whose radii differ must be
-/// a line between two planes, ending at vertices of three planes that no other of the edges shares.
+/// rounded as [`fillet`] rounds them, one `fillet` per radius. An edge whose radii differ, at
+/// vertices no other of the edges shares, must be a line between two planes ending at vertices of
+/// three planes, rounded by a cone, or an arc in a plane beside a cylinder or cone about its axis,
+/// ending on planes square to it, each of whose sections square to the arc is the arc of its
+/// radius touching both faces.
 ///
 /// # Errors
 ///
 /// [`OpError::Invalid`] when `edges` is empty or a radius is not positive and finite.
 /// [`OpError::Unsupported`] when an edge is a sheet's or a wireframe's, varying edges meet at a
-/// vertex, an edge whose radii differ is not a line between two planes, or a round is of a kind not
-/// handled yet. [`OpError::Opened`] when the result would leave a body open.
+/// vertex, an edge whose radii differ is neither such a line nor such an arc, or a round is of a
+/// kind not handled yet. [`OpError::Opened`] when the result would leave a body open.
 /// [`OpError::NotPositive`], or [`OpError::Context`] holding the issue, when the result fails its
 /// other checks. Other errors when a record cannot be read or a blend surface cannot be built.
 pub fn fillet_linear(
@@ -248,8 +252,9 @@ pub fn fillet_linear(
 ///
 /// [`OpError::Invalid`] when `edges` is empty or a radius is not positive and finite.
 /// [`OpError::Unsupported`] when an edge is a sheet's or a wireframe's, varying edges meet at a
-/// vertex, an edge whose radii differ is not a line between two planes, or a round is of a kind not
-/// handled yet. [`OpError::Opened`] when the result would leave a body open.
+/// vertex, an edge whose radii differ is neither a line between two planes nor an arc beside a
+/// cylinder or cone about its axis, or a round is of a kind not handled yet. [`OpError::Opened`]
+/// when the result would leave a body open.
 /// [`OpError::NotPositive`], or [`OpError::Context`] holding the issue, when the result fails its
 /// other checks. Other errors when a record cannot be read or a blend surface cannot be built.
 pub fn apply_fillet_linear(
@@ -338,20 +343,27 @@ fn apply_fillet_linear_local(
 }
 
 /// Rounds each edge with a radius that follows `law` along it, from the edge's start vertex to its
-/// end vertex. A law whose control radii are all equal rounds the edges as [`fillet`] does. Each
-/// edge of a varying law must be a line between two planes, ending at vertices of three planes that
-/// no other of the edges shares. Where the law's slope rises at a knot, a band of the ball there
-/// joins the two stretches; where it drops, they meet along a plane curve, which is supported
-/// between stretches that are linear.
+/// end vertex. A law whose control radii are all equal rounds the edges as [`fillet`] does.
+///
+/// With a varying law, a line between two planes that no other of the edges meets, ending at
+/// vertices of three planes, is rounded by the envelope of the balls. Where the law's slope rises
+/// at a knot, a band of the ball there joins the two stretches; where it drops, they meet along a
+/// plane curve, which is supported between stretches that are linear. Other edges must be in
+/// chains of lines and arcs on a plane that meet tangentially, as [`fillet`] rounds them, each
+/// beside a plane or a cylinder or cone about the arc's axis, and the open ends of a chain on
+/// planes square to it. There each section square to an edge is the arc of the law's radius there
+/// touching both faces, and two edges meet on the section they share. Where their radii differ
+/// there, a plane face between their two sections joins them. Along an arc the radius is within
+/// [`golf_spaces::rounding::stop`] of the edge tolerance of the law's.
 ///
 /// # Errors
 ///
 /// [`OpError::Invalid`] when `edges` is empty, or `law`'s knots or radii are not valid.
-/// [`OpError::Unsupported`] when an edge is a sheet's or a wireframe's, edges of a varying law meet
-/// at a vertex or are not lines, or a blend is of a kind not handled yet. [`OpError::Opened`] when
-/// the result would leave a body open. [`OpError::NotPositive`], or [`OpError::Context`] holding
-/// the issue, when the result fails its other checks. Other errors when a record cannot be read or
-/// a blend surface cannot be built.
+/// [`OpError::Unsupported`] when an edge is a sheet's or a wireframe's, edges of a varying law are
+/// neither such lines nor such chains, or a blend is of a kind not handled yet.
+/// [`OpError::Opened`] when the result would leave a body open. [`OpError::NotPositive`], or
+/// [`OpError::Context`] holding the issue, when the result fails its other checks. Other errors
+/// when a record cannot be read or a blend surface cannot be built.
 pub fn fillet_law(
     target: &mut Part,
     edges: &[EdgeKey],
@@ -365,11 +377,11 @@ pub fn fillet_law(
 /// # Errors
 ///
 /// [`OpError::Invalid`] when `edges` is empty, or `law`'s knots or radii are not valid.
-/// [`OpError::Unsupported`] when an edge is a sheet's or a wireframe's, edges of a varying law meet
-/// at a vertex or are not lines, or a blend is of a kind not handled yet. [`OpError::Opened`] when
-/// the result would leave a body open. [`OpError::NotPositive`], or [`OpError::Context`] holding
-/// the issue, when the result fails its other checks. Other errors when a record cannot be read or
-/// a blend surface cannot be built.
+/// [`OpError::Unsupported`] when an edge is a sheet's or a wireframe's, edges of a varying law are
+/// neither lines between planes that meet no other nor chains of lines and arcs on a plane, or a
+/// blend is of a kind not handled yet. [`OpError::Opened`] when the result would leave a body open.
+/// [`OpError::NotPositive`], or [`OpError::Context`] holding the issue, when the result fails its
+/// other checks. Other errors when a record cannot be read or a blend surface cannot be built.
 pub fn apply_fillet_law(
     operation: &mut Operation,
     edges: &[EdgeKey],
@@ -381,19 +393,20 @@ pub fn apply_fillet_law(
 }
 
 /// Bevels each edge with a flat face set back along each face by a distance that follows `law`
-/// along it, as [`fillet_law`] runs its radius: the chamfer between the contacts of the balls of the
-/// fillet whose contacts are those distances back. A law whose control distances are all equal
-/// bevels the edges as [`chamfer`] does. The end faces of a varying chamfer must be square to its
-/// edge.
+/// along it, as [`fillet_law`] runs its radius and takes its edges: the chamfer between the
+/// contacts of the balls of the fillet whose contacts are those distances back. Along a chain of
+/// lines and arcs each section square to an edge is the line between the points those distances
+/// back. A law whose control distances are all equal bevels the edges as [`chamfer`] does. The end
+/// faces of a varying chamfer must be square to its edge.
 ///
 /// # Errors
 ///
 /// [`OpError::Invalid`] when `edges` is empty, or `law`'s knots or radii are not valid.
-/// [`OpError::Unsupported`] when an edge is a sheet's or a wireframe's, edges of a varying law meet
-/// at a vertex or are not lines, or a blend is of a kind not handled yet. [`OpError::Opened`] when
-/// the result would leave a body open. [`OpError::NotPositive`], or [`OpError::Context`] holding
-/// the issue, when the result fails its other checks. Other errors when a record cannot be read or
-/// a blend surface cannot be built.
+/// [`OpError::Unsupported`] when an edge is a sheet's or a wireframe's, edges of a varying law are
+/// neither lines between planes that meet no other nor chains of lines and arcs on a plane, or a
+/// blend is of a kind not handled yet. [`OpError::Opened`] when the result would leave a body open.
+/// [`OpError::NotPositive`], or [`OpError::Context`] holding the issue, when the result fails its
+/// other checks. Other errors when a record cannot be read or a blend surface cannot be built.
 pub fn chamfer_law(
     target: &mut Part,
     edges: &[EdgeKey],
@@ -407,11 +420,11 @@ pub fn chamfer_law(
 /// # Errors
 ///
 /// [`OpError::Invalid`] when `edges` is empty, or `law`'s knots or radii are not valid.
-/// [`OpError::Unsupported`] when an edge is a sheet's or a wireframe's, edges of a varying law meet
-/// at a vertex or are not lines, or a blend is of a kind not handled yet. [`OpError::Opened`] when
-/// the result would leave a body open. [`OpError::NotPositive`], or [`OpError::Context`] holding
-/// the issue, when the result fails its other checks. Other errors when a record cannot be read or
-/// a blend surface cannot be built.
+/// [`OpError::Unsupported`] when an edge is a sheet's or a wireframe's, edges of a varying law are
+/// neither lines between planes that meet no other nor chains of lines and arcs on a plane, or a
+/// blend is of a kind not handled yet. [`OpError::Opened`] when the result would leave a body open.
+/// [`OpError::NotPositive`], or [`OpError::Context`] holding the issue, when the result fails its
+/// other checks. Other errors when a record cannot be read or a blend surface cannot be built.
 pub fn apply_chamfer_law(
     operation: &mut Operation,
     edges: &[EdgeKey],
@@ -447,29 +460,28 @@ fn apply_law_local(
     }
     operation.step(|operation| {
         let part = operation.part()?;
-        let mut uses = BTreeMap::<VertexKey, usize>::new();
-        for &edge in edges {
-            for v in part.edge_record(edge)?.ends() {
-                *uses.entry(v).or_default() += 1;
-            }
-        }
-        if uses.values().any(|n| *n != 1) {
-            return Err(OpError::Unsupported("varying fillets meeting at a vertex"));
-        }
+        let kind = Kind::Law { flat };
         let mut changes = ChangeMap::identity(part);
-        for &edge in edges {
-            let edge = changes
-                .edge(edge)?
-                .ok_or(golf_core::part::OperationError::Removed)?;
-            if !is_line(operation.part()?, edge) {
-                return Err(OpError::Unsupported(
-                    "a varying fillet on an edge that is not a line",
-                ));
-            }
-            let later = blend_lines_with(operation, &[edge], Kind::Law { flat }, Some(law))?;
+        // A line that meets no other edge is rounded by the balls' envelope; other edges as chains
+        // of sections square to them.
+        for set in sets(part, edges)? {
+            let set = set
+                .into_iter()
+                .map(|edge| {
+                    changes
+                        .edge(edge)?
+                        .ok_or(golf_core::part::OperationError::Removed)
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let later = match set.as_slice() {
+                &[edge] if is_line(operation.part()?, edge) => {
+                    blend_lines_with(operation, &set, kind, Some(law))?
+                }
+                _ => chains::blend_with(operation, &set, kind, Some(law))?,
+            };
             changes.then(&later)?;
         }
-        Ok(())
+        Ok::<_, OpError>(())
     })?;
     validate(operation, Empty::Refused)
 }
@@ -557,6 +569,8 @@ pub fn apply_chamfer(
 
 /// `part` with `edges` bevelled `distances[0]` back along `reference` and `distances[1]` along
 /// each edge's other face. Two different distances need a reference face that every edge bounds.
+/// Besides the edges [`fillet`] takes, it bevels an edge of any curve on a plane beside a face
+/// swept from it along the plane's normal, with a ruled face between the contacts.
 ///
 /// # Errors
 ///
@@ -686,12 +700,12 @@ enum Kind<'a> {
     Round(f64),
     /// A chamfer set back its distances along each face.
     Bevel(Distances<'a>),
-    /// A fillet whose radius changes linearly along a line, from the first radius at the edge's
+    /// A fillet whose radius changes linearly along its edge, from the first radius at the edge's
     /// start vertex to the second at its end vertex.
     Linear([f64; 2]),
     /// A chamfer whose distances are from each face, measured along the face's normal.
     Offset(Distances<'a>),
-    /// A fillet whose radius follows a law along a line, which the blend is given with it, or the
+    /// A fillet whose radius follows a law along its edge, which the blend is given with it, or the
     /// chamfer between its contacts where `flat`.
     Law {
         flat: bool,
@@ -919,10 +933,8 @@ fn blend_by(
                 Ok::<_, OpError>((rings, rest))
             })?;
     let (chained, lines) = chained(part, &rest)?;
-    if matches!(kind, Kind::Linear(_)) && !(rings.is_empty() && chained.is_empty()) {
-        return Err(OpError::Unsupported(
-            "a varying fillet on an edge that is not a line",
-        ));
+    if matches!(kind, Kind::Linear(_)) && !rings.is_empty() {
+        return Err(OpError::Unsupported("a varying fillet on a whole circle"));
     }
     // A chamfer by offsets takes closed edges the circles' path refuses through `rim`.
     let (rings, rims) = match kind {

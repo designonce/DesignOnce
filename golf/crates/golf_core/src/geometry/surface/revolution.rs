@@ -32,6 +32,19 @@ pub struct Revolution {
     /// Whether some point of the profile is past the axis by more than rounding.
     past_axis: bool,
     extent_scale: bool,
+    /// Each span's bounds, made the first time they are asked for; `None` for a profile that is
+    /// not a NURBS curve, or one with a span whose bounds are not proven.
+    spans: std::sync::OnceLock<Option<Vec<SpanBounds>>>,
+}
+
+/// Proven bounds over one span of a NURBS profile.
+#[derive(Clone, Copy, Debug)]
+struct SpanBounds {
+    domain: (f64, f64),
+    /// The largest distance of the placed span from the axis.
+    reach: f64,
+    speed: f64,
+    second: f64,
 }
 
 /// How many equal steps along a profile its distance from the axis is sampled at, for `u_scale`.
@@ -101,6 +114,7 @@ impl Revolution {
             u_scale: reach,
             past_axis,
             extent_scale,
+            spans: std::sync::OnceLock::new(),
         })
     }
 
@@ -143,6 +157,54 @@ impl Revolution {
     /// size.
     pub fn past_axis(&self) -> bool {
         self.past_axis
+    }
+
+    /// Proven bounds on `|S_uu|`, `|S_uv|` and `|S_vv|`, and on `|S_u|` and `|S_v|`, over the `v`
+    /// from `lo` to `hi`; `None` for a profile other than a NURBS curve, and for a range past the
+    /// ends of an open profile.
+    pub(super) fn derivative_bounds(&self, lo: f64, hi: f64) -> Option<([f64; 3], [f64; 2])> {
+        let spans = self.spans.get_or_init(|| self.span_bounds()).as_ref()?;
+        let inside = 0. <= lo && hi <= self.profile.span();
+        if !inside && self.profile.period().is_none() {
+            return None;
+        }
+        let [reach, speed, second] = spans
+            .iter()
+            .filter(|s| !inside || (s.domain.1 >= lo && s.domain.0 <= hi))
+            .fold([0f64; 3], |[r, v, a], s| {
+                [r.max(s.reach), v.max(s.speed), a.max(s.second)]
+            });
+        let scale = self.u_scale;
+        Some((
+            [reach / (scale * scale), speed / scale, second],
+            [reach / scale, speed],
+        ))
+    }
+
+    fn span_bounds(&self) -> Option<Vec<SpanBounds>> {
+        let Curve::Nurbs(n) = &self.profile else {
+            return None;
+        };
+        n.spline()
+            .bezier_segments()
+            .iter()
+            .map(|segment| {
+                let [_, speed, second] = segment.derivative_bounds::<3>()?;
+                // With positive weights, which the bounds above need, a span stays inside its
+                // control polygon.
+                let reach = segment
+                    .points
+                    .iter()
+                    .map(|p| (self.placed * p.point()).x.abs())
+                    .fold(0., f64::max);
+                Some(SpanBounds {
+                    domain: segment.domain,
+                    reach,
+                    speed,
+                    second,
+                })
+            })
+            .collect()
     }
 
     /// The span of `u` once round the axis, and the profile's period along `v` where it is closed.

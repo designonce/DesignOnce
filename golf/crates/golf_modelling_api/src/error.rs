@@ -205,7 +205,6 @@ fn kind_and_named(error: &OpError) -> (ErrorKind, Vec<EntityId>) {
         | OpError::Surfacing(SurfacingError::Geometry(geometry))
         | OpError::Domain(DomainError::Geometry(geometry)) => (geometry_kind(geometry), Vec::new()),
         OpError::Surfacing(SurfacingError::Unsupported(_)) => (ErrorKind::Unsupported, Vec::new()),
-        OpError::Sketch(SketchError::CornerCurve(_)) => (ErrorKind::Unsupported, Vec::new()),
         OpError::Surfacing(SurfacingError::Invalid(_)) => (ErrorKind::InvalidArgument, Vec::new()),
         OpError::Operation(_)
         | OpError::Part(_)
@@ -588,7 +587,6 @@ mod tests {
             OpError::Surfacing(SurfacingError::Unsupported(
                 golf_surfacing::UnsupportedInput::PathCorner,
             )),
-            OpError::Sketch(SketchError::CornerCurve(golf_spaces::Point2::ZERO)),
             OpError::Unsupported("a path with a corner"),
         ] {
             assert_eq!(kind(error.clone()), ErrorKind::Unsupported, "{error:?}");

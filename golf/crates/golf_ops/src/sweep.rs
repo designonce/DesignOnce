@@ -2,8 +2,12 @@
 SPDX-License-Identifier: MIT OR Apache-2.0 */
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
+use golf_core::geometry::GeometryError;
 use golf_core::geometry::Isometry;
+use golf_core::geometry::SweepFrame;
+use golf_core::geometry::Umm;
 use golf_core::part::BASE_TOLERANCE;
 use golf_core::part::Entity;
 use golf_core::part::Operation;
@@ -12,9 +16,11 @@ use golf_core::part::Part;
 use golf_sketch::Profile;
 use golf_sketch::Region;
 use golf_spaces::Point2;
+use golf_spaces::Point3;
 use golf_spaces::Vector2;
 use golf_spaces::Vector3;
 use golf_surfacing::PathSegment;
+use golf_surfacing::SeparationOptions;
 
 use crate::Axis;
 use crate::BooleanOp;
@@ -34,16 +40,45 @@ const ON_PLANE: f64 = 1e-9;
 /// before ends, so their edges there are apart by rounding only.
 const PIECES_MEET: f64 = BASE_TOLERANCE;
 
+/// A piece of a path a profile is swept along.
+#[derive(Clone, Debug)]
+pub enum SweepPiece {
+    /// A line, along which the profile moves without turning, or an arc, with which it turns.
+    Segment(PathSegment),
+    /// The profile carried in the frame's x and y plane over `range` of its path, as
+    /// [`crate::sweep_framed`] carries it; `separation` bounds the work that shows its sections
+    /// apart.
+    Framed {
+        /// The frame along the piece.
+        frame: Arc<SweepFrame>,
+        /// The range of the frame's path the piece covers.
+        range: [Umm; 2],
+        /// As [`crate::sweep_framed`] takes it.
+        separation: SeparationOptions,
+    },
+}
+
+impl From<PathSegment> for SweepPiece {
+    fn from(segment: PathSegment) -> Self {
+        Self::Segment(segment)
+    }
+}
+
 /// The part `region`, on the plane `plane` places, sweeps along `path`: an extrusion along each
-/// line and a revolution round each arc, carried on from where the last ended, fused. The path
-/// must start on the profile's plane and run on smoothly, and each piece must be across the profile
-/// carried to it, all within `BASE_TOLERANCE`.
+/// line, a revolution round each arc and a framed sweep along each framed piece, carried on from
+/// where the last ended, fused. The path must start on the profile's plane and run on smoothly, and
+/// each piece must be across the profile carried to it, all within `BASE_TOLERANCE`. A framed
+/// piece's frame must place the profile at the start of its range where the pieces before leave
+/// it, or where `plane` puts it for the first piece, within `BASE_TOLERANCE` at the profile's
+/// reach from the plane's origin.
 ///
 /// # Errors
 ///
-/// [`OpError::Invalid`] when `path` is empty, does not start on the profile's plane, or has a piece
-/// of no length. [`OpError::Surfacing`] when the path does not run on smoothly.
-/// [`OpError::Unsupported`] when a piece is not across the profile carried to it.
+/// [`OpError::Invalid`] when `path` is empty, does not start on the profile's plane, has a piece
+/// of no length, or has a framed piece that does not start where the profile is carried to.
+/// [`OpError::Surfacing`] when the lines and arcs do not run on smoothly.
+/// [`OpError::Unsupported`] when a piece is not across the profile carried to it. A framed piece
+/// has the errors of [`crate::sweep_framed`].
 /// [`OpError::Invalid`] when a loop of `region` is open or has no curves, loops cross or touch, or
 /// a hole is outside the outer loop or inside another hole.
 /// [`OpError::Geometry`] when `plane` is not a rigid transform. Other errors when a piece cannot
@@ -51,9 +86,10 @@ const PIECES_MEET: f64 = BASE_TOLERANCE;
 pub fn sweep(
     region: &Region,
     plane: &Isometry<3>,
-    path: &[PathSegment],
+    path: &[impl Clone + Into<SweepPiece>],
 ) -> Result<(Part, OperationRecord), OpError> {
-    let (operation, _) = build_sweep(region, golf_spaces::Rigid::new(*plane)?, path, Caps::On)?;
+    let path = path.iter().cloned().map(Into::into).collect::<Vec<_>>();
+    let (operation, _) = build_sweep(region, golf_spaces::Rigid::new(*plane)?, &path, Caps::On)?;
     checked(operation, Empty::Refused)
 }
 
@@ -70,8 +106,10 @@ pub fn sweep(
 pub fn sweep_open(
     profile: Profile<'_>,
     plane: &Isometry<3>,
-    path: &[PathSegment],
+    path: &[impl Clone + Into<SweepPiece>],
 ) -> Result<(Part, OperationRecord), OpError> {
+    let path = path.iter().cloned().map(Into::into).collect::<Vec<_>>();
+    let path = path.as_slice();
     let plane = golf_spaces::Rigid::new(*plane)?;
     let region = match profile {
         Profile::Region(region) => region,
@@ -124,20 +162,18 @@ pub fn sweep_open(
 fn pieces(
     profile: Profile<'_>,
     plane: golf_spaces::Rigid<Isometry<3>>,
-    path: &[PathSegment],
+    path: &[SweepPiece],
     caps: Caps,
 ) -> Result<Vec<(Operation, golf_spaces::Rigid<Isometry<3>>, EndFaces)>, OpError> {
-    let first = path
-        .first()
-        .ok_or(OpError::Invalid("a sweep needs a path"))?;
-    let normal = plane.rotation() * Vector3::Z;
-    let off = (first.start() - plane * golf_spaces::Point3::ZERO).dot(normal);
-    if off.abs() > BASE_TOLERANCE.max(ON_PLANE * plane.translation().length()) {
-        return Err(OpError::Invalid(
-            "a sweep's path must start on the profile's plane",
-        ));
+    if let Some(SweepPiece::Segment(first)) = path.first() {
+        let normal = plane.rotation() * Vector3::Z;
+        let off = (first.start() - plane * Point3::ZERO).dot(normal);
+        if off.abs() > BASE_TOLERANCE.max(ON_PLANE * plane.translation().length()) {
+            return Err(OpError::Invalid(
+                "a sweep's path must start on the profile's plane",
+            ));
+        }
     }
-    let stations = golf_surfacing::stations(path, BASE_TOLERANCE)?;
     // A chain's runs of curves are joined once, for every piece, so that pieces sewn together have
     // the same edges where they meet. A region's extrusions join their own, and the Boolean that
     // fuses the pieces does not need them to match.
@@ -150,10 +186,76 @@ fn pieces(
         region => region,
     };
     let join_curves = matches!(profile, Profile::Region(_));
-    path.iter()
-        .zip(&stations)
-        .map(|(piece, station)| {
-            let placed = station.compose(plane)?;
+    let mut built = Vec::with_capacity(path.len());
+    // Where the profile is at the start of the next piece, and where the path before it ends.
+    let mut placed = plane;
+    let mut end = None;
+    for run in
+        path.chunk_by(|a, b| matches!((a, b), (SweepPiece::Segment(_), SweepPiece::Segment(_))))
+    {
+        let segments = run
+            .iter()
+            .filter_map(|piece| match piece {
+                SweepPiece::Segment(segment) => Some(*segment),
+                SweepPiece::Framed { .. } => None,
+            })
+            .collect::<Vec<_>>();
+        if let [
+            SweepPiece::Framed {
+                frame,
+                range,
+                separation,
+            },
+        ] = run
+        {
+            let at = |u: Umm| {
+                let at = frame
+                    .derivatives::<1>(u)
+                    .ok_or(GeometryError::UndefinedFrame)?;
+                let isometry = golf_core::geometry::isometry_from_axes(
+                    at.origin[0],
+                    at.axes[2][0],
+                    at.axes[0][0],
+                )?;
+                Ok::<_, OpError>((golf_spaces::Rigid::new(isometry)?, at.origin[0]))
+            };
+            let ((start, _), (finish, last)) = (at(range[0])?, at(range[1])?);
+            let reach = reach(profile)?;
+            let apart = (start * Point3::ZERO - placed * Point3::ZERO).length()
+                + reach
+                    * [Vector3::X, Vector3::Y]
+                        .iter()
+                        .map(|&axis| (start.rotation() * axis - placed.rotation() * axis).length())
+                        .sum::<f64>();
+            if apart > BASE_TOLERANCE {
+                return Err(OpError::Invalid(
+                    "a framed piece of a sweep must start where the profile is carried to",
+                ));
+            }
+            let operation = crate::sweep_framed::build_sweep_framed(
+                profile,
+                frame.clone(),
+                *range,
+                separation,
+                caps,
+            )?;
+            let part = operation.part()?;
+            let ends = [caps_on(part, start), caps_on(part, finish)];
+            built.push((operation, start, ends));
+            placed = finish;
+            end = Some(last);
+            continue;
+        }
+        if let (Some(end), Some(first)) = (end, segments.first())
+            && (first.start() - end).length() > BASE_TOLERANCE
+        {
+            return Err(OpError::Invalid(
+                "a sweep's path pieces must join end to end",
+            ));
+        }
+        let stations = golf_surfacing::stations(&segments, BASE_TOLERANCE)?;
+        for (piece, station) in segments.iter().zip(&stations) {
+            let placed = station.compose(placed)?;
             let n = placed.rotation() * Vector3::Z;
             let [start, _] = piece
                 .directions()
@@ -186,9 +288,29 @@ fn pieces(
                     crate::revolve::build_revolve(profile, placed, axis, angle.abs(), caps)?
                 }
             };
-            Ok((operation, placed, ends))
-        })
-        .collect()
+            built.push((operation, placed, ends));
+        }
+        if let (Some(last), Some(station)) = (segments.last(), stations.last()) {
+            placed = last.motion()?.compose(*station)?.compose(placed)?;
+            end = Some(last.end()?);
+        }
+    }
+    if built.is_empty() {
+        return Err(OpError::Invalid("a sweep needs a path"));
+    }
+    Ok(built)
+}
+
+/// How far the profile reaches from its plane's origin.
+fn reach(profile: Profile<'_>) -> Result<f64, OpError> {
+    let wire = match profile {
+        Profile::Region(region) => &region.outer,
+        Profile::Chain(chain) => chain,
+    };
+    wire.curves.iter().try_fold(
+        0f64,
+        |most, c| Ok(most.max(c.pcurve.reach(|p| p.length())?)),
+    )
 }
 
 /// The operation that makes [`sweep`]'s result, and where `caps` is off, the faces of that result
@@ -196,7 +318,7 @@ fn pieces(
 fn build_sweep(
     region: &Region,
     plane: golf_spaces::Rigid<Isometry<3>>,
-    path: &[PathSegment],
+    path: &[SweepPiece],
     caps: Caps,
 ) -> Result<(Operation, Vec<golf_core::part::FaceKey>), OpError> {
     let mut parts = pieces(region.into(), plane, path, Caps::On)?.into_iter();

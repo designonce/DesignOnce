@@ -45,6 +45,7 @@ rust_library(
         "construction",
         "diff",
         "features",
+        "general_inputs",
         "holes",
         "inspect",
         "marks",

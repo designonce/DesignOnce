@@ -321,6 +321,7 @@ pub use surface::TORUS_LIMITS;
 pub use surface::Torus;
 pub use surface::TurnedOver;
 pub use surface::limit_normal;
+pub use surface::offset_extrusion;
 pub use surface::offset_surface;
 
 pub use crate::nurbs::ProjectionRequest;

@@ -737,23 +737,95 @@ fn lofts_matched_curve_to_curve_rule_lines_to_lines_and_arcs_to_arcs() {
     );
 }
 
-#[test]
-fn lofts_of_regions_with_holes_and_sweeps_off_their_path_or_round_a_corner_are_unsupported() {
+/// A square of side 6 about the origin with a round hole of `radius` at its centre.
+fn holed_square(radius: f64) -> Region {
     let mut holed = Sketch::new(SketchSurface::XY);
     holed.polygon(&[(-3., -3.), (3., -3.), (3., 3.), (-3., 3.)].map(|(x, y)| Point2::new(x, y)));
-    holed.circle(Point2::ZERO, 1.);
-    let holed = regions(&wires(&holed, 1e-9).expect("the curves are valid"))
+    holed.circle(Point2::ZERO, radius);
+    regions(&wires(&holed, 1e-9).expect("the curves are valid"))
         .into_iter()
         .find(|r| !r.holes.is_empty())
-        .expect("the square holds the circle");
-    assert_eq!(
+        .expect("the square holds the circle")
+}
+
+#[test]
+fn regions_with_holes_loft_hole_to_hole() {
+    // The square's sides are ruled to the same square, and the hole widens from radius 1 to 2: the
+    // box less the frustum h π (R² + R r + r²) / 3.
+    let (low, high) = (holed_square(1.), holed_square(2.));
+    let (part, _) = golf_ops::loft(
+        &[(&low, at_height(0.)), (&high, at_height(5.))],
+        golf_ops::LoftMatching::Length,
+    )
+    .expect("the sections loft");
+    // Four planes, the cone and two caps; the square's twelve edges and the hole's two circles.
+    check(&part, 36. * 5. - 5. * PI * (1. + 2. + 4.) / 3., 7, 14);
+    let planes = part
+        .faces()
+        .filter(|(_, f)| matches!(*f.surface_local().as_geometry(), Surface::Plane(_)))
+        .count();
+    assert_eq!(planes, 6, "the four sides and two caps are planes");
+    let plain = rectangle(6., 6.);
+    assert!(matches!(
         golf_ops::loft(
-            &[(&holed, at_height(0.)), (&holed, at_height(5.))],
+            &[(&low, at_height(0.)), (&plain, at_height(5.))],
             golf_ops::LoftMatching::Length
-        )
-        .map(|_| ()),
-        Err(golf_ops::OpError::Unsupported("lofting regions with holes"))
+        ),
+        Err(golf_ops::OpError::Invalid(_))
+    ));
+}
+
+/// A square of side 12 about the origin with round holes, each `(x, y, radius)`, drawn in order.
+fn square_with_holes(holes: &[(f64, f64, f64)]) -> Region {
+    let mut holed = Sketch::new(SketchSurface::XY);
+    holed.polygon(&[(-6., -6.), (6., -6.), (6., 6.), (-6., 6.)].map(|(x, y)| Point2::new(x, y)));
+    for &(x, y, r) in holes {
+        holed.circle(Point2::new(x, y), r);
+    }
+    regions(&wires(&holed, 1e-9).expect("the curves are valid"))
+        .into_iter()
+        .find(|r| !r.holes.is_empty())
+        .expect("the square holds the circles")
+}
+
+#[test]
+fn holes_loft_to_the_holes_where_they_lie_in_any_order() {
+    let low = square_with_holes(&[(-3., 0., 1.), (3., 0., 2.)]);
+    let high = square_with_holes(&[(3., 0., 2.), (-3., 0., 1.)]);
+    let radius = |r: &Region| match r.holes[0].curves[0].pcurve.curve() {
+        golf_core::geometry::Curve::Circle(c) => c.radius(),
+        _ => panic!("the holes are circles"),
+    };
+    assert_ne!(
+        radius(&low),
+        radius(&high),
+        "the holes are listed in other orders"
     );
+    let (part, _) = golf_ops::loft(
+        &[(&low, at_height(0.)), (&high, at_height(5.))],
+        golf_ops::LoftMatching::Length,
+    )
+    .expect("the sections loft");
+    // Four planes, two cylinders and two caps; the square's twelve edges and the holes' four
+    // circles.
+    check(&part, (144. - PI * (1. + 4.)) * 5., 8, 16);
+}
+
+#[test]
+fn holes_as_near_two_holes_of_the_next_section_are_invalid() {
+    let low = square_with_holes(&[(-3., 0., 1.), (3., 0., 1.)]);
+    let high = square_with_holes(&[(0., -3., 1.), (0., 3., 1.)]);
+    assert!(matches!(
+        golf_ops::loft(
+            &[(&low, at_height(0.)), (&high, at_height(5.))],
+            golf_ops::LoftMatching::Length
+        ),
+        Err(golf_ops::OpError::Invalid(_))
+    ));
+}
+
+#[test]
+fn sweeps_off_their_path_or_round_a_corner_are_unsupported() {
     let square = rectangle(2., 2.);
     // A path along the profile's own plane.
     let along = [PathSegment::Line {

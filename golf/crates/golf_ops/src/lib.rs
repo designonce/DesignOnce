@@ -216,6 +216,7 @@ pub use split::apply_split_faces;
 pub use split::face_cut;
 pub use split::imprint;
 pub use split::split_faces;
+pub use sweep::SweepPiece;
 pub use sweep::sweep;
 pub use sweep::sweep_open;
 pub use sweep_framed::sweep_framed;

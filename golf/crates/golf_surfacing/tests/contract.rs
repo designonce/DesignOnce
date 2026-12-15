@@ -31,6 +31,8 @@ use golf_surfacing::PathSegment;
 use golf_surfacing::Piece;
 use golf_surfacing::SeparationOptions;
 use golf_surfacing::SurfacingError;
+use golf_surfacing::SweptSection;
+use golf_surfacing::frenet_frame;
 use golf_surfacing::rotation_minimizing_frame;
 use golf_surfacing::validate_sweep_separation;
 
@@ -1119,17 +1121,207 @@ fn discs_round_a_helix_are_apart_only_where_they_clear_the_next_turn() {
         .expect("a helix has a frame");
     let options = SeparationOptions::default();
     assert_eq!(
-        validate_sweep_separation(&frame, [Umm(0.), span], 0.5, &options),
+        validate_sweep_separation(&frame, [Umm(0.), span], &SweptSection::disc(0.5), &options),
         Ok(())
     );
     assert_eq!(
-        validate_sweep_separation(&frame, [Umm(0.), span], 1.5, &options),
+        validate_sweep_separation(&frame, [Umm(0.), span], &SweptSection::disc(1.5), &options),
         Err(SurfacingError::SeparationUnsettled)
     );
     assert!(matches!(
-        validate_sweep_separation(&frame, [Umm(0.), span], 0., &options),
+        validate_sweep_separation(&frame, [Umm(0.), span], &SweptSection::disc(0.), &options),
         Err(SurfacingError::Invalid(_))
     ));
+}
+
+#[test]
+fn sections_narrower_along_a_helixs_axis_than_its_pitch_are_apart() {
+    // A helix of radius 3 rising 2 a turn, its Frenet x out from the axis and its y nearly along
+    // it: a turn is 2 cos(atan(1 / 3π)), about 1.99, above the next along y. Sections 1.8 across
+    // along y are apart, and the discs about them, of radius over 1, reach into the next turn.
+    let path = Placed::new(
+        Curve::from(Sinusoid::helix(3., 2., 3.).expect("a regular helix")),
+        golf_spaces::Rigid::IDENTITY,
+    );
+    let span = Umm(path.geometry.span());
+    let frame =
+        SweepFrame::analytic(path, Vector3::X, FrameMode::Frenet).expect("a helix has a frame");
+    let options = SeparationOptions::default();
+    let section = |y: f64| SweptSection {
+        radius: 0.5_f64.hypot(y),
+        bounds: [[-0.5, 0.5], [-y, y]],
+    };
+    assert_eq!(
+        validate_sweep_separation(&frame, [Umm(0.), span], &section(0.9), &options),
+        Ok(())
+    );
+    assert_eq!(
+        validate_sweep_separation(&frame, [Umm(0.), span], &section(1.1), &options),
+        Err(SurfacingError::SeparationUnsettled)
+    );
+    assert_eq!(
+        validate_sweep_separation(
+            &frame,
+            [Umm(0.), span],
+            &SweptSection::disc(0.5_f64.hypot(0.9)),
+            &options
+        ),
+        Err(SurfacingError::SeparationUnsettled)
+    );
+    assert!(matches!(
+        validate_sweep_separation(
+            &frame,
+            [Umm(0.), span],
+            &SweptSection {
+                radius: 1.,
+                bounds: [[0.5, -0.5], [-1., 1.]],
+            },
+            &options
+        ),
+        Err(SurfacingError::Invalid(_))
+    ));
+}
+
+#[test]
+fn discs_nearly_as_wide_as_an_arcs_radius_are_apart() {
+    // Across an arc each disc's plane holds the arc's axis, which discs of radius 9 about a
+    // radius of 10 do not reach, and discs of radius 10.5 cross.
+    let arc = Circle::new(10., 15. * PI).expect("three quarters of a circle");
+    let path = Placed::new(Curve::from(arc), golf_spaces::Rigid::IDENTITY);
+    let span = Umm(path.geometry.span());
+    let frame = SweepFrame::analytic(path, Vector3::Z, FrameMode::RotationMinimizing)
+        .expect("an arc has a frame");
+    let options = SeparationOptions::default();
+    assert_eq!(
+        validate_sweep_separation(&frame, [Umm(0.), span], &SweptSection::disc(9.), &options),
+        Ok(())
+    );
+    assert_eq!(
+        validate_sweep_separation(&frame, [Umm(0.), span], &SweptSection::disc(10.5), &options),
+        Err(SurfacingError::SeparationUnsettled)
+    );
+}
+
+#[test]
+fn discs_are_apart_up_to_a_splines_least_radius_of_curvature_and_meet_past_it() {
+    /// The share of the least radius of curvature that discs reach and are proven apart.
+    const BELOW: f64 = 0.98;
+    /// The share of the sampled least radius of curvature, at least the least radius itself, that
+    /// discs reach and meet across nearby normal planes.
+    const PAST: f64 = 1.01;
+    /// Samples of the curvature: the least radius among them is within far less than `BELOW`'s
+    /// margin of the true least radius, which changes smoothly along the path.
+    const SAMPLES: u32 = 4096;
+    // A plane cubic that turns 74 degrees, its speed from 12 to 22, so that its acceleration has a
+    // large part along its tangent.
+    let cubic = NurbsCurve::new(
+        golf_core::nurbs::Spline::bezier(vec![
+            Point3::new(0., 0., 0.),
+            Point3::new(4., 0., 0.),
+            Point3::new(10., 1., 0.),
+            Point3::new(12., 8., 0.),
+        ])
+        .expect("a regular cubic"),
+    )
+    .expect("zero start parameter");
+    let frame = rotation_minimizing_frame(
+        Placed::new(cubic.into(), golf_spaces::Rigid::IDENTITY),
+        Vector3::Z,
+        &FrameOptions::default(),
+    )
+    .expect("a plane cubic has a frame");
+    let span = frame.path().geometry.span();
+    let least_radius = (0..=SAMPLES)
+        .map(|i| {
+            let at = frame
+                .derivatives::<3>(Umm(span * f64::from(i) / f64::from(SAMPLES)))
+                .expect("inside the path");
+            let [velocity, acceleration] = [at.origin[1], at.origin[2]];
+            velocity.length().powi(3) / velocity.cross(acceleration).length()
+        })
+        .fold(f64::INFINITY, f64::min);
+    let options = SeparationOptions::default();
+    assert_eq!(
+        validate_sweep_separation(
+            &frame,
+            [Umm(0.), Umm(span)],
+            &SweptSection::disc(BELOW * least_radius),
+            &options
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        validate_sweep_separation(
+            &frame,
+            [Umm(0.), Umm(span)],
+            &SweptSection::disc(PAST * least_radius),
+            &options
+        ),
+        Err(SurfacingError::SeparationUnsettled)
+    );
+}
+
+#[test]
+fn a_frenet_frame_follows_a_helixs_principal_normal_and_refuses_an_inflection() {
+    let path = Placed::new(
+        Curve::from(Sinusoid::helix(3., 2., 1.).expect("a regular helix")),
+        golf_spaces::Rigid::IDENTITY,
+    );
+    let span = path.geometry.span();
+    let exact = SweepFrame::analytic(path.clone(), Vector3::X, FrameMode::Frenet)
+        .expect("a helix has a Frenet frame");
+    let options = FrameOptions::default();
+    let fitted = frenet_frame(path, Vector3::X, &options).expect("a helix curves everywhere");
+    assert_eq!(fitted.mode(), FrameMode::Frenet);
+    for i in 0..=64 {
+        let u = Umm(span * f64::from(i) / 64.);
+        let [a, b] = [&exact, &fitted].map(|f| f.derivatives::<1>(u).expect("a frame").axes[0][0]);
+        assert!((a - b).length() * options.profile_radius <= options.tolerance);
+    }
+    // Symmetric about its middle, the cubic is straight there.
+    let inflected = NurbsCurve::new(
+        golf_core::nurbs::Spline::bezier(vec![
+            Point3::new(0., -0.5, 0.),
+            Point3::new(4. / 3., 0.5, 0.),
+            Point3::new(8. / 3., -0.5, 0.),
+            Point3::new(4., 0.5, 0.),
+        ])
+        .expect("a regular cubic"),
+    )
+    .expect("zero start parameter");
+    assert!(matches!(
+        frenet_frame(
+            Placed::new(inflected.into(), golf_spaces::Rigid::IDENTITY),
+            Vector3::Z,
+            &options,
+        ),
+        Err(SurfacingError::Geometry(
+            golf_core::geometry::GeometryError::UndefinedFrame
+        ))
+    ));
+}
+
+#[test]
+fn discs_of_more_than_a_third_of_the_radius_the_path_turns_at_are_shown_apart() {
+    // A helix turning at a radius of 5.2, a turn rising 2π: discs of radius 2 clear the next
+    // turn, and points of two discs are further from the path between them than either disc's
+    // radius by at most half the path's length between the discs.
+    let path = Placed::new(
+        Curve::from(Sinusoid::helix(5., core::f64::consts::TAU, 3.).expect("a regular helix")),
+        golf_spaces::Rigid::IDENTITY,
+    );
+    let span = Umm(path.geometry.span());
+    let frame = SweepFrame::analytic(path, Vector3::X, FrameMode::RotationMinimizing)
+        .expect("a helix has a frame");
+    assert_eq!(
+        validate_sweep_separation(
+            &frame,
+            [Umm(0.), span],
+            &SweptSection::disc(2.),
+            &SeparationOptions::default()
+        ),
+        Ok(())
+    );
 }
 
 /// The offset by 0.1 of the graph `z = max(x - 1, 0)³` over `0 ≤ x ≤ 2`, `0 ≤ y ≤ 1`, a cubic whose
@@ -1245,7 +1437,7 @@ fn discs_along_a_straight_path_are_apart_and_running_out_of_pairs_is_unsettled()
         validate_sweep_separation(
             &frame,
             [Umm(0.), Umm(4.)],
-            3.,
+            &SweptSection::disc(3.),
             &SeparationOptions::default()
         ),
         Ok(())
@@ -1262,7 +1454,7 @@ fn discs_along_a_straight_path_are_apart_and_running_out_of_pairs_is_unsettled()
         validate_sweep_separation(
             &frame,
             [Umm(0.), span],
-            0.5,
+            &SweptSection::disc(0.5),
             &SeparationOptions {
                 max_pairs: 1,
                 ..Default::default()

@@ -1,7 +1,7 @@
 /* Copyright (C) 2026 Admix Pty. Ltd.
 SPDX-License-Identifier: MIT OR Apache-2.0 */
 
-//! Offsets, shells and drafts of parts made of planes, by moving their faces' planes.
+//! Offsets, shells and drafts of parts, by moving their faces' surfaces.
 
 use core::f64::consts::FRAC_PI_2;
 use std::collections::HashMap;
@@ -9,13 +9,25 @@ use std::sync::Arc;
 
 use golf_core::geometry::CanalRecord;
 use golf_core::geometry::Cone;
+use golf_core::geometry::Curve;
+use golf_core::geometry::Extrusion;
+use golf_core::geometry::GeometryError;
+use golf_core::geometry::HermiteFrame;
+use golf_core::geometry::Isometry;
+use golf_core::geometry::Line;
+use golf_core::geometry::NurbsCurve;
 use golf_core::geometry::NurbsSurface;
 use golf_core::geometry::OffsetOptions;
 use golf_core::geometry::OffsetParameters;
+use golf_core::geometry::Pcurve;
 use golf_core::geometry::Placed;
 use golf_core::geometry::Plane;
 use golf_core::geometry::Surface;
+use golf_core::geometry::Sweep;
+use golf_core::geometry::SweepFrame;
 use golf_core::geometry::UVmm;
+use golf_core::geometry::Umm;
+use golf_core::geometry::offset_extrusion;
 use golf_core::geometry::offset_surface;
 use golf_core::part::EdgeKey;
 use golf_core::part::FaceDomain;
@@ -24,12 +36,16 @@ use golf_core::part::Operation;
 use golf_core::part::OperationRecord;
 use golf_core::part::Part;
 use golf_spaces::Coords;
+use golf_spaces::Point2;
 use golf_spaces::Point3;
+use golf_spaces::Rigid;
 use golf_spaces::Vector2;
 use golf_spaces::Vector3;
 use golf_spaces::real;
+use golf_spaces::rounding;
 use golf_surfacing::Canal;
 use golf_surfacing::Through;
+use itertools::Itertools;
 
 use crate::BooleanOp;
 use crate::OpError;
@@ -117,17 +133,32 @@ pub(crate) fn moved_surface(
     } else {
         -distance
     };
-    let found = offset_surface(
-        s.geometry.clone(),
-        along,
-        [UVmm(lo), UVmm(hi)],
-        &OffsetOptions::default(),
-    )
-    .map_err(|e| OpError::FaceNotMoved(f, e).in_part(part.key()))?;
-    // A cylinder, sphere or torus moved past its axis or centre is turned inside out.
-    if found.parameters.translation() != Vector2::ZERO {
-        return Err(OpError::Invalid("an offset past a face's axis or centre"));
-    }
+    let range = [UVmm(lo), UVmm(hi)];
+    let not_moved = |e| OpError::FaceNotMoved(f, e).in_part(part.key());
+    let found = match s.as_geometry() {
+        Surface::Extrusion(extrusion) if along != 0. => EXTRUSION_REACHES
+            .iter()
+            .map(|reach| {
+                offset_extrusion(
+                    extrusion,
+                    along,
+                    range,
+                    [*reach, EXTRUSION_REACHES[0]].map(|r| r * along.abs()),
+                )
+            })
+            .find_or_last(Result::is_ok)
+            .unwrap_or(Err(GeometryError::UnsupportedOffset))
+            .map_err(not_moved)?,
+        _ => {
+            let found = offset_surface(s.geometry.clone(), along, range, &OffsetOptions::default())
+                .map_err(not_moved)?;
+            // A cylinder, sphere or torus moved past its axis or centre is turned inside out.
+            if found.parameters.translation() != Vector2::ZERO {
+                return Err(OpError::Invalid("an offset past a face's axis or centre"));
+            }
+            found
+        }
+    };
     let surface = found.surface.moved(s.isometry)?;
     let (_, p) = rec
         .point_inside_local()
@@ -140,6 +171,11 @@ pub(crate) fn moved_surface(
         same,
     })
 }
+
+/// How far, as multiples of the distance, a moved extrusion is carried on past the ends of its
+/// open NURBS section, tried in turn until the moved surface is regular, so that the faces at its
+/// ends, moved, meet it. It is carried on past its face along its axis by the first.
+const EXTRUSION_REACHES: [f64; 3] = [4., 1., 0.];
 
 /// How far, as multiples of the distance, a moved canal's surface runs on past its ends, tried in
 /// turn until its radius stays positive there.
@@ -204,8 +240,9 @@ fn moved_canal(
     Ok(Surface::Nurbs(surface))
 }
 
-/// Face `f` turned by the draft: a plane about where it meets the neutral plane, and a cylinder
-/// along the neutral plane's direction into a cone.
+/// Face `f` turned by the draft: a plane about where it meets the neutral plane, a cylinder along
+/// the neutral plane's direction into a cone, and an extrusion along it into a sweep of a leaning
+/// line.
 fn draft_face(
     part: &Part,
     f: FaceKey,
@@ -215,7 +252,7 @@ fn draft_face(
 ) -> Result<NewFace, OpError> {
     let rec = part.face(f)?;
     let s = rec.surface_local();
-    let (_, p) = rec
+    let (uv, p) = rec
         .point_inside_local()
         .ok_or(OpError::Invalid("drafting a face with no point inside it"))?;
     let n = rec.surface_normal_at_local(p)?;
@@ -253,9 +290,15 @@ fn draft_face(
             )?;
             Placed::new(Surface::Cone(cone), golf_spaces::Rigid::new(isometry)?)
         }
+        Surface::Extrusion(extrusion) => {
+            let tan = real::tan(angle);
+            let sweep =
+                drafted_extrusion(part, f, extrusion, s.isometry, neutral, up, tan, (uv, n))?;
+            Placed::new(Surface::from(sweep), Rigid::IDENTITY)
+        }
         _ => {
             return Err(OpError::Unsupported(
-                "drafting a face that is not a plane or a cylinder",
+                "drafting a face that is not a plane, a cylinder or an extrusion",
             ));
         }
     };
@@ -266,6 +309,144 @@ fn draft_face(
         same,
         moves,
     })
+}
+
+/// How far a drafted extrusion's section is carried on past each end, as multiples of the most the
+/// draft moves the face across its axis, and its leaning line past the face's heights, as shares
+/// of them, tried in turn until the sweep is proven regular, so that turned faces at its ends meet
+/// it.
+const DRAFT_REACHES: [[f64; 2]; 3] = [[4., 0.25], [1., 0.25], [0., 0.]];
+
+/// The most samples of the frame along a drafted extrusion's section, halving the steps where the
+/// frame between them is not proven.
+const MOST_FRAME_SAMPLES: usize = 256;
+
+/// Extrusion face `f`, placed by `isometry`, turned by the draft: in the frame whose x is `up` all
+/// along the section where the extrusion meets the neutral plane, the line through the section
+/// leaning in by `tan` per unit of height above it. The section is carried on past its ends, and
+/// the line past the face's heights, by [`DRAFT_REACHES`]. Refuses an extrusion whose axis is not
+/// along `up`. `uv` and `n` are a point's parameters inside the face and its outward normal
+/// there.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the face, its surface and the draft"
+)]
+fn drafted_extrusion(
+    part: &Part,
+    f: FaceKey,
+    extrusion: &Extrusion,
+    isometry: Rigid<Isometry<3>>,
+    neutral: &Through,
+    up: Vector3,
+    tan: f64,
+    (uv, n): (UVmm, Vector3),
+) -> Result<Sweep, OpError> {
+    let axis = isometry.rotation() * Vector3::Z;
+    if axis.cross(up).length() > PARALLEL {
+        return Err(OpError::Unsupported(
+            "drafting an extrusion whose axis is not along the neutral plane's direction",
+        ));
+    }
+    let rec = part.face(f)?;
+    let domain = rec.domain()?;
+    let FaceDomain::Parametric(d) = domain.as_ref() else {
+        return Err(OpError::Unsupported("drafting a face of triangles"));
+    };
+    let (lo, hi) = d
+        .domain
+        .parameter_box()
+        .ok_or(OpError::Invalid("a face with no loops"))?;
+    // A sweep's path has ends, so it cannot go all the way round a closed section.
+    if let Some(period) = extrusion.periods()[0]
+        && rounding::is_whole_period(lo.x, hi.x, period)
+    {
+        return Err(OpError::Unsupported(
+            "drafting an extrusion face all the way round its closed section",
+        ));
+    }
+    // Heights above the neutral plane, along `up`, of the face's lowest and highest `v`.
+    let neutral_v = isometry.inverse_transform_point(neutral.point).z;
+    let rising = axis.dot(up).signum();
+    let [a, b] = [lo.y, hi.y].map(|v| (v - neutral_v) * rising);
+    let [low, high] = [a.min(b), a.max(b)];
+    // The frame's y is the section's tangent × `up`, along the face's outward normal or against
+    // it, and the face's points move in.
+    let tangent = isometry.rotation() * extrusion.derivatives(uv)[0];
+    let lean = match tangent.cross(up).dot(n) > 0. {
+        true => -tan,
+        false => tan,
+    };
+    DRAFT_REACHES
+        .iter()
+        .map(|&[along, past]| {
+            let margin = past * (high - low);
+            let heights = [low - margin, high + margin];
+            let carry = along * tan.abs() * heights[0].abs().max(heights[1].abs());
+            let section = match extrusion.section() {
+                Curve::Nurbs(section) if carry > 0. && !section.spline().knots().is_closed() => {
+                    // Carried on in its end spans, with no knot at its old ends, the section's
+                    // curvature does not jump there.
+                    let longer = section.spline().extended(carry, carry)?;
+                    Curve::Nurbs(NurbsCurve::new(longer)?)
+                }
+                section => section.clone(),
+            };
+            let longer = Extrusion::from_placed(section, extrusion.placed())?;
+            let (curve, profile) = longer.profile().ok_or(OpError::Unsupported(
+                "drafting an extrusion whose section cannot be moved into space",
+            ))?;
+            let raised = Rigid::new(profile)?.translated(Vector3::Z * neutral_v)?;
+            let path = Placed::new(curve, isometry.compose(raised)?);
+            let span = path.geometry.span();
+            let frame = upright_frame(path, up)?;
+            let [from, to] = heights;
+            let (line, at) =
+                Line::between(&Point2::new(from, lean * from), &Point2::new(to, lean * to))?;
+            let line = Pcurve::new(Curve::Line(line), Rigid::new(at)?);
+            Ok(Sweep::new(line, Arc::new(frame), [Umm(0.), Umm(span)])?)
+        })
+        .find_or_last(Result::is_ok)
+        .unwrap_or(Err(OpError::Invalid("a draft with no reaches")))
+}
+
+/// The frame along `path` whose x is `up` all along it, through samples at the path's knots and
+/// halfway between two samples where the frame between them is not proven.
+fn upright_frame(path: Placed<Curve<Vector3>>, up: Vector3) -> Result<SweepFrame, OpError> {
+    let span = path.geometry.span();
+    let inside = match path.as_geometry() {
+        Curve::Nurbs(n) => n
+            .spline()
+            .knots()
+            .knots()
+            .iter()
+            .copied()
+            .filter(|&u| 0. < u && u < span)
+            .dedup()
+            .collect_vec(),
+        _ => Vec::new(),
+    };
+    let mut at = std::iter::once(0.)
+        .chain(inside)
+        .chain(std::iter::once(span))
+        .collect_vec();
+    while at.len() <= MOST_FRAME_SAMPLES {
+        let samples = at.iter().map(|&u| (Umm(u), up)).collect_vec();
+        match HermiteFrame::new(path.clone(), &samples) {
+            Ok(frame) => return Ok(SweepFrame::interpolated(frame)),
+            Err(GeometryError::FrameInterval { from, to }) => {
+                at.insert(at.partition_point(|&u| u <= from), (from + to) / 2.);
+            }
+            Err(GeometryError::FrameSamples) => {
+                return Err(OpError::Unsupported(
+                    "drafting an extrusion whose section's curvature jumps",
+                ));
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Err(OpError::Unsupported(
+        "drafting an extrusion whose section turns too sharply to follow",
+    ))
 }
 
 /// `part` with every face of its solids moved out by `distance`, or in where it is negative. The
@@ -279,12 +460,12 @@ fn draft_face(
 /// [`OpError::Invalid`] when `distance` is zero or not finite, the part has no body or sheet, moved
 /// faces pass each other, or a face moves past its axis or centre. The same when a move leaves a
 /// law fillet's radius not positive. [`OpError::Unsupported`] when a face is a mesh of triangles,
-/// or moved faces meet along a curve that is not a line or circle. [`OpError::FaceNotMoved`], in
-/// [`OpError::Context`], when a face's surface cannot be moved. [`OpError::InvalidResult`],
-/// [`OpError::InsideOut`], [`OpError::CrossingLoops`] or [`OpError::NotPositive`] when the result
-/// is not valid; the first three come in [`OpError::Context`]. [`OpError::Opened`] when the result
-/// would leave a body open. Other errors when an opened edge cannot be rounded or a record cannot
-/// be read.
+/// or moved faces meet along a curve that is not a line, a circle or the moved section of an
+/// extrusion. [`OpError::FaceNotMoved`], in [`OpError::Context`], when a face's surface cannot be
+/// moved. [`OpError::InvalidResult`], [`OpError::InsideOut`], [`OpError::CrossingLoops`] or
+/// [`OpError::NotPositive`] when the result is not valid; the first three come in
+/// [`OpError::Context`]. [`OpError::Opened`] when the result would leave a body open. Other errors
+/// when an opened edge cannot be rounded or a record cannot be read.
 pub fn offset(target: &mut Part, distance: f64) -> Result<OperationRecord, OpError> {
     target.edit_with_report(|operation| apply_offset(operation, distance))
 }
@@ -297,12 +478,12 @@ pub fn offset(target: &mut Part, distance: f64) -> Result<OperationRecord, OpErr
 /// [`OpError::Invalid`] when `distance` is zero or not finite, the part has no body or sheet, moved
 /// faces pass each other, or a face moves past its axis or centre. The same when a move leaves a
 /// law fillet's radius not positive. [`OpError::Unsupported`] when a face is a mesh of triangles,
-/// or moved faces meet along a curve that is not a line or circle. [`OpError::FaceNotMoved`], in
-/// [`OpError::Context`], when a face's surface cannot be moved. [`OpError::InvalidResult`],
-/// [`OpError::InsideOut`], [`OpError::CrossingLoops`] or [`OpError::NotPositive`] when the result
-/// is not valid; the first three come in [`OpError::Context`]. [`OpError::Opened`] when the result
-/// would leave a body open. Other errors when an opened edge cannot be rounded or a record cannot
-/// be read.
+/// or moved faces meet along a curve that is not a line, a circle or the moved section of an
+/// extrusion. [`OpError::FaceNotMoved`], in [`OpError::Context`], when a face's surface cannot be
+/// moved. [`OpError::InvalidResult`], [`OpError::InsideOut`], [`OpError::CrossingLoops`] or
+/// [`OpError::NotPositive`] when the result is not valid; the first three come in
+/// [`OpError::Context`]. [`OpError::Opened`] when the result would leave a body open. Other errors
+/// when an opened edge cannot be rounded or a record cannot be read.
 pub fn apply_offset(operation: &mut Operation, distance: f64) -> Result<(), OpError> {
     apply_offset_with(operation, distance, Opened::Rounded)
 }
@@ -317,13 +498,14 @@ pub fn apply_offset(operation: &mut Operation, distance: f64) -> Result<(), OpEr
 /// [`OpError::Invalid`] when `distance` is zero or not finite, the part has no body or sheet, moved
 /// faces pass each other, or a face moves past its axis or centre. The same when a move leaves a
 /// law fillet's radius not positive. [`OpError::Unsupported`] when a face is a mesh of triangles,
-/// or moved faces meet along a curve that is not a line or circle. [`OpError::FaceNotMoved`], in
-/// [`OpError::Context`], when a face's surface cannot be moved. [`OpError::InvalidResult`],
-/// [`OpError::InsideOut`], [`OpError::CrossingLoops`] or [`OpError::NotPositive`] when the result
-/// is not valid; the first three come in [`OpError::Context`]. [`OpError::Opened`] when the result
-/// would leave a body open. [`OpError::Invalid`] or [`OpError::Unsupported`] when the moved faces
-/// at a vertex do not meet in one point. [`OpError::Unsupported`] when a sheet's faces move apart
-/// at a crease. Other errors when a record cannot be read.
+/// or moved faces meet along a curve that is not a line, a circle or the moved section of an
+/// extrusion. [`OpError::FaceNotMoved`], in [`OpError::Context`], when a face's surface cannot be
+/// moved. [`OpError::InvalidResult`], [`OpError::InsideOut`], [`OpError::CrossingLoops`] or
+/// [`OpError::NotPositive`] when the result is not valid; the first three come in
+/// [`OpError::Context`]. [`OpError::Opened`] when the result would leave a body open.
+/// [`OpError::Invalid`] or [`OpError::Unsupported`] when the moved faces at a vertex do not meet in
+/// one point. [`OpError::Unsupported`] when a sheet's faces move apart at a crease. Other errors
+/// when a record cannot be read.
 pub fn offset_sharp(target: &mut Part, distance: f64) -> Result<OperationRecord, OpError> {
     target.edit_with_report(|operation| apply_offset_sharp(operation, distance))
 }
@@ -336,13 +518,14 @@ pub fn offset_sharp(target: &mut Part, distance: f64) -> Result<OperationRecord,
 /// [`OpError::Invalid`] when `distance` is zero or not finite, the part has no body or sheet, moved
 /// faces pass each other, or a face moves past its axis or centre. The same when a move leaves a
 /// law fillet's radius not positive. [`OpError::Unsupported`] when a face is a mesh of triangles,
-/// or moved faces meet along a curve that is not a line or circle. [`OpError::FaceNotMoved`], in
-/// [`OpError::Context`], when a face's surface cannot be moved. [`OpError::InvalidResult`],
-/// [`OpError::InsideOut`], [`OpError::CrossingLoops`] or [`OpError::NotPositive`] when the result
-/// is not valid; the first three come in [`OpError::Context`]. [`OpError::Opened`] when the result
-/// would leave a body open. [`OpError::Invalid`] or [`OpError::Unsupported`] when the moved faces
-/// at a vertex do not meet in one point. [`OpError::Unsupported`] when a sheet's faces move apart
-/// at a crease. Other errors when a record cannot be read.
+/// or moved faces meet along a curve that is not a line, a circle or the moved section of an
+/// extrusion. [`OpError::FaceNotMoved`], in [`OpError::Context`], when a face's surface cannot be
+/// moved. [`OpError::InvalidResult`], [`OpError::InsideOut`], [`OpError::CrossingLoops`] or
+/// [`OpError::NotPositive`] when the result is not valid; the first three come in
+/// [`OpError::Context`]. [`OpError::Opened`] when the result would leave a body open.
+/// [`OpError::Invalid`] or [`OpError::Unsupported`] when the moved faces at a vertex do not meet in
+/// one point. [`OpError::Unsupported`] when a sheet's faces move apart at a crease. Other errors
+/// when a record cannot be read.
 pub fn apply_offset_sharp(operation: &mut Operation, distance: f64) -> Result<(), OpError> {
     apply_offset_with(operation, distance, Opened::Sharp)
 }
@@ -458,10 +641,10 @@ impl ShellSide {
 /// [`OpError::Invalid`] when `thickness` is not positive and finite, or an opening is not a face of
 /// the part. The same when moved faces pass each other or a face's axis or centre.
 /// [`OpError::Unsupported`] when an opening is tangent to a wall, or a face is a mesh of triangles.
-/// The same when moved faces meet along a curve that is not a line or circle.
-/// [`OpError::FaceNotMoved`], in [`OpError::Context`], when a face's surface cannot be moved.
-/// [`OpError::InvalidResult`], [`OpError::InsideOut`], [`OpError::CrossingLoops`] or
-/// [`OpError::NotPositive`] when the result is not valid; the first three come in
+/// The same when moved faces meet along a curve that is not a line, a circle or the moved section
+/// of an extrusion. [`OpError::FaceNotMoved`], in [`OpError::Context`], when a face's surface
+/// cannot be moved. [`OpError::InvalidResult`], [`OpError::InsideOut`], [`OpError::CrossingLoops`]
+/// or [`OpError::NotPositive`] when the result is not valid; the first three come in
 /// [`OpError::Context`]. [`OpError::Opened`] when the result would leave a body open.
 /// [`OpError::EmptyResult`] when the result has no faces. Other errors when an opened edge cannot
 /// be rounded, the copy cannot be cut from the target, or a record cannot be read.
@@ -488,10 +671,10 @@ pub fn shell(
 /// [`OpError::Invalid`] when `thickness` is not positive and finite, or an opening is not a face of
 /// the part. The same when moved faces pass each other or a face's axis or centre.
 /// [`OpError::Unsupported`] when an opening is tangent to a wall, or a face is a mesh of triangles.
-/// The same when moved faces meet along a curve that is not a line or circle.
-/// [`OpError::FaceNotMoved`], in [`OpError::Context`], when a face's surface cannot be moved.
-/// [`OpError::InvalidResult`], [`OpError::InsideOut`], [`OpError::CrossingLoops`] or
-/// [`OpError::NotPositive`] when the result is not valid; the first three come in
+/// The same when moved faces meet along a curve that is not a line, a circle or the moved section
+/// of an extrusion. [`OpError::FaceNotMoved`], in [`OpError::Context`], when a face's surface
+/// cannot be moved. [`OpError::InvalidResult`], [`OpError::InsideOut`], [`OpError::CrossingLoops`]
+/// or [`OpError::NotPositive`] when the result is not valid; the first three come in
 /// [`OpError::Context`]. [`OpError::Opened`] when the result would leave a body open.
 /// [`OpError::EmptyResult`] when the result has no faces. Other errors when an opened edge cannot
 /// be rounded, the copy cannot be cut from the target, or a record cannot be read.
@@ -518,10 +701,10 @@ pub fn shell_outward(
 /// [`OpError::Invalid`] when `thickness` is not positive and finite, or an opening is not a face of
 /// the part. The same when moved faces pass each other or a face's axis or centre.
 /// [`OpError::Unsupported`] when an opening is tangent to a wall, or a face is a mesh of triangles.
-/// The same when moved faces meet along a curve that is not a line or circle.
-/// [`OpError::FaceNotMoved`], in [`OpError::Context`], when a face's surface cannot be moved.
-/// [`OpError::InvalidResult`], [`OpError::InsideOut`], [`OpError::CrossingLoops`] or
-/// [`OpError::NotPositive`] when the result is not valid; the first three come in
+/// The same when moved faces meet along a curve that is not a line, a circle or the moved section
+/// of an extrusion. [`OpError::FaceNotMoved`], in [`OpError::Context`], when a face's surface
+/// cannot be moved. [`OpError::InvalidResult`], [`OpError::InsideOut`], [`OpError::CrossingLoops`]
+/// or [`OpError::NotPositive`] when the result is not valid; the first three come in
 /// [`OpError::Context`]. [`OpError::Opened`] when the result would leave a body open.
 /// [`OpError::Invalid`] or [`OpError::Unsupported`] when the moved faces at a vertex do not meet in
 /// one point. [`OpError::EmptyResult`] when the result has no faces. Other errors when the copy
@@ -562,10 +745,10 @@ fn shell_on(
 /// [`OpError::Invalid`] when `thickness` is not positive and finite, or an opening is not a face of
 /// the part. The same when moved faces pass each other or a face's axis or centre.
 /// [`OpError::Unsupported`] when an opening is tangent to a wall, or a face is a mesh of triangles.
-/// The same when moved faces meet along a curve that is not a line or circle.
-/// [`OpError::FaceNotMoved`], in [`OpError::Context`], when a face's surface cannot be moved.
-/// [`OpError::InvalidResult`], [`OpError::InsideOut`], [`OpError::CrossingLoops`] or
-/// [`OpError::NotPositive`] when the result is not valid; the first three come in
+/// The same when moved faces meet along a curve that is not a line, a circle or the moved section
+/// of an extrusion. [`OpError::FaceNotMoved`], in [`OpError::Context`], when a face's surface
+/// cannot be moved. [`OpError::InvalidResult`], [`OpError::InsideOut`], [`OpError::CrossingLoops`]
+/// or [`OpError::NotPositive`] when the result is not valid; the first three come in
 /// [`OpError::Context`]. [`OpError::Opened`] when the result would leave a body open.
 /// [`OpError::EmptyResult`] when the result has no faces. Other errors when an opened edge cannot
 /// be rounded, the copy cannot be cut from the target, or a record cannot be read.
@@ -587,10 +770,10 @@ pub fn build_shell(
 /// [`OpError::Invalid`] when `thickness` is not positive and finite, or an opening is not a face of
 /// the part. The same when moved faces pass each other or a face's axis or centre.
 /// [`OpError::Unsupported`] when an opening is tangent to a wall, or a face is a mesh of triangles.
-/// The same when moved faces meet along a curve that is not a line or circle.
-/// [`OpError::FaceNotMoved`], in [`OpError::Context`], when a face's surface cannot be moved.
-/// [`OpError::InvalidResult`], [`OpError::InsideOut`], [`OpError::CrossingLoops`] or
-/// [`OpError::NotPositive`] when the result is not valid; the first three come in
+/// The same when moved faces meet along a curve that is not a line, a circle or the moved section
+/// of an extrusion. [`OpError::FaceNotMoved`], in [`OpError::Context`], when a face's surface
+/// cannot be moved. [`OpError::InvalidResult`], [`OpError::InsideOut`], [`OpError::CrossingLoops`]
+/// or [`OpError::NotPositive`] when the result is not valid; the first three come in
 /// [`OpError::Context`]. [`OpError::Opened`] when the result would leave a body open.
 /// [`OpError::Invalid`] or [`OpError::Unsupported`] when the moved faces at a vertex do not meet in
 /// one point. [`OpError::EmptyResult`] when the result has no faces. Other errors when the copy
@@ -804,17 +987,18 @@ fn shell_local(
 }
 
 /// `part` with `faces` turned by `angle` radians about where they meet the neutral plane, so that a
-/// positive angle leans them in along the plane's direction. A plane stays a plane, and a cylinder
+/// positive angle leans them in along the plane's direction. A plane stays a plane, a cylinder
 /// whose axis is along the plane's direction becomes a cone about that axis, with the cylinder's
-/// radius where it meets the neutral plane.
+/// radius where it meets the neutral plane, and an extrusion along that direction becomes the sweep
+/// of a line leaning in by the angle along its section where it meets the neutral plane.
 ///
 /// # Errors
 ///
 /// [`OpError::Invalid`] when `angle` is not finite or is a quarter turn or more either way, or
 /// `neutral` has no direction. The same when a face is parallel to the neutral plane, or turned
-/// faces pass each other. [`OpError::Unsupported`] when a face is on a sheet or is not a plane or a
-/// cylinder. The same when a face is a cylinder whose axis is not along the neutral plane's
-/// direction. [`OpError::Operation`] when a face is not of the part. [`OpError::EmptyResult`] when
+/// faces pass each other. [`OpError::Unsupported`] when a face is on a sheet or is not a plane, a
+/// cylinder or an extrusion. The same when a face is a cylinder or extrusion whose axis is not along
+/// the neutral plane's direction, an extrusion whose section's curvature jumps, or an extrusion face all the way round its closed section. [`OpError::Operation`] when a face is not of the part. [`OpError::EmptyResult`] when
 /// the result has no faces. [`OpError::InvalidResult`], [`OpError::InsideOut`],
 /// [`OpError::CrossingLoops`] or [`OpError::NotPositive`] when the result is not valid; the first
 /// three come in [`OpError::Context`]. [`OpError::Opened`] when the result would leave a body open.
@@ -829,15 +1013,16 @@ pub fn draft(
 }
 
 /// Turns `faces` by `angle` radians about where they meet `neutral`, as [`draft`] does, in the
-/// caller's operation: a plane stays a plane, and a cylinder becomes a cone.
+/// caller's operation: a plane stays a plane, a cylinder becomes a cone, and an extrusion becomes
+/// the sweep of a leaning line.
 ///
 /// # Errors
 ///
 /// [`OpError::Invalid`] when `angle` is not finite or is a quarter turn or more either way, or
 /// `neutral` has no direction. The same when a face is parallel to the neutral plane, or turned
-/// faces pass each other. [`OpError::Unsupported`] when a face is on a sheet or is not a plane or a
-/// cylinder. The same when a face is a cylinder whose axis is not along the neutral plane's
-/// direction. [`OpError::Operation`] when a face is not of the part. [`OpError::EmptyResult`] when
+/// faces pass each other. [`OpError::Unsupported`] when a face is on a sheet or is not a plane, a
+/// cylinder or an extrusion. The same when a face is a cylinder or extrusion whose axis is not along
+/// the neutral plane's direction, an extrusion whose section's curvature jumps, or an extrusion face all the way round its closed section. [`OpError::Operation`] when a face is not of the part. [`OpError::EmptyResult`] when
 /// the result has no faces. [`OpError::InvalidResult`], [`OpError::InsideOut`],
 /// [`OpError::CrossingLoops`] or [`OpError::NotPositive`] when the result is not valid; the first
 /// three come in [`OpError::Context`]. [`OpError::Opened`] when the result would leave a body open.

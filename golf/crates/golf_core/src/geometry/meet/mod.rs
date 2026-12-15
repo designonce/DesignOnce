@@ -255,11 +255,27 @@ impl<S: Stored<Surface>> Track<Vector3> for Raised<'_, S> {
 
     /// On a plane, a line, circle or ellipse in its parameters. On a cylinder, cone, sphere or
     /// torus, a line along `u`, a circle round the axis, or along `v`: a line on a cylinder or a
-    /// cone, a circle round the centre of a sphere or round the middle of a torus's tube.
+    /// cone, a circle round the centre of a sphere or round the middle of a torus's tube. On a
+    /// sweep, a line along `v` where [`Sweep::along_v`](crate::geometry::Sweep::along_v) gives
+    /// the curve there: a circle or circular helix.
     fn sinusoid(&self) -> Option<(Sinusoid<Vector3>, Rigid<Isometry3>)> {
         let (pcurve, placed) = (self.pcurve, self.surface.isometry);
         let up = |v: Vector2| Vector3::new(v.x, v.y, 0.);
         match self.surface.as_geometry() {
+            Surface::Sweep(sweep) => {
+                let Curve::Line(line) = pcurve.curve() else {
+                    return None;
+                };
+                let (0, u) = pcurve.iso()? else {
+                    return None;
+                };
+                let origin = Umm(pcurve.origin());
+                let (start, d) = (pcurve.point(origin), pcurve.tangent(origin));
+                let (path, at) = sweep.along_v(u)?;
+                let (wave, offset) = path.along(start.v(), d.y, line.length()).ok()?;
+                let at = at.translated(at.rotation() * offset).ok()?;
+                Some((wave, placed.compose(at).ok()?))
+            }
             Surface::Plane(_) => {
                 let flat = pcurve.curve().sinusoid()?;
                 let s = Sinusoid::new(

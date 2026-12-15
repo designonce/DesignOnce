@@ -104,8 +104,7 @@
   are refused.
 - `fillet_corners` rounds each corner of a sketch's loops, as `golf_sketch::fillet_corners` does, at
   the join distance: a radius too large for the curves beside a corner, or whose arc crosses another
-  loop or leaves a hole outside its outline, is an `InvalidArgument`, and a corner beside a spline
-  `Unsupported`.
+  loop or leaves a hole outside its outline, is an `InvalidArgument`.
 - `offset` grows a sketch by a distance, or shrinks it where the distance is negative, as
   `golf_sketch::offset` does: a sketch that shrinks to nothing is an `InvalidArgument`, and one with
   splines `Unsupported`. `offset_with` takes `Corners::Round` (as `offset`) or `Corners::Extend`, as
@@ -426,8 +425,10 @@
   vertices. An edge gives its curve's kind, length, ends, points and tangents by share of its
   parameter, radius and axis (circles, the axis through the centre, the edge anticlockwise about
   it), faces and vertices. An edge built on a surface is named by what it is there: a straight
-  pcurve on a plane is a line, and one round the axis of a cylinder, cone, sphere, torus or surface
-  of revolution is a circle with its radius.
+  pcurve on a plane is a line, one round the axis of a cylinder, cone, sphere, torus or surface of
+  revolution is a circle with its radius, and one along a sweep whose frame carries its point round
+  a circle or circular helix (a Frenet frame along a helix, as a thread's) is that circle or a
+  helix.
 - `ModellingFace::closest_point` and `normal_at` take a face whose domain cannot be made as all of
   its surface. `CurveKind` and `SurfaceKind` are `golf_core::geometry`'s.
 - A face's `extent_along` an axis is the lowest and highest positions of its points along it from
@@ -537,32 +538,40 @@
 
 - `extrude` sweeps every region of a sketch, with its holes, along the plane's normal, or against it
   for a negative distance; `extrude_both_ways` goes the distance either way; `extrude_along` takes a
-  direction, which must be along the normal. Regions apart are fused into one part.
+  direction, which may lean from the normal: every point moves the same way, so the far end is the
+  sketch moved the distance along the direction, and a direction in the sketch's plane is
+  `InvalidArgument`. Regions apart are fused into one part.
 - `face` makes a sheet for each region of a sketch: the face of the sketch's plane the region
   bounds, with a hole for each of its holes and an edge for each curve, its normal the plane's. The
   sheets are gathered into one part, not fused, and the part has no solid.
 - `extrude_tapered` extrudes, then turns the sides about where they meet the sketch's plane by the
   angle, as `golf_ops::draft` turns faces: in, so that the part narrows away from the sketch, where
   the angle is positive, and out where it is negative. Holes widen where the outside narrows. A
-  sketch with splines is `Unsupported`, and a taper that takes sides past each other is refused.
+  spline's side is the drafted extrusion `golf_ops::draft` makes, carried on past its ends where a
+  corner opens. A loop of one spline is cut into two halves first, so it has two sides that meet
+  along lines. A spline whose curvature jumps is `Unsupported`. A taper that takes sides past each
+  other is refused.
 - `extrude_tapered_rounded` is `extrude_tapered` with each corner that the sides move apart at
   filled by a cone about the sketch's normal with its apex at the corner
   (`golf_ops::extrude_tapered_rounded`), so that each section across the normal is the sketch grown,
   or shrunk, with round corners. Where no corner opens it is `extrude_tapered`. Sides that close in
-  at a corner meet along a line, or a conic where one is an arc.
+  at a corner meet along a line, or a conic where one is an arc, or a fitted curve where one is a
+  spline's.
 - `revolve` turns a sketch about an axis in its plane by a positive angle in degrees, all the way
   round for 360 or more; an axis off the plane, or one the sketch lies on both sides of, is refused.
 - `revolve_about` puts the sketch on the plane through an axis anywhere, as it is on the XY plane,
   with its x out from the axis towards the part of a start direction across it and its y along the
   axis, then revolves it about the axis. A start along the axis is refused.
-- A `Path` is lines and arcs end to end, a helix, a tapered helix, or a spline. A helix or a spline
-  joins no other path (`then` is `Unsupported`).
-- A helix is right-handed. `Path::helix_placed` takes its radius, its pitch (the rise each turn) and
-  its height, and a `Location` that moves it from its standard position: about the z axis, starting
-  at `(radius, 0, 0)` and turning anticlockwise about +z as it rises. `Path::helix_about` puts it
-  about an `Axis`, starting from the axis's origin towards a direction, which must not be along the
-  axis. A radius, pitch or height that is not positive and finite is refused; a negative pitch,
-  which would make it left-handed, is `Unsupported`.
+- A `Path` is lines, arcs, helices, tapered helices and splines end to end. `then` joins any two
+  paths, merging runs of lines and arcs; the operations that use the path check that each piece
+  starts where the one before ends.
+- `Path::helix_placed` takes its radius, its pitch (the rise each turn) and its height, and a
+  `Location` that moves it from its standard position: about the z axis, starting at
+  `(radius, 0, 0)` and turning anticlockwise about +z as it rises. A negative pitch makes it
+  left-handed: it rises by the pitch's size each turn, turning clockwise. `Path::helix_about` puts
+  it about an `Axis`, starting from the axis's origin towards a direction, which must not be along
+  the axis. A radius or height that is not positive and finite, or a pitch that is zero or not
+  finite, is refused.
 - `Path::helix_tapered_placed`, `Path::helix_tapered_about` and `Path::helix_tapered` take a start
   and an end radius in place of the radius, and are otherwise `helix_placed`, `helix_about` and
   `helix`. The distance from the axis changes linearly with the angle, from the start radius at the
@@ -581,52 +590,68 @@
 - `sweep` turns the sketch about the path's start so that its plane is across the path there, then
   carries it along the path: along lines and arcs keeping the plane of each arc; along a helix, a
   tapered helix or a spline in a frame that turns as little as it can, as build123d's default does.
-  `sweep_with` takes the frame: `FrameMode::Frenet` follows a helix's Frenet frame, as build123d's
-  `is_frenet` does; along a spline or a tapered helix it is taken only for a circle, which any frame
-  carries alike. Along a helix of either kind or a spline the profile is one circle or a convex
-  polygon whose plane passes through the path's start, carried by `golf_ops::sweep_framed`, which
-  makes a side that stays in one plane a plane.
-- `sweep_translated` moves the sketch along a path of lines, arcs or a spline without turning it,
-  from where it is drawn (`golf_ops::sweep_translated`): the volume is the sketch's area times the
-  path's rise along its normal. A path that does not keep rising, or keep falling, along the normal
-  is `InvalidArgument`; a helix or a tapered helix is `Unsupported`. `sweep_translated_open` makes
-  its faces without the sketch at the path's ends (`golf_ops::sweep_translated_open`): sheets, one
-  for each loop of each region and one for each open chain, gathered and not fused, so they have no
-  volume and their area is the solid's less two of the sketch's. `Chain::sweep_translated_open`
-  sweeps a chain the same way.
+  `sweep_with` takes the frame: `FrameMode::Frenet` follows the path's Frenet frame, as build123d's
+  `is_frenet` does: along a spline or a tapered helix `golf_surfacing::frenet_frame`, which needs
+  the path's curvature nowhere zero, and for a circle about the path the frame that turns as little
+  as it can, which carries it alike. Along a helix of either kind or a spline the sketch's plane
+  passes through the path's start; its regions, with holes, concave loops and curves of any kind,
+  are carried by `golf_ops::sweep_framed`, which makes a side that stays in one plane a plane. Along
+  paths joined by `then` with a helix or a spline among them, the same holds, and each piece carries
+  the sketch on from where the one before leaves it, in its own frame, the pieces fused
+  (`golf_ops::sweep` with `SweepPiece`s); the pieces must run on without a corner.
+- `sweep_translated` moves the sketch along a path of lines, arcs, splines and helices without
+  turning it, from where it is drawn (`golf_ops::sweep_translated`): the volume is the sketch's area
+  times the path's rise along its normal. A helix or a tapered helix may turn about an axis that
+  leans from the normal. A path that does not keep rising, or keep falling, along the normal at
+  every point is `InvalidArgument`. `sweep_translated_open` makes its faces without the sketch at
+  the path's ends (`golf_ops::sweep_translated_open`): sheets, one for each loop of each region and
+  one for each open chain, gathered and not fused, so they have no volume and their area is the
+  solid's less two of the sketch's. `Chain::sweep_translated_open` sweeps a chain the same way.
 - `Part::fillet_varying(edges, start_radius, end_radius)` rounds each edge with a radius that
   changes linearly from `start_radius` at the first of the edge's `ends` to `end_radius` at the
   other (`golf_ops::fillet_linear`). Equal radii round the edges as `Part::fillet` does; with
-  different radii each edge is a line between two planes whose vertices no other edge given shares,
-  and other edges are `Unsupported`.
+  different radii each edge, at vertices no other edge given shares, is a line between two planes,
+  or an arc in a plane beside a cylinder or cone about its axis ending on planes square to it, each
+  section square to the arc the arc of its radius there; other edges are `Unsupported`.
 - `Part::fillet_law(edges, knots, radii)` rounds each edge with a radius that follows a B-spline of
   degree 1 to 3 along it (`golf_ops::fillet_law`): `radii` over the clamped `knots`, the first knot
   at the first of the edge's `ends` and the last at the other, in proportion to length. Malformed
   knots or a control radius that is not positive is `InvalidArgument`. Equal radii round the edges
   as `Part::fillet` does; otherwise each edge is a line between two planes whose vertices no other
-  edge given shares. A smooth law makes one face along the edge, exact; a knot where the law's slope
-  rises makes a band of the ball there between two faces. Where the slope drops at a knot between
-  two linear stretches, their cones or cylinders meet in a crease, a plane curve; a drop where
-  either stretch is curved, or whose crease would run past a stretch beside it, is `Unsupported`. A
-  law that bends too sharply for its balls, or whose radius would reach zero where the fillet runs
-  on to meet an end face, is refused.
+  edge given shares, or the edges are chains of lines and arcs on a plane that meet tangentially, as
+  `Part::fillet` takes them, whose open ends are on planes square to them. Along a chain each
+  section square to an edge is the arc of the law's radius there, one face along each edge, and two
+  edges meet on the section they share, joined by a plane face between their two sections where
+  their radii differ there; along an arc the radius is within a solver's share of the tolerance of
+  the law's. Along a line alone a smooth law makes one face along the edge, exact; a knot where the
+  law's slope rises makes a band of the ball there between two faces. Where the slope drops at a
+  knot between two linear stretches, their cones or cylinders meet in a crease, a plane curve; a
+  drop where either stretch is curved, or whose crease would run past a stretch beside it, is
+  `Unsupported`. A law that bends too sharply for its balls, or whose radius would reach zero where
+  the fillet runs on to meet an end face, is refused.
 - `Part::chamfer_law(edges, knots, distances)` bevels each edge back along each face by a distance
   that follows a B-spline law, taken as `Part::fillet_law` takes its radii
   (`golf_ops::chamfer_law`): one exact ruled face along the edge for each stretch where the law's
-  slope does not jump, meeting the next along a line. A varying chamfer's end faces must be square
-  to its edge.
+  slope does not jump, meeting the next along a line; along a chain `Part::fillet_law` takes, each
+  section square to an edge is the line between the points its distances back. A varying chamfer's
+  end faces must be square to its edge.
 - `Part::loft` joins sketches of one region each, in order, matching their outlines at equal shares
   of their lengths (`LoftMatching::Length`) or curve to curve (`LoftMatching::Curves`), which needs
-  sketches of as many curves. `Part::loft_with` takes a `LoftPath` too: `Smooth`, `loft`'s, or
-  `Ruled`, ruled from each sketch to the next with edges round the sketches between.
+  sketches of as many curves. The regions may have holes, as many in each, each matched with the
+  hole of the next region that lies where it does, as `Part::skin` matches them, in whatever order
+  the regions list them. `Part::loft_with` takes a `LoftPath` too: `Smooth`, `loft`'s, or `Ruled`,
+  ruled from each sketch to the next with edges round the sketches between.
 - `Part::skin` joins `PathLoop`s, closed loops of paths in space each taken either way along, as
   `loft_with` joins sketches: a section's paths may close several loops, the largest the outer one
-  and the rest holes, matched loop to loop, and a section may be one open run, which gives a sheet.
-  Capped, each end is a plane where its paths lie in one, and otherwise an exact NURBS surface: the
-  ruled surface between two paths, or a Coons patch of one path's quarters, of three paths, or of
-  more with the paths between the four sharpest corners as its sides. A cap whose surface may fold
-  is unsupported. `Path::nurbs` makes a path of a clamped NURBS curve from its degree, control
-  points, weights and knots.
+  and the rest holes, and a section may be one open run, which gives a sheet. Each hole is matched
+  with the hole of the next section nearest it, by the centres of their bounding boxes' offsets from
+  their outer loops', over the diagonals of those boxes, where that hole is nearest it in turn and
+  no other is as near either; holes that cannot be matched so are `Invalid`. Capped, each end is a
+  plane where its paths lie in one, and otherwise an exact NURBS surface: the ruled surface between
+  two paths, or a Coons patch of one path's quarters, of three paths, or of more with the paths
+  between the four sharpest corners as its sides. A cap whose surface may fold is unsupported.
+  `Path::nurbs` makes a path of a clamped NURBS curve from its degree, control points, weights and
+  knots.
 - `Sketch::extrude_open`, `revolve_open`, `sweep_open` and `sweep_open_with`, and `Part::loft_open`,
   take the arguments of the capped forms and refuse what they refuse, but make sheets and no solid:
   the capped solid's faces other than its caps, as `golf_ops`' open builders make them. A region's
@@ -722,8 +747,12 @@
   splits two parts, with `in_target` for those inside this part and `in_tool` for those inside a
   face's solid, and `shared` the pairs of their faces on each other. The angle is in degrees,
   anticlockwise looking against the axis. The part does not change. A selection of another part is
-  `WrongPart`; the kernel's refusals keep their kinds: faces must be planar and edges lines or arcs,
-  and an arc across an axis through its centre, turned more than 180 degrees, is `Unsupported`.
+  `WrongPart`; the kernel's refusals keep their kinds: faces must be planar, and their edges lines,
+  arcs of circles or ellipses, or splines, and an arc across an axis through its centre, turned more
+  than 180 degrees, is `Unsupported`. A helix edge sweeps exactly where it is extruded (an extrusion
+  of its projection, or its cylinder along its axis) or revolved about its own axis (its cylinder),
+  as are the corner edges of a sketch swept along a helix by a Frenet frame. An edge of any other
+  kind, and a helix revolved about another axis, sweeps a spline fitted within its tolerance.
 - `split` keeps the part's solids above or below a plane, above being the side its normal points to:
   each solid whole, or none of it, where the plane does not cross it. `Keep::Both` keeps both, each
   side a solid of its own in the one part. It slices by a sheet on the plane, as

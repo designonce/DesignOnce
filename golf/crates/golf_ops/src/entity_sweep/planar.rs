@@ -9,18 +9,24 @@ use core::f64::consts::TAU;
 
 use golf_core::geometry::Circle;
 use golf_core::geometry::Curve;
+use golf_core::geometry::Objective;
 use golf_core::geometry::Pcurve;
+use golf_core::geometry::StationaryKind;
+use golf_core::geometry::Umm;
+use golf_core::geometry::meet;
 use golf_core::part::Part;
 use golf_sketch::Combine;
 use golf_sketch::Region;
 use golf_sketch::Wire;
 use golf_sketch::WireCurve;
 use golf_spaces::Coords;
+use golf_spaces::Isometry2;
 use golf_spaces::Isometry3;
 use golf_spaces::Point2;
 use golf_spaces::Rigid;
 use golf_spaces::Vector2;
 use golf_spaces::real;
+use itertools::Itertools;
 
 use crate::OpError;
 
@@ -41,6 +47,14 @@ impl PlaneMotion {
             Self::Translate(t) => p + t,
             Self::Turn { centre, angle } => centre + turned(p - centre, angle),
         }
+    }
+
+    fn rigid(self) -> Result<Rigid<Isometry2>, OpError> {
+        let isometry = match self {
+            Self::Translate(t) => Isometry2::new(t, 0.),
+            Self::Turn { centre, angle } => Isometry2::new(centre - turned(centre, angle), angle),
+        };
+        Ok(Rigid::new(isometry)?)
     }
 
     /// The same motion in equal steps of at most half a turn, each starting where the one before
@@ -75,8 +89,8 @@ fn angle_of(v: Vector2) -> f64 {
     real::atan2(v.y, v.x)
 }
 
-/// A line or an arc of a loop in a plane, in the loop's direction.
-#[derive(Clone, Copy, Debug)]
+/// A curve of a loop in a plane, in the loop's direction.
+#[derive(Clone, Debug)]
 pub(super) enum Seg {
     Line([Point2; 2]),
     /// About `centre` from `start`, turning `turn` radians, anticlockwise where positive.
@@ -86,6 +100,8 @@ pub(super) enum Seg {
         end: Point2,
         turn: f64,
     },
+    /// An arc of an ellipse or a NURBS curve.
+    Curve(WireCurve),
 }
 
 impl Seg {
@@ -108,13 +124,16 @@ impl Seg {
                     turn: size.copysign(cross(a - centre, heading)),
                 })
             }
+            Curve::Ellipse(_) | Curve::Nurbs(_) => Ok(Self::Curve(curve.clone())),
             _ => Err(OpError::Unsupported(
-                "sweeping a planar face or edge whose curves are not lines or arcs",
+                "sweeping a planar face or edge whose curves are not lines, arcs, ellipses or \
+                 NURBS curves",
             )),
         }
     }
 
-    /// The segments of a loop with exactly shared endpoints, including the closing pair.
+    /// The segments of a loop with exactly shared endpoints, including the closing pair, where
+    /// lines and arcs can be moved to meet the curves beside them; a [`Self::Curve`] keeps its ends.
     pub(super) fn joined(segs: Vec<Self>) -> Vec<Self> {
         let mut joined: Vec<Self> = Vec::with_capacity(segs.len());
         let first = segs.first().map(|s| s.ends()[0]);
@@ -135,34 +154,45 @@ impl Seg {
                     end,
                     turn,
                 },
+                curve @ Self::Curve(_) => curve,
             });
         }
         joined
     }
 
-    fn ends(self) -> [Point2; 2] {
+    fn ends(&self) -> [Point2; 2] {
         match self {
-            Self::Line(ends) => ends,
-            Self::Arc { start, end, .. } => [start, end],
+            &Self::Line(ends) => ends,
+            &Self::Arc { start, end, .. } => [start, end],
+            Self::Curve(curve) => curve.ends(),
         }
     }
 
-    fn reversed(self) -> Self {
+    fn reversed(&self) -> Self {
         match self {
-            Self::Line([a, b]) => Self::Line([b, a]),
-            Self::Arc { centre, turn, .. } => Self::Arc {
+            &Self::Line([a, b]) => Self::Line([b, a]),
+            &Self::Arc {
                 centre,
-                start: self.ends()[1],
-                end: self.ends()[0],
+                start,
+                end,
+                turn,
+            } => Self::Arc {
+                centre,
+                start: end,
+                end: start,
                 turn: -turn,
             },
+            Self::Curve(curve) => Self::Curve(WireCurve {
+                pcurve: curve.pcurve.clone(),
+                reversed: !curve.reversed,
+            }),
         }
     }
 
-    fn moved(self, motion: PlaneMotion) -> Self {
-        match self {
+    fn moved(&self, motion: PlaneMotion) -> Result<Self, OpError> {
+        Ok(match self {
             Self::Line(ends) => Self::Line(ends.map(|p| motion.apply(p))),
-            Self::Arc {
+            &Self::Arc {
                 centre,
                 start,
                 end,
@@ -173,41 +203,76 @@ impl Seg {
                 end: motion.apply(end),
                 turn,
             },
-        }
+            Self::Curve(curve) => Self::Curve(WireCurve {
+                pcurve: curve
+                    .pcurve
+                    .with_isometry(motion.rigid()?.compose(curve.pcurve.isometry())?),
+                reversed: curve.reversed,
+            }),
+        })
     }
 
-    /// The ends, and for an arc the points on it furthest along and against `direction`: the
-    /// points where a linear function along it is least and greatest.
-    pub(super) fn extremes(self, direction: Vector2) -> Vec<Point2> {
+    /// The curve's `u` from its start to its end, low end first.
+    fn range(curve: &WireCurve) -> (f64, f64) {
+        let (from, to) = curve.pcurve.domain();
+        (from.0, to.0)
+    }
+
+    /// The ends, and the points on the segment furthest along and against `direction`: the
+    /// points where a linear function along it is least and greatest, exactly for a line or an
+    /// arc, and within `tolerance` of it for another curve.
+    pub(super) fn extremes(&self, direction: Vector2, tolerance: f64) -> Vec<Point2> {
         let mut points = self.ends().to_vec();
-        if let Self::Arc {
-            centre,
-            start,
-            turn,
-            ..
-        } = self
-            && let Some(unit) = direction.try_normalize_over(f64::MIN_POSITIVE)
-        {
-            let out = start - centre;
-            let from = angle_of(out);
-            for at in [angle_of(unit), angle_of(-unit)] {
-                if ((at - from) * turn.signum()).rem_euclid(TAU) < turn.abs() {
-                    points.push(centre + turned(Vector2::X * out.length(), at));
+        let Some(unit) = direction.try_normalize_over(f64::MIN_POSITIVE) else {
+            return points;
+        };
+        match self {
+            Self::Line(_) => {}
+            &Self::Arc {
+                centre,
+                start,
+                turn,
+                ..
+            } => {
+                let out = start - centre;
+                let from = angle_of(out);
+                for at in [angle_of(unit), angle_of(-unit)] {
+                    if ((at - from) * turn.signum()).rem_euclid(TAU) < turn.abs() {
+                        points.push(centre + turned(Vector2::X * out.length(), at));
+                    }
                 }
             }
+            Self::Curve(curve) => points.extend(
+                meet::extent(&curve.pcurve, Self::range(curve), unit, tolerance)
+                    .map(|found| curve.pcurve.point(found.at).0),
+            ),
         }
         points
     }
 
     /// The segment in space, in the plane `plane` places.
     pub(super) fn lifted(
-        self,
+        &self,
         plane: Rigid<Isometry3>,
     ) -> Result<super::turned::EdgeCurve, OpError> {
         let lift = |p: Point2| plane * golf_spaces::Point3::new(p.x, p.y, 0.);
         Ok(match self {
             Self::Line(ends) => super::turned::EdgeCurve::Line(ends.map(lift)),
-            Self::Arc {
+            Self::Curve(curve) => {
+                let place = curve.pcurve.isometry();
+                let local = curve.pcurve.curve();
+                let span = local.span();
+                let range = match curve.reversed {
+                    false => (0., span),
+                    true => (span, 0.),
+                };
+                super::turned::EdgeCurve::Nurbs(super::turned::placed_nurbs(
+                    &local.in_xy_plane()?,
+                    range,
+                    |p| lift(place * Point2::new(p.x, p.y)),
+                )?)
+            }
+            &Self::Arc {
                 centre,
                 start,
                 turn,
@@ -227,22 +292,31 @@ impl Seg {
         })
     }
 
-    fn length(self) -> f64 {
+    /// The length of a line or an arc; for another curve, the length of the chords of its leaves,
+    /// which is no more than its own.
+    fn length(&self) -> f64 {
         match self {
-            Self::Line([a, b]) => (b - a).length(),
-            Self::Arc {
+            &Self::Line([a, b]) => (b - a).length(),
+            &Self::Arc {
                 centre,
                 start,
                 turn,
                 ..
             } => (start - centre).length() * turn.abs(),
+            Self::Curve(curve) => curve
+                .pcurve
+                .chord_leaves(Self::range(curve))
+                .iter()
+                .map(|leaf| (leaf.ends[1] - leaf.ends[0]).length())
+                .sum(),
         }
     }
 
-    pub(super) fn pcurve(self) -> Result<Pcurve, OpError> {
-        match self {
-            Self::Line([a, b]) => crate::extrude::line_pcurve(a, b),
-            Self::Arc {
+    /// The segment as a curve of a wire, run the way the segment runs.
+    pub(super) fn wire_curve(&self) -> Result<WireCurve, OpError> {
+        let pcurve = match self {
+            &Self::Line([a, b]) => crate::extrude::line_pcurve(a, b)?,
+            &Self::Arc {
                 centre,
                 start,
                 turn,
@@ -252,20 +326,25 @@ impl Seg {
                 let towards = Vector2::new(-out.y, out.x);
                 let (circle, isometry) =
                     Circle::from_centre(&centre, &start, &towards, turn * out.length())?;
-                Ok(Pcurve::new(
+                Pcurve::new(
                     Curve::Circle(circle),
                     Rigid::new(isometry).map_err(golf_core::geometry::GeometryError::from)?,
-                ))
+                )
             }
-        }
+            Self::Curve(curve) => return Ok(curve.clone()),
+        };
+        Ok(WireCurve {
+            pcurve,
+            reversed: false,
+        })
     }
 
     /// Whether the motion carries the middle of the segment towards its right, away from a region
     /// whose loops have it on their left.
-    fn leads(self, motion: PlaneMotion) -> bool {
+    fn leads(&self, motion: PlaneMotion) -> bool {
         let (middle, heading) = match self {
-            Self::Line([a, b]) => (a.midpoint(b), b - a),
-            Self::Arc {
+            &Self::Line([a, b]) => (a.midpoint(b), b - a),
+            &Self::Arc {
                 centre,
                 start,
                 turn,
@@ -273,6 +352,16 @@ impl Seg {
             } => {
                 let out = turned(start - centre, turn / 2.);
                 (centre + out, Vector2::new(-out.y, out.x) * turn.signum())
+            }
+            Self::Curve(curve) => {
+                let (from, to) = Self::range(curve);
+                let middle = Umm((from + to) / 2.);
+                let heading = curve.pcurve.tangent(middle);
+                let heading = match curve.reversed {
+                    false => heading,
+                    true => -heading,
+                };
+                (curve.pcurve.point(middle).0, heading)
             }
         };
         let velocity = match motion {
@@ -287,10 +376,11 @@ impl Seg {
 
     /// The pieces between the points where the motion's velocity runs along the curve, in order:
     /// along each piece the distance from the turn's centre, or the place across a translation,
-    /// only grows or only shrinks.
-    fn split(self, motion: PlaneMotion, tolerance: f64) -> Vec<Self> {
-        match (self, motion) {
-            (Self::Line([a, b]), PlaneMotion::Turn { centre, .. }) => {
+    /// only grows or only shrinks. For a curve other than a line or an arc, those points are found
+    /// within `tolerance` along it.
+    fn split(&self, motion: PlaneMotion, tolerance: f64) -> Result<Vec<Self>, OpError> {
+        Ok(match (self, motion) {
+            (&Self::Line([a, b]), PlaneMotion::Turn { centre, .. }) => {
                 let along = b - a;
                 let share = (centre - a).dot(along) / along.length_squared();
                 let margin = tolerance / along.length();
@@ -299,12 +389,58 @@ impl Seg {
                         let foot = a + along * share;
                         vec![Self::Line([a, foot]), Self::Line([foot, b])]
                     }
-                    false => vec![self],
+                    false => vec![self.clone()],
                 }
             }
-            (Self::Line(_), PlaneMotion::Translate(_)) => vec![self],
+            (Self::Line(_), PlaneMotion::Translate(_)) => vec![self.clone()],
+            (Self::Curve(curve), _) => {
+                let objective = match motion {
+                    PlaneMotion::Turn { centre, .. } => Objective::DistanceTo(centre),
+                    PlaneMotion::Translate(t) => {
+                        match t.perp().try_normalize_over(f64::MIN_POSITIVE) {
+                            Some(across) => Objective::Along(across),
+                            None => return Ok(vec![self.clone()]),
+                        }
+                    }
+                };
+                let (from, to) = Self::range(curve);
+                let ends = curve.ends();
+                // A turn within the tolerance of an end along the curve is a piece of no length.
+                let cuts = meet::stationary(&curve.pcurve, (from, to), objective, tolerance)
+                    .into_iter()
+                    .filter(|found| {
+                        matches!(
+                            found.kind,
+                            StationaryKind::Minimum | StationaryKind::Maximum
+                        )
+                    })
+                    .map(|found| found.at.0)
+                    .filter(|&u| {
+                        let p = curve.pcurve.point(Umm(u)).0;
+                        ends.iter().all(|&end| (p - end).length() > tolerance)
+                    })
+                    .collect::<Vec<_>>();
+                if cuts.is_empty() {
+                    return Ok(vec![self.clone()]);
+                }
+                let mut pieces = std::iter::once(from)
+                    .chain(cuts)
+                    .chain([to])
+                    .tuple_windows()
+                    .map(|(a, b)| {
+                        Ok(Self::Curve(WireCurve {
+                            pcurve: curve.pcurve.piece(a, b)?,
+                            reversed: curve.reversed,
+                        }))
+                    })
+                    .collect::<Result<Vec<_>, OpError>>()?;
+                if curve.reversed {
+                    pieces.reverse();
+                }
+                pieces
+            }
             (
-                Self::Arc {
+                &Self::Arc {
                     centre,
                     start,
                     turn,
@@ -317,7 +453,7 @@ impl Seg {
                     PlaneMotion::Turn { centre: about, .. } => {
                         let off = centre - about;
                         if off.length() <= tolerance {
-                            return vec![self];
+                            return Ok(vec![self.clone()]);
                         }
                         angle_of(off)
                     }
@@ -348,7 +484,7 @@ impl Seg {
                 }
                 pieces
             }
-        }
+        })
     }
 }
 
@@ -374,12 +510,7 @@ pub(super) fn region(loops: &[Vec<Seg>], tolerance: f64) -> Result<Option<Region
         Ok(Wire {
             curves: segs
                 .iter()
-                .map(|s| {
-                    Ok(WireCurve {
-                        pcurve: s.pcurve()?,
-                        reversed: false,
-                    })
-                })
+                .map(Seg::wire_curve)
                 .collect::<Result<_, OpError>>()?,
             closed: true,
         })
@@ -412,13 +543,13 @@ pub(super) fn region(loops: &[Vec<Seg>], tolerance: f64) -> Result<Option<Region
 }
 
 /// The region one segment sweeps in one step of a motion, or `None` where it sweeps no area.
-fn band(seg: Seg, motion: PlaneMotion, tolerance: f64) -> Result<Option<Region>, OpError> {
+fn band(seg: &Seg, motion: PlaneMotion, tolerance: f64) -> Result<Option<Region>, OpError> {
     let [start, end] = seg.ends();
     let segs = [
-        Some(seg),
+        Some(seg.clone()),
         path(end, motion, tolerance),
-        Some(seg.moved(motion).reversed()),
-        path(start, motion, tolerance).map(Seg::reversed),
+        Some(seg.moved(motion)?.reversed()),
+        path(start, motion, tolerance).map(|s| s.reversed()),
     ]
     .into_iter()
     .flatten()
@@ -447,17 +578,18 @@ pub(super) fn swept_area(
         .iter()
         .flatten()
         .filter(|seg| seg.length() > tolerance)
-        .flat_map(|seg| seg.split(motion, tolerance))
-        .filter(|piece| !closed || piece.leads(motion))
-        .collect::<Vec<_>>();
+        .map(|seg| seg.split(motion, tolerance))
+        .flatten_ok()
+        .filter_ok(|piece| !closed || piece.leads(motion))
+        .collect::<Result<Vec<_>, OpError>>()?;
     let mut at = pieces;
     for step in motion.steps() {
-        for &piece in &at {
+        for piece in &at {
             if let Some(region) = band(piece, step, tolerance)? {
                 regions.push(region);
             }
         }
-        at = at.iter().map(|s| s.moved(step)).collect();
+        at = at.iter().map(|s| s.moved(step)).collect::<Result<_, _>>()?;
     }
     // A whole turn ends where it starts.
     let whole = matches!(motion, PlaneMotion::Turn { angle, .. } if angle.abs() >= TAU);
@@ -465,7 +597,7 @@ pub(super) fn swept_area(
         let end = loops
             .iter()
             .map(|segs| segs.iter().map(|s| s.moved(motion)).collect())
-            .collect::<Vec<_>>();
+            .collect::<Result<Vec<Vec<_>>, OpError>>()?;
         if let Some(end) = region(&end, tolerance)? {
             regions.push(end);
         }

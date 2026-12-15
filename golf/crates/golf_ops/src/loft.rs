@@ -22,9 +22,11 @@ use golf_sketch::Region;
 use golf_spaces::Point2;
 use golf_spaces::Point3;
 use golf_spaces::Vector3;
+use golf_spaces::rounding;
 use golf_surfacing::LoftMatching;
 use golf_surfacing::LoftPath;
 use golf_surfacing::Piece;
+use itertools::Itertools;
 
 type VertexKey = BatchRef<golf_core::geometry::Vertex>;
 type EdgeKey = BatchRef<golf_core::geometry::Edge>;
@@ -39,16 +41,18 @@ use crate::extrude::line_pcurve;
 use crate::orient;
 
 /// The part through `sections`, each a region on the plane its isometry places, in order: a face
-/// between each matched piece of the sections' outer wires, and the first and last regions as caps.
-/// With two sections the sides are ruled; with more, each point of a side follows the spline
-/// through the sections. The wires' pieces are matched as `matching` says.
+/// between each matched piece of the sections' wires, and the first and last regions as caps. The
+/// regions' outer wires are matched, and their holes as [`skin`] matches them, so every region has
+/// as many holes. With two sections the sides are ruled; with more, each point of a side follows
+/// the spline through the sections. The wires' pieces are matched as `matching` says.
 ///
 /// # Errors
 ///
-/// [`OpError::Invalid`] when there are fewer than two sections, or a region's outer loop is not
-/// closed or has no curves. [`OpError::Unsupported`] when a region has holes, or a curve is not a
-/// line or an arc. [`OpError::Geometry`] when an isometry is not a rigid transform.
-/// [`OpError::Surfacing`] when the sections' pieces cannot be matched or a side cannot be fitted.
+/// [`OpError::Invalid`] when there are fewer than two sections, a region's loop is not closed or
+/// has no curves, or the regions have different numbers of holes or holes that cannot be matched.
+/// [`OpError::Unsupported`] when a curve is not a line or an arc. [`OpError::Geometry`] when an
+/// isometry is not a rigid transform. [`OpError::Surfacing`] when the sections' pieces cannot be
+/// matched or a side cannot be fitted.
 /// [`OpError::EmptyResult`] when the result has no faces. [`OpError::InvalidResult`],
 /// [`OpError::InsideOut`], [`OpError::CrossingLoops`] or [`OpError::NotPositive`] when the result
 /// is not valid; the first three come in [`OpError::Context`]. [`OpError::Opened`] when the result
@@ -65,10 +69,11 @@ pub fn loft(
 ///
 /// # Errors
 ///
-/// [`OpError::Invalid`] when there are fewer than two sections, or a region's outer loop is not
-/// closed or has no curves. [`OpError::Unsupported`] when a region has holes, or a curve is not a
-/// line or an arc. [`OpError::Geometry`] when an isometry is not a rigid transform.
-/// [`OpError::Surfacing`] when the sections' pieces cannot be matched or a side cannot be fitted.
+/// [`OpError::Invalid`] when there are fewer than two sections, a region's loop is not closed or
+/// has no curves, or the regions have different numbers of holes or holes that cannot be matched.
+/// [`OpError::Unsupported`] when a curve is not a line or an arc. [`OpError::Geometry`] when an
+/// isometry is not a rigid transform. [`OpError::Surfacing`] when the sections' pieces cannot be
+/// matched or a side cannot be fitted.
 /// [`OpError::EmptyResult`] when the result has no faces. [`OpError::InvalidResult`],
 /// [`OpError::InsideOut`], [`OpError::CrossingLoops`] or [`OpError::NotPositive`] when the result
 /// is not valid; the first three come in [`OpError::Context`]. [`OpError::Opened`] when the result
@@ -88,16 +93,18 @@ pub fn loft_with(
     )
 }
 
-/// The side faces of [`loft`] without its caps: a part of one sheet. The sections are all regions
+/// The side faces of [`loft`] without its caps: a part of one sheet, and one more for each hole of
+/// the regions. The sections are all regions
 /// or all chains, and each chain's curves are matched with the next's from end to end. Refuses
 /// what [`loft`] refuses, and chains that are closed or meet themselves.
 ///
 /// # Errors
 ///
 /// [`OpError::Invalid`] when there are fewer than two sections, or the sections mix regions and
-/// chains. The same when a region's outer loop is not closed or has no curves, or a chain is
-/// closed, has no curves or meets itself. [`OpError::Unsupported`] when a region has holes, or a
-/// curve is not a line or an arc. [`OpError::Geometry`] when an isometry is not a rigid transform.
+/// chains. The same when a region's loop is not closed or has no curves, the regions have different
+/// numbers of holes or holes that cannot be matched, or a chain is closed, has no curves or meets
+/// itself.
+/// [`OpError::Unsupported`] when a curve is not a line or an arc. [`OpError::Geometry`] when an isometry is not a rigid transform.
 /// [`OpError::Surfacing`] when the sections' pieces cannot be matched or a side cannot be fitted.
 /// [`OpError::EmptyResult`] when the result has no faces. [`OpError::InvalidResult`],
 /// [`OpError::InsideOut`], [`OpError::CrossingLoops`] or [`OpError::NotPositive`] when the result
@@ -121,6 +128,12 @@ pub fn loft_open(
 /// end: a plane where the end's curves lie in one within a tenth of the tolerance, and otherwise
 /// the exact surface [`golf_surfacing::fill`] makes; without, the sides are one sheet.
 ///
+/// A section's curves may close several loops: the one of largest area is the outer loop and the
+/// others holes. Each hole is matched with the hole of the next section that lies nearest it, by
+/// the centres of their bounding boxes' offsets from their outer loops' over the diagonals of the outer
+/// loops' boxes, where
+/// that hole lies nearest it in turn and no other lies as near either.
+///
 /// Refuses sections whose curves do not join end to end, and what [`loft_with`] and
 /// [`golf_surfacing::fill`] refuse.
 ///
@@ -128,8 +141,9 @@ pub fn loft_open(
 ///
 /// [`OpError::Invalid`] when there are fewer than two sections, a section has no curves, or its
 /// curves do not join end to end. The same when an open section has more than one run of curves or
-/// is capped, or the sections have different numbers of loops. [`OpError::Unsupported`] when a
-/// curve lies on a surface, or a cap that is not planar has holes or curves it cannot follow.
+/// is capped, or the sections have different numbers of loops or holes that cannot be matched.
+/// [`OpError::Unsupported`] when a curve lies on a surface, or a cap that is not planar has holes
+/// or curves it cannot follow.
 /// [`OpError::Surfacing`] when the sections' pieces cannot be matched, or a side or cap cannot be
 /// fitted. [`OpError::Geometry`] when a cap is not planar and an arc of a section cannot be made a
 /// NURBS curve, or the cap's boundary curves or pcurves cannot be made or edited as NURBS curves.
@@ -164,7 +178,7 @@ pub fn skin(
     let count = chains[0].len();
     if chains.iter().any(|c| c.len() != count) {
         return Err(OpError::Invalid(
-            "a skin's sections must have as many loops, matched loop to loop",
+            "a skin's sections must have as many loops",
         ));
     }
     // A hole runs against the outer loop about it in the first section, so that the solid is to
@@ -196,17 +210,8 @@ pub fn skin(
             chain.quartered();
         }
     }
-    let loops = (0..count)
-        .map(|l| {
-            let (curves, runs) = chains
-                .iter()
-                .map(|c| (c[l].curves.clone(), c[l].run.clone()))
-                .unzip();
-            Loops { curves, runs }
-        })
-        .collect();
     let input = Input {
-        loops,
+        loops: matched_loops(&chains)?,
         closed,
         caps: CapSurfaces::Fill,
     };
@@ -355,7 +360,7 @@ fn chained(section: &[(SpaceCurve, (Umm, Umm))]) -> Result<Vec<Chain>, OpError> 
 
 /// The sections of a loft as [`build`] takes them.
 struct Input {
-    /// The sections' loops, matched loop to loop: the outer loops first, then each hole.
+    /// The sections' loops, matched by [`matched_loops`]: the outer loops first, then each hole.
     loops: Vec<Loops>,
     /// Whether the sections are closed loops rather than chains.
     closed: bool,
@@ -378,69 +383,210 @@ enum CapSurfaces {
     Fill,
 }
 
-/// The sections, each a profile on a plane, as [`build`] takes them.
+/// The sections, each a profile on a plane, as [`build`] takes them. A region's outer wire and its
+/// holes are its loops, matched by [`matched_loops`].
 fn planar(sections: &[(Profile<'_>, Isometry<3>)]) -> Result<Input, OpError> {
     if sections.len() < 2 {
         return Err(OpError::Invalid("a loft needs two or more sections"));
     }
+    // Each section's wires: a region's outer wire and then its holes, or its one chain.
     let wires = sections
         .iter()
         .map(|(profile, _)| match profile {
-            Profile::Region(region) if !region.holes.is_empty() => {
-                Err(OpError::Unsupported("lofting regions with holes"))
+            Profile::Region(region) => {
+                let loops = std::iter::once(&region.outer)
+                    .chain(&region.holes)
+                    .collect::<Vec<_>>();
+                if loops.iter().any(|w| !w.closed || w.curves.is_empty()) {
+                    return Err(OpError::Invalid(
+                        "profile loops must be closed and have curves",
+                    ));
+                }
+                Ok(loops)
             }
-            Profile::Region(region) if !region.outer.closed || region.outer.curves.is_empty() => {
-                Err(OpError::Invalid(
-                    "profile loops must be closed and have curves",
-                ))
-            }
-            Profile::Region(region) => Ok(&region.outer),
             Profile::Chain(chain) => {
                 crate::extrude::profile::check_chain(chain)?;
-                Ok(*chain)
+                Ok(vec![*chain])
             }
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let closed = wires[0].closed;
-    if wires.iter().any(|w| w.closed != closed) {
+    let closed = wires[0][0].closed;
+    if wires.iter().any(|w| w[0].closed != closed) {
         return Err(OpError::Invalid(
             "a loft's sections must be all regions or all chains",
         ));
+    }
+    let count = wires[0].len();
+    if wires.iter().any(|w| w.len() != count) {
+        return Err(OpError::Invalid("a loft's regions must have as many holes"));
     }
     let planes = sections
         .iter()
         .map(|(_, iso)| golf_spaces::Rigid::new(*iso).map(orient::plane))
         .collect::<Result<Vec<_>, _>>()?;
-    // Each section's curves on its plane, and as curves of their own run along its wire.
-    let mut curves = Vec::new();
-    let mut runs = Vec::new();
-    for (wire, plane) in wires.iter().zip(&planes) {
-        let mut on_plane = Vec::new();
-        let mut run = Vec::new();
-        for c in &wire.curves {
-            let curve = Arc::new(SpaceCurve::on_surface(plane.clone(), c.pcurve.clone())?);
-            let (shape, isometry) = curve.as_free().ok_or(OpError::Unsupported(
-                "lofting curves other than lines and arcs",
-            ))?;
-            let span = c.pcurve.span();
-            run.push(LoftSection {
-                curve: shape.into_owned(),
-                isometry,
-                range: match c.reversed {
-                    false => (0., span),
-                    true => (span, 0.),
-                },
-            });
-            on_plane.push(curve);
-        }
-        curves.push(on_plane);
-        runs.push(run);
-    }
+    // Each loop of each section: its curves on the section's plane, and as curves of their own
+    // run along its wire. A region's outer wire runs anticlockwise about its plane's normal and
+    // its holes clockwise, as [`build`] takes them.
+    let chains = wires
+        .iter()
+        .zip(&planes)
+        .map(|(section, plane)| {
+            section
+                .iter()
+                .map(|wire| {
+                    let mut curves = Vec::new();
+                    let mut run = Vec::new();
+                    for c in &wire.curves {
+                        let curve =
+                            Arc::new(SpaceCurve::on_surface(plane.clone(), c.pcurve.clone())?);
+                        let (shape, isometry) = curve.as_free().ok_or(OpError::Unsupported(
+                            "lofting curves other than lines and arcs",
+                        ))?;
+                        let span = c.pcurve.span();
+                        run.push(LoftSection {
+                            curve: shape.into_owned(),
+                            isometry,
+                            range: match c.reversed {
+                                false => (0., span),
+                                true => (span, 0.),
+                            },
+                        });
+                        curves.push(curve);
+                    }
+                    Ok(Chain {
+                        curves,
+                        run,
+                        closed: wire.closed,
+                    })
+                })
+                .collect::<Result<Vec<_>, OpError>>()
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     Ok(Input {
-        loops: vec![Loops { curves, runs }],
+        loops: matched_loops(&chains)?,
         closed,
         caps: CapSurfaces::Planes(planes),
     })
+}
+
+/// Each section's loops, its outer loop first, as loops through every section: the outer loops,
+/// then each hole of the first section with the holes [`HolePlaces::matches`] pairs with it.
+/// Every section has as many loops.
+fn matched_loops(sections: &[Vec<Chain>]) -> Result<Vec<Loops>, OpError> {
+    let count = sections.first().map_or(0, Vec::len);
+    let places = sections
+        .iter()
+        .map(|s| HolePlaces::of(s))
+        .collect::<Result<Vec<_>, _>>()?;
+    // Each section's loops in the first section's order.
+    let mut orders = vec![(0..count).collect_vec()];
+    for pair in places.windows(2) {
+        let next = pair[0].matches(&pair[1])?;
+        let order = orders[orders.len() - 1].iter().map(|&k| next[k]).collect();
+        orders.push(order);
+    }
+    Ok((0..count)
+        .map(|l| {
+            let (curves, runs) = sections
+                .iter()
+                .zip(&orders)
+                .map(|(s, order)| (s[order[l]].curves.clone(), s[order[l]].run.clone()))
+                .unzip();
+            Loops { curves, runs }
+        })
+        .collect())
+}
+
+/// Where a section's holes lie.
+struct HolePlaces {
+    /// Each hole's box centre less the outer loop's, over the diagonal of the outer loop's box
+    /// ([`golf_surfacing::Extent`]).
+    offsets: Vec<Vector3>,
+    /// How far each offset may be from that of the curves' own boxes, and its rounding.
+    error: f64,
+}
+
+impl HolePlaces {
+    /// `Invalid` when the section has holes and its outer loop has no extent or its curves have no
+    /// proven bounds.
+    fn of(loops: &[Chain]) -> Result<Self, OpError> {
+        let Some((outer, holes)) = loops.split_first() else {
+            return Ok(Self {
+                offsets: Vec::new(),
+                error: 0.,
+            });
+        };
+        let unbounded = || OpError::Invalid("a lofted loop's curves need proven bounds");
+        let outer = golf_surfacing::Extent::of(outer.run.iter()).ok_or_else(unbounded)?;
+        let holes = holes
+            .iter()
+            .map(|h| golf_surfacing::Extent::of(h.run.iter()))
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(unbounded)?;
+        let offsets = holes
+            .iter()
+            .map(|h| (h.centre - outer.centre) / outer.diagonal)
+            .collect_vec();
+        // A coordinate of a box side is within the slack of the curves' own, so a centre is within
+        // `sqrt(3)` slacks and the diagonal within twice that. The holes lie within the outer
+        // loop's box, so an offset is at most half the diagonal.
+        let slack = holes.iter().map(|h| h.slack).fold(0., f64::max);
+        let spread = 3f64.sqrt() * (slack + 2. * outer.slack) / outer.diagonal;
+        // The box's points are within half its diagonal of its centre.
+        let error =
+            spread + rounding::of(outer.centre.length() + outer.diagonal / 2.) / outer.diagonal;
+        if !holes.is_empty() && !(error.is_finite() && offsets.iter().all(|o| o.is_finite())) {
+            return Err(OpError::Invalid(
+                "a lofted section with holes needs an outer loop of some extent",
+            ));
+        }
+        Ok(Self { offsets, error })
+    }
+
+    /// For each loop of this section, its outer loop first, the loop of `next` it is matched with:
+    /// each hole with the hole nearest it, where that hole is nearest it in turn.
+    fn matches(&self, next: &HolePlaces) -> Result<Vec<usize>, OpError> {
+        // A distance holds the rounding of both offsets, and a difference of two distances twice
+        // that.
+        let error = 2. * (self.error + next.error);
+        let ahead = nearest(&self.offsets, &next.offsets, error)?;
+        let back = nearest(&next.offsets, &self.offsets, error)?;
+        if ahead.iter().enumerate().any(|(i, &j)| back[j] != i) {
+            return Err(OpError::Invalid(
+                "a lofted hole must lie nearest the hole of the next section that lies nearest it",
+            ));
+        }
+        Ok(std::iter::once(0)
+            .chain(ahead.iter().map(|j| j + 1))
+            .collect())
+    }
+}
+
+/// For each of `from`, the one of `to` nearest it, which must be nearer than any other by more than
+/// `error`.
+fn nearest(from: &[Vector3], to: &[Vector3], error: f64) -> Result<Vec<usize>, OpError> {
+    from.iter()
+        .map(|p| {
+            let mut by_distance = to
+                .iter()
+                .map(|q| (p - q).length())
+                .enumerate()
+                .sorted_by(|a, b| a.1.total_cmp(&b.1));
+            let Some((k, near)) = by_distance.next() else {
+                return Err(OpError::Invalid("a lofted hole has no hole to join"));
+            };
+            match by_distance.next() {
+                Some((_, next))
+                    if rounding::sign(next - near, error) != rounding::Sign::Positive =>
+                {
+                    Err(OpError::Invalid(
+                        "a lofted hole lies as near two holes of the next section",
+                    ))
+                }
+                _ => Ok(k),
+            }
+        })
+        .collect()
 }
 
 fn build(
@@ -1007,7 +1153,7 @@ fn arc_as_nurbs(s: &LoftSection) -> Result<LoftSection, OpError> {
     if !matches!(s.curve, Curve::Circle(_) | Curve::Ellipse(_)) {
         return Ok(s.clone());
     }
-    let local = local_nurbs(s)?;
+    let local = local_nurbs(&s.curve, s.range)?;
     let curve = golf_core::geometry::NurbsCurve::new(local)?;
     let span = curve.span();
     Ok(LoftSection {
@@ -1023,7 +1169,7 @@ fn arc_as_nurbs(s: &LoftSection) -> Result<LoftSection, OpError> {
 /// The section's curve over its range as a NURBS curve in space, run the way the range runs:
 /// exact for lines, arcs of circles and ellipses, polylines and NURBS curves.
 fn placed_nurbs(s: &LoftSection) -> Result<Spline<Vector3>, OpError> {
-    let local = local_nurbs(s)?;
+    let local = local_nurbs(&s.curve, s.range)?;
     let local = match s.range.0 > s.range.1 {
         true => local.reversed(),
         false => local,
@@ -1031,11 +1177,14 @@ fn placed_nurbs(s: &LoftSection) -> Result<Spline<Vector3>, OpError> {
     local.mapped(|p| s.isometry * p).map_err(OpError::from)
 }
 
-/// The section's curve over its range, low end first, as a NURBS curve in its own frame.
-fn local_nurbs(s: &LoftSection) -> Result<Spline<Vector3>, OpError> {
-    let (a, b) = s.range;
+/// `curve` over `range` of its `u`, low end first, as a NURBS curve in the curve's own frame:
+/// exact for lines, arcs of circles and ellipses, polylines and NURBS curves.
+pub(crate) fn local_nurbs(
+    curve: &Curve<Vector3>,
+    (a, b): (f64, f64),
+) -> Result<Spline<Vector3>, OpError> {
     let (lo, hi) = (a.min(b), a.max(b));
-    let local = match &s.curve {
+    let local = match curve {
         Curve::Line(_) => Spline::bezier(vec![Vector3::X * lo, Vector3::X * hi])?,
         Curve::Circle(c) => {
             // `u` is length along the circle, turning towards the second axis where its arc is

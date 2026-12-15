@@ -498,7 +498,7 @@ impl Sketch {
 
     /// Adds to `part` the solids of the regions carried along the path without turning: each
     /// point of the sketch follows the path moved to start there. The path must keep rising along
-    /// the sketch's normal, or keep falling; a helix is not supported.
+    /// the sketch's normal, or keep falling; a helix must turn about that normal.
     fn sweep_translated(
         &self,
         part: &mut api::Part,
@@ -695,7 +695,7 @@ impl Chain {
 
     /// Adds to `part` the sheet the chain sweeps along the path without turning: each point of
     /// the chain follows the path moved to start there. The path must keep rising along the
-    /// chain's normal, or keep falling; a helix is not supported.
+    /// chain's normal, or keep falling; a helix must turn about that normal.
     fn sweep_translated_open(
         &self,
         part: &mut api::Part,

@@ -2890,10 +2890,29 @@ impl<'b> Builder<'b> {
                 .find(|&(t, _)| (s - t).abs() <= self.tolerances.base())
                 .and_then(|(_, v)| self.found.vertices.get(&(edge.0, v)).copied())
         };
-        let start = vertex_at(s0).unwrap_or_else(|| self.found.points.id(p));
+        // Where the edge is split already within its reach, as where a section traced across the
+        // face ends on it, the part's end is that split's point: the edge has one point there.
+        let reach = self.tolerances.reach(self.found.owns.edge(edge.0, edge.1));
+        let split_at = |s: f64| {
+            let at = curve.point(Umm(s));
+            self.found
+                .splits
+                .get(&edge)
+                .into_iter()
+                .flatten()
+                .map(|&(t, id)| ((curve.point(Umm(t)) - at).length(), id))
+                .filter(|&(d, _)| d <= reach)
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .map(|(_, id)| id)
+        };
+        let start = vertex_at(s0)
+            .or_else(|| split_at(s0))
+            .unwrap_or_else(|| self.found.points.id(p));
         let end = match closed {
             true => start,
-            false => vertex_at(s1).unwrap_or_else(|| self.found.points.id(q)),
+            false => vertex_at(s1)
+                .or_else(|| split_at(s1))
+                .unwrap_or_else(|| self.found.points.id(q)),
         };
         // A part whose ends are one point is that point.
         if !closed && start == end {
@@ -2906,7 +2925,6 @@ impl<'b> Builder<'b> {
             self.split(&own, &q, end);
             // An end where the edge leaves the boundary beside it is within the edge's reach of
             // it; one where it crosses a boundary edge within both their reaches is on that edge.
-            let reach = self.tolerances.reach(self.found.owns.edge(edge.0, edge.1));
             for (x, id, s) in [(p, start, s0), (q, end, s1)] {
                 match crossings
                     .iter()
@@ -3339,6 +3357,67 @@ mod tests {
             top,
             tolerances.reach(Own::of(golf_core::part::BASE_TOLERANCE)),
         )
+    }
+
+    #[test]
+    fn an_edge_on_a_face_ends_at_the_point_its_edge_is_split_at_already() {
+        // A cube of side 2 turned an eighth of a turn about y, its edge along y lying on the top of
+        // a box of side 10 from (4, -1, 10) to (4, 1, 10), across the top's side y = 0.
+        let (base, top, _) = box_top();
+        let mut leaning = crate::cuboid(2., 2., 2.).expect("the box is valid").0;
+        let start = Point3::new(4., -1., 10.);
+        leaning
+            .edit(|op| {
+                op.move_by(&Isometry3::from_parts(
+                    start,
+                    Rotation3::from_axis_angle(Vector3::Y, -PI / 4.),
+                ))?;
+                op.express_in_frame(golf_core::geometry::BodyPlacement::identity())
+            })
+            .expect("the fixture moves rigidly");
+        let (edge, from) = edge_between(&leaning, start, Point3::new(4., 1., 10.));
+        let (side, _) = edge_between(&base, Point3::new(0., 0., 10.), Point3::new(10., 0., 10.));
+        let mut b = Builder::new(
+            [base.view(), leaning.view()],
+            Tolerances::new(golf_core::part::BASE_TOLERANCE),
+            Mapping::new(),
+        )
+        .expect("complete operands");
+        // A section traced across the top ends on both edges two reaches along the side from where
+        // they cross, as where it runs into the side tangent to it, and splits both there.
+        let reach = b.tolerances.reach(b.found.owns.edge(1, edge));
+        let crossing = Point3::new(4., 0., 10.);
+        let traced = b.found.points.id(crossing + Vector3::X * (2. * reach));
+        let along = |part: &Part, e: golf_core::part::EdgeKey, p: Point3| {
+            let rec = part.edge_record(e).expect("the edge exists");
+            rec.curve_local().project(&p, None).expect("it projects").0
+        };
+        let t = along(&leaning, edge, crossing);
+        b.found
+            .splits
+            .insert(OperandEdge(1, edge), vec![(t, traced)]);
+        let off = along(&base, side, b.found.points.points[traced]);
+        b.found
+            .splits
+            .insert(OperandEdge(0, side), vec![(off, traced)]);
+        b.parts_on_within(
+            OperandEdge(1, edge),
+            FaceId(0, top),
+            FaceId(1, from),
+            None,
+            0.,
+        )
+        .expect("the edge is looked at");
+        let [section] = &b.found.sections[..] else {
+            panic!("{} sections", b.found.sections.len());
+        };
+        assert!(section.ends.contains(&traced), "{:?}", section.ends);
+        let splits = b
+            .found
+            .splits
+            .get(&OperandEdge(0, side))
+            .expect("the side is split where the edge crosses it");
+        assert!(splits.iter().all(|&(_, id)| id == traced), "{splits:?}");
     }
 
     /// The line from `from` along the unit `direction`, its parameter the length from `from`.

@@ -1529,7 +1529,10 @@ impl Part {
     /// millimetres along `direction`, each sweeping a new owner beside the part.
     ///
     /// - Each face sweeps a solid; a face moved along its own plane sweeps a sheet in it.
-    /// - Each edge sweeps a sheet; an edge moved along its own line sweeps a wireframe line.
+    /// - Each edge sweeps a sheet; an edge moved along its own line sweeps a wireframe line. A
+    ///   helix sweeps exactly: an extrusion of its projection across `direction`, or a piece of its
+    ///   cylinder moved along its axis. An edge that is not a line, an arc of a circle or an
+    ///   ellipse, a spline or a helix sweeps a spline fitted within its tolerance.
     /// - Each vertex sweeps a wireframe line.
     ///
     /// Each face's solid is a piece of its own, split where it overlaps another's or this part's
@@ -1542,9 +1545,9 @@ impl Part {
     /// - [`InvalidArgument`](ErrorKind::InvalidArgument) where `direction` is zero.
     /// - [`WrongPart`](ErrorKind::WrongPart) or [`NotFound`](ErrorKind::NotFound) where an entity
     ///   is not of this part.
-    /// - [`Unsupported`](ErrorKind::Unsupported) where a face is not flat with line and arc edges,
-    ///   an edge is not a line or an arc, or faces are swept of a part whose owners are not all
-    ///   solids or all sheets.
+    /// - [`Unsupported`](ErrorKind::Unsupported) where a face is not flat with edges that are
+    ///   lines, arcs of circles or ellipses, or splines, or faces are swept of a part whose owners
+    ///   are not all solids or all sheets.
     pub fn extrude_entities(
         &self,
         faces: &[ModellingFace],
@@ -1571,7 +1574,10 @@ impl Part {
     /// all the way round.
     ///
     /// - Each face sweeps a solid; a face turned about its own normal sweeps a sheet in its plane.
-    /// - Each edge sweeps a sheet; an edge skew to the axis sweeps part of a hyperboloid.
+    /// - Each edge sweeps a sheet; an edge skew to the axis sweeps part of a hyperboloid, and a
+    ///   helix turned about its own axis a piece of its cylinder. A helix turned about another axis,
+    ///   and an edge that is not a line, an arc of a circle or an ellipse or a spline, sweeps a
+    ///   spline fitted within its tolerance.
     /// - Each vertex sweeps a wireframe arc, or a point where it is on the axis.
     ///
     /// The pieces are split and listed as [`extrude_entities`](Self::extrude_entities) gives them.
@@ -1983,8 +1989,9 @@ impl Part {
     /// `start_radius` at each edge's start to `end_radius` at its end, in millimetres.
     ///
     /// An edge's start is the first of [`ModellingEdge::ends`]. Equal radii round the edges as
-    /// [`fillet`](Self::fillet) does. With different radii, each edge must be a line between two
-    /// planes, ending at vertices of three planes that no other edge shares.
+    /// [`fillet`](Self::fillet) does. With different radii, each edge must be at vertices that no
+    /// other edge shares, and be a line between two planes ending at vertices of three planes, or an
+    /// arc in a plane beside a cylinder or cone about its axis, ending on planes square to it.
     ///
     /// # Errors
     ///
@@ -2014,7 +2021,11 @@ impl Part {
     ///   between.
     ///
     /// Equal radii round the edges as [`fillet`](Self::fillet) does. Otherwise each edge must be a
-    /// line between two planes, ending at vertices of three planes that no other edge shares.
+    /// line between two planes, ending at vertices of three planes that no other edge shares, or
+    /// be in a chain of lines and arcs on a plane that meet tangentially, each beside a plane or a
+    /// cylinder or cone about the arc's axis, whose open ends are on planes square to it. Along a
+    /// chain each section square to an edge is the arc of the law's radius there. Where two edges'
+    /// radii differ at the vertex they share, a plane face between their two sections joins them.
     ///
     /// # Errors
     ///
@@ -2042,7 +2053,9 @@ impl Part {
     /// `knots` and the control `distances` are taken as [`fillet_law`](Self::fillet_law) takes its
     /// knots and radii. Equal distances bevel the edges as [`chamfer`](Self::chamfer) does.
     /// Otherwise each edge must be a line between two planes whose end faces are square to it,
-    /// ending at vertices of three planes that no other edge shares.
+    /// ending at vertices of three planes that no other edge shares, or be in a chain that
+    /// [`fillet_law`](Self::fillet_law) takes, each section square to an edge the line between the
+    /// points its distances back.
     ///
     /// # Errors
     ///
@@ -2091,6 +2104,10 @@ impl Part {
 
     /// Replaces this part with one whose `edges` are bevelled back `first` millimetres along
     /// `reference` and `second` along each edge's other face.
+    ///
+    /// Besides the edges [`fillet`](Self::fillet) rounds, it bevels a spline on a plane beside a
+    /// face swept from it along the plane's normal, as an extruded sketch's top edges are. Each
+    /// open end of such an edge must be on a plane.
     ///
     /// # Errors
     ///

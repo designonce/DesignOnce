@@ -8,6 +8,7 @@ use core::f64::consts::TAU;
 use golf_core::geometry::Circle;
 use golf_core::geometry::Curve;
 use golf_core::geometry::Pcurve;
+use golf_core::geometry::Umm;
 use golf_core::geometry::meet::nearest;
 use golf_spaces::Point2;
 use golf_spaces::real;
@@ -18,6 +19,7 @@ use crate::Wire;
 use crate::WireCurve;
 use crate::combine::part;
 use crate::combine::wires_of;
+use crate::constraints::Contact;
 use crate::constraints::Tangency;
 use crate::constraints::Target;
 use crate::constraints::Touch;
@@ -33,8 +35,6 @@ use crate::wire::joined;
 /// # Errors
 ///
 /// - [`Radius`](crate::SketchError::Radius) where `radius` is not finite and above zero.
-/// - [`CornerCurve`](crate::SketchError::CornerCurve) for a corner beside a curve other than a
-///   line or an arc.
 /// - [`TooLarge`](crate::SketchError::TooLarge) where an arc would reach past either curve's
 ///   other end, or past the arc at that end's corner.
 /// - [`Crossing`](crate::SketchError::Crossing) where the arcs cross another loop.
@@ -117,6 +117,42 @@ fn rounded(wire: &Wire, radius: f64, tolerance: f64) -> Result<Vec<Pcurve>, Sket
     Ok(out)
 }
 
+/// How an arc rounding a corner beside `c` touches it: on the region's side where `inside`, else
+/// off it. A line or an arc is touched in closed form; another curve is searched along its whole
+/// span, on either side, as which side its parameter's left is depends on how the wire runs it.
+fn touch(c: &WireCurve, inside: bool) -> Touch<'_> {
+    let heading = c.heading(false);
+    let side = |region_side: bool| match region_side == inside {
+        true => Tangency::Enclosed,
+        false => Tangency::Outside,
+    };
+    match c.pcurve.curve() {
+        Curve::Line(_) => Touch::new(
+            Target::Line {
+                origin: c.ends()[0],
+                direction: heading,
+            },
+            side(true),
+        ),
+        Curve::Circle(circle) => {
+            let centre = c.pcurve.isometry() * Point2::ZERO;
+            // The region is inside the circle where the wire runs anticlockwise round it.
+            let anticlockwise = (c.ends()[0] - centre).perp_dot(heading) > 0.;
+            Touch::new(
+                Target::Circle {
+                    centre,
+                    radius: circle.radius(),
+                },
+                side(anticlockwise),
+            )
+        }
+        _ => Touch::any(Target::Curve {
+            curve: &c.pcurve,
+            span: (0., c.pcurve.span()),
+        }),
+    }
+}
+
 /// The arc rounding the corner from `a` into `b`, or `None` where they run on smoothly.
 fn corner(
     a: &WireCurve,
@@ -134,41 +170,20 @@ fn corner(
     // A corner turning the way the wire runs round its region (left, as the region is on the
     // left) has its arc on the region's side of both curves; one turning the other way, off it.
     let inside = turn > 0.;
-    let touch = |c: &WireCurve| -> Result<Touch<'static>, SketchError> {
-        let heading = c.heading(false);
-        Ok(match c.pcurve.curve() {
-            Curve::Line(_) => Touch::new(
-                Target::Line {
-                    origin: c.ends()[0],
-                    direction: heading,
-                },
-                match inside {
-                    true => Tangency::Enclosed,
-                    false => Tangency::Outside,
-                },
-            ),
-            Curve::Circle(circle) => {
-                let centre = c.pcurve.isometry() * Point2::ZERO;
-                // The region is inside the circle where the wire runs anticlockwise round it.
-                let anticlockwise = (c.ends()[0] - centre).perp_dot(heading) > 0.;
-                Touch::new(
-                    Target::Circle {
-                        centre,
-                        radius: circle.radius(),
-                    },
-                    match anticlockwise == inside {
-                        true => Tangency::Enclosed,
-                        false => Tangency::Outside,
-                    },
-                )
-            }
-            _ => {
-                return Err(SketchError::CornerCurve(x));
-            }
-        })
+    let solutions =
+        circles_tangent_to_two_with_radius(&touch(a, inside), &touch(b, inside), radius, tolerance)
+            .map_err(|_| SketchError::TooLarge(x))?;
+    // A curve other than a line or an arc is touched on either side: the arc's centre is on the
+    // side of the wire the corner turns towards. It is the radius from the contact, square to the
+    // curve there, so the test needs no bound.
+    let beside = |c: &WireCurve, contact: &Contact, centre: Point2| match c.pcurve.curve() {
+        Curve::Line(_) | Curve::Circle(_) => true,
+        _ => {
+            let tangent = c.pcurve.tangent(Umm(contact.on_target));
+            let heading = if c.reversed { -tangent } else { tangent };
+            heading.perp_dot(centre - contact.point) * turn > 0.
+        }
     };
-    let solutions = circles_tangent_to_two_with_radius(&touch(a)?, &touch(b)?, radius, tolerance)
-        .map_err(|_| SketchError::TooLarge(x))?;
     // Of the circles, the one touching both curves themselves, nearest the corner.
     let on = |c: &WireCurve, p: Point2| {
         nearest(&c.pcurve, (0., c.pcurve.span()), p).distance <= tolerance
@@ -176,7 +191,12 @@ fn corner(
     let (centre, from, to) = solutions
         .iter()
         .filter_map(|s| match s.contacts.as_slice() {
-            [Some(p), Some(q)] if on(a, p.point) && on(b, q.point) => {
+            [Some(p), Some(q)]
+                if on(a, p.point)
+                    && on(b, q.point)
+                    && beside(a, p, s.centre)
+                    && beside(b, q, s.centre) =>
+            {
                 Some((s.centre, p.point, q.point))
             }
             _ => None,

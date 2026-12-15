@@ -667,6 +667,19 @@ fn lofts_and_sweep_frames_keep_their_definitions() -> Result {
         Vector3::X,
         g::FrameMode::RotationMinimizing,
     )?;
+    // Through the helix's principal normals, turning with its torsion between them.
+    let normals = (0..=64)
+        .map(|i| {
+            let u = g::Umm(span * f64::from(i) / 64.);
+            let [_, d, dd] = helix.derivatives::<3>(u);
+            let t = d.normalize();
+            (u, dd - t * t.dot(dd))
+        })
+        .collect::<Vec<_>>();
+    let frenet = g::HermiteFrame::frenet(
+        g::Placed::new(g::Curve::from(helix), golf_spaces::Rigid::IDENTITY),
+        &normals,
+    )?;
     let profile = g::Pcurve::new(g::Circle::full(0.1)?.into(), golf_spaces::Rigid::IDENTITY);
     let loft = g::Loft::new(
         vec![
@@ -701,6 +714,11 @@ fn lofts_and_sweep_frames_keep_their_definitions() -> Result {
             profile.clone(),
             Arc::new(g::SweepFrame::interpolated(hermite)),
             [g::Umm(0.), g::Umm(4.)],
+        )?)),
+        g::Surface::Sweep(Box::new(g::Sweep::new(
+            profile.clone(),
+            Arc::new(g::SweepFrame::interpolated(frenet)),
+            [g::Umm(0.), g::Umm(span)],
         )?)),
         g::Surface::Sweep(Box::new(g::Sweep::new(
             profile,

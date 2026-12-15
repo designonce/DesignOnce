@@ -1073,6 +1073,9 @@ snapshot_enum! {
         Hermite {
             /// The x directions, from the path's start to its end.
             samples: Vec<FrameSample>,
+            /// Whether x turns about the tangent at the path's torsion at each sample (Frenet);
+            /// otherwise it does not turn there.
+            frenet: bool,
         },
     }
 }
@@ -1110,6 +1113,7 @@ impl SweepFrameRecord {
                         x: x.to_array(),
                     })
                     .collect(),
+                frenet: hermite.mode() == g::FrameMode::Frenet,
             }
         };
         Ok(Self {
@@ -1131,13 +1135,18 @@ impl SweepFrameRecord {
                     g::FrameMode::RotationMinimizing
                 },
             )?,
-            FrameOrientation::Hermite { samples } => {
-                g::SweepFrame::interpolated(g::HermiteFrame::new(
+            FrameOrientation::Hermite { samples, frenet } => {
+                g::SweepFrame::interpolated(g::HermiteFrame::with_mode(
                     path,
                     &samples
                         .iter()
                         .map(|s| (g::Umm(s.u), Vector3::from_array(s.x)))
                         .collect::<Vec<_>>(),
+                    if *frenet {
+                        g::FrameMode::Frenet
+                    } else {
+                        g::FrameMode::RotationMinimizing
+                    },
                 )?)
             }
         };

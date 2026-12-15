@@ -147,7 +147,10 @@ impl Surface {
                 Some(bounds) => proven(bounds.second),
                 None => self.sampled(lo, hi),
             },
-            Surface::Revolution(_) => self.sampled(lo, hi),
+            Surface::Revolution(r) => match r.derivative_bounds(lo.v(), hi.v()) {
+                Some((second, _)) => proven(second),
+                None => self.sampled(lo, hi),
+            },
             // Flat triangles, passed through by the mesher.
             Surface::Mesh(_) => Toleranced::new([0.; 3], Error::ZERO),
         }
@@ -335,6 +338,9 @@ impl Surface {
                 Some(((t.major_radius() + t.minor_radius()) / t.major_radius()).max(1.))
             }
             Surface::Extrusion(e) => e.speed_bound(lo.u(), hi.u()),
+            Surface::Revolution(r) => r
+                .derivative_bounds(lo.v(), hi.v())
+                .map(|(_, [u, v])| u.max(v)),
             Surface::Sweep(s) => s
                 .derivative_bounds(lo, hi)
                 .map(|bounds| bounds.first[0].max(bounds.first[1])),

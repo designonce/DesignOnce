@@ -73,6 +73,15 @@ const INTEGRATED_CENTRE: f64 = 1e-9;
 /// faces' areas summing to `area`, the volume integrated over them `volume`, every integral
 /// converged, and a closed mesh within the chord tolerance of `volume`.
 fn check(part: &Part, volume: f64, area: f64) {
+    let total = check_volume(part, volume);
+    assert!(
+        (total - area).abs() <= AREA * area,
+        "the faces' area is {total}, not {area}"
+    );
+}
+
+/// [`check`] without the area, which is returned.
+fn check_volume(part: &Part, volume: f64) -> f64 {
     assert_eq!(part.validate(), Vec::<Issue>::new());
     let total = part
         .faces()
@@ -83,10 +92,6 @@ fn check(part: &Part, volume: f64, area: f64) {
                 .expect("the face has a domain")
         })
         .sum::<f64>();
-    assert!(
-        (total - area).abs() <= AREA * area,
-        "the faces' area is {total}, not {area}"
-    );
     let mass = part.mass_properties().expect("every face has a domain");
     assert!(mass.converged);
     assert!(
@@ -97,7 +102,8 @@ fn check(part: &Part, volume: f64, area: f64) {
     let mesh = whole_mesh(part, &TOLERANCE).expect("the part meshes");
     assert_eq!(mesh.mesh.open_edges(), Vec::<[u32; 2]>::new());
     let off = (mesh.mesh.signed_volume() - volume).abs();
-    assert!(off <= TOLERANCE.chord * area, "the volume is off by {off}");
+    assert!(off <= TOLERANCE.chord * total, "the volume is off by {off}");
+    total
 }
 
 /// A sketch in the plane's own coordinates.
@@ -516,7 +522,7 @@ fn profiles_of_curves_the_construction_does_not_take_are_unsupported() {
     assert_eq!(
         revolve(&region, &Isometry3::IDENTITY, axis, FRAC_PI_2).map(|_| ()),
         Err(golf_ops::OpError::Unsupported(
-            "revolving curves other than lines and arcs"
+            "revolving curves whose tangent jumps"
         ))
     );
 }
@@ -625,6 +631,44 @@ fn a_spline_profile_extrudes_either_way_and_round_trips_without_fitting() {
         check(&part, 4., area);
         assert_eq!((part.faces().count(), part.edges().count()), (4, 6));
         check(&round_trip(part), 4., area);
+    }
+}
+
+#[test]
+fn a_spline_profile_revolves_to_the_volume_pappus_gives_either_way_about_the_axis() {
+    // By Pappus, the volume is the angle turned times ∫x dA over the profile, x the distance from
+    // the axis.
+    // Under the arch y = (3 - x)(x - 1), of area 4/3 with its centroid at x = 2.
+    let mut arch = sketch();
+    arch.segment(p(1., 0.), p(3., 0.));
+    arch.add(golf_sketch::Entity::Spline(
+        golf_core::nurbs::Spline::bezier(vec![p(3., 0.), p(2., 2.), p(1., 0.)])
+            .expect("a quadratic"),
+    ));
+    // Under x = 2 - 2t², y = 4t - 2t², from the axis out to x = 2: ∫x dA = 44/15. Its spline ends
+    // on the axis, where the turned face comes to a point.
+    let mut dome = sketch();
+    dome.segment(p(0., 0.), p(2., 0.));
+    dome.add(golf_sketch::Entity::Spline(
+        golf_core::nurbs::Spline::bezier(vec![p(2., 0.), p(2., 2.), p(0., 2.)])
+            .expect("a quadratic"),
+    ));
+    dome.segment(p(0., 2.), p(0., 0.));
+    for (sketch, moment) in [(arch, 8. / 3.), (dome, 44. / 15.)] {
+        let region = regions(&wires(&sketch, 1e-9).expect("a closed profile")).remove(0);
+        // Up the y axis, and down it: the profile is then a mirror image in its turned frame.
+        for direction in [Vector2::new(0., 1.), Vector2::new(0., -1.)] {
+            let axis = Axis {
+                origin: p(0., 0.),
+                direction,
+            };
+            for angle in [FRAC_PI_2, 2. * PI] {
+                let (part, _) = revolve(&region, &Isometry3::IDENTITY, axis, angle)
+                    .expect("a spline and lines revolve");
+                check_volume(&part, angle * moment);
+                check_volume(&round_trip(part), angle * moment);
+            }
+        }
     }
 }
 
@@ -806,6 +850,66 @@ fn a_framed_helix_builds_one_sweep_side_and_two_caps() {
 }
 
 #[test]
+fn a_sweep_carries_a_profile_along_a_framed_helix_then_a_line() {
+    use golf_core::geometry::FrameMode;
+    use golf_core::geometry::Placed;
+    use golf_core::geometry::Sinusoid;
+    use golf_core::geometry::SweepFrame;
+    use golf_core::geometry::Umm;
+    use golf_ops::SweepPiece;
+    use golf_spaces::Vector3;
+    use golf_surfacing::PathSegment;
+    const WIRE_RADIUS: f64 = 0.2;
+    const LINE: f64 = 5.;
+    let mut sketch = sketch();
+    sketch.circle(Point2::ZERO, WIRE_RADIUS);
+    let region = regions(&wires(&sketch, golf_core::part::BASE_TOLERANCE).expect("circle wire"))
+        .pop()
+        .expect("one profile");
+    let path = Sinusoid::helix(3., 2., 0.75).expect("regular helix");
+    let length = path.span();
+    let frame = SweepFrame::analytic(
+        Placed::new(path.into(), golf_spaces::Rigid::IDENTITY),
+        -Vector3::X,
+        FrameMode::RotationMinimizing,
+    )
+    .expect("analytic frame");
+    let at = |u: f64| {
+        let at = frame.derivatives::<1>(Umm(u)).expect("on the helix");
+        (at.origin[0], at.axes[0][0], at.axes[2][0])
+    };
+    let ((start, x, tangent), (end, _, along)) = (at(0.), at(length));
+    let plane = golf_core::geometry::isometry_from_axes(start, tangent, x).expect("square axes");
+    let pieces = [
+        SweepPiece::Framed {
+            frame: std::sync::Arc::new(frame),
+            range: [Umm(0.), Umm(length)],
+            separation: Default::default(),
+        },
+        SweepPiece::Segment(PathSegment::Line {
+            from: end,
+            to: end + along * LINE,
+        }),
+    ];
+    let (part, _) = golf_ops::sweep(&region, &plane, &pieces).expect("a helix then a line");
+    // The helix's side, the line's cylinder and the two caps.
+    assert_eq!(part.faces().count(), 4);
+    check(
+        &part,
+        PI * WIRE_RADIUS * WIRE_RADIUS * (length + LINE),
+        2. * PI * WIRE_RADIUS * (length + LINE + WIRE_RADIUS),
+    );
+    // The frame must start where the profile is.
+    let moved = plane * Isometry3::translation(0., 0.1, 0.);
+    assert_eq!(
+        golf_ops::sweep(&region, &moved, &pieces).map(|_| ()),
+        Err(golf_ops::OpError::Invalid(
+            "a framed piece of a sweep must start where the profile is carried to"
+        ))
+    );
+}
+
+#[test]
 fn a_rectangular_profile_sweeps_an_inflected_spline_with_shared_longitudinal_edges() {
     use golf_core::geometry::NurbsCurve;
     use golf_core::geometry::Placed;
@@ -899,7 +1003,7 @@ fn a_rectangular_profile_sweeps_an_inflected_spline_with_shared_longitudinal_edg
 }
 
 #[test]
-fn framed_sweeps_refuse_other_profiles_and_turns_that_overlap() {
+fn framed_sweeps_refuse_crossed_loops_and_turns_that_overlap() {
     use golf_core::geometry::FrameMode;
     use golf_core::geometry::Placed;
     use golf_core::geometry::Sinusoid;
@@ -927,23 +1031,17 @@ fn framed_sweeps_refuse_other_profiles_and_turns_that_overlap() {
             golf_surfacing::SurfacingError::SeparationUnsettled
         ))
     ));
-    for corners in [
-        [p(0., 0.), p(1., 0.), p(0.25, 0.25), p(0., 1.)],
-        [p(0., 0.), p(1., 1.), p(0., 1.), p(1., 0.)],
-    ] {
-        let mut crossed = Sketch::new(SketchSurface::XY);
-        crossed.polygon(&corners);
-        // The sketch already refuses a loop that crosses itself.
-        let Ok(mut found) = wires(&crossed, golf_core::part::BASE_TOLERANCE) else {
-            continue;
-        };
+    let mut crossed = Sketch::new(SketchSurface::XY);
+    crossed.polygon(&[p(0., 0.), p(1., 1.), p(0., 1.), p(1., 0.)]);
+    // The sketch already refuses a loop that crosses itself.
+    if let Ok(mut found) = wires(&crossed, golf_core::part::BASE_TOLERANCE) {
         let invalid = golf_sketch::Region {
             outer: found.pop().expect("one loop"),
             holes: Vec::new(),
         };
         assert!(matches!(
             golf_ops::sweep_framed(&invalid, frame.clone(), range, &Default::default()),
-            Err(golf_ops::OpError::Unsupported(_))
+            Err(golf_ops::OpError::Invalid(_))
         ));
     }
     region.outer.closed = false;
@@ -952,11 +1050,56 @@ fn framed_sweeps_refuse_other_profiles_and_turns_that_overlap() {
         Err(golf_ops::OpError::Invalid(_))
     ));
     region.outer.closed = true;
-    region.holes.push(region.outer.clone());
+    // A hole on its outer loop touches it.
+    region.holes.push(region.outer.reversed());
     assert!(matches!(
         golf_ops::sweep_framed(&region, frame, range, &Default::default()),
-        Err(golf_ops::OpError::Unsupported(_))
+        Err(golf_ops::OpError::Invalid(_))
     ));
+}
+
+#[test]
+fn a_framed_sweep_carries_a_concave_profile_with_a_hole() {
+    use golf_core::geometry::FrameMode;
+    use golf_core::geometry::Placed;
+    use golf_core::geometry::Sinusoid;
+    use golf_core::geometry::SweepFrame;
+    use golf_core::geometry::Umm;
+    use golf_spaces::Vector3;
+    let path = Sinusoid::helix(3., 2., 1.).expect("a regular helix");
+    let span = path.span();
+    let frame = std::sync::Arc::new(
+        SweepFrame::analytic(
+            Placed::new(path.into(), golf_spaces::Rigid::IDENTITY),
+            -Vector3::X,
+            FrameMode::Frenet,
+        )
+        .expect("a helix has a frame"),
+    );
+    // An L with a round hole in its corner.
+    let mut sketch = sketch();
+    sketch.polygon(&[
+        p(-0.4, -0.4),
+        p(0.4, -0.4),
+        p(0.4, -0.2),
+        p(-0.2, -0.2),
+        p(-0.2, 0.4),
+        p(-0.4, 0.4),
+    ]);
+    sketch.circle(p(-0.3, -0.3), 0.05);
+    let found = regions(&wires(&sketch, 1e-9).expect("an L and a circle"));
+    let region = found
+        .iter()
+        .find(|r| !r.holes.is_empty())
+        .expect("the L with its hole");
+    let (part, _) =
+        golf_ops::sweep_framed(region, frame, [Umm(0.), Umm(span)], &Default::default())
+            .expect("a concave profile with a hole along a helix");
+    assert_eq!(part.validate(), Vec::<Issue>::new());
+    // Six sides and one round the hole, then the caps, each with the hole's loop.
+    let faces = part.faces().map(|(_, f)| f).collect::<Vec<_>>();
+    assert_eq!(faces.len(), 6 + 1 + 2);
+    assert!(faces[7..].iter().all(|cap| cap.loops().len() == 2));
 }
 
 #[test]

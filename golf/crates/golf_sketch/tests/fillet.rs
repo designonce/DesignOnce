@@ -12,14 +12,20 @@ use golf_sketch::Region;
 use golf_sketch::Sketch;
 use golf_sketch::SketchError;
 use golf_sketch::SketchSurface;
+use golf_sketch::WireCurve;
 use golf_sketch::fillet_corners;
 use golf_sketch::regions;
 use golf_sketch::wires;
 use golf_spaces::Point2;
+use golf_spaces::Vector2;
 
 const TOLERANCE: f64 = 1e-9;
 /// How near an area of lines and arcs must be to its closed form, relative to it.
 const AREA_ROUNDING: f64 = 1e-12;
+/// How far a wire may turn, as a sine, where an arc meets a spline: the arc's contact is a root
+/// that Newton's method finds to 1e-10 of the shapes' size of about 10, an angle of that over the
+/// arc's radius of at least 0.1.
+const TANGENT_TURN: f64 = 1e-7;
 
 fn p(x: f64, y: f64) -> Point2 {
     Point2::new(x, y)
@@ -160,7 +166,7 @@ fn joins_where_the_curves_run_on_smoothly_are_left_as_they_are() {
 }
 
 #[test]
-fn a_radius_too_large_for_the_sides_or_not_positive_and_a_spline_corner_are_refused() {
+fn a_radius_too_large_for_the_sides_or_not_positive_is_refused() {
     let square = regions_of(|s| {
         s.polygon(&[p(0., 0.), p(2., 0.), p(2., 2.), p(0., 2.)]);
     });
@@ -180,17 +186,85 @@ fn a_radius_too_large_for_the_sides_or_not_positive_and_a_spline_corner_are_refu
         fillet_corners(&square, 0., TOLERANCE).map(|_| ()),
         Err(SketchError::Radius(0.))
     );
+}
+
+/// The unit directions the wire runs along the curve at its start and end.
+fn headings(c: &WireCurve) -> [Vector2; 2] {
+    let (from, to) = c.pcurve.domain();
+    let [a, b] = [from, to].map(|u| c.pcurve.tangent(u).normalize());
+    match c.reversed {
+        false => [a, b],
+        true => [-b, -a],
+    }
+}
+
+/// Each wire of the regions turns nowhere: every curve leaves the one before it along the
+/// direction that one arrives in.
+fn turns_nowhere(regions: &[Region]) {
+    for wire in regions
+        .iter()
+        .flat_map(|r| std::iter::once(&r.outer).chain(&r.holes))
+    {
+        let n = wire.curves.len();
+        for (i, c) in wire.curves.iter().enumerate() {
+            let next = &wire.curves[(i + 1) % n];
+            let (arrive, leave) = (headings(c)[1], headings(next)[0]);
+            assert!(
+                arrive.dot(leave) > 0. && arrive.perp_dot(leave).abs() <= TANGENT_TURN,
+                "the wire turns from {arrive:?} to {leave:?} at {:?}",
+                c.ends()[1]
+            );
+        }
+    }
+}
+
+/// The quadratic Bézier from `a` to `c` pulled towards `b`.
+fn bezier(a: Point2, b: Point2, c: Point2) -> golf_sketch::Entity {
+    golf_sketch::Entity::Spline(
+        golf_core::nurbs::Spline::bezier(vec![a, b, c]).expect("a quadratic"),
+    )
+}
+
+#[test]
+fn corners_beside_a_spline_round_into_arcs_touching_it() {
+    // An arch: both corners turn the way its wire runs, which runs the spline its own way, and
+    // their arcs are inside it.
     let arch = regions_of(|s| {
         s.segment(p(0., 0.), p(2., 0.));
-        s.add(golf_sketch::Entity::Spline(
-            golf_core::nurbs::Spline::bezier(vec![p(2., 0.), p(1., 2.), p(0., 0.)])
-                .expect("a quadratic"),
-        ));
+        s.add(bezier(p(2., 0.), p(1., 2.), p(0., 0.)));
     });
-    assert_eq!(
-        fillet_corners(&arch, 0.1, TOLERANCE).map(|_| ()),
-        Err(SketchError::CornerCurve(p(0., 0.)))
+    let round = rounded(&arch, 0.1);
+    // The spline counts with the arcs.
+    let (area, lines, others) = shape(&round);
+    assert_eq!((lines, others), (1, 3));
+    assert!(area < 4. / 3., "the corners take from the arch's area");
+    turns_nowhere(&round);
+    // A square with a bump on top whose side is a spline: the wire runs the spline against its own
+    // way, and its corners turn against the wire, so their arcs are outside the region.
+    let bumped = regions_of(|s| {
+        let corners = [
+            p(3., 10.),
+            p(0., 10.),
+            p(0., 0.),
+            p(10., 0.),
+            p(10., 10.),
+            p(7., 10.),
+        ];
+        for w in corners.windows(2) {
+            s.segment(w[0], w[1]);
+        }
+        s.add(bezier(p(3., 10.), p(5., 14.), p(7., 10.)));
+    });
+    let bump = 100. + 2. / 3. * 4. * 2.;
+    let round = rounded(&bumped, 0.5);
+    let (area, lines, others) = shape(&round);
+    assert_eq!((lines, others), (5, 7));
+    // The square's own corners take 4 corner(0.5), and the bump's add to it.
+    assert!(
+        area > bump - 4. * corner(0.5),
+        "the bump's corners add to the area"
     );
+    turns_nowhere(&round);
 }
 
 #[test]

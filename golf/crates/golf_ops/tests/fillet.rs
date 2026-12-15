@@ -1952,6 +1952,119 @@ fn bevelling_by_two_distances_takes_the_first_along_the_reference_face() {
     }
 }
 
+/// A prism 10 high on a cubic from (0, 0) up and over to (10, 0), closed below by three lines
+/// through (10, -5) and (0, -5): its curved wall is an extrusion of the cubic, which leaves its
+/// end walls x = 0 and x = 10 at 135°.
+fn arched_prism() -> Part {
+    let cubic = golf_core::nurbs::Spline::new(
+        golf_core::nurbs::KnotVector::bezier(3).expect("cubic knots"),
+        vec![
+            Point2::new(0., 0.),
+            Point2::new(3., 3.),
+            Point2::new(7., 3.),
+            Point2::new(10., 0.),
+        ],
+        None,
+    )
+    .expect("a cubic");
+    let mut sketch = Sketch::new(SketchSurface::XY);
+    sketch.add(golf_sketch::Entity::Spline(cubic));
+    sketch.segment(Point2::new(10., 0.), Point2::new(10., -5.));
+    sketch.segment(Point2::new(10., -5.), Point2::new(0., -5.));
+    sketch.segment(Point2::new(0., -5.), Point2::new(0., 0.));
+    let region = regions(&wires(&sketch, 1e-9).expect("valid curves"))
+        .pop()
+        .expect("the curves bound a region");
+    golf_ops::extrude(&region, &Isometry3::IDENTITY, 10.)
+        .expect("it extrudes")
+        .0
+}
+
+/// How far the fitted contact on the top may be from its distance from the arch: the base
+/// tolerance the fit is made within.
+const FIT: f64 = golf_core::geometry::BASE_TOLERANCE;
+/// How far a point of the arch moved down its wall may be from the arch's point moved back, by
+/// the rounding of the move.
+const MOVE_ROUNDING: f64 = 1e-11;
+
+#[test]
+fn bevelling_a_spline_by_two_distances_sets_it_back_across_the_top_and_down_the_wall() {
+    let (top, side) = (1., 2.);
+    let part = arched_prism();
+    let arch = edges(&part, |a, b| {
+        [a, b]
+            .iter()
+            .all(|p| (p.z - 10.).abs() <= FIT && p.y.abs() <= FIT)
+            && a.x != b.x
+    });
+    assert_eq!(arch.len(), 1);
+    let reference = face_at_height(&part, 10.);
+    let (bevelled, _) = edit_fork(&part, |target| {
+        golf_ops::chamfer_two_distances(target, &arch, [top, side], Some(reference))
+    })
+    .expect("the arch bevels");
+    assert_eq!(bevelled.validate(), Vec::<Issue>::new());
+    assert_eq!(
+        (bevelled.faces().count(), bevelled.edges().count()),
+        (7, 15)
+    );
+    let mesh = common::whole_mesh(&bevelled, &Tolerance::new(0.05, 0.3)).expect("the part meshes");
+    assert_eq!(mesh.mesh.open_edges(), Vec::<[u32; 2]>::new());
+    let original = part.edge_record(arch[0]).expect("the arch exists");
+    let curve = |e: EdgeKey| {
+        let rec = bevelled.edge_record(e).expect("the edge exists");
+        (rec.owned_curve_local(), rec.range())
+    };
+    // On the wall the bevel meets the arch moved down `side`, at the arch's own parameters.
+    let wall = edges(&bevelled, |a, b| {
+        (a.z - 10. + side).abs() <= FIT && (b.z - 10. + side).abs() <= FIT
+    });
+    let &[wall] = wall.as_slice() else {
+        panic!("one edge runs along the wall: {wall:?}");
+    };
+    let (moved, (from, to)) = curve(wall);
+    assert_eq!((from, to), original.range());
+    for i in 0..=16 {
+        let u = golf_core::geometry::Umm(from.0 + (to.0 - from.0) * f64::from(i) / 16.);
+        let back = moved.point(u) + golf_spaces::Vector3::Z * side;
+        assert!((back - original.curve_local().point(u)).length() <= MOVE_ROUNDING);
+    }
+    // On the top it meets the curve `top` in from the arch, which runs on past the arch's ends to
+    // the end walls, where the obtuse corners leave it inside them at the arch's ends.
+    let inside = edges(&bevelled, |a, b| {
+        (a.z - 10.).abs() <= FIT
+            && (b.z - 10.).abs() <= FIT
+            && a.y < -top
+            && b.y < -top
+            && a.y > -2. * top
+            && b.y > -2. * top
+    });
+    let &[inside] = inside.as_slice() else {
+        panic!("one edge runs along the top: {inside:?}");
+    };
+    let (offset, (from, to)) = curve(inside);
+    for i in 1..16 {
+        let u = golf_core::geometry::Umm(from.0 + (to.0 - from.0) * f64::from(i) / 16.);
+        let p = offset.point(u);
+        assert!((p.z - 10.).abs() <= FIT, "{p:?} is off the top");
+        let foot = original
+            .curve_local()
+            .project(&p, None)
+            .expect("the point projects onto the arch");
+        let (lo, hi) = original.range();
+        if lo.0 < foot.0 && foot.0 < hi.0 {
+            let apart = (p - original.curve_local().point(foot)).length();
+            assert!((apart - top).abs() <= FIT, "{p:?} is {apart} from the arch");
+        }
+    }
+    let [start, end] = [from, to].map(|u| offset.point(u));
+    assert!(
+        start.x.abs() <= FIT && (end.x - 10.).abs() <= FIT
+            || end.x.abs() <= FIT && (start.x - 10.).abs() <= FIT,
+        "the top's contact ends on the end walls, not at {start:?} and {end:?}"
+    );
+}
+
 #[test]
 fn bevelling_a_circle_by_two_distances_cuts_a_cone_of_those_legs() {
     let (r, h, (top, side)) = (5., 5., (1., 2.));
@@ -2488,6 +2601,123 @@ fn a_varying_fillet_between_faces_at_another_angle_meets_slanted_ends_in_any_pla
     }
 }
 
+/// A half disc of radius 10 above the x axis, extruded 5.
+fn half_disc() -> Part {
+    let p = |x: f64, y: f64| Point2::new(x, y);
+    let mut d = Sketch::new(SketchSurface::XY);
+    d.segment(p(-10., 0.), p(10., 0.));
+    d.arc(p(0., 0.), p(10., 0.), PI).expect("the arc turns");
+    extruded(&d)
+}
+
+/// The region a fillet of radius one takes from a square corner: its area, and how far its
+/// centroid is from each face.
+const CORNER_AREA: f64 = 1. - PI / 4.;
+const CORNER_CENTROID: f64 = (10. - 3. * PI) / (3. * (4. - PI));
+
+#[test]
+fn a_varying_fillet_along_an_arc_takes_each_section_square_to_it_at_its_radius() {
+    let part = half_disc();
+    // The arc over the top, whose middle is off the x axis.
+    let arc = part
+        .edges()
+        .filter(|(_, rec)| {
+            let (from, to) = rec.range();
+            let middle = rec
+                .curve_local()
+                .point(golf_core::geometry::Umm((from.0 + to.0) / 2.));
+            middle.z > 4. && middle.y > 1.
+        })
+        .map(|(e, rec)| (e, rec.ends()[0]))
+        .collect::<Vec<_>>();
+    let &[(arc, start)] = arc.as_slice() else {
+        panic!("one arc over the top, not {}", arc.len());
+    };
+    let start = part
+        .vertex_query(start)
+        .expect("the vertex exists")
+        .point()
+        .expect("placed vertex")
+        .raw();
+    let arc = [arc];
+    let (round, _) = edit_fork(&part, |target| {
+        golf_ops::fillet_linear(target, &[(arc[0], [1., 2.])])
+    })
+    .expect("the arc rounds");
+    // Each section square to the arc loses the corner region of its radius, turned about the axis
+    // at the distance of its centroid: the integral of r²(10 − c r) over half a turn, r from 1 to 2.
+    let (squares, cubes) = (7. * PI / 3., 15. * PI / 4.);
+    let taken = CORNER_AREA * (10. * squares - CORNER_CENTROID * cubes);
+    check(&round, 250. * PI - taken, 5, 9);
+    // The fillet ends on the flat face, its radius in from the edge at each end.
+    let radius = |x: f64| match x * start.x > 0. {
+        true => 1.,
+        false => 2.,
+    };
+    let contacts = [10., -10.].map(|x: f64| {
+        [
+            Point3::new(x - x.signum() * radius(x), 0., 5.),
+            Point3::new(x, 0., 5. - radius(x)),
+        ]
+    });
+    assert_has_points(&round, contacts.as_flattened(), 10.);
+}
+
+#[test]
+fn a_law_fillet_round_a_rounded_rectangle_meets_on_the_sections_between_its_edges() {
+    let (w, d, big) = (20., 12., 3.);
+    let part = rounded_rectangle(w, d, big);
+    let top = at_height(&part, 5.);
+    assert_eq!(top.len(), 8);
+    let (round, _) = edit_fork(&part, |target| {
+        golf_ops::fillet_law(target, &top, &law(&[0., 0., 0., 1., 1., 1.], &[1., 2., 1.]))
+    })
+    .expect("the top rounds");
+    // The radius along each edge is 1 + 2u − 2u² in the share u of its length: the integrals of
+    // its square and cube over the edge are 9/5 and 86/35 of its length.
+    let (squares, cubes) = (9. / 5., 86. / 35.);
+    let straight = 2. * (w - 2. * big) + 2. * (d - 2. * big);
+    let corners = 2. * PI * (big * squares - CORNER_CENTROID * cubes);
+    let prism = 5. * (w * d - (4. - PI) * big * big);
+    check(
+        &round,
+        prism - CORNER_AREA * (straight * squares + corners),
+        18,
+        40,
+    );
+}
+
+#[test]
+fn law_blends_round_a_rounded_rectangle_whose_sizes_differ_where_they_meet_step_on_a_plane() {
+    let (w, d, big) = (20., 12., 3.);
+    let part = rounded_rectangle(w, d, big);
+    let top = at_height(&part, 5.);
+    // Each edge's size rises from 1 to 2, so at each of the 8 vertices 2 meets 1. The integrals of
+    // the size's square and cube over an edge are 7/3 and 15/4 of its length.
+    let (squares, cubes) = (7. / 3., 15. / 4.);
+    let straight = 2. * (w - 2. * big) + 2. * (d - 2. * big);
+    let prism = 5. * (w * d - (4. - PI) * big * big);
+    let rising = law(&[0., 0., 1., 1.], &[1., 2.]);
+    let (round, _) = edit_fork(&part, |target| golf_ops::fillet_law(target, &top, &rising))
+        .expect("the top rounds");
+    // The step at each vertex is a plane face more, its segments on the top and the third edge
+    // and the second section 3 edges more.
+    let corners = 2. * PI * (big * squares - CORNER_CENTROID * cubes);
+    check(
+        &round,
+        prism - CORNER_AREA * (straight * squares + corners),
+        26,
+        64,
+    );
+    assert_eq!(kinds(&round).iter().filter(|k| **k == "plane").count(), 14);
+    // A chamfer's corner region is a right triangle, its centroid a third of the size from each
+    // face.
+    let (bevel, _) = edit_fork(&part, |target| golf_ops::chamfer_law(target, &top, &rising))
+        .expect("the top bevels");
+    let corners = 2. * PI * (big * squares - cubes / 3.);
+    check(&bevel, prism - (straight * squares + corners) / 2., 26, 64);
+}
+
 #[test]
 fn varying_fillets_that_are_not_supported_or_invalid_are_refused() {
     let varying = |part: &Part, edges: &[EdgeKey], radii: [f64; 2]| {
@@ -2523,12 +2753,13 @@ fn varying_fillets_that_are_not_supported_or_invalid_are_refused() {
             "a blend too large for the edges beside it"
         ))
     );
+    // The D's arc ends where its face runs on smoothly into the sides.
     let d = d_shape();
     let arc = edges(&d, |a, b| a.z == 5. && b.z == 5. && a.y == 5. && b.y == 5.);
     assert_eq!(
         varying(&d, &arc, [1., 2.]),
         Err(OpError::Unsupported(
-            "a varying fillet on an edge that is not a line"
+            "an open chain not ending on a perpendicular plane"
         ))
     );
     let right = edges(&d, |a, b| {

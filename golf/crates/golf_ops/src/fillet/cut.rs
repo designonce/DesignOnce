@@ -1,7 +1,8 @@
 /* Copyright (C) 2026 Admix Pty. Ltd.
 SPDX-License-Identifier: MIT OR Apache-2.0 */
 
-//! Fillets made with tools swept along lines or revolved about circular edges.
+//! Fillets made with tools swept along lines or revolved about circular edges, or swept along any
+//! other curve in a plane in the frame that keeps the plane's normal as one axis.
 //! Convex tools are cut away; concave tools are fused on and clipped to supported terminating surfaces.
 //! Tools may change only the selected edges' faces and the faces at their ends.
 
@@ -11,10 +12,12 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use golf_core::geometry::Curve;
+use golf_core::geometry::HermiteFrame;
 use golf_core::geometry::Isometry;
 use golf_core::geometry::Placed;
 use golf_core::geometry::ProjectionRequest;
 use golf_core::geometry::Surface;
+use golf_core::geometry::SweepFrame;
 use golf_core::geometry::Umm;
 use golf_core::geometry::isometry_from_axes;
 use golf_core::part::BASE_TOLERANCE;
@@ -55,9 +58,12 @@ const CENTRE_STEPS: usize = 50;
 const RUN_CHECKS: usize = 8;
 /// How far apart, in sketch units, the tool's profile's ends may be and still join.
 const JOIN: f64 = 1e-9;
+/// The most equal pieces each span of a curved edge's path is cut into, for the frame along it to
+/// be proven regular between them.
+const MOST_FRAME_PIECES: usize = 64;
 
 /// The way an edge runs.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 enum Run {
     /// A line from `start` along unit `along` for `length`.
     Line {
@@ -72,6 +78,15 @@ enum Run {
         axis: Vector3,
         start: Vector3,
         angle: f64,
+    },
+    /// Along a curve in a plane, from `from` to `to` of the path of `frame`, whose x axis is the
+    /// plane's normal all along. The path runs on past the edge's ends, where it leaves them at
+    /// `speeds`.
+    Curved {
+        frame: Arc<SweepFrame>,
+        from: f64,
+        to: f64,
+        speeds: [f64; 2],
     },
 }
 
@@ -202,7 +217,7 @@ pub(super) fn cut(
         let mut blends = Vec::new();
         let mut tools = blended.iter().zip(&runs).map(|(b, run)| {
             let mut tool = tool(b, *run)?;
-            blends.extend(blend_surface(&tool, b.run, radius).map(|s| (s, b.edge)));
+            blends.extend(blend_surface(&tool, &b.run, radius).map(|s| (s, b.edge)));
             if !convex {
                 clip_ends(part, b, &mut tool, radius)?;
             }
@@ -222,7 +237,7 @@ pub(super) fn cut(
                 run[end] = RUN_ON * radius;
                 let tool = tool(&blended[i], run)?;
                 blends.extend(
-                    blend_surface(&tool, blended[i].run, radius).map(|s| (s, blended[i].edge)),
+                    blend_surface(&tool, &blended[i].run, radius).map(|s| (s, blended[i].edge)),
                 );
                 Ok::<_, OpError>(tool)
             });
@@ -569,8 +584,9 @@ fn cut_faces(part: &Part, blended: &[Blended]) -> Result<HashSet<FaceKey>, OpErr
 }
 
 /// The surface of the tool's face the ball sweeps: a cylinder of `radius` along a line; round an
-/// arc, a torus whose tube has `radius`, a circle of `radius` turned, or a ball of `radius`.
-fn blend_surface(tool: &Part, run: Run, radius: f64) -> Option<Arc<Placed<Surface>>> {
+/// arc, a torus whose tube has `radius`, a circle of `radius` turned, or a ball of `radius`; along
+/// another curve, a circle of `radius` swept.
+fn blend_surface(tool: &Part, run: &Run, radius: f64) -> Option<Arc<Placed<Surface>>> {
     let near = |r: f64| (r - radius).abs() <= JOIN * radius.max(1.);
     tool.faces()
         .map(|(_, f)| f.surface_local())
@@ -580,6 +596,9 @@ fn blend_surface(tool: &Part, run: Run, radius: f64) -> Option<Arc<Placed<Surfac
             (Run::Arc { .. }, Surface::Sphere(b)) => near(b.radius()),
             (Run::Arc { .. }, Surface::Revolution(r)) => {
                 matches!(r.profile(), Curve::Circle(c) if near(c.radius()))
+            }
+            (Run::Curved { .. }, Surface::Sweep(w)) => {
+                matches!(w.profile().curve(), Curve::Circle(c) if near(c.radius()))
             }
             _ => false,
         })
@@ -604,25 +623,31 @@ fn blended(part: &Part, edge: EdgeKey, radius: f64) -> Result<Blended, OpError> 
         }
         false => {
             let free = curve.as_free();
-            let Some((Curve::Circle(circle), isometry)) =
-                free.as_ref().map(|(c, i)| (c.as_ref(), i))
-            else {
-                return Err(OpError::Unsupported(
-                    "blending by cutting an edge that is not a line or an arc",
-                ));
-            };
-            let [a, b] = rec.ends();
-            Run::arc(circle, isometry.raw(), (from, to), a == b)
+            match free.as_ref().map(|(c, i)| (c.as_ref(), i)) {
+                Some((Curve::Circle(circle), isometry)) => {
+                    let [a, b] = rec.ends();
+                    Run::arc(circle, isometry.raw(), (from, to), a == b)
+                }
+                _ => curved(part, edge, [f, g], radius)?,
+            }
         }
     };
     let middle = curve.point(Umm((from.0 + to.0) / 2.));
-    // The section's plane: across a line, or through an arc's axis.
-    let (across, up) = match run {
-        Run::Line { along, .. } => {
+    // The section's plane: across a line, through an arc's axis, or the frame's across a curve.
+    let (across, up) = match &run {
+        &Run::Line { along, .. } => {
             let across = orient::any_square(along);
             (across, along.cross(across))
         }
-        Run::Arc { centre, axis, .. } => ((middle - centre).normalize(), axis),
+        &Run::Arc { centre, axis, .. } => ((middle - centre).normalize(), axis),
+        Run::Curved {
+            frame, from, to, ..
+        } => {
+            let at = frame
+                .derivatives::<1>(Umm((from + to) / 2.))
+                .ok_or(golf_core::geometry::GeometryError::UndefinedFrame)?;
+            (at.axes[0][0], at.axes[1][0])
+        }
     };
     // The face whose loop runs along the edge first, as the edge's tangent runs.
     let runs_along = |face: FaceKey| -> Result<bool, OpError> {
@@ -653,8 +678,9 @@ fn blended(part: &Part, edge: EdgeKey, radius: f64) -> Result<Blended, OpError> 
         let tolerance = part.face_record(face)?.tolerance().max(BASE_TOLERANCE);
         let on_face = geometry(part.view(), face).is_some_and(|g| g.contains(&p, tolerance));
         let carried = (0..=RUN_CHECKS).all(|i| {
-            let q = along_run(run, middle, p, i as f64 / RUN_CHECKS as f64);
-            off_surface(part, face, q, tolerance).is_some_and(|d| d <= tolerance)
+            along_run(&run, middle, [across, up], p, i as f64 / RUN_CHECKS as f64)
+                .and_then(|q| off_surface(part, face, q, tolerance))
+                .is_some_and(|d| d <= tolerance)
         });
         if !on_face {
             return Err(OpError::Unsupported("a blend too large for its faces"));
@@ -665,9 +691,10 @@ fn blended(part: &Part, edge: EdgeKey, radius: f64) -> Result<Blended, OpError> 
             ));
         }
     }
-    // The section's own coordinates: from the middle across a line, from the axis round an arc.
+    // The section's own coordinates: from the middle across a line or a curve, from the axis round
+    // an arc.
     let origin = match run {
-        Run::Line { .. } => middle,
+        Run::Line { .. } | Run::Curved { .. } => middle,
         Run::Arc { centre, .. } => centre,
     };
     let flat = |p: Point3| Point2::new((p - origin).dot(across), (p - origin).dot(up));
@@ -691,15 +718,15 @@ fn blended(part: &Part, edge: EdgeKey, radius: f64) -> Result<Blended, OpError> 
     })
 }
 
-/// The point `p`, in the section through `middle`, carried a share `s` of the way along the run
-/// from its start.
-fn along_run(run: Run, middle: Point3, p: Point3, s: f64) -> Point3 {
-    match run {
+/// The point `p`, in the section through `middle` whose axes are `axes`, carried a share `s` of the
+/// way along the run from its start; `None` where the frame of a curved run is not defined there.
+fn along_run(run: &Run, middle: Point3, axes: [Vector3; 2], p: Point3, s: f64) -> Option<Point3> {
+    match *run {
         Run::Line {
             start,
             along,
             length,
-        } => p + along * (start + along * (length * s) - middle).dot(along),
+        } => Some(p + along * (start + along * (length * s) - middle).dot(along)),
         Run::Arc {
             centre,
             axis,
@@ -708,9 +735,86 @@ fn along_run(run: Run, middle: Point3, p: Point3, s: f64) -> Point3 {
         } => {
             let at = (middle - centre).normalize();
             let from = golf_spaces::real::atan2(start.cross(at).dot(axis), start.dot(at));
-            centre + Rotation3::from_axis_angle(axis, angle * s - from) * (p - centre)
+            Some(centre + Rotation3::from_axis_angle(axis, angle * s - from) * (p - centre))
+        }
+        Run::Curved {
+            ref frame,
+            from,
+            to,
+            ..
+        } => {
+            let at = frame.derivatives::<1>(Umm(from + (to - from) * s))?;
+            let d = p - middle;
+            Some(at.origin[0] + at.axes[0][0] * d.dot(axes[0]) + at.axes[1][0] * d.dot(axes[1]))
         }
     }
+}
+
+/// The run along edge `e`, a curve in the plane of one of `faces`: the frame along the edge's curve
+/// whose x axis is the plane's normal, its path run on past each end by [`RUN_ON`] radii. Refuses
+/// an edge that is in no plane of its faces, or whose curve is not a spline.
+fn curved(part: &Part, e: EdgeKey, faces: [FaceKey; 2], radius: f64) -> Result<Run, OpError> {
+    let unsupported = OpError::Unsupported(
+        "blending by cutting an edge that is not a line, an arc or a spline in a plane",
+    );
+    let rec = part.edge_record(e)?;
+    let (from, to) = (rec.range().0.0, rec.range().1.0);
+    let curve = rec.curve_local();
+    let up = faces
+        .iter()
+        .map(|&f| part.face_record(f).map(|r| r.surface_local()))
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .find(|s| matches!(*s.as_geometry(), Surface::Plane(_)))
+        .map(|s| s.isometry.rotation() * Vector3::Z)
+        .ok_or(unsupported.clone())?;
+    let free = curve.as_free().ok_or(unsupported.clone())?;
+    let (Curve::Nurbs(nurbs), isometry) = (free.0.as_ref(), free.1) else {
+        return Err(unsupported);
+    };
+    let speeds = [from, to].map(|u| curve.tangent(Umm(u)).length());
+    let size = rounding::size_of([curve.point(Umm(from)), curve.point(Umm(to))]);
+    if speeds.iter().any(|&v| v <= rounding::of(size)) {
+        return Err(OpError::Invalid("an edge with no direction at an end"));
+    }
+    // Carried on along its end spans, the path is the curve past its ends, as smooth as the
+    // frame needs; its parameters are `before` more than the edge's.
+    let [before, after] = speeds.map(|v| RUN_ON * radius / v);
+    let carried = nurbs.spline().extended(before, after)?;
+    let path = Placed::new(
+        Curve::Nurbs(golf_core::geometry::NurbsCurve::new(carried)?),
+        isometry,
+    );
+    let mut knots = match path.as_geometry() {
+        Curve::Nurbs(n) => n.spline().knots().knots().to_vec(),
+        _ => Vec::new(),
+    };
+    knots.dedup();
+    // The frame is proven regular between its samples; more samples between the knots narrow
+    // what each interval must prove.
+    let mut pieces = 1;
+    let frame = loop {
+        let samples = knots
+            .windows(2)
+            .flat_map(|w| (0..pieces).map(move |k| w[0] + (w[1] - w[0]) * k as f64 / pieces as f64))
+            .chain(knots.last().copied())
+            .map(|u| (Umm(u), up))
+            .collect::<Vec<_>>();
+        match HermiteFrame::new(path.clone(), &samples) {
+            Err(golf_core::geometry::GeometryError::FrameInterval { .. })
+                if pieces < MOST_FRAME_PIECES =>
+            {
+                pieces *= 2;
+            }
+            frame => break frame?,
+        }
+    };
+    Ok(Run::Curved {
+        frame: Arc::new(SweepFrame::interpolated(frame)),
+        from: from + before,
+        to: to + before,
+        speeds,
+    })
 }
 
 /// How far `p` is from the surface of `face`.
@@ -862,6 +966,26 @@ fn tool(b: &Blended, runs: [f64; 2]) -> Result<Part, OpError> {
             .ok_or(OpError::Invalid("a blend's tool bounds no region"))
     };
     match b.run {
+        Run::Curved {
+            ref frame,
+            from,
+            to,
+            speeds,
+        } => {
+            // At most the path's own ends, which the runs reach but for rounding.
+            let span = frame.path().as_geometry().span();
+            let range = [
+                (from - runs[0] / speeds[0]).max(0.),
+                (to + runs[1] / speeds[1]).min(span),
+            ];
+            let (tool, _) = crate::sweep_framed(
+                &region(Isometry::<3>::identity())?,
+                frame.clone(),
+                range.map(Umm),
+                &golf_surfacing::SeparationOptions::default(),
+            )?;
+            Ok(tool)
+        }
         Run::Line {
             start,
             along,

@@ -338,7 +338,10 @@ parameter-space values and refreshes their boundary bindings.
   queries work on it.
 
 - `Sinusoid::helix` is a circular helix about z with `u` its length, starting on +x and turning
-  anticlockwise about z for a positive number of turns.
+  anticlockwise about z for a positive number of turns. `Sinusoid::along(start, rate, span)` is the
+  curve at `start + rate·u` for `u` from zero to `span`, back along it for a negative rate, with the
+  vector that moves it there; one in its standard position, a circular helix or circle about z,
+  keeps a constant speed exactly.
 
 - A `Spiral` is `d·u + (a + a1·u) cos ωu + (b + b1·u) sin ωu` for `u` from zero to its span: a
   sinusoid whose amplitudes grow linearly, `a1` and `b1` not both zero. Its `kind` is `Helix`; it
@@ -479,10 +482,13 @@ parameter-space values and refreshes their boundary bindings.
   tangent only as much as the path makes them. Other paths are `UnsupportedCurve`.
 - `HermiteFrame` takes x directions at parameters along a path whose curvature is continuous, the
   first at its start, the last at its end and one at each knot, and gives x between them from a
-  cubic through those directions and their rates, moved across the tangent and normalised. The frame
-  and its first derivatives are continuous at the given parameters; its second derivatives there are
-  those after them, and at the end those before. An interval on which the speed or the normalisation
-  cannot be bounded away from zero is `FrameInterval`.
+  cubic through those directions and their rates, moved across the tangent and normalised. The rates
+  are those of a frame that does not turn about the tangent; with `HermiteFrame::frenet`, those of
+  one that turns at the path's torsion, as a Frenet frame does, and a direction where the path's
+  curvature is zero to rounding is `UndefinedFrame`. `mode` says which. The frame and its first
+  derivatives are continuous at the given parameters; its second derivatives there are those after
+  them, and at the end those before. An interval on which the speed or the normalisation cannot be
+  bounded away from zero is `FrameInterval`.
 - `SweepFrame::interpolated` takes a `HermiteFrame`; its `derivative_breaks` are its parameters
   between the ends.
 - `SweepFrame::shifted(base, offset)` keeps `base`'s axes and path and moves its origin off the path
@@ -496,6 +502,10 @@ parameter-space values and refreshes their boundary bindings.
   definition: along a circle, an analytic frame whose x is along the axis or across it; an
   interpolated frame along a NURBS whose control points lie in a plane, with every direction it is
   drawn from along the plane's normal (x) or in the plane (y).
+- `SweepFrame::point_path(offset)` gives the curve a point at `offset` along x and y follows, with
+  the path's `u`: for an analytic frame whose axes keep their angle to the path's normal (`Frenet`,
+  or any mode along a circle), a circular helix or circle about the path's axis in its standard
+  position (`a` along x, `b` along y, `d` along z), placed. Other frames give `None`.
 - `bounds(from, to)` bounds the size of the origin's and axes' first, second and third derivatives
   over the closed interval, and the origin's speed along the tangent from below: the path's speed,
   less for a shifted frame the offset's reach times the tangent's turning. They are proven, for the
@@ -922,6 +932,13 @@ parameter-space values and refreshes their boundary bindings.
   apex where the move takes the cone in towards its axis, which gives the cone with its apex further
   along the axis, and none where it would open the apex.
 
+- `offset_extrusion(extrusion, distance, range, [margin, height])` gives the `Offset` of an
+  extrusion with `OffsetBases::Every`, its open NURBS section first carried on `margin` of its `u`
+  past each end along the polynomials of its end spans, in spans of their own, and the parameters
+  map moving `u` by `margin`; where the section cannot be carried on, it is moved as it is. The
+  offset is over the whole of the section's `u` and over `range` grown by `height` along `v`. A
+  turned-over offset is `OffsetRegularity`, and otherwise its errors are `Offset::new`'s.
+
 - An `Offset` is the offset of a base over a rectangle inside its domain. With
   `OffsetBases::TorusAndSmoothNurbs` (the default) the base is a torus or a NURBS whose second
   derivatives are continuous inside the rectangle. With `OffsetBases::Every` it may also be a NURBS
@@ -969,11 +986,15 @@ parameter-space values and refreshes their boundary bindings.
   Where `Raised::as_free` gives it as a curve of its own, its points, tangents, closed form and
   leaves over its span are that curve's, and `SpaceCurve::as_free` returns it. Outside its span,
   points and tangents follow the original pcurve and surface, including clamping or extrapolation.
-  Its plan is its pcurve's, over the box the pcurve fills. Its error, the pcurve's chord error times
-  the surface's speed plus the surface's bend between plan points, is within the chord tolerance:
-  where the whole tolerance for the pcurve leaves the sum over, the pcurve takes half and its steps
-  are short enough to keep the bend within the other half. It is proven only where the speed and
-  second derivatives are.
+  `meet::Track::sinusoid` gives the curve as a placed sinusoid, from the pcurve's origin, where it
+  is one exactly: a free sinusoid or conic, a line or conic on a plane, a line or circle along `u`
+  or `v` of a cylinder, cone, sphere or torus, or a straight pcurve along `v` of a sweep at a `u`
+  whose point `Sweep::along_v` gives (the frame's `point_path` there), a circle or circular helix.
+  Its kind (`SpaceCurveRef::shape`) is then a circle or a helix. Its plan is its pcurve's, over the
+  box the pcurve fills. Its error, the pcurve's chord error times the surface's speed plus the
+  surface's bend between plan points, is within the chord tolerance: where the whole tolerance for
+  the pcurve leaves the sum over, the pcurve takes half and its steps are short enough to keep the
+  bend within the other half. It is proven only where the speed and second derivatives are.
 
 - Geometry built on other geometry is one deeper than its parts (`Depth`), and refused past
   `MAX_DEPTH`: mapped curves, lofts, revolutions and extrusions check when built, and a placed

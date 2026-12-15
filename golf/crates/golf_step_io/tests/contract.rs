@@ -1798,7 +1798,7 @@ fn a_tapered_helix_is_fitted_within_a_tenth_of_its_tolerance() {
 }
 
 #[test]
-fn a_revolved_profile_is_fitted_within_a_tenth_of_its_faces_tolerance() {
+fn a_revolved_profile_is_written_exactly() {
     use core::f64::consts::FRAC_1_SQRT_2;
     use core::f64::consts::FRAC_PI_2;
     use std::sync::Arc;
@@ -1873,17 +1873,10 @@ fn a_revolved_profile_is_fitted_within_a_tenth_of_its_faces_tolerance() {
     let (text, report) = golf_step_io::write_reported(&one_part(part), &WriteOptions::default())
         .expect("the part writes");
     assert!(text.contains("SURFACE_OF_REVOLUTION("));
-    // The profile is the only record written as a fit.
-    assert_eq!(report.approximated, 1);
-    assert!(report.largest_error > 0.);
-    assert!(
-        report.largest_error <= FIT_SHARE * BASE,
-        "{}",
-        report.largest_error
-    );
-    // The vertices and edges read back take the uncertainty, the records' own tolerance, which the
-    // fit leaves alone. The face also takes how far it was found from the surface it is recognised
-    // as.
+    // The profile is written as the circle it is.
+    assert_eq!((report.approximated, report.largest_error), (0, 0.));
+    // The vertices and edges read back take the uncertainty, the records' own tolerance. The face
+    // also takes how far it was found from the surface it is recognised as.
     let read = read(text.as_bytes(), &ReadOptions::default()).expect("the file reads");
     assert_eq!(read.warnings, vec![]);
     let (_, entry) = read.assembly.parts().next().expect("the file has its part");

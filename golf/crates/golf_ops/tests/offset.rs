@@ -9,7 +9,9 @@ mod common;
 use core::f64::consts::PI;
 
 use common::edit_fork;
+use golf_core::geometry::Surface;
 use golf_core::mesh::Tolerance;
+use golf_core::part::BASE_TOLERANCE;
 use golf_core::part::Entity;
 use golf_core::part::FaceKey;
 use golf_core::part::Issue;
@@ -896,7 +898,7 @@ fn curved_offsets_shells_and_drafts_refuse_what_they_cannot_do() {
     assert_eq!(
         edit_fork(&ball, |target| golf_ops::draft(target, &all, &neutral, 0.1)).map(|_| ()),
         Err(OpError::Unsupported(
-            "drafting a face that is not a plane or a cylinder"
+            "drafting a face that is not a plane, a cylinder or an extrusion"
         ))
     );
     assert_eq!(
@@ -1943,6 +1945,108 @@ fn a_half_disc_tapered_out_fills_its_corners_with_cones() {
     );
 }
 
+/// A quarter disc of radius 10 about the origin, its arc a circle, or where `rational` a rational
+/// quadratic NURBS curve through the same points, which golf sweeps as it would a spline.
+fn quarter_disc(rational: bool) -> golf_sketch::Region {
+    use golf_core::geometry::Curve;
+    use golf_core::geometry::Pcurve;
+    use golf_core::nurbs::Homogeneous;
+    use golf_core::nurbs::KnotVector;
+    let rigid = |isometry| golf_spaces::Rigid::new(isometry).expect("a rigid placement");
+    let line = |a: Point2, b: Point2| {
+        let (line, isometry) =
+            golf_core::geometry::Line::between(&a, &b).expect("the ends are apart");
+        Pcurve::new(Curve::Line(line), rigid(isometry))
+    };
+    let arc = match rational {
+        false => {
+            let (circle, isometry) = golf_core::geometry::Circle::from_centre(
+                &Point2::ZERO,
+                &Point2::new(10., 0.),
+                &Point2::new(0., 1.),
+                5. * PI,
+            )
+            .expect("a quarter circle");
+            Pcurve::new(Curve::Circle(circle), rigid(isometry))
+        }
+        true => {
+            let nurbs = golf_core::nurbs::Spline::from_homogeneous(
+                KnotVector::bezier(2).expect("a quadratic Bezier's knots"),
+                vec![
+                    Homogeneous::new(Point2::new(10., 0.), 1.),
+                    Homogeneous::new(Point2::new(10., 10.), core::f64::consts::FRAC_1_SQRT_2),
+                    Homogeneous::new(Point2::new(0., 10.), 1.),
+                ],
+            )
+            .expect("a quarter circle's control points");
+            let (curve, isometry) = golf_core::geometry::NurbsCurve::standardised(nurbs)
+                .expect("the curve can be placed");
+            Pcurve::new(Curve::Nurbs(curve), rigid(isometry))
+        }
+    };
+    let curve = |pcurve| golf_sketch::WireCurve {
+        pcurve,
+        reversed: false,
+    };
+    golf_sketch::Region {
+        outer: golf_sketch::Wire {
+            curves: vec![
+                curve(line(Point2::ZERO, Point2::new(10., 0.))),
+                curve(arc),
+                curve(line(Point2::new(0., 10.), Point2::ZERO)),
+            ],
+            closed: true,
+        },
+        holes: Vec::new(),
+    }
+}
+
+#[test]
+fn a_taper_sweeps_a_line_along_a_curve_as_it_turns_a_circle_into_a_cone() {
+    // An arc as a NURBS curve tapers as the same arc does as a circle: in, its sides meet the
+    // straight sides along curves where a circle's meet them along conics; out, cones fill the
+    // corners on either side of it.
+    for angle in [5_f64.to_radians(), -5_f64.to_radians()] {
+        let [curve, circle] = [true, false].map(|rational| {
+            let (part, _) = golf_ops::extrude_tapered_rounded(
+                &quarter_disc(rational),
+                &Isometry3::IDENTITY,
+                4.,
+                angle,
+            )
+            .expect("the quarter disc tapers");
+            part
+        });
+        assert_eq!(curve.validate(), Vec::<Issue>::new());
+        let sweeps = curve
+            .faces()
+            .filter(|(_, f)| {
+                matches!(
+                    *f.surface_local().as_geometry(),
+                    golf_core::geometry::Surface::Sweep(_)
+                )
+            })
+            .count();
+        assert_eq!(sweeps, 1);
+        assert_eq!(curve.faces().count(), circle.faces().count());
+        let [found, expected] =
+            [&curve, &circle].map(|p| p.mass_properties().expect("every face has a domain").volume);
+        // The edges the sides meet along, and the top of the curve's side, are fitted within the
+        // base tolerance of where they are, which moves each face at most that far.
+        let area = circle
+            .mass_properties()
+            .expect("every face has a domain")
+            .area;
+        let bound = golf_core::part::BASE_TOLERANCE * area + VOLUME * expected;
+        assert!(
+            (found - expected).abs() <= bound,
+            "{angle}: the volume is {found}, not {expected}"
+        );
+        let mesh = common::whole_mesh(&curve, &Tolerance::new(0.05, 0.3)).expect("the part meshes");
+        assert_eq!(mesh.mesh.open_edges(), Vec::<[u32; 2]>::new());
+    }
+}
+
 #[test]
 fn a_taper_that_closes_a_side_before_the_top_is_refused() {
     let rectangle = polygon(&[(0., 0.), (10., 0.), (10., 2.), (0., 2.)]);
@@ -1958,4 +2062,242 @@ fn a_taper_that_closes_a_side_before_the_top_is_refused() {
             "a side of a rounded tapered extrusion closes before its top"
         ))
     );
+}
+
+/// A prism 5 high on the arch of the parabola from (10, 0) up to height 10 and down to (-10, 0),
+/// closed by the line between them.
+fn arch() -> Part {
+    let knots = golf_core::nurbs::KnotVector::new(vec![0., 0., 0., 30., 30., 30.], 2, false)
+        .expect("quadratic knots");
+    let parabola = golf_core::nurbs::Spline::new(
+        knots,
+        vec![
+            Point2::new(10., 0.),
+            Point2::new(0., 20.),
+            Point2::new(-10., 0.),
+        ],
+        None,
+    )
+    .expect("a parabola");
+    let mut sketch = Sketch::new(SketchSurface::XY);
+    let start = sketch.add(golf_sketch::Entity::Point(Point2::new(-10., 0.)));
+    let end = sketch.add(golf_sketch::Entity::Point(Point2::new(10., 0.)));
+    sketch.add(golf_sketch::Entity::Line { start, end });
+    sketch.add(golf_sketch::Entity::Spline(parabola));
+    let region = regions(&wires(&sketch, 1e-9).expect("the curves are valid"))
+        .pop()
+        .expect("the curves bound a region");
+    golf_ops::extrude(&region, &Isometry3::IDENTITY, 5.)
+        .expect("it extrudes")
+        .0
+}
+
+#[test]
+fn an_arch_offset_sharp_moves_its_spline_side_to_the_offset_of_its_extrusion() {
+    let (moved, _) =
+        edit_fork(&arch(), |target| golf_ops::offset_sharp(target, 1.)).expect("the arch offsets");
+    assert_eq!(moved.validate(), Vec::<Issue>::new());
+    assert_eq!((moved.faces().count(), moved.edges().count()), (4, 6));
+    // Each corner is on the moved flat side and a moved cap, where onto places it.
+    for (_, vertex) in moved.vertices() {
+        let p = vertex.point_local();
+        assert!((p.y + 1.).abs() <= BASE_TOLERANCE, "{p:?}");
+        assert!(
+            [-1., 6.].iter().any(|z| (p.z - z).abs() <= BASE_TOLERANCE),
+            "{p:?}"
+        );
+    }
+    let offsets = moved
+        .faces()
+        .filter_map(|(f, _)| {
+            let record = moved.face_record(f).expect("a face of the part");
+            match record.surface_local().as_geometry() {
+                Surface::Offset(offset) => Some(offset.distance().abs()),
+                _ => None,
+            }
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(offsets, vec![1.]);
+}
+
+#[test]
+fn an_arch_drafted_about_its_bottom_leans_its_spline_side_in_along_the_offsets_of_its_section() {
+    let part = arch();
+    // The sides, whose normals are across z, not the caps, whose normals are along it.
+    let sides = part
+        .faces()
+        .map(|(f, _)| f)
+        .filter(|&f| {
+            let face = part.face(f).expect("a face of the part");
+            let (_, p) = face.point_inside_local().expect("a point inside");
+            let normal = face.surface_normal_at_local(p).expect("a normal");
+            normal.z.abs() < 0.5
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(sides.len(), 2);
+    let neutral = Through {
+        point: Point3::ZERO,
+        direction: Vector3::Z,
+    };
+    let angle = 5f64.to_radians();
+    let (drafted, _) = edit_fork(&part, |target| {
+        golf_ops::draft(target, &sides, &neutral, angle)
+    })
+    .expect("the arch drafts");
+    assert_eq!(drafted.validate(), Vec::<Issue>::new());
+    assert_eq!((drafted.faces().count(), drafted.edges().count()), (4, 6));
+    let lean = 5. * angle.tan();
+    // The corners at the bottom stay; those at the top are on the flat side, leaning in by `lean`.
+    let mut corners = drafted
+        .vertices()
+        .map(|(_, vertex)| vertex.point_local())
+        .collect::<Vec<_>>();
+    corners.sort_by(|a, b| a.z.total_cmp(&b.z).then(a.x.total_cmp(&b.x)));
+    assert_eq!(corners.len(), 4);
+    for (found, [x, y, z]) in corners.iter().zip([
+        [-10., 0., 0.],
+        [10., 0., 0.],
+        [-10., lean, 5.],
+        [10., lean, 5.],
+    ]) {
+        // Moved in along the flat side, the top corners keep `x` only at the bottom.
+        let expected = Point3::new(if z == 0. { x } else { found.x }, y, z);
+        assert!((*found - expected).length() <= BASE_TOLERANCE, "{found:?}");
+    }
+    // At the arch's top, where its normal is y, the top edge is `lean` below it.
+    let apex = Point3::new(0., 10. - lean, 5.);
+    let nearest = drafted
+        .edges()
+        .map(|(_, edge)| {
+            let curve = edge.curve_local();
+            let u = curve.project(&apex, None).expect("the apex projects");
+            (curve.point(u) - apex).length()
+        })
+        .fold(f64::INFINITY, f64::min);
+    assert!(nearest <= BASE_TOLERANCE, "{nearest}");
+    let sweeps = drafted
+        .faces()
+        .filter(|(f, _)| {
+            let record = drafted.face_record(*f).expect("a face of the part");
+            matches!(record.surface_local().as_geometry(), Surface::Sweep(_))
+        })
+        .count();
+    assert_eq!(sweeps, 1);
+}
+
+/// The faces of `part` whose normals are across z: its sides, not its caps.
+fn sides(part: &Part) -> Vec<FaceKey> {
+    part.faces()
+        .map(|(f, _)| f)
+        .filter(|&f| {
+            let face = part.face(f).expect("a face of the part");
+            let (_, p) = face.point_inside_local().expect("a point inside");
+            let normal = face.surface_normal_at_local(p).expect("a normal");
+            normal.z.abs() < 0.5
+        })
+        .collect()
+}
+
+/// The least distance from `p` to an edge of `part`.
+fn nearest_edge(part: &Part, p: Point3) -> f64 {
+    part.edges()
+        .map(|(_, edge)| {
+            let curve = edge.curve_local();
+            let u = curve.project(&p, None).expect("the point projects");
+            (curve.point(u) - p).length()
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
+#[test]
+fn an_arch_drafted_out_carries_its_spline_side_on_past_its_corners_to_meet_the_flat_side() {
+    let part = arch();
+    let neutral = Through {
+        point: Point3::ZERO,
+        direction: Vector3::Z,
+    };
+    let angle = -5f64.to_radians();
+    let (drafted, _) = edit_fork(&part, |target| {
+        golf_ops::draft(target, &sides(&part), &neutral, angle)
+    })
+    .expect("the arch drafts out");
+    assert_eq!(drafted.validate(), Vec::<Issue>::new());
+    assert_eq!((drafted.faces().count(), drafted.edges().count()), (4, 6));
+    let lean = 5. * angle.abs().tan();
+    // The corners at the bottom stay; those at the top are on the flat side, leaning out by
+    // `lean`, past the parabola's ends.
+    let mut corners = drafted
+        .vertices()
+        .map(|(_, vertex)| vertex.point_local())
+        .collect::<Vec<_>>();
+    corners.sort_by(|a, b| a.z.total_cmp(&b.z).then(a.x.total_cmp(&b.x)));
+    assert_eq!(corners.len(), 4);
+    for (found, [x, y, z]) in corners.iter().zip([
+        [-10., 0., 0.],
+        [10., 0., 0.],
+        [-10., -lean, 5.],
+        [10., -lean, 5.],
+    ]) {
+        let expected = Point3::new(if z == 0. { x } else { found.x }, y, z);
+        assert!((*found - expected).length() <= BASE_TOLERANCE, "{found:?}");
+        assert!(z == 0. || found.x.abs() > 10., "{found:?}");
+    }
+    let apex = Point3::new(0., 10. + lean, 5.);
+    let nearest = nearest_edge(&drafted, apex);
+    assert!(nearest <= BASE_TOLERANCE, "{nearest}");
+}
+
+#[test]
+fn a_prism_on_a_closed_spline_in_two_halves_drafts_both_ways() {
+    // The periodic cubic whose control points are the corners of a square 20 across, cut at two
+    // of its knots: halfway between its knots, where its normal is along x or y, it is 55/6 from
+    // its centre.
+    let corners = [(10., 10.), (-10., 10.), (-10., -10.), (10., -10.)];
+    let nurbs = golf_core::nurbs::Spline::new(
+        golf_core::nurbs::KnotVector::new((-3..=7).map(f64::from).collect(), 3, true)
+            .expect("periodic cubic knots"),
+        (0..7)
+            .map(|i| {
+                let (x, y) = corners[i % 4];
+                Point2::new(x, y)
+            })
+            .collect(),
+        None,
+    )
+    .expect("a periodic cubic");
+    let mut sketch = Sketch::new(SketchSurface::XY);
+    for (from, to) in [(0., 2.), (2., 4.)] {
+        let half = nurbs.segment(from, to).expect("a half of the loop");
+        sketch.add(golf_sketch::Entity::Spline(half));
+    }
+    let region = regions(&wires(&sketch, 1e-9).expect("the halves join"))
+        .pop()
+        .expect("the halves bound a region");
+    let part = golf_ops::extrude(&region, &Isometry3::IDENTITY, 5.)
+        .expect("it extrudes")
+        .0;
+    let neutral = Through {
+        point: Point3::ZERO,
+        direction: Vector3::Z,
+    };
+    for angle in [5f64.to_radians(), -5f64.to_radians()] {
+        let (drafted, _) = edit_fork(&part, |target| {
+            golf_ops::draft(target, &sides(&part), &neutral, angle)
+        })
+        .unwrap_or_else(|e| panic!("{angle}: {e:?}"));
+        assert_eq!(drafted.validate(), Vec::<Issue>::new(), "{angle}");
+        assert_eq!(
+            (drafted.faces().count(), drafted.edges().count()),
+            (4, 6),
+            "{angle}"
+        );
+        let reach = 55. / 6. - 5. * angle.tan();
+        for p in [Point3::new(0., reach, 5.), Point3::new(-reach, 0., 5.)] {
+            let nearest = nearest_edge(&drafted, p);
+            assert!(
+                nearest <= BASE_TOLERANCE,
+                "{angle}: {p:?} is {nearest} from an edge"
+            );
+        }
+    }
 }

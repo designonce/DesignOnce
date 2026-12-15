@@ -10,6 +10,7 @@ use core::f64::consts::PI;
 
 use golf_core::geometry::FaceKey;
 use golf_core::geometry::Surface;
+use golf_core::mesh::MeshError;
 use golf_core::part::Part;
 use golf_ops::BooleanOp;
 use golf_sketch::Sketch;
@@ -21,6 +22,7 @@ use golf_spaces::Vector3;
 use golf_visibility::FaceVisibility;
 use golf_visibility::Facing;
 use golf_visibility::MeshedBody;
+use golf_visibility::Skipped;
 use golf_visibility::View;
 use golf_visibility::Visibility;
 use golf_visibility::VisibilityError;
@@ -187,30 +189,35 @@ fn a_zero_direction_and_a_chord_that_is_not_positive_are_errors() {
 
 #[test]
 fn a_face_the_mesher_cannot_mesh_is_skipped_and_hides_nothing() {
-    // A thread's groove of a whole turn cut into a hole's wall leaves the wall a cylinder with a
-    // loop round it, which the mesher cannot start on.
-    let mut part = block(10., 10., 6.);
-    cut(&mut part, cylinder(2.85, 8.), (5., 5., -1.));
-    cut(&mut part, thread(1.), (5., 5., 1.5));
-    let wall = faces_on(
-        &part,
-        |s| matches!(s, Surface::Cylinder(c) if (c.radius() - 2.85).abs() <= ROUNDING),
-    );
-    let found = meshed(&part)
-        .visibility(Vector3::Z)
+    // The step's mesh with the higher step's triangles taken out and the face listed as failed, as
+    // the mesher gives a face it cannot mesh. Whole, the higher step hides half the lower.
+    let mut part = block(4., 3., 2.);
+    cut(&mut part, block(2., 3., 1.), (2., 0., 1.));
+    let [high, low] =
+        [(2., 0.), (1., 2.)].map(|(z, x)| plane(&part, Vector3::Z, Vector3::new(x, 0., z)));
+    let tolerance = MeshTolerance::new(CHORD, 0.5);
+    let mut made = joined(&part, &tolerance).expect("the mesh");
+    assert_eq!(made.failed, vec![]);
+    made.mesh.triangles.retain(|t| t.face != high);
+    let error = MeshError::Stalled { face: high };
+    made.failed.push((high, error.clone()));
+    let found = MeshedBody::from_mesh(&part, made, &tolerance)
+        .expect("the body")
+        .visibility(Vector3::new(-1., 0., 1.))
         .expect("the visibility");
     assert_eq!(
-        found.skipped.iter().map(|s| s.face).collect::<Vec<_>>(),
-        wall
+        found.skipped,
+        vec![Skipped {
+            face: high,
+            error: VisibilityError::Mesh(error)
+        }]
     );
-    assert!(matches!(found.skipped[0].error, VisibilityError::Mesh(_)));
     assert_eq!(found.faces.len(), part.faces().count() - 1);
-    assert!(
-        found
-            .faces
-            .values()
-            .all(|f| !f.blocked_by.contains(&wall[0]))
-    );
+    assert!(!found.faces.contains_key(&high));
+    assert!(found.faces.values().all(|f| !f.blocked_by.contains(&high)));
+    let low = &found.faces[&low];
+    assert_eq!(low.blocked_by, vec![]);
+    assert_eq!(low.visible_share(), Some(1.));
 }
 
 #[test]

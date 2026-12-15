@@ -9,9 +9,10 @@ The tests in `golf_core/tests/` whose names start with `nurbs_` check this contr
   a value that is not finite give `None`.
 - `Spline::extended` carries a curve on past either end of its domain along the polynomial of its
   end span, and `SplineSurface::extended` a surface past any side of its domain, row by row; over
-  the old domain each is unchanged, to rounding. A surface's closed direction is not carried on, as
-  its parameters wrap; it and a direction carried on by nothing keep their knots and period. A
-  weight carried on to zero or less is an error.
+  the old domain each is unchanged, to rounding, with the same knots inside it, so its continuity at
+  them is unchanged. A surface's closed direction is not carried on, as its parameters wrap; it and
+  a direction carried on by nothing keep their knots and period. A weight carried on to zero or less
+  is an error.
 - `BezierPatch::split` cuts a patch along one parameter, at a value inside it, into two patches of
   the same surface, each over the part of the parameters it covers.
 - `BezierPatch::beyond` proves separation from a point by a distance along a unit direction. Invalid

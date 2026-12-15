@@ -62,10 +62,30 @@ fn an_extrusion_runs_along_the_normal_or_against_it() {
         .extrude_along(Vector3::new(0., 0., -2.), 3.)
         .expect("an extrusion along the normal");
     assert!(near(z_range(&along), [-3., 0.]), "{:?}", z_range(&along));
-    let error = rectangle
+    // Leaning at 45 degrees, the solid rises 3 / √2 and keeps the rectangle's area at every height.
+    let rise = 3. / 2_f64.sqrt();
+    let leaning = rectangle
         .extrude_along(Vector3::new(1., 0., 1.), 3.)
-        .expect_err("an oblique extrusion");
-    assert_eq!(error.kind, ErrorKind::Unsupported);
+        .expect("an extrusion leaning from the normal");
+    volume_is(&leaning, 40. * rise);
+    assert!(
+        near(z_range(&leaning), [0., rise]),
+        "{:?}",
+        z_range(&leaning)
+    );
+    let back = rectangle
+        .extrude_along(Vector3::new(1., 0., 1.), -3.)
+        .expect("an extrusion against a leaning direction");
+    assert!(near(z_range(&back), [-rise, 0.]), "{:?}", z_range(&back));
+    let disc = Sketch::circle(2.)
+        .expect("a circle")
+        .extrude_along(Vector3::new(0., 1., 1.), 3.)
+        .expect("a circle extruded leaning");
+    volume_is(&disc, PI * 4. * rise);
+    let error = rectangle
+        .extrude_along(Vector3::X, 3.)
+        .expect_err("an extrusion in the sketch's plane");
+    assert_eq!(error.kind, ErrorKind::InvalidArgument);
 }
 
 #[test]
@@ -235,7 +255,7 @@ fn a_rounded_taper_fills_the_corners_its_sides_open_with_cones() {
 }
 
 #[test]
-fn a_tapered_extrusion_of_splines_is_unsupported() {
+fn a_tapered_extrusion_of_a_spline_narrows_or_widens_from_the_sketch() {
     let spline = golf_modelling_api::SketchCurve::spline(
         &[
             Point2::new(0., 0.),
@@ -250,11 +270,40 @@ fn a_tapered_extrusion_of_splines_is_unsupported() {
         end: Point2::new(0., 0.),
     };
     let sketch = Sketch::from_curves(&[spline, chord]).expect("a sketch");
-    let error = sketch
+    let part = sketch
         .extrude_tapered(2., 5.)
-        .expect_err("a spline's side cannot be drafted");
-    assert_eq!(error.kind, ErrorKind::Unsupported, "{error}");
-    assert!(error.message.contains("spline"), "{error}");
+        .expect("a spline's side leans in");
+    assert!(part.is_valid(), "{:?}", part.validate());
+    assert_eq!(part.num_solids(), 1);
+    // Leaning in, the bottom is the widest section: the chord's ends.
+    let found = part.bounding_box().expect("a bounding box");
+    let rounding = 1e-6;
+    assert!(
+        (found.min.x - 0.).abs() <= rounding && (found.max.x - 4.).abs() <= rounding,
+        "x from {} to {}",
+        found.min.x,
+        found.max.x
+    );
+    assert!(
+        (found.max.z - 2.).abs() <= rounding,
+        "up to {}",
+        found.max.z
+    );
+    // Leaning out, the spline's side is carried on past its ends to meet the chord's, which leans
+    // out to y = -2 tan 5° at the top.
+    let out = sketch
+        .extrude_tapered(2., -5.)
+        .expect("a spline's side leans out");
+    assert!(out.is_valid(), "{:?}", out.validate());
+    assert_eq!(out.num_solids(), 1);
+    let found = out.bounding_box().expect("a bounding box");
+    let lowest = -2. * golf_spaces::real::tan(5f64.to_radians());
+    assert!(
+        (found.min.y - lowest).abs() <= rounding && (found.max.z - 2.).abs() <= rounding,
+        "y from {}, up to {}",
+        found.min.y,
+        found.max.z
+    );
 }
 
 #[test]
@@ -348,6 +397,41 @@ fn a_profile_drawn_out_from_and_along_an_axis_revolves_about_it_anywhere() {
         .revolve_about(&Axis::Z, Vector3::new(0., 0., -1.), 360.)
         .expect_err("a start along the axis");
     assert_eq!(error.kind, ErrorKind::InvalidArgument, "{error}");
+}
+
+#[test]
+fn a_half_section_with_a_spline_revolves_to_the_volume_pappus_gives() {
+    // An impeller hub's half section: its curve from the inlet out to the exducer is a spline.
+    let curve = (0..11)
+        .map(|i| {
+            let t = f64::from(i) * 0.157;
+            Point2::new(4.5 + 15.5 * (1. - t.cos()), 13. * t.sin())
+        })
+        .collect::<Vec<_>>();
+    let line = |a: (f64, f64), b: (f64, f64)| SketchCurve::Line {
+        start: Point2::new(a.0, a.1),
+        end: Point2::new(b.0, b.1),
+    };
+    let (first, last) = (curve[0], curve[10]);
+    let section = Sketch::from_curves(&[
+        line((3., -3.), (4.5, -3.)),
+        line((4.5, -3.), (first.x, first.y)),
+        SketchCurve::spline(&curve, None).expect("a spline through the points"),
+        line((last.x, last.y), (20., 16.)),
+        line((20., 16.), (3., 16.)),
+        line((3., 16.), (3., -3.)),
+    ])
+    .expect("a closed section");
+    let part = section
+        .revolve_about(&Axis::Z, Vector3::X, 360.)
+        .expect("a section with a spline revolves");
+    assert!(part.is_valid());
+    // By Pappus, the volume is the section's area times the distance its centroid travels, both
+    // measured on a slab of the section.
+    let slab = section.extrude(1.).expect("a slab of the section");
+    let area = slab.volume().expect("a closed slab");
+    let centroid = slab.centre().expect("a closed slab").x;
+    volume_is(&part, area * 2. * PI * centroid);
 }
 
 #[test]
@@ -593,17 +677,18 @@ fn a_loft_joins_its_sections_in_order() {
         .expect("a plate")
         .cut(&circle)
         .expect("a hole");
-    let error = Part::loft(
-        &[
-            holed.clone(),
-            holed
-                .moved(&Location::translation(0., 0., 5.).expect("finite location"))
-                .expect("finite sketch placement"),
-        ],
-        LoftMatching::Length,
-    )
-    .expect_err("a section with a hole");
-    assert_eq!(error.kind, ErrorKind::Unsupported);
+    let up = |s: &Sketch| {
+        s.moved(&Location::translation(0., 0., 5.).expect("finite location"))
+            .expect("finite sketch placement")
+    };
+    // The plate less the hole, which runs straight up.
+    let part = Part::loft(&[holed.clone(), up(&holed)], LoftMatching::Length)
+        .expect("sections with holes loft hole to hole");
+    volume_is(&part, 5. * (36. - 4. * PI));
+    let plain = Sketch::rectangle(6., 6.).expect("a plate");
+    let error = Part::loft(&[holed, up(&plain)], LoftMatching::Length)
+        .expect_err("sections with different numbers of holes");
+    assert_eq!(error.kind, ErrorKind::InvalidArgument);
 }
 
 #[test]
@@ -1167,10 +1252,18 @@ fn build123ds_helix_starts_where_build123d_starts_it() {
         Vector3::new(0., -6. * PI, -2.),
         Point3::new(3., 0., -6.),
     );
+    // A negative pitch turns it clockwise about its direction as it rises.
+    let left = Path::helix(-2., 6.5, 3., Point3::ZERO, Vector3::Z).expect("a left-handed helix");
+    runs(
+        &left,
+        Point3::new(3., 0., 0.),
+        Vector3::new(0., -6. * PI, 2.),
+        Point3::new(0., -3., 6.5),
+    );
 }
 
 #[test]
-fn a_helix_of_no_size_or_turning_the_other_way_is_refused() {
+fn a_helix_of_no_size_is_refused() {
     let z = Axis::new(Point3::ZERO, Vector3::Z).expect("an axis");
     let invalid = [
         Path::helix(2., 6., 0., Point3::ZERO, Vector3::Z),
@@ -1204,8 +1297,6 @@ fn a_helix_of_no_size_or_turning_the_other_way_is_refused() {
         let error = result.expect_err("no helix");
         assert_eq!(error.kind, ErrorKind::InvalidArgument, "{error}");
     }
-    let error = Path::helix(-2., 6., 3., Point3::ZERO, Vector3::Z).expect_err("left-handed");
-    assert_eq!(error.kind, ErrorKind::Unsupported, "{error}");
 }
 
 /// The length of a helix whose radius goes from `r0` to `r1` linearly in the angle over `turns`
@@ -1280,13 +1371,13 @@ fn a_circle_swept_along_a_tapered_helix_has_its_area_times_the_length() {
         assert!(spring.is_valid(), "{:?}", spring.validate());
         volume_is(&spring, 0.16 * PI * length);
     }
-    let error = Sketch::rectangle(1., 0.5)
+    let blade = Sketch::rectangle(1., 0.5)
         .expect("a blade")
         .moved(&Location::translation(start.x, start.y, start.z).expect("finite location"))
         .expect("finite sketch placement")
         .sweep_with(&taper, FrameMode::Frenet)
-        .expect_err("a Frenet frame along a tapered helix carries only a circle");
-    assert_eq!(error.kind, ErrorKind::Unsupported, "{error}");
+        .expect("a Frenet frame along a tapered helix carries a rectangle");
+    assert!(blade.is_valid(), "{:?}", blade.validate());
 }
 
 #[test]
@@ -1332,10 +1423,11 @@ fn a_spline_path_sweeps_a_profile_along_it() {
         .filter(|f| f.kind(&clip).ok() == Some(golf_modelling_api::SurfaceKind::Plane))
         .count();
     assert_eq!(planes, 4);
+    // The arm bends one way and then the other, so its principal normal turns over between.
     let error = section
         .sweep_with(&arm, FrameMode::Frenet)
-        .expect_err("a Frenet frame along a spline");
-    assert_eq!(error.kind, ErrorKind::Unsupported, "{error}");
+        .expect_err("a Frenet frame through an inflection");
+    assert_eq!(error.kind, ErrorKind::Failed, "{error}");
 }
 
 #[test]
@@ -1373,10 +1465,28 @@ fn a_translational_sweep_keeps_the_sketch_as_drawn_along_the_path() {
         .expect_err("a path in the sketch's plane");
     assert_eq!(error.kind, ErrorKind::InvalidArgument, "{error}");
     let helix = Path::helix(2., 6., 3., Point3::ZERO, Vector3::Z).expect("a helix");
-    let error = rectangle
+    let coil = rectangle
         .sweep_translated(&helix)
-        .expect_err("a helix path");
-    assert_eq!(error.kind, ErrorKind::Unsupported, "{error}");
+        .expect("a helix about the sketch's normal");
+    assert!(coil.is_valid(), "{:?}", coil.validate());
+    volume_is(&coil, 2. * 3. * 6.);
+    // Leaning by θ = atan 0.05 from z, its height along z changes by at most 3 sin θ ≈ 0.15 a
+    // radian as it turns, less than its rise of cos θ / π ≈ 0.318 a radian; after three whole
+    // turns it ends 6 cos θ above its start.
+    let lean = Vector3::new(0.05, 0., 1.);
+    let leaning = Path::helix(2., 6., 3., Point3::ZERO, lean).expect("a helix");
+    let coil = rectangle
+        .sweep_translated(&leaning)
+        .expect("a helix leaning a little from the sketch's normal");
+    assert!(coil.is_valid(), "{:?}", coil.validate());
+    volume_is(&coil, 2. * 3. * 6. / lean.length());
+    // Leaning by 45°, it rises 1 / (π √2) ≈ 0.225 a radian, and its turning moves it up and down
+    // along z by as much as 3 / √2 ≈ 2.12 a radian.
+    let steep = Path::helix(2., 6., 3., Point3::ZERO, Vector3::new(1., 0., 1.)).expect("a helix");
+    let error = rectangle
+        .sweep_translated(&steep)
+        .expect_err("a helix that dips as it turns about a leaning axis");
+    assert_eq!(error.kind, ErrorKind::InvalidArgument, "{error}");
 }
 
 #[test]
@@ -1453,7 +1563,7 @@ fn a_sketch_facing_back_along_the_path_is_swept_where_it_was_drawn() {
 }
 
 #[test]
-fn a_frenet_frame_along_a_spline_carries_only_a_circle_about_the_path() {
+fn a_frenet_frame_along_a_spline_carries_a_circle_off_the_path() {
     let path = Path::spline(
         &[
             Point3::ZERO,
@@ -1474,10 +1584,10 @@ fn a_frenet_frame_along_a_spline_carries_only_a_circle_about_the_path() {
         .placed_on(&plane)
         .expect("finite plane placement");
     assert!(about.sweep_with(&path, FrameMode::Frenet).is_ok());
-    let error = about
+    let off = about
         .translated(0.7, 0.)
         .expect("finite sketch motion")
         .sweep_with(&path, FrameMode::Frenet)
-        .expect_err("a circle off the path");
-    assert_eq!(error.kind, ErrorKind::Unsupported, "{error}");
+        .expect("a circle off the path");
+    assert!(off.is_valid(), "{:?}", off.validate());
 }

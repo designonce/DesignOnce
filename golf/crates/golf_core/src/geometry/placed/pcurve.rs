@@ -11,6 +11,10 @@ use crate::geometry::Isometry;
 use crate::geometry::UVmm;
 use crate::geometry::Umm;
 
+/// The most times [`Pcurve::reach`] halves a NURBS piece that may reach further than the curve's
+/// points found so far. Each halving takes the control points about four times closer to the curve.
+const REACH_HALVINGS: usize = 8;
+
 /// A pcurve: a curve in a surface's parameters, placed by its isometry, sharing its edge's `u`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pcurve {
@@ -295,8 +299,9 @@ impl Pcurve {
         self.reach(|p| p[axis].abs())
     }
 
-    /// A bound on the largest `measure` of the pcurve's points, exact for lines, for a `measure`
-    /// that is a seminorm no larger than the length, such as the length or one coordinate's size.
+    /// A bound on the largest of zero and the `measure` of the pcurve's points, exact for lines
+    /// and close for NURBS, for a convex `measure` that changes by no more than the distance moved,
+    /// such as the length, one coordinate's size, or one coordinate.
     ///
     /// # Errors
     ///
@@ -313,14 +318,53 @@ impl Pcurve {
             }
             Curve::Circle(c) => centre + c.radius(),
             Curve::Ellipse(e) => centre + e.x_radius().max(e.y_radius()),
-            Curve::Nurbs(n) => n
-                .spline()
-                .control_points()
-                .map(|p| measure(placement * p))
-                .try_fold(0f64, |most, value| {
-                    value.is_finite().then_some(most.max(value))
-                })
-                .ok_or(GeometryError::Coefficient)?,
+            Curve::Nurbs(n) => {
+                if !n
+                    .spline()
+                    .control_points()
+                    .all(|p| measure(placement * p).is_finite())
+                {
+                    return Err(GeometryError::Coefficient);
+                }
+                // A piece with positive weights lies in the hull of its control points, where a
+                // seminorm is largest at one of them, and its ends are on the curve. Pieces that
+                // cannot reach past an end found are dropped; the rest are halved.
+                let most = |piece: &[crate::nurbs::Homogeneous<Vector2>]| {
+                    piece
+                        .iter()
+                        .map(|p| measure(placement * p.point()))
+                        .fold(0f64, f64::max)
+                };
+                let ends = |pieces: &[Vec<crate::nurbs::Homogeneous<Vector2>>]| {
+                    pieces
+                        .iter()
+                        .flat_map(|piece| piece.first().into_iter().chain(piece.last()))
+                        .map(|p| measure(placement * p.point()))
+                        .fold(0f64, f64::max)
+                };
+                let mut pieces = n
+                    .spline()
+                    .bezier_segments()
+                    .into_iter()
+                    .map(|s| s.points)
+                    .collect::<Vec<_>>();
+                let mut reached = ends(&pieces);
+                for _ in 0..REACH_HALVINGS {
+                    pieces = pieces
+                        .iter()
+                        .filter(|piece| most(piece) > reached)
+                        .flat_map(|piece| {
+                            let (low, high) = crate::nurbs::bezier_split(piece, 0.5);
+                            [low, high]
+                        })
+                        .collect();
+                    reached = reached.max(ends(&pieces));
+                }
+                pieces
+                    .iter()
+                    .map(|piece| most(piece))
+                    .fold(reached, f64::max)
+            }
             _ => return Err(GeometryError::UnsupportedCurve),
         };
         match reach.is_finite() {
@@ -1096,6 +1140,27 @@ mod tests {
             line.piece(ORIGIN - 1., ORIGIN + 1.),
             Err(GeometryError::ParameterRange { .. })
         ));
+    }
+
+    #[test]
+    fn the_reach_of_a_nurbs_closes_on_its_points_not_its_control_points() {
+        /// How far past the curve's reach the bound may be: the halved pieces' control points are
+        /// within about a ten-thousandth of the curve.
+        const CLOSE: f64 = 1e-3;
+        // y = 42 t (1 - t), at most 10.5 at the middle, under control points at 14; moved up 1.
+        let arch = crate::nurbs::Spline::bezier(vec![
+            Vector2::new(-10., 0.),
+            Vector2::new(-10., 14.),
+            Vector2::new(10., 14.),
+            Vector2::new(10., 0.),
+        ])
+        .expect("a cubic");
+        let pcurve = Pcurve::new(
+            Curve::Nurbs(crate::geometry::NurbsCurve::new(arch).expect("zero start parameter")),
+            golf_spaces::Rigid::new(Isometry::<2>::translation(0., 1.)).expect("valid rigid"),
+        );
+        let reach = pcurve.reach_along(1).expect("a finite reach");
+        assert!((11.5..=11.5 + CLOSE).contains(&reach), "{reach}");
     }
 
     #[test]

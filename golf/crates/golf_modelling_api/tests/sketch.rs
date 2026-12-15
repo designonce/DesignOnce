@@ -721,7 +721,7 @@ fn a_ring_split_and_filleted_rounds_each_corner_against_its_arc() {
 }
 
 #[test]
-fn a_fillet_too_large_an_offset_leaving_nothing_and_a_spline_corner_are_refused() {
+fn a_fillet_too_large_and_an_offset_leaving_nothing_are_refused() {
     let too_large = Sketch::rectangle(2., 2.)
         .expect("a square")
         .fillet_corners(1.5)
@@ -732,6 +732,10 @@ fn a_fillet_too_large_an_offset_leaving_nothing_and_a_spline_corner_are_refused(
         .offset(-0.6)
         .expect_err("nothing is left");
     assert_eq!(nothing.kind, ErrorKind::InvalidArgument, "{nothing}");
+}
+
+#[test]
+fn corners_beside_a_spline_round() {
     let arch = Sketch::from_curves(&[
         SketchCurve::spline(
             &[
@@ -748,8 +752,17 @@ fn a_fillet_too_large_an_offset_leaving_nothing_and_a_spline_corner_are_refused(
         },
     ])
     .expect("an arch");
-    let spline = arch.fillet_corners(0.1).expect_err("a spline's corner");
-    assert_eq!(spline.kind, ErrorKind::Unsupported, "{spline}");
+    let rounded = arch.fillet_corners(0.1).expect("a spline's corners round");
+    let curves = rounded.curves().expect("the rounded arch's curves");
+    let arcs = curves
+        .iter()
+        .filter(|c| matches!(c, SketchCurve::Arc { .. }))
+        .count();
+    assert_eq!(
+        (curves.len(), arcs),
+        (4, 2),
+        "a line, a spline and two arcs"
+    );
 }
 
 #[test]

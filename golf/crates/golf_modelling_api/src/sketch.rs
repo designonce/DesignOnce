@@ -893,8 +893,8 @@ impl Sketch {
     }
 
     /// The sketch with each corner of its outlines and holes, where the curves either side meet at
-    /// an angle, rounded by an arc of `radius` touching both. A radius too large for the curves
-    /// beside a corner is refused, and a corner beside a spline is not supported yet.
+    /// an angle, rounded by an arc of `radius` touching both, whether they are lines, arcs or
+    /// splines. A radius too large for the curves beside a corner is refused.
     pub fn fillet_corners(&self, radius: f64) -> Result<Self> {
         let op = "fillet_corners";
         positive(op, &[radius])?;
@@ -1600,10 +1600,6 @@ impl SketchCurve {
 fn sketch_error(operation: &'static str, e: golf_sketch::SketchError) -> ModelError {
     use golf_sketch::SketchError as E;
     match e {
-        E::CornerCurve(_) => ModelError::unsupported(
-            operation,
-            "rounding a corner beside a curve other than a line or an arc",
-        ),
         E::Geometry(GeometryError::UnsupportedCurve) => {
             ModelError::unsupported(operation, "these curves")
         }

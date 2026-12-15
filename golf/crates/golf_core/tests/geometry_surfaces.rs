@@ -492,6 +492,58 @@ fn a_spheres_bounds_hold_at_sampled_points() {
     }
 }
 
+#[test]
+fn a_spline_revolutions_bounds_are_proven_and_hold_at_sampled_points() {
+    // A wavy cubic, placed off the axis and turned about it.
+    let profile = golf_core::nurbs::Spline::new(
+        golf_core::nurbs::KnotVector::new(vec![0., 0., 0., 0., 0.4, 1.5, 3., 3., 3., 3.], 3, false)
+            .expect("clamped cubic knots"),
+        [
+            (0., 0.),
+            (3., 0.5),
+            (0.5, 1.5),
+            (4., 2.),
+            (1., 3.),
+            (2., 4.),
+        ]
+        .map(|(x, z)| Vector2::new(x, z))
+        .to_vec(),
+        None,
+    )
+    .expect("a control point for each basis function");
+    let profile =
+        Curve::Nurbs(golf_core::geometry::NurbsCurve::new(profile).expect("the profile has size"));
+    let revolution =
+        golf_core::geometry::Revolution::new(profile, Isometry2::translation(1.5, -1.))
+            .expect("the profile is off the axis");
+    let turn = core::f64::consts::TAU * revolution.u_scale();
+    let surface = Surface::Revolution(Box::new(revolution));
+    // Part of the profile, across a knot.
+    let (lo, hi) = (UVmm::new(0., 0.2), UVmm::new(turn, 1.1));
+    let bounds = surface.second_bounds(lo, hi);
+    assert!(bounds.error.is_proven());
+    let h = 1e-5;
+    for i in 0..=20 {
+        for j in 0..=20 {
+            let at = UVmm::new(
+                lo.u() + (hi.u() - lo.u()) * f64::from(i) / 20.,
+                lo.v() + (hi.v() - lo.v() - h) * f64::from(j) / 20.,
+            );
+            let [su, sv] = surface.derivatives(at);
+            let [su_u, sv_u] = surface.derivatives(UVmm::new(at.u() + h, at.v()));
+            let [_, sv_v] = surface.derivatives(UVmm::new(at.u(), at.v() + h));
+            let measured = [
+                ((su_u - su) / h).length(),
+                ((sv_u - sv) / h).length(),
+                ((sv_v - sv) / h).length(),
+            ];
+            for (k, (m, b)) in measured.iter().zip(bounds.value).enumerate() {
+                assert!(*m <= b + 1e-3, "{k}: {m} over {b}");
+            }
+        }
+    }
+}
+
 /// The circle at height 2 round a radius 3 cylinder, as a straight pcurve along `u`.
 fn circle_on_a_cylinder() -> (Arc<Placed<Surface>>, SpaceCurve) {
     let cylinder = Arc::new(Placed::new(
@@ -1562,6 +1614,119 @@ fn a_sweep_is_clamped_outside_its_rectangle_and_wraps_round_a_whole_profile() {
         open.point(UVmm::new(0., 1.))
     );
     assert_eq!(open.point(UVmm::new(3., 1.)), open.point(UVmm::new(1., 1.)));
+}
+
+/// `sweep`, and a line along `v` of it at `u` from `v = from`, `length` long, one way or the
+/// other along it, from `origin` in its own `u`.
+fn along_v(
+    sweep: Sweep,
+    u: f64,
+    from: f64,
+    length: f64,
+    forward: bool,
+    origin: f64,
+) -> (Placed<Surface>, Pcurve) {
+    let turn = match forward {
+        true => core::f64::consts::FRAC_PI_2,
+        false => -core::f64::consts::FRAC_PI_2,
+    };
+    let pcurve = Pcurve::at_origin(
+        Line::new(length).expect("the length is positive").into(),
+        golf_spaces::Rigid::new(Isometry2::from_parts(
+            Vector2::new(u, from),
+            golf_spaces::Rotation2::new(turn),
+        ))
+        .expect("finite pcurve placement"),
+        origin,
+    )
+    .expect("a finite origin");
+    (
+        Placed::new(Surface::from(sweep), golf_spaces::Rigid::IDENTITY),
+        pcurve,
+    )
+}
+
+#[test]
+fn a_line_along_a_sweep_whose_frame_does_not_roll_is_its_circle_or_helix() {
+    use golf_core::geometry::CurveKind;
+    use golf_core::geometry::meet::Raised;
+    use golf_core::geometry::meet::Track;
+    /// Rounding in the sweep's and the sinusoid's points, about 5 from the origin.
+    const POINT_ROUNDING: f64 = 1e-12 * 32.;
+    /// Angles within which a pcurve runs along `v`, and radii below which a circle is a point.
+    const ANGULAR: f64 = 1e-9;
+    const LEAST_RADIUS: f64 = 1e-6;
+    const LENGTH: f64 = 6.;
+    let across = Pcurve::new(
+        Line::new(1.).expect("the length is positive").into(),
+        golf_spaces::Rigid::new(Isometry2::translation(-0.5, 0.2))
+            .expect("finite pcurve placement"),
+    );
+    let sweep_along = |path: Curve<Vector3>, mode: FrameMode| {
+        let span = path.span();
+        let frame = SweepFrame::analytic(
+            Placed::new(path, golf_spaces::Rigid::IDENTITY),
+            Vector3::new(0.3, -1., 0.4),
+            mode,
+        )
+        .expect("a frame along the path");
+        Sweep::new(across.clone(), Arc::new(frame), [Umm(0.), Umm(span)])
+            .expect("the profile is smaller than the path's bend")
+    };
+    let helix =
+        Curve::from(golf_core::geometry::Sinusoid::helix(3., 2., 2.).expect("a regular helix"));
+    let arc = Curve::from(
+        golf_core::geometry::Circle::new(5., 9. * core::f64::consts::PI).expect("an arc"),
+    );
+    let shape = |(surface, pcurve): (Placed<Surface>, Pcurve)| {
+        SpaceCurve::on_surface(Arc::new(surface), pcurve)
+            .expect("one deep is within the limit")
+            .borrowed()
+            .shape((Umm(0.), Umm(LENGTH)), ANGULAR, LEAST_RADIUS)
+    };
+    for (path, kind) in [(helix.clone(), CurveKind::Helix), (arc, CurveKind::Circle)] {
+        let sweep = sweep_along(path, FrameMode::Frenet);
+        for (forward, from, origin) in [(true, 1., 0.), (false, 9., 2.5)] {
+            let (surface, pcurve) = along_v(sweep.clone(), 0.3, from, LENGTH, forward, origin);
+            let raised = Raised {
+                surface: &surface,
+                pcurve: &pcurve,
+            };
+            let (wave, placed) = raised.sinusoid().expect("a circle or helix");
+            assert!(wave.constant_speed().is_some(), "{wave:?}");
+            for i in 0..=12 {
+                let s = LENGTH * f64::from(i) / 12.;
+                let found = placed * wave.point(Umm(s));
+                let expected = raised.at(origin + s);
+                assert!(
+                    (found - expected).length() <= POINT_ROUNDING,
+                    "{kind:?} at {s}: {found:?} against {expected:?}"
+                );
+            }
+        }
+        let (surface, pcurve) = along_v(sweep, 0.3, 1., LENGTH, true, 0.);
+        let start = Raised {
+            surface: &surface,
+            pcurve: &pcurve,
+        }
+        .at(0.);
+        let (found, radius) = shape((surface, pcurve));
+        assert_eq!(found, kind);
+        if let Some(radius) = radius {
+            assert!((radius - start.x.hypot(start.y)).abs() <= POINT_ROUNDING);
+        }
+    }
+    let rolling = sweep_along(helix, FrameMode::RotationMinimizing);
+    let (surface, pcurve) = along_v(rolling.clone(), 0.3, 1., LENGTH, true, 0.);
+    let raised = Raised {
+        surface: &surface,
+        pcurve: &pcurve,
+    };
+    assert!(raised.sinusoid().is_none());
+    assert_eq!(
+        shape(along_v(rolling, 0.3, 1., LENGTH, true, 0.)).0,
+        CurveKind::Nurbs
+    );
 }
 
 #[test]
@@ -3895,6 +4060,25 @@ fn an_extrusion_carried_on_past_its_section_ends_is_the_same_where_it_was() {
             let u = span * f64::from(k) / 10.;
             let moved = UVmm::new(u + shift[0], v + shift[1]);
             assert!((longer.point(moved) - surface.point(UVmm::new(u, v))).length() <= EXTENDED);
+        }
+    }
+}
+
+#[test]
+fn an_extrusion_of_a_nurbs_section_is_a_nurbs_surface_with_its_parameters() {
+    let arch = arch();
+    let span = arch.section().span();
+    let nurbs = arch
+        .nurbs([-2., 3.])
+        .expect("a valid surface")
+        .expect("a NURBS section");
+    assert_eq!(nurbs.v_knots().domain(), (-2., 3.));
+    let nurbs = Surface::Nurbs(golf_core::geometry::NurbsSurface::new(nurbs));
+    let surface = Surface::Extrusion(Box::new(arch));
+    for k in 0..=10 {
+        for v in [-2., 0., 3.] {
+            let uv = UVmm::new(span * f64::from(k) / 10., v);
+            assert!((nurbs.point(uv) - surface.point(uv)).length() <= EXTENDED);
         }
     }
 }

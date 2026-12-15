@@ -35,6 +35,13 @@ const REFERENCE_FRACTIONS: [f64; 8] = [
     0.875,
     1.,
 ];
+/// The most passes of [`frenet_frame`], each halving some intervals: enough to halve one interval
+/// down to the rounding of its parameters.
+const MAX_FRENET_PASSES: usize = 64;
+/// How far, as a length of unit vectors, x may move over an interval of [`frenet_frame`], its
+/// derivatives at the ends times a third of the width included, before the interval is halved
+/// without building the frame. A design value below the quarter [`HermiteFrame`] allows.
+const MOST_MOVE: f64 = 0.125;
 /// The least sine of the angle between a direction and the tangent it is moved across.
 const MIN_NORMAL_COMPONENT: f64 = 1e-12;
 /// The default tolerance on the directions at the profile radius, in millimetres.
@@ -42,7 +49,8 @@ const DEFAULT_TOLERANCE: f64 = 1e-6;
 /// The default most intervals of a frame.
 const DEFAULT_INTERVAL_LIMIT: usize = 16384;
 
-/// The accuracy [`rotation_minimizing_frame`] works to and the most work it does.
+/// The accuracy [`rotation_minimizing_frame`] and [`frenet_frame`] work to and the most work they
+/// do.
 #[derive(Clone, Copy, Debug)]
 pub struct FrameOptions {
     /// How far from the path, in millimetres, the frame's directions are checked; finite and above
@@ -124,25 +132,7 @@ pub fn rotation_minimizing_frame(
     initial_x: Vector3,
     options: &FrameOptions,
 ) -> Result<SweepFrame, SurfacingError> {
-    if !(options.profile_radius.is_finite()
-        && options.profile_radius > 0.
-        && options.tolerance.is_finite()
-        && options.tolerance > 0.
-        && options.max_intervals > 0
-        && initial_x.is_finite())
-    {
-        return Err(SurfacingError::Invalid(InvalidInput::FrameOptions));
-    }
-    let breaks = path.geometry.derivative_breaks();
-    if breaks.iter().any(|(_, continuity)| *continuity < 2) {
-        return Err(GeometryError::FrameSamples.into());
-    }
-    if path.geometry.period().is_some_and(|period| {
-        let span = path.geometry.span();
-        span > period || rounding::is_whole_period(0., span, period)
-    }) {
-        return Err(SurfacingError::Unsupported(UnsupportedInput::ClosedPath));
-    }
+    let breaks = checked_path(&path, initial_x, options)?;
     let speed_bounds = match path.as_geometry() {
         Curve::Nurbs(n) => n
             .spline()
@@ -264,6 +254,149 @@ pub fn rotation_minimizing_frame(
         parameters = refined(&parameters, &refine, options.max_intervals)?;
     }
     Err(SurfacingError::FrameUnsettled)
+}
+
+/// A frame along an open path whose curvature is continuous and nowhere zero, through x directions
+/// that keep their angle to the path's principal normal, as a Frenet frame's do: interpolated by a
+/// [`HermiteFrame::frenet`] until its x directions are within `options.tolerance` of those, at
+/// `options.profile_radius` from the path, by estimate. Its x at the start is `initial_x` moved
+/// across the tangent. [`UndefinedFrame`](GeometryError::UndefinedFrame) where the curvature is
+/// zero to rounding at a point the frame is made or checked at;
+/// [`FrameUnsettled`](crate::SurfacingError::FrameUnsettled) where the frame takes more than
+/// `options.max_intervals`.
+pub fn frenet_frame(
+    path: Placed<Curve<Vector3>>,
+    initial_x: Vector3,
+    options: &FrameOptions,
+) -> Result<SweepFrame, SurfacingError> {
+    let breaks = checked_path(&path, initial_x, options)?;
+    // The unit tangent, principal normal and binormal at `u`, placed as the path is, and the
+    // turn of x about the tangent, `|C'| τ` with the torsion τ = (C' × C'')·C''' / |C' × C''|².
+    let axes = |u: f64| {
+        let [_, first, second, third] = path
+            .derivatives::<4>(Umm(u))
+            .ok_or(GeometryError::UnsupportedCurve)?;
+        let bend = first.cross(second);
+        let binormal = bend
+            .try_normalize_over(rounding::of(first.length() * second.length()))
+            .ok_or(GeometryError::UndefinedFrame)?;
+        let tangent = first / first.length();
+        let turning = (second - tangent * tangent.dot(second)) / first.length();
+        let twist = first.length() * bend.dot(third) / bend.length_squared();
+        Ok::<_, SurfacingError>(([tangent, binormal.cross(tangent), binormal], turning, twist))
+    };
+    let ([tangent, normal, binormal], _, _) = axes(0.)?;
+    let x = (initial_x - tangent * tangent.dot(initial_x))
+        .try_normalize_over(MIN_NORMAL_COMPONENT * initial_x.length())
+        .ok_or(GeometryError::ParallelAxes)?;
+    let (along_normal, along_binormal) = (x.dot(normal), x.dot(binormal));
+    // The x direction at `u` and its derivative.
+    let frenet = |u: f64| {
+        let ([tangent, normal, binormal], turning, twist) = axes(u)?;
+        let x = normal * along_normal + binormal * along_binormal;
+        let derivative = tangent.cross(x) * twist - tangent * turning.dot(x);
+        Ok::<_, SurfacingError>((x, derivative))
+    };
+    let mut parameters = std::iter::once(0.)
+        .chain(breaks.iter().map(|(u, _)| u.0))
+        .chain(std::iter::once(path.geometry.span()))
+        .collect::<Vec<_>>();
+    for _ in 0..MAX_FRENET_PASSES {
+        let directions = parameters
+            .iter()
+            .map(|&u| frenet(u))
+            .collect::<Result<Vec<_>, SurfacingError>>()?;
+        // Intervals over which x moves too far for the frame to interpolate are halved first.
+        let quick = parameters
+            .windows(2)
+            .zip(directions.windows(2))
+            .map(|(u, x)| {
+                let width = u[1] - u[0];
+                (x[1].0 - x[0].0).length() + (x[0].1.length() + x[1].1.length()) * width / 3.
+                    > MOST_MOVE
+            })
+            .collect::<Vec<_>>();
+        if quick.contains(&true) {
+            parameters = refined(&parameters, &quick, options.max_intervals)?;
+            continue;
+        }
+        let samples = parameters
+            .iter()
+            .zip(&directions)
+            .map(|(&u, &(x, _))| (Umm(u), x))
+            .collect::<Vec<_>>();
+        let candidate = match HermiteFrame::frenet(path.clone(), &samples) {
+            Ok(candidate) => candidate,
+            Err(GeometryError::FrameInterval { from, .. }) => {
+                let split = parameters
+                    .windows(2)
+                    .map(|pair| pair[0] == from)
+                    .collect::<Vec<_>>();
+                parameters = refined(&parameters, &split, options.max_intervals)?;
+                continue;
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let refine = parameters
+            .windows(2)
+            .map(|pair| {
+                let error = REFERENCE_FRACTIONS
+                    .iter()
+                    .map(|&fraction| {
+                        let u = match fraction == 1. {
+                            true => pair[1],
+                            false => pair[0] + (pair[1] - pair[0]) * fraction,
+                        };
+                        let actual = candidate
+                            .derivatives::<1>(Umm(u))
+                            .ok_or(GeometryError::UndefinedFrame)?;
+                        Ok::<_, SurfacingError>((actual.axes[0][0] - frenet(u)?.0).length())
+                    })
+                    .try_fold(0f64, |most, error| error.map(|e| most.max(e)))?
+                    * options.profile_radius
+                    * ESTIMATE_MARGIN;
+                match error.is_finite() {
+                    true => Ok(error > options.tolerance),
+                    false => Err(SurfacingError::from(GeometryError::Coefficient)),
+                }
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        if !refine.contains(&true) {
+            return Ok(SweepFrame::interpolated(candidate));
+        }
+        parameters = refined(&parameters, &refine, options.max_intervals)?;
+    }
+    Err(SurfacingError::FrameUnsettled)
+}
+
+/// The path's derivative breaks, after checking the options and the path as the frames need:
+/// `Invalid` options, `FrameSamples` where the curvature may jump, `Unsupported` where the path is
+/// closed.
+fn checked_path(
+    path: &Placed<Curve<Vector3>>,
+    initial_x: Vector3,
+    options: &FrameOptions,
+) -> Result<Vec<(Umm, isize)>, SurfacingError> {
+    if !(options.profile_radius.is_finite()
+        && options.profile_radius > 0.
+        && options.tolerance.is_finite()
+        && options.tolerance > 0.
+        && options.max_intervals > 0
+        && initial_x.is_finite())
+    {
+        return Err(SurfacingError::Invalid(InvalidInput::FrameOptions));
+    }
+    let breaks = path.geometry.derivative_breaks();
+    if breaks.iter().any(|(_, continuity)| *continuity < 2) {
+        return Err(GeometryError::FrameSamples.into());
+    }
+    if path.geometry.period().is_some_and(|period| {
+        let span = path.geometry.span();
+        span > period || rounding::is_whole_period(0., span, period)
+    }) {
+        return Err(SurfacingError::Unsupported(UnsupportedInput::ClosedPath));
+    }
+    Ok(breaks)
 }
 
 fn refined(

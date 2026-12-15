@@ -41,10 +41,11 @@
   angle of more than 1e-9 (as a sine), with an arc of the radius touching both curves: inside the
   region where the wire turns the way it runs round the region, outside it where it turns the other
   way. Each curve is cut back to the arcs at its ends, and left out where they meet; joins where the
-  curves run on smoothly, and arcs no longer than the tolerance, are left out. A corner beside a
-  curve other than a line or an arc is `CornerCurve`, a radius that is not positive `Radius`, one
-  whose arc would reach past either curve's other end, or past the arc at that end, `TooLarge`, and
-  arcs that cross another loop, or leave a hole outside its region, `Crossing`.
+  curves run on smoothly, and arcs no longer than the tolerance, are left out. Beside a curve other
+  than a line or an arc, the arc's contact is found by Newton's method from samples along the curve.
+  A radius that is not positive is `Radius`, one whose arc would reach past either curve's other
+  end, or past the arc at that end, `TooLarge`, and arcs that cross another loop, or leave a hole
+  outside its region, `Crossing`.
 - `offset` grows regions by a distance, or shrinks them where it is negative: the result is bounded
   by the points that far outside them, or inside, with an arc of the distance about each corner the
   boundary moves away from. Regions that grow into each other become one, holes shrink as their

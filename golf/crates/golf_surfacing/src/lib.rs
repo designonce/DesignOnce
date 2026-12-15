@@ -7,8 +7,8 @@ SPDX-License-Identifier: MIT OR Apache-2.0 */
 //! - Lofts: [`compatible`] splits sections so that their pieces match, and [`loft_faces`] builds
 //!   the [`LoftFace`]s through them.
 //! - Caps: [`fill`] makes a [`Fill`], a surface across a closed loop of curves.
-//! - Sweeps: [`rotation_minimizing_frame`] carries a profile along a path without twist,
-//!   [`stations`] places it along a path of [`PathSegment`]s, and
+//! - Sweeps: [`rotation_minimizing_frame`] carries a profile along a path without twist and
+//!   [`frenet_frame`] with the path's torsion, [`stations`] places it along a path of [`PathSegment`]s, and
 //!   [`validate_sweep_separation`] proves that the swept sections do not meet.
 //!   [`fit_surface`] fits a B-spline surface to a sweep or an offset.
 //! - Blends: [`Canal`] is the surface of a rolling ball between two planes, and [`circle_arc`],
@@ -48,6 +48,7 @@ pub use fill::Side;
 pub use fill::fill;
 pub use fit::SurfaceFitOptions;
 pub use fit::fit_surface;
+pub use loft::Extent;
 pub use loft::LoftFace;
 pub use loft::LoftMatching;
 pub use loft::LoftPath;
@@ -64,9 +65,11 @@ pub use loft::turning;
 pub use pipe::PathSegment;
 pub use pipe::stations;
 pub use separation::SeparationOptions;
+pub use separation::SweptSection;
 pub use separation::validate_closed_sweep_separation;
 pub use separation::validate_sweep_separation;
 pub use transport::FrameOptions;
+pub use transport::frenet_frame;
 pub use transport::rotation_minimizing_frame;
 
 /// Why a surface or a curve on one could not be built.
@@ -85,7 +88,7 @@ pub enum SurfacingError {
     /// length, or an edge between parallel faces.
     #[error("invalid input: {0}")]
     Invalid(InvalidInput),
-    /// [`rotation_minimizing_frame`] did not reach its tolerance within
+    /// [`rotation_minimizing_frame`] or [`frenet_frame`] did not reach its tolerance within
     /// [`FrameOptions::max_intervals`].
     #[error("frame regularity or accuracy did not settle within the resource limits")]
     FrameUnsettled,
@@ -201,6 +204,9 @@ pub enum InvalidInput {
     /// A sweep radius that is not finite and above zero.
     #[error("a finite positive sweep radius is required")]
     SweepRadius,
+    /// Section bounds that are not finite, or whose least is above their most.
+    #[error("a swept section's bounds must be finite and in order")]
+    SectionBounds,
     /// A span or pair limit of zero.
     #[error("separation limits must be positive")]
     SeparationLimits,

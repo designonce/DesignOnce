@@ -87,10 +87,23 @@ impl<V: Coords> crate::nurbs::BezierSegment<V> {
     /// positive weights; `None` for an order past the limit, a span of no width, a weight that is
     /// not positive, and values that are not finite.
     pub fn derivative_bounds<const COUNT: usize>(&self) -> Option<[f64; COUNT]> {
+        self.derivative_bounds_over(self.domain.0, self.domain.1)
+    }
+
+    /// [`derivative_bounds`](Self::derivative_bounds) over the part of the span from `from` to
+    /// `to`, which lies within its domain; `None` also where the range is not inside the domain or
+    /// not increasing. Each derivative's control points are cut to the range, so the bounds close
+    /// on the derivatives' values as the range narrows.
+    pub fn derivative_bounds_over<const COUNT: usize>(
+        &self,
+        from: f64,
+        to: f64,
+    ) -> Option<[f64; COUNT]> {
         if COUNT > crate::nurbs::MAX_DEGREE + 1 {
             return None;
         }
-        let width = self.domain.1 - self.domain.0;
+        let (start, end) = self.domain;
+        let width = end - start;
         let anchor = self.points.first()?.point();
         let min_weight = self
             .points
@@ -98,6 +111,7 @@ impl<V: Coords> crate::nurbs::BezierSegment<V> {
             .map(|p| p.weight)
             .fold(f64::INFINITY, f64::min);
         if !(width.is_finite() && width > 0. && min_weight > 0.)
+            || !(start <= from && from < to && to <= end)
             || self
                 .points
                 .iter()
@@ -105,6 +119,20 @@ impl<V: Coords> crate::nurbs::BezierSegment<V> {
         {
             return None;
         }
+        // Cutting a net is a convex combination of its points, so it adds no more than rounding.
+        let cut = |net: &[Homogeneous<V>]| {
+            let mut piece = net.to_vec();
+            if piece.is_empty() {
+                return piece;
+            }
+            if to < end {
+                piece = crate::nurbs::chords::bezier_split(&piece, (to - start) / width).0;
+            }
+            if start < from {
+                piece = crate::nurbs::chords::bezier_split(&piece, (from - start) / (to - start)).1;
+            }
+            piece
+        };
         let mut net = self
             .points
             .iter()
@@ -113,11 +141,16 @@ impl<V: Coords> crate::nurbs::BezierSegment<V> {
                 weight: p.weight,
             })
             .collect::<Vec<_>>();
+        let min_weight = cut(&net)
+            .iter()
+            .map(|p| p.weight)
+            .fold(f64::INFINITY, f64::min);
         let mut weighted = [0.; COUNT];
         let mut weights = [0.; COUNT];
         for order in 0..COUNT {
-            weighted[order] = net.iter().map(|p| p.weighted.length()).fold(0., f64::max);
-            weights[order] = net.iter().map(|p| p.weight.abs()).fold(0., f64::max);
+            let piece = cut(&net);
+            weighted[order] = piece.iter().map(|p| p.weighted.length()).fold(0., f64::max);
+            weights[order] = piece.iter().map(|p| p.weight.abs()).fold(0., f64::max);
             let scale = net.len().saturating_sub(1) as f64 / width;
             net = net
                 .windows(2)
@@ -126,6 +159,9 @@ impl<V: Coords> crate::nurbs::BezierSegment<V> {
                     weight: (p[1].weight - p[0].weight) * scale,
                 })
                 .collect();
+        }
+        if min_weight.is_nan() || min_weight <= 0. {
+            return None;
         }
         let mut bounds = [0.; COUNT];
         for order in 0..COUNT {

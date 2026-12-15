@@ -110,12 +110,25 @@
   estimate, its x directions are within the tolerance of those carried, at the profile radius from
   the path. A path whose curvature may jump is `FrameSamples`, a closed path `Unsupported`, and one
   that needs more intervals than allowed `FrameUnsettled`.
-- `validate_sweep_separation` proves that the discs of the given radius across a frame's path, one
-  at each parameter of the range, do not meet each other, the end discs included. Discs at nearby
-  parameters are kept apart because the distance along the tangent from any point in them grows
-  along the path; discs further apart, by spheres round stretches of the path, halved until apart.
-  Where the stretches or pairs to check run out first, the result is `SeparationUnsettled`, which
-  does not mean the discs meet. `validate_closed_sweep_separation` does the same for a frame that is
+- `frenet_frame` takes the same paths and options, and gives a frame whose x keeps its angle to the
+  path's principal normal: a `HermiteFrame::frenet` through those directions at the path's knots and
+  halved intervals until, by estimate, its x directions are within the tolerance of them at the
+  profile radius. A point where the curvature is zero to rounding is `UndefinedFrame`, and a path
+  whose normal turns too fast to settle within the allowed intervals and halvings `FrameUnsettled`.
+- `validate_sweep_separation` proves that a `SweptSection`'s sections across a frame's path, one at
+  each parameter of the range, do not meet each other, the end sections included. A section is the
+  disc of the given radius about the frame's origin, within the given bounds along the frame's x and
+  y. Sections at nearby parameters are kept apart because the distance along the tangent from any
+  point in their discs grows along the path; sections further apart, by spheres round stretches of
+  the path, by every disc of one stretch lying on one side of every plane across the path in the
+  other, or by the bounds of every section of one stretch lying before those of the other along an
+  axis of either frame at a stretch's middle, halved until apart. Bounds narrower than the disc so
+  keep apart the turns of a helix closer than the disc's diameter. The path's speed and the
+  tangent's turning are compared at each parameter, so that, given enough stretches, the proof
+  reaches any radius below the path's least radius of curvature. Discs that reach past a centre of
+  curvature meet; they are `SeparationUnsettled` once the middle of a stretch shows it. Where the
+  stretches or pairs to check run out first, the result is also `SeparationUnsettled`, which does
+  not then mean the discs meet. `validate_closed_sweep_separation` does the same for a frame that is
   the same at the range's end as at its start, where the path runs on smoothly: the end discs are
   one, and two stretches are also kept apart along the path between them through the range's ends.
 - `fit_surface` gives a sweep or an offset over a rectangle of its parameters as a B-spline surface

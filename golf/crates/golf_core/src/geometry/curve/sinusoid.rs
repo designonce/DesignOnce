@@ -253,6 +253,31 @@ impl<V: Coords> Sinusoid<V> {
         ]
     }
 
+    /// The curve `u ↦ self(start + rate·u)` for `u` from zero to `span`, and the vector it is
+    /// moved by: this curve's point at `start + rate·u` is that vector plus the new curve's point
+    /// at `u`. A negative `rate` runs back along this curve.
+    ///
+    /// # Errors
+    ///
+    /// [`GeometryError::Coefficient`] where `start` or `rate` is not finite or `rate` is zero;
+    /// otherwise as [`Self::new`].
+    pub fn along(&self, start: f64, rate: f64, span: f64) -> Result<(Self, V), GeometryError> {
+        if !(start.is_finite() && rate.is_finite() && rate != 0.) {
+            return Err(GeometryError::Coefficient);
+        }
+        let (sin, cos) = real::sin_cos(self.omega * start);
+        Ok((
+            Self::new(
+                self.d * rate,
+                self.a * cos + self.b * sin,
+                (self.b * cos - self.a * sin) * rate.signum(),
+                self.omega * rate.abs(),
+                span,
+            )?,
+            self.d * start,
+        ))
+    }
+
     /// The vector `d`: the steady change of the point per unit of `u`.
     pub fn d(&self) -> V {
         self.d
@@ -484,6 +509,26 @@ mod tests {
         let (fitted, isometry) =
             Sinusoid::fit_and_standardised(omega, &points, TOLERANCE).expect("the points fit");
         (fitted, isometry.translation)
+    }
+
+    #[test]
+    fn a_piece_run_either_way_has_the_points_of_the_curve() {
+        /// Rounding in points of size about 10.
+        const POINT_ROUNDING: f64 = 1e-12 * 16.;
+        let helix = Sinusoid::helix(5., 4., 1.5).expect("a helix");
+        for (start, rate) in [(3., 1.), (20., -1.), (2., 0.5)] {
+            let (piece, offset) = helix.along(start, rate, 10.).expect("a piece");
+            for i in 0..=8 {
+                let u = 10. * f64::from(i) / 8.;
+                let found = offset + piece.point(Umm(u));
+                let expected = helix.point(Umm(start + rate * u));
+                assert!(
+                    (found - expected).length() <= POINT_ROUNDING,
+                    "from {start} at {rate}: {found:?} against {expected:?}"
+                );
+            }
+            assert!(piece.constant_speed().is_some(), "{piece:?}");
+        }
     }
 
     /// The pcurve of a plane section of a cylinder of radius 2: straight round the cylinder and

@@ -31,8 +31,12 @@ use golf_core::part::PlacedBody;
 use golf_core::part::ShellContents;
 use golf_core::part::VertexKey;
 use golf_spaces::Coords;
+use golf_spaces::Isometry3;
+use golf_spaces::Matrix3;
 use golf_spaces::Point3;
 use golf_spaces::Rigid;
+use golf_spaces::Rotation3;
+use golf_spaces::Vector2;
 use golf_spaces::Vector3;
 use golf_step::real;
 use golf_step::string;
@@ -1613,10 +1617,33 @@ fn surface<'a>(
             b_spline_surface(data, n.spline(), isometry, closed)
         }
         Surface::Revolution(r) => {
-            // The profile is the surface at u = 0, in the plane through its axis.
-            let profile = |v: f64| isometry * placed.geometry.point(UVmm::new(0., v));
-            let span = r.profile().span();
-            let curve = approximated_curve(data, profile, (Umm(0.), Umm(span)), tolerance)?;
+            // The profile is the surface at u = 0, in the xz plane: its distance from the axis
+            // along x and its height along z.
+            let d = r.placed().rotation() * Vector2::X;
+            let (x, y) = (Vector3::new(d.x, 0., d.y), Vector3::new(-d.y, 0., d.x));
+            let shift = r.placed().translation();
+            let in_xz = Isometry3::from_parts(
+                Vector3::new(shift.x, 0., shift.y),
+                Rotation3::from_mat3(&Matrix3::from_cols(x, y, x.cross(y))),
+            );
+            let exact = match r.profile().in_xy_plane() {
+                Ok(profile) => exact_curve(
+                    data,
+                    &profile,
+                    &isometry
+                        .compose(Rigid::new(in_xz).map_err(GeometryError::from)?)
+                        .map_err(GeometryError::from)?,
+                )?,
+                Err(_) => None,
+            };
+            let curve = match exact {
+                Some(curve) => curve,
+                None => {
+                    let profile = |v: f64| isometry * placed.geometry.point(UVmm::new(0., v));
+                    let span = r.profile().span();
+                    approximated_curve(data, profile, (Umm(0.), Umm(span)), tolerance)?
+                }
+            };
             let origin = point(data, &(isometry * Point3::ZERO))?;
             let axis = direction(data, &(isometry.rotation() * Vector3::Z))?;
             let placement = data.add(format_args!("AXIS1_PLACEMENT('',{origin},{axis})"));

@@ -514,7 +514,7 @@ function encodeValue(value: unknown, out: number[] = []): number[] {
   } else throw new Error('unsupported test value');
   return out;
 }
-const fileBytes = (value: unknown, version = 17) =>
+const fileBytes = (value: unknown, version = 18) =>
   new Uint8Array([
     ...new TextEncoder().encode('GOLFTRNS'),
     version & 255,
@@ -578,25 +578,25 @@ test('display slots default and preserve styles, named and directional views', (
 test('a saved model draws the same occurrences as its ordinary export', () => {
   const group = assembly();
   const snapshot = golf.export_transfer(group, 0.1, 15, true);
-  assert.equal(snapshot[8], 17);
+  assert.equal(snapshot[8], 18);
   assert.deepEqual(model(snapshot), model(golf.export_transfer(group, 0.1, 15)));
 });
 
 test('older versions ask for a rerun, and other versions and malformed files are refused', () => {
   const bytes = fileBytes(['model', [[], [], null, emptyAssembly]]);
   assert.equal(readTransfer(bytes).kind, 'model');
-  for (const version of [2, 5, 6, 13, 14, 15, 16]) {
+  for (const version of [2, 5, 6, 13, 14, 15, 16, 17]) {
     bytes[8] = version;
     assert.throws(
       () => readTransfer(bytes),
       new RegExp(`version ${version} came from an older golf-live; rerun the script`),
     );
   }
-  for (const version of [0, 1, 18]) {
+  for (const version of [0, 1, 19]) {
     bytes[8] = version;
     assert.throws(
       () => readTransfer(bytes),
-      new RegExp(`version ${version}; this viewer reads version 17$`),
+      new RegExp(`version ${version}; this viewer reads version 18$`),
     );
   }
   assert.throws(() => readTransfer(new Uint8Array([1, 2, 3])), /not a transfer file/);

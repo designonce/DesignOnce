@@ -85,6 +85,126 @@ enum Route {
         placement: golf_spaces::Rigid<Isometry3>,
     },
     Spline(Spline<Vector3>),
+    /// Routes of the other kinds end to end, a helix or a spline among them, no two runs of lines
+    /// and arcs one after the other.
+    Joined(Vec<Route>),
+}
+
+impl Route {
+    /// The route's parts: those of a joined route, or the route itself.
+    fn parts(&self) -> &[Route] {
+        match self {
+            Route::Joined(routes) => routes,
+            route => core::slice::from_ref(route),
+        }
+    }
+
+    fn start(&self) -> Option<Point3> {
+        match self {
+            Route::Pieces(pieces) => pieces.first().map(PathSegment::start),
+            Route::Joined(routes) => routes.first()?.start(),
+            _ => self
+                .curve()
+                .ok()
+                .map(|c| c.isometry * c.geometry.point(Umm(0.))),
+        }
+    }
+
+    fn end(&self) -> Option<Point3> {
+        match self {
+            Route::Pieces(pieces) => pieces.last()?.end().ok(),
+            Route::Joined(routes) => routes.last()?.end(),
+            _ => self
+                .curve()
+                .ok()
+                .map(|c| c.isometry * c.geometry.point(Umm(c.geometry.span()))),
+        }
+    }
+
+    fn start_direction(&self) -> Option<Vector3> {
+        match self {
+            Route::Pieces(pieces) => pieces.first()?.directions().map(|[d, _]| d),
+            Route::Joined(routes) => routes.first()?.start_direction(),
+            _ => {
+                let c = self.curve().ok()?;
+                let tangent = c.isometry.rotation() * c.geometry.tangent(Umm(0.));
+                if let Curve::Nurbs(nurbs) = c.as_geometry()
+                    && let Some(bounds) = nurbs
+                        .spline()
+                        .bezier_segments()
+                        .first()
+                        .and_then(|span| span.derivative_bounds::<2>())
+                {
+                    return tangent.try_normalize_over(golf_spaces::rounding::of(bounds[1]));
+                }
+                tangent.try_normalize()
+            }
+        }
+    }
+
+    /// A helix or spline as a placed curve whose `u` runs from zero along it.
+    fn curve(&self) -> Result<Placed<Curve<Vector3>>> {
+        let failed = |e: GeometryError| ModelError::new(ErrorKind::Failed, "path", e.to_string());
+        match self {
+            Route::Pieces(_) => Err(ModelError::invalid("path", "a path of lines and arcs")),
+            Route::Joined(_) => Err(ModelError::invalid("path", "a path of joined paths")),
+            Route::Helix { helix, placement } => Ok(Placed::new((*helix).into(), *placement)),
+            Route::Taper { spiral, placement } => Ok(Placed::new((*spiral).into(), *placement)),
+            Route::Spline(spline) => Ok(Placed::new(
+                Curve::Nurbs(golf_core::geometry::NurbsCurve::new(spline.clone()).map_err(failed)?),
+                golf_spaces::Rigid::IDENTITY,
+            )),
+        }
+    }
+
+    fn space_curves(&self) -> Result<Vec<(SpaceCurve, (Umm, Umm))>> {
+        let failed = |e: GeometryError| ModelError::geometry(e).during("path");
+        let pieces = match self {
+            Route::Pieces(pieces) => pieces,
+            Route::Joined(routes) => {
+                let curves = routes
+                    .iter()
+                    .map(Route::space_curves)
+                    .collect::<Result<Vec<_>>>()?;
+                return Ok(curves.into_iter().flatten().collect());
+            }
+            _ => {
+                let curve = self.curve()?;
+                let span = curve.geometry.span();
+                return Ok(vec![(
+                    SpaceCurve::Free(std::sync::Arc::new(curve)),
+                    (Umm(0.), Umm(span)),
+                )]);
+            }
+        };
+        pieces
+            .iter()
+            .map(|piece| {
+                let (curve, isometry) = match *piece {
+                    PathSegment::Line { from, to } => {
+                        let (line, isometry) = Line::between(&from, &to).map_err(failed)?;
+                        (Curve::Line(line), isometry)
+                    }
+                    PathSegment::Arc {
+                        centre,
+                        axis,
+                        from,
+                        angle,
+                    } => {
+                        let towards = axis.cross(from - centre);
+                        let length = (from - centre).length() * angle;
+                        let (circle, isometry) =
+                            Circle::from_centre(&centre, &from, &towards, length)
+                                .map_err(failed)?;
+                        (Curve::Circle(circle), isometry)
+                    }
+                };
+                let span = curve.span();
+                let isometry = golf_spaces::Rigid::new(isometry).map_err(|e| failed(e.into()))?;
+                Ok((SpaceCurve::free(curve, isometry), (Umm(0.), Umm(span))))
+            })
+            .collect()
+    }
 }
 
 impl Path {
@@ -169,7 +289,8 @@ impl Path {
 
     /// The helix of `radius` rising `pitch` each turn to `height`, moved by `placement` from its
     /// standard position: about the z axis, starting at `(radius, 0, 0)` and turning anticlockwise
-    /// about +z as it rises. A negative pitch, which would turn it the other way, is unsupported.
+    /// about +z as it rises. A negative pitch makes it left-handed: it rises the pitch's size each
+    /// turn, turning clockwise.
     pub fn helix_placed(
         radius: f64,
         pitch: f64,
@@ -204,24 +325,23 @@ impl Path {
                 "a helix needs a positive height",
             ));
         }
-        if pitch < 0. {
-            return Err(ModelError::unsupported("helix", "a left-handed helix"));
-        }
-        if !(pitch.is_finite() && pitch > 0.) {
+        if !(pitch.is_finite() && pitch != 0.) {
             return Err(ModelError::invalid(
                 "helix",
-                "a helix needs a positive pitch",
+                "a helix needs a pitch that is finite and not zero",
             ));
         }
         let invalid = |e: GeometryError| ModelError::invalid("helix", e.to_string());
         let placement = placement.pose();
+        // Negative turns turn clockwise; the helix rises either way.
+        let turns = height / pitch;
         let route = match start_radius == end_radius {
             true => Route::Helix {
-                helix: Sinusoid::helix(start_radius, pitch, height / pitch).map_err(invalid)?,
+                helix: Sinusoid::helix(start_radius, pitch.abs(), turns).map_err(invalid)?,
                 placement,
             },
             false => Route::Taper {
-                spiral: Spiral::helix(start_radius, end_radius, pitch, height / pitch)
+                spiral: Spiral::helix(start_radius, end_radius, pitch.abs(), turns)
                     .map_err(invalid)?,
                 placement,
             },
@@ -341,63 +461,45 @@ impl Path {
         })
     }
 
-    /// This path followed by `next`; a helix or a spline is joined to nothing.
+    /// This path followed by `next`, which should start where this one ends: lines, arcs, helices
+    /// and splines in any order.
     pub fn then(&self, next: &Path) -> Result<Self> {
-        match (&self.route, &next.route) {
-            (Route::Pieces(a), Route::Pieces(b)) => {
-                Self::of_pieces(a.iter().chain(b).copied().collect())
-            }
-            _ => Err(ModelError::unsupported(
-                "then",
-                "joining a helix or a spline to another path",
-            )),
-        }
+        let mut routes = self
+            .route
+            .parts()
+            .iter()
+            .chain(next.route.parts())
+            .cloned()
+            .fold(Vec::<Route>::new(), |mut routes, route| {
+                match (routes.last_mut(), route) {
+                    (Some(Route::Pieces(before)), Route::Pieces(after)) => before.extend(after),
+                    (_, route) => routes.push(route),
+                }
+                routes
+            });
+        let route = match routes.len() {
+            1 => routes.remove(0),
+            _ => Route::Joined(routes),
+        };
+        Ok(Self { route })
     }
 
     /// The point the path starts at, or `None` where its curve cannot be made.
     pub fn start(&self) -> Option<Point3> {
-        match &self.route {
-            Route::Pieces(pieces) => pieces.first().map(PathSegment::start),
-            _ => self
-                .curve()
-                .ok()
-                .map(|c| c.isometry * c.geometry.point(Umm(0.))),
-        }
+        self.route.start()
     }
 
     /// The point the path ends at, or `None` where its curve cannot be made.
     pub fn end(&self) -> Option<Point3> {
-        match &self.route {
-            Route::Pieces(pieces) => pieces.last()?.end().ok(),
-            _ => self
-                .curve()
-                .ok()
-                .map(|c| c.isometry * c.geometry.point(Umm(c.geometry.span()))),
-        }
+        self.route.end()
     }
 
     /// The unit direction the path leaves its start in.
     pub fn start_direction(&self) -> Option<Vector3> {
-        match &self.route {
-            Route::Pieces(pieces) => pieces.first()?.directions().map(|[d, _]| d),
-            _ => {
-                let c = self.curve().ok()?;
-                let tangent = c.isometry.rotation() * c.geometry.tangent(Umm(0.));
-                if let Curve::Nurbs(nurbs) = c.as_geometry()
-                    && let Some(bounds) = nurbs
-                        .spline()
-                        .bezier_segments()
-                        .first()
-                        .and_then(|span| span.derivative_bounds::<2>())
-                {
-                    return tangent.try_normalize_over(golf_spaces::rounding::of(bounds[1]));
-                }
-                tangent.try_normalize()
-            }
-        }
+        self.route.start_direction()
     }
 
-    /// The lines and arcs of the path; none for a helix or a spline.
+    /// The lines and arcs of the path; none for a path with a helix or a spline.
     pub fn pieces(&self) -> &[PathSegment] {
         match &self.route {
             Route::Pieces(pieces) => pieces,
@@ -405,58 +507,9 @@ impl Path {
         }
     }
 
-    /// A helix or spline as a placed curve whose `u` runs from zero along it.
-    fn curve(&self) -> Result<Placed<Curve<Vector3>>> {
-        let failed = |e: GeometryError| ModelError::new(ErrorKind::Failed, "path", e.to_string());
-        match &self.route {
-            Route::Pieces(_) => Err(ModelError::invalid("path", "a path of lines and arcs")),
-            Route::Helix { helix, placement } => Ok(Placed::new((*helix).into(), *placement)),
-            Route::Taper { spiral, placement } => Ok(Placed::new((*spiral).into(), *placement)),
-            Route::Spline(spline) => Ok(Placed::new(
-                Curve::Nurbs(golf_core::geometry::NurbsCurve::new(spline.clone()).map_err(failed)?),
-                golf_spaces::Rigid::IDENTITY,
-            )),
-        }
-    }
-
     /// Each piece of the path as a free curve, over the range of its `u` the piece covers.
     pub(crate) fn space_curves(&self) -> Result<Vec<(SpaceCurve, (Umm, Umm))>> {
-        let failed = |e: GeometryError| ModelError::geometry(e).during("path");
-        let Route::Pieces(pieces) = &self.route else {
-            let curve = self.curve()?;
-            let span = curve.geometry.span();
-            return Ok(vec![(
-                SpaceCurve::Free(std::sync::Arc::new(curve)),
-                (Umm(0.), Umm(span)),
-            )]);
-        };
-        pieces
-            .iter()
-            .map(|piece| {
-                let (curve, isometry) = match *piece {
-                    PathSegment::Line { from, to } => {
-                        let (line, isometry) = Line::between(&from, &to).map_err(failed)?;
-                        (Curve::Line(line), isometry)
-                    }
-                    PathSegment::Arc {
-                        centre,
-                        axis,
-                        from,
-                        angle,
-                    } => {
-                        let towards = axis.cross(from - centre);
-                        let length = (from - centre).length() * angle;
-                        let (circle, isometry) =
-                            Circle::from_centre(&centre, &from, &towards, length)
-                                .map_err(failed)?;
-                        (Curve::Circle(circle), isometry)
-                    }
-                };
-                let span = curve.span();
-                let isometry = golf_spaces::Rigid::new(isometry).map_err(|e| failed(e.into()))?;
-                Ok((SpaceCurve::free(curve, isometry), (Umm(0.), Umm(span))))
-            })
-            .collect()
+        self.route.space_curves()
     }
 
     /// Each piece of the path as a free curve placed in space.
@@ -504,6 +557,39 @@ type Built = core::result::Result<
     (golf_core::part::Part, golf_core::part::OperationRecord),
     golf_ops::OpError,
 >;
+
+/// `region` with each loop of one spline cut into two halves, so that the sides it sweeps are
+/// extrusions with ends, which a draft carries on to meet each other.
+fn halved_spline_loops(region: &golf_sketch::Region) -> Result<golf_sketch::Region, GeometryError> {
+    let halved = |wire: &golf_sketch::Wire| -> Result<golf_sketch::Wire, GeometryError> {
+        match wire.curves.as_slice() {
+            [c] if matches!(c.pcurve.curve(), Curve::Nurbs(_)) => {
+                let span = c.pcurve.span();
+                let mut curves = [(0., span / 2.), (span / 2., span)]
+                    .into_iter()
+                    .map(|(from, to)| {
+                        Ok(golf_sketch::WireCurve {
+                            pcurve: c.pcurve.trimmed(from, to)?,
+                            reversed: c.reversed,
+                        })
+                    })
+                    .collect::<Result<Vec<_>, GeometryError>>()?;
+                if c.reversed {
+                    curves.reverse();
+                }
+                Ok(golf_sketch::Wire {
+                    curves,
+                    closed: wire.closed,
+                })
+            }
+            _ => Ok(wire.clone()),
+        }
+    };
+    Ok(golf_sketch::Region {
+        outer: halved(&region.outer)?,
+        holes: region.holes.iter().map(halved).collect::<Result<_, _>>()?,
+    })
+}
 
 /// `build` of a region; a chain is refused, since a capped builder makes a solid.
 fn capped(profile: Profile<'_>, build: impl FnOnce(&golf_sketch::Region) -> Built) -> Built {
@@ -582,27 +668,51 @@ impl Sketch {
             .map_err(|e| e.during("extrude_both_ways"))
     }
 
-    /// The solid the sketch sweeps moving `distance` along `direction`, which must be along its
-    /// plane's normal, either way.
+    /// The solid the sketch sweeps moving `distance` along `direction`, or against it where
+    /// negative. The direction may lean from the plane's normal: every point of the sketch moves
+    /// the same way, so the sides run along `direction` and the far end is the sketch moved
+    /// `distance` along it. A direction in the sketch's plane sweeps no volume and is
+    /// `InvalidArgument`.
     pub fn extrude_along(&self, direction: Vector3, distance: f64) -> Result<Part> {
+        let operation = "extrude_along";
         let direction = Axis::new(Point3::ZERO, direction)
-            .map_err(|e| ModelError::geometry(e).during("extrude_along"))?
+            .map_err(|e| ModelError::geometry(e).during(operation))?
             .direction();
         let normal = self.plane().z_dir;
-        if direction.cross(normal).length() > ANGULAR_TOLERANCE {
-            return Err(ModelError::unsupported(
-                "extrude_along",
-                "an extrusion not along its sketch's normal",
+        // Along the normal to within the angle placements are compared to, [`Sketch::extrude`]
+        // makes the same solid, with the sides of its lines and arcs planes and cylinders.
+        if direction.cross(normal).length() <= ANGULAR_TOLERANCE {
+            return self
+                .extrude(distance * direction.dot(normal).signum())
+                .map_err(|e| e.during(operation));
+        }
+        if !distance.is_finite() || distance == 0. {
+            return Err(ModelError::invalid(
+                operation,
+                "an extrusion needs a finite, non-zero distance",
             ));
         }
-        self.extrude(distance * direction.dot(normal).signum())
-            .map_err(|e| e.during("extrude_along"))
+        // A sweep without turning along a straight path is the leaning extrusion; it refuses a
+        // path that does not rise along the normal, which is a direction in the plane.
+        let from = self.plane().origin;
+        let failed = |e: GeometryError| ModelError::geometry(e).during(operation);
+        let (line, isometry) =
+            Line::between(&from, &(from + direction * distance)).map_err(failed)?;
+        let isometry = golf_spaces::Rigid::new(isometry).map_err(|e| failed(e.into()))?;
+        let path = [Placed::new(Curve::Line(line), isometry)];
+        let plane = self.plane().isometry()?;
+        self.each_region(operation, |r| {
+            golf_ops::sweep_translated(r, plane.raw(), &path)
+        })
     }
 
     /// The solid the sketch sweeps moving `distance` along its plane's normal, or against it where
     /// negative, its sides turned by `angle` degrees about where they meet the sketch's plane: in,
     /// so that the solid narrows away from the sketch, where the angle is positive. Holes widen
-    /// where the outside narrows. A sketch with splines is unsupported.
+    /// where the outside narrows. A spline's side is the sweep of a straight line along it, square
+    /// to it, carried on past its ends to meet the sides beside it where they move apart. A loop of
+    /// one spline is cut into two halves, each with its own side. A spline whose curvature jumps is
+    /// unsupported.
     pub fn extrude_tapered(&self, distance: f64, angle: f64) -> Result<Part> {
         self.tapered("extrude_tapered", distance, angle, false)
     }
@@ -624,16 +734,6 @@ impl Sketch {
         if angle == 0. {
             return self.extrude(distance).map_err(|e| e.during(operation));
         }
-        if self
-            .curves()?
-            .iter()
-            .any(|c| matches!(c, crate::SketchCurve::Spline(_)))
-        {
-            return Err(ModelError::unsupported(
-                operation,
-                "a tapered extrusion of a sketch with splines",
-            ));
-        }
         let plane = self.plane();
         let iso = plane.isometry()?;
         let neutral = golf_surfacing::Through {
@@ -642,6 +742,7 @@ impl Sketch {
         };
         let turn = angle.to_radians();
         self.each_region(operation, |r| {
+            let r = &halved_spline_loops(r)?;
             if rounded && golf_ops::taper_opens_corners(r, turn) {
                 return golf_ops::extrude_tapered_rounded(r, iso.raw(), distance, turn);
             }
@@ -743,10 +844,12 @@ impl Sketch {
     /// The solid the sketch sweeps along the path, carried by the frame `mode` names. The sketch
     /// is first turned about the path's start so that its plane is across the path there. Along
     /// lines and arcs the frame keeps the plane of each arc, whichever is asked for. Along a helix
-    /// or a spline the profile must be one circle or a convex polygon, and its plane must pass
-    /// through the path's start; along a spline or a tapered helix, only a circle about the path
-    /// may be carried by a Frenet frame, and any other frame is the rotation-minimizing one. A
-    /// sketch facing straight back along the path is turned over in place.
+    /// or a spline the sketch's plane must pass through the path's start; its regions may have
+    /// holes and curves of any kind. A Frenet frame along a spline or a tapered helix needs the
+    /// path's curvature nowhere zero, except for a circle about the path, which any frame carries
+    /// alike. Along paths joined end to end, each is swept from where the one before leaves the
+    /// sketch, and the pieces fused; they must run on without a corner. A sketch facing straight
+    /// back along the path is turned over in place.
     pub fn sweep_with(&self, path: &Path, mode: FrameMode) -> Result<Part> {
         self.sweep_as("sweep", Ends::Capped, path, mode)
     }
@@ -803,41 +906,17 @@ impl Sketch {
         }
         // In the frame's coordinates at the start: about the start, its x the plane's.
         let profile = profile.translated(-at.x, -at.y)?;
-        let curve = path.curve()?;
-        let span = curve.geometry.span();
+        if let Route::Joined(routes) = &path.route {
+            let pieces = profile.sweep_pieces(operation, routes, mode)?;
+            let iso = profile.plane().isometry()?;
+            return profile.each_region_as(operation, ends, |p| match ends {
+                Ends::Capped => capped(p, |r| golf_ops::sweep(r, iso.raw(), &pieces)),
+                Ends::Open => golf_ops::sweep_open(p, iso.raw(), &pieces),
+            });
+        }
         let x = profile.plane().x_dir;
-        let failed =
-            |e: GeometryError| ModelError::new(ErrorKind::Failed, operation, e.to_string());
-        // Any frame carries a circle about the path alike; one off it, each its own way.
-        let circle = matches!(
-            profile.curves()?.as_slice(),
-            [crate::SketchCurve::Circle { centre, .. }] if centre.length() <= JOIN
-        );
-        let frame = match &path.route {
-            Route::Spline(_) | Route::Taper { .. } if mode == FrameMode::Frenet && !circle => {
-                return Err(ModelError::unsupported(
-                    operation,
-                    "a Frenet frame along a spline or a tapered helix for a profile other than a \
-                     circle",
-                ));
-            }
-            Route::Spline(_) | Route::Taper { .. } => {
-                let (lo, hi) = profile.bounds()?;
-                let reach = [lo, hi]
-                    .iter()
-                    .flat_map(|c| c.iter().map(|v| v.abs()))
-                    .fold(0., f64::max);
-                let options = FrameOptions {
-                    profile_radius: reach * core::f64::consts::SQRT_2,
-                    ..FrameOptions::default()
-                };
-                golf_surfacing::rotation_minimizing_frame(curve, x, &options)
-                    .map_err(|e| ModelError::kernel(operation, e.into(), &[]))?
-            }
-            _ => SweepFrame::analytic(curve, x, mode).map_err(failed)?,
-        };
-        let frame = std::sync::Arc::new(frame);
-        let range = [Umm(0.), Umm(span)];
+        let frame = std::sync::Arc::new(profile.sweep_frame(operation, &path.route, x, mode)?);
+        let range = [Umm(0.), Umm(frame.path().geometry.span())];
         let separation = SeparationOptions::default();
         profile.each_region_as(operation, ends, |p| match ends {
             Ends::Capped => capped(p, |r| {
@@ -847,9 +926,87 @@ impl Sketch {
         })
     }
 
+    /// The frame `mode` names along `route`, a helix or a spline, from `x` at its start, that
+    /// carries this sketch, drawn about the route's start in the frame's x and y.
+    fn sweep_frame(
+        &self,
+        operation: &'static str,
+        route: &Route,
+        x: Vector3,
+        mode: FrameMode,
+    ) -> Result<SweepFrame> {
+        let curve = route.curve()?;
+        let failed =
+            |e: GeometryError| ModelError::new(ErrorKind::Failed, operation, e.to_string());
+        // Any frame carries a circle about the path alike; one off it, each its own way.
+        let circle = matches!(
+            self.curves()?.as_slice(),
+            [crate::SketchCurve::Circle { centre, .. }] if centre.length() <= JOIN
+        );
+        Ok(match route {
+            Route::Spline(_) | Route::Taper { .. } => {
+                let (lo, hi) = self.bounds()?;
+                let reach = [lo, hi]
+                    .iter()
+                    .flat_map(|c| c.iter().map(|v| v.abs()))
+                    .fold(0., f64::max);
+                let options = FrameOptions {
+                    profile_radius: reach * core::f64::consts::SQRT_2,
+                    ..FrameOptions::default()
+                };
+                match mode == FrameMode::Frenet && !circle {
+                    true => golf_surfacing::frenet_frame(curve, x, &options),
+                    false => golf_surfacing::rotation_minimizing_frame(curve, x, &options),
+                }
+                .map_err(|e| ModelError::kernel(operation, e.into(), &[]))?
+            }
+            _ => SweepFrame::analytic(curve, x, mode).map_err(failed)?,
+        })
+    }
+
+    /// The pieces of the sweep of this sketch, drawn about the start of `routes` across them, along
+    /// them: their lines and arcs, and along each helix and spline the frame `mode` names, from
+    /// where the pieces before leave the sketch.
+    fn sweep_pieces(
+        &self,
+        operation: &'static str,
+        routes: &[Route],
+        mode: FrameMode,
+    ) -> Result<Vec<golf_ops::SweepPiece>> {
+        let failed = |e: GeometryError| ModelError::geometry(e).during(operation);
+        let mut placed = self.plane().isometry()?;
+        let mut pieces = Vec::new();
+        for route in routes {
+            if let Route::Pieces(segments) = route {
+                for segment in segments {
+                    let motion = segment.motion().map_err(failed)?;
+                    placed = motion.compose(placed).map_err(|e| failed(e.into()))?;
+                    pieces.push(golf_ops::SweepPiece::Segment(*segment));
+                }
+                continue;
+            }
+            let x = placed.rotation() * Vector3::X;
+            let frame = std::sync::Arc::new(self.sweep_frame(operation, route, x, mode)?);
+            let span = frame.path().geometry.span();
+            let end = frame
+                .derivatives::<1>(Umm(span))
+                .ok_or_else(|| failed(GeometryError::UndefinedFrame))?;
+            let at = isometry_from_axes(end.origin[0], end.axes[2][0], end.axes[0][0])
+                .map_err(failed)?;
+            placed = golf_spaces::Rigid::new(at).map_err(|e| failed(e.into()))?;
+            pieces.push(golf_ops::SweepPiece::Framed {
+                frame,
+                range: [Umm(0.), Umm(span)],
+                separation: SeparationOptions::default(),
+            });
+        }
+        Ok(pieces)
+    }
+
     /// The solid the sketch sweeps along the path without turning: each point of the sketch
     /// follows the path moved to start there, from where the sketch is. The path must keep rising
-    /// along the sketch's normal, or keep falling; a helix is not supported.
+    /// along the sketch's normal at every point, or keep falling, a helix about an axis that leans
+    /// from the normal included.
     pub fn sweep_translated(&self, path: &Path) -> Result<Part> {
         let operation = "sweep_translated";
         let curves = path.free_curves(operation)?;
@@ -904,8 +1061,9 @@ impl Chain {
 }
 
 impl Part {
-    /// The solid through the sketches in order, each of one region without holes, their outlines
-    /// matched as `matching` says.
+    /// The solid through the sketches in order, each of one region, their outlines matched as
+    /// `matching` says. Every region has as many holes, each matched with the hole of the next
+    /// region that lies where it does, as [`Part::skin`] matches them.
     pub fn loft(sections: &[Sketch], matching: LoftMatching) -> Result<Part> {
         let build = |sections: &[(Profile<'_>, golf_core::geometry::Isometry<3>)], matching| {
             let regions = sections
@@ -943,7 +1101,10 @@ impl Part {
     }
 
     /// The solid through `sections` in order, each closed loops of paths in space: the one bounding
-    /// the largest area the outer loop, the others holes, matched loop to loop in order. The loops
+    /// the largest area the outer loop, the others holes. Each hole is matched with the hole of the
+    /// next section nearest it, by their centres' offsets from their outer loops' centres over the
+    /// outer loops' lengths, where that hole is nearest it in turn and no other is as near
+    /// either; other holes are invalid. The loops
     /// are matched as `matching` says and joined as `path` says. Sections that are each one open
     /// run of paths, or one closed loop, give the sheet between them, which cannot be capped. Where
     /// `capped`, each end is closed by a plane where its paths lie in one, and otherwise by an
@@ -971,7 +1132,7 @@ impl Part {
         Part::made("skin", golf_ops::skin(&curves, matching, path, capped))
     }
 
-    /// The side faces of [`Part::loft`] without its caps: one sheet.
+    /// The side faces of [`Part::loft`] without its caps: one sheet, and one more for each hole.
     pub fn loft_open(sections: &[Sketch], matching: LoftMatching) -> Result<Part> {
         let sections = sections.iter().collect::<Vec<_>>();
         Self::loft_as("loft_open", golf_ops::loft_open, &sections, matching)

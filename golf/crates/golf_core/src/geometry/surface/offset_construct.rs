@@ -14,6 +14,7 @@ use golf_spaces::rounding::Sign;
 
 use super::Cone;
 use super::Cylinder;
+use super::Extrusion;
 use super::Offset;
 use super::OffsetBases;
 use super::OffsetOptions;
@@ -350,6 +351,61 @@ pub fn offset_surface(
     })
 }
 
+/// `extrusion` over `range` moved by `distance` along its normal, as an [`Offset`] of it with an
+/// open NURBS section carried on `margin[0]` of its `u` past each end, along the polynomials of
+/// its end spans, so that the map moves `u` by that margin. The offset is over the whole of the
+/// section's `u` and over `range` grown by `margin[1]` along `v`. Where the section cannot be
+/// carried on, the offset is of the extrusion as it is.
+///
+/// # Errors
+///
+/// [`OffsetRegularity`](GeometryError::OffsetRegularity) where the offset is turned over, and the
+/// errors of [`Offset::new`] with [`OffsetBases::Every`].
+pub fn offset_extrusion(
+    extrusion: &Extrusion,
+    distance: f64,
+    range: [UVmm; 2],
+    [margin, height]: [f64; 2],
+) -> Result<OffsetSurface, GeometryError> {
+    offset::check_offset(distance, range)?;
+    // Carried on in spans of their own, the section has knots of single multiplicity at its old
+    // ends, which its derivatives do not jump across.
+    let carried_on = match extrusion.section() {
+        Curve::Nurbs(section) if margin > 0. && !section.spline().knots().is_closed() => section
+            .spline()
+            .extended_in_pieces(margin, margin, 1)
+            .ok()
+            .and_then(|longer| NurbsCurve::new(longer).ok())
+            .map(|longer| (Curve::Nurbs(longer), margin)),
+        _ => None,
+    };
+    let (section, shift) = carried_on.unwrap_or_else(|| (extrusion.section().clone(), 0.));
+    let span = section.span();
+    let longer = Extrusion::from_placed(section, extrusion.placed())?;
+    let [lo, hi] = range;
+    let whole = [
+        UVmm::new(0., lo.v() - height.max(0.)),
+        UVmm::new(span, hi.v() + height.max(0.)),
+    ];
+    let options = OffsetOptions {
+        bases: OffsetBases::Every,
+        ..OffsetOptions::default()
+    };
+    let offset = Offset::new(Arc::new(longer.into()), distance, whole, &options)?;
+    if offset.turned_over()? != TurnedOver::Neither {
+        return Err(GeometryError::OffsetRegularity);
+    }
+    Ok(OffsetSurface {
+        surface: Placed::new(offset.into(), golf_spaces::Rigid::IDENTITY),
+        parameters: OffsetParameters {
+            scale: Vector2::ONE,
+            translation: Vector2::new(shift, 0.),
+        },
+        domain: whole,
+        turned_over: TurnedOver::Neither,
+    })
+}
+
 fn within_sides(
     surface: &Surface,
     range: [UVmm; 2],
@@ -501,6 +557,60 @@ mod tests {
             ));
             assert!(offset(3e-12).is_ok());
         }
+    }
+
+    #[test]
+    fn an_extrusion_moves_as_its_offset_carried_on_past_its_section_and_its_range() {
+        // The parabola y = x², x = u - 1 for u from 0 to 2, whose radius of curvature is a half
+        // at its vertex; carried on, it is the same parabola.
+        let knots = crate::nurbs::KnotVector::new(vec![0., 0., 0., 2., 2., 2.], 2, false)
+            .expect("quadratic knots");
+        let points = vec![
+            Vector2::new(-1., 1.),
+            Vector2::new(0., -1.),
+            Vector2::new(1., 1.),
+        ];
+        let parabola = crate::nurbs::Spline::new(knots, points, None).expect("a parabola");
+        let section = Curve::Nurbs(NurbsCurve::new(parabola).expect("a section"));
+        let extrusion = Extrusion::new(section, Isometry2::IDENTITY).expect("an extrusion");
+        let range = [UVmm::new(0., 0.), UVmm::new(2., 1.)];
+        let (distance, margin) = (0.25, 0.5);
+        let moved = offset_extrusion(&extrusion, distance, range, [margin; 2])
+            .expect("moved away from the vertex's centre of curvature");
+        assert_eq!(moved.parameters.translation(), Vector2::new(margin, 0.));
+        assert_eq!(
+            moved.domain,
+            [
+                UVmm::new(0., -margin),
+                UVmm::new(2. + 2. * margin, 1. + margin)
+            ]
+        );
+        // `S_u × S_v` at x is (2x, -1) over its length.
+        let expected = |x: f64, v: f64| {
+            let across = Vector2::new(2. * x, -1.).normalize() * distance;
+            golf_spaces::Point3::new(x + across.x, x * x + across.y, v)
+        };
+        // The points are a few units from the origin, and found in a few dozen operations.
+        let bound = 64. * rounding::of(4.);
+        for (u, v) in [
+            (0., 0.),
+            (0.5, 0.25),
+            (1., 1.),
+            (2., 1.5),
+            (-margin, -margin),
+        ] {
+            let at = moved
+                .parameters
+                .apply(UVmm::new(u, v))
+                .expect("finite parameters");
+            let found = moved.surface.as_geometry().point(at);
+            assert!((found - expected(u - 1., v)).length() <= bound, "{u} {v}");
+        }
+        // Moved by a whole unit towards the vertex's centre of curvature, the surface folds.
+        assert!(matches!(
+            offset_extrusion(&extrusion, -1., range, [margin; 2]),
+            Err(GeometryError::OffsetRegularity)
+        ));
     }
 
     #[test]

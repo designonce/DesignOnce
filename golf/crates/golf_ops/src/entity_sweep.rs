@@ -45,6 +45,7 @@ use crate::revolve::Axis;
 
 mod planar;
 mod turned;
+mod wave;
 
 use planar::PlaneMotion;
 use planar::Seg;
@@ -118,18 +119,25 @@ impl Motion {
 /// and the part's solids as [`crate::pieces`] splits two parts. A face of a sheet is replaced by
 /// what it sweeps; an edge or vertex of something swept adds nothing.
 ///
-/// Faces must be planar with line and arc curves, and edges lines or arcs. Faces are swept only of
-/// a part whose owners are all solids, or all sheets. An arc across an axis through its centre,
-/// turned more than half a turn, is [`Unsupported`](OpError::Unsupported).
+/// Faces must be planar, and their curves lines, arcs of circles or ellipses, or NURBS curves.
+/// Faces are swept only of a part whose owners are all solids, or all sheets. An edge that is a
+/// line, an arc of a circle or an ellipse, a polyline or a NURBS curve sweeps exactly. A sinusoid
+/// edge, such as a helix, free or along `v` of a sweep whose frame carries it as a circular helix
+/// ([`Track::sinusoid`](golf_core::geometry::meet::Track::sinusoid)), sweeps exactly where it is
+/// translated (an extrusion of its projection across the translation, or a circular helix's
+/// cylinder along its axis) or a circular helix is turned about its own axis (its cylinder). Any other edge or turn
+/// sweeps a cubic B-spline within the edge's tolerance of it where the fit is checked. An arc across an axis through its centre, turned more than half a turn, is
+/// [`Unsupported`](OpError::Unsupported).
 ///
 /// # Errors
 ///
 /// [`OpError::Operation`] when `part` is not a committed version. [`OpError::Invalid`] when
 /// `motion` is a zero or not finite translation or turn, or a chosen face is not planar.
 /// [`OpError::Unsupported`] for faces of a part whose owners are not all solids or all sheets, or
-/// curves that are not lines or arcs. [`OpError::Unsupported`] also for an arc across an axis
-/// through its centre turned more than half a turn. Other errors as [`crate::pieces`] gives them,
-/// or when a record cannot be read.
+/// face curves that are not lines, arcs of circles or ellipses, or NURBS curves.
+/// [`OpError::Unsupported`] also for an arc across an axis through its centre turned more than
+/// half a turn. [`OpError::Geometry`] when an edge's curve cannot be fitted. Other errors as
+/// [`crate::pieces`] gives them, or when a record cannot be read.
 pub fn sweep_entities(part: &Part, entities: &Entities, motion: Motion) -> Result<Pieces, OpError> {
     part.check_committed_source()?;
     let motion = motion.check()?;
@@ -316,7 +324,7 @@ fn face_sweep(part: &Part, face: FaceKey, motion: Motion) -> Result<FaceSweep, O
                     .flat_map(|seg| {
                         [Vector2::X, Vector2::Y]
                             .into_iter()
-                            .flat_map(|d| seg.extremes(d))
+                            .flat_map(|d| seg.extremes(d, tolerance))
                     })
                     .fold(Vector2::ZERO, |size, p| size.max((p - centre).abs()))
                     .length(),
@@ -334,7 +342,7 @@ fn face_sweep(part: &Part, face: FaceKey, motion: Motion) -> Result<FaceSweep, O
             let off_plane = loops()?
                 .iter()
                 .flatten()
-                .flat_map(|seg| seg.extremes(flat))
+                .flat_map(|seg| seg.extremes(flat, tolerance))
                 .map(|q| at.z + along.z * (q - centre).dot(flat) / flat.length_squared())
                 .any(|height| height.abs() > tolerance);
             if off_plane {
@@ -367,66 +375,63 @@ fn face_sweep(part: &Part, face: FaceKey, motion: Motion) -> Result<FaceSweep, O
     Ok(FaceSweep::Solid(solid))
 }
 
-/// The sheets a line or arc edge sweeps, or the wireframe it sweeps moved along itself.
+/// The sheets an edge sweeps, or the wireframe a line moved along itself or an arc turned about its
+/// own axis sweeps.
 fn edge_sweep(part: &Part, edge: EdgeKey, motion: Motion) -> Result<Vec<Part>, OpError> {
     let tolerance = part.edge_record(edge)?.tolerance();
-    match EdgeCurve::of(part, edge)? {
-        EdgeCurve::Line([a, b]) => line_sweep([a, b], motion, tolerance),
-        arc @ EdgeCurve::Arc {
+    let curve = EdgeCurve::of(part, edge)?;
+    if let EdgeCurve::Line(ends) = curve {
+        return line_sweep(ends, motion, tolerance);
+    }
+    let Some((frame, seg)) = curve.planar(tolerance)? else {
+        return turned::swept_sheets(curve, motion, tolerance);
+    };
+    let normal = frame.rotation() * Vector3::Z;
+    let in_plane = match motion {
+        Motion::Translate(t) => (t.dot(normal).abs() <= tolerance).then(|| {
+            let t = frame.inverse_transform_vector(t);
+            PlaneMotion::Translate(Vector2::new(t.x, t.y))
+        }),
+        Motion::Turn {
+            origin,
+            direction,
+            angle,
+        } => (turn_displacement(direction, normal, angle, curve.reach(origin)) <= tolerance).then(
+            || {
+                let at = frame.inverse_transform_point(origin);
+                PlaneMotion::Turn {
+                    centre: Point2::new(at.x, at.y),
+                    angle: angle.copysign(direction.dot(normal)),
+                }
+            },
+        ),
+    };
+    let Some(in_plane) = in_plane else {
+        return turned::swept_sheets(curve, motion, tolerance);
+    };
+    let sheets = planar::swept_area(&[vec![seg]], false, frame, in_plane, tolerance)?;
+    match (sheets.is_empty(), in_plane, curve) {
+        (false, ..) => Ok(sheets),
+        // An arc turned about its own axis sweeps a longer arc of its circle.
+        (
+            true,
+            PlaneMotion::Turn { angle, .. },
+            EdgeCurve::Arc {
+                frame,
+                radius,
+                from,
+                to,
+            },
+        ) => Ok(vec![longer_arc(
             frame,
             radius,
-            from,
-            to,
-        } => {
-            let normal = frame.rotation() * Vector3::Z;
-            let in_plane = match motion {
-                Motion::Translate(t) => (t.dot(normal).abs() <= tolerance).then(|| {
-                    let t = frame.inverse_transform_vector(t);
-                    PlaneMotion::Translate(Vector2::new(t.x, t.y))
-                }),
-                Motion::Turn {
-                    origin,
-                    direction,
-                    angle,
-                } => (turn_displacement(
-                    direction,
-                    normal,
-                    angle,
-                    (frame.translation() - origin).length() + radius,
-                ) <= tolerance)
-                    .then(|| {
-                        let at = frame.inverse_transform_point(origin);
-                        PlaneMotion::Turn {
-                            centre: Point2::new(at.x, at.y),
-                            angle: angle.copysign(direction.dot(normal)),
-                        }
-                    }),
-            };
-            let Some(in_plane) = in_plane else {
-                return turned::swept_sheets(arc, motion, tolerance);
-            };
-            let seg = Seg::Arc {
-                centre: Point2::ZERO,
-                start: Point2::new(radius * real::cos(from), radius * real::sin(from)),
-                end: Point2::new(radius * real::cos(to), radius * real::sin(to)),
-                turn: to - from,
-            };
-            let sheets = planar::swept_area(&[vec![seg]], false, frame, in_plane, tolerance)?;
-            match (sheets.is_empty(), in_plane) {
-                (false, _) => Ok(sheets),
-                // An arc turned about its own axis sweeps a longer arc of its circle.
-                (true, PlaneMotion::Turn { angle, .. }) => Ok(vec![longer_arc(
-                    frame,
-                    radius,
-                    [from, to],
-                    angle,
-                    tolerance,
-                )?]),
-                (true, PlaneMotion::Translate(_)) => Err(OpError::Invalid(
-                    "an arc moved along its plane sweeps no area",
-                )),
-            }
-        }
+            [from, to],
+            angle,
+            tolerance,
+        )?]),
+        (true, ..) => Err(OpError::Invalid(
+            "a curve moved along its plane sweeps no area",
+        )),
     }
 }
 
@@ -749,6 +754,136 @@ mod tests {
                 .any(|(_, v)| (v.point_local() - end).length()
                     <= golf_spaces::rounding::of(motion.length()))
         );
+    }
+
+    /// A wireframe of a helix of radius 5 and pitch 4 about the line through `(1, 2, 3)` along
+    /// `(1, 1, 2)`, over one and a half turns, and its edge.
+    fn helix_wire() -> (Part, EdgeKey) {
+        let helix = golf_core::geometry::Sinusoid::helix(5., 4., 1.5).expect("a helix");
+        let placement = Isometry3::from_parts(
+            Vector3::new(1., 2., 3.),
+            golf_spaces::Rotation3::from_rotation_arc(
+                Vector3::Z,
+                Vector3::new(1., 1., 2.).normalize(),
+            ),
+        );
+        let wire = wire_part(
+            Curve::Sinusoid(helix),
+            placement,
+            helix.span(),
+            false,
+            golf_core::part::BASE_TOLERANCE,
+        )
+        .expect("a wireframe of the helix");
+        let (edge, _) = wire.edges().next().expect("the helix's edge");
+        (wire, edge)
+    }
+
+    /// The kinds of the surfaces of the faces of `edge` of `part` swept by `motion`, checked
+    /// valid, one sheet, with the corners `corners` gives from the edge's ends.
+    fn helix_sheet_kinds(
+        (part, edge): (Part, EdgeKey),
+        motion: Motion,
+        corners: impl Fn([Point3; 2]) -> Vec<Point3>,
+    ) -> Vec<golf_core::geometry::SurfaceKind> {
+        let ends = part.edge_record(edge).expect("the edge").end_points_local();
+        let swept = sweep_entities(
+            &part,
+            &Entities {
+                edges: vec![edge],
+                ..Entities::default()
+            },
+            motion,
+        )
+        .expect("the helix sweeps a sheet");
+        assert!(swept.part.validate().is_empty());
+        assert_eq!(swept.part.sheets().count(), 1);
+        for corner in corners(ends) {
+            assert!(
+                swept
+                    .part
+                    .vertices()
+                    .any(|(_, v)| (v.point_local() - corner).length()
+                        <= golf_core::part::BASE_TOLERANCE),
+                "no corner at {corner:?}"
+            );
+        }
+        swept
+            .part
+            .faces()
+            .map(|(_, f)| f.surface_local().as_geometry().kind())
+            .collect()
+    }
+
+    #[test]
+    fn a_helix_moved_across_its_axis_sweeps_an_extrusion_of_its_projection() {
+        use golf_core::geometry::SurfaceKind;
+        let motion = Vector3::new(3., 1., 0.);
+        let kinds = helix_sheet_kinds(helix_wire(), Motion::Translate(motion), |ends| {
+            ends.into_iter().chain(ends.map(|p| p + motion)).collect()
+        });
+        assert_eq!(kinds, [SurfaceKind::Extrusion]);
+    }
+
+    #[test]
+    fn a_helix_moved_along_its_axis_sweeps_a_piece_of_its_cylinder() {
+        use golf_core::geometry::SurfaceKind;
+        let motion = Vector3::new(1., 1., 2.) * 0.5;
+        let kinds = helix_sheet_kinds(helix_wire(), Motion::Translate(motion), |ends| {
+            ends.into_iter().chain(ends.map(|p| p + motion)).collect()
+        });
+        assert_eq!(kinds, [SurfaceKind::Cylinder]);
+    }
+
+    #[test]
+    fn a_helix_turned_about_its_axis_sweeps_a_piece_of_its_cylinder() {
+        use golf_core::geometry::SurfaceKind;
+        let (origin, direction) = (Point3::new(1., 2., 3.), Vector3::new(1., 1., 2.));
+        for angle in [1_f64, -2.5] {
+            let turned =
+                super::turned::turn(origin, direction.normalize() * angle.signum(), angle.abs())
+                    .expect("a turn");
+            let kinds = helix_sheet_kinds(
+                helix_wire(),
+                Motion::Turn {
+                    origin,
+                    direction,
+                    angle,
+                },
+                |ends| ends.into_iter().chain(ends.map(|p| turned * p)).collect(),
+            );
+            assert_eq!(kinds, [SurfaceKind::Cylinder], "{angle}");
+        }
+    }
+
+    #[test]
+    fn a_helix_turned_a_whole_turn_about_its_axis_sweeps_a_band_of_its_cylinder() {
+        use golf_core::geometry::SurfaceKind;
+        let motion = Motion::Turn {
+            origin: Point3::new(1., 2., 3.),
+            direction: Vector3::new(1., 1., 2.),
+            angle: TAU,
+        };
+        // The band's edges are circles, each with one vertex level with the helix's start.
+        let kinds = helix_sheet_kinds(helix_wire(), motion, |[start, _]| vec![start]);
+        assert_eq!(kinds, [SurfaceKind::Cylinder]);
+    }
+
+    #[test]
+    fn a_helix_turned_about_another_axis_sweeps_a_fitted_surface() {
+        use golf_core::geometry::SurfaceKind;
+        let (origin, direction, angle) = (Point3::new(0., 0., -20.), Vector3::X, 0.5);
+        let turned = super::turned::turn(origin, direction, angle).expect("a turn");
+        let kinds = helix_sheet_kinds(
+            helix_wire(),
+            Motion::Turn {
+                origin,
+                direction,
+                angle,
+            },
+            |ends| ends.into_iter().chain(ends.map(|p| turned * p)).collect(),
+        );
+        assert_eq!(kinds, [SurfaceKind::Nurbs]);
     }
 
     #[test]

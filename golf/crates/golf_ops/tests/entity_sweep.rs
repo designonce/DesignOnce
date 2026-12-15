@@ -936,3 +936,197 @@ fn a_face_turned_far_about_a_skew_axis_sweeps_where_its_halves_pass_once() -> Re
     assert!(near(volume, exact), "{volume} against {exact}");
     Ok(())
 }
+
+/// A sheet in the plane z = 0 bounded by the line from the origin to (10, 0) and the parabola
+/// y = 2x - x² / 5 over it, a quadratic Bézier curve through (5, 10), whose top is (5, 5). Its area
+/// is 100 / 3 and its moment about the x axis, ∫ y² / 2 dx, 200 / 3.
+fn parabola_sheet() -> Part {
+    let (line, along) = golf_core::geometry::Line::between(
+        &golf_spaces::Point2::ZERO,
+        &golf_spaces::Point2::new(10., 0.),
+    )
+    .expect("a line");
+    let bezier = golf_core::nurbs::Spline::new(
+        golf_core::nurbs::KnotVector::bezier(2).expect("quadratic knots"),
+        vec![
+            golf_spaces::Point2::new(10., 0.),
+            golf_spaces::Point2::new(5., 10.),
+            golf_spaces::Point2::ZERO,
+        ],
+        None,
+    )
+    .expect("a parabola");
+    let (bezier, back) =
+        golf_core::geometry::NurbsCurve::standardised(bezier).expect("a parabola by length");
+    let pcurve = |curve, isometry| golf_sketch::WireCurve {
+        pcurve: golf_core::geometry::Pcurve::new(
+            curve,
+            golf_spaces::Rigid::new(isometry).expect("a rigid placement"),
+        ),
+        reversed: false,
+    };
+    let region = golf_sketch::Region {
+        outer: golf_sketch::Wire {
+            curves: vec![
+                pcurve(golf_core::geometry::Curve::Line(line), along),
+                pcurve(golf_core::geometry::Curve::Nurbs(bezier), back),
+            ],
+            closed: true,
+        },
+        holes: vec![],
+    };
+    golf_ops::face_from_region(&region, &golf_core::geometry::Isometry::<3>::IDENTITY)
+        .expect("a parabolic segment")
+        .0
+}
+
+/// The parabola's edge of [`parabola_sheet`].
+fn parabola_edge(sheet: &Part) -> EdgeKey {
+    sheet
+        .edges()
+        .map(|(edge, _)| edge)
+        .find(|&edge| {
+            let record = sheet.edge_record(edge).expect("an edge of the sheet");
+            record.curve_local().as_free().is_some_and(|(curve, _)| {
+                matches!(curve.as_ref(), golf_core::geometry::Curve::Nurbs(_))
+            })
+        })
+        .expect("the parabola's edge")
+}
+
+/// The parabola's length: with s = 2 - 2x / 5, 5 ∫₀² √(1 + s²) ds.
+fn parabola_length() -> f64 {
+    2.5 * (2. * 5_f64.sqrt() + 2_f64.asinh())
+}
+
+fn edges(edges: Vec<EdgeKey>) -> Entities {
+    Entities {
+        edges,
+        ..Entities::default()
+    }
+}
+
+/// The volume of all the solids of `pieces`.
+fn total_volume(pieces: &Pieces) -> f64 {
+    pieces_measured(pieces).iter().map(|m| m.0).sum()
+}
+
+#[test]
+fn a_parabola_edge_moved_off_its_plane_sweeps_its_length_times_the_distance() -> Result<(), OpError>
+{
+    let sheet = parabola_sheet();
+    let edge = parabola_edge(&sheet);
+    let pieces = sweep_entities(
+        &sheet,
+        &edges(vec![edge]),
+        Motion::Translate(Vector3::Z * 3.),
+    )?;
+    assert_eq!(pieces.part.validate(), Vec::<Issue>::new());
+    assert_eq!(pieces.part.sheets().count(), 2);
+    assert!(near(
+        sheet_area(&pieces),
+        100. / 3. + 3. * parabola_length()
+    ));
+    Ok(())
+}
+
+#[test]
+fn a_parabola_edge_moved_along_its_plane_sweeps_the_area_between_it_and_its_copy()
+-> Result<(), OpError> {
+    let sheet = parabola_sheet();
+    let edge = parabola_edge(&sheet);
+    let pieces = sweep_entities(
+        &sheet,
+        &edges(vec![edge]),
+        Motion::Translate(Vector3::Y * 3.),
+    )?;
+    assert_eq!(pieces.part.validate(), Vec::<Issue>::new());
+    // The parabola's x only grows along it, so moved along y it covers 3 by 10, beside the sheet.
+    assert_eq!(pieces.part.sheets().count(), 2);
+    assert!(near(sheet_area(&pieces), 100. / 3. + 30.));
+    Ok(())
+}
+
+#[test]
+fn a_parabola_face_moved_along_its_plane_past_its_top_covers_4_more_at_each_height()
+-> Result<(), OpError> {
+    let sheet = parabola_sheet();
+    let face = sheet.faces().next().expect("one face").0;
+    let pieces = sweep_entities(
+        &sheet,
+        &faces(vec![face]),
+        Motion::Translate(Vector3::X * 4.),
+    )?;
+    assert_eq!(pieces.part.validate(), Vec::<Issue>::new());
+    // At each height up to its top at y = 5 the face covers 4 more along x than it is wide; the
+    // parabola's top, where it runs along x, divides what it sweeps.
+    assert!(near(sheet_area(&pieces), 100. / 3. + 20.));
+    Ok(())
+}
+
+#[test]
+fn a_parabola_face_turned_about_its_base_sweeps_its_moment_times_the_angle() -> Result<(), OpError>
+{
+    let sheet = parabola_sheet();
+    let face = sheet.faces().next().expect("one face").0;
+    let pieces = sweep_entities(
+        &sheet,
+        &faces(vec![face]),
+        Motion::Turn {
+            origin: Point3::ZERO,
+            direction: Vector3::X,
+            angle: FRAC_PI_2,
+        },
+    )?;
+    assert_eq!(pieces.part.validate(), Vec::<Issue>::new());
+    assert!(near(total_volume(&pieces), FRAC_PI_2 * 200. / 3.));
+    Ok(())
+}
+
+#[test]
+fn a_parabola_face_turned_about_a_skew_axis_sweeps_its_moment_times_the_angle()
+-> Result<(), OpError> {
+    // About the axis along (1, 0, 1) through (0, -5, 0), a point of the face at y moves off its
+    // plane at (y + 5) / √2 per radian, so the face sweeps the angle times (200 / 3 + 500 / 3) / √2.
+    let angle = PI / 12.;
+    let sheet = parabola_sheet();
+    let face = sheet.faces().next().expect("one face").0;
+    let pieces = sweep_entities(
+        &sheet,
+        &faces(vec![face]),
+        Motion::Turn {
+            origin: Point3::new(0., -5., 0.),
+            direction: Vector3::new(1., 0., 1.),
+            angle,
+        },
+    )?;
+    assert_eq!(pieces.part.validate(), Vec::<Issue>::new());
+    let volume = total_volume(&pieces);
+    let exact = angle * 700. / 3. / 2_f64.sqrt();
+    assert!(near(volume, exact), "{volume} against {exact}");
+    Ok(())
+}
+
+#[test]
+fn a_parabola_edge_turned_about_an_axis_across_it_sweeps_a_sheet_each_side() -> Result<(), OpError>
+{
+    let sheet = parabola_sheet();
+    let edge = parabola_edge(&sheet);
+    let pieces = sweep_entities(
+        &sheet,
+        &edges(vec![edge]),
+        Motion::Turn {
+            origin: Point3::new(5., 0., 0.),
+            direction: Vector3::Y,
+            angle: FRAC_PI_2,
+        },
+    )?;
+    assert_eq!(pieces.part.validate(), Vec::<Issue>::new());
+    // The axis x = 5 crosses the parabola at its top, which cuts it in two halves the same shape.
+    // Each sweeps the angle times ∫ (5 - x) ds over x from 0 to 5: with s = 2 - 2x / 5,
+    // (25 / 4) ∫₀² s √(1 + s²) ds = (25 / 12) (5√5 - 1).
+    assert_eq!(pieces.part.sheets().count(), 3);
+    let swept = 2. * FRAC_PI_2 * 25. / 12. * (5. * 5_f64.sqrt() - 1.);
+    assert!(near(sheet_area(&pieces), 100. / 3. + swept));
+    Ok(())
+}
