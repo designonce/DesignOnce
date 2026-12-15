@@ -218,6 +218,17 @@ impl<'a> Request<'a> {
         result
     }
 
+    fn check_script_time(&self, elapsed: Duration) -> anyhow::Result<()> {
+        let limit = self.settings.limit(Phase::Script);
+        anyhow::ensure!(
+            elapsed < limit,
+            "{}: timeout after {} seconds. Set --timeout-script to change the limit.",
+            self.operation,
+            limit.as_secs()
+        );
+        Ok(())
+    }
+
     fn receive(
         &self,
         child: &mut Child,
@@ -235,16 +246,18 @@ impl<'a> Request<'a> {
                 }
             }
         });
-        let limit = self.settings.limit(Phase::Script);
+        // The end-to-end test advances to the deadline only once Python enters the function.
+        let expire =
+            std::env::var_os("GOLF_LIVE_TEST_SCRIPT_TIMEOUT_FILE").map(std::path::PathBuf::from);
         let mut schedule = Schedule::default();
         let mut result = None;
         loop {
-            anyhow::ensure!(
-                self.start.elapsed() < limit,
-                "{}: timeout after {} seconds. Set --timeout-script to change the limit.",
-                self.operation,
-                limit.as_secs()
-            );
+            let elapsed = if expire.as_ref().is_some_and(|file| file.exists()) {
+                self.settings.limit(Phase::Script)
+            } else {
+                self.start.elapsed()
+            };
+            self.check_script_time(elapsed)?;
             anyhow::ensure!(
                 !self
                     .settings
@@ -302,5 +315,30 @@ impl<'a> Request<'a> {
             input.write_all(b"\n")?;
             input.flush()?;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::Given;
+
+    #[test]
+    fn script_expires_at_the_configured_limit() {
+        let given = Given::from([("timeout-script".to_owned(), "5".to_owned())]);
+        let settings =
+            Settings::resolve(&given, &|_| None, &BTreeMap::new()).expect("valid script limit");
+        let request = Request::new("build", Path::new("."), &settings);
+        let limit = Duration::from_secs(5);
+        request
+            .check_script_time(limit - Duration::from_nanos(1))
+            .expect("still within limit");
+        let error = request
+            .check_script_time(limit)
+            .expect_err("deadline reached");
+        assert_eq!(
+            error.to_string(),
+            "build: timeout after 5 seconds. Set --timeout-script to change the limit."
+        );
     }
 }

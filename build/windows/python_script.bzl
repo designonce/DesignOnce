@@ -5,7 +5,10 @@
 
 def _windows_python_script_impl(ctx: AnalysisContext) -> list[Provider]:
     python = ctx.attrs.python[DefaultInfo].default_outputs[0]
-    tree = ctx.actions.copied_dir("tree", {
+
+    # Wine runs on Linux. Link the wheel sets, interpreters and tools rather than
+    # copying hundreds of MB into a second tree before the tests can start.
+    tree = ctx.actions.symlinked_dir("tree", {
         path: dep[DefaultInfo].default_outputs[0]
         for path, dep in ctx.attrs.srcs.items()
     } | {ctx.attrs.main.basename: ctx.attrs.main})

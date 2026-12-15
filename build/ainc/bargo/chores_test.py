@@ -84,6 +84,43 @@ class RunAndUndo(unittest.TestCase):
         self.assertEqual(self.read("gen/clean"), "clean\n")
 
 
+class PullRequestChecks(unittest.TestCase):
+    def test_only_selected_checks_are_skipped_and_reported(self):
+        calls = []
+        names = ["generated files", "plugin_marketplaces", "other"]
+        steps = [chores.Chore(name, check=lambda _, name=name: calls.append(name) or True) for name in names]
+        with (
+            patch.dict(os.environ, GITHUB_EVENT_NAME="pull_request"),
+            patch.object(chores.cells, "project_root", return_value=Path(".")),
+            patch.object(chores, "dirty_files", return_value=[]),
+            patch.object(chores, "chores", return_value=steps),
+        ):
+            for level, event, cargo, marketplace, skipped in (
+                (chores.Level.CHECK, "pull_request", "1", "1", names[:2]),
+                (chores.Level.CHECK, "pull_request", "1", "", names[:1]),
+                (chores.Level.CHECK, "pull_request", "", "1", names[1:2]),
+                (chores.Level.CHECK, "pull_request", "", "", []),
+                (chores.Level.SAFE, "pull_request", "1", "1", []),
+                (chores.Level.FIX, "pull_request", "1", "1", []),
+                (chores.Level.CHECK, "push", "1", "1", []),
+                (chores.Level.CHECK, "workflow_dispatch", "1", "1", []),
+            ):
+                calls.clear()
+                os.environ.update(
+                    GITHUB_EVENT_NAME=event,
+                    BARGO_CI_SKIP_CARGO_SYNC=cargo,
+                    BARGO_CI_SKIP_PLUGIN_MARKETPLACES=marketplace,
+                )
+                with (
+                    self.subTest(level=level, event=event, skipped=skipped),
+                    contextlib.redirect_stderr(io.StringIO()) as output,
+                ):
+                    self.assertTrue(chores.run(level))
+                    self.assertEqual(calls, [name for name in names if name not in skipped])
+                    for name in skipped:
+                        self.assertIn(f"skipped {name}", output.getvalue())
+
+
 class Generators(unittest.TestCase):
     """Each generator's check runs at --check and its fix otherwise, from the project root."""
 

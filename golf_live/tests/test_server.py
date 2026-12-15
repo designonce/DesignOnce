@@ -47,8 +47,8 @@ def stop_run(process):
 
 
 class Project:
-    def __init__(self):
-        self.root = Path(tempfile.mkdtemp(dir=os.environ.get("TMPDIR")))
+    def __init__(self, root=None):
+        self.root = root if root is not None else Path(tempfile.mkdtemp(dir=os.environ.get("TMPDIR")))
 
     def cli(self, *args, timeout=120, env=None, golf=GOLF_LIVE):
         """The command's JSON and exit code."""
@@ -108,10 +108,21 @@ class InitializedProject(unittest.TestCase):
             "PYTHONPATH": str(DIST / "python"),
         }
 
+        cls.template = scratch / "fixture"
+        cls.template.mkdir()
+        reply, code = Project(cls.template).cli("init", "--venv", str(cls.sdk), env=cls.init_env, golf=GOLF_LIVE_BUILT)
+        if code:
+            raise AssertionError(reply)
+        (cls.project_src,) = cls.sdk.rglob("golf_project_src.pth")
+        if Path(cls.project_src.read_text().strip()) != (cls.template / "src").resolve():
+            raise AssertionError("golf init did not register the template sources")
+
     def setUp(self):
-        self.project = Project()
-        reply, code = self.project.cli("init", "--venv", str(self.sdk), env=self.init_env, golf=GOLF_LIVE_BUILT)
-        self.assertEqual(code, 0, reply)
+        # The project name determines the Python package. Keep it when copying into a fresh parent.
+        parent = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.project = Project(shutil.copytree(self.template, parent / self.template.name, symlinks=True))
+        # init registers an absolute path in the shared SDK. Never import the template or a previous copy.
+        self.project_src.write_text(str((self.project.root / "src").resolve()) + "\n")
         self.assertTrue((self.project.root / "pyproject.toml").is_file())
         self.assertTrue((self.project.root / "pages/index.html").is_file())
 
@@ -133,9 +144,6 @@ class InitializedProject(unittest.TestCase):
             before + f'[tool.golf]\nschema = 1\nsrc = "src"\ndefault = "{entry}"\n'
             f'[tool.golf.models]\n"{entry}" = "build/{name}"\n'
         )
-
-    def tearDown(self):
-        self.project.remove()
 
 
 class CommandLine(InitializedProject):
@@ -1406,20 +1414,28 @@ class SavedInputs(InitializedProject):
     def test_project_functions_observe_script_timeout(self):
         self.command("build")
         (self.root / "slow.py").write_text(
-            "import pathlib, time\n"
+            "import pathlib, threading\n"
             "def run(model=None):\n"
             "    (pathlib.Path(__file__).parent / 'started').touch()\n"
-            "    time.sleep(600)\n"
+            "    threading.Event().wait()\n"
         )
         for operation in ("build", "analyse"):
             with self.subTest(operation=operation):
                 started = self.root / "started"
                 started.unlink(missing_ok=True)
-                process = self.start("--timeout-script", "5", operation, "slow.py:run", "--out", f"build/{operation}")
-                _, err = process.communicate(timeout=120)
+                process = self.start(
+                    "--timeout-script",
+                    "120",
+                    operation,
+                    "slow.py:run",
+                    "--out",
+                    f"build/{operation}",
+                    env={"GOLF_LIVE_TEST_SCRIPT_TIMEOUT_FILE": str(started)},
+                )
+                _, err = process.communicate(timeout=60)
+                self.assertTrue(started.exists(), err)
                 self.assertNotEqual(process.returncode, 0)
-                self.assertIn("timeout", err)
-                self.assertTrue(started.exists(), "the limit stopped the command before the function ran")
+                self.assertIn(f"{operation}: timeout after 120 seconds", err)
 
     def test_an_analysis_that_exits_before_publishing_leaves_a_failed_report(self):
         self.command("build")

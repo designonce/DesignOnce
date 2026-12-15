@@ -5,7 +5,7 @@ import base64
 from contextlib import contextmanager
 import csv
 from collections.abc import Iterator
-from functools import partial
+from functools import cache, partial
 import hashlib
 import http.server
 import io
@@ -32,7 +32,11 @@ import zipfile
 from make_example_pages import prepare_examples
 from test_project_assembly import exercise_project_assembly
 from simple_index import WheelLink, render_channel
-from wheel_checks import RUNTIME, RUNTIME_ORDER, check_wheels
+from wheel_checks import RUNTIME, RUNTIME_ORDER, check_wheels as validate_wheels
+
+# Buck's input wheels stay fixed for this process. Tests that damage a plugin cache
+# modify separate copies, which the plugin still verifies on every read.
+check_wheels = cache(validate_wheels)
 
 
 def run(command, *, cwd, env):
@@ -107,7 +111,57 @@ def serve_simple_index(wheels: Path, root: Path) -> Iterator[tuple[str, list[str
         server.server_close()
 
 
-def live_check(binary, executable, project, environment, cli):
+def check_live_page(url, opened, project, cli):
+    def get(relative):
+        with urllib.request.urlopen(urllib.parse.urljoin(url, relative), timeout=5) as response:
+            return response.read()
+
+    assert urllib.parse.urlsplit(url).path == "/", opened
+    catalog = json.loads(get("golf/project.json"))
+    assert catalog["default"] == "stand.py:build", catalog
+    public = catalog["models"][catalog["default"]]
+    manifest = json.loads((project / "build/stand/manifest.json").read_bytes())
+    assert public["fingerprint"] == manifest["fingerprint"]
+    geometry = get(public["geometry"])
+    assert geometry == Path(cli("export", "transfer")["file"]).read_bytes()
+    report = catalog["reports"]["marker/analyse"]
+    assert report["summary"] == {"volume": 30} and not report["stale_inputs"]
+    assert get(report["overlays"]["marker"]["geometry"])
+    assert "pickle" not in json.dumps(catalog) and "local payload" not in json.dumps(catalog)
+    rebuilt = cli("build", "--param", "height=6")
+    stale = json.loads(get("golf/project.json"))["reports"]["marker/analyse"]
+    assert stale["stale_inputs"] == ["model"] and not stale["overlays"]
+    assert stale["summary"] == report["summary"]
+    pages = project / "pages"
+    nested = pages / "inspection"
+    nested.mkdir(parents=True)
+    (pages / "index.html").write_text("<head></head><main>stand measurements</main>")
+    (nested / "index.html").write_text('<head></head><script src="plot.js"></script>')
+    (nested / "plot.js").write_text("let measured = 24;")
+    assert b"stand measurements" in get("")
+    assert b'src="/dev-reload.js"' in get("inspection/")
+    assert b"plot.js" in get("inspection/index.html")
+    revision = get("dev-revision")
+    (nested / "plot.js").write_text("let measured = 30;")
+    assert b"measured = 30" in get("inspection/plot.js?version=2")
+    assert get("dev-revision") != revision
+    assert b"live.js" in get(opened["full_page_url"])
+    measured = cli("analyse", "probe.py:analyse")
+    assert math.isclose(measured["result"]["volume"], 36), measured
+    assert (
+        measured["inputs"]["model"] == json.loads(get("golf/project.json"))["models"]["stand.py:build"]["fingerprint"]
+    )
+    activity = json.loads(get("state"))["threads"][rebuilt["live"]["thread"]]["activity"]
+    assert activity[-2]["tool"] == "build" and activity[-2]["result"] == {
+        "artifact": catalog["default"],
+        "fingerprint": rebuilt["fingerprint"],
+    }, activity
+    assert activity[-1]["tool"] == "analyse" and activity[-1]["result"] == {
+        "inputs": {"model": rebuilt["fingerprint"]},
+    }, activity
+
+
+def live_check(binary, executable, project, environment, cli, *, scaffold=False):
     """golf live from the installed wheel: the page, a CAD command shown on it, Claude Code's hook
     waking the agent with the page's event, the reply, and CAD commands once the page has gone."""
     outside = {key: value for key, value in environment.items() if not key.startswith(("CLAUDE", "CODEX"))}
@@ -127,6 +181,7 @@ def live_check(binary, executable, project, environment, cli):
         "CLAUDE_CODE_EXECPATH": str(claude),
     }
     golf = [binary, "--project", project]
+    analysis = "visibility" if scaffold else "probe.py:analyse"
     # Claude Code reads exit 2 from the hook as a wake, so a command line golf does not take never
     # exits 2: an older Claude Code that drops the hook's arguments runs bare golf.
     for args in [[], ["live", "hook", "--bogus"]]:
@@ -189,63 +244,25 @@ def live_check(binary, executable, project, environment, cli):
             try:
                 status_path.write_text(json.dumps({**published, "routes": {"tcp": unavailable_port}}))
                 endpoint_path.write_text(json.dumps({**endpoint, "port": unavailable_port}))
-                local = cli("analyse", "probe.py:analyse")
-                assert math.isclose(local["result"]["overlap"], 32), local
+                local = cli("analyse", analysis)
+                if scaffold:
+                    assert math.isclose(local["result"]["volume"], 400) and "live_warning" in local, local
+                else:
+                    assert math.isclose(local["result"]["overlap"], 32), local
             finally:
                 endpoint_path.write_text(json.dumps(endpoint))
                 status_path.write_text(json.dumps(published))
         url = opened["url"]
         with urllib.request.urlopen(url, timeout=30) as page:
-            assert b"stage.js" in page.read()
+            # init_project edits the homepage before re-running init. The other fixture uses the default stage.
+            expected = b"<main>authored change</main>" if scaffold else b"stage.js"
+            assert expected in page.read()
 
-        def get(relative):
-            with urllib.request.urlopen(urllib.parse.urljoin(url, relative), timeout=5) as response:
-                return response.read()
-
-        assert urllib.parse.urlsplit(url).path == "/", opened
-        catalog = json.loads(get("golf/project.json"))
-        assert catalog["default"] == "stand.py:build", catalog
-        public = catalog["models"][catalog["default"]]
-        manifest = json.loads((project / "build/stand/manifest.json").read_bytes())
-        assert public["fingerprint"] == manifest["fingerprint"]
-        geometry = get(public["geometry"])
-        assert geometry == Path(cli("export", "transfer")["file"]).read_bytes()
-        report = catalog["reports"]["marker/analyse"]
-        assert report["summary"] == {"volume": 30} and not report["stale_inputs"]
-        assert get(report["overlays"]["marker"]["geometry"])
-        assert "pickle" not in json.dumps(catalog) and "local payload" not in json.dumps(catalog)
-        rebuilt = cli("build", "--param", "height=6")
-        stale = json.loads(get("golf/project.json"))["reports"]["marker/analyse"]
-        assert stale["stale_inputs"] == ["model"] and not stale["overlays"]
-        assert stale["summary"] == report["summary"]
-        pages = project / "pages"
-        nested = pages / "inspection"
-        nested.mkdir(parents=True)
-        (pages / "index.html").write_text("<head></head><main>stand measurements</main>")
-        (nested / "index.html").write_text('<head></head><script src="plot.js"></script>')
-        (nested / "plot.js").write_text("let measured = 24;")
-        assert b"stand measurements" in get("")
-        assert b'src="/dev-reload.js"' in get("inspection/")
-        assert b"plot.js" in get("inspection/index.html")
-        revision = get("dev-revision")
-        (nested / "plot.js").write_text("let measured = 30;")
-        assert b"measured = 30" in get("inspection/plot.js?version=2")
-        assert get("dev-revision") != revision
-        assert b"live.js" in get(opened["full_page_url"])
-        measured = cli("analyse", "probe.py:analyse")
-        assert math.isclose(measured["result"]["volume"], 36), measured
-        assert (
-            measured["inputs"]["model"]
-            == json.loads(get("golf/project.json"))["models"]["stand.py:build"]["fingerprint"]
-        )
-        activity = json.loads(get("state"))["threads"][rebuilt["live"]["thread"]]["activity"]
-        assert activity[-2]["tool"] == "build" and activity[-2]["result"] == {
-            "artifact": catalog["default"],
-            "fingerprint": rebuilt["fingerprint"],
-        }, activity
-        assert activity[-1]["tool"] == "analyse" and activity[-1]["result"] == {
-            "inputs": {"model": rebuilt["fingerprint"]},
-        }, activity
+        if scaffold:
+            measured = cli("analyse", analysis)
+            assert math.isclose(measured["result"]["volume"], 400) and "live" in measured, measured
+        else:
+            check_live_page(url, opened, project, cli)
         parsed = urllib.parse.urlsplit(url)
         origin = urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, "", "", ""))
         # Exercise the viewer readiness event and the message protocol supported by existing clients.
@@ -298,7 +315,7 @@ def live_check(binary, executable, project, environment, cli):
     stopped = json.loads(run([*golf, "live", "status"], cwd=project, env=session))
     assert stopped["running"] is False, stopped
     # With no page, CAD commands give their files, as before.
-    measured = cli("analyse", "probe.py:analyse")
+    measured = cli("analyse", analysis)
     assert json.loads(Path(measured["report"]).read_bytes()) == measured["result"]
     removed = json.loads(run([*golf, "live", "hook", "--remove"], cwd=project, env=session))
     assert removed["changed"] is True and not (project / ".claude/settings.local.json").exists(), removed
@@ -383,6 +400,10 @@ def setup_check(binary, root, environment):
     assert "setup" not in status, status
     assert "claude-code" in json.loads((project / ".golf/setup/record.json").read_text())["harnesses"]
     assert not (project / "golf_project.json").exists()
+    if sys.platform == "win32":
+        # Keep .cmd failures and process lookup, leave page publishing and routing to Linux.
+        check_setup_processes(root, setup, session, outside)
+        return
     again = setup(session("first"))
     assert again["complete"], again
     renewed = setup(session("second"))
@@ -469,6 +490,10 @@ def setup_check(binary, root, environment):
         redone
     )
 
+    check_setup_processes(root, setup, session, outside)
+
+
+def check_setup_processes(root, setup, session, outside):
     # A Claude Code that does not start: golf did not read a version, which is not an old version.
     broken = root / ("broken.cmd" if sys.platform == "win32" else "broken.sh")
     broken.write_text(
@@ -598,7 +623,7 @@ def check_interrupted_init_lock(binary, root, environment, wheel, uv):
     assert Path(built["model"]).is_dir()
 
 
-def init_project(binary, root, environment, wheel, *, advanced=False):
+def init_project(binary, root, environment, wheel, *, advanced=False, scaffold_only=False):
     project = root / "fresh stand"
     uv = Path(os.environ["GOLF_WHEEL_UV"]).resolve()
     env = dict(
@@ -677,6 +702,8 @@ with _locked(folder, shared=True):
     assert homepage.read_text() == "<main>authored change</main>"
     assert Path(marker.read_text()).samefile(project / ".venv")
     hook.unlink()
+    if scaffold_only:
+        return project, python
     nested = project / "pages" / "measurements"
     nested.mkdir()
     (nested / "index.html").write_text('<script src="./plot.js"></script>')
@@ -1617,13 +1644,7 @@ def build():
     calls()
 
 
-def exercise_install(installed_python, binary, root, environment, provenance, output, *, documented):
-    version = provenance["version"]
-    project = root / "project with spaces"
-    project.mkdir()
-    found = installed_modules(installed_python, project, environment)
-    if documented:
-        exercise_project_assembly(binary, installed_python, root, environment, version, found["prefix"], run)
+def check_installed_package(installed_python, binary, project, environment, version, found):
     package = Path(found["package"]).resolve()
     assert package.is_relative_to(installed_python.parent.parent.resolve()), found
     assert package.name == "design_once" and found["distributions"] == {"design-once": version}, found
@@ -1645,6 +1666,17 @@ def exercise_install(installed_python, binary, root, environment, provenance, ou
         printed = run([*command, "--version"], cwd=project, env=environment)
         assert semver in printed and f"build {build}" in printed, (printed, build)
         assert "run" in run([*command, "--help"], cwd=project, env=environment)
+    return live
+
+
+def exercise_install(installed_python, binary, root, environment, provenance, output, *, documented):
+    version = provenance["version"]
+    project = root / "project with spaces"
+    project.mkdir()
+    found = installed_modules(installed_python, project, environment)
+    if documented:
+        exercise_project_assembly(binary, installed_python, root, environment, version, found["prefix"], run)
+    live = check_installed_package(installed_python, binary, project, environment, version, found)
 
     def cli(*args):
         # These fixtures explicitly test portable HTTP-served bundles on every channel.
@@ -2154,6 +2186,34 @@ class InstalledWheelFixture(unittest.TestCase):
                 output if tool == "pip" else None,
                 documented=tool == "pip",
             )
+
+
+@unittest.skipUnless(sys.platform == "win32", "requires Windows")
+class WindowsWheelTest(InstalledWheelFixture):
+    def install_and_build(self, python, version):
+        root = self.root / "installed package"
+        env = isolated_environment(root)
+        self.assertEqual(run([python, "--version"], cwd=root, env=env).strip(), version)
+        installed, binary, provenance = index_install(self.pypi, python, self.minimum, root, env, "pip")
+        found = installed_modules(installed, root, env)
+        check_installed_package(installed, binary, root, env, provenance["version"], found)
+        wheel = next(self.pypi.glob("*win_amd64.whl"))
+        project, project_python = init_project(binary, root, env, wheel, scaffold_only=True)
+        return binary, project_python, project, env
+
+    def test_minimum_python(self):
+        binary, _, _, env = self.install_and_build(self.minimum, "Python 3.11.13")
+        setup_check(binary, self.root, env)
+
+    def test_current_python(self):
+        binary, project_python, project, env = self.install_and_build(Path(sys.executable), "Python 3.13.6")
+        # The launcher dispatches to the project's environment. Its executable must own the hooks.
+        executable = Path(installed_modules(project_python, project, env)["executable"]).resolve()
+
+        def cli(*args):
+            return json.loads(run([binary, "--project", project, "--renderer", "cpu", *args], cwd=project, env=env))
+
+        live_check(binary, executable, project, env, cli, scaffold=True)
 
 
 class ProjectWheelTest(InstalledWheelFixture):

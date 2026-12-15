@@ -17,6 +17,7 @@ found something to fix.
 
 import enum
 import hashlib
+import os
 import shlex
 import subprocess
 import sys
@@ -140,6 +141,12 @@ def run_and_undo(root: Path, run: Callable[[], bool], pathspec: list[str]) -> tu
 GENERATED = [":(glob)**/Cargo.toml", ":(glob)**/Cargo.lock", ":(glob)**/third_party/rust/**"]
 
 
+PR_SKIP_FLAGS = {
+    "generated files": "BARGO_CI_SKIP_CARGO_SYNC",
+    "plugin_marketplaces": "BARGO_CI_SKIP_PLUGIN_MARKETPLACES",
+}
+
+
 def sync(level: Level) -> bool:
     """Regenerates each crate's Cargo.toml and the third-party sets. With --check, reports the files
     that were out of date and puts them back."""
@@ -261,7 +268,12 @@ def chores() -> list[Chore]:
 def run(level: Level) -> bool:
     root = cells.project_root()
     results: list[tuple[str, str, str]] = []
+    pr_check = level == Level.CHECK and os.environ.get("GITHUB_EVENT_NAME") == "pull_request"
     for chore in chores():
+        flag = PR_SKIP_FLAGS.get(chore.name)
+        if pr_check and flag and os.environ.get(flag) == "1":
+            results.append((chore.name, "skipped", ""))
+            continue
         fixing = chore.fix is not None and level >= chore.fix_level
         step = chore.fix if fixing else chore.check
         if step is None:
@@ -284,7 +296,12 @@ def run(level: Level) -> bool:
             results.append((chore.name, "ok", ""))
 
     tty.perror("\n==> summary", color=tty.bcolors.BOLD)
-    colors = {"ok": tty.bcolors.OKGREEN, "fixed": tty.bcolors.OKCYAN, "FAILED": tty.bcolors.FAIL}
+    colors = {
+        "ok": tty.bcolors.OKGREEN,
+        "fixed": tty.bcolors.OKCYAN,
+        "skipped": tty.bcolors.OKBLUE,
+        "FAILED": tty.bcolors.FAIL,
+    }
     for name, result, output in results:
         tty.perror(f"  {result:<7} {name}", color=colors[result])
         for line in output.splitlines():

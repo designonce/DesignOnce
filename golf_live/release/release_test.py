@@ -64,6 +64,21 @@ def make_oss(oss: Path) -> Path:
 
 
 class ReleaseTest(unittest.TestCase):
+    def test_marketplace_client_requires_an_absolute_path_and_exact_version(self):
+        def result(text):
+            return subprocess.CompletedProcess([], 0, stdout=text)
+
+        with patch.object(subprocess, "run") as run:
+            run.side_effect = [result("/tools/codex\n"), result("codex-cli 1\n")]
+            path = check_marketplaces.resolve_client("@openai/codex@1", "codex", "codex-cli 1", Path("."), {})
+            self.assertEqual(path, "/tools/codex")
+            self.assertIn("--package=@openai/codex@1", run.call_args_list[0].args[0])
+            self.assertEqual(run.call_args.args[0], [path, "--version"])
+            for replies in ([result("codex")], [result(path), result("codex-cli 2")]):
+                run.side_effect = replies
+                with self.assertRaises(ValueError):
+                    check_marketplaces.resolve_client("@openai/codex@1", "codex", "codex-cli 1", Path("."), {})
+
     def test_dev_version_uses_the_utc_second(self):
         moment = datetime.fromisoformat("2026-11-26T11:12:13+02:00")
         self.assertEqual(publish_moving.dev_version("0.1.0", moment), "0.1.0.dev20261126091213")

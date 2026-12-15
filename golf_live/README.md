@@ -467,9 +467,10 @@ buck2 run oss//golf_live/release:check-marketplaces
 ```
 
 The check needs Node.js and npm, which the dev shell supplies. npm downloads the pinned clients into
-its cache on first use. The clients use temporary configuration directories and need no account
-login. `release/check_marketplaces.py` holds the version pins. Update these pins to check
-compatibility with newer clients. The check covers the
+its cache on first use. Each check resolves each executable once, verifies its version and runs it
+directly. The clients use temporary configuration directories and need no account login.
+`release/check_marketplaces.py` holds the version pins. Update these pins to check compatibility
+with newer clients. The check covers the
 [Codex marketplace format](https://developers.openai.com/plugins/build/plugins#marketplace-metadata)
 and uses [Claude's manifest validator](https://code.claude.com/docs/en/plugins/create-marketplace).
 
@@ -488,7 +489,7 @@ Build the release artifacts, then validate their layout and installation:
 buck2 build -m release oss//golf_live:wheels
 buck2 test oss//golf_live/tests:test-wheel-layout oss//golf_live/tests:test-installed-wheel
 buck2 test oss//build/windows:golf-live-installed-wheel-wine oss//build/windows:golf-live-installed-wheel-current-python-wine
-buck2 test oss//build/windows:golf-live-project-wheel-wine oss//build/windows:golf-live-project-wheel-current-python-wine
+buck2 test oss//build/windows:golf-live-wheel-resolution-wine
 buck2 test oss//cinema_js:browser_installed_wheel
 ```
 
@@ -496,8 +497,11 @@ The installation gates run the exact wheel bytes on minimum and current Python, 
 platform dependency selection using the local launcher. Native checks exercise the CLI, restoration,
 overlaps and installed review/spin preparation outside the checkout, including paths with spaces.
 The browser gate uses only those installed files and verifies their hashes, forced base64 fallback
-and lazy loading. It is `cinema_local` and must be run locally. The Windows gate requires Wine and
-carries the `wine` label; its CI job runs it separately.
+and lazy loading. It is `cinema_local` and must be run locally. The Windows job runs three wheel
+tests under Wine. Both Python versions install the wheel, run the launchers and build a project.
+Minimum Python also checks setup and process discovery. Current Python checks Live over TCP, hooks
+and server shutdown. The third test covers wheel selection and offline installation. Linux runs the
+full CAD, project and page workflows.
 
 PyPI releases go to one project, `design-once`, with two wheels per version:
 `design_once-<version>-cp311-abi3-manylinux_2_34_x86_64.whl` and
