@@ -75,7 +75,12 @@ rust_config = struct(
     opt_level_args = select({
         "oss//build/ainc/mode:debug": ["-Cdebug-assertions=true", "-Cforce-frame-pointers=yes"],
         "oss//build/ainc/mode:release": ["-Copt-level=3", "-Cdebuginfo=1", "-Cdebug-assertions=false", "-Cforce-frame-pointers=yes"],
-        "oss//build/ainc/mode:test": ["-Copt-level=3", "-Cdebuginfo=1", "-Cdebug-assertions=true", "-Cforce-frame-pointers=yes"],
+        # Linux CI needs file and line numbers for backtraces. Omit the extra DWARF
+        # records carried in each crate archive. Leave release profiling unchanged.
+        "oss//build/ainc/mode:test": ["-Copt-level=3"] + select({
+            "config//os:linux": ["-Cdebuginfo=line-tables-only"],
+            "DEFAULT": ["-Cdebuginfo=1"],
+        }) + ["-Cdebug-assertions=true", "-Cforce-frame-pointers=yes"],
         "DEFAULT": [],
     }) + wasm_debuginfo_ours,
     incremental_enabled = _incremental_enabled,

@@ -1,14 +1,10 @@
 # Copyright (C) 2026 Admix Pty. Ltd.
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""A Python extension module written in Rust with pyo3.
+"""Build a pyo3 module with Rust's cdylib output on Linux.
 
-`rust_python_extension(name, base_module, **kwargs)` writes:
-
-- `<name>__rlib`: a `rust_library` with crate name `name`, built from the remaining kwargs.
-- `<name>__extension`: a `cxx_python_extension` that links the staticlib of the rlib, which
-  contains the standard library, into a shared library importable as `<base_module>.<name>`.
-- `<name>`: a `python_library` of the extension.
+The prelude's Rust linker extraction handles ELF export lists. Keep the C++ extension
+link for Windows and macOS until it also carries their export files across actions.
 """
 
 load("@oss//build/ainc/config.bzl", "rust_config")
@@ -26,28 +22,52 @@ def rust_python_extension(**rlib_kwargs):
     base_module = rlib_kwargs.pop("base_module", None)
     visibility = rlib_kwargs.pop("visibility", [])
     rlib = _name(name, "rlib")
-    genc = _name(name, "genc")
-    staticlib = _name(name, "staticlib")
     extension = _name(name, "extension")
+    cxx = _name(name, "cxx_extension")
 
-    # The optimisation for the mode and the cfg, as ainc's rust_library gives its crates.
-    rustc_flags = ["--cfg=buck_build"] + rust_config.opt_level_args + rlib_kwargs.pop("rustc_flags", [])
+    # cdylib links the crate objects directly. A staticlib would repack the entire
+    # dependency graph, including std and debug information, into another archive.
     prelude.rust_library(
         name = rlib,
         crate = name,
-        rustc_flags = rustc_flags,
-        # pyo3 says to use cdylib, but the cxx_python_extension below is the shared library. All
-        # Rust code links statically into it, so no second shared library has to be loaded.
+        rustc_flags = ["--cfg=buck_build"] + rust_config.opt_level_args + rlib_kwargs.pop("rustc_flags", []),
         link_style = "static_pic",
-        preferred_linkage = "static",
+        preferred_linkage = select({"config//os:linux": "any", "DEFAULT": "static"}),
         **rlib_kwargs
     )
+
+    _cxx_extension(name, base_module, rlib, cxx)
+    prelude.alias(
+        name = extension,
+        actual = select({
+            "config//os:linux": _t(rlib) + "[cdylib]",
+            "DEFAULT": _t(cxx),
+        }),
+        visibility = visibility,
+    )
+    prelude.python_library(
+        name = name,
+        base_module = base_module,
+        srcs = select({
+            "config//os:linux": {name + ".so": _t(extension)},
+            "DEFAULT": {},
+        }),
+        deps = select({"config//os:linux": [], "DEFAULT": [_t(cxx)]}),
+        visibility = visibility,
+    )
+
+def _cxx_extension(name, base_module, rlib, extension):
+    # Avoid building the static archive even when the whole package is requested.
+    compatible = select({"config//os:linux": ["prelude//:none"], "DEFAULT": []})
+    genc = _name(name, "genc")
+    staticlib = _name(name, "staticlib")
 
     # The toolchain's advanced_unstable_linking makes a Rust library's link info an rlib without std,
     # for rustc to complete when it links a binary. This extension is linked by the C++ linker, so it
     # takes the staticlib, which contains std and the allocator shim.
     prelude.prebuilt_cxx_library(
         name = staticlib,
+        target_compatible_with = compatible,
         static_lib = _t(rlib) + "[staticlib]",
         static_pic_lib = _t(rlib) + "[staticlib_pic]",
         visibility = [],
@@ -55,6 +75,7 @@ def rust_python_extension(**rlib_kwargs):
 
     prelude.genrule(
         name = genc,
+        target_compatible_with = compatible,
         out = "main.c",
         cmd = """
 cat >$OUT <<EOF
@@ -68,6 +89,7 @@ EOF
 
     prelude.cxx_python_extension(
         name = extension,
+        target_compatible_with = compatible,
         base_module = base_module,
         module_name = name,
         # pyo3_ffi refers to interpreter symbols such as _Py_NoneStruct, which the interpreter
@@ -75,10 +97,6 @@ EOF
         # default; the Darwin linker must be told to.
         linker_flags = select({
             "config//os:macos": ["-Wl,-undefined,dynamic_lookup"],
-            # The module uses no C++. Of the libraries the C++ driver adds, it needs only the unwinder,
-            # for Rust panics. Linking it statically leaves glibc as the only dependency, and the
-            # driver's own -lunwind, which comes later, is then dropped as unneeded.
-            "config//os:linux": ["-Wl,--as-needed", "-l:libunwind.a"],
             # Rust std's native libraries, from `rustc --print native-static-libs`. rustc would add
             # these itself, but here the C++ linker does the final link.
             "config//os:windows": [
@@ -101,12 +119,5 @@ EOF
             "config//os:windows": ["oss//build/ainc/build_defs/rust_python_extension:python-windows-x86_64-import-lib"],
             "DEFAULT": [],
         }),
-        visibility = visibility,
-    )
-
-    prelude.python_library(
-        name = name,
-        base_module = base_module,
-        deps = [_t(extension)],
-        visibility = visibility,
+        visibility = [],
     )

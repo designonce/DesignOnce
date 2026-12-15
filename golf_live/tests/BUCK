@@ -3,6 +3,7 @@
 
 load("@oss//build/ainc/build_defs:local_gpu_test.bzl", "local_gpu_test")
 load("@oss//build/ainc/build_defs:rust_library.bzl", "rust_binary")
+load(":release.bzl", "release_alias")
 
 rust_binary(
     name = "assembly-compare-inputs",
@@ -105,7 +106,7 @@ python_test(
 )
 
 platform(
-    name = "example-pages-platform",
+    name = "linux-release-platform",
     constraint_values = [
         "config//os/constraints:linux",
         "config//cpu/constraints:x86_64",
@@ -113,32 +114,28 @@ platform(
     ],
 )
 
-# Fixed release inputs keep ordinary tests on the exact artifacts published by -m release.
-configured_alias(
+# Test the distribution and wheels together under the fixed Linux release configuration.
+release_alias(
     name = "release-wheels",
     actual = "oss//golf_live:wheels[split]",
-    platform = ":example-pages-platform",
     visibility = ["PUBLIC"],
 )
 
-configured_alias(
+release_alias(
     name = "all-wheels",
     actual = "oss//golf_live:wheels",
-    platform = ":example-pages-platform",
     visibility = ["PUBLIC"],
 )
 
-configured_alias(
+release_alias(
     name = "pypi-wheels",
     actual = "oss//golf_live:wheels[pypi]",
-    platform = ":example-pages-platform",
     visibility = ["PUBLIC"],
 )
 
-configured_alias(
+release_alias(
     name = "served-wheels",
     actual = "oss//golf_live:wheels[serve]",
-    platform = ":example-pages-platform",
     visibility = ["PUBLIC"],
 )
 
@@ -149,10 +146,9 @@ http_archive(
     strip_prefix = "python",
 )
 
-configured_alias(
+release_alias(
     name = "release-dist",
     actual = "oss//golf_live:dist",
-    platform = ":example-pages-platform",
     visibility = [
         "oss//golf_live/tests:",
     ],

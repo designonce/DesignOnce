@@ -37,6 +37,9 @@ def _kmart_rust_toolchain_impl(ctx: AnalysisContext) -> list[Provider]:
         DefaultInfo(),
         RustToolchainInfo(
             advanced_unstable_linking = True,
+            # Buck tracks split debug files separately. Do not send a second copy
+            # of each .dwo inside every rlib and staticlib.
+            strip_dwo_from_rlibs = True,
             allow_lints = ctx.attrs.allow_lints,
             clippy_driver = binary("clippy-driver"),
             clippy_toml = ctx.attrs.clippy_toml[DefaultInfo].default_outputs[0] if ctx.attrs.clippy_toml else None,

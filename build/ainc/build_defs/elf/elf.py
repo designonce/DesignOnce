@@ -96,6 +96,11 @@ def _check_versions(args, paths):
 def _patch(args):
     _copy_and_patch(args, args.src, args.out)
     _check_versions(args, [args.out])
+    if args.allow_needed:
+        needed, _ = _dynamic(args, args.out)
+        for name in needed:
+            if not any(fnmatch.fnmatchcase(name, pattern) for pattern in args.allow_needed):
+                sys.exit(f"{args.out} needs unexpected shared library {name}")
 
 
 def _bundle(args):
@@ -154,6 +159,7 @@ def main():
     p = sub.add_parser("patch")
     p.add_argument("--src", required=True)
     p.add_argument("--out", required=True)
+    p.add_argument("--allow-needed", action="append", default=[])
     p.set_defaults(func=_patch)
 
     p = sub.add_parser("bundle")

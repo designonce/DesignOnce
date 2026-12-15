@@ -63,7 +63,15 @@ _COMMON_ATTRS = {
 def _elf_patch_impl(ctx: AnalysisContext) -> list[Provider]:
     out = ctx.actions.declare_output(ctx.attrs.out or ctx.attrs.src.basename)
     ctx.actions.run(
-        cmd_args(_common_args(ctx), "patch", "--src", ctx.attrs.src, "--out", out.as_output()),
+        cmd_args(
+            _common_args(ctx),
+            "patch",
+            "--src",
+            ctx.attrs.src,
+            "--out",
+            out.as_output(),
+            [cmd_args("--allow-needed", pattern) for pattern in GLIBC_SONAMES] if ctx.attrs.glibc_only else [],
+        ),
         category = "elf_patch",
     )
     return [DefaultInfo(default_output = out), RunInfo(args = cmd_args(out))]
@@ -71,6 +79,7 @@ def _elf_patch_impl(ctx: AnalysisContext) -> list[Provider]:
 elf_patch = rule(
     impl = _elf_patch_impl,
     attrs = _COMMON_ATTRS | {
+        "glibc_only": attrs.bool(default = False, doc = "Reject runtime dependencies outside glibc."),
         "out": attrs.option(attrs.string(), default = None, doc = "Output file name. Defaults to the name of `src`."),
         "src": attrs.source(),
     },

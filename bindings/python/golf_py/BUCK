@@ -18,6 +18,12 @@ rust_python_extension(
     crate_root = "src/lib.rs",
     edition = "2024",
     rustc_flags = ["-Funsafe_code"],
+    # Resolve the unwinder and the integer-power helper used by Golf before the
+    # sysroot adds -lgcc_s. The ELF check below catches new runtime dependencies.
+    linker_flags = select({
+        "config//os:linux": ["-l:libunwind.a", "-Wl,-u,__powidf2", "-lgcc"],
+        "DEFAULT": [],
+    }),
     deps = [
         "oss//bindings/golf_bind:golf_bind_py",
         "third_party//rust:pyo3",
@@ -30,11 +36,11 @@ rust_python_extension(
 elf_patch(
     name = "golf_py-linux",
     src = ":golf_py__extension",
+    out = "golf_py.so",
     rpath = "",
     strip = True,
     max_glibc = "2.34",
-    # GCC 11's libgcc_s, as RHEL 9 has.
-    max_libgcc = "7.0.0",
+    glibc_only = True,
     target_compatible_with = ["config//os/constraints:linux"],
     visibility = [
         "oss//bindings/...",
